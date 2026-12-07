@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// `identity`: the value that marks a store as this adapter's.
-pub const IDENTITY: &[u8] = b"psibase.psitri.big.manifest.v1\n";
+pub const IDENTITY: &[u8] = b"psibase.psitri.big.manifest.v2\n";
 /// `identityKey`: where the identity is in engine root 0.
 pub const IDENTITY_KEY: &[u8] = b"\xffpsibase-storage-format";
 /// `formatFile`: the sidecar file that holds the identity.
@@ -29,9 +29,9 @@ pub const LOCAL_ROOT_INDEX: u32 = 1;
 /// Engine root 2 is rebuildable data ([`CacheRoot`]): nothing under roots 0
 /// and 1 refers to it.
 pub const CACHE_ROOT_INDEX: u32 = 2;
-/// Engine root 3: where an [`OwnedWriter`] commits what it builds. Nothing
-/// reads this root; a tree is reached from the revision it is stored in.
-pub const OWNED_ROOT_INDEX: u32 = 3;
+/// Engine root 3, the head cache: the objective tree of the head block
+/// ([`WriteSession::set_head_cache`]). A copy; the fork database holds it.
+pub const HEAD_CACHE_ROOT_INDEX: u32 = 3;
 /// The most roots a root list holds.
 pub const MAX_ROOT_LIST: usize = 4096;
 
@@ -841,6 +841,16 @@ impl ReadSession {
             }
         })
     }
+    /// The head cache (engine root 3) as it is committed now.
+    pub fn get_head_cache(&self) -> Result<SharedRoot> {
+        let state = &self.view.state;
+        self.reading(|session| {
+            Ok(match session {
+                SessionReader::Read(session) => retain(state, session.get_root(HEAD_CACHE_ROOT_INDEX)?.share()),
+                SessionReader::Write(session) => retain(state, session.get_root(HEAD_CACHE_ROOT_INDEX)?.share()),
+            })
+        })
+    }
     /// C++ `get(root, key)`.
     pub fn get(&self, source: &SharedRoot, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let mut result = Vec::new();
@@ -1118,6 +1128,22 @@ impl WriteSession {
         *locked(&self.read.view.top) = updated;
         Ok(())
     }
+    /// Sets the head cache (engine root 3) to `tree`: the objective state of
+    /// the head block, for a reader that wants it in one lookup. A copy of
+    /// what the fork database holds, committed without a flush. Nothing on
+    /// a view that publishes nothing (a clone).
+    pub fn set_head_cache(&self, tree: &SharedRoot) -> Result<()> {
+        let state = self.state();
+        self.chain_writable()?;
+        self.read.own(tree)?;
+        if !self.read.view.publish {
+            return Ok(());
+        }
+        state.invoke(|| {
+            let writer = state.writer()?;
+            publish_unflushed(writer, HEAD_CACHE_ROOT_INDEX, &native(state, tree)?)
+        })
+    }
     /// A second published root for node-local state. Publishing it never
     /// touches the top root. It is published in the engine's transaction
     /// on that root and in no other way ([`WriteSession::begin_local`],
@@ -1328,9 +1354,10 @@ impl Drop for LocalTransaction {
 
 /// C++ `owned_writer`: a writer of trees that belong to one thread
 /// (gofractally/psibase#2311: the history index of a block, built while
-/// another thread executes the block). What it builds is committed to an
-/// engine root of its own (root 3) and is from then on an immutable tree like
-/// any other.
+/// another thread executes the block). What it builds is a detached tree: no
+/// root of the engine refers to it until the block's entry in the fork
+/// database links it (it held engine root 3 before the v2 layout; that root
+/// is the head cache now).
 ///
 /// In the C++ it has an engine write session of its own, so that its edits
 /// never wait behind the chain's writer. The Rust engine has one session per
@@ -1371,8 +1398,8 @@ impl OwnedWriter {
         }
         let session = state.writer()?;
         let tree = apply_view(session, native(state, source)?, &pending)?;
-        // Committed: an immutable tree from here on
-        publish_unflushed(session, OWNED_ROOT_INDEX, &tree)?;
+        // A detached tree: no root of the engine refers to it until the
+        // block's entry in the fork database links it.
         *source = retain(state, session.share(tree));
         Ok(())
     }

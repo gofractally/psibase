@@ -4,9 +4,8 @@
 //! (`psibase::storage::layout`); the test at the end of this file and the
 //! C++ `StorageLayoutTests` assert the same bytes for the same block id.
 //!
-//! Nothing in the node uses this yet: the store still has the layout of
-//! identity string v1 (`psitri_storage.rs`). It is here first so that the two
-//! nodes agree on the bytes before either is moved onto them.
+//! This is the layout of identity string v2 (`psitri_storage.rs`), which
+//! both nodes write.
 //!
 //! The fork database (top root [`TopRoot::ForkDb`]) is the root everything
 //! of a chain is found from:

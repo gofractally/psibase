@@ -11,11 +11,23 @@
 //!
 //! # What is where (usePsitri.cpp:16-33, psitriStorage.cpp:46-59)
 //!
-//! * the store's top root (engine root 0): key `00` is the head revision,
-//!   key `01 ‖ blockId` the revision of that block; each is a *root list* of
-//!   the six chain databases (`DbId` 0..=5), in `DbId` order;
-//! * the store's local root (engine root 1): key `02` is the root list of the
-//!   two persistent node-local databases (`subjective`, `nativeSubjective`);
+//! * the store's top root (engine root 0) is the fork database
+//!   (`psinode_storage::layout`, identity v2): key `00` is the id of the head
+//!   block, key `01 ‖ blockId ‖ part` a tree of that block, linked whole:
+//!   part `00` its light tree, `01` its objective state, `10` its event
+//!   index (`writeOnly`). All three are written for every block;
+//! * the objective tree holds `service`, `native`, `blockLog` and
+//!   `blockProof`: a key is the `DbId` byte, then the database's key;
+//! * the light tree: `00 ‖ native key` the auth services of the newest
+//!   consensus, `01 ‖ native key` those of the outgoing producers while
+//!   there is a next consensus (what the database `prevAuthServices` was:
+//!   reads and writes of `DbId` 5 are of these rows), `02` the consensus
+//!   record, `03` the block's header;
+//! * the store's local root (engine root 1) is one tree of the two
+//!   persistent node-local databases: a key is the `DbId` byte (`40`
+//!   `subjective`, `41` `nativeSubjective`), then the key;
+//! * engine root 3 is the head cache: the head's objective tree, set after
+//!   the head moves and at open;
 //! * `session` and `nativeSession` are not in the store: they are two roots
 //!   of an ordered map in process memory (`psinode_storage::memory`, behind
 //!   psitri's `adb` traits), gone when the process is. See "The memory
@@ -115,6 +127,7 @@ use psibase::{snapshot_key, status_key, Checksum256, DbId, StatusRow};
 use psinode_storage as storage;
 use crate::socket::{SocketAutoCloseSet, SocketChange, Sockets};
 use psinode_storage::memory::{self, Changes, Map, MemTransaction, Overlay, Seek};
+use psinode_storage::layout::{self, BlockPart, LightPart};
 use psinode_storage::{accounting, Delta, Mark, SharedRoot};
 use storage::memory::adb::{KvDatabase as _, KvTransaction as _, KvWriteSession as _, KvWriter as _};
 use crate::published::{Published, Reader};
@@ -124,15 +137,75 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-const REVISION_HEAD_PREFIX: u8 = 0;
-const REVISION_BY_ID_PREFIX: u8 = 1;
-const SUBJECTIVE_PREFIX: u8 = 2;
+/// The trees of a [`Revision`]: the parts of a block's entry in the fork
+/// database.
+const OBJECTIVE_TREE: usize = 0;
+const EVENT_TREE: usize = 1;
+const LIGHT_TREE: usize = 2;
+const NUM_TREES: usize = 3;
 
-/// `revisionHeadKey`: where the head revision is in the top root.
-pub const REVISION_HEAD_KEY: [u8; 1] = [REVISION_HEAD_PREFIX];
-/// `subjectiveKey`: where the persistent node-local databases are in the
-/// local root.
-pub const SUBJECTIVE_KEY: [u8; 1] = [SUBJECTIVE_PREFIX];
+/// Where the rows of a chain database are in a revision: the tree, and the
+/// byte its keys begin with there (none: the tree is the database).
+#[derive(Clone, Copy)]
+struct Place {
+    tree: usize,
+    prefix: Option<u8>,
+}
+/// `native_prefix`: [`Revision::native_prefix`].
+fn chain_place(native_prefix: u8, db: DbId) -> Place {
+    match db {
+        DbId::Native => Place { tree: OBJECTIVE_TREE, prefix: Some(native_prefix) },
+        DbId::WriteOnly => Place { tree: EVENT_TREE, prefix: None },
+        // No database of its own any more: the outgoing auth services in
+        // the block's light tree.
+        DbId::PrevAuthServices => Place {
+            tree: LIGHT_TREE,
+            prefix: Some(LightPart::AuthPrevious as u8),
+        },
+        // service, blockLog, blockProof
+        _ => Place { tree: OBJECTIVE_TREE, prefix: Some(db as u32 as u8) },
+    }
+}
+/// The tree of a chain database.
+fn chain_tree(db: DbId) -> usize {
+    chain_place(0, db).tree
+}
+
+/// `prefix ‖ key`, for one storage call. Without an allocation for a key
+/// of ordinary length.
+fn with_placed<R>(prefix: Option<u8>, key: &[u8], f: impl FnOnce(&[u8]) -> R) -> R {
+    let Some(prefix) = prefix else {
+        return f(key);
+    };
+    const INLINE: usize = 256;
+    if key.len() < INLINE {
+        let mut buffer = [0u8; INLINE];
+        buffer[0] = prefix;
+        buffer[1..=key.len()].copy_from_slice(key);
+        f(&buffer[..=key.len()])
+    } else {
+        let mut buffer = Vec::with_capacity(1 + key.len());
+        buffer.push(prefix);
+        buffer.extend_from_slice(key);
+        f(&buffer)
+    }
+}
+fn placed(prefix: u8, key: &[u8]) -> Vec<u8> {
+    let mut result = Vec::with_capacity(1 + key.len());
+    result.push(prefix);
+    result.extend_from_slice(key);
+    result
+}
+/// A row found under a prefix, as the database's own.
+fn unplaced(prefix: Option<u8>, row: Option<KvResult>) -> Option<KvResult> {
+    match (prefix, row) {
+        (Some(_), Some(mut row)) => {
+            row.key.remove(0);
+            Some(row)
+        }
+        (_, row) => row,
+    }
+}
 
 // It is not consensus, so it's somewhat safe to change it.
 const MAX_SUBJECTIVE_TRANSACTION_DEPTH: usize = 8;
@@ -146,14 +219,6 @@ const NUM_PERSISTENT_DATABASES: usize = (DbId::END_PERSISTENT - DbId::BEGIN_INDE
 /// `session` and `nativeSession`: the node-local databases kept in memory.
 const NUM_MEMORY_DATABASES: usize = NUM_INDEPENDENT_DATABASES - NUM_PERSISTENT_DATABASES;
 
-/// `revisionById`: where the revision of a block is in the top root.
-pub fn revision_by_id(block_id: &Checksum256) -> [u8; 33] {
-    let mut result = [0u8; 33];
-    result[0] = REVISION_BY_ID_PREFIX;
-    result[1..].copy_from_slice(block_id);
-    result
-}
-
 fn is_independent(db: DbId) -> bool {
     (db as u32) >= DbId::BEGIN_INDEPENDENT && (db as u32) < DbId::END_INDEPENDENT
 }
@@ -161,9 +226,11 @@ fn is_independent(db: DbId) -> bool {
 fn is_persistent(db: DbId) -> bool {
     (db as u32) >= DbId::BEGIN_INDEPENDENT && (db as u32) < DbId::END_PERSISTENT
 }
-fn persistent_index(db: DbId) -> usize {
+/// The byte the keys of a persistent node-local database begin with in the
+/// node-local tree: its `DbId`.
+fn persistent_prefix(db: DbId) -> u8 {
     debug_assert!(is_persistent(db));
-    (db as u32 - DbId::BEGIN_INDEPENDENT) as usize
+    db as u32 as u8
 }
 /// `session` and `nativeSession`: roots of the memory engine.
 fn is_memory(db: DbId) -> bool {
@@ -232,20 +299,41 @@ pub type Writer = storage::WriteSession;
 pub type WriterPtr = storage::WriteSession;
 pub type DbPtr = SharedRoot;
 /// C++ `IndependentRevision`, without `session` and `nativeSession`: the
-/// trees of the two persistent node-local databases.
-pub type IndependentRevision = [DbPtr; NUM_PERSISTENT_DATABASES];
+/// one tree of the two persistent node-local databases (the store's
+/// node-local root itself), each under its byte ([`persistent_prefix`]).
+pub type IndependentRevision = DbPtr;
 
-/// C++ `Revision`: the six trees of the chain databases at one block.
-#[derive(Default)]
+/// C++ `Revision`: the state of the chain at one block, as the three trees
+/// of the block's entry in the fork database: the objective state, the
+/// event index and the light tree.
 pub struct Revision {
-    roots: [SharedRoot; NUM_CHAIN_DATABASES],
+    trees: [SharedRoot; NUM_TREES],
+    /// The block this is the state of, once it is known (a revision that a
+    /// block's session ended with, or one read from the fork database).
+    block_id: Option<Checksum256>,
+    /// The byte the `native` database has in the objective tree. Not
+    /// `DbId::Native` only in a view of a set of auth services
+    /// ([`light_view`]): the tree is then a block's light tree and holds
+    /// nothing else a reader of this revision may ask for.
+    native_prefix: u8,
+}
+impl Default for Revision {
+    fn default() -> Revision {
+        Revision {
+            trees: Default::default(),
+            block_id: None,
+            native_prefix: DbId::Native as u32 as u8,
+        }
+    }
 }
 pub type ConstRevisionPtr = Arc<Revision>;
 
 impl Revision {
     fn clone_revision(&self) -> Revision {
         Revision {
-            roots: self.roots.clone(),
+            trees: self.trees.clone(),
+            block_id: self.block_id,
+            native_prefix: self.native_prefix,
         }
     }
     /// The same trees behind handles of this thread's own
@@ -253,35 +341,99 @@ impl Revision {
     /// another thread writes.
     fn unshared(&self) -> Revision {
         Revision {
-            roots: std::array::from_fn(|i| self.roots[i].unshared()),
+            trees: std::array::from_fn(|i| self.trees[i].unshared()),
+            block_id: self.block_id,
+            native_prefix: self.native_prefix,
         }
     }
-    /// The tree of one chain database.
+    /// The tree that holds one chain database: the objective tree
+    /// (`service`, `native`, `blockLog`, `blockProof`, each under its
+    /// byte), the event index (`writeOnly`) or the light tree
+    /// (`prevAuthServices`).
     pub fn root(&self, db: DbId) -> &SharedRoot {
-        &self.roots[db as usize]
+        &self.trees[chain_tree(db)]
+    }
+    /// The block this is the state of, if it is known.
+    pub fn block_id(&self) -> Option<&Checksum256> {
+        self.block_id.as_ref()
+    }
+    /// This state as the state of the block `block_id`: for a revision that
+    /// did not come from a block's session or from the fork database (a
+    /// test's executor makes such). The same trees.
+    pub fn for_block(self: &Arc<Self>, block_id: &Checksum256) -> ConstRevisionPtr {
+        if self.block_id.as_ref() == Some(block_id) {
+            return self.clone();
+        }
+        let mut revision = self.clone_revision();
+        revision.block_id = Some(*block_id);
+        Arc::new(revision)
     }
 }
 
+/// One set of auth services of a light tree as a revision: its rows read as
+/// the `native` database.
+fn light_view(light: &SharedRoot, part: LightPart) -> Revision {
+    let mut result = Revision::default();
+    result.trees[OBJECTIVE_TREE] = light.clone();
+    result.native_prefix = part as u8;
+    result
+}
+/// The rows of a set of auth services of `revision`'s light tree, as a
+/// revision whose `native` database they are. `None` when there are none.
+fn light_auth(
+    session: &storage::ReadSession,
+    revision: &Revision,
+    part: LightPart,
+) -> Result<Option<ConstRevisionPtr>> {
+    let tree = &revision.trees[LIGHT_TREE];
+    if session.is_empty(tree, &[part as u8], &[part as u8 + 1])? {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(light_view(tree, part))))
+}
+
+/// The state of a block from its entry in the fork database. `None` when the
+/// block has no entry.
 fn load_revision(
     s: &storage::ReadSession,
     top_root: &SharedRoot,
-    key: &[u8],
-    null_if_not_found: bool,
+    block_id: &Checksum256,
 ) -> Result<Option<Revision>> {
-    let mut revision = Revision::default();
-    let mut roots = Vec::new();
-    if s.get_into(top_root, key, None, Some(&mut roots))? {
-        check(
-            roots.len() == NUM_CHAIN_DATABASES,
-            "wrong number of roots in database",
-        )?;
-        for (slot, root) in revision.roots.iter_mut().zip(roots) {
-            *slot = root;
-        }
-    } else if null_if_not_found {
+    let Some(objective) = s.get_tree(top_root, &layout::block_part_key(block_id, BlockPart::Objective))? else {
         return Ok(None);
-    }
+    };
+    let mut revision = Revision::default();
+    revision.trees[OBJECTIVE_TREE] = objective;
+    // (a reader treats a part that is not there as an empty tree)
+    revision.trees[EVENT_TREE] = s
+        .get_tree(top_root, &layout::block_part_key(block_id, BlockPart::EventIndex(0)))?
+        .unwrap_or_default();
+    revision.trees[LIGHT_TREE] = s
+        .get_tree(top_root, &layout::block_part_key(block_id, BlockPart::Light))?
+        .unwrap_or_default();
+    revision.block_id = Some(*block_id);
     Ok(Some(revision))
+}
+/// Links the three trees of `r` as the entry of `block_id` in `top_root`.
+/// All three are written, an empty tree for one that is null.
+fn link_entry(
+    session: &Writer,
+    top_root: &mut SharedRoot,
+    block_id: &Checksum256,
+    r: &Revision,
+) -> Result<()> {
+    session.upsert_tree(top_root, &layout::block_part_key(block_id, BlockPart::Light), &r.trees[LIGHT_TREE])?;
+    session.upsert_tree(
+        top_root,
+        &layout::block_part_key(block_id, BlockPart::Objective),
+        &r.trees[OBJECTIVE_TREE],
+    )?;
+    session.upsert_tree(
+        top_root,
+        &layout::block_part_key(block_id, BlockPart::EventIndex(0)),
+        &r.trees[EVENT_TREE],
+    )?;
+    Ok(())
 }
 
 /// Checks a `HostConfigRow`'s JSON before it is stored; the error is the
@@ -578,25 +730,29 @@ impl SharedDatabaseImpl {
         let trie = storage::Database::open(&native_directory, config, target_mode)?;
         let s = trie.start_write_session();
         let top_root = s.get_top_root();
-        let head = load_revision(&s, &top_root, &REVISION_HEAD_KEY, false)?.expect("not null");
-
-        // Persistent subjective state lives under the store's local root: it
-        // is published without flushing and without touching the consensus
-        // manifest. (A store written before the local root existed kept it in
-        // the top root.)
-        let mut subjective = IndependentRevision::default();
-        let mut roots = Vec::new();
-        if s.get_into(&s.get_local_root(), &SUBJECTIVE_KEY, None, Some(&mut roots))?
-            || s.get_into(&top_root, &SUBJECTIVE_KEY, None, Some(&mut roots))?
-        {
-            check(
-                roots.len() == NUM_PERSISTENT_DATABASES,
-                "Wrong number of subjective databases",
-            )?;
-            for (slot, root) in subjective.iter_mut().zip(roots) {
-                *slot = root;
+        // The head is the entry of the block the head's key names. A store
+        // with no head has no such key.
+        let head = match s.get(&top_root, &layout::HEAD_KEY)? {
+            Some(id) => {
+                let Ok(id) = Checksum256::try_from(&id[..]) else {
+                    return fail("the head of the fork database is not a block id");
+                };
+                match load_revision(&s, &top_root, &id)? {
+                    Some(head) => head,
+                    None => return fail("the head block has no entry in the fork database"),
+                }
             }
+            None => Revision::default(),
+        };
+        // The head cache: a copy, set again at every open.
+        if !trie.read_only() {
+            s.set_head_cache(&head.trees[OBJECTIVE_TREE])?;
         }
+
+        // Persistent subjective state is the store's local root: it is
+        // published without flushing and without touching the fork
+        // database.
+        let subjective: IndependentRevision = s.get_local_root();
         Ok(SharedDatabaseImpl {
             trie,
             top_root: Mutex::new(top_root),
@@ -616,22 +772,34 @@ impl SharedDatabaseImpl {
         )
     }
 
+    /// Moves the head to the block `r` is the state of: its entry and the
+    /// head's key in one publication of the fork database, at the store's
+    /// sync level. (The entry is written here whether or not it was stored
+    /// before: the head never names a block without one.)
     fn set_head(&self, session: &Writer, r: ConstRevisionPtr) -> Result<()> {
         self.owns(session)?;
+        let Some(block_id) = r.block_id else {
+            return fail("setHead needs the revision of a block");
+        };
         let mut proposed = self.get_top_root();
-        session.upsert_roots(&mut proposed, &REVISION_HEAD_KEY, &r.roots)?;
+        link_entry(session, &mut proposed, &block_id, &r)?;
+        session.upsert(&mut proposed, &layout::HEAD_KEY, &block_id)?;
         // (C++: accounting::Publication from here)
         session.set_top_root(proposed.clone())?;
         *locked(&self.top_root) = proposed;
+        session.set_head_cache(&r.trees[OBJECTIVE_TREE])?;
         self.head.publish(r);
         Ok(())
     }
 
+    /// Appends a block to the fork database: its entry is the trees of its
+    /// state, each linked whole. Committed without a flush; the head has
+    /// not moved.
     fn write_revision(&self, session: &Writer, block_id: &Checksum256, r: &Revision) -> Result<()> {
         self.owns(session)?;
         let mut proposed = self.get_top_root();
-        session.upsert_roots(&mut proposed, &revision_by_id(block_id), &r.roots)?;
-        session.set_top_root(proposed.clone())?;
+        link_entry(session, &mut proposed, block_id, r)?;
+        session.set_top_root_unflushed(proposed.clone())?;
         *locked(&self.top_root) = proposed;
         Ok(())
     }
@@ -652,9 +820,7 @@ impl SharedDatabaseImpl {
         proposed: IndependentRevision,
         memory: Option<MemoryTransactions>,
     ) -> Result<()> {
-        let persistent_changed = (0..NUM_PERSISTENT_DATABASES)
-            .any(|i| !proposed[i].ptr_eq(&previous[i]));
-        if !persistent_changed {
+        if proposed.ptr_eq(previous) {
             // Nothing for the store: the root is given up as it was.
             if let Some(memory) = memory {
                 for tx in memory {
@@ -664,8 +830,8 @@ impl SharedDatabaseImpl {
             drop(held);
             return Ok(());
         }
-        let mut local = held.root();
-        session.upsert_roots(&mut local, &SUBJECTIVE_KEY, &proposed)?;
+        // The node-local root is the tree itself.
+        let local = proposed.clone();
         // Published before the root is given up: the next writer starts
         // from this. If the store then refuses the commit, what was
         // published before is published again.
@@ -1005,9 +1171,10 @@ impl SharedDatabase {
     }
 
     /// C++ `SharedDatabaseImpl::getSubjective(db)`: one of the published
-    /// node-local databases, as this thread's copy.
-    fn get_native_subjective(&self, db: DbId) -> SharedRoot {
-        self.with_subjective(|subjective| subjective[persistent_index(db)].clone())
+    /// node-local databases, as this thread's copy: the one tree of both
+    /// ([`persistent_prefix`]).
+    fn get_native_subjective(&self) -> SharedRoot {
+        self.with_subjective(|subjective| subjective.clone())
     }
     fn with_subjective<R>(&self, f: impl FnOnce(&IndependentRevision) -> R) -> R {
         let writer = self.local.writer;
@@ -1017,7 +1184,7 @@ impl SharedDatabase {
             if writer {
                 published.clone()
             } else {
-                std::array::from_fn(|i| published[i].unshared())
+                published.unshared()
             }
         });
         let result = f(value);
@@ -1111,13 +1278,7 @@ impl SharedDatabase {
         block_id: &Checksum256,
     ) -> Result<Option<ConstRevisionPtr>> {
         self.imp.owns(writer)?;
-        Ok(load_revision(
-            writer,
-            &self.imp.get_top_root(),
-            &revision_by_id(block_id),
-            true,
-        )?
-        .map(Arc::new))
+        Ok(load_revision(writer, &self.imp.get_top_root(), block_id)?.map(Arc::new))
     }
 
     /// Relies on block ids sorting by height (their first four bytes are the
@@ -1139,9 +1300,18 @@ impl SharedDatabase {
     ) -> Result<()> {
         let imp = &self.imp;
         imp.owns(writer)?;
-        let native_subjective = self.get_native_subjective(DbId::NativeSubjective);
+        let local = self.get_native_subjective();
         let mut proposed = imp.get_top_root();
-        let mut key = vec![REVISION_BY_ID_PREFIX];
+        // The head's entry stays whatever the rules below say: the head's
+        // key names it.
+        let head = writer.get(&proposed, &layout::HEAD_KEY)?;
+        let is_head = |id: &Checksum256| head.as_deref() == Some(&id[..]);
+        let entry_key = |key: &[u8]| key.len() == 2 + layout::ID_LEN && key[0] == layout::BLOCK_TAG;
+        let remove_entry = |proposed: &mut SharedRoot, id: &Checksum256| {
+            let prefix = layout::block_prefix(id);
+            writer.remove_range(proposed, &prefix, &storage::prefix_end(&prefix))
+        };
+        let mut key = layout::BLOCKS_BEGIN.to_vec();
         let mut found = Vec::new();
         let mut has_irreversible = false;
 
@@ -1149,75 +1319,78 @@ impl SharedDatabase {
         // irreversible and saved snapshots.
         while writer.get_greater_equal(&proposed, &key, Some(&mut found), None, None)? {
             key.clone_from(&found);
-            if key.len() != 1 + irreversible.len()
-                || key[0] != REVISION_BY_ID_PREFIX
-                || key[1..5] > irreversible[..4]
-            {
+            if !entry_key(&key) || key[1..5] > irreversible[..4] {
                 break;
             }
-            let id: Checksum256 = key[1..].try_into().expect("checked");
+            let id: Checksum256 = key[1..=layout::ID_LEN].try_into().expect("checked");
             if id == *irreversible {
                 has_irreversible = true;
-            } else {
-                let snapshot = psio::to_key(&snapshot_key(&id));
-                if !writer.get_into(&native_subjective, &snapshot, None, None)? {
-                    writer.remove(&mut proposed, &key)?;
+            } else if !is_head(&id) {
+                let snapshot = placed(
+                    persistent_prefix(DbId::NativeSubjective),
+                    &psio::to_key(&snapshot_key(&id)),
+                );
+                if !writer.get_into(&local, &snapshot, None, None)? {
+                    remove_entry(&mut proposed, &id)?;
                 }
             }
-            key.push(0);
+            // The next block
+            key = storage::prefix_end(&layout::block_prefix(&id));
         }
 
         if has_irreversible {
             // Remove everything with a blockNum > irreversible's which builds
             // on a block no longer present.
-            let mut roots = Vec::new();
-            let mut status_bytes = Vec::new();
-            let sk = psio::to_key(&status_key());
-            while writer.get_greater_equal(
-                &proposed,
-                &key,
-                Some(&mut found),
-                None,
-                Some(&mut roots),
-            )? {
+            let sk = placed(DbId::Native as u32 as u8, &psio::to_key(&status_key()));
+            while writer.get_greater_equal(&proposed, &key, Some(&mut found), None, None)? {
                 key.clone_from(&found);
-                if key.len() != 1 + irreversible.len() || key[0] != REVISION_BY_ID_PREFIX {
+                if !entry_key(&key) {
                     break;
                 }
-                check(
-                    roots.len() == NUM_CHAIN_DATABASES,
-                    "wrong number of roots in fork",
-                )?;
-                if !writer.get_into(
-                    &roots[StatusRow::DB as usize],
-                    &sk,
-                    Some(&mut status_bytes),
-                    None,
-                )? {
+                let id: Checksum256 = key[1..=layout::ID_LEN].try_into().expect("checked");
+                let Some(objective) =
+                    writer.get_tree(&proposed, &layout::block_part_key(&id, BlockPart::Objective))?
+                else {
+                    return fail("a block of the fork database has no objective state");
+                };
+                let Some(status_bytes) = writer.get(&objective, &sk)? else {
+                    // (Rust only.) An empty state is the state of no chain's
+                    // block: a fork database whose blocks are not executed
+                    // (`ForkDb::new_for_test`) has such heads, and since the
+                    // head is an entry they are stored. There is no block
+                    // before it to look for: it goes, unless it is the head.
+                    if writer.is_empty(&objective, &[], &[])? {
+                        if !keep(&id) && !is_head(&id) {
+                            remove_entry(&mut proposed, &id)?;
+                        }
+                        key = storage::prefix_end(&layout::block_prefix(&id));
+                        continue;
+                    }
                     return fail("Status row missing in fork");
-                }
+                };
                 // (C++: psio::trusted; a row that does not decode is an error here)
                 let status: StatusRow = psio::from_pssz(&status_bytes)
                     .map_err(|e| Error::Message(format!("Status row in fork: {e}")))?;
                 let Some(head) = &status.head else {
                     return fail("Status row is missing head information in fork");
                 };
-                let id: Checksum256 = key[1..].try_into().expect("checked");
                 if !keep(&id)
+                    && !is_head(&id)
                     && !writer.get_into(
                         &proposed,
-                        &revision_by_id(&head.header.previous),
+                        &layout::block_part_key(&head.header.previous, BlockPart::Objective),
                         None,
                         None,
                     )?
                 {
-                    writer.remove(&mut proposed, &key)?;
+                    remove_entry(&mut proposed, &id)?;
                 }
-                key.push(0);
+                key = storage::prefix_end(&layout::block_prefix(&id));
             }
         }
 
-        writer.set_top_root(proposed.clone())?;
+        // (pruning is not the head's publication: no flush)
+        writer.set_top_root_unflushed(proposed.clone())?;
         *locked(&imp.top_root) = proposed;
         Ok(())
     }
@@ -1267,8 +1440,8 @@ impl SharedDatabase {
             accounting::check()?;
             return Ok(self.memory_published(db, |base, layers| memory::get(base, layers, key).map(<[u8]>::to_vec)));
         }
-        let root = self.get_native_subjective(db);
-        Ok(reader.get(&root, key)?)
+        let root = self.get_native_subjective();
+        Ok(reader.get(&root, &placed(persistent_prefix(db), key))?)
     }
     /// Several puts and removes of native rows published together: the write
     /// lock of the node-local databases is taken once for the whole batch.
@@ -1341,11 +1514,12 @@ impl SharedDatabase {
         self.local.count(|s| s.direct_writes += 1);
         let result = (|| {
             let mut proposed = self.get_subjective();
-            let root = &mut proposed[persistent_index(db)];
+            let root = &mut proposed;
             for w in writes {
+                let key = placed(persistent_prefix(db), &w.key);
                 match &w.value {
-                    Some(value) => writer.upsert(root, &w.key, value)?,
-                    None => writer.remove(root, &w.key)?,
+                    Some(value) => writer.upsert(root, &key, value)?,
+                    None => writer.remove(root, &key)?,
                 }
             }
             self.publish_locked(writer, proposed)
@@ -1381,14 +1555,15 @@ impl SharedDatabase {
             }
             return Ok(());
         }
-        let root = self.get_native_subjective(db);
+        let root = self.get_native_subjective();
+        let prefix = &placed(persistent_prefix(db), prefix)[..];
         let mut key = prefix.to_vec();
         let (mut found, mut value) = (Vec::new(), Vec::new());
         while reader.get_greater_equal(&root, &key, Some(&mut found), Some(&mut value), None)? {
             if !found.starts_with(prefix) {
                 break;
             }
-            f(&found, &value);
+            f(&found[1..], &value);
             // The next key in order
             key.clone_from(&found);
             key.push(0);
@@ -1519,8 +1694,8 @@ struct SubjectiveRevision {
 /// were, so abandoning it is a rollback to the mark.
 #[derive(Default)]
 struct Frame {
-    roots: [SharedRoot; NUM_CHAIN_DATABASES],
-    marks: [Mark; NUM_CHAIN_DATABASES],
+    roots: [SharedRoot; NUM_TREES],
+    marks: [Mark; NUM_TREES],
 }
 
 struct DatabaseImpl {
@@ -1531,8 +1706,9 @@ struct DatabaseImpl {
     read_only_revision: Option<ConstRevisionPtr>,
 
     // The open write session. Writes to the chain databases are not made to
-    // the trees: they are kept aside, one set of changes per database, and
-    // reads see them merged over the tree. They become trees only when a
+    // the trees: they are kept aside, one set of changes per tree (a key
+    // there begins with its database's byte, as in the tree), and reads see
+    // them merged over the tree. They become trees only when a
     // revision is asked for (the end of a block, normally), in one ordered
     // edit per database. A session that is abandoned, which is every
     // speculative execution, never writes to the store at all.
@@ -1540,7 +1716,7 @@ struct DatabaseImpl {
     // `work` holds the trees the changes sit on.
     writing: bool,
     work: Revision,
-    pending: [Delta; NUM_CHAIN_DATABASES],
+    pending: [Delta; NUM_TREES],
     frames: Vec<Frame>,
 
     temporary_db: DbPtr,
@@ -1584,10 +1760,11 @@ struct DatabaseImpl {
     // A database whose changes stay aside until the revision is written
     // (Database::defer_fold): its tree is replaced by one another thread
     // built, and these changes go on top of that.
-    deferred: [bool; NUM_CHAIN_DATABASES],
+    // (per tree, as everything below)
+    deferred: [bool; NUM_TREES],
     // Databases whose trees are edited by a writer of this thread's own
     // (Database::set_owned_writer)
-    owned: [Option<Rc<storage::OwnedWriter>>; NUM_CHAIN_DATABASES],
+    owned: [Option<Rc<storage::OwnedWriter>>; NUM_TREES],
 }
 
 /// The changes of one database are folded into its tree early once they hold
@@ -1694,8 +1871,8 @@ impl DatabaseImpl {
             match self.subjective_revisions.last() {
                 // Not in a section: what is published now. (A write is
                 // refused before it gets here, see subjective_write.)
-                None => Cow::Owned(self.shared.get_native_subjective(db)),
-                Some(top) => Cow::Borrowed(&top.db[persistent_index(db)]),
+                None => Cow::Owned(self.shared.get_native_subjective()),
+                Some(top) => Cow::Borrowed(&top.db),
             }
         } else if db == DbId::Temporary {
             match self.subjective_revisions.last() {
@@ -1703,7 +1880,28 @@ impl DatabaseImpl {
                 None => Cow::Borrowed(&self.temporary_db),
             }
         } else {
-            Cow::Borrowed(&revision.roots[db as usize])
+            let place = chain_place(revision.native_prefix, db);
+            if place.tree == OBJECTIVE_TREE
+                && db != DbId::Native
+                && revision.native_prefix != DbId::Native as u32 as u8
+            {
+                // A view of a set of auth services (`light_view`): it has
+                // the `native` database and no other. (Its tree is a light
+                // tree, whose other rows are not rows of `service`.)
+                return Cow::Owned(SharedRoot::null());
+            }
+            Cow::Borrowed(&revision.trees[place.tree])
+        }
+    }
+    /// The byte the keys of `db` begin with in the tree [`Self::db_root`]
+    /// gives (none: the tree is the database).
+    fn db_prefix(revision: &Revision, db: DbId) -> Option<u8> {
+        if is_persistent(db) {
+            Some(persistent_prefix(db))
+        } else if kept_aside(db) {
+            chain_place(revision.native_prefix, db).prefix
+        } else {
+            None
         }
     }
     /// C++ `db(revision, db)` for a write to a tree that is edited in place
@@ -1714,7 +1912,7 @@ impl DatabaseImpl {
                 .subjective_revisions
                 .last_mut()
                 .expect("subjective_write checked");
-            &mut top.db[persistent_index(db)]
+            &mut top.db
         } else {
             debug_assert!(db == DbId::Temporary);
             match self.subjective_revisions.last_mut() {
@@ -1793,7 +1991,7 @@ impl DatabaseImpl {
         if !self.writing || !kept_aside(db) {
             return None;
         }
-        let changes = &self.pending[db as usize];
+        let changes = &self.pending[chain_tree(db)];
         (!changes.empty()).then_some(changes)
     }
 
@@ -1826,27 +2024,38 @@ impl DatabaseImpl {
             // blocks.
             return fail(NO_TREES_HERE);
         }
-        let session = self.write_session()?.clone();
-        for i in 0..NUM_CHAIN_DATABASES {
-            if self.pending[i].empty() || (self.deferred[i] && !all) {
+        for i in 0..NUM_TREES {
+            if self.deferred[i] && !all {
                 continue;
             }
-            if let Some(owned) = &self.owned[i] {
-                check(
-                    self.frames.is_empty(),
-                    "an owned writer has no nested sessions",
-                )?;
-                owned.apply(&mut self.work.roots[i], &self.pending[i])?;
-                self.pending[i].clear();
-                continue;
-            }
-            for frame in &mut self.frames {
-                session.apply(&mut frame.roots[i], &self.pending[i], Some(&frame.marks[i]))?;
-                frame.marks[i] = Mark::default();
-            }
-            session.apply(&mut self.work.roots[i], &self.pending[i], None)?;
-            self.pending[i].clear();
+            self.fold_tree(i)?;
         }
+        Ok(())
+    }
+    /// [`Self::fold`] for one tree.
+    fn fold_tree(&mut self, i: usize) -> Result<()> {
+        if self.pending[i].empty() {
+            return Ok(());
+        }
+        if self.detached {
+            return fail(NO_TREES_HERE);
+        }
+        let session = self.write_session()?.clone();
+        if let Some(owned) = &self.owned[i] {
+            check(
+                self.frames.is_empty(),
+                "an owned writer has no nested sessions",
+            )?;
+            owned.apply(&mut self.work.trees[i], &self.pending[i])?;
+            self.pending[i].clear();
+            return Ok(());
+        }
+        for frame in &mut self.frames {
+            session.apply(&mut frame.roots[i], &self.pending[i], Some(&frame.marks[i]))?;
+            frame.marks[i] = Mark::default();
+        }
+        session.apply(&mut self.work.trees[i], &self.pending[i], None)?;
+        self.pending[i].clear();
         Ok(())
     }
     fn end_write(&mut self) {
@@ -1856,9 +2065,7 @@ impl DatabaseImpl {
         for changes in &mut self.pending {
             changes.clear();
         }
-        for root in &mut self.work.roots {
-            root.reset();
-        }
+        self.work = Revision::default();
     }
 
     /// C++ `read(f)`: the revision and the session a read uses.
@@ -1907,12 +2114,14 @@ impl DatabaseImpl {
         self.write_session = Some(writer);
         self.read_session = None;
         if !self.writing {
-            self.work.roots = self.base_revision.roots.clone();
+            self.work = self.base_revision.clone_revision();
+            // (the state of no block yet)
+            self.work.block_id = None;
             self.writing = true;
         } else {
             let mut frame = Frame::default();
-            for i in 0..NUM_CHAIN_DATABASES {
-                frame.roots[i] = self.work.roots[i].clone();
+            for i in 0..NUM_TREES {
+                frame.roots[i] = self.work.trees[i].clone();
                 frame.marks[i] = self.pending[i].save();
             }
             self.frames.push(frame);
@@ -1934,10 +2143,7 @@ impl DatabaseImpl {
     }
 
     fn write_revision(&mut self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
-        check(self.write_session.is_some(), "writeSession is missing")?;
-        check(self.writing && self.frames.is_empty(), "not final commit")?;
-        self.fold(true)?;
-        let rev = Arc::new(self.work.clone_revision());
+        let rev = self.final_revision(block_id)?;
         self.shared
             .imp
             .write_revision(self.write_session()?, block_id, &rev)?;
@@ -1945,17 +2151,134 @@ impl DatabaseImpl {
         self.end_write();
         Ok(self.base_revision.clone())
     }
-    /// Rust only: `write_revision` without storing the revision under a
+    /// Rust only: `write_revision` without storing the revision under its
     /// block id (catch-up, `fork_db`: the block is already irreversible and
     /// the state moves on; `SharedDatabase::write_revision` stores it later
-    /// if it is to be kept).
-    fn finish_revision(&mut self) -> Result<ConstRevisionPtr> {
+    /// if it is to be kept, and `SharedDatabase::set_head` stores it with
+    /// the head's move, in one publication).
+    fn finish_revision(&mut self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
+        self.base_revision = self.final_revision(block_id)?;
+        self.end_write();
+        Ok(self.base_revision.clone())
+    }
+    /// The state of the session as the state of the block `block_id`: the
+    /// changes folded into the trees and the light tree written.
+    fn final_revision(&mut self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
         check(self.write_session.is_some(), "writeSession is missing")?;
         check(self.writing && self.frames.is_empty(), "not final commit")?;
         self.fold(true)?;
-        self.base_revision = Arc::new(self.work.clone_revision());
-        self.end_write();
-        Ok(self.base_revision.clone())
+        self.write_light()?;
+        let mut rev = self.work.clone_revision();
+        rev.block_id = Some(*block_id);
+        Ok(Arc::new(rev))
+    }
+
+    // ── the block's light tree ─────────────────────────────────────────
+
+    /// The rows of a set of auth services (`part`) of the session's light
+    /// tree become the `native` rows of `from`: every one of them, so
+    /// `from` holds auth services only (a view of a light tree, or a
+    /// revision made by `copy_services`). `None` empties the set.
+    ///
+    /// Kept aside like every change to a chain database, so a thread that
+    /// is not the writer can do it (nothing is written to the store).
+    fn set_light_auth(&mut self, part: LightPart, from: Option<&Revision>) -> Result<()> {
+        let session = self.writing()?;
+        if !self.detached {
+            session.require_writable()?;
+        }
+        let part = part as u8;
+        if let Some(from) = from {
+            if from.native_prefix == part
+                && from.trees[OBJECTIVE_TREE].ptr_eq(&self.work.trees[LIGHT_TREE])
+                && self.pending[LIGHT_TREE].empty()
+            {
+                return Ok(()); // itself
+            }
+        }
+        let rows_of = |tree: &SharedRoot, pending: Option<&Delta>, prefix: u8| -> Result<Vec<KvResult>> {
+            let mut rows = Vec::new();
+            let mut key = vec![prefix];
+            let (mut k, mut v) = (Vec::new(), Vec::new());
+            loop {
+                let found = match pending {
+                    Some(pending) => {
+                        session.get_greater_equal_through(tree, pending, &key, Some(&mut k), Some(&mut v))?
+                    }
+                    None => session.get_greater_equal(tree, &key, Some(&mut k), Some(&mut v), None)?,
+                };
+                if !found || k.first() != Some(&prefix) {
+                    return Ok(rows);
+                }
+                rows.push(KvResult { key: k.clone(), value: v.clone() });
+                // The next key in order
+                key.clone_from(&k);
+                key.push(0);
+            }
+        };
+        let old = rows_of(&self.work.trees[LIGHT_TREE], Some(&self.pending[LIGHT_TREE]), part)?;
+        let new = match from {
+            Some(from) => rows_of(&from.trees[OBJECTIVE_TREE], None, from.native_prefix)?,
+            None => Vec::new(),
+        };
+        let changes = &mut self.pending[LIGHT_TREE];
+        for row in &old {
+            changes.erase(&row.key);
+        }
+        for mut row in new {
+            row.key[0] = part;
+            changes.put(&row.key, &row.value)?;
+        }
+        Ok(())
+    }
+
+    /// The rows of the light tree that are a function of the block's own
+    /// state, written when the block's state is final: the consensus record
+    /// (`02`) and the header (`03`) as the status row holds them, and the
+    /// auth services of the newest consensus (`00`: the next one while two
+    /// are in force), read from this state as a node reads them when it
+    /// loads the block. The auth services are copied again only when the
+    /// consensus record differs from the one the light tree holds. A state
+    /// with no status row (no chain yet) has an empty light tree.
+    ///
+    /// \pre the changes are folded
+    fn write_light(&mut self) -> Result<()> {
+        let session = self.write_session()?.clone();
+        let status_key = placed(self.work.native_prefix, &psio::to_key(&status_key()));
+        let Some(status_bytes) = session.get(&self.work.trees[OBJECTIVE_TREE], &status_key)? else {
+            return Ok(());
+        };
+        let status: StatusRow = psio::from_pssz(&status_bytes)
+            .map_err(|e| Error::Message(format!("Status row: {e}")))?;
+        let consensus_key = LightPart::Consensus.prefix();
+        let consensus = psio::to_pssz(&status.consensus);
+        let stored = session.get(&self.work.trees[LIGHT_TREE], &consensus_key)?;
+        if stored.as_deref() != Some(&consensus[..]) {
+            let newest = match &status.consensus.next {
+                Some(next) => &next.consensus,
+                None => &status.consensus.current,
+            };
+            let rows = {
+                let source = Database::new(self.shared.clone(), Arc::new(self.work.clone_revision()));
+                let _reading = source.start_read()?;
+                let copy = Database::new(self.shared.clone(), self.shared.empty_revision());
+                let _writing = copy.start_write(session.clone())?;
+                crate::header_validation::copy_services(&copy, &source, &newest.services, &newest.wasmConfig)
+                    .map_err(|e| Error::Message(e.to_string()))?;
+                copy.get_modified_revision()?
+            };
+            self.set_light_auth(LightPart::AuthCurrent, Some(&rows))?;
+            self.fold_tree(LIGHT_TREE)?;
+            session.upsert(&mut self.work.trees[LIGHT_TREE], &consensus_key, &consensus)?;
+        }
+        if let Some(head) = &status.head {
+            session.upsert(
+                &mut self.work.trees[LIGHT_TREE],
+                &LightPart::Header.prefix(),
+                &psio::to_pssz(&head.header),
+            )?;
+        }
+        Ok(())
     }
 
     fn abort(&mut self) {
@@ -1966,7 +2289,7 @@ impl DatabaseImpl {
         } else if self.writing {
             let frame = self.frames.pop().expect("not empty");
             for (i, (root, mark)) in frame.roots.into_iter().zip(frame.marks).enumerate() {
-                self.work.roots[i] = root;
+                self.work.trees[i] = root;
                 self.pending[i].restore(&mark);
             }
         }
@@ -1981,10 +2304,10 @@ impl DatabaseImpl {
         let mut result = self.work.clone_revision();
         // What is kept aside until the end is in the trees handed out all the
         // same: applied to a copy, and kept.
-        for i in 0..NUM_CHAIN_DATABASES {
+        for i in 0..NUM_TREES {
             if self.deferred[i] && !self.pending[i].empty() {
                 self.write_session()?
-                    .apply(&mut result.roots[i], &self.pending[i], None)?;
+                    .apply(&mut result.trees[i], &self.pending[i], None)?;
             }
         }
         Ok(Arc::new(result))
@@ -2185,15 +2508,15 @@ impl DatabaseImpl {
         }
         {
             use crate::section_stats::Ended;
-            let changed = |range: std::ops::Range<usize>| {
+            let changed = || {
                 let (base, top) = (&self.subjective_revisions[0].db, &self.subjective_revisions[1].db);
-                range.into_iter().any(|i| !top[i].ptr_eq(&base[i]))
+                !top.ptr_eq(base)
             };
             let how = if self.subjective_isolated || !self.subjective_dirty {
                 Ended::NoWrite
             } else {
                 let memory = memory_changed;
-                if changed(0..NUM_PERSISTENT_DATABASES) {
+                if changed() {
                     Ended::Persistent { memory }
                 } else if memory {
                     Ended::Memory
@@ -2406,11 +2729,11 @@ impl OwnedSession {
         Ok(result)
     }
     /// See `DatabaseImpl::finish_revision`.
-    pub fn finish_revision(mut self) -> Result<ConstRevisionPtr> {
+    pub fn finish_revision(mut self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
         let Some(db) = self.db.clone() else {
             return fail("Session ended; can not create revision");
         };
-        let result = db.imp.borrow_mut().finish_revision()?;
+        let result = db.imp.borrow_mut().finish_revision(block_id)?;
         self.db = None;
         Ok(result)
     }
@@ -2475,7 +2798,7 @@ impl Database {
     /// The trees of `db` are edited with this writer from now on (the
     /// indexer's Database: the chain's writer is not used for them).
     pub fn set_owned_writer(&self, db: DbId, writer: Option<Rc<storage::OwnedWriter>>) {
-        self.imp.borrow_mut().owned[db as usize] = writer;
+        self.imp.borrow_mut().owned[chain_tree(db)] = writer;
     }
     /// This session's changes to `db` stay aside until the revision is
     /// written, and are applied on top of a tree adopted with
@@ -2488,10 +2811,10 @@ impl Database {
             "deferFold needs the top-level write session",
         )?;
         check(
-            imp.pending[db as usize].empty(),
+            imp.pending[chain_tree(db)].empty(),
             "deferFold comes before the first write",
         )?;
-        imp.deferred[db as usize] = true;
+        imp.deferred[chain_tree(db)] = true;
         Ok(())
     }
     /// The tree of `db` in `from` replaces this session's
@@ -2503,8 +2826,9 @@ impl Database {
             imp.writing && imp.frames.is_empty(),
             "adoptRoot needs the top-level write session",
         )?;
-        check(imp.deferred[db as usize], "adoptRoot needs deferFold")?;
-        imp.work.roots[db as usize] = from.roots[db as usize].clone();
+        let tree = chain_tree(db);
+        check(imp.deferred[tree], "adoptRoot needs deferFold")?;
+        imp.work.trees[tree] = from.trees[tree].clone();
         Ok(())
     }
     /// The state of the open write session as trees (the base revision when
@@ -2540,40 +2864,35 @@ impl Database {
         })
     }
 
-    /// The `native` tree kept in `prevAuthServices`, as a revision whose
-    /// `native` is that tree; `None` when it is empty.
+    /// The auth services of the outgoing producers (the block's light tree,
+    /// `01`), as a revision whose `native` database holds them and nothing
+    /// else. `None` when there are none.
     pub fn get_prev_auth_services(&self) -> Result<Option<ConstRevisionPtr>> {
-        let imp = self.imp.borrow();
-        let (session, revision) = imp.reading()?;
-        let index = DbId::PrevAuthServices as usize;
-        let root = &revision.roots[index];
-        // Only ever replaced whole (set_prev_auth_services); a write kept
-        // aside for it would not be seen here.
-        check(
-            imp.pending[index].empty(),
-            "prevAuthServices has pending changes",
-        )?;
-        if !session.is_empty(root, &[], &[])? {
-            let mut result = Revision::default();
-            result.roots[DbId::Native as usize] = root.clone();
-            Ok(Some(Arc::new(result)))
-        } else {
-            Ok(None)
-        }
-    }
-    pub fn set_prev_auth_services(&self, revision: Option<&ConstRevisionPtr>) -> Result<()> {
         let mut imp = self.imp.borrow_mut();
-        imp.writing()?;
-        let index = DbId::PrevAuthServices as usize;
-        check(
-            imp.pending[index].empty(),
-            "prevAuthServices has pending changes",
-        )?;
-        imp.work.roots[index] = match revision {
-            Some(revision) => revision.roots[DbId::Native as usize].clone(),
-            None => SharedRoot::null(),
-        };
-        Ok(())
+        // What is handed out is a tree: changes kept aside for the light
+        // tree are folded into it first (the writer's thread).
+        if imp.writing && imp.read_only_revision.is_none() {
+            imp.fold_tree(LIGHT_TREE)?;
+        }
+        let (session, revision) = imp.reading()?;
+        light_auth(session, revision, LightPart::AuthPrevious)
+    }
+    /// The auth services of the newest consensus of the block this database
+    /// was opened on (its light tree, `00`), likewise.
+    pub fn get_base_auth_services(&self) -> Result<Option<ConstRevisionPtr>> {
+        let imp = self.imp.borrow();
+        let (session, _) = imp.reading()?;
+        light_auth(session, &imp.base_revision, LightPart::AuthCurrent)
+    }
+    /// Replaces the auth services of the outgoing producers by the `native`
+    /// rows of `revision`, which holds auth services only (what
+    /// [`Database::get_prev_auth_services`] and
+    /// [`Database::get_base_auth_services`] give, or a revision made by
+    /// `copy_services`). `None` empties them.
+    pub fn set_prev_auth_services(&self, revision: Option<&ConstRevisionPtr>) -> Result<()> {
+        self.imp
+            .borrow_mut()
+            .set_light_auth(LightPart::AuthPrevious, revision.map(|r| &**r))
     }
 
     // Manage access to subjective database
@@ -2662,8 +2981,9 @@ impl Database {
             // where an exhausted budget stops the caller.
             accounting::check()?;
             let limit = imp.change_limit;
-            let changes = &mut imp.pending[db as usize];
-            changes.put(key, value)?;
+            let place = chain_place(imp.work.native_prefix, db);
+            let changes = &mut imp.pending[place.tree];
+            with_placed(place.prefix, key, |key| changes.put(key, value))?;
             if limit.is_some_and(|limit| changes.bytes() > limit) {
                 return fail(CHANGE_LIMIT_EXCEEDED);
             }
@@ -2677,7 +2997,9 @@ impl Database {
         } else if imp.detached && db == DbId::Temporary {
             imp.temp_pending.put(key, value)?;
         } else {
-            session.upsert(imp.db_root_mut(db), key, value)?;
+            let prefix = is_persistent(db).then(|| persistent_prefix(db));
+            let root = imp.db_root_mut(db);
+            with_placed(prefix, key, |key| session.upsert(root, key, value))?;
         }
         Ok(())
     }
@@ -2699,11 +3021,15 @@ impl Database {
                 session.require_writable()?;
             }
             accounting::check()?;
-            imp.pending[db as usize].erase(key);
+            let place = chain_place(imp.work.native_prefix, db);
+            let changes = &mut imp.pending[place.tree];
+            with_placed(place.prefix, key, |key| changes.erase(key));
         } else if imp.detached && db == DbId::Temporary {
             imp.temp_pending.erase(key);
         } else {
-            session.remove(imp.db_root_mut(db), key)?;
+            let prefix = is_persistent(db).then(|| persistent_prefix(db));
+            let root = imp.db_root_mut(db);
+            with_placed(prefix, key, |key| session.remove(root, key))?;
         }
         Ok(())
     }
@@ -2719,10 +3045,10 @@ impl Database {
         }
         let root = imp.db_root(revision, db);
         let mut value = Vec::new();
-        let found = match imp.pending_for(db) {
-            Some(pending) => session.get_through(&root, pending, key, Some(&mut value))?,
-            None => session.get_into(&root, key, Some(&mut value), None)?,
-        };
+        let found = with_placed(DatabaseImpl::db_prefix(revision, db), key, |key| match imp.pending_for(db) {
+            Some(pending) => session.get_through(&root, pending, key, Some(&mut value)),
+            None => session.get_into(&root, key, Some(&mut value), None),
+        })?;
         Ok(found.then_some(value))
     }
 
@@ -2737,10 +3063,10 @@ impl Database {
             return imp.memory_read(db, |base, layers| memory::get(base, layers, key).is_some());
         }
         let root = imp.db_root(revision, db);
-        Ok(match imp.pending_for(db) {
-            Some(pending) => session.get_through(&root, pending, key, None)?,
-            None => session.get_into(&root, key, None, None)?,
-        })
+        Ok(with_placed(DatabaseImpl::db_prefix(revision, db), key, |key| match imp.pending_for(db) {
+            Some(pending) => session.get_through(&root, pending, key, None),
+            None => session.get_into(&root, key, None, None),
+        })?)
     }
 
     /// The first row whose key is `>= key`, if that key is at least
@@ -2761,18 +3087,22 @@ impl Database {
             return Ok(found.and_then(|r| matched(true, r.key, r.value, key, match_key_size)));
         }
         let root = imp.db_root(revision, db);
+        let prefix = DatabaseImpl::db_prefix(revision, db);
         let (mut k, mut v) = (Vec::new(), Vec::new());
-        let found = match imp.pending_for(db) {
-            Some(pending) => session.get_greater_equal_through(
-                &root,
-                pending,
-                key,
-                Some(&mut k),
-                Some(&mut v),
-            )?,
-            None => session.get_greater_equal(&root, key, Some(&mut k), Some(&mut v), None)?,
-        };
-        Ok(matched(found, k, v, key, match_key_size))
+        // (under a prefix the row must be the database's: its byte is one
+        // more that has to agree)
+        with_placed(prefix, key, |key| {
+            let found = match imp.pending_for(db) {
+                Some(pending) => {
+                    session.get_greater_equal_through(&root, pending, key, Some(&mut k), Some(&mut v))?
+                }
+                None => session.get_greater_equal(&root, key, Some(&mut k), Some(&mut v), None)?,
+            };
+            Ok(unplaced(
+                prefix,
+                matched(found, k, v, key, match_key_size + usize::from(prefix.is_some())),
+            ))
+        })
     }
 
     /// The last row whose key is `< key`, under the same condition.
@@ -2792,14 +3122,20 @@ impl Database {
             return Ok(found.and_then(|r| matched(true, r.key, r.value, key, match_key_size)));
         }
         let root = imp.db_root(revision, db);
+        let prefix = DatabaseImpl::db_prefix(revision, db);
         let (mut k, mut v) = (Vec::new(), Vec::new());
-        let found = match imp.pending_for(db) {
-            Some(pending) => {
-                session.get_less_than_through(&root, pending, key, Some(&mut k), Some(&mut v))?
-            }
-            None => session.get_less_than(&root, key, Some(&mut k), Some(&mut v), None)?,
-        };
-        Ok(matched(found, k, v, key, match_key_size))
+        with_placed(prefix, key, |key| {
+            let found = match imp.pending_for(db) {
+                Some(pending) => {
+                    session.get_less_than_through(&root, pending, key, Some(&mut k), Some(&mut v))?
+                }
+                None => session.get_less_than(&root, key, Some(&mut k), Some(&mut v), None)?,
+            };
+            Ok(unplaced(
+                prefix,
+                matched(found, k, v, key, match_key_size + usize::from(prefix.is_some())),
+            ))
+        })
     }
 
     /// The last row whose key starts with `key`.
@@ -2813,14 +3149,17 @@ impl Database {
             return imp.memory_seek(db, key, Seek::Max);
         }
         let root = imp.db_root(revision, db);
+        let prefix = DatabaseImpl::db_prefix(revision, db);
         let (mut k, mut v) = (Vec::new(), Vec::new());
-        let found = match imp.pending_for(db) {
-            Some(pending) => {
-                session.get_max_through(&root, pending, key, Some(&mut k), Some(&mut v))?
-            }
-            None => session.get_max(&root, key, Some(&mut k), Some(&mut v), None)?,
-        };
-        Ok(found.then_some(KvResult { key: k, value: v }))
+        with_placed(prefix, key, |key| {
+            let found = match imp.pending_for(db) {
+                Some(pending) => {
+                    session.get_max_through(&root, pending, key, Some(&mut k), Some(&mut v))?
+                }
+                None => session.get_max(&root, key, Some(&mut k), Some(&mut v), None)?,
+            };
+            Ok(unplaced(prefix, found.then_some(KvResult { key: k, value: v })))
+        })
     }
 
     /// C++ `kvPut(db, key, value)`: the key in key encoding, the value in
@@ -2859,7 +3198,8 @@ impl Database {
         Ok(self.kv_get(db, key)?.unwrap_or_default())
     }
 
-    /// From now on a write that leaves one chain database with more than
+    /// From now on a write that leaves one tree of the chain's state (the
+    /// objective databases together; the event index) with more than
     /// `limit` bytes of changes kept aside in this session fails
     /// ([`CHANGE_LIMIT_EXCEEDED`]). `None`: no limit (a block). What a
     /// speculative run is given ([`SPECULATIVE_CHANGE_LIMIT`]): its changes

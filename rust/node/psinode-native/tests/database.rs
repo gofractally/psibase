@@ -767,7 +767,10 @@ fn temporary_databases_clean_up_after_themselves() {
 }
 
 #[test]
-fn prev_auth_services_holds_a_whole_native_tree() {
+fn prev_auth_services_are_rows_of_the_light_tree() {
+    // v2 layout: `prevAuthServices` (DbId 5) has no tree of its own. It is
+    // the rows under `01` of the block's light tree; setting it copies the
+    // `native` rows of the revision given.
     let scratch = Scratch::new("prev-auth");
     let shared =
         SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
@@ -794,16 +797,24 @@ fn prev_auth_services_holds_a_whole_native_tree() {
     }
     assert_eq!(value_at(&db, DbId::PrevAuthServices, b"code"), b"one");
     assert_eq!(value_at(&db, DbId::Native, b"code"), b"two");
-    // a write kept aside for it would not be seen by get_prev_auth_services
+    // the rows are a copy: nothing else of the state is in them
+    db.kv_put_raw(DbId::Service, b"code", b"service").unwrap();
+    assert_eq!(scan(&db, DbId::PrevAuthServices).len(), 1);
+    // a write to DbId 5 is a write of those rows, and is seen
     db.kv_put_raw(DbId::PrevAuthServices, b"x", b"y").unwrap();
-    assert_eq!(
-        message(db.get_prev_auth_services()),
-        "prevAuthServices has pending changes"
-    );
-    assert_eq!(
-        message(db.set_prev_auth_services(None)),
-        "prevAuthServices has pending changes"
-    );
+    {
+        let prev = db.get_prev_auth_services().unwrap().expect("set");
+        let reader = Database::new(shared.clone(), prev);
+        let _read = reader.start_read().unwrap();
+        assert_eq!(value_at(&reader, DbId::Native, b"x"), b"y");
+        assert_eq!(value_at(&reader, DbId::Native, b"code"), b"one");
+        assert_eq!(scan(&reader, DbId::Native).len(), 2);
+    }
+    assert_eq!(value_at(&db, DbId::Native, b"x"), b"<missing>");
+    db.set_prev_auth_services(None).unwrap();
+    assert!(db.get_prev_auth_services().unwrap().is_none());
+    assert_eq!(value_at(&db, DbId::PrevAuthServices, b"x"), b"<missing>");
+    assert_eq!(value_at(&db, DbId::PrevAuthServices, b"code"), b"<missing>");
     drop(session);
 
     let session = db.start_write(writer.clone()).unwrap();

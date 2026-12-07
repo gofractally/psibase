@@ -73,6 +73,32 @@ fn check_file(path: &Path, totals: &mut Totals) {
                 .insert(row.key.clone(), row.value.clone());
         }
     }
+    // A reduced file lacks rows, and may lack the code of the auth services
+    // its status row names. The block's light tree holds a copy of that code
+    // (v2 layout), so a state cannot be stored without it: rows with no code
+    // stand in for the ones that are missing.
+    if reduced {
+        let native = model.entry(DbId::Native as u32).or_default();
+        let status = native
+            .get(&psio::to_key(&psibase::status_key()))
+            .and_then(|bytes| psio::from_pssz::<StatusRow>(bytes).ok());
+        if let Some(status) = status {
+            let newest = match &status.consensus.next {
+                Some(next) => &next.consensus,
+                None => &status.consensus.current,
+            };
+            for key in psibase::get_code_keys(&newest.services) {
+                native.entry(psio::to_key(&key)).or_insert_with(|| {
+                    psio::to_pssz(&psibase::CodeByHashRow {
+                        codeHash: key.2,
+                        vmType: key.3,
+                        vmVersion: key.4,
+                        code: Vec::new(),
+                    })
+                });
+            }
+        }
+    }
     let rows: u64 = model.values().map(|m| m.len() as u64).sum();
     let empty = Map::new();
     let of = |db: DbId| model.get(&(db as u32)).unwrap_or(&empty);

@@ -1719,7 +1719,9 @@ impl ForkDb {
         let result: Result<BlockHeaderState> = match &self.test_executor {
             Some(executor) => executor(&prev_state, &stored.block).map(|revision| {
                 let mut state = state.clone();
-                state.revision = Some(revision);
+                // (a state a test made, of this block from here on: the
+                // head's key names the block)
+                state.revision = Some(revision.for_block(id));
                 state
             }),
             None => execute_block_state(
@@ -1797,14 +1799,13 @@ impl ForkDb {
     /// node's hub the events that waited for that.
     fn publish_unstored(&mut self, id: &Checksum256, events: &mut Vec<(Checksum256, Vec<crate::block_context::EmittedEvent>)>) -> ForkResult<()> {
         let revision = self.states[id].revision.clone().expect("executed");
-        if self.unstored.remove(id) {
-            self.system_context
-                .shared_database
-                .write_revision(&self.writer, id, &revision)?;
-        }
+        // The entry is stored with the head's move, in one publication of
+        // the fork database (`SharedDatabase::set_head`): the head never
+        // names a block without one.
         self.system_context
             .shared_database
             .set_head(&self.writer, revision)?;
+        self.unstored.remove(id);
         for (id, events) in events.drain(..) {
             self.executed_ui_events = Some((id, events));
             self.publish_ui_events(&id);
@@ -2750,6 +2751,9 @@ impl ForkDb {
                 bc.current.borrow().header.previous == *head.block_id(),
                 "the pending block does not follow the head block",
             )?;
+            // The block's entry is stored with the head's move, in one
+            // publication of the fork database (`SharedDatabase::set_head`).
+            bc.store_revision.set(false);
             let (revision, id) =
                 bc.write_revision(&self.prover, &claim, Some(&head.get_next_auth_revision()?))?;
             self.system_context

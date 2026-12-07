@@ -71,7 +71,9 @@ fn status(previous: Checksum256, id: Checksum256) -> StatusRow {
 }
 
 impl Model {
-    /// `SharedDatabase::removeRevisions` on maps.
+    /// `SharedDatabase::removeRevisions` on maps. The head's entry stays
+    /// whatever the rules say (v2 layout: the head is the entry the head's
+    /// key names, not a copy of its own).
     fn remove_revisions(&mut self, irreversible: &Checksum256) {
         let ids: Vec<Checksum256> = self.revisions.keys().copied().collect();
         let mut has_irreversible = false;
@@ -83,13 +85,15 @@ impl Model {
             }
             if id == irreversible {
                 has_irreversible = true;
-            } else if !self.local[1].contains_key(&psio::to_key(&psibase::snapshot_key(id))) {
+            } else if *id != self.head_id
+                && !self.local[1].contains_key(&psio::to_key(&psibase::snapshot_key(id)))
+            {
                 self.revisions.remove(id);
             }
         }
         if has_irreversible {
             for id in &ids[rest..] {
-                if !self.revisions.contains_key(&self.parents[id]) {
+                if *id != self.head_id && !self.revisions.contains_key(&self.parents[id]) {
                     self.revisions.remove(id);
                 }
             }

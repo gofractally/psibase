@@ -1142,9 +1142,8 @@ fn durability_levels() {
 
 /// Only the publication of the top root (a block's commit) waits for the
 /// device, in a store of any sync mode: the node-local root, the cache root
-/// and an owned writer's root are published in the engine's transaction on
-/// each and committed with sync `none`, as is the top root when the head
-/// does not move (the owner's rule, 2026-12-06;
+/// and the head cache are published in the engine's transaction on each and
+/// committed with sync `none`, as is the top root when the head does not move (the owner's rule, 2026-12-06;
 /// gofractally/psibase#2432 for what that leaves open after a power loss).
 #[test]
 fn only_the_top_root_is_flushed() {
@@ -1175,10 +1174,13 @@ fn only_the_top_root_is_flushed() {
             changes.put(b"index/1", b"one").unwrap();
             let mut tree = SharedRoot::null();
             owned.apply(&mut tree, &changes).unwrap();
-            assert_eq!(db.commit_flushes(), start, "{name}: an owned writer's root");
+            assert_eq!(db.commit_flushes(), start, "{name}: an owned writer's tree");
 
-            // A publication of the top root that does not move the head (a
-            // block's entry, pruning).
+            // The head cache, and a publication of the top root that does
+            // not move the head (a block's entry, pruning).
+            w.set_head_cache(&tree).unwrap();
+            assert_eq!(db.commit_flushes(), start, "{name}: the head cache");
+            assert_eq!(get(&w, &w.get_head_cache().unwrap(), b"index/1"), b"one");
             let mut top = w.get_top_root();
             put(&w, &mut top, b"entry", b"block");
             w.set_top_root_unflushed(top).unwrap();
@@ -1198,6 +1200,7 @@ fn only_the_top_root_is_flushed() {
         assert_eq!(get(&w, &w.get_local_root(), b"node"), b"local");
         assert_eq!(get(&w, &w.get_top_root(), b"head"), b"block");
         assert_eq!(get(&w, &w.get_top_root(), b"entry"), b"block");
+        assert_eq!(get(&w, &w.get_head_cache().unwrap(), b"index/1"), b"one");
         assert_eq!(db.get_cache_root().get(b"module").unwrap().as_deref(), Some(&b"code"[..]));
     }
 }

@@ -791,8 +791,10 @@ impl BlockContext {
             } else if !status.consensus.current.services.is_empty()
                 && self.db.get_prev_auth_services()?.is_none()
             {
-                self.db
-                    .set_prev_auth_services(Some(&self.db.get_base_revision()))?;
+                // What the previous block's light tree holds for its newest
+                // consensus, which had no successor yet: these producers'.
+                let base = self.db.get_base_auth_services()?;
+                self.db.set_prev_auth_services(base.as_ref())?;
             }
         } else {
             check(
@@ -875,7 +877,7 @@ impl BlockContext {
         if self.store_revision.get() {
             Ok((session.write_revision(&block_id)?, block_id))
         } else {
-            Ok((session.finish_revision()?, block_id))
+            Ok((session.finish_revision(&block_id)?, block_id))
         }
     }
 

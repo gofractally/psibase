@@ -55,7 +55,7 @@ pub use psitri_storage::{
     OpenMode, OwnedWriter, ReadSession, Result, SharedRoot, StoreSizes, UsageInfo, WriteSession,
     wait_unlocked,
     CACHE_ROOT_INDEX, COUNT_KEY, FORMAT_FILE, IDENTITY, IDENTITY_KEY, INIT_FILE, LOCAL_ROOT_INDEX,
-    MAX_ROOT_LIST, OWNED_ROOT_INDEX, TOP_ROOT_INDEX,
+    MAX_ROOT_LIST, HEAD_CACHE_ROOT_INDEX, TOP_ROOT_INDEX,
 };
 
 // What crosses threads, checked by the compiler.
