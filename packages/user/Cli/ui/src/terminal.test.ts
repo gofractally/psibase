@@ -139,6 +139,9 @@ describe("the landing page's own terminal view in the web terminal", () => {
         // The head moves: the plugin's event, as JSON, reaches the view packed.
         t.take(t.shell.input({ t: "event", app: "www", name: "head_changed", text: JSON.stringify({ block: 1235, live: true }) }));
         expect(t.screen.text()).toContain("block #1235");
+        // And clpsi's own bar says the head too, once the supervisor says the plugin is live.
+        t.take(t.shell.input({ t: "state", app: "www", kind: "live", text: "", user: "alice" }));
+        expect(t.screen.text().split("\n")[0]).toMatch(/● live #1235 *$/);
         // "1" opens the wallet: the page is asked for its modules; until then the frame says so.
         t.take(t.shell.input({ t: "key", code: "1" }));
         expect(t.next("load").app).toBe("tokens");

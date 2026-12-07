@@ -105,6 +105,8 @@ pub struct Shell {
     /// What the supervisor's frame says of each app's plugin: (status, reason).
     states: HashMap<String, (String, String)>,
     notice: String,
+    /// The chain's head, as the landing page's plugin last said it (see `event`).
+    head: Option<u32>,
     esc_idle: u8,
     home_selected: usize,
     asked: HashMap<u32, Asked>,
@@ -149,6 +151,7 @@ impl Shell {
             hints: HashMap::new(),
             states: HashMap::new(),
             notice: String::new(),
+            head: None,
             esc_idle: 0,
             home_selected: 0,
             asked: HashMap::new(),
@@ -402,6 +405,15 @@ impl Shell {
             }
             None => return,
         };
+        // THE HEAD, for the title bar. clpsi reads it from its own event
+        // socket; a page has none (the supervisor holds the one socket), so
+        // this client takes it from the one plugin that says it to its
+        // views: the landing page's (`www`: `head_changed(block, live)`).
+        if app == LANDING && name == "head_changed" {
+            if let Ok((block, live)) = psio::from_pssz::<(u32, bool)>(&body) {
+                self.head = Some(block).filter(|block| live && *block > 0);
+            }
+        }
         // What an app in the background says the user would want to know.
         if name == "notice" && self.front.as_deref() != Some(app) {
             if let Ok((text,)) = psio::from_pssz::<(String,)>(&body) {
@@ -801,7 +813,7 @@ impl Shell {
             user: &self.user,
             network: &self.network,
             connection: &connection,
-            block: None,
+            block: self.head,
             hint,
             notice: &self.notice,
             presenting: None,
@@ -999,6 +1011,8 @@ mod tests {
         shell.key(&mut io, key("F1"));
         shell.event(&mut io, "shop", "notice", r#"{"text":"bob bought tea"}"#);
         assert!(shell.grid().to_text().lines().next().unwrap().contains("✉ shop: bob bought tea"));
+        // The landing page's plugin says the head: the bar shows it, as clpsi's does.
+        assert!(!shell.grid().to_text().lines().next().unwrap().contains('#'));
         // An event the schema does not know is not delivered.
         shell.event(&mut io, "shop", "invented", "{}");
         assert!(io.heard(shop, "invented").is_empty());

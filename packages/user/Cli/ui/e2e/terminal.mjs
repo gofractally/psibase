@@ -152,11 +152,16 @@ await step(p, "Resources (vserver): the account's fuel, what the network charges
     return `${text.split("\n").find((l) => /Fuel /.test(l))?.trim()} ; ${after.split("\n").find((l) => /Filled|Nothing to fill/.test(l))?.trim()} ; rows of charges: ${charged.split("\n").filter((l) => /^\s+#\d+/.test(l)).length}`;
 });
 
-await step(p, "Profile: the account's profile, and its name saved from the terminal", async () => {
-    const text = await open("profiles", (t) => /profile/i.test(t));
+await step(p, "Profile: the account's profile, and a display name saved from the terminal (a signed transaction)", async () => {
+    await open("profiles", (t) => t.includes("Your profile") && t.includes(`Account        ${NAME}`));
     check(sha(onSite("profiles", "cli.view.wasm")) === (await page.evaluate(() => window.__cli.views.profiles)), "the view is not the site's file");
+    await key("e");
+    await until("Tab the other field", "the form's keys on the status bar");
+    await type("Web Terminal");
+    await key("Enter");
+    const text = await until((t) => /Saved {2}· {2}transaction/.test(t) && /Display name {3}Web Terminal/.test(t), "the saved name", 90000);
     await snap(p, "profile");
-    return text.split("\n").slice(1, 4).map((l) => l.trim()).filter(Boolean).join(" / ");
+    return text.split("\n").find((l) => /Display name/.test(l))?.trim().replace(/\s+/g, " ");
 });
 
 await step(p, "Files (ipfs): a file from the browser's own chooser is uploaded, listed, and unpinned", async () => {
@@ -173,7 +178,13 @@ await step(p, "Files (ipfs): a file from the browser's own chooser is uploaded, 
     await key("Enter");
     const listed = await until((t) => /hello\.txt/.test(t) && !/reading|ready /.test(t) && /stored|560 B|hello\.txt +\d/.test(t), "the file in the list", 120000);
     await snap(p, "files-uploaded");
-    return listed.split("\n").find((l) => /hello\.txt/.test(l))?.trim().replace(/\s+/g, " ");
+    const row = listed.split("\n").find((l) => /hello\.txt/.test(l))?.trim().replace(/\s+/g, " ");
+    // Unpin it: what comes back is said first, then it leaves the list.
+    await key("x");
+    await until("u: unpin", "what unpinning gives back", 60000);
+    await key("u");
+    await until(/"hello\.txt" left your files/, "the file gone from the list", 120000);
+    return `${row} ; then unpinned`;
 });
 
 await step(p, "an app with no view for a terminal is said to have none: no silent fallback", async () => {
