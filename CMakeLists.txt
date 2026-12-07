@@ -469,7 +469,7 @@ ExternalProject_Add(SupervisorWasm
 # Each app's `/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs Contacts:contacts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -483,12 +483,61 @@ foreach(APP_TUPLE ${CLIENT_PLUGIN_APPS})
     list(APPEND CLIENT_PLUGIN_FILES ${CLIENT_PLUGIN_FILE})
     set(ClientPlugin_FILE_${APP_CRATE} ${CLIENT_PLUGIN_FILE})
 endforeach()
+# The contacts app's terminal view, `/cli.view.wasm`: a view has no chain
+# crate in it, so it is a plain wasm32-unknown-unknown module. It is put
+# beside the app's client plugin, where the Contacts package takes its
+# site's files from.
+set(CONTACTS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Contacts/client-plugin/dist/cli.view.wasm)
+# The landing page's client plugin and terminal view (`www`'s
+# `/client-plugin.wasm` and `/cli.view.wasm`): neither has a chain crate in
+# it, so both are plain wasm32-unknown-unknown modules. The Www package
+# takes them from Www/client-plugin/dist (gofractally/psibase#2438: the
+# page's apps section is a view of the plugin).
+set(WWW_CLIENT_DIST ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/client-plugin/dist)
+set(WWW_CLIENT_PLUGIN_FILE ${WWW_CLIENT_DIST}/client-plugin.wasm)
+set(WWW_CLI_VIEW_FILE ${WWW_CLIENT_DIST}/cli.view.wasm)
+# The file store's terminal view (`/cli.view.wasm`, packages/user/Ipfs/cli-view):
+# no chain crate in it, so no WASI. It goes beside the app's client plugin,
+# in the directory its package takes its site's files from.
+set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plugin/dist/cli.view.wasm)
+# The terminal views of the wallet, the symbols and the profile
+# (`/cli.view.wasm` of tokens, symbol and profiles): what clpsi runs from
+# each app's site, and what the web terminal (`cli`, below) runs, the same
+# file. Each goes beside its app's client plugin
+# (gofractally/psibase#2439).
+set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles)
+set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
+set(CLI_VIEW_COPIES "")
+set(CLI_VIEW_FILES "")
+foreach(APP_TUPLE ${CLI_VIEW_APPS})
+    string(REGEX REPLACE "^([^:]+):([^:]+)$" \\1 APP_DIR ${APP_TUPLE})
+    string(REGEX REPLACE "^([^:]+):([^:]+)$" \\2 APP_CRATE ${APP_TUPLE})
+    set(CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${APP_DIR}/client-plugin/dist/cli.view.wasm)
+    list(APPEND CLI_VIEW_BUILD -p ${APP_CRATE}-cli-view)
+    list(APPEND CLI_VIEW_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/${APP_CRATE}_cli_view.wasm ${CLI_VIEW_FILE})
+    list(APPEND CLI_VIEW_FILES ${CLI_VIEW_FILE})
+endforeach()
+# The web terminal's shell, `cli`'s `/cli-host.wasm` (packages/user/Cli/host):
+# clpsi's screen code and its navigation, for the page.
+set(CLI_HOST_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist/cli-host.wasm)
 ExternalProject_Add(ClientPlugins
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
     BUILD_COMMAND       ${CLIENT_PLUGIN_BUILD}
     ${CLIENT_PLUGIN_COPIES}
-    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p contacts-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/contacts_cli_view.wasm ${CONTACTS_CLI_VIEW_FILE}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p www-client-plugin -p www-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${WWW_CLIENT_DIST}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/www_client_plugin.wasm ${WWW_CLIENT_PLUGIN_FILE}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/www_cli_view.wasm ${WWW_CLI_VIEW_FILE}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ipfs-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/ipfs_cli_view.wasm ${IPFS_CLI_VIEW_FILE}
+    COMMAND             ${CLI_VIEW_BUILD} -p cli-host
+    ${CLI_VIEW_COPIES}
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/cli_host.wasm ${CLI_HOST_FILE}
+    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -504,7 +553,10 @@ ExternalProject_Add(VServerClientPlugin
     BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${VSERVER_CLIENT_PLUGIN_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${VSERVER_CLIENT_PLUGIN_DIR}/dist
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin/wasm32-unknown-unknown/release/vserver_client_plugin.wasm ${VSERVER_CLIENT_PLUGIN_FILE}
-    BUILD_BYPRODUCTS    ${VSERVER_CLIENT_PLUGIN_FILE}
+    # Its terminal view (`/cli.view.wasm`, ../cli-view: a workspace of its own), beside the plugin.
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${VSERVER_CLIENT_PLUGIN_DIR}/../cli-view/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin/wasm32-unknown-unknown/release/vserver_cli_view.wasm ${VSERVER_CLIENT_PLUGIN_DIR}/dist/cli.view.wasm
+    BUILD_BYPRODUCTS    ${VSERVER_CLIENT_PLUGIN_FILE} ${VSERVER_CLIENT_PLUGIN_DIR}/dist/cli.view.wasm
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -805,6 +857,16 @@ cargo_psibase_package(
     DEPENDS ${Profiles_js_DEP} ClientPlugins
 )
 
+# The contacts app (gofractally/psibase#2436): its page (a view of its
+# client plugin, as packages/user/Contacts/ui/MOCK.md draws it), its client
+# plugin and its terminal view, served from the account `contacts`.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Contacts.psi
+    PATH packages/user/Contacts
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Contacts_js_DEP} ClientPlugins
+)
+
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Provider.psi
     PATH packages/user/Provider
@@ -830,6 +892,16 @@ cargo_psibase_package(
     PATH packages/user/Tokens
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Tokens_js_DEP} ClientPlugins
+)
+
+# The file store on chain (gofractally/psibase#2431): the `ipfs` service, its
+# query service, its client plugin and its terminal view (`/cli.view.wasm`,
+# gofractally/psibase#2430). In no default package set yet.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Ipfs.psi
+    PATH packages/user/Ipfs
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Ipfs_js_DEP} ClientPlugins
 )
 
 # The escrow demo over tokens (gofractally/psibase#2410).
@@ -1153,21 +1225,36 @@ psibase_package(
     DEPENDS wasm
 )
 
-# The network's home, served at www.<root>: static files only (no
-# service, no plugin). `www` is one of the reserved names; installing this
-# package takes the account over from ReservedNames (same installer). The
-# bare network name leads here (the http service's default front page) and
-# this package's postinstall sets the network's name in Branding.
-psibase_package(
+# The network's home, served at www.<root>: the page, its client plugin and
+# its terminal view, and the account's service, which answers the one query
+# the plugin makes (which apps are installed: gofractally/psibase#2438).
+# `www` is one of the reserved names; installing this package takes the
+# account over from ReservedNames (same installer). The bare network name
+# leads here (the http service's default front page) and this package's
+# postinstall sets the network's name in Branding.
+cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Www.psi
-    NAME Www
+    PATH packages/user/Www
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Www_js_DEP} ClientPlugins
+)
+
+# The web terminal, served at cli.<root> (gofractally/psibase#2439): clpsi
+# in a page. Static files only: the page, the terminal's library and
+# `/cli-host.wasm`. It is the network's own client, as Supervisor is, and
+# the supervisor's frame admits its origin by name
+# (packages/user/Supervisor/ui/src/host/shell.ts).
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/Cli.psi
+    NAME Cli
     VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "The network's home page: your installed apps, live"
-    SERVICE www
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/ui/dist/*  /
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
-    DEPENDS ${Www_js_DEP}
+    DESCRIPTION "The terminal in a page: every app's terminal view, as clpsi shows it"
+    SERVICE cli
+        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/ui/dist/*  /
+        DATA ${CLI_HOST_FILE} /cli-host.wasm
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/postinstall.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)"
+    DEPENDS ${Cli_js_DEP} ClientPlugins ${CLI_HOST_FILE}
 )
 
 # The key vault, served at vault.<root> (gofractally/psibase#2334): the
@@ -1733,9 +1820,12 @@ psibase_package(
     NAME DevDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with development-only apps, insecure authentication, and no governance."
-    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
-                    Docs DiffAdjust Evaluations Events Explorer Host HostLoginPrompt HttpServer Identity Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Genesis
+    # The apps the landing page shows someone signed in (gofractally/psibase#2438)
+    # are here and in no production set: Ipfs (Files), Favor, Exchange,
+    # Contacts, Profiles.
+    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config Contacts CpuLimit Credentials Db
+                    Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Genesis
 )
 
 psibase_package(
@@ -1745,7 +1835,7 @@ psibase_package(
     DESCRIPTION "Network initializes with production-ready apps, secure authentication, and no governance."
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Host HostLoginPrompt HttpServer Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Genesis
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Genesis
 )
 
 psibase_package(
@@ -1755,7 +1845,7 @@ psibase_package(
     DESCRIPTION "Network initializes with production-ready apps and a single-provider private system token."
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
                     Docs DiffAdjust Events Explorer Host HostLoginPrompt HttpServer Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www SingleProd
+                    Sites SetCode StagedTx Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli SingleProd
 )
 
 psibase_package(
@@ -1823,9 +1913,9 @@ function(write_package_index target dir reserve)
 endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
-    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Vault BtcWallet Config
+    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
+    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -1863,11 +1953,13 @@ install(
           ${SERVICE_DIR}/Exchange.psi
           ${SERVICE_DIR}/Explorer.psi
           ${SERVICE_DIR}/Tokens.psi
+          ${SERVICE_DIR}/Ipfs.psi
           ${SERVICE_DIR}/Escrow.psi
           ${SERVICE_DIR}/Host.psi
           ${SERVICE_DIR}/HostLoginPrompt.psi
           ${SERVICE_DIR}/HttpServer.psi
           ${SERVICE_DIR}/Www.psi
+          ${SERVICE_DIR}/Cli.psi
           ${SERVICE_DIR}/Vault.psi
           ${SERVICE_DIR}/BtcWallet.psi
           ${SERVICE_DIR}/Identity.psi
@@ -1882,6 +1974,7 @@ install(
           ${SERVICE_DIR}/Permissions.psi
           ${SERVICE_DIR}/Producers.psi
           ${SERVICE_DIR}/Profiles.psi
+          ${SERVICE_DIR}/Contacts.psi
           ${SERVICE_DIR}/Registry.psi
           ${SERVICE_DIR}/ReservedNames.psi
           ${SERVICE_DIR}/SetCode.psi

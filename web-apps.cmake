@@ -51,8 +51,11 @@ set(UI_PROJECTS
     user/Evaluations/ui:Evaluations_js
     user/Tokens/ui:Tokens_js
     user/Escrow/ui:Escrow_js
+    user/Ipfs/ui:Ipfs_js
+    user/Contacts/ui:Contacts_js
     user/Profiles/ui:Profiles_js
     user/Www/ui:Www_js
+    user/Cli/ui:Cli_js
     user/Vault/ui:Vault_js
     user/BtcWallet/ui:BtcWallet_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js

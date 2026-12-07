@@ -1,0 +1,164 @@
+{
+  "parameters": "UnixFS directory, dag-pb, CIDv1, sha2-256, base32 lower case; files as in vectors.json",
+  "kubo": "0.43.2",
+  "importer": "17.1.1",
+  "pattern": "byte i = (i * 2654435761 mod 2^32) >> 24",
+  "repeat": "count files f000000… of 1 byte, and one file of 1 byte whose name is `last` times z",
+  "folders": [
+    {
+      "name": "empty",
+      "files": [],
+      "folders": [],
+      "cid": "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354",
+      "block": "0a020801"
+    },
+    {
+      "name": "one file",
+      "files": [
+        [
+          "hello.txt",
+          12
+        ]
+      ],
+      "folders": [],
+      "cid": "bafybeicy6fdmgkwwlqoyjakzmlqolrtuby23zm6olyrp5ajj5nny4vueea",
+      "block": "12330a24015512201c5239a55d378c93f727beee5a5ae494ec0b16b0e6af73d4f7172d7f5c691cee120968656c6c6f2e747874180c0a020801"
+    },
+    {
+      "name": "names that need care in sorting: case, dots, spaces, non-ASCII",
+      "files": [
+        [
+          "B.txt",
+          1
+        ],
+        [
+          "a.txt",
+          2
+        ],
+        [
+          "a.b",
+          3
+        ],
+        [
+          "a-b",
+          4
+        ],
+        [
+          "a",
+          5
+        ],
+        [
+          "ab",
+          6
+        ],
+        [
+          "Z",
+          7
+        ],
+        [
+          "_x",
+          8
+        ],
+        [
+          ".hidden",
+          9
+        ],
+        [
+          "a b",
+          10
+        ],
+        [
+          "é.txt",
+          11
+        ],
+        [
+          "ü",
+          12
+        ],
+        [
+          "日本.txt",
+          13
+        ],
+        [
+          "~",
+          14
+        ],
+        [
+          "C",
+          15
+        ],
+        [
+          "a.",
+          16
+        ],
+        [
+          "a0",
+          17
+        ],
+        [
+          "😀",
+          18
+        ]
+      ],
+      "folders": [],
+      "cid": "bafybeianyyinrfwzyjkt4jjpmxxlmz7ak6gcooem7vhcpqssdxo46qn7gm",
+      "block": "12310a2401551220a1511d5a16632fad1b0c8f5c72c0e46fe0c3808caf4289bdae7dc6355d1a85ba12072e68696464656e1809122f0a24015512206e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d1205422e7478741801122b0a240155122012f16dc93a58cae9e6916b8bda2493698fe0426cf4f7b02eea54bdff821e5253120143180f122b0a240155122084befd231278e2e86d0ba779379254ee107481e9ec8a39288afbff62e6ecf93c12015a1807122c0a2401551220fc3d635f7bcd89d4258c699355227c57abb24f2b781cba9641030abb1d25b97b12025f781808122b0a240155122016b1bff42ae6a3b4cf47df4bb14a2659d0ff87c341821c539d89eacfcb3c21d01201611805122d0a240155122056ec9eae762e25e71bae6324c2843868c4f9b69d22a63904767772591810fe761203612062180a122d0a2401551220bc2df815a51b2bfdda54ab3146779135ee4150a1c5fe6095f85029300c75ace01203612d621804122c0a240155122066f7ae01b78f73b461abc2501dc7e4db8be25cc50b37d64b6b44cc829613c51a1202612e1810122d0a2401551220c3623df2fb150e8acc6f7c8031751588a1f79ca0b6bfb35af1f9f46d042425931203612e621803122f0a240155122058fe7f64eb18129d249a9079a86ac69522137605d4ba96d8713fd2d8a0affc9e1205612e7478741802122c0a2401551220cfbb3583a873cb686ee3ae8d6f0d3faf497bdfe7cca3ffb09bb7952226e0da53120261301811122c0a240155122069211ecadf24589271ecdf85dc7fe7dda678d8c94d28bbef3f35144dc49bd941120261621806122b0a2401551220bcd63c416207ca596acc533d3584d35b188dbd2cfc24fbfd53b4d51d204534e312017e180e12300a240155122084ca26fe76ba725bef9aa3a5fcf2cce2d9f7353aca0fc11fb4e78f6095aee6071206c3a92e747874180b122c0a24015512201c5239a55d378c93f727beee5a5ae494ec0b16b0e6af73d4f7172d7f5c691cee1202c3bc180c12340a2401551220b36482b38a98974f63ff4faadbb5e9d514e76df2a4e72872f1ba669afb20a18a120ae697a5e69cac2e747874180d122e0a2401551220ed9923bbb7502b4485a7c2af285c445697a562993d6029be1f77bd61a51a46f81204f09f988018120a020801"
+    },
+    {
+      "name": "nested folders, an empty one, and a file of two chunks",
+      "files": [
+        [
+          "index.html",
+          9
+        ],
+        [
+          "app.js",
+          1000
+        ],
+        [
+          "css/a.css",
+          3
+        ],
+        [
+          "css/deep/b.css",
+          4
+        ],
+        [
+          "big.bin",
+          1048577
+        ],
+        [
+          "img/dot.gif",
+          3
+        ],
+        [
+          "img/none.txt",
+          0
+        ]
+      ],
+      "folders": [
+        "empty",
+        "css/none"
+      ],
+      "cid": "bafybeia4l6usam3cxusonaix7aizopji5feikqkpj6iwe2xinwkodpf2ey",
+      "block": "12310a24015512201fc5d253afbcfa513e578376426755539827de93ebb93944a6966de00daa8c2b12066170702e6a7318e80712330a240170122040cc1e7324bc37205e4957c8e2fe438632023e928de6fc76c4bf4166dae38f1912076269672e62696e18e98040122e0a240170122064f1859ed8377aa5c15dba939d931868bffd182856ccda9538c13b891532d8a1120363737318d501122f0a240170122059948439065f29619ef41280cbb932be52c56d99c5966b65e0111239f098bbef1205656d7074791804122d0a2401701220257ab1ffa2dac60b08aba4f546c365c2111f90306f1aae715164010a0d415e7c1203696d67186e12340a2401551220a1511d5a16632fad1b0c8f5c72c0e46fe0c3808caf4289bdae7dc6355d1a85ba120a696e6465782e68746d6c18090a020801"
+    },
+    {
+      "name": "at the bound: 6095 entries of 43 and one of 59: 262,144",
+      "repeat": {
+        "count": 6095,
+        "last": 23
+      },
+      "cid": "bafybeib5narefzemx6aijdrchs52cnftw7lb4yhmr4qqqradmdkx3pxkdi"
+    },
+    {
+      "name": "one byte over the bound: the tools make a sharded directory",
+      "repeat": {
+        "count": 6095,
+        "last": 24
+      },
+      "refused": true,
+      "cid": "bafybeifdckqzty54ygvkuwjltszwl5m22chpgvs42euakkls7jjackv54q"
+    }
+  ]
+}

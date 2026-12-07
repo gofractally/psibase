@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import {
+    House,
     KeyRound,
     LogIn,
     LogOut,
@@ -50,6 +51,7 @@ interface Props {
  * The contents of the account menu, the same in every app:
  *
  *   who is signed in
+ *   Network home                        (the way back to `www`)
  *   Profile · Accounts & keys
  *   (the app's own items)
  *   Theme
@@ -112,6 +114,16 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                 </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
+
+            {/* The way back to the network's front page, from every app
+                that has this menu (gofractally/psibase#2438): a link, so
+                it can be opened in another tab. */}
+            <DropdownMenuItem asChild>
+                <a href={account.links.home()} data-home-link>
+                    <House />
+                    Network home
+                </a>
+            </DropdownMenuItem>
 
             {user && (
                 <>

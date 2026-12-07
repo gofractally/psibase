@@ -171,6 +171,10 @@ pub struct App {
     /// The home's session was changed by another process: what it is now,
     /// how this terminal goes on, and since when this is shown.
     moved: Option<(String, String, Instant)>,
+    /// The client's own chooser of files, while a plugin's request for
+    /// the user's files is the question open here (its number, and the
+    /// chooser). See [`crate::files`].
+    chooser: Option<(u64, crate::files::Picker)>,
 }
 
 impl App {
@@ -211,6 +215,7 @@ impl App {
             esc_idle: 0,
             key_replaced_shown: false,
             moved: None,
+            chooser: None,
         }
     }
 
@@ -399,8 +404,46 @@ impl App {
             .on(&self.network, &driver.chain)
     }
 
+    /// The chooser of files is there exactly while a request for the
+    /// user's files is the question open on this terminal.
+    fn sync_chooser(&mut self, driver: &Driver) {
+        use crate::driver::QuestionKind;
+        use crate::files::{Mode, Picker};
+        let Some(question) = driver.question(self.seat).filter(|question| question.is_chooser()) else {
+            self.chooser = None;
+            return;
+        };
+        if self.chooser.as_ref().is_some_and(|(call, _)| *call == question.call()) {
+            return;
+        }
+        let start = driver.term(self.seat).cwd.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+        let picker = match &question.kind {
+            QuestionKind::Pick { options, .. } => Picker::new(Mode::Open { files: options.files, folders: options.folders, multiple: options.multiple }, &options.title, &start, ""),
+            QuestionKind::Save { name, .. } => Picker::new(Mode::Save, "", &start, name),
+            _ => return,
+        };
+        self.chooser = Some((question.call(), picker));
+    }
+
+    /// A key while the chooser of files is shown: it is the chooser's.
+    fn chooser_key(&mut self, driver: &mut Driver, key: &Key) {
+        self.sync_chooser(driver);
+        let Some((_, picker)) = self.chooser.as_mut() else { return };
+        let answer = match picker.key(key) {
+            crate::files::Step::Stay => return,
+            crate::files::Step::Cancel => Answer::Dismiss,
+            crate::files::Step::Done(paths) => Answer::Files(paths, picker.hidden),
+        };
+        // The next chooser of this terminal opens where this one was.
+        driver.terminal(self.seat).cwd = Some(picker.dir.clone());
+        self.chooser = None;
+        driver.answer(self.seat, answer);
+        self.settle(driver);
+    }
+
     pub fn settle(&mut self, driver: &mut Driver) {
         driver.settle();
+        self.sync_chooser(driver);
         for message in driver.heard(self.seat) {
             if message.in_reply_to.is_some() || message.method != "notice" {
                 continue;
@@ -649,6 +692,9 @@ impl App {
             }
             return;
         };
+        if question.is_chooser() {
+            return self.chooser_key(driver, &key);
+        }
         let choices = question.choices().len();
         let secret = question.is_secret();
         let answer = match key.code.as_str() {
@@ -727,6 +773,16 @@ impl App {
 
     pub fn mouse(&mut self, driver: &mut Driver, kind: &str, x: u16, y: u16) {
         if self.moved.is_some() {
+            return;
+        }
+        // The chooser of files declares its rows as a view does.
+        if let Some((_, picker)) = self.chooser.as_ref().filter(|_| driver.question(self.seat).is_some_and(|question| question.is_chooser())) {
+            let (vx, vy, cols, rows) = screen::view_region(self.size.0, self.size.1);
+            if kind == "down" && x >= vx && y >= vy && x < vx + cols && y < vy + rows {
+                if let Some(code) = picker.frame(cols, rows).hit_at(x - vx, y - vy).map(str::to_string) {
+                    self.chooser_key(driver, &Key { code, ctrl: false, alt: false });
+                }
+            }
             return;
         }
         if driver.question(self.seat).is_some() {
@@ -850,7 +906,15 @@ impl App {
             );
         }
         let home;
+        let chooser = self.chooser.as_ref().filter(|_| driver.question(self.seat).is_some_and(|question| question.is_chooser()));
         let (name, frame, hint) = match (&self.signin, &self.front) {
+            // The client's chooser of files, in the view's region.
+            _ if chooser.is_some() => {
+                let (_, picker) = chooser.unwrap();
+                let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                home = picker.frame(cols, rows);
+                ("your files", Some(&home), picker.hint())
+            }
             (Some(signin), _) => {
                 let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
                 home = signin.frame(cols, rows);
@@ -1212,4 +1276,82 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
         Some(outcome) => outcome,
         None => app.leave(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver::tests::{a_driver, answer_of, asks_host, the_view_asks};
+    use crate::views::tests::Fake;
+    use psibase_client_plugin::host;
+
+    fn press(app: &mut App, driver: &mut Driver, codes: &[&str]) {
+        for code in codes {
+            app.key(driver, Key { code: code.to_string(), ctrl: false, alt: false });
+        }
+    }
+
+    /// A plugin's request for the user's files brings up clpsi's OWN
+    /// chooser on the terminal whose view asked: in the view's region,
+    /// under a bar in clpsi's colour that names the app; every key goes
+    /// to it and none to the view; what is taken there is the answer.
+    #[test]
+    fn the_chooser_of_files_is_clpsis_own_screen_and_takes_every_key_until_it_is_answered() {
+        let (mut driver, plugin, home) = a_driver("tui-chooser", true);
+        let dir = std::fs::canonicalize(&home.0).unwrap().join("device");
+        std::fs::create_dir_all(dir.join("site")).unwrap();
+        std::fs::write(dir.join("a.txt"), b"abc").unwrap();
+        std::fs::write(dir.join("b.txt"), b"defg").unwrap();
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        // (The directory the terminal was started in: where its chooser opens.)
+        driver.terminal(1).cwd = Some(dir.clone());
+        let mut app = App::new(&mut driver, 1, true, Vec::new(), "psibase.test", (100, 20));
+        let view = Fake::default();
+        driver.open_view(1, "shop", Box::new(view.clone()));
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        let serving = the_view_asks(&mut driver, &plugin, &view, 1);
+        let options = host::PickOptions { title: "add to @alice".to_string(), multiple: true, files: true, folders: true };
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 20, "pick_files", &(options.clone(),));
+        app.settle(&mut driver);
+
+        let grid = app.grid(&driver);
+        let text = grid.to_text();
+        assert!(text.contains("Choose files of this computer   ·   add to @alice"), "{text}");
+        assert!(text.contains("[ ] site/") && text.contains("[ ] a.txt") && text.contains("3 B"), "{text}");
+        // The bar is clpsi's, in the colour no view can use, and names the app that asked.
+        let last = text.lines().last().unwrap();
+        assert!(last.contains("⚠ clpsi, for the app shop:") && last.contains("Space mark"), "{last}");
+        assert!(crate::screen::is_reserved(grid.at(3, 19).bg));
+        // No box of a question is drawn over it.
+        assert!(!text.contains("clpsi asks, for the app"));
+
+        // Keys are the chooser's: the view hears none of them.
+        let heard = view.got().len();
+        press(&mut app, &mut driver, &["b", ".", "t"]);
+        assert!(app.grid(&driver).to_text().contains("Filter  b.t"));
+        assert_eq!(view.got().len(), heard);
+        assert!(plugin.replies(20).is_empty());
+        // Enter takes the file the arrow is on: the plugin has a handle, and the view is back.
+        press(&mut app, &mut driver, &["Enter"]);
+        let picked: Vec<host::Picked> = answer_of(&plugin, 20);
+        assert_eq!(picked.iter().map(|p| (p.path.as_str(), p.size)).collect::<Vec<_>>(), [("b.txt", 4)]);
+        assert!(driver.question(1).is_none() && !app.grid(&driver).to_text().contains("Choose files"));
+
+        // The next chooser opens where the last one was left; Esc there: nothing is chosen.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 21, "pick_files", &(options,));
+        app.settle(&mut driver);
+        press(&mut app, &mut driver, &["Down", "Right"]);
+        assert!(app.grid(&driver).to_text().contains("/device/site"));
+        press(&mut app, &mut driver, &["Esc"]);
+        assert!(answer_of::<Vec<host::Picked>>(&plugin, 21).is_empty());
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 22, "save_file", &("report.pdf".to_string(),));
+        app.settle(&mut driver);
+        let text = app.grid(&driver).to_text();
+        assert!(text.contains("Keep a file on this computer") && text.contains("/device/site") && text.contains("Name  report.pdf"), "{text}");
+        press(&mut app, &mut driver, &["Enter"]);
+        let kept: Option<host::Picked> = answer_of(&plugin, 22);
+        assert_eq!(kept.unwrap().name, "report.pdf");
+        assert!(dir.join("site/.report.pdf.part").exists());
+    }
 }

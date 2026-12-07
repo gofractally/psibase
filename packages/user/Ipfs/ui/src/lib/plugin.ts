@@ -1,0 +1,159 @@
+// The file store's client plugin (../../client-plugin/api/src/lib.rs), as
+// this page calls it. The page is a VIEW of it: every action of the page is
+// one of these methods, and what is listed is read again when the plugin
+// says it changed. Nothing else is asked of anything.
+import type { ClientPluginState } from "@psibase/common-lib";
+
+export type Page = {
+    first: number | null;
+    after: string | null;
+    last: number | null;
+    before: string | null;
+};
+export type Connection<T> = {
+    edges: { node: T; cursor: string }[];
+    pageInfo: { hasNextPage: boolean; endCursor?: string | null };
+    block: number;
+};
+
+/** An entry of the open folder. */
+export type Entry = {
+    name: string;
+    /** "file" or "folder" */
+    kind: string;
+    size: number | string;
+    content_type: string;
+    /** The content id: shown only by "Copy link by content". */
+    handle: string;
+};
+
+/** The folder that is open. */
+export type Opened = {
+    account: string;
+    path: string;
+    found: boolean;
+    mine: boolean;
+    site: boolean;
+    id: string;
+    block: number;
+};
+
+export type Upload = {
+    id: string;
+    path: string;
+    size: number | string;
+    tier: number;
+    /** "hashing" | "ready" | "sending" | "done" */
+    state: string;
+    hashed: number | string;
+    stored: number | string;
+    handle: string;
+    error: string;
+};
+
+export type Wanted = { done: boolean; offset: number | string; length: number };
+
+export type Cost = {
+    bytes: number | string;
+    billed: boolean;
+    /** In the smallest unit of the billing token, in decimal digits. */
+    amount: string;
+    complete: boolean;
+};
+
+export type Download = {
+    id: string;
+    handle: string;
+    size: number | string;
+    chunks: number;
+    content_type: string;
+};
+
+export type TreeFile = { path: string; handle: string };
+
+/** Where a file's bytes are kept (`tier::*`). */
+export const TIER = {
+    /** "for contracts": where a contract can read it. */
+    contracts: 0,
+    /** "for pages and apps": on every node, read by no contract. */
+    pages: 1,
+} as const;
+export type Tier = (typeof TIER)[keyof typeof TIER];
+
+/** Bytes cross to the plugin as hex text. */
+type Bytes = string;
+
+export type Methods = {
+    open_folder: { args: { account: string; path: string }; result: Opened };
+    folder: { args: Record<string, never>; result: Opened };
+    entries: { args: { page: Page }; result: Connection<Entry> };
+    make_folder: { args: { path: string }; result: string };
+    move_to: { args: { from: string; to: string }; result: string };
+    copy_to: { args: { from: string; to: string }; result: string };
+    unpin: { args: { path: string }; result: string };
+    publish: { args: { files: TreeFile[]; path: string }; result: string };
+    estimate_upload: { args: { uploads: string[] }; result: Cost };
+    estimate_unpin: { args: { path: string }; result: Cost | null };
+    upload_begin: {
+        args: { path: string; size: number; tier: number };
+        result: string;
+    };
+    upload_hash: { args: { id: string; bytes: Bytes }; result: Upload };
+    upload_next: { args: { id: string }; result: Wanted };
+    upload_send: {
+        args: { id: string; offset: number; bytes: Bytes };
+        result: Upload;
+    };
+    upload_cancel: { args: { id: string }; result: null };
+    upload: { args: { id: string }; result: Upload | null };
+    uploads: { args: { page: Page }; result: Connection<Upload> };
+    download_open: {
+        args: { account: string; path: string };
+        result: Download | null;
+    };
+    download_open_id: { args: { handle: string }; result: Download | null };
+    download_chunk: { args: { id: string; index: number }; result: Bytes };
+    download_close: { args: { id: string }; result: null };
+};
+
+export type Events = {
+    folder_changed: { account: string; path: string };
+    upload_changed: { id: string };
+};
+
+/**
+ * What the page has of the plugin: `clientPlugin<Methods, Events>()` of
+ * common-lib is one; the tests give another.
+ */
+export interface FilesPlugin {
+    call<K extends keyof Methods>(
+        method: K,
+        args: Methods[K]["args"],
+    ): Promise<Methods[K]["result"]>;
+    on<K extends keyof Events>(
+        event: K,
+        handler: (args: Events[K]) => void,
+    ): () => void;
+    state(): ClientPluginState;
+    onState(handler: (state: ClientPluginState) => void): () => void;
+    onSession(handler: (state: ClientPluginState) => void): () => void;
+}
+
+export const PAGE: Page = { first: 500, after: null, last: null, before: null };
+
+/** Every edge of a connection, a page at a time. */
+export const all = async <T>(
+    read: (page: Page) => Promise<Connection<T>>,
+): Promise<T[]> => {
+    const out: T[] = [];
+    let page = PAGE;
+    // (A folder holds at most some 7000 entries: 15 pages.)
+    for (let i = 0; i < 64; i++) {
+        const got = await read(page);
+        out.push(...got.edges.map((edge) => edge.node));
+        const last = got.edges[got.edges.length - 1];
+        if (!got.pageInfo.hasNextPage || !last) break;
+        page = { ...PAGE, after: got.pageInfo.endCursor ?? last.cursor };
+    }
+    return out;
+};

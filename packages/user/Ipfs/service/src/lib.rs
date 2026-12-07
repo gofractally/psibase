@@ -1,0 +1,353 @@
+//! `ipfs`: the file store on chain (gofractally/psibase#2431, #2430;
+//! `../FORMAT.md` has the format).
+//!
+//! - A CHUNK is at most 1,048,576 bytes, named by their sha-256, checked
+//!   when it arrives.
+//! - A FILE is a chunk, or a tree of nodes over chunks; its handle is the
+//!   content id the IPFS tools compute for its bytes. A node is made by
+//!   this service from its children's hashes, so a node's hash is true by
+//!   construction, and only the one shape the IPFS tools produce is made.
+//! - A FOLDER is the IPFS (UnixFS) directory over its entries: its id is
+//!   the content id the IPFS tools give that directory. It is stored as
+//!   PSSZ (a map from name to id, size and kind) under that id, never
+//!   changed, and shared by everything that names it: a copy of a folder
+//!   is its id written once more.
+//! - AN ACCOUNT'S FILES are one small row: the id of its top folder. Every
+//!   change makes the changed folder and each folder above it anew and
+//!   sets that row, in one action.
+//! - CONTENT AND COUNTS ARE DIFFERENT ROWS. What is content (a chunk's
+//!   bytes, a node's links, a folder's entries) is written once and never
+//!   rewritten; what changes (how many name it) is a small row of its own
+//!   under the same hash. A chunk is counted by the nodes, folders and
+//!   uploaders that hold it, a node likewise, a folder by the folders,
+//!   top rows and uploaders that name it. What nothing holds is released,
+//!   in steps of bounded size: `collect`.
+//!
+//! THE INVARIANT (this is the tier every node holds by consensus: what a
+//! folder names is there): if a folder is stored, every file and folder
+//! it names is stored whole, and so is everything under those. A folder is
+//! stored only when everything it names is; a count reaches zero only when
+//! nothing names the thing; what waits to be released is looked at again
+//! when its turn comes and is kept if something took it back meanwhile; a
+//! node or folder whose release has begun can be named by nothing. So a
+//! file that is named and not whole is a fault of this service, and its
+//! queries say so loudly; "no such content" is only ever said of an id or
+//! a path that nothing names.
+//!
+//! ONLY THE ACCOUNT ITSELF CHANGES ITS FILES: every action that takes a
+//! path works under the sender's own top row, and there is no way to name
+//! another account's.
+
+#![allow(non_snake_case)]
+
+pub mod store;
+pub use ipfs_core as core;
+
+pub use ipfs_core::{FILE, FOLDER};
+
+/// What is waiting to be released (`Work::kind`).
+pub const WORK_CHUNK: u8 = 0;
+pub const WORK_NODE: u8 = 1;
+pub const WORK_FOLDER: u8 = 2;
+
+/// The steps of releasing an `unpin` or `unhold` does itself, so that an
+/// ordinary file is gone (and its storage refunded to the account that
+/// unpinned it) in the same transaction. What is left waits for `collect`.
+pub const INLINE_STEPS: u32 = 400;
+/// The most steps one `collect` takes.
+pub const MAX_STEPS: u32 = 2000;
+/// The most handles one `unhold` takes.
+pub const MAX_UNHOLD: usize = 256;
+
+/// The history event's `op`.
+pub mod op {
+    /// A file or folder was put at a path (`setPath`).
+    pub const SET: u8 = 0;
+    pub const FOLDER_MADE: u8 = 1;
+    pub const MOVED: u8 = 2;
+    pub const COPIED: u8 = 3;
+    pub const UNPINNED: u8 = 4;
+}
+
+/// The index of the UI event "this account's files changed": its data is
+/// the account (u64, little-endian). It goes to that account only.
+pub const UI_FILES_CHANGED: u8 = 0;
+
+#[psibase::service_tables]
+pub mod tables {
+    use psibase::{AccountNumber, Checksum256};
+
+    // EVERY TABLE HERE IS OF SMALL ROWS THAT MAY CHANGE (a count, a
+    // cursor, a name for an id): key and value together are under the
+    // 128 bytes above which the storage engine keeps a value as a node of
+    // its own that is rewritten whole. CONTENT IS IN NONE OF THEM: it is
+    // in the three key spaces at the end of this module, written once.
+
+    /// The counter: one row.
+    #[table(name = "SettingsTable", index = 0)]
+    #[derive(Debug, Default, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Settings {
+        /// The number the next piece of waiting work gets.
+        pub next_work: u64,
+    }
+    impl Settings {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A chunk's size, count and tier, keyed by the sha-256 of its bytes.
+    /// The bytes are not in this row: `CHUNK_DATA`.
+    #[table(name = "ChunkTable", index = 1)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Chunk {
+        #[primary_key]
+        pub hash: Checksum256,
+        pub size: u32,
+        /// The nodes, folders and uploaders that hold it. 0: it waits to
+        /// be released, and is as good as absent.
+        pub refs: u32,
+        /// Where its bytes are: 0 objective (`(ipfs, CHUNK_DATA)` in the
+        /// service database), 1 replicated (the same key in the
+        /// write-only database, which no transaction can read).
+        pub tier: u8,
+    }
+
+    /// A node of a file's tree: its sizes and its count, keyed by the
+    /// sha-256 of its dag-pb bytes. Its links are not in this row:
+    /// `NODE_LINKS`. `depth` 1: they are chunks; deeper: nodes of the
+    /// depth below.
+    #[table(name = "NodeTable", index = 2)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Node {
+        #[primary_key]
+        pub hash: Checksum256,
+        pub depth: u8,
+        /// It has 174 children and every one is full: only then may
+        /// another node follow it under the same parent.
+        pub full: bool,
+        /// How many links it has.
+        pub children: u16,
+        /// The bytes of the file under it.
+        pub size: u64,
+        /// The bytes of every block under it, itself included.
+        pub tsize: u64,
+        /// The nodes, folders and uploaders that hold it. 0: it waits to
+        /// be released; until that starts it is whole and may be taken back.
+        pub refs: u32,
+        /// Its release has started: some of its children were let go of.
+        /// Nothing can name it any more; it is gone when its release ends.
+        pub releasing: bool,
+    }
+
+    /// An uploader's hold on a chunk, node or folder that nothing of its
+    /// own names yet: an upload in progress. Counted in `refs`.
+    #[table(name = "HoldTable", index = 3)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Hold {
+        pub account: AccountNumber,
+        /// 0x55: a chunk; 0x70: a node or a folder.
+        pub codec: u8,
+        pub hash: Checksum256,
+    }
+    impl Hold {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u8, Checksum256) {
+            (self.account, self.codec, self.hash)
+        }
+    }
+
+    /// A folder's size and count, keyed by the sha-256 of its dag-pb
+    /// bytes (its content id's digest). Its entries are not in this row:
+    /// `FOLDER_DATA`.
+    #[table(name = "FolderTable", index = 4)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Folder {
+        #[primary_key]
+        pub hash: Checksum256,
+        /// The bytes of every block under it, itself included: what a
+        /// link to it says.
+        pub tsize: u64,
+        /// How many entries it has.
+        pub entries: u32,
+        /// The folders, top rows and uploaders that name it. 0: it waits
+        /// to be released; until that starts it is whole and may be taken back.
+        pub refs: u32,
+        /// Its release has started: some of what it names was let go of.
+        pub releasing: bool,
+    }
+
+    /// An account's files: the id of its top folder, and nothing else.
+    #[table(name = "RootTable", index = 5)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Root {
+        #[primary_key]
+        pub account: AccountNumber,
+        pub folder: Checksum256,
+    }
+
+    /// Something nothing holds any more, waiting to be released. The
+    /// newest is taken first.
+    #[table(name = "WorkTable", index = 6)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Work {
+        #[primary_key]
+        pub seq: u64,
+        /// `WORK_*`
+        pub kind: u8,
+        pub hash: Checksum256,
+        /// A node or a folder: how many of its children were let go already.
+        pub at: u32,
+    }
+
+    // CONTENT: written once under its hash, never rewritten, removed when
+    // released. The key is the 32 bytes of the hash under `(ipfs, index)`.
+
+    /// A chunk's bytes, raw.
+    pub const CHUNK_DATA: u16 = 100;
+    /// A node's links: its children's hashes in order (PSSZ: a list of
+    /// 32-byte hashes).
+    pub const NODE_LINKS: u16 = 101;
+    /// A folder's entries (PSSZ: `ipfs_core::StoredFolder`).
+    pub const FOLDER_DATA: u16 = 102;
+}
+
+/// A chunk as it is put: its bytes, and the hash they must have.
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct ChunkIn {
+    pub hash: psibase::Checksum256,
+    pub data: Vec<u8>,
+}
+
+/// An entry of a folder as it is put: a name, and the content id (in
+/// text) of the stored file or folder it names. Its size and whether it
+/// is a file or a folder are the store's to say.
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct EntryIn {
+    pub name: String,
+    pub id: String,
+}
+
+#[psibase::service(name = "ipfs", tables = "tables")]
+pub mod service {
+    use crate::store;
+    use crate::{ChunkIn, EntryIn};
+    use psibase::*;
+
+    /// Stores chunks: at most 2 in one action, each at most 1,048,576 bytes
+    /// and each refused unless its bytes hash to `hash`. A chunk the store
+    /// has is not stored again. The sender holds each one until a node or
+    /// a folder names it (`mkNode`, `putFolder`, `setPath`) or it lets go
+    /// (`unhold`).
+    ///
+    /// `tier` says where the bytes are kept: 0 objective (a transaction
+    /// can read them: needed for anything a contract reads), 1 replicated
+    /// (every node has them and serves them; no transaction can read
+    /// them). The hash is checked here either way. A chunk that is
+    /// replicated and is put as objective becomes objective; one that is
+    /// objective stays so.
+    #[action]
+    fn putChunks(chunks: Vec<ChunkIn>, tier: u8) {
+        store::put_chunks(get_sender(), chunks, tier);
+    }
+
+    /// Makes the node of a file's tree over `children` (hashes, in order):
+    /// chunks if `depth` is 1, nodes of the depth below otherwise. Every
+    /// child must be stored. The node's bytes are built here and must hash
+    /// to `hash`. Only the shape the IPFS tools make is accepted: at most
+    /// 174 children, and every child but the last full.
+    #[action]
+    fn mkNode(hash: Checksum256, depth: u8, children: Vec<Checksum256>) {
+        store::make_node(get_sender(), hash, depth, children);
+    }
+
+    /// Stores the folder of these entries and answers its content id: the
+    /// one the IPFS tools give the directory of the same names, ids and
+    /// sizes. Every file and folder named must be stored whole already
+    /// (folders are put from the bottom of a tree up). The order the
+    /// entries are given in does not matter. A folder the store has is
+    /// not stored again. The sender holds it until a folder or a path
+    /// names it (`putFolder`, `setPath`) or it lets go (`unhold`); the
+    /// sender's own holds on what it names pass to the folder.
+    ///
+    /// Refused: a name twice; and a folder whose names, with 36 bytes
+    /// for each entry, come to more than 262,144 bytes (where the IPFS
+    /// tools go over to another, sharded form).
+    #[action]
+    fn putFolder(entries: Vec<EntryIn>) -> String {
+        store::put_folder(get_sender(), entries)
+    }
+
+    /// Lets go of chunks, nodes or folders the sender uploaded and did
+    /// not use (content ids, in text). At most 256.
+    #[action]
+    fn unhold(handles: Vec<String>) {
+        store::unhold(get_sender(), handles);
+    }
+
+    /// Puts the stored file or folder `id` (a content id, in text;
+    /// everything it is made of must be stored) at `path` in the sender's
+    /// files. Whatever was at that path is replaced by it, in this one
+    /// action: a reader sees the files as they were or as they are, never
+    /// a mix. The path `/` sets the sender's whole files to the folder
+    /// `id`. The folder above `path` must be there.
+    #[action]
+    fn setPath(path: String, id: String) {
+        store::set_path(get_sender(), &path, &id);
+    }
+
+    /// Makes an empty folder at `path` in the sender's files. The folder
+    /// above it must be there, and the name free.
+    #[action]
+    fn mkdir(path: String) {
+        store::mkdir(get_sender(), &path);
+    }
+
+    /// Moves the file or folder `fromName` of the folder `fromFolder` to
+    /// the name `toName` in the folder `toFolder`. A rename is a move
+    /// within one folder. Whatever its size, what moves is not touched:
+    /// only the folders on the two paths are made anew. (`move` is a word
+    /// of the language this is written in, so the action is `mv`.)
+    #[action]
+    fn mv(fromFolder: String, fromName: String, toFolder: String, toName: String) {
+        store::transfer(get_sender(), &format!("{fromFolder}/{fromName}"), &format!("{toFolder}/{toName}"), true);
+    }
+
+    /// Copies the file or folder at `from` to `to`: the same id under one
+    /// more name. Nothing beneath it is copied, ever.
+    #[action]
+    fn cp(from: String, to: String) {
+        store::transfer(get_sender(), &from, &to, false);
+    }
+
+    /// Takes the file or folder at `path` out of the sender's files. What
+    /// nothing else holds is released: up to a bound here, the rest by `collect`.
+    #[action]
+    fn unpin(path: String) {
+        store::unpin(get_sender(), &path);
+    }
+
+    /// Releases what waits to be released, at most `max` steps (one step:
+    /// one thing let go of, or one row removed). Anyone may call it. What
+    /// is left afterwards is returned as true: call again.
+    ///
+    /// WHO IS REFUNDED: the network refunds a removed row to the account
+    /// whose transaction removes it, so the storage released here is
+    /// refunded to THE CALLER, whoever paid for it. An `unpin` takes its
+    /// own first steps (400) in the unpinner's transaction, which covers
+    /// an ordinary file; what is left of a large folder is refunded to
+    /// whoever collects it, so the account that unpinned should call
+    /// this itself, at once. Giving the refund to the account that paid
+    /// needs a billing rule this service cannot make.
+    #[action]
+    fn collect(max: u32) -> bool {
+        store::collect(max.min(crate::MAX_STEPS))
+    }
+
+    /// Something in `account`'s files changed (`crate::op`). `root`: the
+    /// id of the account's top folder after it.
+    #[event(history)]
+    pub fn fileLog(account: AccountNumber, op: u8, path: String, to: String, handle: String, root: String) {}
+}
+
+#[cfg(test)]
+mod tests;

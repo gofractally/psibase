@@ -1,0 +1,324 @@
+// The client plugin, mocked at its API (../lib/plugin.ts): a small store
+// of folders in memory that answers as the plugin does and writes down
+// every call it was given, so that a test can say what the page asked.
+import type { ClientPluginState } from "@psibase/common-lib";
+
+import type { Cost, Entry, Events, FilesPlugin, Methods, Opened, Upload } from "@/lib/plugin";
+
+import { fromHex, toHex } from "@/lib/hex";
+import { join, nameOf, namesOf, parentOf } from "@/lib/words";
+
+type Node = { kind: "file"; bytes: Uint8Array } | { kind: "folder" };
+export type Call = { method: keyof Methods; args: Record<string, unknown> };
+
+const TYPES: Record<string, string> = {
+    html: "text/html",
+    css: "text/css",
+    js: "text/javascript",
+    png: "image/png",
+    mp4: "video/mp4",
+    txt: "text/plain",
+};
+
+const sumOf = (bytes: Uint8Array) => {
+    let sum = 0;
+    for (const byte of bytes) sum = (sum * 31 + byte) >>> 0;
+    return `b${bytes.length}x${sum.toString(16)}`;
+};
+
+export class FakePlugin implements FilesPlugin {
+    calls: Call[] = [];
+    /** `<account>:<path>` of every file and folder. */
+    nodes = new Map<string, Node>();
+    uploadsById = new Map<string, Upload & { bytes: Uint8Array[]; data?: Uint8Array }>();
+    /** A method that fails once with this text. */
+    failing = new Map<string, string>();
+    billed = false;
+    /** The bytes one `upload_next` asks for. */
+    step = 2 << 20;
+    private opened: Opened = { account: "", path: "/", found: false, mine: false, site: false, id: "", block: 0 };
+    private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
+    private stateHandlers: ((state: ClientPluginState) => void)[] = [];
+    private ids = 0;
+    private downloads = new Map<string, Uint8Array>();
+
+    constructor(public user = "alice") {}
+
+    // ---- what a test puts there ----
+
+    folder(account: string, path: string) {
+        const names = namesOf(path);
+        for (let i = 0; i <= names.length; i++)
+            this.nodes.set(`${account}:/${names.slice(0, i).join("/")}`, { kind: "folder" });
+        return this;
+    }
+    file(account: string, path: string, bytes: Uint8Array | number) {
+        this.folder(account, parentOf(path));
+        this.nodes.set(`${account}:${path}`, {
+            kind: "file",
+            bytes: typeof bytes === "number" ? new Uint8Array(bytes) : bytes,
+        });
+        return this;
+    }
+    names(account: string, path: string) {
+        return this.list(account, path).map((entry) => entry.name);
+    }
+    made(method: keyof Methods) {
+        return this.calls.filter((call) => call.method === method).map((call) => call.args);
+    }
+
+    // ---- the plugin ----
+
+    state(): ClientPluginState {
+        return { status: "live", user: this.user, service: "ipfs", session: 1 } as unknown as ClientPluginState;
+    }
+    onState(handler: (state: ClientPluginState) => void) {
+        this.stateHandlers.push(handler);
+        handler(this.state());
+        return () => {};
+    }
+    onSession() {
+        return () => {};
+    }
+    on<K extends keyof Events>(event: K, handler: (args: Events[K]) => void) {
+        const list = (this.handlers[event] ??= []) as ((args: Events[K]) => void)[];
+        list.push(handler);
+        return () => {
+            list.splice(list.indexOf(handler), 1);
+        };
+    }
+    private emit<K extends keyof Events>(event: K, args: Events[K]) {
+        for (const handler of [...(this.handlers[event] ?? [])]) handler(args);
+    }
+
+    private sizeOf(account: string, path: string): number {
+        const node = this.nodes.get(`${account}:${path}`);
+        if (!node) return 0;
+        if (node.kind === "file") return node.bytes.length;
+        return this.list(account, path).reduce((sum, entry) => sum + Number(entry.size), 0);
+    }
+    private list(account: string, path: string): Entry[] {
+        const prefix = `${account}:${path === "/" ? "" : path}/`;
+        const out: Entry[] = [];
+        for (const [key, node] of this.nodes) {
+            if (!key.startsWith(prefix) || key === `${account}:/`) continue;
+            const name = key.slice(prefix.length);
+            if (name === "" || name.includes("/")) continue;
+            const at = join(path, name);
+            out.push({
+                name,
+                kind: node.kind,
+                size: this.sizeOf(account, at),
+                content_type: node.kind === "file" ? (TYPES[name.split(".").pop() ?? ""] ?? "application/octet-stream") : "",
+                handle: node.kind === "file" ? sumOf(node.bytes) : `folder-${at}`,
+            });
+        }
+        return out.sort((a, b) => (a.name < b.name ? -1 : 1));
+    }
+    private changed() {
+        this.emit("folder_changed", { account: this.opened.account, path: this.opened.path });
+    }
+    private moveAll(from: string, to: string, keep: boolean) {
+        const user = this.user;
+        for (const [key, node] of [...this.nodes]) {
+            const path = key.slice(user.length + 1);
+            if (!key.startsWith(`${user}:`) || !(path === from || path.startsWith(`${from}/`))) continue;
+            this.nodes.set(`${user}:${to}${path.slice(from.length)}`, node);
+            if (!keep) this.nodes.delete(key);
+        }
+    }
+    private remove(path: string) {
+        for (const key of [...this.nodes.keys()])
+            if (key === `${this.user}:${path}` || key.startsWith(`${this.user}:${path}/`)) this.nodes.delete(key);
+    }
+
+    async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]> {
+        this.calls.push({ method, args: args as Record<string, unknown> });
+        await Promise.resolve();
+        const failure = this.failing.get(method);
+        if (failure) {
+            this.failing.delete(method);
+            const upload = this.uploadsById.get((args as { id?: string }).id ?? "");
+            if (upload && (method === "upload_send" || method === "upload_next")) {
+                upload.error = failure;
+                this.emit("upload_changed", { id: upload.id });
+            }
+            throw Object.assign(new Error(failure), { source: "plugin" });
+        }
+        const a = args as Record<string, never>;
+        const answer = (value: unknown) => value as Methods[K]["result"];
+        switch (method) {
+            case "open_folder": {
+                const account = (a.account as string) || this.user;
+                const path = `/${namesOf(a.path).join("/")}`;
+                this.opened = {
+                    account,
+                    path,
+                    found: this.nodes.get(`${account}:${path}`)?.kind === "folder",
+                    mine: account === this.user,
+                    site: path === "/site" || path.startsWith("/site/"),
+                    id: `folder-${path}`,
+                    block: 1,
+                };
+                return answer({ ...this.opened });
+            }
+            case "folder":
+                return answer({
+                    ...this.opened,
+                    found: this.nodes.get(`${this.opened.account}:${this.opened.path}`)?.kind === "folder",
+                });
+            case "entries": {
+                const entries = this.opened.found ? this.list(this.opened.account, this.opened.path) : [];
+                return answer({
+                    edges: entries.map((node) => ({ node, cursor: node.name })),
+                    pageInfo: { hasNextPage: false },
+                    block: 1,
+                });
+            }
+            case "make_folder":
+                this.folder(this.user, a.path);
+                this.changed();
+                return answer("tx");
+            case "move_to":
+                this.moveAll(a.from, a.to, false);
+                this.changed();
+                return answer("tx");
+            case "copy_to":
+                this.moveAll(a.from, a.to, true);
+                this.changed();
+                return answer("tx");
+            case "unpin":
+                this.remove(a.path);
+                this.changed();
+                return answer("tx");
+            case "estimate_unpin": {
+                if (!this.nodes.has(`${this.user}:${a.path}`)) return answer(null);
+                const cost: Cost = { bytes: this.sizeOf(this.user, a.path) + 100, billed: this.billed, amount: "12345", complete: true };
+                return answer(cost);
+            }
+            case "upload_begin": {
+                const id = `upload-${++this.ids}`;
+                this.uploadsById.set(id, {
+                    id, path: a.path, size: a.size, tier: a.tier, state: "hashing",
+                    hashed: 0, stored: 0, handle: "", error: "", bytes: [],
+                });
+                this.emit("upload_changed", { id });
+                return answer(id);
+            }
+            case "upload_hash": {
+                const upload = this.uploadsById.get(a.id)!;
+                upload.bytes.push(fromHex(a.bytes));
+                const length = upload.bytes.reduce((sum, piece) => sum + piece.length, 0);
+                upload.hashed = length;
+                if (length >= Number(upload.size)) {
+                    upload.data = new Uint8Array(length);
+                    let at = 0;
+                    for (const piece of upload.bytes) {
+                        upload.data.set(piece, at);
+                        at += piece.length;
+                    }
+                    upload.handle = sumOf(upload.data);
+                    upload.state = "ready";
+                }
+                this.emit("upload_changed", { id: upload.id });
+                return answer({ ...upload, bytes: undefined, data: undefined });
+            }
+            case "estimate_upload": {
+                let bytes = 0;
+                const have = new Set([...this.nodes.values()].map((node) => (node.kind === "file" ? sumOf(node.bytes) : "")));
+                for (const id of a.uploads as string[]) {
+                    const upload = this.uploadsById.get(id)!;
+                    bytes += have.has(upload.handle) ? 40 : Number(upload.size) + 40;
+                }
+                return answer({ bytes, billed: this.billed, amount: String(bytes * 3), complete: true });
+            }
+            case "upload_next": {
+                const upload = this.uploadsById.get(a.id)!;
+                upload.error = "";
+                if (Number(upload.stored) >= Number(upload.size)) {
+                    upload.state = "done";
+                    if (upload.path) {
+                        this.file(this.user, upload.path, upload.data!);
+                        this.changed();
+                    }
+                    this.emit("upload_changed", { id: upload.id });
+                    return answer({ done: true, offset: 0, length: 0 });
+                }
+                upload.state = "sending";
+                this.emit("upload_changed", { id: upload.id });
+                return answer({
+                    done: false,
+                    offset: Number(upload.stored),
+                    length: Math.min(this.step, Number(upload.size) - Number(upload.stored)),
+                });
+            }
+            case "upload_send": {
+                const upload = this.uploadsById.get(a.id)!;
+                const sent = fromHex(a.bytes);
+                const asked = upload.data!.subarray(a.offset, a.offset + sent.length);
+                if (sent.length !== asked.length || sent.some((byte, i) => byte !== asked[i]))
+                    throw Object.assign(new Error("these bytes are not the file that was hashed"), { source: "plugin" });
+                upload.stored = Number(a.offset) + sent.length;
+                this.emit("upload_changed", { id: upload.id });
+                return answer({ ...upload, bytes: undefined, data: undefined });
+            }
+            case "upload_cancel":
+                this.uploadsById.delete(a.id);
+                this.emit("upload_changed", { id: a.id });
+                return answer(null);
+            case "upload": {
+                const upload = this.uploadsById.get(a.id);
+                return answer(upload ? { ...upload, bytes: undefined, data: undefined } : null);
+            }
+            case "uploads":
+                return answer({
+                    edges: [...this.uploadsById.values()].map((upload) => ({
+                        node: { ...upload, bytes: undefined, data: undefined },
+                        cursor: upload.id,
+                    })),
+                    pageInfo: { hasNextPage: false },
+                    block: 0,
+                });
+            case "publish": {
+                const files = a.files as { path: string; handle: string }[];
+                this.remove(a.path);
+                this.folder(this.user, a.path);
+                for (const file of files) {
+                    const upload = [...this.uploadsById.values()].find((u) => u.handle === file.handle && u.state === "done");
+                    if (!upload) throw Object.assign(new Error(`${file.path} is not a stored file: upload it first`), { source: "plugin" });
+                    this.file(this.user, join(a.path, file.path), upload.data!);
+                }
+                this.changed();
+                return answer("tx");
+            }
+            case "download_open": {
+                const account = (a.account as string) || this.user;
+                const node = this.nodes.get(`${account}:${a.path}`);
+                if (!node || node.kind !== "file") return answer(null);
+                const id = `download-${++this.ids}`;
+                this.downloads.set(id, node.bytes);
+                return answer({
+                    id, handle: sumOf(node.bytes), size: node.bytes.length,
+                    chunks: Math.max(1, Math.ceil(node.bytes.length / 1048576)),
+                    content_type: TYPES[nameOf(a.path).split(".").pop() ?? ""] ?? "",
+                });
+            }
+            case "download_chunk": {
+                const bytes = this.downloads.get(a.id)!;
+                return answer(toHex(bytes.subarray(a.index * 1048576, (a.index + 1) * 1048576)));
+            }
+            case "download_close":
+                this.downloads.delete(a.id);
+                return answer(null);
+            default:
+                throw new Error(`the fake has no ${method}`);
+        }
+    }
+}
+
+/** A file of `size` bytes that are not all alike. */
+export const fileOf = (name: string, size: number, seed = 1): File => {
+    const bytes = new Uint8Array(size);
+    for (let i = 0; i < size; i++) bytes[i] = (i * 31 + seed * 7) & 0xff;
+    return new File([bytes], name);
+};

@@ -1,0 +1,748 @@
+//! The file store's queries: the service `ipfs+1`, the sub-account of `ipfs`
+//! that answers its HTTP requests (as `profiles+1` is for `profiles`; this
+//! crate is named `r-ipfs` as that one is `r-profiles`). It has no tables
+//! of its own: it reads `ipfs`'s, and the chunks whose bytes `ipfs` wrote
+//! to the write-only database (the replicated tier), which only a query
+//! may read.
+//!
+//! - `GET /ipfs/<content id>`: a file by its id. A file of one chunk is
+//!   answered whole, with the id as its cache tag. A larger file needs the
+//!   node to send rows in order as one body, which it cannot do yet: the
+//!   answer is 501 and says so, with where its chunks are listed.
+//!   `GET /ipfs/<a folder's id>/<path>`: the file at that path under the
+//!   folder, sent as its name says (`core::shown_as`); a folder: its listing.
+//! - `GET /ipfs/<content id>?chunks=<page>`: the file's chunks in order,
+//!   174 a page, as JSON: a client fetches them one by one and checks each.
+//! - `GET /@<account>/<path>`: a file by name (as above; how it is sent is
+//!   read from the end of its name, `core::shown_as`: text and source as
+//!   `text/plain`, pictures, PDF, sound and video as what they are, the
+//!   rest as a download), or a folder's listing as JSON
+//!   (`?first=`, `?after=`). Nothing there: 404 with `{"error":"not-found"}`;
+//!   for a page load, the Files page, which says so.
+//!   That is only ever said of an id or a path that nothing names. A file
+//!   a folder names is stored whole (the service's invariant): if a part
+//!   of one is missing the request fails with a FAULT naming the handle,
+//!   not with 404.
+//! - A FOLDER IS READ AS IT IS STORED: one row for each name of a path,
+//!   and the name is found by a binary search over that row; a listing
+//!   decodes the entries of its page and no others.
+//! - Every listing carries the folder's id; `resolve` carries `version`,
+//!   the id of the folder it was resolved under, and `root`, the id of
+//!   the account's top folder. A folder's id is the hash of everything in
+//!   it, and one answer is of one block: `version` says which version of
+//!   a site a reply is of.
+//! - `POST /graphql`: `folder`, `resolve`, `have`, `tiers`, `stat`,
+//!   `chunks`, `holds`, `price`, `unpinEstimate`. With the content type
+//!   `application/x-ipfs-chunk` and a content id as the body: that chunk's
+//!   bytes (how a client plugin, which reaches only this door, gets them).
+//! - the action `resolve(account, folder, path)`: what a path names.
+//! - the action `serveSite(account, folder, request)`: the reply for a
+//!   request to an account's website, from a folder of its files
+//!   (`site.rs`, SITES.md). That reply is for the ACCOUNT'S origin.
+//!
+//! WHAT IS SERVED HERE IS SOMEBODY'S FILE ON THIS APP'S OWN HOST, so every
+//! file reply carries `Content-Security-Policy: sandbox` and `nosniff`, and
+//! no file is sent as a page, a script or a stylesheet (`core::shown_as`:
+//! `page.html` is shown as its text): a stored page asked of `ipfs.<host>`
+//! cannot act as this app.
+
+pub const CHUNK_REQUEST: &str = "application/x-ipfs-chunk";
+/// The most entries one listing returns, and the page when none is asked for.
+pub const MAX_PAGE: usize = 200;
+pub const DEFAULT_PAGE: usize = 100;
+/// The most content ids one `have` takes.
+pub const MAX_HAVE: usize = 1024;
+/// The most rows an unpin estimate reads before it says "at least".
+pub const ESTIMATE_READS: u32 = 600;
+/// The node feature a file of more than one chunk waits for.
+pub const MISSING_NODE_FEATURE: &str = "a reply whose body is rows in order (gofractally/psibase#2431, piece 2)";
+
+/// What a path names, as `resolve` answers it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde, async_graphql::SimpleObject)]
+pub struct Resolved {
+    /// "file" or "folder"
+    pub kind: String,
+    /// The content id, in text: a file's handle, or a folder's id.
+    pub handle: String,
+    /// A file's bytes; a folder's: the bytes of everything under it, as
+    /// the IPFS tools count them (its blocks, itself included).
+    pub size: u64,
+    /// A file's content type, from the end of its name; empty for a folder.
+    pub content_type: String,
+    /// A file that is one chunk: it can be answered whole.
+    pub single_chunk: bool,
+    /// The id of the folder the path was resolved under (`folder`: an
+    /// account's `site`, say): which version of that folder this answer
+    /// is of. It is the hash of everything in it.
+    pub version: String,
+    /// The id of the account's top folder.
+    pub root: String,
+}
+
+pub mod site;
+
+/// The answer for a stored file of more than one chunk, which the node
+/// cannot send as one reply yet: 501, naming what is missing and where
+/// the file's chunks are listed. The same for a file asked of `ipfs.<host>`
+/// and for one of an account's site.
+pub fn many_part_reply(cid: &ipfs::core::Cid) -> psibase::HttpReply {
+    let value = serde_json::json!({
+        "error": "not-implemented",
+        "message": format!("this file is more than one chunk, and the node cannot send it as one reply yet: it lacks {MISSING_NODE_FEATURE}. Fetch its chunks one by one."),
+        "missing": MISSING_NODE_FEATURE,
+        "handle": cid.to_string(),
+        "chunks": format!("/ipfs/{cid}?chunks=0"),
+    });
+    psibase::HttpReply { status: 501, contentType: "application/json".into(), body: value.to_string().into_bytes().into(), headers: Vec::new() }
+}
+
+pub mod read {
+    use super::*;
+    use ipfs::core::{self, Cid, Entry};
+    use ipfs::store;
+    use ipfs::tables::*;
+    use ipfs::{FILE, FOLDER};
+    use psibase::{AccountNumber, KvMode, Table};
+
+    pub const IPFS: AccountNumber = ipfs::Wrapper::SERVICE;
+
+    /// A file's bytes, from what a folder says of it: a chunk's size is
+    /// in its entry; a larger file's is in its top node's row.
+    pub fn file_size(entry: &Entry) -> u64 {
+        if entry.kind == FOLDER || entry.cid.is_raw() {
+            return entry.tsize;
+        }
+        match NodeTable::with_service(IPFS).get_index_pk().get(&entry.cid.digest) {
+            Some(node) => node.size,
+            None => fault(&entry.cid, "its top node"),
+        }
+    }
+
+    fn resolved(entry: &Entry) -> Resolved {
+        let file = entry.kind == FILE;
+        Resolved {
+            kind: if file { "file" } else { "folder" }.to_string(),
+            handle: entry.cid.to_string(),
+            size: file_size(entry),
+            content_type: if file { core::content_type_of(&entry.name).to_string() } else { String::new() },
+            single_chunk: file && entry.cid.is_raw(),
+            version: String::new(),
+            root: String::new(),
+        }
+    }
+
+    /// A stored folder as an entry that names it would have it.
+    fn folder_entry(hash: &[u8; 32]) -> Option<Entry> {
+        let row = FolderTable::with_service(IPFS).get_index_pk().get(hash)?;
+        Some(Entry { name: String::new(), cid: Cid::node(*hash), tsize: row.tsize, kind: FOLDER })
+    }
+
+    /// What `names` name under the stored folder `top`: one read for each
+    /// name. With it, the id of the folder `base` names deep.
+    pub fn walk(top: Entry, names: &[&str], base: usize) -> Option<(Entry, Cid)> {
+        let mut at = top;
+        let mut version = at.cid;
+        for (i, name) in names.iter().enumerate() {
+            if at.kind != FOLDER {
+                return None;
+            }
+            at = store::entry_in(IPFS, &at.cid.digest, name)?;
+            if i + 1 == base {
+                if at.kind != FOLDER {
+                    return None;
+                }
+                version = at.cid;
+            }
+        }
+        Some((at, version))
+    }
+
+    /// What `path` names under `folder` of the account's files: one read
+    /// for the account's top row and one for each name. The top folder
+    /// itself (no names) is a folder.
+    pub fn resolve(account: AccountNumber, folder: &str, path: &str) -> Option<Resolved> {
+        let base = core::split_path(folder).ok()?.len();
+        let joined = format!("{folder}/{path}");
+        let names = core::split_path(&joined).ok()?;
+        let root = store::root_of(IPFS, account)?;
+        let (found, version) = walk(folder_entry(&root)?, &names, base)?;
+        let mut answer = resolved(&found);
+        if let Some(name) = names.last() {
+            answer.content_type = if found.kind == FILE { core::content_type_of(name).to_string() } else { String::new() };
+        }
+        answer.version = version.to_string();
+        answer.root = Cid::node(root).to_string();
+        Some(answer)
+    }
+
+    /// A file that a folder names is stored whole, by the service's
+    /// invariant. Where it is not, that is a fault and not "not found".
+    pub fn fault(handle: &Cid, what: &str) -> ! {
+        psibase::abort_message(&format!("FAULT in the file store: {handle} is named by a folder but {what} is missing. Report this."))
+    }
+
+    pub fn chunk_bytes(hash: &[u8; 32]) -> Option<Vec<u8>> {
+        let row = ChunkTable::with_service(IPFS).get_index_pk().get(hash)?;
+        if row.refs == 0 {
+            return None;
+        }
+        // A replicated chunk's bytes are in the write-only database, which
+        // a query may read (and a transaction may not).
+        if row.tier == core::REPLICATED {
+            let handle = psibase::KvHandle::new(psibase::DbId::WriteOnly, &psio::to_key(&(IPFS, CHUNK_DATA)), KvMode::Read);
+            return psibase::kv_get_bytes(&handle, hash);
+        }
+        psibase::kv_get_bytes(&ipfs::store::chunk_data(IPFS, core::OBJECTIVE, KvMode::Read), hash)
+    }
+
+    /// Where a chunk's bytes are: 0 objective, 1 replicated; -1: not
+    /// stored. A node or a folder is objective.
+    pub fn tier(cid: &Cid) -> i32 {
+        if cid.is_raw() {
+            ChunkTable::with_service(IPFS).get_index_pk().get(&cid.digest).filter(|c| c.refs > 0).map_or(-1, |c| c.tier as i32)
+        } else if stored(cid) {
+            0
+        } else {
+            -1
+        }
+    }
+
+    pub fn stored(cid: &Cid) -> bool {
+        stat(cid).is_some()
+    }
+
+    /// A stored chunk, file or folder as an entry that names it would
+    /// have it (without a name), and a file's bytes. None: not stored.
+    pub fn stat(cid: &Cid) -> Option<(Entry, u64)> {
+        if cid.is_raw() {
+            let chunk = ChunkTable::with_service(IPFS).get_index_pk().get(&cid.digest).filter(|c| c.refs > 0)?;
+            return Some((Entry { name: String::new(), cid: *cid, tsize: chunk.size as u64, kind: FILE }, chunk.size as u64));
+        }
+        if let Some(node) = NodeTable::with_service(IPFS).get_index_pk().get(&cid.digest) {
+            return (node.refs > 0 && !node.releasing).then(|| (Entry { name: String::new(), cid: *cid, tsize: node.tsize, kind: FILE }, node.size));
+        }
+        let folder = FolderTable::with_service(IPFS).get_index_pk().get(&cid.digest).filter(|f| f.refs > 0 && !f.releasing)?;
+        Some((Entry { name: String::new(), cid: *cid, tsize: folder.tsize, kind: FOLDER }, 0))
+    }
+
+    /// The file's size, how many pages of chunks it has, and one page:
+    /// the chunks under its `page`th lowest node, in order.
+    pub fn chunks(cid: &Cid, page: u32) -> Option<(u64, u32, Vec<([u8; 32], u32)>)> {
+        let chunks = ChunkTable::with_service(IPFS);
+        if cid.is_raw() {
+            let row = chunks.get_index_pk().get(&cid.digest).filter(|c| c.refs > 0)?;
+            return Some((row.size as u64, 1, if page == 0 { vec![(row.hash, row.size)] } else { Vec::new() }));
+        }
+        let nodes = NodeTable::with_service(IPFS);
+        let root = nodes.get_index_pk().get(&cid.digest).filter(|n| n.refs > 0)?;
+        let size = root.size;
+        let pages = size.div_ceil((core::CHUNK * core::MAX_LINKS) as u64) as u32;
+        let links = |hash: &[u8; 32]| store::node_links(IPFS, hash).unwrap_or_else(|| fault(cid, &format!("the links of its node {}", Cid::node(*hash))));
+        let mut depth = root.depth;
+        let mut children = links(&cid.digest);
+        let mut page = page as u64;
+        while depth > 1 {
+            // Every child but the last is full: it covers 174^(depth-2) pages.
+            let each = (core::MAX_LINKS as u64).pow(depth as u32 - 2);
+            let Some(child) = children.get((page / each) as usize).copied() else { return Some((size, pages, Vec::new())) };
+            page %= each;
+            children = links(&child);
+            depth -= 1;
+        }
+        if page != 0 {
+            return Some((size, pages, Vec::new()));
+        }
+        let mut out = Vec::with_capacity(children.len());
+        for hash in &children {
+            out.push((*hash, chunks.get_index_pk().get(hash).unwrap_or_else(|| fault(cid, &format!("its chunk {}", Cid::raw(*hash)))).size));
+        }
+        Some((size, pages, out))
+    }
+
+    /// One page of a stored folder: the entries after the name `after`,
+    /// at most `first`; whether more follow; and how many it has in all.
+    /// The page's entries are decoded, and no others.
+    pub fn list(folder: &[u8; 32], after: &str, first: usize) -> (Vec<Entry>, bool, usize) {
+        let first = first.clamp(1, MAX_PAGE);
+        let Some(bytes) = store::folder_bytes(IPFS, folder) else { fault(&Cid::node(*folder), "its entries") };
+        let view = core::folder_view(&bytes);
+        let count = if bytes.is_empty() { 0 } else { view.len() };
+        let mut from = if after.is_empty() || count == 0 { 0 } else { core::lower_bound(&view, after) };
+        if from < count && !after.is_empty() && core::entry_at(&view, from).name == after {
+            from += 1;
+        }
+        let to = (from + first).min(count);
+        ((from..to).map(|i| core::entry_at(&view, i)).collect(), to < count, count)
+    }
+
+    /// The bytes of rows that taking `cid` out of a folder nothing else
+    /// names would release (keys and values, as storage is billed),
+    /// reading at most `reads` rows. False: there was more than that to
+    /// read, and this is a lower bound. (Something named twice under what
+    /// is released is counted as kept: a lower bound there too.)
+    pub fn release_estimate(cid: &Cid, reads: &mut u32) -> (u64, bool) {
+        let mut bytes = 0;
+        // What is still to look at: what this unpin would take a holder from.
+        let mut blocks: Vec<Cid> = vec![*cid];
+        let chunks = ChunkTable::with_service(IPFS);
+        let nodes = NodeTable::with_service(IPFS);
+        let folders = FolderTable::with_service(IPFS);
+        while let Some(cid) = blocks.pop() {
+            if *reads == 0 {
+                return (bytes, false);
+            }
+            *reads -= 1;
+            if cid.is_raw() {
+                if let Some(chunk) = chunks.get_index_pk().get(&cid.digest).filter(|c| c.refs == 1) {
+                    bytes += if chunk.tier == core::REPLICATED { core::cost::chunk_row() } else { core::cost::chunk_rows(chunk.size as u64) };
+                }
+            } else if let Some(node) = nodes.get_index_pk().get(&cid.digest) {
+                if node.refs != 1 {
+                    continue;
+                }
+                bytes += core::cost::node_rows(node.children as usize);
+                // The same child twice under one node holds it twice.
+                let mut seen: Vec<[u8; 32]> = Vec::new();
+                for child in store::node_links(IPFS, &cid.digest).unwrap_or_default() {
+                    if !seen.contains(&child) {
+                        seen.push(child);
+                        blocks.push(if node.depth == 1 { Cid::raw(child) } else { Cid::node(child) });
+                    }
+                }
+            } else if folders.get_index_pk().get(&cid.digest).is_some_and(|f| f.refs == 1) {
+                let stored = store::folder_bytes(IPFS, &cid.digest).unwrap_or_default();
+                bytes += core::cost::folder_rows(stored.len() as u64);
+                if !stored.is_empty() {
+                    let view = core::folder_view(&stored);
+                    blocks.extend((0..view.len()).map(|i| core::entry_at(&view, i).cid));
+                }
+            }
+        }
+        (bytes, true)
+    }
+
+    /// What unpinning the path `names` of an account's files would
+    /// release. None: nothing is there. If a folder on the way is named
+    /// by something else too (a copy, another account), it stays as it
+    /// is with everything in it, and nothing is released.
+    pub fn unpin_estimate(account: AccountNumber, names: &[&str]) -> Option<(u64, bool)> {
+        let folders = FolderTable::with_service(IPFS);
+        let (name, above) = names.split_last()?;
+        let mut folder = store::root_of(IPFS, account)?;
+        let mut only = folders.get_index_pk().get(&folder)?.refs == 1;
+        for name in above {
+            let entry = store::entry_in(IPFS, &folder, name).filter(|e| e.kind == FOLDER)?;
+            folder = entry.cid.digest;
+            only = only && folders.get_index_pk().get(&folder)?.refs == 1;
+        }
+        let target = store::entry_in(IPFS, &folder, name)?;
+        if !only {
+            return Some((0, true));
+        }
+        // The entry itself leaves its folder (which is made anew, that much smaller).
+        let mut reads = ESTIMATE_READS;
+        let (bytes, complete) = release_estimate(&target.cid, &mut reads);
+        Some((bytes + core::cost::entry(name.len()), complete))
+    }
+
+    /// The price of storing `bytes` now and the refund for freeing them,
+    /// in the smallest unit of the network's billing token, as the
+    /// resource service quotes them. None: the network does not bill.
+    pub fn quote(bytes: u64) -> Option<(u64, u64)> {
+        use psibase::services::virtual_server as vserver;
+        use psibase::ServiceWrapper;
+        let native = psibase::KvHandle::new(psibase::DbId::Native, &[], KvMode::Read);
+        let key = (psibase::CODE_TABLE, psibase::NATIVE_TABLE_PRIMARY_INDEX, vserver::SERVICE);
+        let installed = psibase::kv_get::<psibase::CodeRow, _>(&native, &key).ok().flatten().is_some_and(|row| row.codeHash != psibase::Checksum256::default());
+        if !installed || !vserver::Wrapper::call().is_billing_enabled() {
+            return None;
+        }
+        Some((vserver::Wrapper::call().get_disk_cost(bytes).value, vserver::Wrapper::call().disk_ref_quote(bytes).value))
+    }
+}
+
+#[psibase::service(name = "ipfs+1")]
+#[allow(non_snake_case)]
+mod service {
+    use super::read;
+    use super::*;
+    use async_graphql::*;
+    use ipfs::core::Cid;
+    use psibase::*;
+
+    #[derive(SimpleObject)]
+    struct FileEntry {
+        name: String,
+        /// "file" or "folder"
+        kind: String,
+        /// A file's bytes; a folder's: the bytes of everything under it.
+        size: u64,
+        /// A file's type, from the end of its name; empty for a folder.
+        content_type: String,
+        /// The content id: a file's handle, or a folder's id.
+        handle: String,
+    }
+
+    #[derive(SimpleObject)]
+    struct FolderPage {
+        /// The folder's content id: the hash of everything in it.
+        id: String,
+        /// How many entries the folder has in all.
+        count: u32,
+        entries: Vec<FileEntry>,
+        has_next_page: bool,
+        /// Give it as `after` for the next page.
+        end_cursor: String,
+    }
+
+    #[derive(SimpleObject)]
+    struct ChunkRef {
+        /// The sha-256 of the chunk (hex).
+        hash: String,
+        /// Its content id: what to ask for.
+        handle: String,
+        size: u32,
+    }
+
+    #[derive(SimpleObject)]
+    struct ChunkPage {
+        /// The file's size in bytes.
+        size: u64,
+        /// How many pages there are (174 chunks a page).
+        pages: u32,
+        chunks: Vec<ChunkRef>,
+    }
+
+    #[derive(SimpleObject)]
+    struct Price {
+        /// False: this network does not bill storage; the rest is 0.
+        billed: bool,
+        /// To store that many bytes now, in the billing token's smallest unit.
+        cost: String,
+        /// Returned for freeing that many bytes now, same unit.
+        refund: String,
+    }
+
+    #[derive(SimpleObject)]
+    struct UnpinEstimate {
+        /// The bytes of rows the unpin would release.
+        bytes: u64,
+        /// False: the folder is larger than one estimate reads; `bytes`
+        /// and `refund` are lower bounds.
+        complete: bool,
+        billed: bool,
+        refund: String,
+    }
+
+    fn file_entry(e: &ipfs::core::Entry) -> FileEntry {
+        let file = e.kind == ipfs::FILE;
+        FileEntry {
+            name: e.name.clone(),
+            kind: if file { "file" } else { "folder" }.to_string(),
+            size: read::file_size(e),
+            content_type: if file { ipfs::core::content_type_of(&e.name).to_string() } else { String::new() },
+            handle: e.cid.to_string(),
+        }
+    }
+
+    fn page_of(folder: &Cid, first: Option<i32>, after: Option<String>) -> FolderPage {
+        let first = first.map_or(DEFAULT_PAGE, |n| n.max(1) as usize);
+        let (rows, more, count) = read::list(&folder.digest, after.as_deref().unwrap_or(""), first);
+        FolderPage { id: folder.to_string(), count: count as u32, end_cursor: rows.last().map(|e| e.name.clone()).unwrap_or_default(), entries: rows.iter().map(file_entry).collect(), has_next_page: more }
+    }
+
+    #[derive(SimpleObject)]
+    struct Stat {
+        /// False: the store does not have it; the rest is empty.
+        stored: bool,
+        /// "file" or "folder"
+        kind: String,
+        /// A file's bytes.
+        size: u64,
+        /// What a folder's entry for it says: the bytes of every block of it.
+        tsize: u64,
+    }
+
+    fn chunk_page(cid: &Cid, page: u32) -> Option<ChunkPage> {
+        let (size, pages, chunks) = read::chunks(cid, page)?;
+        Some(ChunkPage { size, pages, chunks: chunks.into_iter().map(|(hash, size)| ChunkRef { hash: ipfs::core::hex(&hash), handle: Cid::raw(hash).to_string(), size }).collect() })
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        /// A folder of an account's files, a page at a time in the order
+        /// of the names. Null: there is no such folder.
+        async fn folder(&self, account: AccountNumber, path: String, first: Option<i32>, after: Option<String>) -> Option<FolderPage> {
+            let found = read::resolve(account, "", &path)?;
+            (found.kind == "folder").then(|| page_of(&Cid::parse(&found.handle).unwrap(), first, after))
+        }
+
+        /// What `path` names under `folder` of the account's files. Null: nothing.
+        async fn resolve(&self, account: AccountNumber, folder: String, path: String) -> Option<Resolved> {
+            read::resolve(account, &folder, &path)
+        }
+
+        /// For each content id: what the store has under it. A client that
+        /// builds folders where it is asks this for the sizes their
+        /// entries carry.
+        async fn stat(&self, handles: Vec<String>) -> async_graphql::Result<Vec<Stat>> {
+            if handles.len() > MAX_HAVE {
+                return Err(async_graphql::Error::new("at most 1024 content ids in one question"));
+            }
+            Ok(handles
+                .iter()
+                .map(|h| match Cid::parse(h).and_then(|cid| read::stat(&cid)) {
+                    Some((entry, size)) => Stat { stored: true, kind: if entry.kind == ipfs::FILE { "file" } else { "folder" }.to_string(), size, tsize: entry.tsize },
+                    None => Stat { stored: false, kind: String::new(), size: 0, tsize: 0 },
+                })
+                .collect())
+        }
+
+        /// For each content id (a chunk's, a node's or a folder's): whether it is stored.
+        async fn have(&self, handles: Vec<String>) -> async_graphql::Result<Vec<bool>> {
+            if handles.len() > MAX_HAVE {
+                return Err(async_graphql::Error::new("at most 1024 content ids in one question"));
+            }
+            Ok(handles.iter().map(|h| Cid::parse(h).is_some_and(|cid| read::stored(&cid))).collect())
+        }
+
+        /// For each content id: where its bytes are kept (0 objective, 1
+        /// replicated), or -1: not stored. An uploader that wants a chunk
+        /// objective sends it again if it is only replicated.
+        async fn tiers(&self, handles: Vec<String>) -> async_graphql::Result<Vec<i32>> {
+            if handles.len() > MAX_HAVE {
+                return Err(async_graphql::Error::new("at most 1024 content ids in one question"));
+            }
+            Ok(handles.iter().map(|h| Cid::parse(h).map_or(-1, |cid| read::tier(&cid))).collect())
+        }
+
+        /// A stored file's chunks, in order, 174 a page. Null: not stored.
+        async fn chunks(&self, handle: String, page: Option<u32>) -> Option<ChunkPage> {
+            chunk_page(&Cid::parse(&handle)?, page.unwrap_or(0))
+        }
+
+        /// What an account uploaded and has not put in a file yet
+        /// (content ids), after the content id `after`.
+        async fn holds(&self, account: AccountNumber, first: Option<i32>, after: Option<String>) -> Vec<String> {
+            let first = first.map_or(DEFAULT_PAGE, |n| n.max(1) as usize).min(MAX_PAGE);
+            let table = ipfs::tables::HoldTable::with_service(read::IPFS);
+            let after = after.and_then(|a| Cid::parse(&a));
+            table
+                .get_index_pk()
+                .range((account, 0u8, [0u8; 32])..=(account, 0xffu8, [0xffu8; 32]))
+                .map(|hold| Cid { codec: hold.codec, digest: hold.hash })
+                .filter(|cid| after.map_or(true, |a| (cid.codec, cid.digest) > (a.codec, a.digest)))
+                .take(first)
+                .map(|cid| cid.to_string())
+                .collect()
+        }
+
+        /// What storing `bytes` costs now, and what freeing them returns.
+        async fn price(&self, bytes: u64) -> Price {
+            match read::quote(bytes) {
+                Some((cost, refund)) => Price { billed: true, cost: cost.to_string(), refund: refund.to_string() },
+                None => Price { billed: false, cost: "0".into(), refund: "0".into() },
+            }
+        }
+
+        /// What unpinning `path` from the account's files would release. Null: nothing is there.
+        async fn unpin_estimate(&self, account: AccountNumber, path: String) -> Option<UnpinEstimate> {
+            let names = ipfs::core::split_path(&path).ok()?;
+            let (bytes, complete) = read::unpin_estimate(account, &names)?;
+            let quote = read::quote(bytes);
+            Some(UnpinEstimate { bytes, complete, billed: quote.is_some(), refund: quote.map_or(0, |q| q.1).to_string() })
+        }
+    }
+
+    fn json(status: u16, value: serde_json::Value) -> HttpReply {
+        HttpReply { status, contentType: "application/json".into(), body: value.to_string().into_bytes().into(), headers: Vec::new() }
+    }
+
+    fn not_found() -> HttpReply {
+        json(404, serde_json::json!({ "error": "not-found" }))
+    }
+
+    /// A stored file's bytes, if it is one chunk; else what is missing.
+    /// `named`: a folder names it (it was reached by a path), so it must be there.
+    fn file_reply(cid: &Cid, name: &str, named: bool, immutable: bool) -> HttpReply {
+        if !cid.is_raw() {
+            if !read::stored(cid) {
+                if named {
+                    read::fault(cid, "its root node");
+                }
+                return not_found();
+            }
+            return many_part_reply(cid);
+        }
+        let Some(bytes) = read::chunk_bytes(&cid.digest) else {
+            if named {
+                read::fault(cid, "its chunk");
+            }
+            return not_found();
+        };
+        // How it is answered HERE, on this app's own origin
+        // (`core::shown_as`, gofractally/psibase#2442): text and source as
+        // text, which a tab shows; pictures, PDF, sound and video as what
+        // they are; anything else as a download. Never as a page, a
+        // script or a stylesheet, and sandboxed whatever it is.
+        let shown = ipfs::core::shown_as(name);
+        let headers = vec![
+            HttpHeader::new("ETag", &format!("\"{cid}\"")),
+            HttpHeader::new("Cache-Control", if immutable { "public, max-age=31536000, immutable" } else { "no-cache" }),
+            HttpHeader::new("Content-Security-Policy", "sandbox; default-src 'none'"),
+            HttpHeader::new("X-Content-Type-Options", "nosniff"),
+        ];
+        HttpReply { status: 200, contentType: shown.content_type.into(), body: bytes.into(), headers }
+    }
+
+    /// The Files page itself (`../ui`, this app's site), for a page load
+    /// of an address that names nothing: the page says so in its own
+    /// words ("… has no folder …") and leads to the account's files. Asked
+    /// of `sites` as its front page, whatever the address is: left to
+    /// itself, `sites` answers a missing name that has an ending
+    /// (`nope.cpp`) with its bare "The resource … was not found".
+    /// None: `sites` has no page for this app (the caller's not-found applies).
+    fn files_page(request: &HttpRequest) -> Option<HttpReply> {
+        let mut front = request.clone();
+        front.target = "/".to_string().into();
+        psibase::services::sites::Wrapper::call().serveSys(front, None)
+    }
+
+    fn unescape(text: &str) -> Option<String> {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let hex = text.get(i + 1..i + 3)?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).ok()
+    }
+
+    fn arg<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+        query.split('&').find_map(|pair| pair.split_once('=').filter(|(key, _)| *key == name).map(|(_, value)| value))
+    }
+
+    fn serve_files(request: &HttpRequest) -> Option<HttpReply> {
+        let target = request.target.to_string_lossy();
+        let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+        if request.method == "POST" && path == "/graphql" && request.contentType == CHUNK_REQUEST {
+            let cid = std::str::from_utf8(&request.body).ok().and_then(|text| Cid::parse(text.trim())).filter(|cid| cid.is_raw());
+            // Asked by the client's host, which is a page of another origin
+            // (the supervisor's): the reply says it may be read there, as a
+            // GraphQL reply does. Without it a browser gives the host nothing.
+            let Some(bytes) = cid.and_then(|cid| read::chunk_bytes(&cid.digest)) else {
+                let mut reply = not_found();
+                reply.headers = psibase::allow_cors_with_origin("*");
+                return Some(reply);
+            };
+            return Some(HttpReply { status: 200, contentType: "application/octet-stream".into(), body: bytes.into(), headers: psibase::allow_cors_with_origin("*") });
+        }
+        if request.method != "GET" && request.method != "HEAD" {
+            return None;
+        }
+        if let Some(rest) = path.strip_prefix("/ipfs/") {
+            let rest = unescape(rest)?;
+            let (id, inner) = rest.split_once('/').unwrap_or((&rest, ""));
+            let Some(cid) = Cid::parse(id) else { return Some(json(400, serde_json::json!({ "error": "not-a-content-id" }))) };
+            if let Some(page) = arg(query, "chunks") {
+                let page = chunk_page(&cid, page.parse().unwrap_or(0));
+                return Some(match page {
+                    Some(page) => json(
+                        200,
+                        serde_json::json!({ "size": page.size, "pages": page.pages, "chunks": page.chunks.iter().map(|c| serde_json::json!({ "hash": c.hash, "handle": c.handle, "size": c.size })).collect::<Vec<_>>() }),
+                    ),
+                    None => not_found(),
+                });
+            }
+            // A folder's id, and perhaps a path under it. What a content
+            // id names never changes: by the folder's id, a file is the
+            // file of that version for ever.
+            if let Some((top, _)) = read::stat(&cid).filter(|(entry, _)| entry.kind == ipfs::FOLDER) {
+                let Ok(names) = ipfs::core::split_path(inner) else { return Some(not_found()) };
+                let Some((found, _)) = read::walk(top, &names, 0) else { return Some(not_found()) };
+                if found.kind == ipfs::FILE {
+                    return Some(file_reply(&found.cid, names.last().copied().unwrap_or(""), true, true));
+                }
+                return Some(listing(&found.cid, query));
+            }
+            if !inner.is_empty() {
+                return Some(not_found());
+            }
+            return Some(file_reply(&cid, "", false, true));
+        }
+        if let Some(rest) = path.strip_prefix("/@") {
+            let rest = unescape(rest)?;
+            let (account, path) = rest.split_once('/').unwrap_or((&rest, ""));
+            // A page asks for the app, not for a listing or for "nothing
+            // is there": the site's files answer it (the file manager,
+            // ../ui, which says so in its own words). A file is its bytes
+            // to whoever asks.
+            let wants_page = request.headers.iter().any(|h| h.matches("Accept") && h.value.to_string_lossy().starts_with("text/html"));
+            let nothing = || if wants_page { files_page(request) } else { Some(not_found()) };
+            let Ok(account) = AccountNumber::from_exact(account) else { return nothing() };
+            let Some(found) = read::resolve(account, "", path) else { return nothing() };
+            let cid = Cid::parse(&found.handle)?;
+            if found.kind == "file" {
+                return Some(file_reply(&cid, path.rsplit('/').next().unwrap_or(""), true, false));
+            }
+            if wants_page {
+                return None;
+            }
+            return Some(listing(&cid, query));
+        }
+        None
+    }
+
+    /// A folder's listing, a page of it, as JSON.
+    fn listing(folder: &Cid, query: &str) -> HttpReply {
+        let page = page_of(folder, arg(query, "first").and_then(|n| n.parse().ok()), arg(query, "after").and_then(unescape));
+        json(
+            200,
+            serde_json::json!({
+                "id": page.id,
+                "count": page.count,
+                "entries": page.entries.iter().map(|e| serde_json::json!({ "name": e.name, "kind": e.kind, "size": e.size, "type": e.content_type, "handle": e.handle })).collect::<Vec<_>>(),
+                "hasNextPage": page.has_next_page,
+                "endCursor": page.end_cursor,
+            }),
+        )
+    }
+
+    /// What `path` names under `folder` of `account`'s files (its site
+    /// folder is `site`): the file's handle, size and type, or that it is
+    /// a folder; with `version`, the id of `folder` (the site as it is in
+    /// this block), and `root`. None: nothing is there. One read for
+    /// each name.
+    #[action]
+    fn resolve(account: AccountNumber, folder: String, path: String) -> Option<Resolved> {
+        read::resolve(account, &folder, &path)
+    }
+
+    /// `request` answered from `folder` of `account`'s files, as that
+    /// account's website: for the http service (`<account>.<host>` of an
+    /// account with no server of its own: the folder `site`) and, through
+    /// the SDK's `serve_site`, for an app's query service with a folder it
+    /// names. The reply is for the account's own origin: not sandboxed,
+    /// with the policy `sites` gives a site. None: no such folder, or
+    /// nothing at that path in a folder that has no `index.html`. See
+    /// `site.rs` and SITES.md.
+    #[action]
+    fn serveSite(account: AccountNumber, folder: String, request: HttpRequest) -> Option<HttpReply> {
+        site::serve(account, &folder, &request)
+    }
+
+    #[action]
+    #[allow(unused_variables)]
+    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+        None.or_else(|| serve_files(&request)).or_else(|| serve_graphql(&request, Query)).or_else(|| serve_graphiql(&request))
+    }
+}

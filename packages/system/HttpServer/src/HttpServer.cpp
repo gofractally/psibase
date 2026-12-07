@@ -4,6 +4,7 @@
 #include <psibase/api.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/psibase.hpp>
+#include <psibase/serveSite.hpp>
 #include <psibase/webServices.hpp>
 #include <psio/pssz.hpp>
 #include <psio/pssz_view.hpp>
@@ -113,6 +114,7 @@ namespace SystemService
                                                      "Content-Security-Policy",
                                                      "ETag",
                                                      "Location",
+                                                     "Psibase-Site-Version",
                                                      "Set-Cookie",
                                                      "Vary",
                                                      "X-Content-Type-Options"};
@@ -566,6 +568,40 @@ namespace SystemService
          }
          return out;
       }
+
+      // WHO ANSWERS A REQUEST TO `<account>.<host>`, in this order (nothing
+      // that was answered before the file store existed is answered
+      // otherwise now):
+      //
+      //   1. the server the account registered (registerServer);
+      //   2. the `sites` service: where there is no registered server, or
+      //      the registered server has no answer;
+      //   3. the folder `site` of the account's files in the `ipfs`
+      //      service (gofractally/psibase#2431): only where the account
+      //      has NO registered server and `sites` has nothing at that path
+      //      for it (no answer, or its 404);
+      //   4. not found: what `sites` said (its "Nothing here yet" page for
+      //      a page load), or this service's plain 404.
+      //
+      // An account with a registered server names its folder itself: its
+      // server calls the SDK's serveSite(request, folder). An account
+      // without one needs nothing: the rule is here.
+      //
+      // The file store may not be installed (it is not part of every
+      // chain): its query service is asked only if it has code.
+      bool siteFallbackApplies(const std::optional<AccountNumber>& registered,
+                               const std::optional<HttpReply>&     sitesReply,
+                               const HttpRequest&                  req)
+      {
+         if (registered)
+            return false;
+         if (sitesReply && sitesReply->status != HttpStatus::notFound)
+            return false;
+         if (req.method != "GET" && req.method != "HEAD")
+            return false;
+         auto code = Native::tables(KvMode::read).open<CodeTable>().get(IpfsSiteInterface::service);
+         return code && code->codeHash != Checksum256{};
+      }
    }  // namespace
 
    void HttpServer::serve(std::int32_t sock, HttpRequest req)
@@ -924,6 +960,16 @@ namespace SystemService
          result = checkServer("sites"_a);
       }
 
+      // Then the account's `site` folder in the file store (the order is
+      // stated at siteFallbackApplies). Where that has nothing either,
+      // what `sites` said stands.
+      if (owned.get(sock) && siteFallbackApplies(registered, result, req))
+      {
+         if (auto site = recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service)
+                             .serveSite(service, std::string{IpfsSiteInterface::siteFolder}, req))
+            result = std::move(site);
+      }
+
       if (owned.get(sock))
       {
          if (result)
@@ -1016,12 +1062,20 @@ namespace SystemService
       }
 
       std::optional<HttpReply> result;
-      if (auto registered = getServer(service))
+      auto                     registered = getServer(service);
+      if (registered)
          result = recurse().to<ServerInterface>(*registered)
                       .serveSys(req, std::optional<std::int32_t>{}, user);
       if (!result)
          result = recurse().to<ServerInterface>("sites"_a)
                       .serveSys(req, std::optional<std::int32_t>{}, user);
+      // The same order as serve (stated at siteFallbackApplies)
+      if (siteFallbackApplies(registered, result, req))
+      {
+         if (auto site = recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service)
+                             .serveSite(service, std::string{IpfsSiteInterface::siteFolder}, req))
+            result = std::move(site);
+      }
       return result;
    }
 

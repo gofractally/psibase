@@ -1,0 +1,25 @@
+<!doctype html>
+<!--
+    Contacts: the page of the `contacts` app, at contacts.<network>.
+    A VIEW of the app's client plugin (/client-plugin.wasm, under the
+    supervisor): it draws what the plugin answers and tells it what the
+    user did (ui/MOCK.md names the method behind every element). It makes
+    no request of its own, keeps nothing and holds no credential
+    (doc/src/specifications/app-architecture/client-plugins.md).
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <!-- This page uses only the host (shared-ui/lib/host-only.ts). -->
+        <meta name="psibase-plugins" content="host-only" />
+        <title>Contacts</title>
+        <!-- Asked for with the page's script, not after it has been read: the script's one import from outside the build. -->
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <div id="root"></div>
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

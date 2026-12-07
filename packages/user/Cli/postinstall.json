@@ -1,0 +1,19 @@
+[
+    {
+        "sender": "cli",
+        "service": "sites",
+        "method": "setcsp",
+        "data": {
+            "path": "*",
+            "csp": "default-src 'self';script-src 'self' 'wasm-unsafe-eval';style-src 'self' 'unsafe-inline';img-src 'self' data: blob:;font-src 'self';connect-src 'self';frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'none';base-uri 'none';form-action 'none';object-src 'none';"
+        }
+    },
+    {
+        "sender": "cli",
+        "service": "http",
+        "method": "setPublic",
+        "data": {
+            "isPublic": true
+        }
+    }
+]

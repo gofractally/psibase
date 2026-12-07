@@ -272,7 +272,8 @@ function App() {
         [limit, setLimit] = useState("100"),
         [fee, setFee] = useState("0"),
         [forward, setForward] = useState(true),
-        [saveContact, setSaveContact] = useState(true),
+        [saveContact, setSaveContact] = useState(api.addressBook),
+        [home, setHome] = useState<string | null>(null),
         [extend, setExtend] = useState(true),
         [editing, setEditing] = useState(false);
     const [repayment, setRepayment] = useState(""),
@@ -329,6 +330,10 @@ function App() {
             if (id === generation.current) setLoading(false);
         }
     }
+    useEffect(() => {
+        // The way back to the network's front page (none in the sample).
+        void api.home().then(setHome, () => setHome(null));
+    }, []);
     useEffect(() => {
         void refresh();
         const focus = () => {
@@ -429,7 +434,7 @@ function App() {
         setForward(line?.forwarding ?? true);
         setExtend(true);
         setEditing(!!line);
-        setSaveContact(!contacts.some((c) => c.account === account));
+        setSaveContact(api.addressBook && !contacts.some((c) => c.account === account));
         setFormError("");
         setModal("person");
     }
@@ -624,6 +629,11 @@ function App() {
                         {tab === "requests" ? "Receive" : tab[0].toUpperCase() + tab.slice(1)}
                     </span>
                     <div className="topbar-actions">
+                        {home && (
+                            <a className="private-label" href={home} data-home-link>
+                                Network home
+                            </a>
+                        )}
                         {demo && <span className="demo-pill">DEMO · SAMPLE DATA</span>}
                         <span className="private-label">
                             <Icon name="lock" size={14} /> Private to you
@@ -933,32 +943,34 @@ function App() {
                             )}
                             {tab === "people" && (
                                 <>
-                                    <section className="contacts-callout">
-                                        <span className="callout-icon">
-                                            <Icon name="people" size={24} />
-                                        </span>
-                                        <div>
-                                            <h3>
+                                    {api.addressBook && (
+                                        <section className="contacts-callout">
+                                            <span className="callout-icon">
+                                                <Icon name="people" size={24} />
+                                            </span>
+                                            <div>
+                                                <h3>
+                                                    {contactsLoaded
+                                                        ? "Your Contacts are connected"
+                                                        : "Your people are already in Contacts"}
+                                                </h3>
+                                                <p>
+                                                    {contactsLoaded
+                                                        ? "Nicknames come from your existing address book. Credit is always a separate choice."
+                                                        : "Bring in familiar names from your psibase address book, with your permission."}
+                                                </p>
+                                            </div>
+                                            <button
+                                                className="secondary"
+                                                disabled={busy}
+                                                onClick={() => void importContacts()}
+                                            >
                                                 {contactsLoaded
-                                                    ? "Your Contacts are connected"
-                                                    : "Your people are already in Contacts"}
-                                            </h3>
-                                            <p>
-                                                {contactsLoaded
-                                                    ? "Nicknames come from your existing address book. Credit is always a separate choice."
-                                                    : "Bring in familiar names from your psibase address book, with your permission."}
-                                            </p>
-                                        </div>
-                                        <button
-                                            className="secondary"
-                                            disabled={busy}
-                                            onClick={() => void importContacts()}
-                                        >
-                                            {contactsLoaded
-                                                ? "Refresh Contacts"
-                                                : "Connect Contacts"}
-                                        </button>
-                                    </section>
+                                                    ? "Refresh Contacts"
+                                                    : "Connect Contacts"}
+                                            </button>
+                                        </section>
+                                    )}
                                     <div className="people-toolbar">
                                         <h2>
                                             Your people{" "}
@@ -1045,7 +1057,9 @@ function App() {
                                                 <p>
                                                     {search
                                                         ? "Try a name or account."
-                                                        : "Connect Contacts or add a person to extend your first line of credit."}
+                                                        : api.addressBook
+                                                          ? "Connect Contacts or add a person to extend your first line of credit."
+                                                          : "Add a person by their account name to extend your first line of credit."}
                                                 </p>
                                                 <button
                                                     className="secondary"
@@ -1316,21 +1330,26 @@ function App() {
                                         <div className="setting-icon">
                                             <Icon name="people" size={25} />
                                         </div>
-                                        <h2>One familiar address book</h2>
-                                        <p>
-                                            Favor uses the Profiles app’s Contacts. Nicknames,
-                                            emails, and phone numbers stay in that local address
-                                            book. They are never added to the credit ledger.
-                                        </p>
-                                        <button
-                                            className="secondary"
-                                            disabled={busy}
-                                            onClick={() => void importContacts()}
-                                        >
-                                            {contactsLoaded
-                                                ? "Refresh Contacts"
-                                                : "Connect Contacts"}
-                                        </button>
+                                        {api.addressBook && (
+                                            <>
+                                                <h2>One familiar address book</h2>
+                                                <p>
+                                                    Favor uses the Profiles app’s Contacts.
+                                                    Nicknames, emails, and phone numbers stay in
+                                                    that local address book. They are never added to
+                                                    the credit ledger.
+                                                </p>
+                                                <button
+                                                    className="secondary"
+                                                    disabled={busy}
+                                                    onClick={() => void importContacts()}
+                                                >
+                                                    {contactsLoaded
+                                                        ? "Refresh Contacts"
+                                                        : "Connect Contacts"}
+                                                </button>
+                                            </>
+                                        )}
                                         <h3>Credit is always your choice</h3>
                                         <p>
                                             Adding a contact does not grant credit. Edit a person’s
@@ -1547,7 +1566,9 @@ function App() {
                                         await api.setLine(peer, symbol, limit, feePpm, forward);
                                     else if (!saveContact)
                                         throw new Error(
-                                            "Choose to save the contact or extend credit.",
+                                            api.addressBook
+                                                ? "Choose to save the contact or extend credit."
+                                                : "Choose to extend credit.",
                                         );
                                 },
                                 editing ? "Credit relationship updated." : "Person added.",
@@ -1572,12 +1593,12 @@ function App() {
                                         setPeer(account);
                                         const c = contacts.find((c) => c.account === account);
                                         setNickname(c?.nickname || "");
-                                        setSaveContact(!c);
+                                        setSaveContact(api.addressBook && !c);
                                     }}
                                     placeholder="psibase account"
                                 />
                             </label>
-                            {!contacts.some((c) => c.account === peer) && (
+                            {api.addressBook && !contacts.some((c) => c.account === peer) && (
                                 <>
                                     <label>
                                         Nickname <span className="optional">optional</span>

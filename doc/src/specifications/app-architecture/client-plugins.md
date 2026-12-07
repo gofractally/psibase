@@ -292,6 +292,106 @@ kind `out-of-fuel`.
   started it) that their own waits are not timed meanwhile (`held`); when the decision is
   made each is a request between modules again, timed from then.
 
+### The user's own files
+
+A client plugin and a view have no file system (principle 4: only the host touches the
+outside). A file of the device reaches an app in one way: **the user chooses it in the
+HOST's own chooser, and the plugin is given a number that stands for it.** These are host
+services of a client plugin (`psibase_client_plugin::host`); a view has none of them, and
+asks its plugin.
+
+| Service | What it does |
+|---|---|
+| `pick_files(PickOptions { title, multiple, files, folders }) -> [Picked]` | the host shows its chooser; the answer is what the user chose there, each `Picked { handle, name, path, size }`. A chosen FOLDER comes as the plain files beneath it, `path` being the folder's name and the names down to the file (`site/css/main.css`). Nothing chosen: an empty list |
+| `file_info(handle) -> Picked` | the same record again |
+| `read_file(handle, offset, length) -> bytes` | at most 4 MiB a call (`host::MAX_READ`), fewer where the file ends. A plugin reads in pieces and keeps none: a file may be gigabytes |
+| `save_file(suggested_name) -> Picked?` | the host asks the user where a file is to be kept; none: nowhere. Of the app's proposal only a name is taken |
+| `write_file(handle, offset, bytes)`, `finish_file(handle)` | the file's bytes, in pieces; until `finish_file` they are beside the place under a name that says it is a part (`.<name>.part`), then the file takes its name and the handle is over |
+
+**The rule, which every host keeps** (in `clpsi`: `rust/clpsi/src/files.rs`, `Grants`):
+
+1. **An app never names a file.** No service takes a path, and no answer contains one: a
+   plugin knows a name, a place beneath what was chosen, a size and a number. There is no
+   starting directory an app can say either: the chooser opens where the user is (the
+   terminal's current directory, then wherever they last chose).
+2. **A handle is good for exactly what the user chose**, for the app whose plugin was given
+   it, while the host's session lasts. Any other number is refused in the same words
+   ("that is not a file you chose for this app"), whether it was never given or was given to
+   another app. Nothing is kept across sessions.
+3. **A chosen folder is the plain files that were beneath it when it was chosen.** Links are
+   not followed (a link out of the folder brings nothing in); names that begin with `.` are
+   left out unless the user had the chooser show them; a file that was replaced by a link
+   afterwards is not read. At most 65,536 files, 32 folders deep.
+4. **What was chosen to be read is not written, and the reverse.**
+5. **The chooser is the host's own screen**, as signing in is: no view draws it, and it is
+   shown in the host's colour with the name of the app that asked. It is shown only for a
+   request that the app's OWN view started, at the terminal whose view asked (as a question
+   is): a plugin acting of its own accord, or serving another app's request, is refused, and
+   no chooser comes up under another app's page. Where nobody is at a screen the refusal is
+   the host's own (`needs-user: no-terminal`), never an empty choice.
+6. **Naming a file on the host's own command line is choosing it.** `clpsi <app> <command>
+   <file>…` (below) takes each named file or folder as chosen by the user, and they are what
+   the plugin's next `pick_files` answers, once; `-o <file>` likewise answers its next
+   `save_file`. The plugin sees handles, as ever.
+
+*The terminal's chooser* (`files.rs`, `Picker`): one directory at a time, folders first, with
+sizes; ↑ ↓ PageUp PageDown Home End move, → or Enter opens a folder, ← goes up; what is typed
+filters the list, or, once it has a `/` or begins with `~`, is a path that Tab completes as
+far as the names agree and Enter goes to (a folder) or takes (a file); Space marks (several,
+across folders; a folder is marked whole, and the first row of a chooser that takes folders
+is "this folder, whole"); Enter takes what is marked, or the file the arrow is on; Ctrl-T
+shows the names that begin with `.`; Esc clears what is typed, then leaves with nothing
+chosen. Keeping a file is the same screen with a name to type; a file that is there is
+replaced only after Enter was pressed a second time.
+
+*In a browser* the same six services are answered by the browser's own chooser: the file
+input and a drop (`pick_files`; the browser's `File` objects stay with the page that showed
+the chooser and are read with `slice`), and a download (`save_file`). **Built for the
+network's terminal page** (`cli.<network>`, below under "The hosts"), which is the one page
+that is the client's own: the supervisor's host asks that page, the page shows ITS OWN
+question first, in the client's colour and naming the app, and opens the browser's chooser
+on the user's Enter (a browser shows one only inside the user's own key press); files
+dropped onto the terminal while that question is open are what was chosen. A handle is the
+host's own number, good for the app it was given to while that page is open; another number
+and another app's are refused in the same words (`host/host.ts`, FILES;
+`host/shell.test.ts`). **Not built for an app's own page:** there the host still answers "no
+such method", and a
+web page hands its plugin a file's bytes itself (the ipfs plugin's `upload_hash` /
+`upload_send` take them from the page), which works because a page CAN read a file the user
+gave it. That path stays; the one to move to is the plugin pulling from the host, because
+then a terminal view, a page and a script use the same plugin methods, the view is not in
+the path of the bytes, and the rule above is the host's on every client. A host without
+these services answers "no such method", and a plugin says so in words.
+
+(`term.file(path)`, a VIEW's request for the bytes of a file whose path the user typed into
+the view, is older and is not this: the view names the path. It is bounded to 512 KiB of a
+plain file and is used by the wallet's icon form and the contacts' import. It should be
+replaced by a plugin's `pick_files`; until then, in `clpsi`, a view is trusted with what its
+user types into it. The network's terminal page does not read a path at all: there the same
+request brings up the client's question and the browser's chooser, and the view is given the
+bytes of what the user chose, whatever was typed.)
+
+### An app's commands
+
+A convention (`psibase_client_plugin::command`), like `card`: a client plugin may have
+methods `cmd_<word>(...) -> Progress { lines, done }`, made to be asked in one line by a
+person or a script, with nothing drawn. `clpsi <app> <word> …` is such a line:
+
+- a REQUIRED parameter of the method is the next word of the line; an OPTIONAL one is an
+  option by its name (`--to @me/docs`, `--to=@me/docs`);
+- **the words left over are files or folders of the device, named by the user**: the host
+  takes each as chosen (rule 6 above). The user's own shell completes them (Tab) and expands
+  them (`*.png`, `~/site`); clpsi does neither;
+- `-o <file>` is where a file the command keeps goes; `--yes` approves its transactions; `--`
+  ends the options;
+- the lines are printed as they come. A command that takes long does a part of its work in
+  each call and answers `done: false`; the host asks `cmd_next()` until it is done. No call
+  waits longer than a request may, and nothing is polled;
+- a failure is the call's failure, in the plugin's words, and the process's exit status.
+
+`cmd_help` is the app's own word on its commands; a word that is no command lists them.
+`clpsi call <app> <method> [json]` is unchanged and names no file.
+
 ### The check where a transaction is signed
 
 The broker decides whether the user is asked. The host that reaches a key checks once more,
@@ -1098,6 +1198,38 @@ one record is made under a Web Lock named for the record, and an app served by t
 not reach the legacy plugin for the same record. **The binding is built; that adapter is
 not.**
 
+### The terminal in a page: `cli.<network>`
+
+(gofractally/psibase#2439; `packages/user/Cli`.) The network's terminal page is `clpsi` for a
+browser: the same landing screen, the same keys, and each app's screen drawn by THE SAME
+`/cli.view.wasm` file `clpsi` loads from the app's site, byte for byte. A view is a wasm
+module in the page with the three imports of the wasm boundary and nothing else; it cannot
+reach the page, the network or another view.
+
+- **The shell** is `/cli-host.wasm` (`packages/user/Cli/host`): `rust/clpsi/src/screen.rs`
+  itself (included by path: clpsi's frame, bars and reserved colour), and a port of clpsi's
+  navigation and view routing (`tui.rs`'s `App`, `views.rs`). It hands the page what to
+  write to the terminal (xterm.js) and what to do.
+- **The broker is the supervisor's**, as for every page. The page opens, in the supervisor's
+  frame, a channel per app AS THAT APP'S VIEW, and carries on it what that app's view sends
+  to that app's plugin; the shell refuses anything else before it leaves. A view's packed
+  messages are converted to the frame's JSON and back by the plugin's own schema
+  (`rust/psibase_broker/src/reflect.rs`, the code the broker converts with), which the
+  host gives the page with the view's file.
+- **The one allowance.** Everywhere else the app a page speaks for is read from its origin
+  and never from a message. For the origin of the account `cli`, and for no other, a channel
+  may name the app it is the view of: `cli` is the network's own client, installed at boot
+  like the supervisor, not an app author's code. The rule it is an allowance to, why that
+  rule exists, and everything the allowance is, are written in
+  `packages/user/Supervisor/ui/src/host/shell.ts`; "The check where a transaction is signed"
+  holds for such a channel with the terminal page's own session, the named app's OWN actions
+  only, no standing permission, no evidence, and never an account-control service.
+- **No key hand-off.** Who the terminal acts as is who `cli` is entered as in this browser;
+  signing in, out and switching are the browser's own rounds; a transaction is signed where
+  every page's is. `clpsi`'s sign-in screen, hand-off and vault have no part in it.
+- It asks no question of its own yet except the one before the file chooser: what would
+  need the user's confirmation is declined by the browser's host, as for every page.
+
 ## While legacy plugins exist
 
 The file name selects (`/plugin.wasm` is legacy; `/client-plugin.wasm` is this), the module's
@@ -1338,6 +1470,26 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
 
 Also on head, terminal only (every item is covered by `wallet_test.py` against a node):
 
+- **The user's own files, in the terminal** (gofractally/psibase#2430; see "The user's own
+  files" and "An app's commands"): the six host services (`pick_files`, `file_info`,
+  `read_file`, `save_file`, `write_file`, `finish_file`) in the runtime
+  (`psibase_client_plugin/src/host.rs`) and in clpsi (`driver.rs`; the rule and the chooser
+  in `files.rs`), the chooser as a question of the terminal whose view asked (`tui.rs`,
+  `screen.rs`), and `clpsi <app> <command> <file>…` (`reflect.rs`, `command.rs`). The first
+  app on them is `ipfs`: its plugin's `api::local` (`choose`, `send_chosen`, `keep`, `work`,
+  the commands `ls`, `upload`, `publish`, `download`) and its terminal view
+  (`packages/user/Ipfs/cli-view`, installed as `/cli.view.wasm`). Tests: `files::tests` (the
+  chooser's keys, completion, marking; the rule) and three in `driver::tests` (a number that
+  was not given, another app's, a request another app's view started, nobody at a screen,
+  files named on the command line), `tui::tests` (the chooser on a terminal: clpsi's bar,
+  every key its own), `reflect::tests` (a command line), the plugin with a
+  played host (`Ipfs/client-plugin/tests/files.rs`: a file of 5 MiB read in pieces, stored
+  and kept again byte for byte) and the view (`Ipfs/cli-view/tests/screen.rs`). `packages/user/Ipfs/live/terminal.py` is
+  the same against a node (a real clpsi: sign in, upload, list, download and compare,
+  publish, unpin, and the view with keys); it was WRITTEN AND NOT YET RUN. NOT built:
+  the browser's half; a chooser on a terminal ATTACHED to a broker process is drawn by that
+  process (same machine, same user) from the directory the terminal said it was started in;
+  a folder kept on the device whole; a clipboard.
 - Client plugins for symbol, nft, sites and profiles, each in `packages/user/<App>/client-plugin`
   (interface in `api/`), and terminal views for symbol and profiles (`cli-view`).
 - The tokens client plugin complete: the issuer's commands, a symbol bought in one transaction
@@ -1354,6 +1506,23 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
 - A decision about another app's data is shown by that app's own view: `host.present` /
   `host.dismiss`, the failure kind `needs-user`, the broker holding the caller's request and
   delivering the call once more. Built for profiles (the wallet asking for a display name).
+- **Contacts (a candidate, gofractally/psibase#2436; not on head, not covered by
+  `wallet_test.py`, in no default package set):** `packages/user/Contacts`: a client plugin
+  whose state is NOT a mirror of the chain: the user's contacts are a persistent table kept
+  by the host (this device, this user), never on chain; the list moves to another device as
+  a text (`export_list` / `import_list`). Its service has no table and no action: it
+  answers the one query the plugin needs (does an account exist), since a plugin queries
+  only its own service. Another app gets one contact the user chooses in Contacts' own view
+  (`pick`: `host.present`, `needs-user`, the choice kept in a persistent table until the
+  app's call is delivered once more) or a name resolved (`resolve`, under a permission
+  asked once, as profiles'). A terminal view. Tested against a played host and a played
+  plugin only (`client-plugin/tests`, `cli-view/tests`): NOT yet run under `clpsi` or the
+  browser host against a node (`packages/user/Contacts/test/contacts_clpsi_test.py` is
+  written for that and has not been run). *Not built:* the page (a layout to review:
+  `packages/user/Contacts/ui/MOCK.md`); a way for an app's page in a browser to send the
+  user to Contacts for a `pick` and back (the general gap of `present` across apps'
+  pages, above); carrying over the legacy Profiles plugin's list (a client plugin cannot
+  read the legacy store).
 - What a plugin asks its own service is opaque to the host and the broker: `host.query` and
   `host.subscribe` take a content type and bytes and give the answer's bytes (today GraphQL
   text and JSON; a compiled query with a packed answer is another content type). Query text

@@ -1,0 +1,39 @@
+[package]
+name = "contacts"
+description = "The contacts app's account: it serves the app's site and answers whether an account exists. It keeps no contacts: those stay on the user's device"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+# The site: the page (a view of the client plugin, ../ui; its layout is
+# ../ui/MOCK.md), and the client plugin (`/client-plugin.wasm`) and the
+# terminal view (`/cli.view.wasm`), which the build puts in
+# ../client-plugin/dist.
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
+server = "contacts"
+postinstall = [
+    # The file store's policy (Ipfs/service/Cargo.toml): the default policy
+    # (Sites) with the key vault's frame (`frame-src`), which a round of
+    # signing in begun from the account menu needs, and the pictures
+    # Profiles serves (the account menu's avatar, and a contact's). A
+    # policy is set whole.
+    { sender = "contacts", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
+]
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+contacts-pkg = { path = "..", version = "0.29.0" }

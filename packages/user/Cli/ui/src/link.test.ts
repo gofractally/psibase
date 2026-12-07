@@ -1,0 +1,108 @@
+// This page's side of the supervisor's frame (link.ts): what it posts, to
+// whom, and whose messages it takes.
+import { describe, expect, it } from "vitest";
+
+import { type State, connect, rootHost, siblingUrl } from "./link";
+
+const HERE = { protocol: "https:", host: "cli.net.example:8443" };
+const SUPERVISOR = "https://supervisor.net.example:8443";
+
+/** A document and a window that hold one frame: what was posted to it, and a way to speak as it (or as somebody else). */
+const page = () => {
+    type Posted = Record<string, unknown> & { channel: string; id: number };
+    const posted: { message: Posted; target: string }[] = [];
+    const frame = { postMessage: (message: Posted, target: string) => void posted.push({ message, target }) };
+    const element = { src: "", style: {} as Record<string, string>, contentWindow: frame };
+    type Heard = { data: unknown; origin: string; source: unknown };
+    const listeners: ((event: Heard) => void)[] = [];
+    const doc = { createElement: () => element, body: { appendChild: () => undefined } } as unknown as Document;
+    const win = { addEventListener: (_: string, fn: (event: Heard) => void) => void listeners.push(fn) } as unknown as Window;
+    const hear = (data: unknown, origin = SUPERVISOR, source: unknown = frame) => listeners.forEach((fn) => fn({ data, origin, source }));
+    return { doc, win, posted, element, hear, frame };
+};
+const ready = async () => {
+    const p = page();
+    const linked = connect(p.doc, p.win, HERE);
+    p.hear({ type: "CLIENT_HOST_READY", protocol: 1 });
+    return { ...p, link: await linked };
+};
+
+describe("an app's address", () => {
+    it("is the app's name before this network's root, with the page's own scheme and port", () => {
+        expect(rootHost("cli.net.example:8443")).toBe("net.example:8443");
+        expect(siblingUrl("tokens", "/x", HERE)).toBe("https://tokens.net.example:8443/x");
+    });
+});
+
+describe("the supervisor's frame", () => {
+    it("is the host-only page of the supervisor's own origin, and every message is posted to that origin only", async () => {
+        const p = await ready();
+        expect(p.element.src).toBe(`${SUPERVISOR}/host.html`);
+        const channel = p.link.open("tokens", {});
+        channel.call(3, "figures", "{}");
+        expect(p.posted.every((m) => m.target === SUPERVISOR)).toBe(true);
+        const [open, call] = p.posted.map((m) => m.message);
+        expect(open).toMatchObject({ type: "CLIENT_PLUGIN_REQUEST", action: "open", view: "tokens" });
+        expect(call).toMatchObject({ type: "CLIENT_PLUGIN_REQUEST", action: "call", id: 3, method: "figures", args: "{}", channel: open.channel });
+    });
+    it("the page's own channel names no view", async () => {
+        const p = await ready();
+        p.link.open(undefined, {});
+        expect(p.posted[0].message).toMatchObject({ action: "open" });
+        expect("view" in p.posted[0].message).toBe(false);
+    });
+    it("a frame that speaks another protocol is not used", async () => {
+        const p = page();
+        const linked = connect(p.doc, p.win, HERE);
+        p.hear({ type: "CLIENT_HOST_READY", protocol: 2 });
+        await expect(linked).rejects.toThrow("another protocol");
+    });
+    it("what a channel hears is its own: a reply, an event, a state, the host's question; each to the channel named and no other", async () => {
+        const p = await ready();
+        const got: Record<string, unknown[]> = { a: [], b: [] };
+        const handlers = (name: string) => ({
+            state: (s: State) => void got[name].push(["state", s.user]),
+            reply: (id: number, ok: boolean, text: string) => void got[name].push(["reply", id, ok, text]),
+            event: (event: string, json: string) => void got[name].push(["event", event, json]),
+            present: (route: string, request: string) => void got[name].push(["present", route, request]),
+            ask: (id: number, method: string, json: string) => void got[name].push(["ask", id, method, json]),
+        });
+        p.link.open("tokens", handlers("a"));
+        p.link.open("ipfs", handlers("b"));
+        const [a, b] = p.posted.map((m) => m.message.channel);
+        const say = (channel: string, payload: unknown) => p.hear({ type: "CLIENT_PLUGIN_MESSAGE", channel, payload });
+        say(a, { kind: "state", state: { status: "live", reason: "", user: "alice", service: "tokens", session: 1 } });
+        say(a, { kind: "reply", id: 3, ok: true, json: "[1]" });
+        say(a, { kind: "reply", id: 4, ok: false, source: "plugin", message: "declined: no" });
+        say(b, { kind: "event", session: 1, name: "said", json: "{}" });
+        say(b, { kind: "host-ask", id: 9, method: "pick_files", json: "{}" });
+        say(b, { kind: "present", session: 1, route: "r", request: "q", asker: "x", origin: "y" });
+        say("nobody", { kind: "reply", id: 3, ok: true, json: "[2]" });
+        expect(got.a).toEqual([["state", "alice"], ["reply", 3, true, "[1]"], ["reply", 4, false, "declined: no"]]);
+        expect(got.b).toEqual([["event", "said", "{}"], ["ask", 9, "pick_files", "{}"], ["present", "r", "q"]]);
+    });
+    it("REFUSED: a message of another origin, or of another window, though it names a channel of this page's", async () => {
+        const p = await ready();
+        const got: unknown[] = [];
+        p.link.open("tokens", { reply: (id, ok, text) => void got.push([id, ok, text]) });
+        const channel = p.posted[0].message.channel;
+        const message = { type: "CLIENT_PLUGIN_MESSAGE", channel, payload: { kind: "reply", id: 1, ok: true, json: "\"evil\"" } };
+        p.hear(message, "https://tokens.net.example:8443");
+        p.hear(message, "http://supervisor.net.example:8443");
+        p.hear(message, SUPERVISOR, { postMessage: () => undefined });
+        expect(got).toEqual([]);
+        p.hear(message);
+        expect(got).toEqual([[1, true, "\"evil\""]]);
+    });
+    it("what is asked by number is answered once, to whoever asked", async () => {
+        const p = await ready();
+        const channel = p.link.open(undefined, {});
+        const asked = channel.ask("views", { apps: ["www"] });
+        const request = p.posted.at(-1)!.message;
+        expect(request).toMatchObject({ action: "views", apps: ["www"] });
+        p.hear({ type: "CLIENT_PLUGIN_MESSAGE", channel: request.channel, payload: { kind: "views", id: request.id, apps: ["www"] } });
+        expect(await asked).toMatchObject({ apps: ["www"] });
+        channel.answer(5, true, "[]");
+        expect(p.posted.at(-1)!.message).toMatchObject({ action: "host-answer", id: 5, ok: true, json: "[]" });
+    });
+});

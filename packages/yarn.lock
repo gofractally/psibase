@@ -2040,6 +2040,20 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@psibase/cli-ui@workspace:user/Cli/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/cli-ui@workspace:user/Cli/ui"
+  dependencies:
+    "@types/node": "npm:^22.15.0"
+    "@xterm/addon-webgl": "npm:^0.18.0"
+    "@xterm/xterm": "npm:^5.5.0"
+    eslint: "npm:^9.15.0"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
+  languageName: unknown
+  linkType: soft
+
 "@psibase/common-lib@workspace:*, @psibase/common-lib@workspace:user/CommonApi/common/packages/common-lib":
   version: 0.0.0-use.local
   resolution: "@psibase/common-lib@workspace:user/CommonApi/common/packages/common-lib"
@@ -2078,6 +2092,26 @@ __metadata:
     react-router-dom: "npm:^6.26.1"
     typescript: "npm:^5.7.3"
     vite: "npm:^5.4.1"
+    zod: "npm:^3.24.2"
+  languageName: unknown
+  linkType: soft
+
+"@psibase/contacts-ui@workspace:user/Contacts/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/contacts-ui@workspace:user/Contacts/ui"
+  dependencies:
+    "@tanstack/react-query": "npm:^5.90.6"
+    "@types/node": "npm:^22.15.0"
+    "@types/react": "npm:^19.1.0"
+    "@types/react-dom": "npm:^19.1.0"
+    eslint: "npm:^9.15.0"
+    happy-dom: "npm:^21.0.4"
+    lucide-react: "npm:^0.475.0"
+    react: "npm:^19.1.0"
+    react-dom: "npm:^19.1.0"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
     zod: "npm:^3.24.2"
   languageName: unknown
   linkType: soft
@@ -2190,6 +2224,26 @@ __metadata:
     react-router-dom: "npm:^6.26.1"
     typescript: "npm:^5.7.3"
     vite: "npm:^5.4.1"
+  languageName: unknown
+  linkType: soft
+
+"@psibase/ipfs-ui@workspace:user/Ipfs/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/ipfs-ui@workspace:user/Ipfs/ui"
+  dependencies:
+    "@tanstack/react-query": "npm:^5.90.6"
+    "@types/node": "npm:^22.15.0"
+    "@types/react": "npm:^19.1.0"
+    "@types/react-dom": "npm:^19.1.0"
+    eslint: "npm:^9.15.0"
+    happy-dom: "npm:^21.0.4"
+    lucide-react: "npm:^0.475.0"
+    react: "npm:^19.1.0"
+    react-dom: "npm:^19.1.0"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
+    zod: "npm:^3.24.2"
   languageName: unknown
   linkType: soft
 
@@ -2345,8 +2399,10 @@ __metadata:
   dependencies:
     "@types/node": "npm:^22.15.0"
     eslint: "npm:^9.15.0"
+    happy-dom: "npm:^21.0.4"
     typescript: "npm:^5.7.3"
     vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
   languageName: unknown
   linkType: soft
 
@@ -6260,6 +6316,22 @@ __metadata:
   version: 3.5.38
   resolution: "@vue/shared@npm:3.5.38"
   checksum: 10c0/42c6b2118d5632920d97f06c4883ac611f300e5158cbdef6c2b87962c4b8b89121c726cc2ff6fe1894a2266370c91c1664d0956026d27874491b2c4a213af8e8
+  languageName: node
+  linkType: hard
+
+"@xterm/addon-webgl@npm:^0.18.0":
+  version: 0.18.0
+  resolution: "@xterm/addon-webgl@npm:0.18.0"
+  peerDependencies:
+    "@xterm/xterm": ^5.0.0
+  checksum: 10c0/682a3f5f128ee09a0cf1b41cbb7b2f925a5e43056e12ba0c523b93a1f5f188045caef9e31f32db933b8a7a1b12d8f9babaddfa11e6f11df0c7b265009103476c
+  languageName: node
+  linkType: hard
+
+"@xterm/xterm@npm:^5.5.0":
+  version: 5.5.0
+  resolution: "@xterm/xterm@npm:5.5.0"
+  checksum: 10c0/358801feece58617d777b2783bec68dac1f52f736da3b0317f71a34f4e25431fb0b1920244f678b8d673f797145b4858c2a5ccb463a4a6df7c10c9093f1c9267
   languageName: node
   linkType: hard
 

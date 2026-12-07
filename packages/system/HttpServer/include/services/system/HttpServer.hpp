@@ -109,7 +109,13 @@ namespace SystemService
       ///
       /// After any subdomain redirect (see `setRedirect`) and `/common/` paths are handled,
       /// `http-server` calls the registered server's `serveSys`. If there is no registered server,
-      /// the request is forwarded to `sites` for static hosting.
+      /// the request is forwarded to `sites` for static hosting; and where `sites` has nothing
+      /// at that path either, it is answered from the folder `site` of the account's files in
+      /// the `ipfs` service, if that is installed (packages/user/Ipfs/SITES.md). The order is:
+      /// registered server, `sites`, the `site` folder, not found.
+      ///
+      /// A registered server serves static files from a folder of its account's files that it
+      /// names itself, with `psibase::serveSite(request, folder)` (`serve_site` in Rust).
       ///
       /// Registered services may optionally:
       /// * Serve files via HTTP

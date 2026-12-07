@@ -1,0 +1,21 @@
+html,
+body {
+    height: 100%;
+    margin: 0;
+    background: #101014;
+    overflow: hidden;
+}
+#terminal {
+    position: fixed;
+    inset: 0;
+    padding: 6px;
+    box-sizing: border-box;
+}
+/* The chooser of files: the browser's own, opened by the terminal; never seen. */
+#file-chooser {
+    position: fixed;
+    left: -1000px;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+}

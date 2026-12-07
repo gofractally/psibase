@@ -1,0 +1,681 @@
+//! The file store's client plugin: `ipfs`'s `/client-plugin.wasm`.
+//! `api` (the interface crate) says what it does; this is how.
+//!
+//! What it holds: the open folder's entries (a transient table, read
+//! from the node and read again when the account's files change), the
+//! uploads (persistent rows, with each file's chunk hashes, so that an
+//! upload outlives the plugin), and the downloads that are open (in
+//! memory). It never holds a file: at most one batch of chunks (2 MiB)
+//! on its way into a transaction, or one chunk on its way to a view.
+
+pub use ipfs_client_api as api;
+
+mod local;
+mod node;
+
+use api::{events, state, ApiHandler, Cost, Download, Entry, Opened, TreeFile, Upload, Wanted};
+use ipfs_core::{self as core, Cid, Digest, CHUNK, MAX_CHUNKS_PER_ACTION};
+use psibase::AccountNumber;
+use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table};
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+/// The most bytes one `upload_hash` takes.
+pub const MAX_PIECE: usize = 4 << 20;
+/// How many chunks ahead of the first one not known to be stored the
+/// store is asked about at a time.
+const WINDOW: usize = 64;
+/// The most `mkNode` actions in one transaction.
+const NODES_PER_TRANSACTION: usize = 16;
+/// The most `putFolder` actions in one transaction of a `publish`, and
+/// the most bytes of names and ids they carry together (a quarter of a block).
+const FOLDERS_PER_TRANSACTION: usize = 16;
+const FOLDER_BYTES_PER_TRANSACTION: usize = 1 << 20;
+/// The most files one `publish` takes.
+pub const MAX_PUBLISH: usize = 65_536;
+
+/// An entry of the open folder, keyed by its name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct EntryRow {
+    pub entry: Entry,
+}
+table!(EntryRow as "Entry", transient, String, |row| row.entry.name.clone());
+
+/// An upload. Kept by the host: it is still there when the plugin starts again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct UploadRow {
+    pub upload: Upload,
+    /// Every chunk before this one is known to be stored.
+    pub next_chunk: u32,
+}
+table!(UploadRow as "Upload", persistent, String, |row| row.upload.id.clone());
+
+/// An upload's chunks, in order: written once, when the file is hashed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct UploadChunks {
+    pub id: String,
+    /// 32 bytes of hash for each chunk.
+    pub hashes: Vec<u8>,
+    /// The size of the last chunk (every other is 1,048,576 bytes).
+    pub last: u32,
+}
+table!(UploadChunks, persistent, String, |row| row.id.clone());
+
+impl UploadChunks {
+    fn count(&self) -> usize {
+        self.hashes.len() / 32
+    }
+    fn hash(&self, i: usize) -> Digest {
+        self.hashes[32 * i..32 * i + 32].try_into().unwrap()
+    }
+    fn size(&self, i: usize) -> u32 {
+        if i + 1 == self.count() {
+            self.last
+        } else {
+            CHUNK as u32
+        }
+    }
+    fn list(&self) -> Vec<(Digest, u32)> {
+        (0..self.count()).map(|i| (self.hash(i), self.size(i))).collect()
+    }
+}
+
+/// A file being hashed: the chunk that is not full yet, and the hashes so far.
+#[derive(Default)]
+struct Hashing {
+    partial: Vec<u8>,
+    hashes: Vec<u8>,
+}
+
+struct Open {
+    chunks: Vec<(Digest, u32)>,
+}
+
+#[derive(Default)]
+struct State {
+    opened: Opened,
+    following: bool,
+    hashing: BTreeMap<String, Hashing>,
+    downloads: BTreeMap<String, Open>,
+    next_id: u64,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+fn emit() -> events::api::Proxy<Notify> {
+    events::api::Proxy(Notify::views())
+}
+
+fn own_view() -> Result<()> {
+    if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
+        return Err(Error::new("this is for the Files app's own view"));
+    }
+    Ok(())
+}
+
+fn signed_in() -> Result<String> {
+    let user = host::user();
+    if user.is_empty() {
+        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in to change your files"));
+    }
+    Ok(user)
+}
+
+fn account_of(account: &str) -> Result<String> {
+    if account.is_empty() {
+        return signed_in();
+    }
+    Ok(AccountNumber::from_exact(account).map_err(|_| Error::new(format!("{account} is not an account")))?.to_string())
+}
+
+/// A path as the service takes it: `/a/b`; the top folder is `/`.
+fn clean(path: &str) -> Result<String> {
+    let names = core::split_path(path).map_err(Error::new)?;
+    Ok(format!("/{}", names.join("/")))
+}
+
+fn new_id(prefix: &str) -> String {
+    let n = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.next_id += 1;
+        s.next_id
+    });
+    format!("{prefix}-{}-{n}", pcp::now_ms())
+}
+
+// ---- the open folder ----
+
+/// Reads the open folder again (as of `at_least` or later, if given) and
+/// tells the views.
+async fn reload(at_least: Option<u32>) -> Result<Opened> {
+    let mut opened = STATE.with(|s| s.borrow().opened.clone());
+    if opened.account.is_empty() {
+        return Ok(opened);
+    }
+    let mut entries = Vec::new();
+    let mut after = String::new();
+    let mut found = false;
+    // A folder holds at most 7084 entries (and so few only with names
+    // of one byte): 36 pages of 200.
+    for _ in 0..36 {
+        let page = node::folder(&opened.account, &opened.path, &after, at_least).await?;
+        let Some(page) = page else { break };
+        found = true;
+        opened.id = page.id;
+        opened.block = page.block;
+        entries.extend(page.entries);
+        if !page.more {
+            break;
+        }
+        after = page.end;
+    }
+    // Another folder was opened while this one was being read: its answer stands.
+    let still = STATE.with(|s| {
+        let s = s.borrow();
+        s.opened.account == opened.account && s.opened.path == opened.path
+    });
+    if !still {
+        return Ok(opened);
+    }
+    opened.found = found;
+    pcp::table::clear_transient();
+    let table = Table::<EntryRow>::new();
+    for entry in entries {
+        table.put(&EntryRow { entry }).await?;
+    }
+    STATE.with(|s| s.borrow_mut().opened = opened.clone());
+    emit().folder_changed(opened.account.clone(), opened.path.clone());
+    Ok(opened)
+}
+
+/// Hears the service's events for the signed-in user (its files changed,
+/// here or on another device) and reads the open folder again then.
+async fn follow() -> Result<()> {
+    loop {
+        let mut updates = host::subscribe(node::HEAD_QUERY);
+        while let Some(update) = updates.next().await {
+            let Ok(update) = update else { break };
+            if !update.events.is_empty() {
+                let _ = reload(Some(update.block)).await;
+            }
+        }
+        // The host holds the next subscription until the node can be asked.
+        host::sleep(2_000).await?;
+    }
+}
+
+/// One transaction of the service's actions; then the folder is read
+/// again as of its block.
+async fn act(actions: Vec<(&str, Vec<u8>)>) -> Result<String> {
+    let mut transaction = host::transaction();
+    for (method, data) in actions {
+        transaction.add(method, data);
+    }
+    let applied = transaction.submit().await?;
+    let _ = reload(applied.block.as_ref().map(|stamp| stamp.number)).await;
+    Ok(applied.id)
+}
+
+// ---- uploads ----
+
+async fn upload_row(id: &str) -> Result<UploadRow> {
+    Table::<UploadRow>::new().get(&id.to_string()).await?.ok_or_else(|| Error::new("there is no such upload"))
+}
+
+async fn save(row: &UploadRow) -> Result<()> {
+    Table::<UploadRow>::new().put(row).await?;
+    emit().upload_changed(row.upload.id.clone());
+    Ok(())
+}
+
+/// Writes down why a step failed, and gives the failure back.
+async fn failed<T>(mut row: UploadRow, error: Error) -> Result<T> {
+    row.upload.error = error.text().to_string();
+    save(&row).await?;
+    Err(error)
+}
+
+/// The bytes the store would newly hold for this upload: the chunks and
+/// nodes it does not have, and the file's entry in its folder (the
+/// folders on its path are made anew and the old ones removed: what is
+/// added is the entry).
+async fn new_bytes(row: &UploadRow, chunks: &UploadChunks) -> Result<u64> {
+    let list = chunks.list();
+    let mut bytes = core::cost::entry(row.upload.path.rsplit('/').next().unwrap_or("").len());
+    let mut seen = std::collections::BTreeSet::new();
+    for group in list.chunks(node::MAX_HAVE) {
+        let have = node::have(&group.iter().map(|(hash, _)| Cid::raw(*hash)).collect::<Vec<_>>(), row.upload.tier).await?;
+        for ((hash, size), have) in group.iter().zip(have) {
+            if !have && seen.insert(*hash) {
+                bytes += if row.upload.tier == core::REPLICATED { core::cost::chunk_row() } else { core::cost::chunk_rows(*size as u64) };
+            }
+        }
+    }
+    let (_, nodes) = core::build_tree(&list);
+    for group in nodes.chunks(node::MAX_HAVE) {
+        let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>(), core::OBJECTIVE).await?;
+        for (spec, have) in group.iter().zip(have) {
+            if !have {
+                bytes += core::cost::node_rows(spec.children.len());
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+/// Every chunk is stored: makes the nodes the store lacks and puts the
+/// file at its path (or, with no path, leaves it held for a `publish`).
+async fn finish(mut row: UploadRow, chunks: &UploadChunks) -> Result<UploadRow> {
+    let (root, nodes) = core::build_tree(&chunks.list());
+    let mut missing = Vec::new();
+    for group in nodes.chunks(node::MAX_HAVE) {
+        let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>(), core::OBJECTIVE).await?;
+        missing.extend(group.iter().zip(have).filter(|(_, have)| !have).map(|(spec, _)| spec.clone()));
+    }
+    let mut groups: Vec<Vec<(&str, Vec<u8>)>> = missing
+        .chunks(NODES_PER_TRANSACTION)
+        .map(|group| group.iter().map(|spec| ("mkNode", psio::to_pssz(&(spec.digest, spec.depth, spec.children.clone())))).collect())
+        .collect();
+    if !row.upload.path.is_empty() {
+        let set = ("setPath", psio::to_pssz(&(row.upload.path.clone(), root.to_string())));
+        match groups.last_mut() {
+            Some(last) if last.len() < NODES_PER_TRANSACTION => last.push(set),
+            _ => groups.push(vec![set]),
+        }
+    }
+    for actions in groups {
+        act(actions).await?;
+    }
+    row.upload.state = state::DONE.to_string();
+    row.upload.stored = row.upload.size;
+    row.upload.error.clear();
+    Table::<UploadChunks>::new().erase(&row.upload.id).await?;
+    save(&row).await?;
+    Ok(row)
+}
+
+// ---- downloads ----
+
+/// Opens a file by its handle: its chunk list is read and checked
+/// against the handle before anything is handed out.
+async fn open_download(cid: Cid, content_type: String) -> Result<Option<Download>> {
+    let mut chunks: Vec<(Digest, u32)> = Vec::new();
+    let mut page = 0;
+    let size = loop {
+        let Some(got) = node::chunks(&cid, page).await? else { return Ok(None) };
+        chunks.extend(got.chunks);
+        page += 1;
+        if page >= got.pages {
+            break got.size;
+        }
+    };
+    // The list is the service's word; the handle is what was asked for.
+    let sizes_fit = chunks.iter().enumerate().all(|(i, (_, n))| *n as usize <= CHUNK && (i + 1 == chunks.len() || *n as usize == CHUNK));
+    if chunks.is_empty() || !sizes_fit || core::build_tree(&chunks).0 != cid || chunks.iter().map(|(_, n)| *n as u64).sum::<u64>() != size {
+        return Err(Error::new("the store's list of this file's chunks does not match the file's handle: nothing was downloaded"));
+    }
+    let download = Download { id: new_id("download"), handle: cid.to_string(), size, chunks: chunks.len() as u32, content_type };
+    STATE.with(|s| s.borrow_mut().downloads.insert(download.id.clone(), Open { chunks }));
+    Ok(Some(download))
+}
+
+struct Files;
+
+impl ApiHandler for Files {
+    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        Ok(())
+    }
+
+    async fn open_folder(&self, account: String, path: String) -> Result<Opened> {
+        own_view()?;
+        let account = account_of(&account)?;
+        let path = clean(&path)?;
+        let mine = account == host::user();
+        let site = path == "/site" || path.starts_with("/site/");
+        STATE.with(|s| s.borrow_mut().opened = Opened { account, path, mine, site, ..Opened::default() });
+        if mine && !STATE.with(|s| std::mem::replace(&mut s.borrow_mut().following, true)) {
+            pcp::spawn(follow());
+        }
+        reload(None).await
+    }
+
+    async fn folder(&self) -> Result<Opened> {
+        own_view()?;
+        Ok(STATE.with(|s| s.borrow().opened.clone()))
+    }
+
+    async fn entries(&self, page: Page) -> Result<Connection<Entry>> {
+        own_view()?;
+        Ok(Table::<EntryRow>::new().range(page).await?.map(|row| row.entry))
+    }
+
+    async fn make_folder(&self, path: String) -> Result<String> {
+        own_view()?;
+        signed_in()?;
+        act(vec![("mkdir", psio::to_pssz(&(clean(&path)?,)))]).await
+    }
+
+    async fn move_to(&self, from: String, to: String) -> Result<String> {
+        own_view()?;
+        signed_in()?;
+        let (from, to) = (clean(&from)?, clean(&to)?);
+        let split = |path: &str| path.rsplit_once('/').map(|(folder, name)| (format!("/{}", folder.trim_start_matches('/')), name.to_string())).unwrap_or_default();
+        let ((from_folder, from_name), (to_folder, to_name)) = (split(&from), split(&to));
+        act(vec![("mv", psio::to_pssz(&(from_folder, from_name, to_folder, to_name)))]).await
+    }
+
+    async fn copy_to(&self, from: String, to: String) -> Result<String> {
+        own_view()?;
+        signed_in()?;
+        act(vec![("cp", psio::to_pssz(&(clean(&from)?, clean(&to)?)))]).await
+    }
+
+    async fn unpin(&self, path: String) -> Result<String> {
+        own_view()?;
+        signed_in()?;
+        act(vec![("unpin", psio::to_pssz(&(clean(&path)?,)))]).await
+    }
+
+    async fn publish(&self, files: Vec<TreeFile>, path: String) -> Result<String> {
+        own_view()?;
+        signed_in()?;
+        let path = clean(&path)?;
+        if files.len() > MAX_PUBLISH {
+            return Err(Error::new("at most 65536 files in one publish"));
+        }
+        // What an entry for each file says is the store's to say: asked
+        // for, 1024 at a time. A file that is not stored: nothing is sent.
+        let mut cids = Vec::with_capacity(files.len());
+        for file in &files {
+            cids.push(Cid::parse(&file.handle).ok_or_else(|| Error::new(format!("{}: not a content id", file.path)))?);
+        }
+        let mut list = Vec::with_capacity(files.len());
+        for (group, named) in cids.chunks(node::MAX_HAVE).zip(files.chunks(node::MAX_HAVE)) {
+            for ((cid, file), stat) in group.iter().zip(named).zip(node::stat(group).await?) {
+                if !stat.stored || stat.folder {
+                    return Err(Error::new(format!("{} is not a stored file: upload it first", file.path)));
+                }
+                list.push((file.path.clone(), *cid, stat.tsize));
+            }
+        }
+        // Every folder of the tree, built here; each one the store lacks
+        // is sent once, after the folders it names.
+        let folders = core::build_folders(&list, &[]).map_err(Error::new)?;
+        let top = folders.last().map(|folder| folder.cid).ok_or_else(|| Error::new("nothing to publish"))?;
+        let mut missing = Vec::new();
+        for group in folders.chunks(node::MAX_HAVE) {
+            let have = node::have(&group.iter().map(|folder| folder.cid).collect::<Vec<_>>(), core::OBJECTIVE).await?;
+            missing.extend(group.iter().zip(have).filter(|(_, have)| !have).map(|(folder, _)| folder));
+        }
+        let mut groups: Vec<Vec<(&str, Vec<u8>)>> = vec![Vec::new()];
+        let mut bytes = 0;
+        for folder in missing {
+            let entries: Vec<ipfs::EntryIn> = folder.entries.iter().map(|entry| ipfs::EntryIn { name: entry.name.clone(), id: entry.cid.to_string() }).collect();
+            let size = core::folder_weight(&folder.entries) + 32 * entries.len();
+            if !groups.last().unwrap().is_empty() && (groups.last().unwrap().len() >= FOLDERS_PER_TRANSACTION || bytes + size > FOLDER_BYTES_PER_TRANSACTION) {
+                groups.push(Vec::new());
+                bytes = 0;
+            }
+            bytes += size;
+            groups.last_mut().unwrap().push(("putFolder", psio::to_pssz(&(entries,))));
+        }
+        // The switch: the last action of the last transaction.
+        groups.last_mut().unwrap().push(("setPath", psio::to_pssz(&(path, top.to_string()))));
+        let last = groups.len() - 1;
+        let mut id = String::new();
+        for (i, actions) in groups.into_iter().enumerate() {
+            if i < last {
+                let mut transaction = host::transaction();
+                for (method, data) in actions {
+                    transaction.add(method, data);
+                }
+                transaction.submit().await?;
+            } else {
+                id = act(actions).await?;
+            }
+        }
+        Ok(id)
+    }
+
+    async fn estimate_upload(&self, uploads: Vec<String>) -> Result<Cost> {
+        own_view()?;
+        let mut bytes = 0;
+        for id in uploads.iter().take(64) {
+            let row = upload_row(id).await?;
+            let Some(chunks) = Table::<UploadChunks>::new().get(id).await? else { return Err(Error::new("that file is not hashed yet (or is already stored)")) };
+            bytes += new_bytes(&row, &chunks).await?;
+        }
+        let price = node::price(bytes).await?;
+        Ok(Cost { bytes, billed: price.billed, amount: price.cost, complete: true })
+    }
+
+    async fn estimate_unpin(&self, path: String) -> Result<Option<Cost>> {
+        own_view()?;
+        let user = signed_in()?;
+        node::unpin_estimate(&user, &clean(&path)?).await
+    }
+
+    async fn upload_begin(&self, path: String, size: u64, tier: u8) -> Result<String> {
+        own_view()?;
+        signed_in()?;
+        // No path: the file is stored and held, to be named by a `publish`.
+        let path = if path.is_empty() { path } else { clean(&path)? };
+        if path == "/" {
+            return Err(Error::new("a file needs a name"));
+        }
+        if tier != core::OBJECTIVE && tier != core::REPLICATED {
+            return Err(Error::new("a file is kept objective (0) or replicated (1)"));
+        }
+        let id = new_id("upload");
+        STATE.with(|s| s.borrow_mut().hashing.insert(id.clone(), Hashing::default()));
+        save(&UploadRow { upload: Upload { id: id.clone(), path, size, tier, state: state::HASHING.to_string(), ..Upload::default() }, next_chunk: 0 }).await?;
+        Ok(id)
+    }
+
+    async fn upload_hash(&self, id: String, bytes: Vec<u8>) -> Result<Upload> {
+        own_view()?;
+        let mut row = upload_row(&id).await?;
+        if row.upload.state != state::HASHING || bytes.len() > MAX_PIECE || row.upload.hashed + bytes.len() as u64 > row.upload.size {
+            return Err(Error::new("these are not the next bytes of a file being hashed (a piece is at most 4 MiB)"));
+        }
+        // The plugin started again since `upload_begin`: begin again.
+        let done = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            let hashing = s.hashing.get_mut(&id)?;
+            let mut rest = &bytes[..];
+            while !rest.is_empty() {
+                let take = (CHUNK - hashing.partial.len()).min(rest.len());
+                hashing.partial.extend_from_slice(&rest[..take]);
+                rest = &rest[take..];
+                if hashing.partial.len() == CHUNK {
+                    hashing.hashes.extend_from_slice(&core::sha256(&hashing.partial));
+                    hashing.partial.clear();
+                }
+            }
+            row.upload.hashed += bytes.len() as u64;
+            if row.upload.hashed < row.upload.size {
+                return Some(None);
+            }
+            let mut hashing = s.hashing.remove(&id)?;
+            let mut last = CHUNK as u32;
+            // The last chunk, if it is not a full one; an empty file is one empty chunk.
+            if !hashing.partial.is_empty() || hashing.hashes.is_empty() {
+                last = hashing.partial.len() as u32;
+                hashing.hashes.extend_from_slice(&core::sha256(&hashing.partial));
+            }
+            Some(Some(UploadChunks { id: id.clone(), hashes: hashing.hashes, last }))
+        });
+        let Some(done) = done else { return Err(Error::new("this upload was begun before the app started again: begin it again")) };
+        if let Some(chunks) = done {
+            row.upload.handle = core::build_tree(&chunks.list()).0.to_string();
+            row.upload.state = state::READY.to_string();
+            Table::<UploadChunks>::new().put(&chunks).await?;
+        }
+        save(&row).await?;
+        Ok(row.upload)
+    }
+
+    async fn upload_next(&self, id: String) -> Result<Wanted> {
+        own_view()?;
+        signed_in()?;
+        let mut row = upload_row(&id).await?;
+        if row.upload.state == state::DONE {
+            return Ok(Wanted { done: true, ..Wanted::default() });
+        }
+        let Some(chunks) = Table::<UploadChunks>::new().get(&id).await? else { return Err(Error::new("that file is not hashed yet")) };
+        row.upload.state = state::SENDING.to_string();
+        row.upload.error.clear();
+        let count = chunks.count();
+        // Past every chunk the store has, to the first it lacks.
+        let mut first_missing = None;
+        while (row.next_chunk as usize) < count && first_missing.is_none() {
+            let from = row.next_chunk as usize;
+            let to = (from + WINDOW).min(count);
+            let have = match node::have(&(from..to).map(|i| Cid::raw(chunks.hash(i))).collect::<Vec<_>>(), row.upload.tier).await {
+                Ok(have) => have,
+                Err(error) => return failed(row, error).await,
+            };
+            match have.iter().position(|have| !have) {
+                Some(at) => {
+                    row.next_chunk = (from + at) as u32;
+                    let run = have[at..].iter().take(MAX_CHUNKS_PER_ACTION).take_while(|have| !**have).count();
+                    first_missing = Some(run);
+                }
+                None => row.next_chunk = to as u32,
+            }
+        }
+        row.upload.stored = (row.next_chunk as u64 * CHUNK as u64).min(row.upload.size);
+        match first_missing {
+            Some(run) => {
+                save(&row).await?;
+                let first = row.next_chunk as usize;
+                let length: u32 = (first..first + run).map(|i| chunks.size(i)).sum();
+                Ok(Wanted { done: false, offset: first as u64 * CHUNK as u64, length })
+            }
+            None => match finish(row.clone(), &chunks).await {
+                Ok(_) => Ok(Wanted { done: true, ..Wanted::default() }),
+                Err(error) => failed(row, error).await,
+            },
+        }
+    }
+
+    async fn upload_send(&self, id: String, offset: u64, bytes: Vec<u8>) -> Result<Upload> {
+        own_view()?;
+        signed_in()?;
+        let mut row = upload_row(&id).await?;
+        let Some(chunks) = Table::<UploadChunks>::new().get(&id).await? else { return Err(Error::new("that file is not hashed yet")) };
+        let first = (offset / CHUNK as u64) as usize;
+        if offset % CHUNK as u64 != 0 || first >= chunks.count() || bytes.len() > MAX_CHUNKS_PER_ACTION * CHUNK {
+            return Err(Error::new("these are not bytes the upload asked for"));
+        }
+        // Each chunk is checked against the hash the file was given when
+        // it was hashed: another file's bytes are not sent under this one's name.
+        let mut put = Vec::new();
+        let mut rest = &bytes[..];
+        let mut at = first;
+        while at < chunks.count() && (!rest.is_empty() || (chunks.size(at) == 0 && put.is_empty())) {
+            let size = chunks.size(at) as usize;
+            if rest.len() < size || core::sha256(&rest[..size]) != chunks.hash(at) {
+                return Err(Error::new("these bytes are not the file that was hashed: the file changed, or the wrong part was given"));
+            }
+            put.push(ipfs::ChunkIn { hash: chunks.hash(at), data: rest[..size].to_vec() });
+            rest = &rest[size..];
+            at += 1;
+        }
+        if !rest.is_empty() || put.is_empty() {
+            return Err(Error::new("these are not bytes the upload asked for"));
+        }
+        drop(bytes);
+        let mut transaction = host::transaction();
+        transaction.add("putChunks", psio::to_pssz(&(put, row.upload.tier)));
+        if let Err(error) = transaction.submit().await {
+            return failed(row, error).await;
+        }
+        if row.next_chunk as usize == first {
+            row.next_chunk = at as u32;
+        }
+        row.upload.stored = (row.next_chunk as u64 * CHUNK as u64).min(row.upload.size);
+        row.upload.error.clear();
+        save(&row).await?;
+        Ok(row.upload)
+    }
+
+    async fn upload_cancel(&self, id: String) -> Result<()> {
+        own_view()?;
+        let row = upload_row(&id).await?;
+        STATE.with(|s| s.borrow_mut().hashing.remove(&id));
+        // What this upload stored and no file names is let go of: the
+        // chunks, 256 a transaction. (A finished upload holds nothing.)
+        if let Some(chunks) = Table::<UploadChunks>::new().get(&id).await? {
+            if row.upload.state == state::SENDING {
+                let stored: Vec<String> = (0..(row.next_chunk as usize).min(chunks.count())).map(|i| Cid::raw(chunks.hash(i)).to_string()).collect();
+                for group in stored.chunks(ipfs::MAX_UNHOLD) {
+                    let mut transaction = host::transaction();
+                    transaction.add("unhold", psio::to_pssz(&(group.to_vec(),)));
+                    transaction.submit().await?;
+                }
+            }
+            Table::<UploadChunks>::new().erase(&id).await?;
+        }
+        Table::<UploadRow>::new().erase(&id).await?;
+        emit().upload_changed(id);
+        Ok(())
+    }
+
+    async fn upload(&self, id: String) -> Result<Option<Upload>> {
+        own_view()?;
+        Ok(Table::<UploadRow>::new().get(&id).await?.map(|row| row.upload))
+    }
+
+    async fn uploads(&self, page: Page) -> Result<Connection<Upload>> {
+        own_view()?;
+        Ok(Table::<UploadRow>::new().range(page).await?.map(|row| row.upload))
+    }
+
+    async fn download_open(&self, account: String, path: String) -> Result<Option<Download>> {
+        own_view()?;
+        let account = account_of(&account)?;
+        let Some(found) = node::resolve(&account, &clean(&path)?).await? else { return Ok(None) };
+        let Some(cid) = Cid::parse(&found.handle) else { return Ok(None) };
+        open_download(cid, found.content_type).await
+    }
+
+    async fn download_open_id(&self, handle: String) -> Result<Option<Download>> {
+        own_view()?;
+        let Some(cid) = Cid::parse(&handle) else { return Err(Error::new("that is not a content id")) };
+        open_download(cid, String::new()).await
+    }
+
+    async fn download_chunk(&self, id: String, index: u32) -> Result<Vec<u8>> {
+        own_view()?;
+        let Some((hash, size)) = STATE.with(|s| s.borrow().downloads.get(&id).and_then(|open| open.chunks.get(index as usize).copied())) else {
+            return Err(Error::new("there is no such chunk of an open download"));
+        };
+        let bytes = node::chunk(&Cid::raw(hash)).await?;
+        if bytes.len() != size as usize || core::sha256(&bytes) != hash {
+            return Err(Error::new("a chunk the store sent is not the chunk of this file: nothing of it was handed on"));
+        }
+        Ok(bytes)
+    }
+
+    async fn download_close(&self, id: String) -> Result<()> {
+        own_view()?;
+        STATE.with(|s| s.borrow_mut().downloads.remove(&id));
+        Ok(())
+    }
+}
+
+psibase_client_plugin::export! {
+    interfaces: [api::api::Tag, api::events::api::Tag, api::local::api::Tag, api::local::events::api::Tag],
+    tables: [EntryRow, UploadRow, UploadChunks],
+    dispatch: |m: psibase_client_plugin::Incoming| async move {
+        match api::api_dispatch(&Files, &m.method, &m.body).await {
+            // The files of the device, through the host; the commands.
+            Err(error) if error.is_unknown_method() => api::local::api_dispatch(&local::Local, &m.method, &m.body).await,
+            answer => answer,
+        }
+    },
+}

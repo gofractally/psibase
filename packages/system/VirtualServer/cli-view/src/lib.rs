@@ -3,6 +3,9 @@
 //! The user's fuel (what the network bills every transaction from): how
 //! much there is, of how much, whether the client refills it, and the two
 //! things a user does about it: fill it now, and say what it is kept at.
+//! Below that: what the network charges now for network use, CPU time and
+//! storage, and what the user's last transactions cost (the statement the
+//! plugin keeps on this device from the service's billing events).
 //! It asks its own app's plugin; what it shows is read when the view is
 //! opened, after each command, and on `r` (the service emits no event
 //! for fuel being used, so nothing here is live).
@@ -34,10 +37,70 @@ struct Fuel {
     waiting_text: String,
 }
 
+/// The plugin's `Prices`, as it packs it.
+#[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack)]
+struct Prices {
+    net_unit: u64,
+    net_price: u64,
+    net_usage_pct: String,
+    cpu_unit: u64,
+    cpu_price: u64,
+    cpu_usage_pct: String,
+    disk_kib: String,
+    disk_usage_pct: String,
+}
+
+/// The plugin's `Charge`, as it packs it: what one transaction cost.
+#[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack)]
+struct Charge {
+    account: u64,
+    newest_first: u64,
+    block: u32,
+    reserve: bool,
+    net_bytes: u64,
+    cpu_ns: u64,
+    disk_bytes: i64,
+    net_cost: u64,
+    cpu_cost: u64,
+    disk_cost: i64,
+    cost: i64,
+    credit: u64,
+}
+
+/// How many of the last charges are shown.
+const CHARGES: u32 = 8;
+
+/// An amount of the billing token's smallest unit, written with the
+/// token's decimals (as many as the capacity's text has).
+fn written(units: i64, decimals: usize) -> String {
+    let sign = if units < 0 { "-" } else { "" };
+    let digits = format!("{:0>width$}", units.unsigned_abs(), width = decimals + 1);
+    let (whole, fraction) = digits.split_at(digits.len() - decimals);
+    match decimals {
+        0 => format!("{sign}{whole}"),
+        _ => format!("{sign}{whole}.{fraction}"),
+    }
+}
+
+/// A count of bytes or of nanoseconds as a person reads it.
+fn amount(n: u64, units: &[(&str, u64)]) -> String {
+    let (name, size) = units.iter().rev().find(|(_, size)| n >= *size).copied().unwrap_or(units[0]);
+    match size {
+        1 => format!("{n} {name}"),
+        _ => format!("{}.{} {name}", n / size, n % size * 10 / size),
+    }
+}
+const BYTES: &[(&str, u64)] = &[("B", 1), ("KiB", 1 << 10), ("MiB", 1 << 20), ("GiB", 1 << 30)];
+const TIME: &[(&str, u64)] = &[("ns", 1), ("µs", 1_000), ("ms", 1_000_000), ("s", 1_000_000_000)];
+
 #[derive(Default)]
 struct Page {
     screen: Option<Screen>,
     fuel: Option<Fuel>,
+    /// What the network charges now; none: not read, or it does not say.
+    prices: Option<Prices>,
+    /// The user's last charges, newest first.
+    charges: Vec<Charge>,
     /// Setting what it is kept at: the threshold and the capacity, and which is typed into.
     edit: Option<([String; 2], usize)>,
     message: String,
@@ -113,6 +176,40 @@ fn redraw() {
                         lines.push(Line::styled("  t   Change when it is refilled, and how full", bold));
                     }
                 }
+                // The token's decimals, as the capacity is written.
+                let decimals = fuel.capacity_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+                if let Some(prices) = &p.prices {
+                    lines.push(Line::from(""));
+                    lines.push(Line::styled("What the network charges now", head));
+                    let per = |price: u64, unit: u64, units: &[(&str, u64)]| format!("{} per {}", written(price as i64, decimals), amount(unit.max(1), units));
+                    lines.push(Line::from(format!("  Network   {:<28} in use {}%", per(prices.net_price, prices.net_unit, BYTES), prices.net_usage_pct)));
+                    lines.push(Line::from(format!("  CPU       {:<28} in use {}%", per(prices.cpu_price, prices.cpu_unit, TIME), prices.cpu_usage_pct)));
+                    lines.push(Line::from(format!("  Storage   {:<28} taken  {}%", format!("{} per 1.0 KiB", prices.disk_kib), prices.disk_usage_pct)));
+                }
+                if p.edit.is_none() {
+                    lines.push(Line::from(""));
+                    lines.push(Line::styled("Your last transactions", head));
+                    if p.charges.is_empty() {
+                        lines.push(Line::styled("  None yet on this device: a charge is listed as the service says it, from now on.", dim));
+                    } else {
+                        lines.push(Line::styled(format!("  {:>9}  {:>10}  {:>10}  {:>11}  {:>12}  {:>14}", "block", "network", "CPU", "storage", "cost", "credit left"), dim));
+                    }
+                    for charge in &p.charges {
+                        let disk = match charge.disk_bytes < 0 {
+                            true => format!("-{}", amount(charge.disk_bytes.unsigned_abs(), BYTES)),
+                            false => amount(charge.disk_bytes as u64, BYTES),
+                        };
+                        lines.push(Line::from(format!(
+                            "  {:>9}  {:>10}  {:>10}  {:>11}  {:>12}  {:>14}",
+                            format!("#{}", charge.block),
+                            amount(charge.net_bytes, BYTES),
+                            amount(charge.cpu_ns, TIME),
+                            disk,
+                            written(charge.cost, decimals),
+                            written(charge.credit as i64, decimals),
+                        )));
+                    }
+                }
             }
         }
         lines.push(Line::from(""));
@@ -158,6 +255,15 @@ async fn reload() {
         Ok(fuel) => with(|p| p.fuel = Some(fuel)),
         Err(error) => say(Err(error)),
     }
+    redraw();
+    // The prices and the statement: shown where they are had, and no
+    // failure of theirs takes the fuel off the screen.
+    let prices = ask::<Prices>("prices", psio::to_pssz(&())).await.ok();
+    let charges = ask::<Vec<Charge>>("statement", psio::to_pssz(&(CHARGES,))).await.unwrap_or_default();
+    with(|p| {
+        p.prices = prices;
+        p.charges = charges;
+    });
     redraw();
 }
 

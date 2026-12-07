@@ -217,6 +217,8 @@ export interface Account {
         manage(path?: string): string;
         /** The Profiles app's own page. */
         profile(): string;
+        /** The network's front page (`www`): the way back from any app. */
+        home(): string;
     };
 }
 
@@ -275,6 +277,10 @@ const links: Account["links"] = {
     manage: (path) => signInPage({ step: "manage" }, path),
     // `https://profiles.<root>/`: the Profiles app's own page
     profile: () => `${originOf("profiles")}/`,
+    // `https://www.<root>/`: the network's front page, where the apps are
+    // (gofractally/psibase#2438). THE ONE SPELLING of the way back: an app's
+    // page that shows it takes it from here.
+    home: () => `${originOf("www")}/`,
 };
 
 // ---------------------------------------------------------------------

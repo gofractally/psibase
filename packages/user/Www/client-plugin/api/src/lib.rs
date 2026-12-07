@@ -5,7 +5,9 @@
 //! view for each client. Its client side holds two things: the chain's
 //! head, live (it needs no account), and the signed-in user's apps as
 //! cards, each as that app's own client plugin describes itself
-//! (`psibase_client_plugin::card`).
+//! (`psibase_client_plugin::card`). It also knows which of the network's
+//! apps are installed here (`apps`, gofractally/psibase#2438): what the
+//! landing page shows someone signed in, to open.
 
 use psibase_client_plugin::{interface, Connection, Page};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -38,6 +40,32 @@ pub struct Network {
     pub live: bool,
 }
 
+/// An app of this network, for the landing page's apps section.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct NetworkApp {
+    /// The app's account: it is served at `<app>.<network>`. A view makes
+    /// the address from this and the network it is on; no address is kept
+    /// or carried here.
+    pub app: String,
+    /// What the app is called.
+    pub name: String,
+    /// One line saying what it is.
+    pub about: String,
+}
+
+/// The apps the landing page may show, in the order shown: the account,
+/// the name, one line. Which of them a network HAS is asked of the network
+/// (`apps`); one that is not installed is not shown.
+pub const CANDIDATES: &[(&str, &str, &str)] = &[
+    ("ipfs", "Files", "Keep files and folders on the network, and share them by a link."),
+    ("favor", "Favor", "Pay people through credit you and they give each other."),
+    ("exchange", "Exchange", "Trade tokens with other accounts, at prices you set."),
+    ("contacts", "Contacts", "Accounts you gave a name of your own, kept on this device."),
+    ("profiles", "Profile", "Your name and picture, as other accounts see them."),
+    // The network's own terminal page (gofractally/psibase#2439).
+    ("cli", "Terminal", "Every app's terminal screen in a page, as clpsi shows it."),
+];
+
 interface! {
     pub trait Api = "www" {
         fn login(user: String, service: String, chain: String);
@@ -51,6 +79,11 @@ interface! {
         /// From the client's broker, as a notification from another app's
         /// plugin whose state changed: that app's card is asked again.
         fn card_changed(app: String);
+        /// The network's apps that are installed here, of [`CANDIDATES`],
+        /// in that order. For the landing page's own view, and for someone
+        /// signed in: nobody signed in, none. Asked of the network once in
+        /// a session, at the first call.
+        fn apps(page: Page) -> Connection<NetworkApp>;
     }
 }
 

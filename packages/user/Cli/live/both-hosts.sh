@@ -1,0 +1,61 @@
+#!/bin/bash
+# THE SAME VIEW FILES IN BOTH HOSTS (gofractally/psibase#2439): runs each
+# app's terminal view in `clpsi`, from the app's own site on a running
+# chain (no --dev), and says the SHA-256 of the file clpsi ran. The browser
+# test (../ui/e2e/terminal.mjs) holds the web terminal to the same site
+# file; this is clpsi's side of it, on the same chain.
+#
+#   both-hosts.sh <build-dir> <port> <chain-dir> <clpsi>
+#
+# Environment: PSIBASE_HOST, PSIBASE_CA (as for demo-chain.sh); WORK, where
+# clpsi's home for this run goes (default /tmp/cli-web/both-hosts).
+#
+# It makes one account (its key in a clpsi vault of this run's own, under
+# the passphrase "demo"), has it funded as a sign-up is, and opens each
+# view headless. Every check prints "ok" or "FAIL"; the exit code says.
+set -euo pipefail
+BUILD=${1:?usage: both-hosts.sh <build-dir> <port> <chain-dir> <clpsi>}
+PORT=${2:?port}
+DIR=${3:?chain-dir}
+CLPSI=${4:?clpsi}
+HOST=${PSIBASE_HOST:?PSIBASE_HOST}
+CA=${PSIBASE_CA:?PSIBASE_CA}
+WORK=${WORK:-/tmp/cli-web/both-hosts}
+NAME=${NAME:-bh$(python3 -c "import random,string;print(''.join(random.choice(string.ascii_lowercase) for _ in range(6)))")}
+export CLPSI_HOME="$WORK/home-$NAME" CLPSI_PASSPHRASE=demo CLPSI_PASSPHRASE_STORE=file CLPSI_PRIVATE=1
+mkdir -p "$WORK"
+NODE=(-a "https://$HOST:$PORT" --cacert "$CA/ca.pem")
+P() { "$BUILD/rust/release/psibase" "$@" -a "http://$HOST/" --proxy "unix:$DIR/socket"; }
+
+"$CLPSI" "${NODE[@]}" key generate "$NAME" > "$WORK/$NAME.pub"
+P create -k "$WORK/$NAME.pub" "$NAME" > "$WORK/$NAME.create.log" 2>&1
+# (The account that funds a new one must be named a sponsor: prod is, for this.)
+echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | P push - > "$WORK/$NAME.sponsor.log" 2>&1
+echo "[{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"welcome\",\"data\":{\"account\":\"$NAME\"}}]" | P push - > "$WORK/$NAME.welcome.log" 2>&1
+"$CLPSI" "${NODE[@]}" login "$NAME" > /dev/null
+echo "account: $NAME (clpsi home $CLPSI_HOME)"
+
+failed=0
+# app, its package, what its screen must show (clpsi's --keys: `_` is a space)
+while read -r app package marker; do
+    # The file as the app's package put it on the app's site (a site's files are given to who is signed in).
+    site=$(unzip -p "$BUILD/share/psibase/packages/$package.psi" "data/$app/cli.view.wasm" | shasum -a 256 | cut -d' ' -f1)
+    out="$WORK/$NAME.$app.screen"
+    if "$CLPSI" "${NODE[@]}" open "$app" --headless --size 110x30 --keys "until:$marker dump" > "$out" 2> "$out.err" && grep -q "$(echo "$marker" | tr _ ' ')" "$out"; then
+        # clpsi keeps what it ran by the hash of the file (`cache/<sha256>.cwasm`).
+        if [ -e "$CLPSI_HOME/cache/$site.cwasm" ]; then
+            echo "ok   $app: its view ran in clpsi and shows \"$(echo "$marker" | tr _ ' ')\"; the file is the site's, sha256 $site"
+        else
+            echo "FAIL $app: clpsi did not run the site's file (sha256 $site is not in its cache)"; failed=1
+        fi
+    else
+        echo "FAIL $app: clpsi does not show \"$(echo "$marker" | tr _ ' ')\" (see $out, $out.err)"; failed=1
+    fi
+done <<'APPS'
+tokens Tokens PSI
+vserver VirtualServer Your_resources
+profiles Profiles Your_profile
+ipfs Ipfs upload
+www Www Your_apps
+APPS
+exit $failed

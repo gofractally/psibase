@@ -1,0 +1,241 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import type { Entry, Upload } from "@/lib/plugin";
+
+import { FileList, labelOf, menuOf } from "./file-list";
+import { FolderTree } from "./folder-tree";
+import { Landing, NothingThere } from "./landing";
+import { SiteBanner } from "./site-banner";
+import { UnpinSummary, unpinTitle } from "./unpin-summary";
+import { UploadSummary, uploadTitle } from "./upload-summary";
+import { UploadsStrip } from "./uploads-strip";
+
+/** What a person reads of some markup: its text, spaces as one space. */
+const words = (markup: string) =>
+    markup
+        .replace(/<[^>]*>/g, " ")
+        .replace(/&quot;/g, '"')
+        .replace(/&#x27;/g, "'")
+        .replace(/&amp;/g, "&")
+        .replace(/\s+/g, " ")
+        .trim();
+
+const entry = (name: string, kind: string, size: number, content_type = ""): Entry => ({
+    name, kind, size, content_type, handle: `id-${name}`,
+});
+const SITE = [
+    entry("css", "folder", 900),
+    entry("img", "folder", 5000),
+    entry("index.html", "file", 4198, "text/html"),
+    entry("app.js", "file", 217088, "text/javascript"),
+    entry("intro.mp4", "file", 40055603, "video/mp4"),
+];
+
+/** Words no person is shown (MOCK.md), but for the one menu item. */
+const NEVER = /content root|handle|chunk|docroot|\bCID\b|\bpin\b|pinned/i;
+
+describe("the file list", () => {
+    it("lists each entry with its size and type", () => {
+        const text = words(renderToStaticMarkup(<FileList path="/site" mine entries={SITE} />));
+        expect(text).toContain("Name Size Type");
+        expect(text).toContain("css folder");
+        expect(text).toContain("index.html 4.1 KB web page");
+        expect(text).toContain("app.js 212 KB script");
+        expect(text).toContain("intro.mp4 38.2 MB video");
+    });
+    it("makes each row reachable by keyboard and labels each menu", () => {
+        const markup = renderToStaticMarkup(<FileList path="/site" mine entries={SITE} />);
+        expect(markup.match(/<tr tabindex="0"/g)).toHaveLength(SITE.length);
+        expect(markup).toContain('aria-label="Actions for index.html"');
+        expect(markup).toContain('aria-label="Files in this folder"');
+    });
+    it("gives your own row the whole menu, in the mock's order", () => {
+        expect(menuOf(SITE[2], true).map(labelOf)).toEqual([
+            "Download", "Rename", "Move to…", "Make a copy", "Copy link", "Copy link by content", "Unpin",
+        ]);
+    });
+    it("gives somebody else's row only what changes nothing", () => {
+        expect(menuOf(SITE[2], false).map(labelOf)).toEqual(["Download", "Copy link", "Copy link by content"]);
+        const markup = renderToStaticMarkup(<FileList path="/site" mine={false} entries={SITE} />);
+        expect(markup).not.toContain('draggable="true"');
+        expect(renderToStaticMarkup(<FileList path="/site" mine entries={SITE} />)).toContain('draggable="true"');
+    });
+    it("says why something failed under the row that caused it", () => {
+        const markup = renderToStaticMarkup(
+            <FileList path="/" mine entries={SITE} notes={{ "app.js": { text: "There is already a file of that name.", bad: true } }} />,
+        );
+        expect(markup).toMatch(/app\.js.*role="alert"[^>]*>There is already a file of that name\./s);
+    });
+    it("edits a name in place, and shows a row for a new folder", () => {
+        const markup = renderToStaticMarkup(<FileList path="/" mine entries={SITE} renaming="app.js" creating />);
+        expect(markup).toContain('aria-label="New name for app.js"');
+        expect(markup).toContain('aria-label="Name of the new folder"');
+    });
+    it("uses only the words a person is shown", () => {
+        const text = words(renderToStaticMarkup(<FileList path="/site" mine entries={SITE} />));
+        expect(text).not.toMatch(NEVER);
+        expect(menuOf(SITE[2], true).map(labelOf).filter((label) => label !== "Copy link by content").join(" ")).not.toMatch(NEVER);
+    });
+});
+
+describe("dialog 2: before an upload", () => {
+    const files = [
+        { name: "intro-v2.mp4", size: 40055603, replaces: false },
+        { name: "logo.png", size: 18432, replaces: false },
+        { name: "index.html", size: 4198, replaces: true },
+    ];
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    it("is titled by what is added and where", () => {
+        expect(uploadTitle({ files, target: '"site"' })).toBe('Add 3 files to "site"');
+        expect(uploadTitle({ files: files.slice(0, 1), target: "your files" })).toBe("Add 1 file to your files");
+        expect(uploadTitle({ files, folder: "mysite", target: '"site"' })).toBe('Add the folder "mysite" to "site"');
+    });
+    it("says it is reading while the files are read", () => {
+        const text = words(renderToStaticMarkup(<UploadSummary target='"site"' files={files} tier={1} read={1} />));
+        expect(text).toContain("Reading the files to see what the network already has (1 of 3)");
+        expect(text).toContain("index.html 4.1 KB replaces the one there");
+        expect(text).toContain("for pages and apps");
+        expect(text).toContain("for contracts");
+        expect(text).not.toContain("New storage");
+    });
+    it("shows what is already stored and the new storage; no cost where the network does not charge", () => {
+        const cost = { bytes: total - 18245222, billed: false, amount: "0", complete: true };
+        const text = words(renderToStaticMarkup(<UploadSummary target='"site"' files={files} tier={0} cost={cost} />));
+        expect(text).toContain("Already stored on the network: 17.4 MB (not sent)");
+        expect(text).toContain("New storage: 20.8 MB");
+        expect(text).not.toContain("Cost:");
+        expect(text).not.toContain("You get it back");
+    });
+    it("kept for pages and apps, says the files' size and the storage counted, and claims nothing is stored already", () => {
+        const cost = { bytes: 429, billed: false, amount: "0", complete: true };
+        const text = words(renderToStaticMarkup(<UploadSummary target='"site"' files={files} tier={1} cost={cost} />));
+        expect(text).toContain("Size of the files: 38.2 MB");
+        expect(text).toContain("New storage: 429 bytes");
+        expect(text).toContain("a small record of each file, not its size");
+        expect(text).not.toContain("Already stored");
+    });
+    it("says the price is not available yet, and never a raw number", () => {
+        const cost = { bytes: 21810381, billed: true, amount: "124830", complete: true };
+        const text = words(renderToStaticMarkup(<UploadSummary target='"site"' files={files} tier={1} cost={cost} />));
+        expect(text).toContain("Cost: not available yet");
+        expect(text).toContain("You get it back when you unpin the files");
+        expect(text).not.toContain("124830");
+    });
+    it("marks which way of keeping is chosen", () => {
+        const pages = renderToStaticMarkup(<UploadSummary target="x" files={files} tier={1} />);
+        const contracts = renderToStaticMarkup(<UploadSummary target="x" files={files} tier={0} />);
+        expect(pages).toMatch(/<input type="radio" name="tier" checked=""\/>\s*for pages and apps/);
+        expect(contracts).toMatch(/<input type="radio" name="tier" checked=""\/>\s*for contracts/);
+        expect(words(contracts)).toContain("This costs more");
+    });
+    it("asks where a dropped folder goes", () => {
+        const text = words(
+            renderToStaticMarkup(<UploadSummary target='"site"' files={files} folder="mysite" tier={1} replace onReplace={() => {}} />),
+        );
+        expect(text).toContain('inside "site", as "mysite"');
+        expect(text).toContain('in place of everything in "site"');
+    });
+    it("says why nothing can be sent, in place of the figures", () => {
+        const text = words(renderToStaticMarkup(<UploadSummary target="x" files={files} tier={1} fault="This folder would be too large." />));
+        expect(text).toContain("This folder would be too large.");
+        expect(text).not.toContain("Reading the files");
+    });
+    it("uses only the words a person is shown", () => {
+        const cost = { bytes: 5, billed: true, amount: "1", complete: true };
+        expect(words(renderToStaticMarkup(<UploadSummary target="x" files={files} tier={1} cost={cost} />))).not.toMatch(NEVER);
+    });
+});
+
+describe("dialog 3: before an unpin", () => {
+    it("says what leaves, the storage released, and the refund", () => {
+        expect(unpinTitle("photos")).toBe('Unpin "photos"?');
+        const cost = { bytes: 325058560, billed: true, amount: "1802000", complete: false };
+        const text = words(renderToStaticMarkup(<UnpinSummary name="photos" kind="folder" cost={cost} />));
+        expect(text).toContain('The folder "photos" and everything in it leave your files.');
+        expect(text).toContain("Files that nobody else keeps are removed from the network.");
+        // A large folder: "at least".
+        expect(text).toContain("Storage released: at least 310 MB");
+        expect(text).toContain("Refund: not available yet");
+        expect(text).not.toContain("1802000");
+    });
+    it("says no 'at least' when the estimate is whole, and no refund where nothing is charged", () => {
+        const cost = { bytes: 4198, billed: false, amount: "0", complete: true };
+        const text = words(renderToStaticMarkup(<UnpinSummary name="index.html" kind="file" cost={cost} />));
+        expect(text).toContain('"index.html" leaves your files.');
+        expect(text).toContain("Storage released: 4.1 KB");
+        expect(text).not.toContain("at least");
+        expect(text).not.toContain("Refund");
+    });
+    it("waits for the estimate", () => {
+        expect(words(renderToStaticMarkup(<UnpinSummary name="a" kind="file" />))).toContain("Working out what comes back");
+    });
+});
+
+describe("the folder tree, the banner and the strip", () => {
+    it("draws the folders on the way to the open one, and marks the site live", () => {
+        const tree = { "/": ["photos", "site", "site-next"], "/site": ["css", "img"] };
+        const markup = renderToStaticMarkup(<FolderTree account="alice" mine tree={tree} path="/site" />);
+        const text = words(markup);
+        expect(text).toContain("Your files");
+        expect(text).toMatch(/photos site live css img site-next/);
+        expect(markup).toContain('aria-current="page"');
+        expect(words(renderToStaticMarkup(<FolderTree account="bob" mine={false} tree={{ "/": [] }} path="/" />))).toContain("bob's files");
+    });
+    it("says the folder is the website, with the link to <account>.<network>", () => {
+        const location = { protocol: "https:", host: "ipfs.files.lvh.me:8741" };
+        const mine = renderToStaticMarkup(<SiteBanner account="alice" mine location={location} />);
+        expect(words(mine)).toContain("This folder is your website. Open alice.files.lvh.me");
+        expect(mine).toContain('href="https://alice.files.lvh.me:8741/"');
+        expect(words(mine)).toContain("What you put here is live at alice.files.lvh.me as soon as it is uploaded.");
+        expect(words(mine)).not.toContain("not switched on");
+        expect(words(renderToStaticMarkup(<SiteBanner account="bob" mine={false} location={location} />))).toContain(
+            "This folder is bob's website. Open bob.files.lvh.me",
+        );
+    });
+    const upload = (over: Partial<Upload>): Upload => ({
+        id: "u1", path: "/site/intro-v2.mp4", size: 40055603, tier: 1, state: "sending",
+        hashed: 40055603, stored: 22020096, handle: "x", error: "", ...over,
+    });
+    it("shows each upload's progress, and Continue and Cancel after a failure", () => {
+        const rows = [
+            { upload: upload({}), name: "/site/intro-v2.mp4", held: true, error: "", busy: true },
+            {
+                upload: upload({ id: "u2", path: "/site/logo.png", size: 18432, stored: 0 }),
+                name: "/site/logo.png", held: true, error: "The connection was lost.", busy: false,
+            },
+        ];
+        const markup = renderToStaticMarkup(<UploadsStrip rows={rows} waiting={[]} />);
+        const text = words(markup);
+        expect(text).toContain("Uploading 2 files");
+        expect(text).toContain("21.0 MB of 38.2 MB");
+        expect(text).toContain("Could not finish: The connection was lost. Continue Cancel");
+        // The one that is going has no Continue.
+        expect(text.match(/Continue/g)).toHaveLength(1);
+        expect(markup).toContain('aria-label="Cancel the upload of site/intro-v2.mp4"');
+    });
+    it("is not drawn when nothing is being uploaded", () => {
+        expect(renderToStaticMarkup(<UploadsStrip rows={[]} waiting={[]} />)).toBe("");
+    });
+    it("asks for the file again when the page no longer has it", () => {
+        const rows = [{ upload: upload({}), name: "/site/intro-v2.mp4", held: false, error: "", busy: false }];
+        expect(words(renderToStaticMarkup(<UploadsStrip rows={rows} waiting={[]} />))).toContain(
+            "Choose the file again to continue. Continue Cancel",
+        );
+    });
+});
+
+describe("nothing there, and nobody signed in", () => {
+    it("says an account has no such folder", () => {
+        expect(words(renderToStaticMarkup(<NothingThere account="bob" mine={false} folder="drafts" />))).toBe(
+            `bob has no folder "drafts". Go to bob's files`,
+        );
+        expect(words(renderToStaticMarkup(<NothingThere account="bob" mine={false} />))).toBe("bob has no files.");
+    });
+    it("offers to sign in or to look at an account's files", () => {
+        const text = words(renderToStaticMarkup(<Landing />));
+        expect(text).toContain("Keep files and a website on the network.");
+        expect(text).toContain("Sign in to see your files.");
+        expect(text).toContain("Or look at an account's files:");
+    });
+});

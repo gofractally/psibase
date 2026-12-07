@@ -261,6 +261,10 @@ export function demoApi(): Api {
                 },
             };
         },
+        addressBook: true,
+        async home() {
+            return null;
+        },
         async contacts() {
             return load().contacts;
         },

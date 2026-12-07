@@ -126,7 +126,11 @@ impl Bucket {
 
     fn validate_value_size(&self, value: &[u8]) {
         let max = match self.db.duration {
-            StorageDuration::Ephemeral => 1024 * 1024, // 1MB; never written to the host
+            // Never written to the host. A transaction under way is kept
+            // here (Transact's open-transaction table), and one action of
+            // the file store carries two parts of a file, 1 MiB each
+            // (gofractally/psibase#2430): 8 MiB holds it in any encoding.
+            StorageDuration::Ephemeral => 8 * 1024 * 1024,
             _ => 100 * 1024,                           // 100KB
         };
         assert!(

@@ -857,9 +857,10 @@ pub fn plainly(account: &str, error: &str) -> anyhow::Error {
     let lower = error.to_lowercase();
     let text = if lower.contains("unknown account") || lower.contains("does not exist") || lower.contains("not found") || lower.contains("invalid account") {
         format!("There is no account `{account}` on this network.")
-    } else if lower.contains("sign-in refused") {
+    } else if lower.contains(crate::node::KEY_REFUSED) {
         format!("This key is not {account}'s key on this network. Nothing was signed in.")
     } else {
+        // (Any other refusal: the network's own words.)
         format!("The network could not be asked: {error}")
     };
     anyhow::anyhow!("{text}")

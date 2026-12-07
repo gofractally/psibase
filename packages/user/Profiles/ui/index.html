@@ -58,6 +58,8 @@
             h1 { font-size: 1.5rem; margin: 0; }
             h2 { font-size: 1.05rem; margin: 0 0 0.75rem; }
             #who { color: var(--muted); font-size: 0.9rem; }
+            #home-link { margin-left: auto; color: var(--accent); font-size: 0.9rem; text-decoration: none; }
+            #home-link:hover { text-decoration: underline; }
             #banner { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 0.6rem 0.9rem; margin-bottom: 1rem; }
             section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 1.1rem 1.1rem 1.2rem; margin-bottom: 1rem; }
             label { display: block; font-size: 0.85rem; color: var(--muted); margin: 0.6rem 0 0.25rem; }
@@ -80,6 +82,8 @@
         <main>
             <header>
                 <h1>Profile</h1>
+                <!-- The way back to the network's front page (gofractally/psibase#2438); main.ts says where it is. -->
+                <a id="home-link" href="/">Network home</a>
                 <span id="who" aria-live="polite">Connecting</span>
             </header>
             <div id="banner" role="status" hidden></div>

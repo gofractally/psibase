@@ -20,6 +20,7 @@ mod brokerd;
 mod config;
 mod driver;
 mod events;
+mod files;
 mod handoff;
 mod keep;
 mod node;
@@ -599,8 +600,21 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Open(args) => open(&cli.node, args).await,
         Command::App(words) => {
             let Some(app) = words.first() else { bail!("which app?") };
+            // `clpsi <app> <command> …`: one of the app's own commands
+            // (methods `cmd_<command>` of its client plugin), with the
+            // files named on the line taken as chosen by the user.
             if words.len() > 1 {
-                bail!("`clpsi {app}` opens the app; for one command use `clpsi call {app} <method> [json]`");
+                let mut context = context(&cli.node)?;
+                let mut driver = driver(&mut context).await?;
+                let plugin = reflect::Plugin::start(&mut driver, app)?;
+                let line = plugin.command_line(&words[1], &words[2..])?;
+                driver.terminal(0).unattended = Some(Unattended { approve: line.yes });
+                driver.terminal(0).kept = own_kept(&context.home);
+                let result = reflect::command(&mut driver, &plugin, line).await;
+                if let Some(applied) = &driver.last_applied {
+                    eprintln!("{}", applied_line(applied));
+                }
+                return result;
             }
             let args = OpenArgs { app: Some(app.clone()), headless: false, keys: String::new(), size: "100x30".into(), yes: false, private: false };
             open(&cli.node, args).await
@@ -633,7 +647,7 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
             Ok(VaultClient::assemble(packed, vault.sign_digest(key, &call.digest)?))
         })
         .await
-        .map_err(|error| match format!("{error:#}").contains("sign-in refused") {
+        .map_err(|error| match format!("{error:#}").contains(crate::node::KEY_REFUSED) {
             // The node does not take this key for the account: not its
             // key, or no longer (replaced from the browser).
             true => anyhow!(
@@ -778,6 +792,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 at_least: context.at_least,
                 settings: settings(options, &context),
                 passphrase: given,
+                cwd: std::env::current_dir().ok().and_then(|dir| dir.to_str().map(str::to_string)),
                 ..brokerd::Hello::default()
             };
             let hello = match &keep {

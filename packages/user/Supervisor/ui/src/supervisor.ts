@@ -1204,7 +1204,9 @@ export class Supervisor implements AppInterface {
     // before `start-tx`. (When signing moves to the vault's origin this is
     // what moves: the vault makes the same check on the bytes it signs.)
     // Rejects with why it is not signed; resolves to exactly what may be.
-    private async checkHostSubmit(app: string, user: string, transaction: HostTransaction): Promise<Checked> {
+    // `shell`: set for the network's terminal page only (host/shell.ts): then `app` is the app its channel is the
+    // view of, and the session that is checked, and asked of the key store, is the terminal page's own.
+    private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string): Promise<Checked> {
         const [{ checkSubmit, readAutoFill }, { idbVouches }, { readSession }, { browserEnv }, { readVerifiers }] = await Promise.all([
             import("./host/consent"),
             import("./host/vouches"),
@@ -1230,14 +1232,14 @@ export class Supervisor implements AppInterface {
             enteredAs: async (other) => {
                 // The page's own app: the key store's own answer. Another app (the one that keeps a
                 // standing permission): its sealed record, read directly; unreadable is nobody.
-                if (other === app)
+                if (other === (shell ?? app))
                     return this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) ?? undefined;
                 const read = await readSession(other, chain, browserEnv());
                 return read.ok ? (read.session.user ?? undefined) : undefined;
             },
             vouched: (c, u, service, other) => idbVouches(window.indexedDB).has(c, u, service, other),
             autoFill: (u) => readAutoFill(u, ask),
-        });
+        }, shell);
     }
 
     // For host/frame.ts only: ONE transaction of `transaction.actions`, as
@@ -1313,8 +1315,17 @@ export class Supervisor implements AppInterface {
                 this.setParentOrigination(callerOrigin);
                 // The app of the origin the supervisor recorded just now;
                 // nothing below reads `callerOrigin` again.
-                const app = this.parentOrigination?.app;
-                assertTruthy(app, "Not an app of this network");
+                const originApp = this.parentOrigination?.app;
+                assertTruthy(originApp, "Not an app of this network");
+                // THE NETWORK'S TERMINAL PAGE (host/shell.ts): a transaction that names the app it is for
+                // (`view`) is taken only when the origin recorded just now is the terminal page's; then the
+                // check is made for that app with the terminal page as the session (consent.ts, `shell`).
+                // From any other origin a transaction that names a view is refused.
+                const { SHELL_APP } = await import("./host/shell");
+                if (transaction.view !== undefined && originApp !== SHELL_APP)
+                    throw new Error("host: only the network's terminal page speaks for an app it names");
+                const shell = transaction.view !== undefined ? originApp : undefined;
+                const app = transaction.view ?? originApp;
                 // Refused before any plugin is loaded: an empty list, and
                 // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
@@ -1380,7 +1391,7 @@ export class Supervisor implements AppInterface {
                             guard.block = 0;
                             guard.floor = 0;
                             guard.made.length = 0;
-                            checked = await this.checkHostSubmit(app, user, transaction);
+                            checked = await this.checkHostSubmit(app, user, transaction, shell);
                             // EVIDENCE (the plugin's `submit_with`): the legacy `transact` plugin, which signs here, takes
                             // less than the contract allows (one proof 262,144 bytes; claims and proofs together
                             // 1,048,576: its `add-evidence`). More is refused HERE in the host's words, before the

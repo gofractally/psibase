@@ -71,6 +71,16 @@ export interface Api {
     connect(): Promise<void>;
     logout(): Promise<void>;
     snapshot(): Promise<Snapshot>;
+    /**
+     * Whether there is an address book to read names from and save them to.
+     * On a chain there is none here (gofractally/psibase#2438): the old list
+     * was the legacy Profiles plugin's, and the Contacts app that replaced it
+     * answers only its own page and other apps' client plugins, which Favor
+     * does not have yet. People are then entered by their account names.
+     */
+    readonly addressBook: boolean;
+    /** The network's front page, where the apps are; null where there is no network (the sample). */
+    home(): Promise<string | null>;
     contacts(): Promise<Contact[]>;
     saveContact(contact: Contact): Promise<void>;
     setLine(

@@ -26,6 +26,7 @@
 // exactly when the frame is gone, and forgets its pages then.
 import { failure } from "./failure";
 import { statedBlock } from "./floor-record";
+import { isShell } from "./shell";
 import type { Channel, ClientHost, HostErrorCode, Payload, SubmitRequest, Submitted } from "./host";
 
 export type ToHost =
@@ -37,7 +38,13 @@ export type ToHost =
      * host reads nothing below it. A block number; absent: none.
      */
     | { t: "hello"; user: string; token: string | undefined; chain: string; siblingTemplate: string; lock: string; floor?: number }
-    | { t: "attach"; ch: string; app: string }
+    /** `shell`: the frame made this channel as the network's terminal page's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. */
+    | { t: "attach"; ch: string; app: string; shell?: string }
+    /** For a terminal page's channel: its app's terminal view (`view-module`), or which of `apps` have one (`views`). */
+    | { t: "view-module"; ch: string; id: number }
+    | { t: "views"; ch: string; id: number; apps: string[] }
+    /** The terminal page's answer to what the host asked it on the channel `ch` (host.ts, FILES). */
+    | { t: "answer"; ch: string; id: number; ok: boolean; json: string }
     | { t: "detach"; ch: string }
     | { t: "call"; ch: string; id: number; method: string; args: string }
     /** The network's name, for the page `ch` (answered as a payload). */
@@ -287,7 +294,12 @@ export const serveHost = (
             if (message.t === "attach") {
                 if (frame.channels.has(message.ch)) return;
                 const ch = message.ch;
-                const channel: Channel = { app: message.app, send: (payload) => port.post({ t: "payload", ch, payload }) };
+                const channel: Channel = {
+                    app: message.app,
+                    // (Only the one mark is taken: ./shell.ts.)
+                    ...(isShell(message.shell) ? { shell: message.shell } : {}),
+                    send: (payload) => port.post({ t: "payload", ch, payload }),
+                };
                 frame.channels.set(ch, channel);
                 if (signedOut) return tellSignedOut(channel);
                 // With no host yet it is attached when there is one (`start`).
@@ -315,6 +327,20 @@ export const serveHost = (
                 // Before the token is known the call waits for the host, or for the session's end.
                 if (!host && !signedOut) held.push(run);
                 else run();
+            } else if (message.t === "view-module" || message.t === "views") {
+                const channel = frame.channels.get(message.ch);
+                if (!channel || typeof message.id !== "number") return;
+                const m = message;
+                const run = () =>
+                    void host?.then(
+                        (h) => frame.channels.get(m.ch) === channel && (m.t === "views" ? h.views(channel, m.id, Array.isArray(m.apps) ? m.apps : []) : h.viewModule(channel, m.id)),
+                        () => undefined,
+                    );
+                if (!host && !signedOut) held.push(run);
+                else run();
+            } else if (message.t === "answer") {
+                const channel = frame.channels.get(message.ch);
+                if (channel && typeof message.id === "number") void host?.then((h) => h.answered(channel, message.id, message.ok === true, String(message.json)), () => undefined);
             } else if (message.t === "saw") {
                 const channel = frame.channels.get(message.ch);
                 // Only a block number is taken, for a page of this frame, and it only raises that page's floor.
@@ -351,7 +377,7 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "networkName" | "pageSaw" | "end">;
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "end">;
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -395,7 +421,7 @@ export const remoteHost = (
             const ch = `${++last}`;
             channels.set(ch, channel);
             names.set(channel, ch);
-            port.post({ t: "attach", ch, app: channel.app });
+            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}) });
         },
         detach(channel) {
             const ch = names.get(channel);
@@ -418,6 +444,19 @@ export const remoteHost = (
             const ch = names.get(channel);
             if (ch === undefined) return;
             port.post({ t: "saw", ch, block });
+        },
+        viewModule(channel, id) {
+            const ch = names.get(channel);
+            if (ch !== undefined) port.post({ t: "view-module", ch, id });
+        },
+        views(channel, id, apps) {
+            const ch = names.get(channel);
+            if (ch !== undefined) port.post({ t: "views", ch, id, apps });
+        },
+        answered(channel, id, ok, json) {
+            const ch = names.get(channel);
+            if (ch === undefined) return;
+            port.post({ t: "answer", ch, id, ok, json });
         },
         end() {
             for (const ch of channels.keys()) port.post({ t: "detach", ch });

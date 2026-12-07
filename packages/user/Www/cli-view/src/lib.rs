@@ -35,6 +35,9 @@ struct Home {
     live: bool,
     apps: Vec<AppEntry>,
     cards: Vec<api::AppCard>,
+    /// The network's apps that are installed here, as the plugin has them
+    /// (gofractally/psibase#2438): the same list the web page shows.
+    network_apps: Vec<api::NetworkApp>,
     selected: usize,
     message: String,
     /// Blocks heard since the cards were last read.
@@ -138,6 +141,22 @@ fn redraw() {
                 hits.push((first, lines.len() - first, (i + 1).to_string()));
             }
         }
+        // The network's apps that are not in the list above (no view for a
+        // terminal, or not opened here yet): said, with where they are.
+        if h.signed_in() {
+            let more: Vec<&api::NetworkApp> = h.network_apps.iter().filter(|app| !h.apps.iter().any(|mine| mine.name == app.app)).collect();
+            if !more.is_empty() {
+                lines.push(Line::from(""));
+                lines.push(Line::styled("Also on this network", head));
+                for app in more {
+                    lines.push(Line::from(vec![
+                        Span::raw(format!("     {:<14}", app.name)),
+                        Span::styled(format!("{}.{network}", app.app), dim),
+                    ]));
+                    lines.push(Line::styled(format!("       {}", app.about), dim));
+                }
+            }
+        }
         if let Some(identity) = h.identity.as_ref().filter(|i| !i.user.is_empty()) {
             let others: Vec<&str> = identity.accounts.iter().map(String::as_str).filter(|a| *a != identity.user).collect();
             lines.push(Line::from(""));
@@ -198,6 +217,12 @@ async fn load() -> Result<()> {
     redraw();
     plugin().watch(names).await?;
     load_cards().await;
+    // Which of the network's apps are installed: nobody signed in, none.
+    // A network that does not say leaves the list as it was.
+    if let Ok(apps) = plugin().apps(Page::first(50)).await {
+        with(|h| h.network_apps = apps.edges.into_iter().map(|e| e.node).collect());
+        redraw();
+    }
     Ok(())
 }
 

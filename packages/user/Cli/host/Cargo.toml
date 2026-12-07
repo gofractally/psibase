@@ -1,0 +1,18 @@
+[package]
+name = "cli-host"
+description = "The web terminal's shell (cli-host.wasm): clpsi's frame, navigation and view routing for a browser page that runs each app's cli.view.wasm"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psio.workspace = true
+# For `reflect` (rust/psibase_broker/src/reflect.rs, included by path: see
+# src/lib.rs).
+anyhow = "1"
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+unicode-width = "0.2"
