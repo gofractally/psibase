@@ -1,5 +1,6 @@
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -303,7 +304,21 @@ int main(int argc, const char* const* argv)
          // (n + 2) / 3 for BFT, 1 for CFT: what load-snapshot and the node
          // ask for (psibase/SnapshotThreshold.hpp)
          std::size_t threshold = psibase::snapshot::signatureThreshold(status->consensus.current);
-         if (snapshot.state && snapshot.state->signatures.size() >= threshold)
+         // Producers are counted, not signatures: the row holds the
+         // signatures in the order they arrived and one producer's can be
+         // there twice. load-snapshot and the node count the same way; a
+         // footer with fewer distinct signers than the threshold would be
+         // written here and refused there.
+         std::size_t signers = 0;
+         if (snapshot.state)
+         {
+            std::vector<psibase::AccountNumber> accounts;
+            for (const auto& signature : snapshot.state->signatures)
+               accounts.push_back(signature.account);
+            std::sort(accounts.begin(), accounts.end());
+            signers = std::unique(accounts.begin(), accounts.end()) - accounts.begin();
+         }
+         if (snapshot.state && signers >= threshold)
          {
             footer.signatures = std::move(snapshot.state->signatures);
             break;
