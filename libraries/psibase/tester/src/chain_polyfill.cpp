@@ -139,6 +139,11 @@ uint32_t psibase::raw::kvMax(KvHandle db, const char* key, uint32_t keyLen)
                                       fullKey.data(), fullKey.size());
 }
 
+uint32_t psibase::raw::kvGetStorageUsage()
+{
+   return psibase::tester::raw::kvGetStorageUsage(psibase::tester::raw::getSelectedChain());
+}
+
 void psibase::raw::kvPut(KvHandle    db,
                          const char* key,
                          uint32_t    keyLen,

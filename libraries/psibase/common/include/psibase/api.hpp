@@ -254,6 +254,12 @@ namespace psibase
       /// and [getKey] to get found key.
       PSIBASE_NATIVE(kvMax) uint32_t kvMax(KvHandle db, const char* key, uint32_t keyLen);
 
+      /// What this execution has stored and freed so far
+      ///
+      /// Sets result to a packed [StorageUsage] (32 bytes) and returns its
+      /// size. Use [getResult] to get it. Privileged services only.
+      PSIBASE_NATIVE(kvGetStorageUsage) uint32_t kvGetStorageUsage();
+
       /// Gets the current value of a clock in nanoseconds.
       ///
       /// This function is non-deterministic and is only available in subjective services.
@@ -722,6 +728,19 @@ namespace psibase
          return std::nullopt;
       // TODO: validate (allow opt-in or opt-out)
       return psio::from_pssz<V>(psio::trusted{*v});
+   }
+
+   /// What this execution has stored and freed so far, in billed bytes
+   ///
+   /// The node counts every write of the databases `service` and `native`
+   /// (one pair) and of `writeOnly` (a second pair) as it is made; the
+   /// numbers start at zero with the execution and only grow. A row is
+   /// counted as `storageRowOverhead + max(key size + value size,
+   /// storageMinObject)` of [ConfigRow]. Privileged services only.
+   inline StorageUsage getStorageUsage()
+   {
+      auto size = raw::kvGetStorageUsage();
+      return psio::from_pssz<StorageUsage>(getResult(size));
    }
 
    /// Get the maximum key-value pair which has key as a prefix
