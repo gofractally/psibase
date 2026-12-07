@@ -99,8 +99,10 @@ mod tx_cache;
 /// * net > 0: the payer is charged once, what the capacity curve asks for that many bytes
 ///   (`get_disk_cost`, query `diskCost`);
 /// * net < 0: the payer is refunded once, what the curve gives back for that many bytes less
-///   the refund fee (`fee_ppm`, half; `disk_ref_quote`, query `diskRefund`). The fee applies
-///   to a transaction's net decrease and to nothing else;
+///   the network's refund fee (`disk_ref_quote`, query `diskRefund`). The fee is a setting
+///   of this service (`set_storage_refund_fee`, in parts per million; half until set; read
+///   with `get_storage_cost`). It applies to a transaction's net decrease and to nothing
+///   else;
 /// * net = 0: nothing, however much was written and freed. The order of writes never matters.
 /// * `storage.writeOnlyAdded` (events and the like) is recorded in the payer's billing event
 ///   and not charged: the write-only database has no price yet.
@@ -221,7 +223,9 @@ mod service {
         token_types::Quantity,
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
-        virtual_server::{StorageCost, BILLING_HISTORY, BILLING_QUIET},
+        virtual_server::{
+            StorageCost, BILLING_HISTORY, BILLING_QUIET, DEFAULT_STORAGE_REFUND_FEE_PPM,
+        },
     };
     use psibase::{abort_message, *};
     use std::cmp::min;
@@ -303,13 +307,19 @@ mod service {
         //   Smaller values make pricing flatter near the endpoints; larger values
         //   make pricing steeper.
         const DISK_CURVE_D: u64 = 15;
-        // Refund fee in ppm: 50% of a disk refund is paid to the fee receiver.
-        // A refund is made once per transaction, for the NET decrease of what
-        // the transaction stored (gofractally/psibase#2437): the fee applies
-        // to that net, and a transaction that frees and writes the same
-        // number of billed bytes pays no fee, having no refund.
-        const DISK_FEE_PPM: u32 = 500_000;
-        CapacityPricing::initialize(Disk, billable_obj_storage, DISK_CURVE_D, DISK_FEE_PPM);
+        // The refund fee, the share of a disk refund that is paid to the fee
+        // receiver, starts at its default and is a setting from here on
+        // (`set_storage_refund_fee`). A refund is made once per transaction,
+        // for the NET decrease of what the transaction stored
+        // (gofractally/psibase#2437): the fee applies to that net, and a
+        // transaction that frees and writes the same number of billed bytes
+        // pays no fee, having no refund.
+        CapacityPricing::initialize(
+            Disk,
+            billable_obj_storage,
+            DISK_CURVE_D,
+            DEFAULT_STORAGE_REFUND_FEE_PPM,
+        );
 
         Transact::call().resMonitoring(true);
 
@@ -765,12 +775,29 @@ mod service {
             .unwrap_or(Quantity::new(0))
     }
 
-    /// The two numbers of what a stored row is billed as, in force now
-    /// (the chain's `ConfigRow`; the producers set them through
-    /// `transact`): `row_overhead + max(key + value, min_object)`.
+    /// What storage costs, in force now: the two numbers of what a stored
+    /// row is billed as (the chain's `ConfigRow`; the producers set them
+    /// through `transact`), `row_overhead + max(key + value, min_object)`,
+    /// and the network's refund fee (`set_storage_refund_fee`).
     #[action]
     fn get_storage_cost() -> StorageCost {
-        StorageCost::of(&crate::db::chain_config())
+        StorageCost::of(&crate::db::chain_config(), CapacityPricing::get_assert(Disk).fee_ppm)
+    }
+
+    /// Sets the network's refund fee: the share, in parts per million, of
+    /// the price of freed storage that the network keeps when a
+    /// transaction's net storage is a decrease
+    /// (gofractally/psibase#2437). Freeing storage always returns the
+    /// price of the freed bytes now, less this fee.
+    ///
+    /// From 0 (the whole price is refunded) to 1000000 (nothing is);
+    /// 500000, half, until set. It is held in the disk pricing row
+    /// (`fee_ppm`), and applies from the settlement of the transaction
+    /// that sets it.
+    #[action]
+    fn set_storage_refund_fee(ppm: u32) {
+        assert_eq!(get_sender(), get_service(), "Unauthorized");
+        CapacityPricing::get_assert(Disk).set_fee_ppm(ppm);
     }
 
     /// Called by the system to indicate that the specified user has consumed a

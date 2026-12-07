@@ -1330,9 +1330,9 @@ fn whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees(chain: psib
     assert!(first > 0 && second > 0, "the sweeper's fuel did not grow: {first}, {second}");
     assert_eq!((freed_first - freed_nothing, freed_second - freed_nothing), (2048, 2048), "eight rows of 96 bytes, billed 256 each");
     // WHAT IT IS PAID: billing's refund for the freed bytes, which is
-    // what billing quotes: the price of that storage now, LESS THE HALF
-    // billing keeps as its fee on every refund (`refund_fee_ppm`, set at
-    // `init_billing`). Its own transaction's cost comes off that. (The
+    // what billing quotes: the price of that storage now, LESS THE
+    // NETWORK'S REFUND FEE (`set_storage_refund_fee`; half on this chain,
+    // which has not set it). Its own transaction's cost comes off that. (The
     // display index's entries, 86 bytes a row, are in the write-only
     // database: neither charged nor refunded.)
     for gain in [first, second] {

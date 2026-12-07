@@ -482,10 +482,21 @@ mod service {
         unimplemented!()
     }
 
-    /// The two numbers of what a stored row is billed as, in force now
-    /// (the chain's `ConfigRow`).
+    /// What storage costs, in force now: the two numbers of what a stored
+    /// row is billed as (the chain's `ConfigRow`) and the network's refund
+    /// fee (`set_storage_refund_fee`).
     #[action]
     fn get_storage_cost() -> StorageCost {
+        unimplemented!()
+    }
+
+    /// Sets the network's refund fee: the share, in parts per million, of
+    /// the price of freed storage that the network keeps when a
+    /// transaction's net storage is a decrease. From 0 (the whole price is
+    /// refunded) to 1000000 (nothing is). 500000 until set. The service
+    /// itself sends this.
+    #[action]
+    fn set_storage_refund_fee(ppm: u32) {
         unimplemented!()
     }
 
@@ -625,15 +636,18 @@ mod service {
 
 }
 
-/// The two numbers of what a stored row is billed as
-/// (gofractally/psibase#2437), which are the chain's
+/// What storage costs (gofractally/psibase#2437): the two numbers of what
+/// a stored row is billed as, which are the chain's
 /// (`ConfigRow::storageRowOverhead`, `ConfigRow::storageMinObject`; the
-/// producers set them through `transact`). Read with the service's
-/// `get_storage_cost` or its query `storageCost`.
+/// producers set them through `transact`), and the network's refund fee,
+/// which is the resource service's own setting
+/// (`set_storage_refund_fee`). Read with the service's `get_storage_cost`
+/// or its query `storageCost`.
 ///
 /// A transaction is charged for the NET of the billed bytes its rows add
-/// and remove (`diskCost(bytes)`), or refunded for a net decrease
-/// (`diskRefund(bytes)`): add up [`StorageCost::row_cost`] of every row it
+/// and remove (`diskCost(bytes)`), or refunded for a net decrease the
+/// price of those bytes now less the refund fee (`diskRefund(bytes)`,
+/// which answers the amount after the fee): add up [`StorageCost::row_cost`] of every row it
 /// makes, take off that of every row it removes, and for a row it replaces
 /// the difference of the two.
 #[derive(
@@ -655,22 +669,42 @@ pub struct StorageCost {
     pub row_overhead: u32,
     /// The least a row's key and value are billed as.
     pub min_object: u32,
+    /// The network's refund fee, in parts per million: the share of the
+    /// price of freed storage that the network keeps when a transaction's
+    /// net is a decrease. A setting of the resource service
+    /// (`set_storage_refund_fee`), not of the chain's configuration row.
+    pub refund_fee_ppm: u32,
 }
 
+/// The network's refund fee on a chain that has not set one: half.
+pub const DEFAULT_STORAGE_REFUND_FEE_PPM: u32 = 500_000;
+
+/// The most the refund fee can be: all of it (nothing is refunded).
+pub const MAX_STORAGE_REFUND_FEE_PPM: u32 = 1_000_000;
+
 impl Default for StorageCost {
-    /// What a chain that set neither reads.
+    /// What a chain that set none of them reads.
     fn default() -> Self {
-        StorageCost { row_overhead: 128, min_object: 128 }
+        StorageCost { row_overhead: 128, min_object: 128, refund_fee_ppm: DEFAULT_STORAGE_REFUND_FEE_PPM }
     }
 }
 
 impl StorageCost {
-    /// The two numbers a chain's configuration row says.
-    pub fn of(config: &crate::ConfigRow) -> StorageCost {
+    /// The two numbers a chain's configuration row says, and the refund
+    /// fee the resource service holds.
+    pub fn of(config: &crate::ConfigRow, refund_fee_ppm: u32) -> StorageCost {
         StorageCost {
             row_overhead: config.storage_row_overhead(),
             min_object: config.storage_min_object(),
+            refund_fee_ppm,
         }
+    }
+
+    /// What is refunded of `price`, the price of freed storage now: the
+    /// price less the network's refund fee. (The fee is rounded down, as
+    /// the service does.)
+    pub fn refund_of(&self, price: u64) -> u64 {
+        price - (price as u128 * self.refund_fee_ppm as u128 / 1_000_000) as u64
     }
 
     /// What a row is billed as: `row_overhead + max(key_len + value_len,
@@ -715,7 +749,10 @@ fn a_row_is_billed_its_overhead_and_at_least_the_minimum() {
     assert_eq!(row_cost(28, 100), 256);
     assert_eq!(row_cost(29, 100), 257);
     assert_eq!(row_cost(128, 5000), 128 + 5128);
-    let bare = StorageCost { row_overhead: 0, min_object: 0 };
+    let bare = StorageCost { row_overhead: 0, min_object: 0, refund_fee_ppm: 0 };
+    assert_eq!(bare.refund_of(1001), 1001);
+    assert_eq!(StorageCost::default().refund_of(1001), 501);
+    assert_eq!(StorageCost { refund_fee_ppm: MAX_STORAGE_REFUND_FEE_PPM, ..bare }.refund_of(1001), 0);
     assert_eq!(bare.row_cost(10, 20), 30);
     // Removing one row and adding another of equal cost is no net.
     let cost = StorageCost::default();

@@ -225,7 +225,10 @@ service, so this is how one shows a price before the user stores something. A tr
 charged once, for the net of the rows it adds and removes, and a row is billed
 `rowOverhead + max(key + value, minObject)`, 128 each unless the chain says otherwise (the
 resource service's `storageCost` query; `StorageCost::row_cost` in
-`psibase::services::virtual_server`; gofractally/psibase#2437).
+`psibase::services::virtual_server`; gofractally/psibase#2437). Freeing storage always returns
+the price of the freed bytes now less the network's refund fee: a setting of the chain's
+resource service (`set_storage_refund_fee`, half unless set), which `disk_refund` already
+takes off and `disk_refund_fee_ppm()` says.
 
 A network bills every transaction to the account that sends it, from that account's fuel
 (tokens the resource service holds for it). Keeping it up is client work, and it is the

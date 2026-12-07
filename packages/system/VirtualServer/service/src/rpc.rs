@@ -15,7 +15,7 @@ use psibase::{
     services::{
         token_types::{Decimal, Quantity},
         transact::ServiceMethod,
-        virtual_server::StorageCost,
+        virtual_server::{StorageCost, DEFAULT_STORAGE_REFUND_FEE_PPM},
     },
 };
 use serde::Deserialize;
@@ -345,13 +345,17 @@ impl Query {
         InitRow::used_bytes()
     }
 
-    /// The two numbers of what a stored row is billed as, in force now:
+    /// What storage costs, in force now. A row is billed
     /// `rowOverhead + max(key + value, minObject)`, the key with the prefix
     /// of the service's table. A transaction is charged once for the net
     /// of the billed bytes its rows add and remove (`diskCost`), or
-    /// refunded once for a net decrease (`diskRefund`).
+    /// refunded once for a net decrease (`diskRefund`): the price of the
+    /// freed bytes now less the network's refund fee, `refundFeePpm` parts
+    /// per million of it.
     async fn storage_cost(&self) -> StorageCost {
-        StorageCost::of(&crate::db::chain_config())
+        let refund_fee_ppm = CapacityPricing::get(ResourceType::Disk)
+            .map_or(DEFAULT_STORAGE_REFUND_FEE_PPM, |p| p.fee_ppm);
+        StorageCost::of(&crate::db::chain_config(), refund_fee_ppm)
     }
 
     /// What one row with a stored key of `keyLen` bytes and a value of
@@ -385,8 +389,9 @@ impl Query {
         Decimal::new(cost, BillingConfig::precision())
     }
 
-    /// Returns the refund (after the fee) for a transaction's net decrease
-    /// of `bytes` billed bytes of objective storage
+    /// Returns the refund for a transaction's net decrease of `bytes`
+    /// billed bytes of objective storage: their price now, less the
+    /// network's refund fee (`storageCost { refundFeePpm }`)
     async fn disk_refund(&self, bytes: u64) -> Decimal {
         let refund = CapacityPricing::get(ResourceType::Disk)
             .map(|p| p.refund_quote(bytes))

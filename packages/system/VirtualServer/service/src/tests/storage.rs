@@ -176,7 +176,8 @@ fn the_order_of_writes_does_not_change_the_charge(chain: Chain) -> Result<(), ps
 }
 
 // A NET DECREASE IS REFUNDED, LESS THE FEE: once, for the net of the
-// transaction. The fee is the capacity curve's (half of the gross refund).
+// transaction. The fee is the network's refund fee, a setting (below): half
+// of the gross refund on a chain that has not set it.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn a_net_decrease_is_refunded_less_the_fee(chain: Chain) -> Result<(), psibase::Error> {
     let token = setup(&chain);
@@ -213,7 +214,7 @@ fn a_net_decrease_is_refunded_less_the_fee(chain: Chain) -> Result<(), psibase::
     // hundred bytes of the system's between the quote and the settlement.)
     let refund = -freed.billed.disk_cost;
     assert!((refund - quoted as i64).abs() <= 2, "refunded {refund}, quoted {quoted}");
-    // Half of the gross refund was kept: what the same bytes cost to store
+    // Half of the gross refund was kept (the fee as it is until set): what the same bytes cost to store
     // again is twice the refund (within a part in a hundred: the curve).
     let again = cost_quote(48_000) as i64;
     assert!((again - 2 * refund).abs() * 100 <= again, "{again} to store, {refund} refunded");
@@ -369,6 +370,94 @@ fn the_producers_set_the_two_cost_numbers(chain: Chain) -> Result<(), psibase::E
     // And can be set back from there.
     set_overhead(128).get()?;
     set_min(128).get()?;
+    Ok(())
+}
+
+/// What the service answers an action that reads (`get_disk_cost`,
+/// `disk_ref_quote`), in the billing token's smallest unit.
+fn quantity(chain: &Chain, action: Action) -> u64 {
+    psio::from_pssz::<psibase::services::token_types::Quantity>(
+        &chain.run_action(psibase::RunMode::RPC, false, action).action_traces[0].raw_retval,
+    )
+    .unwrap()
+    .value
+}
+
+/// The refund fee as the query and the action say it: they must agree.
+fn refund_fee(chain: &Chain) -> u64 {
+    let reply: serde_json::Value =
+        chain.graphql(Wrapper::SERVICE, "query { storageCost { refundFeePpm } }").unwrap();
+    let asked = reply["data"]["storageCost"]["refundFeePpm"].as_u64().expect("the query says the fee");
+    let cost = psio::from_pssz::<psibase::services::virtual_server::StorageCost>(
+        &chain
+            .run_action(psibase::RunMode::RPC, false, Wrapper::pack_from(ALICE).get_storage_cost())
+            .action_traces[0]
+            .raw_retval,
+    )
+    .unwrap();
+    assert_eq!(cost.refund_fee_ppm as u64, asked);
+    assert_eq!((cost.row_overhead, cost.min_object), (128, 128));
+    asked
+}
+
+// THE REFUND FEE IS A SETTING OF THE CHAIN: the share of the price of freed
+// storage that the network keeps. Half until set; nothing at 0 (the whole
+// price comes back); everything at 1000000 (nothing comes back). Only the
+// service itself sets it, within 0 to 1000000.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn the_refund_fee_is_a_setting(chain: Chain) -> Result<(), psibase::Error> {
+    let token = setup(&chain);
+    const ROW: i64 = 15_148;
+    run(&chain, vec![put(1, 20, 15_000), put(2, 20, 15_000), put(3, 20, 15_000)]);
+    let set_fee = |ppm: u32| chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE).set_storage_refund_fee(ppm);
+    let quoted = || quantity(&chain, Wrapper::pack_from(ALICE).disk_ref_quote(ROW as u64)) as i64;
+    // What the freed bytes cost to store again: the price the refund is
+    // of. (Asked after they are freed: the curve is then where the refund
+    // was measured from, the other way.)
+    let price = || quantity(&chain, Wrapper::pack_from(ALICE).get_disk_cost(ROW as u64)) as i64;
+    // Frees one row; answers what alice was refunded for it.
+    let free = |id: u8| -> i64 {
+        let asked = quoted();
+        let freed = run(&chain, vec![remove(id, 20)]);
+        assert_eq!(freed.billed.disk_bytes, -ROW);
+        let refund = -freed.billed.disk_cost;
+        // (To a unit or two: the start of the block moves the curve.)
+        assert!((refund - asked).abs() <= 2, "refunded {refund}, quoted {asked}");
+        assert_eq!(freed.paid, (freed.billed.net_cost + freed.billed.cpu_cost) as i64 - refund);
+        assert!(super::credit::holds_what_it_owes(&chain, token));
+        refund
+    };
+
+    // Not set: half.
+    assert_eq!(refund_fee(&chain), 500_000);
+    let refund = free(1);
+    let again = price();
+    assert!(refund > 0 && (again - 2 * refund).abs() * 100 <= again, "{again} to store, {refund} refunded");
+
+    // Refused: out of the range, and anybody but the service itself. The
+    // fee is what it was.
+    assert_error(set_fee(1_000_001), "the storage refund fee is in parts per million: 0 to 1000000");
+    assert_error(set_fee(u32::MAX), "the storage refund fee is in parts per million: 0 to 1000000");
+    assert_error(Wrapper::push_from(&chain, ALICE).set_storage_refund_fee(0), "Unauthorized");
+    assert_error(Wrapper::push_from(&chain, PRODUCER_ACCOUNT).set_storage_refund_fee(0), "Unauthorized");
+    assert_eq!(refund_fee(&chain), 500_000);
+
+    // 0: the whole price is refunded.
+    set_fee(0).get()?;
+    assert_eq!(refund_fee(&chain), 0);
+    let refund = free(2);
+    let again = price();
+    assert!(refund > 0 && (again - refund).abs() * 100 <= again, "{again} to store, {refund} refunded");
+
+    // 1000000: nothing is refunded. The bytes are freed all the same.
+    set_fee(1_000_000).get()?;
+    assert_eq!(refund_fee(&chain), 1_000_000);
+    assert_eq!(quoted(), 0);
+    let before = remaining_capacity(&chain);
+    let freed = run(&chain, vec![remove(3, 20)]);
+    assert_eq!((freed.billed.disk_bytes, freed.billed.disk_cost), (-ROW, 0));
+    assert!(remaining_capacity(&chain) >= before + ROW as u64 - 2048, "the curve gave the bytes back");
+    assert!(super::credit::holds_what_it_owes(&chain, token));
     Ok(())
 }
 

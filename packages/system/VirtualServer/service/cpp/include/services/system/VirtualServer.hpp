@@ -390,16 +390,24 @@ namespace SystemService
       /// Gets the estimated refund amount for freeing the specified number of bytes
       UserService::Quantity disk_ref_quote(uint64_t bytes);
 
-      /// The two numbers of what a stored row is billed as, in force now
-      /// (the chain's `ConfigRow`): `row_overhead + max(key + value,
-      /// min_object)`.
+      /// What storage costs, in force now: the two numbers of what a stored
+      /// row is billed as (the chain's `ConfigRow`), `row_overhead + max(key +
+      /// value, min_object)`, and the network's refund fee in parts per million
+      /// (`set_storage_refund_fee`).
       struct StorageCost
       {
          uint32_t row_overhead;
          uint32_t min_object;
-         PSIO_REFLECT(StorageCost, row_overhead, min_object)
+         uint32_t refund_fee_ppm;
+         PSIO_REFLECT(StorageCost, row_overhead, min_object, refund_fee_ppm)
       };
       StorageCost get_storage_cost();
+
+      /// Sets the network's refund fee: the share, in parts per million, of the
+      /// price of freed storage that the network keeps when a transaction's net
+      /// storage is a decrease. From 0 (the whole price is refunded) to 1000000
+      /// (nothing is). 500000 until set. The service itself sends this.
+      void set_storage_refund_fee(uint32_t ppm);
 
       /// Called by the system to indicate that the specified user has consumed a
       /// given amount of network bandwidth.
@@ -421,7 +429,7 @@ namespace SystemService
       /// `storage` is what the transaction's own actions stored, as the
       /// node counted it: the payer is charged once for the net of
       /// objective bytes added less removed, on the capacity curve, or
-      /// refunded once for a net decrease, less the refund fee. The
+      /// refunded once for a net decrease, less the network's refund fee. The
       /// write-only bytes are recorded and not charged. `system` is what
       /// the system's own bookkeeping stored in the transaction: accounted
       /// on the capacity curve, charged to nobody. A transaction without a
@@ -535,6 +543,7 @@ namespace SystemService
                 method(get_disk_cost, bytes),
                 method(disk_ref_quote, bytes),
                 method(get_storage_cost),
+                method(set_storage_refund_fee, ppm),
                 method(useNetSys, user, amount_bytes),
                 method(useCpuSys, user, amount_ns),
                 method(finishTx, storage, system),

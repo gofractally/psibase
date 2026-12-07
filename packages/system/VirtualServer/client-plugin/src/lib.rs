@@ -192,9 +192,16 @@ interface! {
         /// adds and removes. Empty: the network does not bill.
         fn disk_cost(bytes: u64) -> String;
         /// What a transaction that removes `bytes` billed bytes of
-        /// objective storage, net, is refunded for them now, after the
-        /// fee: written as `disk_cost`.
+        /// objective storage, net, is refunded for them now: their price
+        /// now less the network's refund fee, as the service answers it
+        /// (the fee is the chain's setting, read by the service; nothing
+        /// of it is assumed here). Written as `disk_cost`.
         fn disk_refund(bytes: u64) -> String;
+        /// The network's refund fee, in parts per million: the share of
+        /// the price of freed storage that the network keeps (the
+        /// service's `storageCost { refundFeePpm }`). For a view that
+        /// says what freeing storage returns.
+        fn disk_refund_fee_ppm() -> u32;
         /// From the client's broker, before a transaction of the user's is
         /// signed: adds a refill to the transaction `tx` if one is due.
         /// Answers what it added in words; empty: nothing.
@@ -560,6 +567,14 @@ impl ApiHandler for Vserver {
 
     async fn disk_refund(&self, bytes: u64) -> Result<String> {
         disk_quote("diskRefund", bytes).await
+    }
+
+    async fn disk_refund_fee_ppm(&self) -> Result<u32> {
+        let data = data(&host::query("query { storageCost { refundFeePpm } }").await?)?;
+        data["storageCost"]["refundFeePpm"]
+            .as_u64()
+            .map(|ppm| ppm as u32)
+            .ok_or_else(|| Error::new("the resource service did not say its refund fee".to_string()))
     }
 
     async fn fill(&self) -> Result<String> {

@@ -58,6 +58,7 @@ use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use async_graphql::ComplexObject;
 use psibase::services::token_types::{Decimal, Precision, Quantity};
+use psibase::services::virtual_server::MAX_STORAGE_REFUND_FEE_PPM;
 use psibase::*;
 
 /// This is a constant product curve, where the fundamental equation is XY = k. In this case,
@@ -341,6 +342,19 @@ impl CapacityPricing {
 
     pub fn get_cost(&self, amount_consumed: u64) -> Quantity {
         Quantity::new(self.cost_of(amount_consumed))
+    }
+
+    /// Sets the refund fee: the share of a gross refund that is kept, in
+    /// parts per million. It applies from the next settlement on, the
+    /// settlement of the transaction that sets it included.
+    pub fn set_fee_ppm(&mut self, fee_ppm: u32) {
+        if fee_ppm > MAX_STORAGE_REFUND_FEE_PPM {
+            abort_message(&format!(
+                "the storage refund fee is in parts per million: 0 to {MAX_STORAGE_REFUND_FEE_PPM}",
+            ));
+        }
+        self.fee_ppm = fee_ppm;
+        self.save();
     }
 
     pub fn refund_quote(&self, amount_freed: u64) -> Quantity {

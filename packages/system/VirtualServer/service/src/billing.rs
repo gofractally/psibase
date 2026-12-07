@@ -84,7 +84,8 @@ pub fn objective_net(usage: &StorageUsage) -> i128 {
 ///
 /// * The payer is charged for the NET of objective bytes: added less
 ///   removed. Positive: one charge on the capacity curve. Negative: one
-///   refund from the curve, less the refund fee (`fee_ppm`, which now
+///   refund from the curve, less the refund fee (`fee_ppm`, a setting:
+///   `set_storage_refund_fee`; it
 ///   applies to a transaction's net decrease and to nothing else). Zero:
 ///   nothing, however much was written and freed on the way.
 /// * The curve moves once, by that net and the system's.

@@ -254,7 +254,8 @@ pub mod tables {
         pub max_capacity: u64,
         /// Curve / virtual-offset parameter
         pub curve_d: u64,
-        /// Fee on refunds, parts per million
+        /// Fee on refunds, parts per million: for disk, the network's
+        /// storage refund fee (`set_storage_refund_fee`)
         pub fee_ppm: u32,
         /// The reserve tokens actually held against the curve: what payers have
         /// been charged for this resource, less what was refunded and what was
