@@ -122,7 +122,7 @@ so `compile_metered` is the only way to make a module.
 (`pzwt_call`, `pzwt_call_entry`), including the dynamically typed call the
 tests use. Section 8.1 says why that matters.
 
-**The host interface is a trait with 37 typed methods** (`Host`), not a list
+**The host interface is a trait with 38 typed methods** (`Host`), not a list
 of closures: the node's native functions implement it for the type a store
 holds, as `ExecutionContextImpl` derives from `NativeFunctions`. The wasm
 signature of each is derived from the Rust one as the wrapper derives it from
