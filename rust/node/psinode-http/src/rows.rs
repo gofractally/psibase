@@ -275,11 +275,32 @@ pub fn plan(req: &Request, reply: &mut HttpReply) -> Result<Option<Plan>, String
 }
 
 /// Puts a plan's status and headers on the response made from the reply.
+///
+/// A reply that lets scripts of other origins read some of its headers
+/// (`Access-Control-Expose-Headers`) lets them read the ones set here too:
+/// a reader of ranges needs `Content-Range`.
 pub fn apply(response: &mut Response, status: u16, set: &[(&'static str, String)]) {
     response.status = status;
     for (name, value) in set {
         response.headers.set(name, value.as_bytes());
     }
+    const EXPOSE: &str = "Access-Control-Expose-Headers";
+    if set.is_empty() || !response.headers.contains(EXPOSE) {
+        return;
+    }
+    let mut exposed = response.headers.text(EXPOSE).trim().to_string();
+    if exposed == "*" {
+        return;
+    }
+    for (name, _) in set {
+        if !exposed.split(',').any(|token| token.trim().eq_ignore_ascii_case(name)) {
+            if !exposed.is_empty() {
+                exposed.push_str(", ");
+            }
+            exposed.push_str(name);
+        }
+    }
+    response.headers.set(EXPOSE, exposed.into_bytes());
 }
 
 #[cfg(test)]
@@ -464,6 +485,32 @@ mod tests {
             rows.rows = vec![HttpRow::default(); MAX_ROWS + 1];
         })
         .contains("more than"));
+    }
+
+    #[test]
+    fn what_the_node_sets_is_exposed_where_the_reply_exposes() {
+        let set = vec![("Accept-Ranges", "bytes".to_string()), ("Content-Range", "bytes 0-0/9".to_string())];
+        // no list: none is made
+        let mut response = Response::new(200, 11);
+        apply(&mut response, 206, &set);
+        assert_eq!(response.status, 206);
+        assert_eq!(response.headers.text("Content-Range"), "bytes 0-0/9");
+        assert!(!response.headers.contains("Access-Control-Expose-Headers"));
+        // a list: the two are added once, whatever their case there
+        let mut response = Response::new(200, 11);
+        response.headers.set("Access-Control-Expose-Headers", "ETag, content-range");
+        apply(&mut response, 206, &set);
+        assert_eq!(response.headers.text("Access-Control-Expose-Headers"), "ETag, content-range, Accept-Ranges");
+        // everything is exposed already
+        let mut response = Response::new(200, 11);
+        response.headers.set("Access-Control-Expose-Headers", "*");
+        apply(&mut response, 206, &set);
+        assert_eq!(response.headers.text("Access-Control-Expose-Headers"), "*");
+        // a 304 sets nothing
+        let mut response = Response::new(200, 11);
+        response.headers.set("Access-Control-Expose-Headers", "ETag");
+        apply(&mut response, 304, &[]);
+        assert_eq!(response.headers.text("Access-Control-Expose-Headers"), "ETag");
     }
 
     #[test]
