@@ -4446,18 +4446,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "t2-terms"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "tokens-terms",
-]
-
-[[package]]
 name = "tempfile"
 version = "3.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4468,6 +4456,18 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "terms"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "tokens-terms",
 ]
 
 [[package]]
@@ -4695,7 +4695,7 @@ version = "0.29.0"
 dependencies = [
  "psibase-user-workspace-hack",
  "r-tokens",
- "t2-terms",
+ "terms",
  "tokens",
  "tokens-plugin",
 ]

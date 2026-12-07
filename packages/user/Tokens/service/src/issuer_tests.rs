@@ -1180,14 +1180,14 @@ fn example_issuers_serve_their_tokens_terms_at_the_one_address(chain: psibase::C
     assert_eq!(chain.get(fee_issuer, tokens_terms::TEXT_PATH)?.status, 200);
 
     // AN ISSUER THAT IS A PLAIN ACCOUNT has no code to answer with: it
-    // names `t2-terms` the server of its host, once, and its host
+    // names `terms` the server of its host, once, and its host
     // answers the terms of its tokens (and of no other's).
     let [carol] = accounts(&chain, &["carol"])[..] else { unreachable!() };
     let plain = Wrapper::push_from(&chain, carol).create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
     Wrapper::push_from(&chain, carol).setTokenConf(plain, 0, true).get()?;
     // (Before: nothing answers there but the account's empty site.)
     assert_ne!(chain.get(carol, &format!("/token/{plain}/terms"))?.status, 200);
-    psibase::services::http_server::Wrapper::push_from(&chain, carol).registerServer(account!("t2-terms")).get()?;
+    psibase::services::http_server::Wrapper::push_from(&chain, carol).registerServer(account!("terms")).get()?;
     let (status, text, _) = page(carol, plain)?;
     assert_eq!(status, 200, "{text}");
     assert!(text.contains(&format!("Token #{plain}, issued by <b>carol</b>")));
@@ -1198,7 +1198,7 @@ fn example_issuers_serve_their_tokens_terms_at_the_one_address(chain: psibase::C
     let (status, text, _) = page(carol, fee)?;
     assert!(status == 404 && text.contains("is issued by <b>fee-issuer</b>, not by <b>carol</b>"), "{text}");
     // The service's own host is no issuer's.
-    assert_eq!(chain.get(account!("t2-terms"), &format!("/token/{plain}/terms"))?.status, 404);
+    assert_eq!(chain.get(account!("terms"), &format!("/token/{plain}/terms"))?.status, 404);
 
     // The handlers still answer: adding the page changed nothing of the
     // contract's (a transfer of the fee token still pays its fee).

@@ -152,10 +152,10 @@ dependencies.
 sent by the issuer:
 
 ```
-http-server.registerServer("t2-terms")
+http-server.registerServer("terms")
 ```
 
-`t2-terms` is a service of the Tokens package whose whole code is the line above.
+`terms` is a service of the Tokens package whose whole code is the line above.
 The issuer's host then answers the terms pages of its tokens, and everything else from
 its site as before.
 
@@ -176,7 +176,7 @@ taken out: no script but this host's files, requests to this host only, frames o
 supervisor's and the key vault's, framed by nobody, no form).
 
 Who serves it today: `genesis` (PSI), the example issuers `fee-issuer`, `bk-issuer` and
-`ti-approve` (package TestIssuers), and `t2-terms` for any account that names it.
+`ti-approve` (package TestIssuers), and `terms` for any account that names it.
 
 ## Tests
 
@@ -188,7 +188,7 @@ Who serves it today: `genesis` (PSI), the example issuers `fee-issuer`, `bk-issu
 - Chain, through the tester: `Genesis/service/src/tests.rs`
   (`the_network_tokens_terms_are_served_on_the_issuers_host`); `service/src/issuer_tests.rs`
   (`example_issuers_serve_their_tokens_terms_at_the_one_address`: three example issuers,
-  a plain account through `t2-terms`, another issuer's token).
+  a plain account through `terms`, another issuer's token).
 - Browser: `ui/e2e/terms.mjs` (needs a running chain; see its header).
 
 ## For review

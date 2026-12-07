@@ -890,22 +890,21 @@ fn run_node(
         // (`psinode_native::ui_event_stream`, UI-EVENTS.md):
         // PSINODE_UI_EVENTS_DELIVERY=transaction, as it is applied, or
         // =block, the whole block when it is the head. The default is
-        // `block` (the owner, 2026-12-06: "per block until 2425"): a frame
-        // that arrives before its block is the head makes a page read the
-        // state of the block before, until a request can name the block it
-        // must be answered at or after (gofractally/psibase#2425). The
-        // commit that lands that flips the default.
+        // `transaction`. A frame can arrive before its block is the head; a
+        // page that reads state on it names the block in its request, and
+        // the node answers at or after it (gofractally/psibase#2425). Until
+        // that existed the default was `block`.
         let delivery = match std::env::var("PSINODE_UI_EVENTS_DELIVERY").as_deref() {
-            Ok("transaction") => psinode_native::ui_event_stream::Delivery::PerTransaction,
-            Ok("block") | Err(_) => psinode_native::ui_event_stream::Delivery::PerBlock,
+            Ok("transaction") | Err(_) => psinode_native::ui_event_stream::Delivery::PerTransaction,
+            Ok("block") => psinode_native::ui_event_stream::Delivery::PerBlock,
             Ok(other) => {
-                log::warn!(target: "psinode", "PSINODE_UI_EVENTS_DELIVERY={other} is neither `transaction` nor `block`: a block at a time");
-                psinode_native::ui_event_stream::Delivery::PerBlock
+                log::warn!(target: "psinode", "PSINODE_UI_EVENTS_DELIVERY={other} is neither `transaction` nor `block`: a transaction at a time");
+                psinode_native::ui_event_stream::Delivery::PerTransaction
             }
         };
         hub.set_delivery(delivery);
-        if delivery == psinode_native::ui_event_stream::Delivery::PerTransaction {
-            log::info!(target: "psinode", "UI events are delivered a transaction at a time (PSINODE_UI_EVENTS_DELIVERY=transaction)");
+        if delivery == psinode_native::ui_event_stream::Delivery::PerBlock {
+            log::info!(target: "psinode", "UI events are delivered a block at a time (PSINODE_UI_EVENTS_DELIVERY=block)");
         }
         hub.start();
         hub

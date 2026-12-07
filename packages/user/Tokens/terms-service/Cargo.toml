@@ -1,5 +1,5 @@
 [package]
-name = "t2-terms"
+name = "terms"
 description = "Serves the terms page of any token on its issuer's host, for an issuer that has no service of its own to serve it"
 version.workspace = true
 rust-version.workspace = true
