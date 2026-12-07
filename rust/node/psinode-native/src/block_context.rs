@@ -18,8 +18,10 @@
 //! `fits` / `fits_alone`, `call_next_transaction`, `call_preverify` and
 //! `verify_proof_limited`; `callRun` and `callTimer` are in `run_queue.rs`.
 //! Not ported: a producer's deferral of a transaction whose code is
-//! not compiled yet (`deferUncompiledCode`: this node compiles where it
-//! runs). Events (plan T27): the block keeps the events its transactions
+//! not compiled yet (this node compiles where it runs). A producer does
+//! defer a transaction the block has no room for the events of
+//! (`defer_uncompiled_code`, `emit_event`; gofractally/psibase#2423).
+//! Events (plan T27): the block keeps the events its transactions
 //! emit in a buffer of its own (`events`); the history events are indexed
 //! when the block is complete (`event_indexer.rs`) and the fork database
 //! hands the buffer to the node's event hub when the block is the head
@@ -139,10 +141,15 @@ pub struct BlockContext {
     /// Initialized on first use
     verify_context_id: Cell<Option<Checksum256>>,
 
-    /// Set by a block producer around a transaction it took from its queue.
-    /// Never set here (plan T23).
+    /// Set by a block producer around a transaction it took from its queue
+    /// (`ForkDb::push_transaction`): such a transaction is put off to a
+    /// later block instead of failed where the C++ says so. The name is
+    /// the C++ member's; of its two reasons this node has one, a block
+    /// with no room left for the transaction's events (`emit_event`).
     pub defer_uncompiled_code: Cell<bool>,
-    /// Why the transaction being executed was deferred. Never set here.
+    /// Why the transaction being executed was deferred, once that is
+    /// decided: `exec` tells a deferral from a failure by this and not by
+    /// the error that arrives.
     pub deferral: RefCell<Option<String>>,
 
     /// Rust only: the trace of every transaction `exec_all_in_block` ran,
@@ -1157,6 +1164,11 @@ impl BlockContext {
                 let t = TransactionContext::new(&self.rc(), trx.clone(), DbMode::transaction());
                 let outcome = (|| -> Result<Vec<Vec<u8>>> {
                     t.exec_transaction()?;
+                    // It ran to the end although it was deferred:
+                    // discarded like one that stopped there.
+                    if let Some(why) = self.deferral.borrow().clone() {
+                        return Err(Error::Deferred(why));
+                    }
                     if !self.is_producing.get() {
                         let recorded = trx.subjectiveData.as_ref().map_or(0, |s| s.len());
                         check(
@@ -1183,6 +1195,14 @@ impl BlockContext {
             }
             Ok(result)
         })();
+        if result.is_err() {
+            if let Some(why) = self.deferral.borrow_mut().take() {
+                // Not a result of the transaction: no error in the trace,
+                // no report. Only asked for with enable_undo, so the block
+                // goes on. (The producer logs it: `ForkDb::push_transaction`.)
+                return (trace, Err(Error::Deferred(why)));
+            }
+        }
         if let Err(e) = &result {
             // (A failure of the success notification itself is the C++
             // exception leaving `exec` too: the trace gets the error and the
@@ -1204,15 +1224,23 @@ impl BlockContext {
         service: AccountNumber,
         kind: u32,
         event: &[u8],
-        _transaction_start: &EventMark,
+        transaction_start: &EventMark,
     ) -> Result<()> {
         let k = kind as usize;
         let mut count = self.event_count.get();
         // The limit is checked the same way everywhere. Nothing else here
         // may depend on whether this node keeps the events.
         if count[k] >= self.max_events.get()[k] {
-            // (A producer that took the transaction from its queue defers
-            // it instead: `deferUncompiledCode`, never set here.)
+            // A producer that took the transaction from its queue offers it
+            // again in a later block, unless the transaction is over the
+            // limit by itself: then no block has room for it.
+            if self.defer_uncompiled_code.get()
+                && count[k] - transaction_start[k] < self.max_events.get()[k]
+            {
+                let why = "the block has no room for the transaction's events";
+                *self.deferral.borrow_mut() = Some(why.into());
+                return Err(Error::Deferred(why.into()));
+            }
             return Err(Error::msg(
                 "transaction exceeds the events a block may emit",
             ));

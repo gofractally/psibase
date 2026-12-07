@@ -2846,13 +2846,27 @@ impl ForkDb {
     /// C++ `ForkDb::pushTransaction`: applies a transaction from the
     /// producer's queue to the block being produced. What became of it
     /// (applied, failed) reaches whoever waits through the transaction
-    /// callbacks. The C++ returns the transaction if it was deferred
-    /// (service code not compiled yet); this node compiles where it runs
-    /// and never defers, so the result is always `None`.
+    /// callbacks. Returns the transaction if it was deferred instead: the
+    /// block has no room left for its events (`BlockContext::emit_event`;
+    /// the C++ also defers for service code it has not compiled, which
+    /// this node compiles where it runs). Nothing of it was applied and
+    /// nobody was told anything; the caller offers it again in a later
+    /// block.
     pub fn push_transaction(&mut self, trx: SignedTransaction) -> Result<Option<SignedTransaction>> {
         let Some(bc) = self.block_context.clone() else {
             return Err(Error::msg("no block is being produced"));
         };
+        bc.defer_uncompiled_code.set(true);
+        let result = self.push_transaction_deferring(&bc, trx);
+        bc.defer_uncompiled_code.set(false);
+        result
+    }
+
+    fn push_transaction_deferring(
+        &mut self,
+        bc: &Rc<BlockContext>,
+        trx: SignedTransaction,
+    ) -> Result<Option<SignedTransaction>> {
         let revision_at_block_start = self.get_head_revision();
         if bc.need_genesis_action.get() {
             // trace.error = "Node is not connected to any psibase network."
@@ -2907,8 +2921,15 @@ impl ForkDb {
             }
         }
         // A failure is in the trace, and the rejection was notified.
-        let (_trace, _result) = bc.push_transaction(trx, true, true);
-        Ok(None)
+        match bc.push_transaction(trx.clone(), true, true) {
+            // Nothing was applied and the transaction is as it was taken.
+            (_trace, Err(Error::Deferred(why))) => {
+                let id = psibase::sha256(trx.transaction.bytes());
+                log::info!(target: "chain", "Transaction deferred: {why} {}", id_text(&id));
+                Ok(Some(trx))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// C++ `ForkDb::nextTransaction`.

@@ -18,6 +18,7 @@ import websockets
 from name import account_to_number
 from predicates import *
 from services import Transact
+from psinode import Action, Transaction, TransactionError
 
 SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 # The type of an event: its kind in the top 8 bits, one bit each, and which
@@ -906,6 +907,93 @@ class TestUiEvents(unittest.TestCase):
             # The node refuses limits it cannot index
             with self.assertRaises(Exception):
                 a.push_action('transact', 'transact', 'setMaxUiEvents', {'count': 2000000})
+
+    @testutil.psinode_test
+    async def test_block_without_room(self, cluster):
+        # A block has room for so many events of each kind (maxUiEvents,
+        # maxHistoryEvents). A transaction that comes to a block which the
+        # transactions before it have filled is not failed: the producer
+        # puts it off, and it is applied in a later block, before whatever
+        # was pushed after it; whoever pushed it is answered then
+        # (gofractally/psibase#2423). Only a transaction that has more
+        # events than an empty block has room for is refused.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        alice_token = transact.login('alice')
+        url = websocket_url(a, '/subscribe', service='x-events')
+        no_room = "Transaction deferred: the block has no room for the transaction's events"
+        too_many = 'transaction exceeds the events a block may emit'
+        def deferred():
+            with a.log() as f:
+                return f.read().count(no_room)
+        def transaction(actions):
+            return Transaction(a.get_tapos(timeout=30),
+                               actions=[Action('alice', EMITTER, method, data) for method, data in actions],
+                               claims=[])
+        async def crowd(listener, count, each, action, most):
+            # `count` transactions of `each` events, sent 50 ms apart: as
+            # good as at once for a block, and in a known order. `most`:
+            # how many of them a block has room for.
+            trxs = [transaction([action('%d.%d' % (i, j)) for j in range(each)]) for i in range(count)]
+            before = deferred()
+            pushes = []
+            for trx in trxs:
+                pushes.append(asyncio.ensure_future(asyncio.to_thread(transact.push_transaction, trx)))
+                await asyncio.sleep(0.05)
+            # Every one of them was applied: nobody was refused
+            for trace in await asyncio.gather(*pushes):
+                self.assertIsNone(trace['error'])
+            got = await listener.texts(count * each)
+            # In the order pushed, the events of each in the order emitted
+            self.assertEqual([t[0] for t in got],
+                             ['%d.%d' % (i, j) for i in range(count) for j in range(each)])
+            blocks = [t[2] for t in got]
+            self.assertEqual(blocks, sorted(blocks))
+            for i in range(count):
+                # A transaction is in one block
+                self.assertEqual(len(set(blocks[i * each:(i + 1) * each])), 1)
+            # No block took more than it has room for, so they did not all
+            # fit the block they came to; what did not is in the blocks
+            # that follow, and the producer says it put them off
+            for block in set(blocks):
+                self.assertLessEqual(blocks.count(block), most * each)
+            self.assertGreaterEqual(len(set(blocks)), -(-count // most))
+            self.assertGreater(deferred(), before)
+            self.assertTrue(await listener.quiet(2))
+        async def refused(actions):
+            with self.assertRaises(TransactionError) as failure:
+                await asyncio.to_thread(transact.push_transaction, transaction(actions))
+            self.assertIn(too_many, str(failure.exception))
+
+        a.push_action('transact', 'transact', 'setMaxUiEvents', {'count': 10})
+        a.push_action('transact', 'transact', 'setMaxHistoryEvents', {'count': 64})
+        a.wait(new_block())
+        a.wait(new_block())
+        async with websockets.unix_connect(a.socketpath, url) as ws:
+            listener = Listener(ws)
+            await listener.sign_in(alice_token)
+            await listener.subscribe([{'service': EMITTER}])
+            # UI events: 6 transactions of 4, a block has room for 10
+            pub = lambda text: ('pub', {'bit': 0, 'text': text})
+            await crowd(listener, 6, 4, pub, 2)
+            # One that is over the limit by itself fits no block: refused
+            await refused([pub('never %d' % j) for j in range(11)])
+            # and one that is exactly at the limit is taken
+            await asyncio.to_thread(transact.push_transaction, transaction([pub('all %d' % j) for j in range(10)]))
+            self.assertEqual(len({t[2] for t in await listener.texts(10)}), 1)
+
+            # History events, the same. A block has room for 64, and the
+            # system emits some of its own with every block and every
+            # transaction: 3 transactions of 20 fit, 4 cannot
+            hist = lambda text: ('hist', {'bit': 0, 'audience': ['alice'], 'text': text})
+            await crowd(listener, 7, 20, hist, 3)
+            await refused([hist('never %d' % j) for j in range(65)])
+            await asyncio.to_thread(transact.push_transaction, transaction([hist('last')]))
+            self.assertEqual([t[0] for t in await listener.texts(1)], ['last'])
 
 if __name__ == '__main__':
     testutil.main()

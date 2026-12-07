@@ -14,6 +14,8 @@ section "CI", has the commands.
                           [options of sync_live.py]
   rust_node_ci.py p2p     --build B --fixtures F --tools T --out DIR
                           [options of p2p_live.py]
+  rust_node_ci.py node-test --build B --fixtures F --psinode-rs P --test NAME
+                          [--pythonpath DIR] [cases and options of the test]
   rust_node_ci.py clean   --fixtures F
 
 B is the C++ build directory (the CMake build directory of this commit:
@@ -48,6 +50,13 @@ of every node, hundreds of MB) and kept when it fails.
 psinode-net/tests/live.rs against a C++ node it boots; its report is
 --out/report.txt.
 
+`node-test` runs one of the C++ node's Python tests
+(programs/psinode/tests/NAME.py) with the Rust node P as its node: the same
+interpreter as this script (it needs the modules of that directory's
+requirements.txt), the installation of B (PSINODE_RS_PREFIX), B's psibase
+command line tool first on PATH and B's test packages. --pythonpath is
+where PSIO's Python package is (CMake: the pinned checkout).
+
 `clean` removes what the steps wrote: each directory by its name, then F
 itself. A directory it does not know is left, and reported.
 
@@ -74,6 +83,7 @@ CAPTURE = os.path.join(NODE, 'psinode-difftest', 'capture', 'capture_chain.py')
 LOG_CAPTURE = os.path.join(NODE, 'psinode-config', 'capture', 'log_capture.py')
 SYNC_LIVE = os.path.join(NODE, 'psinode', 'live', 'sync_live.py')
 P2P_LIVE = os.path.join(NODE, 'psinode-net', 'live', 'p2p_live.py')
+NODE_TESTS = os.path.abspath(os.path.join(NODE, '..', '..', 'programs', 'psinode', 'tests'))
 
 # Everything a step or a ctest entry puts below the fixtures directory.
 # `clean` removes these and nothing else.
@@ -274,6 +284,28 @@ def step_p2p(args):
     passed(args.out)
 
 
+def step_node_test(args):
+    check_build(args.build)
+    need(args.psinode_rs, 'psinode-rs')
+    script = os.path.join(NODE_TESTS, args.test + '.py')
+    need(script, 'the test')
+    env = dict(os.environ)
+    env['PSINODE_RS_PREFIX'] = args.build
+    env['PATH'] = os.path.join(args.build, 'rust', 'release') + os.pathsep + env.get('PATH', '')
+    if args.pythonpath:
+        env['PYTHONPATH'] = os.pathsep.join([args.pythonpath] + ([env['PYTHONPATH']] if env.get('PYTHONPATH') else []))
+    argv = [sys.executable, script, '--psinode=' + args.psinode_rs,
+            '--test-packages=' + os.path.join(args.build, 'test-packages')] + args.rest
+    print('+ ' + ' '.join(argv), flush=True)
+    # The tests name their modules and data relative to their directory
+    try:
+        status = subprocess.run(argv, timeout=args.time_limit, env=env, cwd=NODE_TESTS).returncode
+    except subprocess.TimeoutExpired:
+        raise SystemExit('no result after %d s: %s' % (args.time_limit, args.test))
+    if status != 0:
+        raise SystemExit('exit status %d: %s' % (status, args.test))
+
+
 def step_clean(args):
     if not os.path.isdir(args.fixtures):
         print('nothing to remove: %s' % args.fixtures, flush=True)
@@ -292,20 +324,22 @@ def step_clean(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'clean'])
+    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'node-test', 'clean'])
     parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
                         help='the C++ build directory (default: $PSINODE_CPP_BUILD; there is no other default)')
     parser.add_argument('--fixtures', required=True, help='where the generated inputs go (CMake: <build>/rust-node-fixtures)')
     parser.add_argument('--tools', help='the directory of p2p-tap, ws-relay, snapshot-file, p2p-dump')
     parser.add_argument('--state-dump', help='state-dump.wasm')
-    parser.add_argument('--psinode-rs', help='live: the Rust node')
+    parser.add_argument('--psinode-rs', help='live, node-test: the Rust node')
+    parser.add_argument('--test', help='node-test: the test of programs/psinode/tests, without .py')
+    parser.add_argument('--pythonpath', help="node-test: where PSIO's Python package is")
     parser.add_argument('--phase', help='live: the phase of sync_live.py')
     parser.add_argument('--out', help='live, p2p: where the reports and logs go')
     parser.add_argument('--time-limit', type=int, default=1400, help='live, p2p: seconds')
     # live, p2p: options this script does not know go to the live script as
     # they are.
     args, args.rest = parser.parse_known_args()
-    if args.rest and args.step not in ('live', 'p2p'):
+    if args.rest and args.step not in ('live', 'p2p', 'node-test'):
         parser.error('unknown arguments: %s' % ' '.join(args.rest))
     args.fixtures = os.path.abspath(args.fixtures)
     if args.step == 'clean':
@@ -324,6 +358,10 @@ def main():
         required('tools', 'state_dump', 'psinode_rs', 'phase', 'out')
         args.out = os.path.abspath(args.out)
         args.psinode_rs = os.path.abspath(args.psinode_rs)
+    if args.step == 'node-test':
+        required('psinode_rs', 'test')
+        args.psinode_rs = os.path.abspath(args.psinode_rs)
+        return step_node_test(args)
     if args.step == 'p2p':
         required('tools', 'out')
         args.out = os.path.abspath(args.out)
