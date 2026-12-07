@@ -26,22 +26,11 @@ the node calls its entry `processTransaction` with sender 0 (no account).
 
 1. the root call of the execution;
 2. a call a service makes with the host function `call(action, flags)`, to
-   another service or to itself;
-3. `kvNotify`: a call the node makes for a service, to the transaction
-   service, method `kvNotify`, sender 0, when the service writes a metered
-   row. It is made, as part of the write and before the write returns, for:
-   - `kvPut` to the database `service` or `native`: always;
-   - `kvPut` to the database `writeOnly`: when the caller is not in another
-     run mode;
-   - `kvRemove` from `service` or `native`: when the row existed.
+   another service or to itself.
 
-   It is not made for the databases `subjective`, `session`, `temporary`,
-   `nativeSubjective`, `nativeSession`, for a `writeOnly` write made in
-   another run mode, or for the removal of a row that does not exist. It is
-   made whoever writes, the transaction service included. What `kvNotify`
-   does is the transaction service's code: on the default chain it calls
-   the resource service (`vserver`), whose own write is again followed by a
-   `kvNotify`. Those are calls of kind 2 and 3 like any other.
+A write makes no call. (Before gofractally/psibase#2437 the node called
+`transact::kvNotify` for every metered write, and that was a third kind of
+call; storage is now counted by the node itself: `storage-billing.md`.)
 
 ## The rule
 
@@ -89,8 +78,7 @@ the outcome:
 A name is counted at step 7 and only there: when one of the checks 1 to 6a
 fails the name has **not** been counted. When 8 or 9 fails it has.
 
-For `kvNotify` the node makes checks 1 and 2 for the writing service, then
-7, 8, 9. For a root call: 7, 8, 9.
+For a root call the node makes checks 7, 8, 9.
 
 If the call has a run-mode flag (and passed checks 4 and 6a), the node enters
 the other run mode between 6a and 7: the count at step 7 is then the count of
@@ -116,8 +104,8 @@ own.
 | A query, a callback to a node-local service (`onBlock`, `onTransaction`, `nextTransaction`, `preverify`), a run of the node's queue, a timer | the service's entry | `numExecutionMemories` of the *transaction* wasm configuration | no: the node's own bound |
 
 **The usable number.** The chain's own services are counted like any
-other: the transaction service, those it calls to authorize, meter and
-record the transaction, and those `kvNotify` reaches. What a transaction's
+other: the transaction service and those it calls to authorize, meter and
+record the transaction. What a transaction's
 actions may use is the limit less those names. Some of them are first
 called *after* the actions (on the default test chain `events`): a
 transaction whose actions fit can still fail there, at a chain service,

@@ -1041,3 +1041,27 @@ fn a_socket_of_another_thread_is_reached_by_message() {
     go.send(()).unwrap();
     owner.join().unwrap();
 }
+
+/// Asks for the storage use of its execution and fails unless the answer
+/// is 32 bytes.
+const STORAGE_USAGE: &str = r#"
+(module
+  (import "env" "kvGetStorageUsage" (func $usage (result i32)))
+  (memory 1)
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (if (i32.ne (call $usage) (i32.const 32)) (then unreachable))))
+"#;
+
+/// Storage billing (gofractally/psibase#2437): any service may import
+/// `kvGetStorageUsage`, and only a privileged one may call it.
+#[test]
+fn the_storage_use_is_read_by_a_privileged_service_only() {
+    let node = Node::new("storage-usage");
+    node.install("x-usage", true, STORAGE_USAGE);
+    let (result, _) = run_action(&node, "x-usage", None);
+    assert_eq!(result, Ok(()));
+    node.install("x-nousage", false, STORAGE_USAGE);
+    let (result, _) = run_action(&node, "x-nousage", None);
+    assert_eq!(result, Err(Error::msg("kvGetStorageUsage requires privileges")));
+}

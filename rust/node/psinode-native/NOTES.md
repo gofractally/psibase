@@ -232,7 +232,7 @@ its own `HostContext` in the execution context (`native_functions::nested`),
 and `ExecutionContext::run` re-enters through it. This is the one `unsafe`
 block of the crate; it relies on calls being strictly nested on one thread.
 
-**The stack rule** (`call`, `kvNotify`): the caller's remaining budget is
+**The stack rule** (`call`): the caller's remaining budget is
 read from its store (`HostContext::stack_remaining`), must be at least 4,096
 ("stack overflow"), and the callee starts with the remainder minus 4,096;
 `TransactionContext::remaining_stack` carries it and is restored on return.
@@ -320,7 +320,7 @@ is tested (see "Results", 4).
 | `kvClose` | 947-950 | |
 | `exportHandles` | 952-965 | Strict `vector<u32>`; at most 64; each must be open (a failure half way leaves the list half filled, as in C++). |
 | `importHandles` | 967-972 | |
-| `kvPut` | 974-1040 | Order: aborting, clear, handle, writable (abort), key length, value length, `getDbWrite`, then the delta, the old value, the constrained checks and admission for `native`, `kvNotify`, the write. |
+| `kvPut` | 974-1040 | Order: aborting, clear, handle, writable (abort), key length, value length, `getDbWrite`, then the old value, the storage count (doc/consensus/storage-billing.md), the constrained checks and admission for `native`, the write. |
 | `kvRemove` | 1042-1076 | Notifies and refunds only if the key exists; no key length check. |
 | `kvGet`, `kvGreaterEqual`, `kvLessThan`, `kvMax` | 1078-1142 | `matchKeySize` is checked before the handle. The found key is returned without the handle's prefix. |
 | `checkoutSubjective`, `commitSubjective`, `abortSubjective` | 1152-1164 | The database layer's sections. Not gated by mode: a chain service in a transaction can open one (and cannot open a node-local database in it). |
@@ -330,13 +330,9 @@ is tested (see "Results", 4).
 | `fileAppend` ... `fileRead` | 1334-1372 | `filesOf`'s checks, then "This node has no file store". |
 | `eventsRegion`, `eventsWait` | 1244-1256 | `indexerOf`'s checks, then "Events are indexed on the indexer's thread only" outside the indexer's context. In it: the region and the wait of `event_indexer.rs` ("Events" below). |
 | `socketSubscribe` | 1274-1294 | The checks, then "Malformed arguments to socketSubscribe" for bytes that are not a `UiSubscription`; `-ENOSYS` on a node that keeps no events or serves no sockets, `-EBADF` for a number that is no socket, `-ENOTSUP` for a socket that cannot be sent events; otherwise the socket's sink and the subscription go to the hub (`ui_events.rs`) and the result is 0. |
-| `kvGetTransactionUsage` | 1146-1150 | A method of the host object, in neither import list, as in C++. |
+| `kvGetStorageUsage` | | gofractally/psibase#2437: the four storage counters of the execution, privileged services only. It replaced `kvGetTransactionUsage`. |
 
-`kvNotify` (`notify_kv_mut`, 616-661): every charged write calls
-`transact::kvNotify(service, db, keyLen, oldLen, newLen)` under the stack
-rule of `call`, with the writer's flags as caller flags, the imported and
-exported handle lists saved and restored around it, and its trace among the
-writer's inner traces.
+`kvNotify` is gone (gofractally/psibase#2437): a write calls no service. The node counts what the write adds or removes (`TransactionContext::storage_usage`) and the transaction service reads the counts.
 
 The constrained writes (102-572): `native` accepts tables 1, 2, 3, 5, 6, 7,
 8, 12 only ("Unrecognized key in nativeConstrained", also for a key shorter
@@ -631,7 +627,8 @@ later without restructuring.
 1. **`getDelta`** (`NativeFunctions.cpp:606-614`) returns the entry at the
    lower bound without checking its key: a `(service, db)` that sorts before
    an existing entry is charged to that entry. Not consensus (the deltas
-   reach wasm only through `kvGetTransactionUsage`). Known to the plan.
+   reach wasm only through `kvGetTransactionUsage`). Known to the plan. Gone
+   with the deltas (gofractally/psibase#2437).
 2. **`BlockHeaderState`'s header constructor takes the auth state of the
    current producers as the base of a `newConsensus`** (`ForkDb.hpp:583-584`),
    where `initAuthState` (`:404-407`) takes the pending set's if there is

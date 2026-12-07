@@ -157,12 +157,13 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    assert_eq!(imports.len(), 37);
-    assert_eq!(imports.iter().filter(|i| !i.local).count(), 29);
+    assert_eq!(imports.len(), 38);
+    assert_eq!(imports.iter().filter(|i| !i.local).count(), 30);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
-    assert_eq!(names[28], "emitEvent");
-    assert_eq!(names[36], "eventsWait");
+    assert_eq!(names[21], "kvGetStorageUsage");
+    assert_eq!(names[29], "emitEvent");
+    assert_eq!(names[37], "eventsWait");
     let call = imports.iter().find(|i| i.name == "call").unwrap();
     assert_eq!(
         (call.params, call.results),

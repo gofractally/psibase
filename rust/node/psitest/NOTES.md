@@ -47,7 +47,8 @@ tester needs.
 
 All 48 host functions of the C++ tool are registered (`main.cpp:2033-2086`):
 `psibase`: `abortMessage`, `getResult`, `getKey`, `kvGet`, `kvGreaterEqual`,
-`kvLessThan`, `kvMax`, `kvPut`, `kvRemove`, `kvGetTransactionUsage`,
+`kvLessThan`, `kvMax`, `kvPut`, `kvRemove`, `kvGetStorageUsage` (in place of the C++ tool's
+`kvGetTransactionUsage`, gofractally/psibase#2437),
 `createChain`, `openChain`, `cloneChain`, `getFork`, `destroyChain`,
 `startBlock`, `finishBlock`, `takeEvents`, `checkoutSubjective`,
 `commitSubjective`, `abortSubjective`, `commitState`, `runAction`,
