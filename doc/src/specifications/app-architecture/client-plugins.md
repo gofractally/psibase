@@ -1312,7 +1312,8 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   app's call is delivered once more) or a name resolved (`resolve`, under a permission
   asked once, as profiles'). A terminal view. Tested against a played host and a played
   plugin only (`client-plugin/tests`, `cli-view/tests`): NOT yet run under `clpsi` or the
-  browser host against a node. *Not built:* the page (a layout to review:
+  browser host against a node (`packages/user/Contacts/test/contacts_clpsi_test.py` is
+  written for that and has not been run). *Not built:* the page (a layout to review:
   `packages/user/Contacts/ui/MOCK.md`); a way for an app's page in a browser to send the
   user to Contacts for a `pick` and back (the general gap of `present` across apps'
   pages, above); carrying over the legacy Profiles plugin's list (a client plugin cannot
