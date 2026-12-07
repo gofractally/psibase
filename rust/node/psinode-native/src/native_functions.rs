@@ -14,7 +14,7 @@
 
 use crate::action_context::ActionContext;
 use crate::bucket_set::{
-    call_flags, Bucket, BucketSet, KvMode, KvResourceDelta, KvResourceKey, KvResourceMap, KvResourcePair,
+    call_flags, Bucket, BucketSet, KvMode,
 };
 use crate::db::{Database, DatabaseCallbacks, KvResult};
 use crate::db_mode::{check_db_access, check_open, get_db_write, DbMode, OpenRefused};
@@ -24,7 +24,7 @@ use crate::transaction_context::TransactionContext;
 use psibase as nt;
 use psibase::{
     AccountNumber, Action, CodeByHashRow, CodeRow, ConfigRow, DbId,
-    MethodNumber, NotifyRow, ScheduledSnapshotRow, StatusRow, WasmConfigRow,
+    NotifyRow, ScheduledSnapshotRow, StatusRow, WasmConfigRow,
 };
 use psizam::engine::{Host, HostContext, HostResult, Ptr, Span};
 use psio::pssz::Pssz;
@@ -440,21 +440,6 @@ fn verify_remove_constrained(tc: &TransactionContext, key: &[u8], value: &[u8]) 
     Ok(())
 }
 
-/// `getDelta`. Ported as written, with its defect (plan 2.7, R10): a key
-/// that sorts before an existing entry is not inserted, and the entry at
-/// the position found, a different one, is returned. The deltas reach wasm
-/// only through `kvGetTransactionUsage`, which no service can import.
-fn get_delta<'a>(deltas: &'a mut KvResourceMap, key: &KvResourceKey) -> &'a mut KvResourceDelta {
-    let pos = deltas.partition_point(|pair| pair.first < *key);
-    if pos == deltas.len() {
-        deltas.push(KvResourcePair {
-            first: *key,
-            second: KvResourceDelta::default(),
-        });
-    }
-    &mut deltas[pos].second
-}
-
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 impl NativeFunctions {
@@ -553,60 +538,6 @@ fn nested<R>(cx: &mut HostContext<'_, NativeFunctions>, f: impl FnOnce() -> R) -
     let previous = ec.active.replace(pointer);
     let result = f();
     ec.active.set(previous);
-    result
-}
-
-/// `notifyKvMut`: every charged write synchronously calls
-/// `transact::kvNotify` (plan 2.6). Objective, and easy to miss.
-fn notify_kv_mut(
-    cx: &mut HostContext<'_, NativeFunctions>,
-    tc: &Rc<TransactionContext>,
-    db: DbId,
-    key_len: u32,
-    old_value_len: u32,
-    new_value_len: u32,
-) -> Result<()> {
-    let saved = tc.remaining_stack.get();
-    let result = (|| {
-        let remaining_stack = cx.stack_remaining();
-        check(
-            remaining_stack >= psibase::VMOptions::STACK_USAGE_FOR_CALL,
-            "stack overflow",
-        )?;
-        tc.remaining_stack
-            .set(remaining_stack - psibase::VMOptions::STACK_USAGE_FOR_CALL);
-        let _call_open = tc.enter_call()?;
-
-        let (code_num, caller_flags) = {
-            let host = cx.host();
-            (host.code.codeNum, host.code.flags)
-        };
-        let act = Action {
-            sender: AccountNumber::default(),
-            service: psibase::TRANSACTION_SERVICE,
-            method: MethodNumber::from("kvNotify"),
-            rawData: psio::to_pssz(&(code_num, db as u32, key_len, old_value_len, new_value_len)),
-        };
-
-        let saved_imported = std::mem::take(&mut *tc.imported_handles.borrow_mut());
-        let saved_exported = std::mem::take(&mut *tc.exported_handles.borrow_mut());
-        let (trace, outcome) = nested(cx, || {
-            tc.exec_called_action_with_flags(caller_flags, act, call_flags::NONE)
-        });
-        *tc.imported_handles.borrow_mut() = saved_imported;
-        *tc.exported_handles.borrow_mut() = saved_exported;
-        if tc.tracing {
-            cx.host_mut()
-                .current_act()
-                .action_trace
-                .inner_traces
-                .push(psibase::InnerTrace {
-                    inner: psibase::InnerTraceEnum::ActionTrace(trace),
-                });
-        }
-        outcome
-    })();
-    tc.remaining_stack.set(saved);
     result
 }
 
@@ -753,8 +684,7 @@ fn kv_put_impl(
     tc.fail_if_aborting()?;
     let db_mode = db_mode_of(tc);
     let database = tc.block_context.db.clone();
-    // What is done before the notification, with the caller's memory in hand.
-    let (bucket_db, full_key, value, notify) = {
+    let (bucket_db, full_key, value) = {
         let (memory, host) = cx.memory_and_host();
         host.clear_result();
         let bucket = host.buckets.get(handle)?.clone();
@@ -781,40 +711,39 @@ fn kv_put_impl(
             )?;
         }
         let w = get_db_write(bucket_db, &db_mode).map_err(Error::msg)?;
-        let mut notify = None;
         if w.chargeable {
-            let delta_key = KvResourceKey {
-                service: host.code.codeNum,
-                db: bucket_db as u32,
-            };
-            {
-                let mut deltas = tc.kv_resource_deltas.borrow_mut();
-                let delta = get_delta(&mut deltas, &delta_key);
-                delta.records += 1;
-                delta.keyBytes += full_key.len() as i64;
-                delta.valueBytes += value.len() as i64;
-            }
+            // Storage billing (doc/consensus/storage-billing.md): the two
+            // counters of the database only grow, by what the row costs at
+            // the configuration this execution started with.
+            let cost = tc.config.borrow().storage_cost(full_key.len(), value.len());
             if w.refundable {
                 let existing = database.kv_get_raw(bucket_db, &full_key)?;
-                if let Some(existing) = &existing {
-                    let mut deltas = tc.kv_resource_deltas.borrow_mut();
-                    let delta = get_delta(&mut deltas, &delta_key);
-                    delta.records -= 1;
-                    delta.keyBytes -= full_key.len() as i64;
-                    delta.valueBytes -= existing.len() as i64;
+                {
+                    let mut usage = tc.storage_usage.get();
+                    match &existing {
+                        None => usage.objectiveAdded += cost,
+                        Some(existing) => {
+                            let old = tc.config.borrow().storage_cost(full_key.len(), existing.len());
+                            if cost > old {
+                                usage.objectiveAdded += cost - old;
+                            } else {
+                                usage.objectiveRemoved += old - cost;
+                            }
+                        }
+                    }
+                    tc.storage_usage.set(usage);
                 }
                 // nativeConstrained is both refundable and chargeable
                 if bucket_db == DbId::Native {
                     verify_write_constrained(tc, &full_key, value, existing.as_deref())?;
                     admit_stored_code(tc, &full_key, value, false)?;
                 }
-                notify = Some((
-                    full_key.len() as u32,
-                    existing.map_or(u32::MAX, |e| e.len() as u32),
-                    value.len() as u32,
-                ));
             } else {
-                notify = Some((full_key.len() as u32, u32::MAX, value.len() as u32));
+                // The write-only database: a row there is never read back
+                // by the node, so every put is billed as a new row.
+                let mut usage = tc.storage_usage.get();
+                usage.writeOnlyAdded += cost;
+                tc.storage_usage.set(usage);
             }
         } else if bucket_db == DbId::NativeSubjective {
             verify_write_subjective(&database, &full_key, value)?;
@@ -825,11 +754,8 @@ fn kv_put_impl(
         {
             return Ok(());
         }
-        (bucket_db, full_key, value.to_vec(), notify)
+        (bucket_db, full_key, value.to_vec())
     };
-    if let Some((key_len, old_len, new_len)) = notify {
-        notify_kv_mut(cx, tc, bucket_db, key_len, old_len, new_len)?;
-    }
     database.kv_put_raw(bucket_db, &full_key, &value)?;
     Ok(())
 }
@@ -843,7 +769,7 @@ fn kv_remove_impl(
     tc.fail_if_aborting()?;
     let db_mode = db_mode_of(tc);
     let database = tc.block_context.db.clone();
-    let (bucket_db, full_key, notify) = {
+    let (bucket_db, full_key) = {
         let (memory, host) = cx.memory_and_host();
         host.clear_result();
         let bucket = host.buckets.get(handle)?.clone();
@@ -858,33 +784,18 @@ fn kv_remove_impl(
         let full_key = bucket.key(key);
         let bucket_db = bucket.db;
         let w = get_db_write(bucket_db, &db_mode).map_err(Error::msg)?;
-        let mut notify = None;
         if w.refundable {
             if let Some(existing) = database.kv_get_raw(bucket_db, &full_key)? {
-                {
-                    let mut deltas = tc.kv_resource_deltas.borrow_mut();
-                    let delta = get_delta(
-                        &mut deltas,
-                        &KvResourceKey {
-                            service: host.code.codeNum,
-                            db: bucket_db as u32,
-                        },
-                    );
-                    delta.records -= 1;
-                    delta.keyBytes -= full_key.len() as i64;
-                    delta.valueBytes -= existing.len() as i64;
-                }
+                let mut usage = tc.storage_usage.get();
+                usage.objectiveRemoved += tc.config.borrow().storage_cost(full_key.len(), existing.len());
+                tc.storage_usage.set(usage);
                 if bucket_db == DbId::Native {
                     verify_remove_constrained(tc, &full_key, &existing)?;
                 }
-                notify = Some((full_key.len() as u32, existing.len() as u32, u32::MAX));
             }
         }
-        (bucket_db, full_key, notify)
+        (bucket_db, full_key)
     };
-    if let Some((key_len, old_len, new_len)) = notify {
-        notify_kv_mut(cx, tc, bucket_db, key_len, old_len, new_len)?;
-    }
     if bucket_db == DbId::NativeSubjective {
         crate::usage_meter::note_run_removed(&tc.block_context, &full_key);
     }
@@ -1246,6 +1157,14 @@ impl Host for NativeFunctions {
         Ok(host.set_result_kv(result))
     }
 
+    /// Storage billing (gofractally/psibase#2437): what this execution's
+    /// writes have added to and removed from the billed databases so far.
+    fn kv_get_storage_usage(cx: &mut HostContext<'_, Self>) -> HostResult<u32> {
+        let host = cx.host_mut();
+        check(host.is_privileged(), "kvGetStorageUsage requires privileges")?;
+        Ok(host.kv_get_storage_usage_result())
+    }
+
     fn kv_max(cx: &mut HostContext<'_, Self>, handle: u32, key: Span) -> HostResult<u32> {
         let tc = tc_of(cx);
         let (memory, host) = cx.memory_and_host();
@@ -1535,11 +1454,10 @@ impl Host for NativeFunctions {
 }
 
 impl NativeFunctions {
-    /// C++ `kvGetTransactionUsage`: a member that is deliberately in neither
-    /// list of host functions (`NativeHostFunctions.hpp:19-20`); only
-    /// `psitest` exposes it.
-    pub fn kv_get_transaction_usage(&mut self) -> u32 {
-        let packed = psio::to_pssz(&*self.tc().kv_resource_deltas.borrow());
+    /// The body of `kvGetStorageUsage` without its privilege check, for
+    /// `psitest`: the storage use of the execution becomes the result.
+    pub fn kv_get_storage_usage_result(&mut self) -> u32 {
+        let packed = psio::to_pssz(&self.tc().storage_usage.get());
         self.set_result(packed)
     }
 }
@@ -1591,6 +1509,46 @@ mod config_row_tests {
             verify(&with(None, Some(s1 + 1))),
             Err("maxServicesPerTransaction too big".to_string())
         );
+    }
+
+    /// Storage billing (gofractally/psibase#2437): the bytes of a row with
+    /// the two numbers, and their range, as the shared vectors have them.
+    #[test]
+    fn the_storage_numbers_are_as_the_vectors_say() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../doc/consensus/vectors/storage-billing.json"
+        ))
+        .unwrap();
+        let cases = vectors["config"].as_array().unwrap();
+        assert!(cases.len() >= 9);
+        let number = |v: &serde_json::Value| v.as_u64().map(|n| n as u32);
+        for case in cases {
+            let row = ConfigRow {
+                storageRowOverhead: number(&case["storageRowOverhead"]),
+                storageMinObject: number(&case["storageMinObject"]),
+                ..ConfigRow::default()
+            };
+            let bytes = psio::to_pssz(&row);
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(hex, case["pssz"].as_str().unwrap(), "{case}");
+            assert_eq!(psio::from_pssz::<ConfigRow>(&bytes).unwrap(), row);
+            assert_eq!(verify(&row).err().as_deref(), case["error"].as_str(), "{case}");
+            assert_eq!(
+                (u64::from(row.storage_row_overhead()), u64::from(row.storage_min_object())),
+                (case["rowOverhead"].as_u64().unwrap(), case["minObject"].as_u64().unwrap())
+            );
+        }
+        for case in vectors["usage"].as_array().unwrap() {
+            let n = |name: &str| case[name].as_u64().unwrap();
+            let usage = psibase::StorageUsage {
+                objectiveAdded: n("objectiveAdded"),
+                objectiveRemoved: n("objectiveRemoved"),
+                writeOnlyAdded: n("writeOnlyAdded"),
+                writeOnlyRemoved: n("writeOnlyRemoved"),
+            };
+            let hex: String = psio::to_pssz(&usage).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(hex, case["bytes"].as_str().unwrap());
+        }
     }
 
     /// A row has one encoding: the default row written with its two absent

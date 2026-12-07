@@ -55,6 +55,7 @@ pub const HOST_FUNCTIONS: &[HostFunction] = &[
     env("kvGreaterEqual", &[I32, I32, I32, I32], &[I32]),
     env("kvLessThan", &[I32, I32, I32, I32], &[I32]),
     env("kvMax", &[I32, I32, I32], &[I32]),
+    env("kvGetStorageUsage", &[], &[I32]),
     env("checkoutSubjective", &[], &[]),
     env("commitSubjective", &[], &[I32]),
     env("abortSubjective", &[], &[]),

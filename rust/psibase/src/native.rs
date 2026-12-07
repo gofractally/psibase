@@ -351,6 +351,14 @@ pub fn kv_max<K: KeyPack, V: PsszPack<Pssz> + PsszUnpack<Pssz>>(db: &KvHandle, k
     bytes.map(|v| psio::from_pssz::<V>(&v[..]).unwrap())
 }
 
+/// What the writes of the current execution have added to and removed from
+/// the billed databases so far. Privileged services only (the transaction
+/// service reads it before and after a transaction's actions).
+pub fn kv_get_storage_usage() -> crate::StorageUsage {
+    let size = unsafe { native_raw::kvGetStorageUsage() };
+    psio::from_pssz(&get_result_bytes(size)).unwrap() // 32 bytes, always
+}
+
 /// Sets the CPU timer to expire after the current transaction/query/callback
 /// context has run for a given time. When the timer
 /// expires, the current context will be terminated. Setting the timeout

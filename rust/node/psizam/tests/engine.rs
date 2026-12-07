@@ -657,6 +657,7 @@ impl Host for Typed {
         kv_greater_equal(handle: u32, key: Span, match_key_size: u32) -> u32;
         kv_less_than(handle: u32, key: Span, match_key_size: u32) -> u32;
         kv_max(handle: u32, key: Span) -> u32;
+        kv_get_storage_usage() -> u32;
         checkout_subjective() -> ();
         commit_subjective() -> bool;
         abort_subjective() -> ();

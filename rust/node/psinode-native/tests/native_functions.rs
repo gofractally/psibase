@@ -8,7 +8,7 @@
 //!
 //! The C++ node ran each script inside a transaction of a real chain. Here
 //! there is no chain: a genesis block with a `transact` that does nothing
-//! (it has to exist: every charged write calls its `kvNotify`) and the
+//! (it has to exist: it is the service a chain starts with) and the
 //! conformance service, and each script is a root action in `transaction`
 //! mode on a producing block context, which is how the C++ node first runs
 //! a transaction it is given. A case whose answer depends on the chain
@@ -177,10 +177,14 @@ impl Chain {
         self.finish(bc);
     }
 
+    fn run(&mut self, data: Vec<u8>) -> TransactionTrace {
+        self.run_usage(data).0
+    }
+
     /// Runs one action as a C++ node runs a posted speculative run
     /// (`BlockContext::callRun`), keeps what it wrote if it succeeded, and
-    /// makes a block of it.
-    fn run(&mut self, data: Vec<u8>) -> TransactionTrace {
+    /// makes a block of it. Also what the run's writes were billed.
+    fn run_usage(&mut self, data: Vec<u8>) -> (TransactionTrace, psibase::StorageUsage) {
         let bc = self.block();
         let tc = TransactionContext::new(
             &bc,
@@ -206,9 +210,10 @@ impl Chain {
                 drop(session);
             }
         }
+        let usage = tc.storage_usage.get();
         drop(tc);
         self.finish(bc);
-        trace
+        (trace, usage)
     }
 }
 
@@ -384,4 +389,96 @@ fn modes_and_local_checks() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     println!("{} cases", table.len());
+}
+
+const STORAGE_BILLING: &str = include_str!("../../../../doc/consensus/vectors/storage-billing.json");
+
+/// Storage billing (gofractally/psibase#2437): the sequences of
+/// doc/consensus/vectors/storage-billing.json, each run as one execution of
+/// the conformance service, end with the counters the vectors give.
+#[test]
+fn storage_usage_is_as_the_vectors_say() {
+    fn script(prefix: &[u8], ops: &serde_json::Value) -> Vec<u8> {
+        let mut data = b"PSICONF\x01".to_vec();
+        let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+        let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+            data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            data.extend_from_slice(b);
+        };
+        // kvOpen: handle 0 the service database (read and write), handle 1
+        // the write-only database (write)
+        for (db, mode) in [(0, 3), (1, 2)] {
+            word(&mut data, 11);
+            word(&mut data, db);
+            bytes(&mut data, prefix);
+            word(&mut data, mode);
+        }
+        for op in ops.as_array().unwrap() {
+            let handle = match op["db"].as_str().unwrap() {
+                "service" => 0,
+                "writeOnly" => 1,
+                other => panic!("{other}"),
+            };
+            let key_len = op["keyLen"].as_u64().unwrap() as usize;
+            let mut key = op["row"].as_str().unwrap().as_bytes().to_vec();
+            assert!(prefix.len() + key.len() <= key_len);
+            key.resize(key_len - prefix.len(), 0);
+            match op["op"].as_str().unwrap() {
+                "put" => {
+                    // kvPut filled
+                    word(&mut data, 31);
+                    word(&mut data, handle);
+                    bytes(&mut data, &key);
+                    word(&mut data, op["valueLen"].as_u64().unwrap() as u32);
+                    word(&mut data, 0x5a);
+                }
+                "remove" => {
+                    word(&mut data, 17);
+                    word(&mut data, handle);
+                    bytes(&mut data, &key);
+                }
+                other => panic!("{other}"),
+            }
+        }
+        data
+    }
+    let vectors: serde_json::Value = serde_json::from_str(STORAGE_BILLING).unwrap();
+    let cases = vectors["sequences"].as_array().unwrap();
+    assert!(cases.len() >= 30);
+    let mut chain = Chain::new("storage-billing");
+    chain.set_privileged(true);
+    let mut failures = Vec::new();
+    for (index, case) in cases.iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        // the chain's two numbers
+        {
+            let bc = chain.block();
+            let row = psibase::ConfigRow {
+                storageRowOverhead: Some(case["storageRowOverhead"].as_u64().unwrap() as u32),
+                storageMinObject: Some(case["storageMinObject"].as_u64().unwrap() as u32),
+                ..Default::default()
+            };
+            bc.db.kv_put(psibase::ConfigRow::DB, &row.key(), &row).unwrap();
+            chain.finish(bc);
+        }
+        // every case has rows of its own
+        let prefix = format!("case{index:04}");
+        if !case["setup"].as_array().unwrap().is_empty() {
+            let trace = chain.run(script(prefix.as_bytes(), &case["setup"]));
+            assert_eq!(trace.error_text(), None, "{name}: setup");
+        }
+        let (trace, usage) = chain.run_usage(script(prefix.as_bytes(), &case["ops"]));
+        assert_eq!(trace.error_text(), None, "{name}");
+        let expect = &case["expect"];
+        let expected = psibase::StorageUsage {
+            objectiveAdded: expect["objectiveAdded"].as_u64().unwrap(),
+            objectiveRemoved: expect["objectiveRemoved"].as_u64().unwrap(),
+            writeOnlyAdded: expect["writeOnlyAdded"].as_u64().unwrap(),
+            writeOnlyRemoved: expect["writeOnlyRemoved"].as_u64().unwrap(),
+        };
+        if usage != expected {
+            failures.push(format!("{name}: {usage:?}, the vectors say {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

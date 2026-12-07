@@ -95,6 +95,26 @@ pub struct ConfigRow {
     /// How many distinct services a transaction may call: the count is
     /// defined in doc/consensus/service-count.md.
     pub maxServicesPerTransaction: Option<u32>,
+    /// The fixed bytes a stored row is billed, whatever its size
+    /// (gofractally/psibase#2437, doc/consensus/storage-billing.md). Read it
+    /// through [`ConfigRow::storage_row_overhead`].
+    pub storageRowOverhead: Option<u32>,
+    /// The least a row's key and value are billed as. Read it through
+    /// [`ConfigRow::storage_min_object`].
+    pub storageMinObject: Option<u32>,
+}
+
+/// What the writes of one execution added to and removed from the billed
+/// databases, in billed bytes ([`ConfigRow::storage_cost`]): what the native
+/// function `kvGetStorageUsage` returns, as its 32 bytes (four u64, little
+/// endian, in this order). Defined in doc/consensus/storage-billing.md.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
+pub struct StorageUsage {
+    pub objectiveAdded: u64,
+    pub objectiveRemoved: u64,
+    pub writeOnlyAdded: u64,
+    pub writeOnlyRemoved: u64,
 }
 
 impl ConfigRow {
@@ -113,6 +133,12 @@ impl ConfigRow {
     /// node's own transaction at the start of a block.
     pub const SERVICES_PER_TRANSACTION_CEILING: u32 = 64;
     pub const DEFAULT_SERVICES_PER_TRANSACTION: u32 = 32;
+    /// One cache line of the store: its fixed cost per key, and its least
+    /// object.
+    pub const DEFAULT_STORAGE_ROW_OVERHEAD: u32 = 128;
+    pub const DEFAULT_STORAGE_MIN_OBJECT: u32 = 128;
+    /// The most either may be.
+    pub const STORAGE_COST_CEILING: u32 = 65536;
 
     /// Why the two limits on calls are not ones a chain may have: checked
     /// by the node whenever the row is written, whoever writes it. C++
@@ -126,6 +152,10 @@ impl ConfigRow {
             Some("maxServicesPerTransaction too small for the transaction that sets it")
         } else if self.services_limit() > Self::SERVICES_PER_TRANSACTION_CEILING {
             Some("maxServicesPerTransaction too big")
+        } else if self.storage_row_overhead() > Self::STORAGE_COST_CEILING {
+            Some("storageRowOverhead too big")
+        } else if self.storage_min_object() > Self::STORAGE_COST_CEILING {
+            Some("storageMinObject too big")
         } else {
             None
         }
@@ -138,6 +168,24 @@ impl ConfigRow {
     pub fn services_limit(&self) -> u32 {
         self.maxServicesPerTransaction
             .unwrap_or(Self::DEFAULT_SERVICES_PER_TRANSACTION)
+    }
+
+    pub fn storage_row_overhead(&self) -> u32 {
+        self.storageRowOverhead
+            .unwrap_or(Self::DEFAULT_STORAGE_ROW_OVERHEAD)
+    }
+
+    pub fn storage_min_object(&self) -> u32 {
+        self.storageMinObject
+            .unwrap_or(Self::DEFAULT_STORAGE_MIN_OBJECT)
+    }
+
+    /// What a row is billed: `storageRowOverhead + max(key + value,
+    /// storageMinObject)`, with `key_len` the length of the whole key the
+    /// node stores (the prefix it adds for the service included).
+    pub fn storage_cost(&self, key_len: usize, value_len: usize) -> u64 {
+        u64::from(self.storage_row_overhead())
+            + (key_len as u64 + value_len as u64).max(u64::from(self.storage_min_object()))
     }
 
     pub fn key(&self) -> (NativeTable, NativeIndex) {
@@ -1015,6 +1063,8 @@ impl Default for ConfigRow {
             maxHistoryEvents: 57344,
             maxCallDepth: None,
             maxServicesPerTransaction: None,
+            storageRowOverhead: None,
+            storageMinObject: None,
         }
     }
 }

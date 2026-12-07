@@ -579,11 +579,11 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
 
     linker.func_wrap(
         M,
-        "kvGetTransactionUsage",
+        "kvGetStorageUsage",
         |mut caller: Caller<'_, State>, chain: u32| -> HostResult<u32> {
             let state = caller.data_mut();
             let tc = native(chain_of(state, chain)?.native())?;
-            let packed = psio::to_pssz(&*tc.kv_resource_deltas.borrow());
+            let packed = psio::to_pssz(&tc.storage_usage.get());
             state.result_key.clear();
             state.result_value = packed;
             Ok(state.result_value.len() as u32)
