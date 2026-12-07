@@ -1,0 +1,46 @@
+//! TEST APP for `serve_site` (gofractally/psibase#2431, piece 4): an app
+//! with a server of its own. It answers `/api` itself and serves every
+//! other request from the folder of its files (in the `ipfs` service) that
+//! IT names: the document root is a setting this service holds. Here the
+//! setting is a row (`setFolder`); a service may as well write the folder
+//! into its code, and then the pages change with `setCode`.
+#![allow(non_snake_case)]
+
+#[psibase::service_tables]
+pub mod tables {
+    /// The folder the pages are served from: one row.
+    #[table(name = "DocRootTable", index = 0)]
+    #[derive(Debug, Default, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct DocRoot {
+        pub folder: String,
+    }
+    impl DocRoot {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+}
+
+#[psibase::service(name = "site-app", tables = "tables")]
+pub mod service {
+    use crate::tables::*;
+    use psibase::*;
+
+    /// Names the folder of this app's files that its pages are served from.
+    #[action]
+    fn setFolder(folder: String) {
+        if get_sender() != get_service() {
+            abort_message("only the app sets its folder");
+        }
+        DocRootTable::new().put(&DocRoot { folder }).unwrap();
+    }
+
+    #[action]
+    #[allow(unused_variables)]
+    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+        if request.path() == "/api" {
+            return Some(HttpReply { status: 200, contentType: "text/plain".into(), body: b"the app's own answer".to_vec().into(), headers: Vec::new() });
+        }
+        let folder = DocRootTable::read().get_index_pk().get(&()).map_or("site".to_string(), |row| row.folder);
+        serve_site(&request, &folder)
+    }
+}

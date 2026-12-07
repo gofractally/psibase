@@ -103,6 +103,8 @@ members = [
     "Ipfs/query-service",
     "Ipfs/client-plugin",
     "Ipfs/client-plugin/api",
+    "Ipfs/test-site",
+    "Ipfs/test-site/app",
     "Contacts",
     "Contacts/service",
     "Contacts/client-plugin",

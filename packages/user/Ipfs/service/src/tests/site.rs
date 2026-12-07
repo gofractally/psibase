@@ -1,0 +1,343 @@
+//! On a simulated chain, over HTTP as a browser asks: an account's website
+//! served from the `site` folder of its files (gofractally/psibase#2431,
+//! piece 4; ../../../SITES.md). Who answers `<account>.<host>` and in what
+//! order; index pages; types; the cache tag and 304; the policy, which is
+//! the one `sites` gives; single-page mode and a policy of the site's own;
+//! the switch from one tree to another in one write; the identity gate;
+//! and an app's own server serving from a folder it names (`serve_site`).
+
+use super::*;
+use psibase::services::{http_server, sites};
+
+const HOST: &str = "psibase.io";
+const VERSION: &str = "Psibase-Site-Version";
+
+fn ask(chain: &Chain, account: &str, method: &str, target: &str, headers: &[(&str, &str)]) -> HttpReply {
+    chain
+        .http(&HttpRequest {
+            host: format!("{account}.{HOST}"),
+            method: method.into(),
+            target: target.into(),
+            contentType: "".into(),
+            body: Vec::new().into(),
+            headers: headers.iter().map(|(name, value)| HttpHeader::new(name, value)).collect(),
+        })
+        .unwrap()
+}
+
+fn get(chain: &Chain, account: &str, target: &str) -> HttpReply {
+    ask(chain, account, "GET", target, &[])
+}
+
+/// As a browser loads a page.
+fn page(chain: &Chain, account: &str, target: &str) -> HttpReply {
+    ask(chain, account, "GET", target, &[("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")])
+}
+
+fn site_id(chain: &Chain, who: AccountNumber, folder: &str) -> String {
+    entry_at(chain, who, folder).unwrap().cid.to_string()
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n not really";
+
+fn publish(chain: &Chain, who: AccountNumber, folder: &str, files: &[(&str, &[u8])]) -> Cid {
+    let id = put_tree(chain, who, files);
+    Wrapper::push_from(chain, who).setPath(folder.into(), id.to_string()).get().unwrap();
+    chain.finish_block();
+    id
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_before_not_found(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+
+    // Nothing anywhere: what was answered before the file store existed.
+    let nothing = get(&chain, "alice", "/");
+    assert_eq!(nothing.status, 404);
+    assert!(body(&nothing).contains("was not found"), "{}", body(&nothing));
+    assert_eq!(header(&nothing, VERSION), "");
+
+    // Files that are not in the `site` folder are not a site.
+    Wrapper::push_from(&chain, alice).mkdir("/other".into()).get()?;
+    put(&chain, alice, "/other/index.html", b"<p>not the site</p>");
+    assert_eq!(get(&chain, "alice", "/").status, 404);
+    assert_eq!(get(&chain, "alice", "/other/index.html").status, 404);
+
+    let big = core::pattern(CHUNK + 1);
+    let files: Vec<(&str, &[u8])> = vec![
+        ("index.html", b"<!doctype html><link rel=stylesheet href=/css/site.css><script src=/js/app.js></script><img src=/img/logo.png>"),
+        ("css/site.css", b"body{color:green}"),
+        ("js/app.js", b"document.title='ran'"),
+        ("img/logo.png", PNG),
+        ("docs/index.html", b"<p>docs</p>"),
+        ("docs/deep/page.html", b"<p>deep</p>"),
+        ("empty/readme.txt", b"no index here"),
+        ("LICENSE", b"free"),
+        ("big.bin", &big),
+    ];
+    let id = publish(&chain, alice, "/site", &files);
+    let version = id.to_string();
+    assert_eq!(site_id(&chain, alice, "/site"), version);
+
+    // `/` and a folder: its index page. Each file: the type its name says.
+    for (target, kind, bytes) in [
+        ("/", "text/html", files[0].1),
+        ("/index.html", "text/html", files[0].1),
+        ("/?utm=1", "text/html", files[0].1),
+        ("/css/site.css", "text/css", files[1].1),
+        ("/js/app.js", "text/javascript", files[2].1),
+        ("/img/logo.png", "image/png", files[3].1),
+        ("/docs/", "text/html", files[4].1),
+        ("/docs/deep/page.html", "text/html", files[5].1),
+        ("/empty/readme.txt", "text/plain", files[6].1),
+        ("/LICENSE", "application/octet-stream", files[7].1),
+    ] {
+        let reply = get(&chain, "alice", target);
+        assert_eq!((reply.status, reply.contentType.as_str()), (200, kind), "{target}");
+        assert_eq!(&reply.body[..], bytes, "{target}");
+        // The headers of a site's file, on the account's own origin.
+        let handle = core::handle_of(bytes).to_string();
+        assert_eq!(header(&reply, "ETag"), format!("\"{handle}\""), "{target}");
+        assert_eq!(header(&reply, "Cache-Control"), "no-cache", "{target}");
+        assert_eq!(header(&reply, "X-Content-Type-Options"), "nosniff", "{target}");
+        assert_eq!(header(&reply, VERSION), version, "{target}");
+        let policy = header(&reply, "Content-Security-Policy");
+        assert!(!policy.contains("sandbox"), "{target}: a site on its own origin is not sandboxed: {policy}");
+        assert!(policy.contains("script-src 'self'") && policy.contains("img-src 'self'"), "{target}: {policy}");
+        // The same file from the Files app's own origin stays sandboxed.
+        if !target.ends_with('/') && !target.contains('?') {
+            let there = chain.get(IPFS, &format!("/@alice/site{target}"))?;
+            assert_eq!((there.status, header(&there, "Content-Security-Policy").as_str()), (200, "sandbox; default-src 'none'"), "{target}");
+            assert_eq!(header(&there, VERSION), "");
+        }
+
+        // The tag is the content id: a browser that has the file is told so.
+        let tag = format!("\"{handle}\"");
+        for sent in [tag.clone(), format!("W/{tag}"), format!("\"other\", {tag}"), "*".to_string()] {
+            let again = ask(&chain, "alice", "GET", target, &[("If-None-Match", &sent)]);
+            assert_eq!((again.status, again.body.len()), (304, 0), "{target} {sent}");
+            assert_eq!((header(&again, "ETag"), header(&again, VERSION)), (tag.clone(), version.clone()));
+            assert_eq!(header(&again, "Content-Security-Policy"), policy);
+        }
+        assert_eq!(ask(&chain, "alice", "GET", target, &[("If-None-Match", "\"other\"")]).status, 200);
+        let head = ask(&chain, "alice", "HEAD", target, &[]);
+        assert_eq!((head.status, head.body.len(), header(&head, "ETag")), (200, 0, tag));
+    }
+
+    // THE POLICY IS THE ONE `sites` GIVES A SITE BY DEFAULT: the same words.
+    let said: serde_json::Value = chain.graphql(sites::SERVICE, "query { getDefaultCsp }")?;
+    let default = said["data"]["getDefaultCsp"].as_str().unwrap();
+    assert_eq!(default, r_ipfs::site::DEFAULT_CSP, "the default policy of a site in ipfs is no longer the one in sites");
+    assert_eq!(header(&get(&chain, "alice", "/"), "Content-Security-Policy"), default.replace("{{root}}", HOST));
+    // ... with the port the browser used, as sites writes it.
+    let ported = ask(&chain, "alice", "GET", "/", &[("Host", "alice.psibase.io:8443")]);
+    assert_eq!(header(&ported, "Content-Security-Policy"), default.replace("{{root}}", "psibase.io:8443"));
+
+    // A folder without the slash: to the address with it. One with no index page: not found.
+    for (target, to) in [("/docs", "/docs/"), ("/docs?a=1", "/docs/?a=1"), ("/docs/deep", "/docs/deep/"), ("/empty", "/empty/")] {
+        let reply = get(&chain, "alice", target);
+        assert_eq!((reply.status, header(&reply, "Location").as_str()), (302, to), "{target}");
+    }
+    // Not found in a site: the site's own 404, of this version; not the "nothing here yet" page.
+    for target in ["/empty/", "/docs/deep/", "/nothing.html", "/docs/none.css", "/index.html/x", "/route", "/a/b/c", "/_spa", "/_csp"] {
+        let reply = page(&chain, "alice", target);
+        assert_eq!((reply.status, body(&reply).as_str(), header(&reply, VERSION).as_str()), (404, "Not found", version.as_str()), "{target}");
+        assert_eq!(header(&reply, "ETag"), "");
+    }
+    // A path cannot leave the folder.
+    for target in ["/..%2f..%2fother/index.html", "/../other/index.html", "/%2e%2e/other/index.html"] {
+        let reply = get(&chain, "alice", target);
+        assert!(reply.status == 404 && !body(&reply).contains("not the site"), "{target}: {} {}", reply.status, body(&reply));
+    }
+    // Only GET and HEAD are a site's.
+    assert_eq!(ask(&chain, "alice", "POST", "/index.html", &[]).status, 404);
+
+    // More than one chunk: the node cannot send it as one reply yet. The same answer as the Files app gives.
+    let reply = get(&chain, "alice", "/big.bin");
+    let said: serde_json::Value = serde_json::from_slice(&reply.body)?;
+    assert_eq!(reply.status, 501);
+    assert!(said["missing"].as_str().unwrap().contains("rows in order"));
+    let there: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, "/@alice/site/big.bin")?.body)?;
+    assert_eq!(said, there);
+    assert_eq!(header(&reply, VERSION), version);
+
+    // SINGLE-PAGE MODE is a file in the folder: a path with no extension that names nothing is the app's.
+    put(&chain, alice, "/site/_spa", b"");
+    chain.finish_block();
+    let spa_version = site_id(&chain, alice, "/site");
+    assert_ne!(spa_version, version, "a setting is part of the site: another version");
+    for target in ["/route", "/a/b/c", "/docs/none", "/empty/"] {
+        let reply = page(&chain, "alice", target);
+        assert_eq!((reply.status, reply.contentType.as_str(), &reply.body[..]), (200, "text/html", files[0].1), "{target}");
+        assert_eq!(header(&reply, VERSION), spa_version);
+    }
+    assert_eq!(get(&chain, "alice", "/docs/").body, files[4].1, "a folder's own index page still answers");
+    for target in ["/nothing.js", "/docs/none.css", "/img/none.png"] {
+        assert_eq!(get(&chain, "alice", target).status, 404, "{target}: a file's name that names nothing is not found");
+    }
+
+    // A POLICY OF THE SITE'S OWN is a file in the folder too.
+    put(&chain, alice, "/site/_csp", b"default-src 'self' apps.{{root}}; img-src *\n");
+    chain.finish_block();
+    for target in ["/", "/css/site.css", "/route", "/nothing.js"] {
+        assert_eq!(header(&get(&chain, "alice", target), "Content-Security-Policy"), "default-src 'self' apps.psibase.io; img-src *", "{target}");
+    }
+    // One that could not be a header's value is not used.
+    put(&chain, alice, "/site/_csp", b"default-src *\r\nSet-Cookie: a=b");
+    chain.finish_block();
+    let reply = get(&chain, "alice", "/");
+    assert_eq!(header(&reply, "Content-Security-Policy"), default.replace("{{root}}", HOST));
+    assert_eq!(header(&reply, "Set-Cookie"), "");
+
+    // WHAT `sites` HAS COMES FIRST, path by path: nothing that was served before changes.
+    sites::Wrapper::push_from(&chain, alice).storeSys("/index.html".into(), "text/html".into(), None, b"<p>from sites</p>".to_vec().into()).get()?;
+    chain.finish_block();
+    let reply = get(&chain, "alice", "/");
+    assert_eq!((reply.status, body(&reply).as_str(), header(&reply, VERSION).as_str()), (200, "<p>from sites</p>", ""));
+    let reply = get(&chain, "alice", "/css/site.css");
+    assert_eq!((reply.status, &reply.body[..]), (200, files[1].1), "what sites does not have is the site folder's");
+
+    // Another account is untouched by all this.
+    assert_eq!(get(&chain, "bob", "/").status, 404);
+    assert_eq!(header(&get(&chain, "bob", "/"), VERSION), "");
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn a_site_goes_from_one_tree_to_another_in_one_write_and_every_reply_says_which_it_is_of(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let v1: Vec<(&str, &[u8])> = vec![("index.html", b"<p>one</p>"), ("app.js", b"one()"), ("css/a.css", b"p{color:red}"), ("img/logo.svg", b"<svg/>"), ("old.html", b"<p>old</p>")];
+    let v2: Vec<(&str, &[u8])> = vec![("index.html", b"<p>two</p>"), ("app.js", b"two()"), ("css/a.css", b"p{color:blue}"), ("img/logo.svg", b"<svg/>"), ("new.html", b"<p>new</p>"), ("_spa", b"")];
+    let targets = ["/", "/app.js", "/css/a.css", "/img/logo.svg", "/old.html", "/new.html", "/some/route"];
+
+    // Every reply of the site as a browser gets them in one block: (status, body) for each address, and the one version they all name.
+    let look = |when: &str| -> (Vec<(u16, String)>, String) {
+        chain.finish_block();
+        let replies: Vec<HttpReply> = targets.iter().map(|target| get(&chain, "alice", target)).collect();
+        let version = header(&replies[0], VERSION);
+        assert!(!version.is_empty(), "{when}");
+        for (reply, target) in replies.iter().zip(targets) {
+            assert_eq!(header(reply, VERSION), version, "{when}: {target} is of another version than /");
+        }
+        (replies.iter().map(|reply| (reply.status, body(reply))).collect(), version)
+    };
+    let text = |s: &[u8]| String::from_utf8_lossy(s).to_string();
+    let not_found = (404u16, "Not found".to_string());
+    let one = vec![(200, text(v1[0].1)), (200, text(v1[1].1)), (200, text(v1[2].1)), (200, text(v1[3].1)), (200, text(v1[4].1)), not_found.clone(), not_found.clone()];
+    let two = vec![(200, text(v2[0].1)), (200, text(v2[1].1)), (200, text(v2[2].1)), (200, text(v2[3].1)), not_found.clone(), (200, text(v2[4].1)), (200, text(v2[0].1))];
+
+    let id1 = publish(&chain, alice, "/site", &v1);
+    assert_eq!(look("version one"), (one.clone(), id1.to_string()));
+
+    // Version two is uploaded over many transactions, to no name and then to another folder: the site is version one, whole, all the while.
+    let mut list = Vec::new();
+    for (path, bytes) in &v2 {
+        let cid = store(&chain, alice, bytes);
+        list.push((path.to_string(), cid, bytes.len() as u64));
+        assert_eq!(look("while version two's files are sent"), (one.clone(), id1.to_string()));
+    }
+    let id2 = put_specs(&chain, alice, &core::build_folders(&list, &[]).unwrap());
+    assert_eq!(look("version two stored, named by nothing"), (one.clone(), id1.to_string()));
+    a.setPath("/next".into(), id2.to_string()).get()?;
+    assert_eq!(look("version two in the folder `next`"), (one.clone(), id1.to_string()));
+
+    // The version that is live is kept under a name of its own too (a copy costs one entry), so that it can be gone back to.
+    a.cp("/site".into(), "/previous".into()).get()?;
+    assert_eq!(look("version one kept under another name"), (one.clone(), id1.to_string()));
+
+    // THE SWITCH: one write. Before it every address is version one's; after it every address is version two's, single-page mode included.
+    a.setPath("/site".into(), id2.to_string()).get()?;
+    assert_eq!(look("after the switch"), (two.clone(), id2.to_string()));
+    // A browser that kept version one's file is told it is another now; one that has version two's is told it is the same.
+    let old_tag = format!("\"{}\"", core::handle_of(v1[1].1));
+    let reply = ask(&chain, "alice", "GET", "/app.js", &[("If-None-Match", &old_tag)]);
+    assert_eq!((reply.status, body(&reply).as_str()), (200, "two()"));
+    let same = ask(&chain, "alice", "GET", "/img/logo.svg", &[("If-None-Match", &format!("\"{}\"", core::handle_of(v1[3].1)))]);
+    assert_eq!((same.status, header(&same, VERSION)), (304, id2.to_string()), "a file both versions have is not sent again; the reply still names the new version");
+
+    // Back is the same write, for as long as something keeps the old tree.
+    a.setPath("/site".into(), id1.to_string()).get()?;
+    assert_eq!(look("rolled back"), (one, id1.to_string()));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs", "IpfsSiteTest"))]
+fn an_apps_own_server_answers_first_and_serves_its_pages_from_the_folder_it_names(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let app = account!("site-app");
+    let files = Wrapper::push_from(&chain, app);
+    let v1: Vec<(&str, &[u8])> = vec![("index.html", b"<p>app one</p>"), ("api", b"a file named api"), ("js/app.js", b"one()")];
+    let v2: Vec<(&str, &[u8])> = vec![("index.html", b"<p>app two</p>"), ("js/app.js", b"two()"), ("_csp", b"default-src 'none'")];
+    let id1 = publish(&chain, app, "/site", &v1);
+    files.mkdir("/releases".into()).get()?;
+    let id2 = publish(&chain, app, "/releases/v2", &v2);
+
+    // THE REGISTERED SERVER ANSWERS FIRST: what it answers itself is its own, whatever the site folder holds.
+    let reply = get(&chain, "site-app", "/api");
+    assert_eq!((reply.status, body(&reply).as_str(), header(&reply, VERSION).as_str()), (200, "the app's own answer", ""));
+
+    // Its pages come from the folder IT names (here it names `site` until told otherwise).
+    let reply = get(&chain, "site-app", "/");
+    assert_eq!((reply.status, reply.contentType.as_str(), body(&reply).as_str()), (200, "text/html", "<p>app one</p>"));
+    assert_eq!(header(&reply, VERSION), id1.to_string());
+    assert_eq!(header(&reply, "ETag"), format!("\"{}\"", core::handle_of(v1[0].1)));
+    assert!(header(&reply, "Content-Security-Policy").starts_with("default-src 'self';"));
+    assert_eq!(body(&get(&chain, "site-app", "/js/app.js")), "one()");
+
+    // The document root is a setting the app's server holds: changing it is the release.
+    site_app::Wrapper::push_from(&chain, app).setFolder("releases/v2".into()).get()?;
+    chain.finish_block();
+    let reply = get(&chain, "site-app", "/");
+    assert_eq!((reply.status, body(&reply).as_str(), header(&reply, VERSION)), (200, "<p>app two</p>", id2.to_string()));
+    assert_eq!(header(&reply, "Content-Security-Policy"), "default-src 'none'");
+    let reply = get(&chain, "site-app", "/js/app.js");
+    assert_eq!((body(&reply).as_str(), header(&reply, VERSION)), ("two()", id2.to_string()));
+    assert_eq!(body(&get(&chain, "site-app", "/api")), "the app's own answer");
+
+    // An app with a server gets no `site` folder behind its back: where its server names a folder that is not there, nothing is served, though `site` is full.
+    site_app::Wrapper::push_from(&chain, app).setFolder("nowhere".into()).get()?;
+    chain.finish_block();
+    let reply = get(&chain, "site-app", "/");
+    assert_eq!((reply.status, header(&reply, VERSION).as_str()), (404, ""));
+    assert_eq!(get(&chain, "site-app", "/js/app.js").status, 404);
+    assert_eq!(chain.get(IPFS, "/@site-app/site/index.html")?.status, 200, "the files are there");
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn a_site_is_for_visitors_with_no_session_only_if_its_account_made_itself_public(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    publish(&chain, alice, "/site", &[("index.html", b"<p>hi</p>"), ("logo.png", PNG)]);
+    assert_eq!(get(&chain, "alice", "/logo.png").status, 200, "this chain's node does not ask who is asking yet");
+
+    // The node is told to answer only requests somebody answers for (as a public node is run).
+    let reply = chain.http(&HttpRequest {
+        host: format!("x-http.{HOST}"),
+        method: "PUT".into(),
+        target: "/identity_gate".into(),
+        contentType: "application/json".into(),
+        body: br#"{"required":true}"#.to_vec().into(),
+        headers: Vec::new(),
+    })?;
+    assert_eq!(reply.status, 200, "{}", body(&reply));
+
+    // Nobody: a page load is sent to sign in, a file is refused. No file of the site is read.
+    let reply = page(&chain, "alice", "/");
+    assert_eq!(reply.status, 302, "{}", body(&reply));
+    assert!(header(&reply, "Location").contains("sign-in") || header(&reply, "Location").contains("/common/enter"), "{}", header(&reply, "Location"));
+    let reply = get(&chain, "alice", "/logo.png");
+    assert_eq!((reply.status, body(&reply).as_str(), header(&reply, VERSION).as_str()), (401, r#"{"error":"sign-in required"}"#, ""));
+
+    // The account makes its site public: it answers whoever comes.
+    http_server::Wrapper::push_from(&chain, alice).setPublic(true).get()?;
+    chain.finish_block();
+    let reply = page(&chain, "alice", "/");
+    assert_eq!((reply.status, body(&reply).as_str()), (200, "<p>hi</p>"));
+    assert_eq!((get(&chain, "alice", "/logo.png").status, get(&chain, "alice", "/logo.png").contentType.as_str()), (200, "image/png"));
+
+    // And private again.
+    http_server::Wrapper::push_from(&chain, alice).setPublic(false).get()?;
+    chain.finish_block();
+    assert_eq!(get(&chain, "alice", "/logo.png").status, 401);
+    Ok(())
+}

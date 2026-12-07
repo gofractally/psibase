@@ -987,3 +987,6 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
     assert!(none["data"]["unpinEstimate"].is_null());
     Ok(())
 }
+
+/// An account's website served from a folder of its files (SITES.md).
+mod site;

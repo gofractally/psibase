@@ -39,9 +39,9 @@ export const SiteBanner = ({
             </p>
             {mine && (
                 <p className="text-muted-foreground mt-1 text-xs">
-                    What you put here is your website as soon as it is uploaded.
-                    Showing it at that address is not switched on yet on this
-                    network.
+                    What you put here is live at {site.name} as soon as it
+                    is uploaded. The address opens the folder&apos;s
+                    index.html.
                 </p>
             )}
         </div>
