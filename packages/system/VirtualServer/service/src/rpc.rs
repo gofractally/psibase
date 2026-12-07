@@ -15,6 +15,7 @@ use psibase::{
     services::{
         token_types::{Decimal, Quantity},
         transact::ServiceMethod,
+        virtual_server::StorageCost,
     },
 };
 use serde::Deserialize;
@@ -43,6 +44,12 @@ pub struct BilledEvent {
     cost: i64,
     #[serde(deserialize_with = "deserialize_number_from_string")]
     credit: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_added: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_removed: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    write_only_bytes: u64,
 }
 
 fn signed_decimal(units: i64) -> String {
@@ -75,9 +82,26 @@ impl BilledEvent {
         self.cpu_ns.div_ceil(1_000_000)
     }
 
-    /// The objective state it wrote less what it freed, in bytes.
+    /// The net of the objective state it stored, in billed bytes: added
+    /// less removed. What `diskCost` is the one charge or refund for.
     pub async fn disk_bytes(&self) -> i64 {
         self.disk_bytes
+    }
+
+    /// The billed bytes its writes added to objective state.
+    pub async fn disk_added(&self) -> u64 {
+        self.disk_added
+    }
+
+    /// The billed bytes its writes removed from objective state.
+    pub async fn disk_removed(&self) -> u64 {
+        self.disk_removed
+    }
+
+    /// The billed bytes it wrote to the write-only database (events).
+    /// Recorded; not charged.
+    pub async fn write_only_bytes(&self) -> u64 {
+        self.write_only_bytes
     }
 
     /// What its bytes cost.
@@ -96,8 +120,8 @@ impl BilledEvent {
         signed_decimal(self.cpu_cost as i64)
     }
 
-    /// What it was charged for the state it wrote, less what it was
-    /// refunded for the state it freed.
+    /// The one charge for the net of the state it stored, or (negative)
+    /// the one refund, after the fee, for a net decrease.
     pub async fn disk_cost(&self) -> String {
         if BillingConfig::get().is_none() {
             return "0".to_string();
@@ -162,6 +186,16 @@ impl BlockUsageEvent {
     pub async fn disk_usage_pct(&self) -> Decimal {
         ppm_to_pct(self.disk_usage_ppm as u64)
     }
+}
+
+/// The token resources are billed in.
+#[derive(SimpleObject)]
+pub struct BillingToken {
+    pub id: u32,
+    /// Its decimal places.
+    pub precision: u8,
+    /// Its symbol; empty: it has none.
+    pub symbol: String,
 }
 
 #[derive(SimpleObject)]
@@ -311,7 +345,39 @@ impl Query {
         InitRow::used_bytes()
     }
 
-    /// Returns the current cost of consuming the specified number of bytes of disk
+    /// The two numbers of what a stored row is billed as, in force now:
+    /// `rowOverhead + max(key + value, minObject)`, the key with the prefix
+    /// of the service's table. A transaction is charged once for the net
+    /// of the billed bytes its rows add and remove (`diskCost`), or
+    /// refunded once for a net decrease (`diskRefund`).
+    async fn storage_cost(&self) -> StorageCost {
+        crate::db::storage_cost()
+    }
+
+    /// What one row with a stored key of `keyLen` bytes and a value of
+    /// `valueLen` bytes is billed as, in bytes, under `storageCost`.
+    async fn row_cost(&self, key_len: u64, value_len: u64) -> u64 {
+        crate::db::storage_cost().row_cost(key_len, value_len)
+    }
+
+    /// The token resources are billed in: its id, its decimals and its
+    /// symbol (empty: it has none). Nothing before billing is initialized.
+    async fn billing_token(&self) -> Option<BillingToken> {
+        BillingConfig::get()?;
+        let token = BillingConfig::get_token();
+        Some(BillingToken {
+            id: token.id,
+            precision: token.precision,
+            symbol: if token.symbol == AccountNumber::new(0) {
+                String::new()
+            } else {
+                token.symbol.to_string()
+            },
+        })
+    }
+
+    /// Returns the current cost of a transaction's net increase of `bytes`
+    /// billed bytes of objective storage (see `storageCost`)
     async fn disk_cost(&self, bytes: u64) -> Decimal {
         let cost = CapacityPricing::get(ResourceType::Disk)
             .map(|p| p.get_cost(bytes))
@@ -319,7 +385,8 @@ impl Query {
         Decimal::new(cost, BillingConfig::precision())
     }
 
-    /// Returns the net refund (after fee) for freeing the specified number of bytes
+    /// Returns the refund (after the fee) for a transaction's net decrease
+    /// of `bytes` billed bytes of objective storage
     async fn disk_refund(&self, bytes: u64) -> Decimal {
         let refund = CapacityPricing::get(ResourceType::Disk)
             .map(|p| p.refund_quote(bytes))

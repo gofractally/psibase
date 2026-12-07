@@ -2,8 +2,8 @@ use crate::events;
 use crate::fuel;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::{BillingConfig, CapacityPricing, FeesOwed, FeesOwedTable};
-use crate::tx_cache::{accrual, balance_cache};
-use psibase::{AccountNumber, Table};
+use crate::tx_cache::{accrual, balance_cache, billable};
+use psibase::{AccountNumber, StorageUsage, Table};
 use std::collections::HashMap;
 
 impl FeesOwed {
@@ -70,6 +70,87 @@ impl FeesOwed {
     }
 }
 
+/// THE ONE STORAGE SETTLEMENT OF A TRANSACTION (gofractally/psibase#2437).
+///
+/// `storage` is what the transaction's own actions stored and `system`
+/// what the system's bookkeeping stored in it, both as the node counted
+/// them (`Transact` reads the counters and subtracts; nothing is told
+/// write by write).
+///
+/// * The payer is charged for the NET of objective bytes: added less
+///   removed. Positive: one charge on the capacity curve. Negative: one
+///   refund from the curve, less the refund fee (`fee_ppm`, which now
+///   applies to a transaction's net decrease and to nothing else). Zero:
+///   nothing, however much was written and freed on the way.
+/// * The curve moves once, by that net and the system's.
+/// * The write-only bytes are recorded for the payer's billing event.
+///   They are not charged: the write-only database has no price yet.
+/// * With no payer (a transaction of the boot, or billing not enabled)
+///   everything is accounted on the curve alone.
+///
+/// The charge is added to the payer's account without asking whether it
+/// can pay; `reconcile`, which follows, takes its escrow if its credit
+/// does not cover the transaction and refuses the transaction if that is
+/// not enough.
+pub fn settle_storage(storage: &StorageUsage, system: &StorageUsage) {
+    let Some(mut pricing) = CapacityPricing::get(ResourceType::Disk) else {
+        return;
+    };
+    let before = pricing.remaining_capacity;
+    let payer = BillingConfig::get_enabled().and_then(|_| billable::billed());
+    let net = storage.objective_net();
+    let Some((user, sub)) = payer else {
+        pricing.account(net + system.objective_net());
+        if pricing.remaining_capacity != before {
+            pricing.put();
+        }
+        return;
+    };
+
+    // The payer's net first, at the price the curve had when the
+    // transaction began to be settled (what `diskCost` and `diskRefund`
+    // quote); then the system's, which nobody pays.
+    let (charge, refund) = if net > 0 {
+        (pricing.charge(u64::try_from(net).unwrap_or(u64::MAX)), None)
+    } else if net < 0 {
+        (0, Some(pricing.release(u64::try_from(-net).unwrap_or(u64::MAX))))
+    } else {
+        (0, None)
+    };
+    pricing.account(system.objective_net());
+    if pricing.remaining_capacity != before {
+        // [DB WRITE] No allocation: the row exists and its fields are
+        // fixed-size. (And it is written after the reading `Transact`
+        // took of the transaction's storage: it is nobody's charge.)
+        pricing.put();
+    }
+
+    if charge > 0 {
+        accrual::capacity_limited::consume(ResourceType::Disk, user, sub.clone(), charge);
+    }
+    if let Some((refund, fee)) = refund {
+        // `pricing` is the row as it was just written.
+        accrual::capacity_limited::free(&pricing, user, sub.clone(), refund, fee);
+    }
+    balance_cache::stored(user, sub, storage);
+}
+
+/// What the system stored outside any transaction (the start of a block):
+/// on the curve alone.
+pub fn account_system_storage(net: i128) {
+    if net == 0 {
+        return;
+    }
+    let Some(mut pricing) = CapacityPricing::get(ResourceType::Disk) else {
+        return;
+    };
+    let before = pricing.remaining_capacity;
+    pricing.account(net);
+    if pricing.remaining_capacity != before {
+        pricing.put();
+    }
+}
+
 /// End-of-tx settlement (gofractally/psibase#2408). NO TOKENS MOVE for a
 /// payer whose credit covers what the transaction cost it: its credit row,
 /// in this service's own table, is written once with the cost taken off.
@@ -89,11 +170,12 @@ impl FeesOwed {
 /// which is stored nowhere, and, for an account that asked for it, a
 /// history event.
 ///
-/// [DB_WRITE] WARNING:
-/// As of this point in the lifecycle of the transaction, we can no longer service subsequent user billing events.
-/// Therefore, all records that are updated from here on within this transaction must either have already been
-/// created to avoid an allocation, or must be attributed to the system account which will cause its billing to
-/// be handled as drift settlement.
+/// [DB_WRITE] What is written from here on is nobody's charge: `Transact`
+/// took its reading of the transaction's storage before it called
+/// settlement (gofractally/psibase#2437). It is not on the capacity curve
+/// either, so settlement keeps to rows that exist and keep their size; the
+/// exceptions (a credit row made for a payer that had none, a named
+/// reserve's row freed) are a row each.
 pub fn reconcile() {
     let config = BillingConfig::get_enabled();
     // 1. Each payer's net, off its credit. The accounts of the resources
@@ -122,8 +204,7 @@ pub fn reconcile() {
         .collect();
     //    Every capacity-limited resource has one pricing row, under its own
     //    id, so each is fetched by that key and settled as read. The row is
-    //    read here and not earlier: closing the payers' accounts above may
-    //    write to disk, which moves the curve.
+    //    read here, as `settle_storage` wrote it.
     for resource in ResourceType::CAPACITY_LIMITED {
         let Some(pricing) = CapacityPricing::get(resource) else {
             continue;

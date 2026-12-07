@@ -272,13 +272,6 @@ namespace SystemService
       void execTrx(psio::pssz_view<psio::shared_pssz<psibase::Transaction>> transaction,
                    bool                                                          speculative);
 
-      /// Called by native code on objective writes to the database
-      void kvNotify(psibase::AccountNumber service,
-                    psibase::DbId          db,
-                    std::uint32_t          keyLen,
-                    std::uint32_t          oldValueLen,
-                    std::uint32_t          newValueLen);
-
       /// Sets the time between snapshots
       ///
       /// A value of 0 will disable snapshots. This is a chain-wide
@@ -309,12 +302,8 @@ namespace SystemService
       /// action the node started (this service's, for a transaction): a
       /// service calling a service, itself included, and the calls the
       /// node makes for a service. It is not the number of calls. A write
-      /// is such a call (`kvNotify`), one level below the service that
-      /// writes; and on a chain that meters storage a write that changes
-      /// how much the account stores goes two levels further (`kvNotify`
-      /// calls the resource service, whose own write is a `kvNotify`
-      /// again): a service that writes uses up to three levels below
-      /// itself. The call that would be one deeper fails, and with it
+      /// is not a call and costs no depth (gofractally/psibase#2437).
+      /// The call that would be one deeper fails, and with it
       /// the transaction: "call depth exceeded: at most N nested calls".
       /// The same limit holds for everything else a node runs: callbacks,
       /// signature verification, queries.
@@ -326,6 +315,24 @@ namespace SystemService
       /// writes it. This is a consensus rule; the new limit applies from
       /// the next transaction.
       void setMaxCallDepth(uint32_t depth);
+
+      /// Sets the fixed bytes billed for each stored row
+      /// (`ConfigRow::storageRowOverhead`, gofractally/psibase#2437)
+      ///
+      /// A row is billed as `storageRowOverhead + max(key + value,
+      /// storageMinObject)`, the key with the node's prefix for the
+      /// service. 128 unless set; from 0 to `ConfigRow::storageCostCeiling`
+      /// (65536), which the node enforces whoever writes the row. A row is
+      /// charged at the values in force when it is written and refunded at
+      /// those in force when it is removed, so a change shifts what
+      /// existing rows are refunded and how full the capacity curve reads:
+      /// a deliberate act. This is a consensus rule; the new value applies
+      /// from the next transaction.
+      void setStorageRowOverhead(uint32_t bytes);
+
+      /// Sets the least a row's key and value are billed as
+      /// (`ConfigRow::storageMinObject`). As setStorageRowOverhead.
+      void setStorageMinObject(uint32_t bytes);
 
       /// Sets how many distinct services one transaction may call
       ///
@@ -409,24 +416,15 @@ namespace SystemService
       /// Returns true if resource monitoring is enabled
       bool isResMonitoring();
 
-      /// Suppress billing/tracking for the next `numWrites` disk writes.
-      ///
-      /// Intended for wrapping privileged-service writes that are modified
-      /// by both wasm and native code (e.g. status row). The caller is expected
-      /// to perform exactly `numWrites` writes/frees and then call `endSkipBilling`.
-      ///
-      /// Only callable by privileged services.
-      void skipBilling(uint32_t numWrites);
-
-      /// Asserts that all writes promised by `skipBilling` were consumed.
-      ///
-      /// Only callable by privileged services.
-      void endSkipBilling();
-
-      /// Attribute subsequent disk writes to the system account until `numBytes`
-      /// bytes have been written or the transaction ends. `numBytes = 0` clears
-      /// the override. Callable only by the VirtualServer service.
-      void systemWrite(uint64_t numBytes);
+      /// Marks what is stored from here on as the system's own, not the
+      /// transaction's payer's (`enable`), until it is called again with
+      /// `false` or the transaction's last action returns
+      /// (gofractally/psibase#2437). The resource service brackets with it
+      /// the taking of a fuel escrow and the credit row that makes: what
+      /// is stored between the two calls is accounted on the capacity
+      /// curve and charged to nobody. Callable only by the VirtualServer
+      /// service.
+      void systemWrite(bool enable);
 
       /// Indicates whether the caller has outstanding work
       ///
@@ -476,13 +474,14 @@ namespace SystemService
                 method(finishBoot),
                 method(startBlock),
                 method(execTrx, transaction, speculative),
-                method(kvNotify, service, db, keyLen, oldValueLen, newValueLen),
                 method(setSnapTime, seconds),
                 method(setMaxBlockSize, bytes),
                 method(setMaxUiEvents, count),
                 method(setMaxHistoryEvents, count),
                 method(setMaxCallDepth, depth),
                 method(setMaxServicesPerTransaction, count),
+                method(setStorageRowOverhead, bytes),
+                method(setStorageMinObject, bytes),
                 method(addCallback, type, objective, action),
                 method(removeCallback, type, objective, action),
                 method(regEvIdx, service),
@@ -491,9 +490,7 @@ namespace SystemService
                 method(checkFirstAuth, id, transaction),
                 method(resMonitoring, enable),
                 method(isResMonitoring),
-                method(skipBilling, numWrites),
-                method(endSkipBilling),
-                method(systemWrite, numBytes),
+                method(systemWrite, enable),
                 method(setWork, work),
                 method(getTransaction),
                 method(isTransaction),

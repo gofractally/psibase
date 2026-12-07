@@ -467,15 +467,25 @@ mod service {
         unimplemented!()
     }
 
-    /// Returns the current cost of consuming the specified number of bytes
+    /// Returns the current cost of a transaction's net increase of
+    /// `bytes` billed bytes of objective storage. A row's billed bytes are
+    /// [`super::StorageCost::row_cost`], not its key and value.
     #[action]
     fn get_disk_cost(bytes: u64) -> Quantity {
         unimplemented!()
     }
 
-    /// Gets the estimated refund amount for freeing the specified number of bytes
+    /// The refund, after the fee, for a transaction's net decrease of
+    /// `bytes` billed bytes of objective storage.
     #[action]
     fn disk_ref_quote(bytes: u64) -> Quantity {
+        unimplemented!()
+    }
+
+    /// The two numbers of what a stored row is billed as, in force now
+    /// (the chain's `ConfigRow`).
+    #[action]
+    fn get_storage_cost() -> super::StorageCost {
         unimplemented!()
     }
 
@@ -499,22 +509,19 @@ mod service {
         unimplemented!()
     }
 
-    /// A notification called at the end of a transaction in which to do any final
-    /// per-tx accounting or cleanup.
-    #[action]
-    fn finishTx() {
-        unimplemented!()
-    }
-
-    /// Called by the system when `user` causes a write to any database.
+    /// The settlement of a transaction, called by `transact` once, at its
+    /// end (gofractally/psibase#2437).
     ///
-    /// `amount_bytes` is positive for consumption and negative for a free
-    ///
-    /// If billing is enabled, the user may be billed from (or refunded to)
-    ///   their resource buffer, depending on the specified database and the
-    ///  amount of bytes consumed/freed.
+    /// `storage` is what the transaction's own actions stored, as the node
+    /// counted it: the payer is charged once for the net of objective
+    /// bytes added less removed, on the capacity curve, or refunded once
+    /// for a net decrease, less the refund fee. The write-only bytes are
+    /// recorded and not charged. `system` is what the system's own
+    /// bookkeeping stored in the transaction: accounted on the capacity
+    /// curve, charged to nobody. A transaction without a payer (the
+    /// boot's) has both accounted on the curve alone.
     #[action]
-    fn useDiskSys(user: AccountNumber, db_id: DbId, amount_bytes: i64) {
+    fn finishTx(storage: StorageUsage, system: StorageUsage) {
         unimplemented!()
     }
 
@@ -531,8 +538,12 @@ mod service {
         unimplemented!()
     }
 
+    /// Called by `transact` at the start of each block. `storage` is what
+    /// the block's start stored and freed (the records of expired
+    /// transactions, for one): accounted on the capacity curve, charged to
+    /// nobody.
     #[action]
-    fn notifyBlock(block_num: BlockNum) {
+    fn notifyBlock(block_num: BlockNum, storage: StorageUsage) {
         unimplemented!()
     }
 
@@ -598,12 +609,101 @@ mod service {
         disk_cost: i64,
         cost: i64,
         credit: u64,
+        disk_added: u64,
+        disk_removed: u64,
+        write_only_bytes: u64,
     ) {
     }
 
     #[event(history)]
     fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}
 
+}
+
+/// The two numbers of what a stored row is billed as
+/// (gofractally/psibase#2437), which are the chain's
+/// (`ConfigRow::storageRowOverhead`, `ConfigRow::storageMinObject`; the
+/// producers set them through `transact`). Read with the service's
+/// `get_storage_cost` or its query `storageCost`.
+///
+/// A transaction is charged for the NET of the billed bytes its rows add
+/// and remove (`diskCost(bytes)`), or refunded for a net decrease
+/// (`diskRefund(bytes)`): add up [`StorageCost::row_cost`] of every row it
+/// makes, take off that of every row it removes, and for a row it replaces
+/// the difference of the two.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    SimpleObject,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct StorageCost {
+    /// The fixed bytes billed for each row.
+    pub row_overhead: u32,
+    /// The least a row's key and value are billed as.
+    pub min_object: u32,
+}
+
+impl Default for StorageCost {
+    /// What a chain that set neither reads.
+    fn default() -> Self {
+        StorageCost { row_overhead: 128, min_object: 128 }
+    }
+}
+
+impl StorageCost {
+    /// What a row is billed as: `row_overhead + max(key_len + value_len,
+    /// min_object)`.
+    ///
+    /// `key_len` is the length of the WHOLE stored key: what a service
+    /// passes with the prefix of the handle it writes through, which for a
+    /// table of a service is the service's account and the table's number.
+    pub fn row_cost(&self, key_len: u64, value_len: u64) -> u64 {
+        self.row_overhead as u64 + (key_len + value_len).max(self.min_object as u64)
+    }
+
+    /// What a transaction's net of rows is billed: the bytes to ask
+    /// `diskCost` (positive) or `diskRefund` (negative) about.
+    pub fn net<'a>(
+        &self,
+        added: impl IntoIterator<Item = &'a (u64, u64)>,
+        removed: impl IntoIterator<Item = &'a (u64, u64)>,
+    ) -> i128 {
+        let sum = |rows: &mut dyn Iterator<Item = &'a (u64, u64)>| -> i128 {
+            rows.map(|(key, value)| self.row_cost(*key, *value) as i128).sum()
+        };
+        sum(&mut added.into_iter()) - sum(&mut removed.into_iter())
+    }
+}
+
+/// What a row is billed as on a chain that has not changed the two numbers
+/// (128 each): `128 + max(key_len + value_len, 128)`. See
+/// [`StorageCost::row_cost`].
+pub fn row_cost(key_len: u64, value_len: u64) -> u64 {
+    StorageCost::default().row_cost(key_len, value_len)
+}
+
+#[test]
+fn a_row_is_billed_its_overhead_and_at_least_the_minimum() {
+    // Any small row is two cache lines.
+    assert_eq!(row_cost(1, 3), 256);
+    assert_eq!(row_cost(28, 100), 256);
+    assert_eq!(row_cost(29, 100), 257);
+    assert_eq!(row_cost(128, 5000), 128 + 5128);
+    let bare = StorageCost { row_overhead: 0, min_object: 0 };
+    assert_eq!(bare.row_cost(10, 20), 30);
+    // Removing one row and adding another of equal cost is no net.
+    let cost = StorageCost::default();
+    assert_eq!(cost.net(&[(20, 40)], &[(30, 90)]), 0);
+    assert_eq!(cost.net(&[(20, 400)], &[(30, 90)]), 420 - 128);
 }
 
 /// An account's choice of billing events (`set_billing_events`): a record
@@ -623,7 +723,7 @@ pub const UI_EVENT_BILLED: u64 = 1;
 /// transaction it is billed for (gofractally/psibase#2408). It is stored
 /// nowhere; a client that is listening keeps it.
 ///
-/// On the wire: 73 bytes, the fields in this order, little-endian.
+/// On the wire: 97 bytes, the fields in this order, little-endian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Billed {
     pub account: crate::AccountNumber,
@@ -634,11 +734,13 @@ pub struct Billed {
     pub net_bytes: u64,
     /// The time it ran.
     pub cpu_ns: u64,
-    /// The objective state it wrote, less what it freed.
+    /// The net of the objective state it stored, in billed bytes
+    /// (gofractally/psibase#2437): `disk_added - disk_removed`. What
+    /// `disk_cost` is the one charge or refund for.
     pub disk_bytes: i64,
     /// What each of the three cost, in the billing token's smallest unit;
-    /// for disk, what was charged for writes less what was refunded for
-    /// frees.
+    /// for disk, the one charge for a net increase (positive) or the one
+    /// refund, after the fee, for a net decrease (negative).
     pub net_cost: u64,
     pub cpu_cost: u64,
     pub disk_cost: i64,
@@ -649,10 +751,17 @@ pub struct Billed {
     /// The credit that remains. What waits in the fuel escrow is not in
     /// it.
     pub credit: u64,
+    /// The billed bytes its writes added to objective state, and those
+    /// they removed, as the node counted them.
+    pub disk_added: u64,
+    pub disk_removed: u64,
+    /// The billed bytes it wrote to the write-only database (events).
+    /// Recorded; not charged.
+    pub write_only_bytes: u64,
 }
 
 impl Billed {
-    pub const SIZE: usize = 73;
+    pub const SIZE: usize = 97;
 
     pub fn pack(&self) -> [u8; Self::SIZE] {
         let mut out = [0u8; Self::SIZE];
@@ -666,6 +775,9 @@ impl Billed {
         out[49..57].copy_from_slice(&self.disk_cost.to_le_bytes());
         out[57..65].copy_from_slice(&self.cost.to_le_bytes());
         out[65..73].copy_from_slice(&self.credit.to_le_bytes());
+        out[73..81].copy_from_slice(&self.disk_added.to_le_bytes());
+        out[81..89].copy_from_slice(&self.disk_removed.to_le_bytes());
+        out[89..97].copy_from_slice(&self.write_only_bytes.to_le_bytes());
         out
     }
 
@@ -685,6 +797,9 @@ impl Billed {
             disk_cost: u(49) as i64,
             cost: u(57) as i64,
             credit: u(65),
+            disk_added: u(73),
+            disk_removed: u(81),
+            write_only_bytes: u(89),
         })
     }
 }
@@ -705,12 +820,15 @@ fn a_billing_event_is_these_bytes() {
         disk_cost: -248,
         cost: -7,
         credit: 1,
+        disk_added: 256,
+        disk_removed: 348,
+        write_only_bytes: 300,
     };
     let data = event.pack();
     let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         hex,
-"00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff0100000000000000"
+"00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff010000000000000000010000000000005c010000000000002c01000000000000"
     );
     assert_eq!(Billed::unpack(&data), Some(event));
     for cut in 0..data.len() {

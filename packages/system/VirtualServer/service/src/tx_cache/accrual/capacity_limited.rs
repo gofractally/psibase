@@ -47,7 +47,7 @@ pub fn consume(resource: ResourceType, user: AccountNumber, sub: Option<String>,
 }
 
 /// `pricing` is the resource's row as it is after the free was applied to
-/// the curve (`CapacityPricing::free` leaves the caller holding it).
+/// the curve (`CapacityPricing::release` leaves the caller holding it).
 pub fn free(
     pricing: &CapacityPricing,
     user: AccountNumber,

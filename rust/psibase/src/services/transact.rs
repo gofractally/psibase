@@ -196,18 +196,6 @@ mod service {
         unimplemented!()
     }
 
-    /// Called by native code on objective writes to the database
-    #[action]
-    fn kvNotify(
-        service: crate::AccountNumber,
-        db: crate::DbId,
-        keyLen: u32,
-        oldValueLen: u32,
-        newValueLen: u32,
-    ) {
-        unimplemented!()
-    }
-
     /// Sets the time between snapshots
     ///
     /// A value of 0 will disable snapshots. This is a chain-wide
@@ -246,9 +234,8 @@ mod service {
     /// The depth of the chain of calls open at once below the action the
     /// node started, not the number of calls. The call that would be one
     /// deeper fails, and with it the transaction: "call depth exceeded: at
-    /// most N nested calls". A write is a call too, and one that changes how
-    /// much the account stores uses up to three levels below the service
-    /// that writes. From `ConfigRow::CALL_DEPTH_FLOOR` (8, which the
+    /// most N nested calls". A write is not a call and costs no depth
+    /// (gofractally/psibase#2437). From `ConfigRow::CALL_DEPTH_FLOOR` (8, which the
     /// producers' own transaction that sets it needs) to
     /// `ConfigRow::CALL_DEPTH_CEILING` (14, deeper than which a trace has no
     /// encoding); the node refuses a row outside that whoever writes it.
@@ -272,6 +259,28 @@ mod service {
     /// transaction.
     #[action]
     fn setMaxServicesPerTransaction(count: u32) {
+        unimplemented!()
+    }
+
+    /// Sets the fixed bytes billed for each stored row
+    /// (`ConfigRow::storageRowOverhead`, gofractally/psibase#2437).
+    ///
+    /// A row is billed as `storageRowOverhead + max(key + value,
+    /// storageMinObject)`, the key with the node's prefix for the service.
+    /// 128 unless set; from 0 to `ConfigRow::STORAGE_COST_CEILING` (65536),
+    /// which the node enforces whoever writes the row. A row is charged at
+    /// the values in force when it is written and refunded at those in
+    /// force when it is removed. This is a consensus rule and applies from
+    /// the next transaction.
+    #[action]
+    fn setStorageRowOverhead(bytes: u32) {
+        unimplemented!()
+    }
+
+    /// Sets the least a row's key and value are billed as
+    /// (`ConfigRow::storageMinObject`). As `setStorageRowOverhead`.
+    #[action]
+    fn setStorageMinObject(bytes: u32) {
         unimplemented!()
     }
 
@@ -356,27 +365,13 @@ mod service {
         unimplemented!()
     }
 
-    /// The next `numWrites` db writes will not be billed.
-    ///
-    /// This may only be called by privileged services, and must be paired
-    /// with a call to `endSkipBilling` when the specified number of writes
-    /// have been performed.
+    /// Marks what is stored from here on as the system's own, not the
+    /// transaction's payer's (`enable`), until it is called again with
+    /// `false` or the transaction's last action returns
+    /// (gofractally/psibase#2437): accounted on the capacity curve and
+    /// charged to nobody. Callable only by the VirtualServer service.
     #[action]
-    fn skipBilling(numWrites: u32) {
-        unimplemented!()
-    }
-
-    /// Asserts that all writes promised by [skipBilling](Self::skipBilling) were consumed.
-    #[action]
-    fn endSkipBilling() {
-        unimplemented!()
-    }
-
-    /// Attribute subsequent disk writes to the system account until `numBytes`
-    /// bytes have been written or the transaction ends. `numBytes = 0` clears
-    ///  the override. Callable only by the VirtualServer service.
-    #[action]
-    fn systemWrite(numBytes: u64) {
+    fn systemWrite(enable: bool) {
         unimplemented!()
     }
 

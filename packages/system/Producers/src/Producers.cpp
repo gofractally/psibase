@@ -12,23 +12,6 @@ using namespace SystemService;
 
 namespace
 {
-   bool isResMonitoring()
-   {
-      return to<Transact>().isResMonitoring();
-   }
-
-   void skipBilling()
-   {
-      if (isResMonitoring())
-         to<Transact>().skipBilling(1);
-   }
-
-   void endSkipBilling()
-   {
-      if (isResMonitoring())
-         to<Transact>().endSkipBilling();
-   }
-
    auto compare_claim = [](const Claim& lhs, const Claim& rhs)
    { return std::tie(lhs.service, lhs.rawData) < std::tie(rhs.service, rhs.rawData); };
 
@@ -202,9 +185,7 @@ namespace SystemService
       status->consensus.next = {{std::move(consensus), status->consensus.current.services,
                                  status->consensus.current.wasmConfig, aggregateFinality},
                                 status->current.blockNum};
-      skipBilling();
       table.put(*status);
-      endSkipBilling();
    }
 
    void Producers::setProducers(std::vector<psibase::Producer> prods)
@@ -234,9 +215,7 @@ namespace SystemService
            status->consensus.current.services, status->consensus.current.wasmConfig,
            aggregateFinality},
           status->current.blockNum};
-      skipBilling();
       table.put(*status);
-      endSkipBilling();
    }
 
    void Producers::setFinality(std::optional<AccountNumber> service)
@@ -270,9 +249,7 @@ namespace SystemService
       next.wasmConfig        = status->consensus.current.wasmConfig;
       next.aggregateFinality = service;
       status->consensus.next = {std::move(next), status->current.blockNum};
-      skipBilling();
       table.put(*status);
-      endSkipBilling();
    }
 
    void Producers::regCandidate(const std::string& endpoint, psibase::Claim claim)
