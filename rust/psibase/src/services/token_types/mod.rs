@@ -2,10 +2,8 @@
 //! an amount ([`Quantity`]), a token's decimal places ([`Precision`]), an
 //! amount written with them ([`Decimal`]), a token's number ([`TID`]).
 //!
-//! They belong to no one service. They were declared with the old `tokens`
-//! service's wrapper; they are here so that what uses them does not have
-//! to name that service, which is leaving the build
-//! (gofractally/psibase#2375, step 1).
+//! They belong to no one service: what uses them does not have to name the
+//! token ledger.
 
 pub mod decimal;
 pub mod precision;

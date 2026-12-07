@@ -42,7 +42,7 @@ const page = async () => {
     plugin.onSession((s) => sessions.push(s));
     plugin.onState((s) => states.push(s));
     const state = (status: ClientPluginState["status"], user: string, session: number) =>
-        say(buildClientPluginMessage(channel, { kind: "state", state: { status, reason: "", user, service: "tokens2", session } }));
+        say(buildClientPluginMessage(channel, { kind: "state", state: { status, reason: "", user, service: "tokens", session } }));
     return { plugin, state, sessions, states, posted, frame };
 };
 

@@ -92,11 +92,11 @@
 //! directory (found from the tester's data directory, or named in
 //! `MOCK_CPU_LIMIT_WASM`).
 
-use super::helpers::{buy_fuel, initial_setup, send, Tokens2, FEES};
+use super::helpers::{buy_fuel, initial_setup, send, Tokens, FEES};
 use super::query::{get_disk_state, get_network_vars, get_server_specs};
 use crate::tables::tables::BufferConfig;
 use crate::Wrapper;
-use psibase::services::tokens2::Address;
+use psibase::services::tokens::Address;
 use psibase::services::token_types::{Quantity, TID};
 use psibase::services::virtual_server::fuel_address;
 use psibase::{
@@ -263,7 +263,7 @@ fn push_all(chain: &Chain, actions: Vec<psibase::Action>) -> TransactionTrace {
 }
 
 fn transfer(token: TID, from: AccountNumber, to: Address, amount: u64) -> psibase::Action {
-    Tokens2::pack_from(from).transfer(
+    Tokens::pack_from(from).transfer(
         token,
         Address::own(from),
         to,
@@ -328,7 +328,7 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     let games = fuel_address(alice, Some("games"));
     did(
         "fund a reserve",
-        Tokens2::push_from(chain, PRODUCER_ACCOUNT)
+        Tokens::push_from(chain, PRODUCER_ACCOUNT)
             .transfer(token, Address::own(PRODUCER_ACCOUNT), games, 500_0000u64.into(), "".into(), vec![], 0, 0)
             .trace,
         None,
@@ -357,7 +357,7 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     // Emptied while it is the one being billed.
     did(
         "refund a reserve",
-        Tokens2::push_from(chain, PRODUCER_ACCOUNT)
+        Tokens::push_from(chain, PRODUCER_ACCOUNT)
             .transfer(token, Address::own(PRODUCER_ACCOUNT), fuel_address(alice, Some("games")), 500_0000u64.into(), "".into(), vec![], 0, 0)
             .trace,
         None,

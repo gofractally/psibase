@@ -1,7 +1,7 @@
-# Exchange on tokens2: decisions for the owner to look at
+# Exchange on tokens: decisions for the owner to look at
 
 Each: the question, what was chosen, why, the other choice. The design is
-`DESIGN-TOKENS2.md`; the tests that hold each choice are named in brackets
+`DESIGN-TOKENS.md`; the tests that hold each choice are named in brackets
 (`service/src/token_safety_tests.rs` unless said). Settled by the owner and so not here
 any more: the exchange holds any token that is not cancelled, proxied ones too; margin is
 not restricted to firm tokens; a user's acceptance is not the service's to check, and the
@@ -12,7 +12,7 @@ the device.
    gets when a token's issuer takes from, freezes or cancels what the exchange holds, or
    its service refuses a payment. The exchange assumes the issuer's good faith and
    guarantees one thing: what happens to one token of a market never takes or locks the
-   other. `DESIGN-TOKENS2.md` 5 has it whole; in short:
+   other. `DESIGN-TOKENS.md` 5 has it whole; in short:
    - **Taken** (a book's row holds less than the book owes in that token): nothing new
      enters the market (orders, trades, loans, lending, liquidity, liquidations are
      refused); every claim in that token is paid the same part of itself (what the row
@@ -67,7 +67,7 @@ the device.
 3. **`offer(token)` stays open to anybody** and makes the exchange accept the token's
    terms. It cannot cost the exchange anything: three rows written once in the caller's
    transaction, an empty balance that gives an issuer nothing to act on, no recurring
-   cost, nothing read later for a token nobody trades (`DESIGN-TOKENS2.md` 7). NOT
+   cost, nothing read later for a token nobody trades (`DESIGN-TOKENS.md` 7). NOT
    VERIFIED: who the chain bills for those rows' storage (billing is being changed on
    another branch). The other choice: only `create` takes a token up.
    [`offer_opens_a_token_to_deposits_once_and_writes_nothing_else` in `tests.rs`]

@@ -1,11 +1,11 @@
-//! Where the funds this service bills are, in the `tokens2` service, and
+//! Where the funds this service bills are, in the `tokens` service, and
 //! the two calls that read and move them.
 //!
 //! * An account's fuel is the escrow `vserver.<account>.<KIND_FUEL>`; a named
 //!   reserve of it ("sub-account") is `vserver.<account>.<reserve>.<tag>`,
 //!   the tag derived from the name. Each opens on this service's offer for
 //!   its type, with whatever anybody transfers into it: buying fuel is a
-//!   `tokens2` transfer in which this service takes no part.
+//!   `tokens` transfer in which this service takes no part.
 //! * The reserve backing a capacity-priced resource rests in this service's
 //!   own balance; how much of that balance it is, is a number in the
 //!   resource's pricing row.
@@ -15,8 +15,8 @@
 //!   own balance too, counted per receiver.
 
 use psibase::services::token_types::Quantity;
-use psibase::services::tokens2::{
-    self, Address, Wrapper as Tokens2, ANYONE_DEPOSITS, BENEFICIARY_WITHDRAWS, KEEP_ZERO, TRUSTEE_WITHDRAWS,
+use psibase::services::tokens::{
+    self, Address, Wrapper as Tokens, ANYONE_DEPOSITS, BENEFICIARY_WITHDRAWS, KEEP_ZERO, TRUSTEE_WITHDRAWS,
 };
 use psibase::services::virtual_server::{fees_address, fuel_address, KIND_FEES, KIND_FUEL, KIND_RESERVE};
 use psibase::{AccountNumber, ServiceWrapper};
@@ -77,21 +77,21 @@ pub fn balance(token: u32, address: Address) -> u64 {
     if address.trustee != crate::Wrapper::SERVICE {
         psibase::abort_message("billing reads only what it holds");
     }
-    let Some(key) = tokens2::address_key(token, &address) else {
+    let Some(key) = tokens::address_key(token, &address) else {
         return 0;
     };
     let table = psibase::KvHandle::open_direct(
         psibase::DbId::Service,
-        &psio::to_key(&(tokens2::SERVICE, tokens2::ADDRESS_TABLE)),
+        &psio::to_key(&(tokens::SERVICE, tokens::ADDRESS_TABLE)),
         psibase::KvMode::Read,
     );
     psibase::kv_get_bytes(&table, &key)
-        .and_then(|bytes| psio::from_pssz::<tokens2::AddressRow>(&bytes).ok())
+        .and_then(|bytes| psio::from_pssz::<tokens::AddressRow>(&bytes).ok())
         .map_or(0, |row| row.amount)
 }
 
 /// One movement by the token service's one rule: this service's only
 /// entry into it.
 pub fn transfer(token: u32, from: Address, to: Address, amount: u64) {
-    Tokens2::call().transfer(token, from, to, Quantity::new(amount), "".into(), Vec::new(), 0, 0);
+    Tokens::call().transfer(token, from, to, Quantity::new(amount), "".into(), Vec::new(), 0, 0);
 }

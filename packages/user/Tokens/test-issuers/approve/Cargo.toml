@@ -1,0 +1,21 @@
+[package]
+name = "t2-approve"
+description = "Example issuer: approves who may hold its token (the ACCEPT proxy)"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[package.metadata.psibase]
+# This service answers its own host: the terms page of each of its tokens
+# (`/token/<number>/terms`). Its own text for them is the site's file.
+server = "t2-approve"
+data = [{ src = "site", dst = "/" }]
+
+[dependencies]
+tokens-terms = { path = "../../terms", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase-user-workspace-hack.workspace = true
+serde.workspace = true

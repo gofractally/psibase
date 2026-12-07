@@ -6,7 +6,7 @@
 //! written once, when the transaction is settled: the token service is not
 //! entered for a transaction that its payer's credit covers.
 //!
-//! Fuel is bought by a `tokens2` transfer into the payer's fuel escrow,
+//! Fuel is bought by a `tokens` transfer into the payer's fuel escrow,
 //! which this service is not told about. What waits there is taken WHOLE,
 //! in one transfer into this service's own balance, and added to the
 //! credit (`take_escrow`), at three points and nowhere else:
@@ -22,7 +22,7 @@
 //! without the row that says whose they are.
 //!
 //! Disk is charged while the service that writes is running, which may be
-//! `tokens2` itself, and `tokens2` cannot be called from inside its own
+//! `tokens` itself, and `tokens` cannot be called from inside its own
 //! action. So a disk charge never looks at an escrow: it is added up here,
 //! and the payer's ability to pay it is checked at the next point where
 //! that is safe, at the latest when the transaction is settled.
@@ -116,10 +116,10 @@ fn load(payer: &Payer) {
 }
 
 /// Takes ALL that waits in the payer's fuel escrow into its credit: one
-/// read of the escrow's row and, if it holds anything, one `tokens2`
+/// read of the escrow's row and, if it holds anything, one `tokens`
 /// transfer into this service's own balance. Returns what was taken.
 ///
-/// Calls `tokens2`: not for use while a disk write is being billed.
+/// Calls `tokens`: not for use while a disk write is being billed.
 ///
 /// [DB WRITE] The credit row is written here, on the system account when
 /// it is new (see the head of this file). The fuel escrow of an account
@@ -180,7 +180,7 @@ pub fn prepare(config: &BillingConfig, payer: &Payer) {
 }
 
 /// Adds a charge without asking whether the payer can pay it: for disk,
-/// which is billed where `tokens2` may not be called.
+/// which is billed where `tokens` may not be called.
 pub fn charge(account: AccountNumber, sub: Option<String>, cost: u64) {
     with(|m| {
         let bal = m.entry((account, sub)).or_default();

@@ -435,7 +435,7 @@ TEST_CASE("events: a wallet's history query comes to the rows it returns, not to
    expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
    const MethodNumber activity{"activity"};
    // token_id, kind, a, b, c, d: the four account columns are indexed, as
-   // tokens2 indexes them, and the token
+   // tokens indexes them, and the token
    for (std::uint8_t column : {0, 2, 3, 4, 5})
       expect(testService.to<Events>()
                  .addIndex(EventDb::historyEvent, TestService::service, activity, column)
@@ -851,7 +851,7 @@ namespace
       const AccountNumber who{account};
       return row.a == who || row.b == who || row.c == who || row.d == who;
    }
-   // tokens2's NOT_OWN_FUEL_USE (packages/user/Tokens2/query-service), with
+   // tokens's NOT_OWN_FUEL_USE (packages/user/Tokens/query-service), with
    // the account written out
    std::string notOwnFuelUse(const std::string& who)
    {
@@ -880,7 +880,7 @@ TEST_CASE("events: one token of an account's history is read from an index over 
    auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
    expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
    const MethodNumber ledger{"ledger"};
-   // token_id, kind, a, b, c, d, ...: as tokens2's activity. The four
+   // token_id, kind, a, b, c, d, ...: as tokens's activity. The four
    // account columns are indexed, and three of them with the token as
    // well: d, the column the fee receiver is in, is left for later.
    for (std::uint8_t column : {2, 3, 4, 5})
@@ -1232,7 +1232,7 @@ TEST_CASE("events: a block with very many history events is indexed")
 
 // ---- a column group: any of several tuples of columns ----
 //
-// tokens2's activity has the address funds left in four columns and the
+// tokens's activity has the address funds left in four columns and the
 // address they are at now in four others. The history of ONE address in one
 // token is a group of the two tuples with the token as its second column
 // (Events::addGroupIndex): read from the two members' indexes, merged.
@@ -1632,7 +1632,7 @@ TEST_CASE("events: one address of a table with two is read from a group's indexe
 // indexed as they arrive. What the two more keys of each row cost is told
 // (not checked: it is the machine's time, and of the whole of emitting,
 // storing and indexing a row in this tester): with no index but the rows,
-// with the group alone, with the eight indexes tokens2 asks for today (four
+// with the group alone, with the eight indexes tokens asks for today (four
 // account columns, and each with the token), and with those and the group.
 TEST_CASE("events: a group declared at the start; what its indexes cost")
 {

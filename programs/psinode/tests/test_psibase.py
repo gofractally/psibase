@@ -159,15 +159,15 @@ class TestPsibase(unittest.TestCase):
     def test_install(self, cluster):
         a = cluster.complete(*testutil.generate_names(1))[0]
         a.boot(packages=['Minimal', 'Explorer'])
-        a.run_psibase(['install', '-y'] + a.node_args() + ['Symbol', 'Tokens2', 'TestUsers'])
+        a.run_psibase(['install', '-y'] + a.node_args() + ['Symbol', 'Tokens', 'TestUsers'])
         a.wait(new_block())
         # The ledger answers (no token has been created), and TestUsers made its accounts
-        self.assertEqual(a.graphql('tokens2', '''query { token(tokenId: 1) { id precision } }'''), {'token': None})
+        self.assertEqual(a.graphql('tokens', '''query { token(tokenId: 1) { id precision } }'''), {'token': None})
         for account in ['alice', 'bob']:
             res = a.graphql('accounts', 'query { getAccount(accountName: "%s") { authService } }' % account)
             self.assertEqual(res['getAccount']['authService'], 'auth-any')
         # Installing packages that are already installed should do nothing
-        a.run_psibase(['install', '-y'] + a.node_args() + ['Symbol', 'Tokens2', 'TestUsers'])
+        a.run_psibase(['install', '-y'] + a.node_args() + ['Symbol', 'Tokens', 'TestUsers'])
 
     @testutil.psinode_test
     def test_install_upgrade(self, cluster):
@@ -505,7 +505,7 @@ class TestPsibase(unittest.TestCase):
         auth_sig.set_key('aaaaaaa123', key)
         a.wait(new_block())
 
-        a.run_psibase(['install', '-y'] + a.node_args() + ['Symbol', 'Tokens2', '--proposer', 'bbbbbbb123'])
+        a.run_psibase(['install', '-y'] + a.node_args() + ['Symbol', 'Tokens', '--proposer', 'bbbbbbb123'])
         a.wait(new_block())
 
         # This should be None because the transaction was only proposed

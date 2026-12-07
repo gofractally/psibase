@@ -5,7 +5,7 @@ use crate::tables::*;
 use crate::{id_text, ui};
 use escrow_core::{Account, Addr, Amount, Chain, Event, Look, Result, Ticket, Tid};
 use event_wire::{Audience, Kind};
-use psibase::services::tokens2::{Address, Wrapper as Tokens};
+use psibase::services::tokens::{Address, Wrapper as Tokens};
 use psibase::services::transact::Wrapper as Transact;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 

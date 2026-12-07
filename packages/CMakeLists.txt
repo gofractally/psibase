@@ -51,7 +51,7 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Subgroups)
     # The token ledger held to its model on a simulated chain, its reads
     # for other services, and its history read from a long table.
-    add_usr_cargo_psibase_test(Tokens2)
+    add_usr_cargo_psibase_test(Tokens)
     # Their own chain tests, which were run by hand only.
     add_usr_cargo_psibase_test(Nft)
     add_usr_cargo_psibase_test(Symbol)
@@ -91,7 +91,7 @@ if(DEFINED IS_WASM)
     install(DIRECTORY user/Nft/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY user/Sites/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY user/Symbol/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
-    install(DIRECTORY user/Tokens2/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
+    install(DIRECTORY user/Tokens/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
 endif()
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS on)

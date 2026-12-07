@@ -114,7 +114,7 @@ C++ results (4.0 MB of text). Without them `cargo test` could compare nothing.
 The owner may prefer to generate them; `tools/pack.py` and the `live_*` tests
 with `PSINODE_ADMISSION_RECORD=1` rebuild everything.
 
-**`external/psio` is a symlink** to `/Users/dlarimer/psibase-tokens2/external/psio`
+**`external/psio` is a symlink** to `/Users/dlarimer/psibase-tokens/external/psio`
 (the pinned commit) in this worktree. The `rust/` workspace does not load
 without `external/psio/rust/psio`, which CMake normally fetches. It is
 untracked and must not be committed.
@@ -445,7 +445,7 @@ In addition:
 - The options table and the host function tables equal the C++ ones
   (`live_tables`), and `vmVersion` 0, 1, 2, 255 and the all-ceilings
   configuration agree on a minimal service.
-- 89 of the 119 service modules at the top of the tokens2 build are admitted
+- 89 of the 119 service modules at the top of the tokens build are admitted
   under the chain rule; the rest are test modules importing `psibase.*` or
   node-local functions.
 - **No panic**: `recorded_mutations` runs the 209,860 mutations (and

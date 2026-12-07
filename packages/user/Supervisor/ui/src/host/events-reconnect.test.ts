@@ -60,7 +60,7 @@ const setup = () => {
 describe("the event socket made again for a new token", () => {
     it("closes the connection that was told the old token and makes another AT ONCE, which says the new one: no pause, and the state told is `connecting`, never `stale`", () => {
         const s = setup();
-        s.socket.subscribe(1, "tokens2", "{ q }");
+        s.socket.subscribe(1, "tokens", "{ q }");
         s.live(s.made[0]);
         expect(s.states).toEqual([{ status: "connecting" }, { status: "live" }]);
         s.setToken("second");
@@ -78,9 +78,9 @@ describe("the event socket made again for a new token", () => {
 
     it("what was subscribed ends as lost with the reason, and a subscription asked for again IN THE SAME TURN goes with the new connection (it is not swept away with the old ones)", () => {
         const s = setup();
-        s.socket.subscribe(1, "tokens2", "{ q }");
+        s.socket.subscribe(1, "tokens", "{ q }");
         s.live(s.made[0]);
-        s.then.onEnded = (sub) => sub === 1 && s.socket.subscribe(2, "tokens2", "{ q }");
+        s.then.onEnded = (sub) => sub === 1 && s.socket.subscribe(2, "tokens", "{ q }");
         s.socket.reconnect("the sign-in was renewed");
         expect(s.ended).toEqual(["1 lost: the sign-in was renewed"]);
         s.made[1].onopen!({});
@@ -89,7 +89,7 @@ describe("the event socket made again for a new token", () => {
 
     it("is not counted as a failure: the pause after a real drop that follows is the first one's (1 s), not a longer one", () => {
         const s = setup();
-        s.socket.subscribe(1, "tokens2", "{ q }");
+        s.socket.subscribe(1, "tokens", "{ q }");
         s.live(s.made[0]);
         s.socket.reconnect("the sign-in was renewed");
         s.socket.reconnect("the sign-in was renewed");
@@ -101,7 +101,7 @@ describe("the event socket made again for a new token", () => {
 
     it("a connection that has not said who it is yet is left alone (several frames state a token one after the other: ONE new connection, which reads the token when it opens)", () => {
         const s = setup();
-        s.socket.subscribe(1, "tokens2", "{ q }");
+        s.socket.subscribe(1, "tokens", "{ q }");
         s.live(s.made[0]);
         s.setToken("second");
         s.socket.reconnect("the sign-in was renewed");
@@ -114,9 +114,9 @@ describe("the event socket made again for a new token", () => {
 
     it("a real drop tells its subscribers the same way: one that asks again in the same turn is sent on the next connection", () => {
         const s = setup();
-        s.socket.subscribe(1, "tokens2", "{ q }");
+        s.socket.subscribe(1, "tokens", "{ q }");
         s.live(s.made[0]);
-        s.then.onEnded = (sub) => sub === 1 && s.socket.subscribe(2, "tokens2", "{ q }");
+        s.then.onEnded = (sub) => sub === 1 && s.socket.subscribe(2, "tokens", "{ q }");
         s.made[0].onclose!({ code: 1006 });
         expect(s.states.at(-1)?.status).toBe("stale");
         s.timers[0].run();

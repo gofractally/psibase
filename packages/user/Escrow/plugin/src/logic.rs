@@ -41,7 +41,7 @@ pub fn account(name: &str) -> Result<AccountNumber, ErrorType> {
 
 /// An amount a person typed, in the token's smallest unit. May be zero.
 pub fn amount(text: &str, precision: u8) -> Result<u64, ErrorType> {
-    tokens2_core::decimal::parse(text, precision).ok_or_else(|| ErrorType::InvalidAmount(text.trim().to_string()))
+    tokens_core::decimal::parse(text, precision).ok_or_else(|| ErrorType::InvalidAmount(text.trim().to_string()))
 }
 
 /// The same, and not zero.
@@ -200,7 +200,7 @@ pub fn collecting(me: &str, ticket: &Ticket) -> Result<Collecting, ErrorType> {
     }
     Ok(Collecting {
         token: ticket.token_id,
-        amount: tokens2_core::decimal::format(waiting, ticket.precision()?),
+        amount: tokens_core::decimal::format(waiting, ticket.precision()?),
         finish: seller && ticket.open && units(&ticket.held)? == 0,
     })
 }

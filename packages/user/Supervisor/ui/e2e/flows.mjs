@@ -1569,7 +1569,7 @@ await flow("x4-stale-tab-call", async (r) => {
                 // A command, which ends in a transaction: where the tab's frame has not heard of the
                 // switch (as Safari) it is the signing that refuses it. (What it asks for is what a
                 // new account has already: the network's token, accepted. Nothing would change.)
-                const value = await window.lib.account.call("tokens2", "set_token_state", { token: 1, state: "accept" });
+                const value = await window.lib.account.call("tokens", "set_token_state", { token: 1, state: "accept" });
                 return { before, made: true, value: JSON.stringify(value).slice(0, 80) };
             } catch (e) {
                 return { before, name: e.name, code: e.code ?? e.cause?.code, why: e.cause?.message, expected: e.expected, current: e.current, message: e.message, now: window.lib.account.current, told: window.told };

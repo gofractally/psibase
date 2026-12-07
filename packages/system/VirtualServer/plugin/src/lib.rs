@@ -13,7 +13,7 @@ use Exports::{
 };
 
 use bindings::host::accounts as HostAccounts;
-use bindings::tokens2::plugin as TokensPlugin;
+use bindings::tokens::plugin as TokensPlugin;
 use psibase::services::virtual_server::KIND_FUEL;
 use psibase::AccountNumber;
 use psibase_plugin::*;
@@ -192,7 +192,7 @@ impl Billing for VirtualServerPlugin {
         // An account's fuel is its own: told to the pages that show an
         // account what it has, not to any app.
         assert_caller(
-            &["config", "explorer", "tokens2", &host::client::get_receiver()],
+            &["config", "explorer", "tokens", &host::client::get_receiver()],
             "fuel",
         );
         let Some(user) = HostAccounts::api::get_current_user() else {
@@ -213,7 +213,7 @@ impl Billing for VirtualServerPlugin {
 
     fn set_billing_events(events: u8) -> Result<(), Error> {
         assert_caller(
-            &["config", "tokens2", &host::client::get_receiver()],
+            &["config", "tokens", &host::client::get_receiver()],
             "set_billing_events",
         );
         VirtualServer::add_to_tx().set_billing_events(events);

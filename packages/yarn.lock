@@ -2271,9 +2271,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@psibase/tokens2-ui@workspace:user/Tokens2/ui":
+"@psibase/tokens-ui@workspace:user/Tokens/ui":
   version: 0.0.0-use.local
-  resolution: "@psibase/tokens2-ui@workspace:user/Tokens2/ui"
+  resolution: "@psibase/tokens-ui@workspace:user/Tokens/ui"
   dependencies:
     "@tanstack/react-query": "npm:^5.90.6"
     "@types/node": "npm:^22.15.0"

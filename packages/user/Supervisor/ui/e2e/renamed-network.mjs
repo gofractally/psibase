@@ -9,7 +9,7 @@
 //   node renamed-network.mjs <port>
 //
 // Run from a tree that has signin-lib.mjs beside it and
-// ../../../Tokens2/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI).
+// ../../../Tokens/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI).
 import os from "node:os";
 import path from "node:path";
 
@@ -23,10 +23,10 @@ const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).c
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 // The command-line client, pointed at the node under test through its socket.
-//   PSIBASE    the client (default ~/psibase-tokens2-build/rust/release/psibase)
+//   PSIBASE    the client (default ~/psibase-tokens-build/rust/release/psibase)
 //   CHAIN_DIR  the node's directory, which holds its `socket`
-const psibase = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
-const chainDir = process.env.CHAIN_DIR ?? "/tmp/tokens2-chain-c";
+const psibase = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens-build/rust/release/psibase");
+const chainDir = process.env.CHAIN_DIR ?? "/tmp/tokens-chain-c";
 fs.mkdirSync("/tmp/pw-signin", { recursive: true });
 const rename = (name) => {
     const f = "/tmp/pw-signin/rename.json";
@@ -75,7 +75,7 @@ const frontPage = async (page) => {
 // (governance, in a real network): on a network that bills it needs fuel
 // for that, which the script gives it. The helper is beside the wallet's
 // scripts; CHAIN_CLI names it when this one is run from a copy.
-const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens2/ui/e2e/chain-cli.mjs", import.meta.url).href);
+const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
 findCli(port)?.fuel("branding");
 const a = await newAccount("A", A);
 console.log(`ok   ${A} signs up`);

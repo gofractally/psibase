@@ -62,7 +62,7 @@ const C = process.argv[5] ?? `fc${rand()}1`;
 // The app the visitor is on their way to, and the network's wallet (which
 // is entered as whoever is signed in, without asking).
 const app = process.env.APP ?? "exchange";
-const wallet = process.env.WALLET ?? "tokens2";
+const wallet = process.env.WALLET ?? "tokens";
 // The network's host name: each test network has its own (PSIBASE_HOST).
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;

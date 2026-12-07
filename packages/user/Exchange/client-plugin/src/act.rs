@@ -31,9 +31,9 @@ pub struct OneBalance {
 }
 
 // The wallet's plugin's methods this one calls, declared here so that
-// this crate needs only their shapes (tokens2-client-api has them).
+// this crate needs only their shapes (tokens-client-api has them).
 interface! {
-    pub trait Wallet = "tokens2" {
+    pub trait Wallet = "tokens" {
         fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
         fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
         fn balance_of_user(token: u32) -> OneBalance;
@@ -73,7 +73,7 @@ pub async fn gate(kind: &str, market: Option<&crate::api::Market>, token: Option
 
 fn wallet() -> wallet::Proxy<Remote> {
     // (A decision of the user's may be awaited: no limit of this plugin's.)
-    wallet::Proxy(Remote::new("tokens2").timeout(0))
+    wallet::Proxy(Remote::new("tokens").timeout(0))
 }
 
 fn receipt(applied: host::Applied) -> Receipt {

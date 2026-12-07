@@ -290,9 +290,9 @@ impl AccountsGuest for ConfigPlugin {
 }
 
 impl Tokens for ConfigPlugin {
-    fn get_token(token_id: u32) -> Result<Option<tokens2::plugin::types::TokenInfo>, Error> {
+    fn get_token(token_id: u32) -> Result<Option<tokens::plugin::types::TokenInfo>, Error> {
         assert_caller_self();
-        tokens2::plugin::queries::token(token_id)
+        tokens::plugin::queries::token(token_id)
     }
 }
 

@@ -1,0 +1,11 @@
+[package]
+name = "tokens-client-api"
+description = "The interface of the token wallet's client plugin: its methods, its events and their records. What a view links."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

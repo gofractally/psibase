@@ -83,51 +83,51 @@ describe("what is sealed for a frame", () => {
     it("opens in the frame that made the request, with the same purpose and context", async () => {
         const frame = await newRequestKey();
         const request = decodeRequest(encodeRequest({ ...frame, shared: false }))!;
-        const sealed = await sealFor(request, "grant", "tokens2", text("the grant"));
+        const sealed = await sealFor(request, "grant", "tokens", text("the grant"));
         expect(sealed.message).toMatch(/^[A-Za-z0-9_-]+$/);
         expect(sealed.key).toMatch(/^[A-Za-z0-9_-]+$/);
         expect(sealed.key.length).toBeLessThanOrEqual(2048);
-        expect(read(await openWith(frame.privateKey, request, "grant", "tokens2", sealed))).toBe("the grant");
+        expect(read(await openWith(frame.privateKey, request, "grant", "tokens", sealed))).toBe("the grant");
     });
     it("FORGED REQUEST: sealed to a public half made by somebody else, the frame's own key opens nothing; and the forger, who has the private half, has no sealed key to open", async () => {
         const frame = await newRequestKey();
         const forger = await newRequestKey();
         const forged = decodeRequest(encodeRequest({ ...forger, shared: false }))!;
-        const sealed = await sealFor(forged, "grant", "tokens2", text("the grant"));
+        const sealed = await sealFor(forged, "grant", "tokens", text("the grant"));
         // The frame under the app's page: its key is not the one this was sealed to.
         const own = decodeRequest(encodeRequest({ ...frame, shared: false }))!;
-        await expect(openWith(frame.privateKey, own, "grant", "tokens2", sealed)).rejects.toThrow();
-        await expect(openWith(frame.privateKey, forged, "grant", "tokens2", sealed)).rejects.toThrow();
+        await expect(openWith(frame.privateKey, own, "grant", "tokens", sealed)).rejects.toThrow();
+        await expect(openWith(frame.privateKey, forged, "grant", "tokens", sealed)).rejects.toThrow();
         // The forger holds the message and the private half. Without the sealed key (which only a
         // request of the vault's own code can take from the node) the message does not open:
         // any other key value fails.
-        await expect(openWith(forger.privateKey, forged, "grant", "tokens2", { message: sealed.message, key: sealed.message })).rejects.toThrow();
-        const other = await sealFor(forged, "grant", "tokens2", text("another"));
-        await expect(openWith(forger.privateKey, forged, "grant", "tokens2", { message: sealed.message, key: other.key })).rejects.toThrow();
+        await expect(openWith(forger.privateKey, forged, "grant", "tokens", { message: sealed.message, key: sealed.message })).rejects.toThrow();
+        const other = await sealFor(forged, "grant", "tokens", text("another"));
+        await expect(openWith(forger.privateKey, forged, "grant", "tokens", { message: sealed.message, key: other.key })).rejects.toThrow();
     });
     it("does not open for another app, another purpose, another nonce, or once a bit of the message or of the key is changed", async () => {
         const frame = await newRequestKey();
         const request = decodeRequest(encodeRequest({ ...frame, shared: false }))!;
-        const sealed = await sealFor(request, "grant", "tokens2", text("the grant"));
+        const sealed = await sealFor(request, "grant", "tokens", text("the grant"));
         await expect(openWith(frame.privateKey, request, "grant", "evil", sealed)).rejects.toThrow();
-        await expect(openWith(frame.privateKey, request, "passkey", "tokens2", sealed)).rejects.toThrow();
+        await expect(openWith(frame.privateKey, request, "passkey", "tokens", sealed)).rejects.toThrow();
         const nonce = request.nonce.slice();
         nonce[0] ^= 1;
-        await expect(openWith(frame.privateKey, { ...request, nonce }, "grant", "tokens2", sealed)).rejects.toThrow();
+        await expect(openWith(frame.privateKey, { ...request, nonce }, "grant", "tokens", sealed)).rejects.toThrow();
         const flip = (value: string, at: number) => {
             const b = fromB64Url(value);
             b[at] ^= 1;
             return toB64Url(b);
         };
-        await expect(openWith(frame.privateKey, request, "grant", "tokens2", { ...sealed, message: flip(sealed.message, 20) })).rejects.toThrow();
-        await expect(openWith(frame.privateKey, request, "grant", "tokens2", { ...sealed, message: flip(sealed.message, 0) })).rejects.toThrow();
-        await expect(openWith(frame.privateKey, request, "grant", "tokens2", { ...sealed, key: flip(sealed.key, 70) })).rejects.toThrow();
+        await expect(openWith(frame.privateKey, request, "grant", "tokens", { ...sealed, message: flip(sealed.message, 20) })).rejects.toThrow();
+        await expect(openWith(frame.privateKey, request, "grant", "tokens", { ...sealed, message: flip(sealed.message, 0) })).rejects.toThrow();
+        await expect(openWith(frame.privateKey, request, "grant", "tokens", { ...sealed, key: flip(sealed.key, 70) })).rejects.toThrow();
     });
     it("is sealed anew each time: the same content twice is two different messages and keys", async () => {
         const frame = await newRequestKey();
         const request = decodeRequest(encodeRequest({ ...frame, shared: false }))!;
-        const a = await sealFor(request, "grant", "tokens2", text("x"));
-        const b = await sealFor(request, "grant", "tokens2", text("x"));
+        const a = await sealFor(request, "grant", "tokens", text("x"));
+        const b = await sealFor(request, "grant", "tokens", text("x"));
         expect(a.message).not.toBe(b.message);
         expect(a.key).not.toBe(b.key);
     });

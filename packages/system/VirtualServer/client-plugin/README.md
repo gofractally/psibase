@@ -8,7 +8,7 @@ service for a client that runs client plugins (`clpsi` today). See
 |---|---|---|
 | `fuel() -> Fuel` | the app's own view, the landing page | the signed-in user's fuel: whether the network bills, the billing token, the balance, the capacity, the auto-fill threshold (percent; 0: off); and of the balance, the credit with the service and what waits in the fuel escrow (gofractally/psibase#2408) |
 | `statement(count) -> Vec<Charge>` | the app's own view, the landing page | what each of the user's last transactions cost, newest first: the service's billing UI events, which this plugin is sent while it runs (it subscribes to its own service as the user) and writes into a table the host keeps for this device. Not a complete record: what happened while no client was listening is missing (an account that needs one has the service keep it, `set_billing_events(1)`) |
-| `top_up(tx: u64) -> String` | the client's broker only, before a transaction is signed | if billing is on, auto-fill is on and the fuel is below `capacity * threshold / 100`: has the wallet's plugin add a transfer of what is missing (no more than the user has) into the user's fuel (`tokens2.refuel`), and adds this service's `refresh_res`. Answers what was added in words; empty: nothing |
+| `top_up(tx: u64) -> String` | the client's broker only, before a transaction is signed | if billing is on, auto-fill is on and the fuel is below `capacity * threshold / 100`: has the wallet's plugin add a transfer of what is missing (no more than the user has) into the user's fuel (`tokens.refuel`), and adds this service's `refresh_res`. Answers what was added in words; empty: nothing |
 
 The rules are the legacy plugin's (`../plugin`: `auto_fill_gas_tank`,
 `refill_to_capacity`). The billing configuration is read once in five
@@ -59,9 +59,9 @@ unit-tested here against the bytes the service's own test packs.
    line must name its transaction, the event needs the id (32 bytes more on every event),
    or the trial run's hand-off (1) gives the pairing for free.
 3. *Only this service's plugin is told.* The node sends a service's events to subscribers
-   of that service: the wallet (a `tokens2` page) is not sent `vserver`'s. So the wallet's
+   of that service: the wallet (a `tokens` page) is not sent `vserver`'s. So the wallet's
    fuel figure is read from this service when the wallet looks, and is not live
-   (`Tokens2/ui/src/hooks/use-fuel.ts`).
+   (`Tokens/ui/src/hooks/use-fuel.ts`).
 
 **The legacy plugin (`../plugin`, the browser's wasm component) cannot keep a statement at
 all, and nothing was invented for it.** A legacy plugin has no way to see a UI event: no

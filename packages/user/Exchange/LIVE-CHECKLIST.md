@@ -1,11 +1,11 @@
-# Exchange on tokens2: what the pass on a live chain must walk
+# Exchange on tokens: what the pass on a live chain must walk
 
 Nothing here was run on a node: the port was tested in the tester and natively only.
 `rust/clpsi/tests/exchange_test.py`, `e2e/page.mjs`, `e2e/upload.sh` and `packages/deprecated/ExchangeDemo/seed.py`
 were PORTED to the new actions (accept, `transfer` with `flags` and `terms`, the three
 rights given up by `setTokenConf` 0, 1, 2; no NFT) and NOT RUN; expect small faults in
 them first. The wallet's side of the grant (`request_read`, `balances_of_user`,
-`acceptances`, `acceptance` of the tokens2 client plugin, Tokens2/APP-READ-GRANT.md) and
+`acceptances`, `acceptance` of the tokens client plugin, Tokens/APP-READ-GRANT.md) and
 the issuers' terms pages came with claude/token-terms-page-2404 and are in the same tree
 on claude/demo-integration-1205; `client-plugin/src/grant.rs` is written against them,
 tested against a stand-in that answers as the wallet does, and NOT RUN against the
@@ -14,7 +14,7 @@ exchange's page, the exchange asks, is not answered, and holds nothing back (ste
 12 then show nothing): say so.
 
 ## Before anything
-1. The package installs: `psibase install Exchange` on a chain with Tokens2 at
+1. The package installs: `psibase install Exchange` on a chain with Tokens at
    624cfc226 or later. Its dependencies no longer name `Nft`.
 2. `exchange_test.py` on a fresh chain (174 checks on v5). Its seed makes the tokens
    firm and has every account `accept` them. Its checks of a market's `mode` and of
@@ -39,7 +39,7 @@ exchange's page, the exchange asks, is not answered, and holds nothing back (ste
    ticket works; a ticket of a token says "The exchange cannot see whether you accepted
    <TOKEN>'s terms." with the terms' link and a button.
 8. Press it. In the terminal the wallet's own view asks. In a browser the wallet's
-   approval page (`https://tokens2.<network>/approve.html?request=<id>&user=<account>`)
+   approval page (`https://tokens.<network>/approve.html?request=<id>&user=<account>`)
    opens in another tab, names the exchange and what it would read, and the exchange's
    page says to decide there and press the button again. Decline, come back, press the
    button: the line goes for the visit and everything still works. (Reload: the line is

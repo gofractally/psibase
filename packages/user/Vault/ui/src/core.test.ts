@@ -58,7 +58,7 @@ describe("the per-service step", () => {
         const all = [
             V,
             vs,
-            serviceSecret(V, scope, "tokens2"),
+            serviceSecret(V, scope, "tokens"),
             serviceSecret(V, { ...scope, account: "bob" }, "btcwallet"),
             serviceSecret(V, { ...scope, chainId: new Uint8Array(32).fill(8) }, "btcwallet"),
             serviceSecret(new Uint8Array(32).fill(43), scope, "btcwallet"),
@@ -78,10 +78,10 @@ describe("the per-service step", () => {
         expect(bytesToHex(part.settingsKey("btcwallet"))).toBe(bytesToHex(whole.settingsKey("btcwallet")));
         expect(bytesToHex(part.deriveSecret("btcwallet", "s", "l", 32))).toBe(bytesToHex(whole.deriveSecret("btcwallet", "s", "l", 32)));
         const ref = { seed: "bitcoin", suite: "bip39-bip32-k1-v1" as const, path: [0] };
-        expect(() => part.publicKey("tokens2", ref)).toThrow(VaultError);
-        expect(() => part.settingsKey("tokens2")).toThrow(/not kept under this app's pages/);
+        expect(() => part.publicKey("tokens", ref)).toThrow(VaultError);
+        expect(() => part.settingsKey("tokens")).toThrow(/not kept under this app's pages/);
         // (The whole vault makes them: it has V.)
-        expect(whole.publicKey("tokens2", ref)).toHaveLength(33);
+        expect(whole.publicKey("tokens", ref)).toHaveLength(33);
     });
 });
 

@@ -55,7 +55,7 @@
 #include <services/user/Packages.hpp>
 #include <services/user/Sites.hpp>
 #include <services/user/Symbol.hpp>
-#include <services/user/Tokens2.hpp>
+#include <services/user/Tokens.hpp>
 #include <services/user/tokenTypes.hpp>
 
 #include <psio/emit_pssz.hpp>
@@ -465,8 +465,8 @@ namespace
       using SystemService::Transact;
       using UserService::Nft;
       using UserService::Packages;
-      using UserService::Tokens2;
-      using UserService::Tokens2Address;
+      using UserService::Tokens;
+      using UserService::TokensAddress;
       using AuthSigService = SystemService::AuthSig::AuthSig;
       const UserService::PackageMeta meta{"Tokens",
                                           "1.0.0",
@@ -494,15 +494,15 @@ namespace
       // `transfer` holds two addresses (each with an unbounded string), a
       // memo (a bounded string) and bytes; `setOrder` ends in an optional;
       // `nft.mint` in a bounded one.
-      CALL(Tokens2, "tokens2", transfer, 1, Tokens2Address::own(alice), Tokens2Address::own(bob),
+      CALL(Tokens, "tokens", transfer, 1, TokensAddress::own(alice), TokensAddress::own(bob),
            quantity(5), Memo{"thanks"}, std::vector<std::uint8_t>{}, std::uint8_t{0},
            std::uint8_t{0});
-      CALL(Tokens2, "tokens2", transfer, 1, Tokens2Address::held(alice, bob, 16),
-           Tokens2Address{bob, bob, 1, "0123456789abcdef0123456789abcdef"}, quantity(5), Memo{},
+      CALL(Tokens, "tokens", transfer, 1, TokensAddress::held(alice, bob, 16),
+           TokensAddress{bob, bob, 1, "0123456789abcdef0123456789abcdef"}, quantity(5), Memo{},
            std::vector<std::uint8_t>{1, 2, 3}, std::uint8_t{3}, std::uint8_t{0x42});
-      CALL(Tokens2, "tokens2", setOrder, 1, Tokens2Address::held(alice, bob, 16), true,
+      CALL(Tokens, "tokens", setOrder, 1, TokensAddress::held(alice, bob, 16), true,
            std::optional<std::uint8_t>{});
-      CALL(Tokens2, "tokens2", setOrder, 1, Tokens2Address::held(alice, bob, 16), false,
+      CALL(Tokens, "tokens", setOrder, 1, TokensAddress::held(alice, bob, 16), false,
            std::optional<std::uint8_t>{3});
       CALL(Nft, "nft", mint, std::optional<UserService::NID>{});
       CALL(Nft, "nft", mint, std::optional<UserService::NID>{7});
@@ -574,7 +574,7 @@ namespace
       f.interfaceNames<UserService::Nft>("nft");
       f.interfaceNames<SystemService::StagedTxService>("staged-tx");
       f.interfaceNames<UserService::Symbol>("symbol");
-      f.interfaceNames<UserService::Tokens2>("tokens2");
+      f.interfaceNames<UserService::Tokens>("tokens");
       f.interfaceNames<SystemService::VirtualServer>("vserver");
       f.interfaceNames<SystemService::WsAuth>("wsauth");
 

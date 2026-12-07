@@ -132,12 +132,12 @@ mod service {
 
     impl Ticket {
         /// The row of the token service, for those who read the ticket in full.
-        fn row(&self, beneficiary: AccountNumber, kind: u8) -> Option<tokens2::Escrow> {
+        fn row(&self, beneficiary: AccountNumber, kind: u8) -> Option<tokens::Escrow> {
             if !self.full {
                 return None;
             }
-            let address = tokens2::Address { trustee: ESCROW, beneficiary, kind, tag: self.id.clone() };
-            Some(tokens2::Wrapper::call().getEscrow(self.token_id, address))
+            let address = tokens::Address { trustee: ESCROW, beneficiary, kind, tag: self.id.clone() };
+            Some(tokens::Wrapper::call().getEscrow(self.token_id, address))
         }
         fn amount(&self, beneficiary: AccountNumber, kind: u8) -> Option<String> {
             self.row(beneficiary, kind).map(|row| row.amount.value.to_string())
@@ -170,7 +170,7 @@ mod service {
     }
 
     fn token_facts(id: u32) -> Option<TokenFacts> {
-        tokens2::Wrapper::call().getToken(id).map(|t| TokenFacts {
+        tokens::Wrapper::call().getToken(id).map(|t| TokenFacts {
             id,
             precision: t.precision,
             symbol: if t.symbol.value == 0 { String::new() } else { t.symbol.to_string() },
@@ -333,7 +333,7 @@ mod service {
     fn transfers_of(tag: &str, token: Option<u32>, kind: Option<u8>, found: &mut std::collections::BTreeMap<u64, logic::Transfer>) -> async_graphql::Result<()> {
         let mut after = 0;
         loop {
-            let json = r_tokens2::Wrapper::call().eventsOf(ESCROW, token, kind, Some(tag.to_string()), after, 100);
+            let json = r_tokens::Wrapper::call().eventsOf(ESCROW, token, kind, Some(tag.to_string()), after, 100);
             let page = logic::transfers_from_json(&json).map_err(async_graphql::Error::new)?;
             let (count, last) = (page.len(), page.last().map(|t| t.rowid));
             found.extend(page.into_iter().map(|t| (t.rowid, t)));
@@ -535,8 +535,8 @@ mod service {
                     return Ok(WaitingList { rows, more: true });
                 }
                 reads += 1;
-                let after = r_tokens2::HeldKey { token_id: asked.0, beneficiary: n(asked.1), kind: asked.2, tag: tokens2::tag_text(asked.3) };
-                let page = r_tokens2::Wrapper::call().heldBy(ESCROW, Some(after), 20);
+                let after = r_tokens::HeldKey { token_id: asked.0, beneficiary: n(asked.1), kind: asked.2, tag: tokens::tag_text(asked.3) };
+                let page = r_tokens::Wrapper::call().heldBy(ESCROW, Some(after), 20);
                 let read: Vec<logic::Row> = page
                     .rows
                     .iter()

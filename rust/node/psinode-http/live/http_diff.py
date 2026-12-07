@@ -46,7 +46,7 @@ REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
 ROOT = 'psibase.localhost'
 # The token service: the app whose host most cases ask (the raw requests
 # below name its host in full)
-SERVICE = 'tokens2'
+SERVICE = 'tokens'
 EXCLUDED_HEADERS = ('server', 'date')
 
 
@@ -815,10 +815,10 @@ def malformed_cases():
     """Requests at the edges of what an HTTP/1 parser takes: (name, bytes)."""
     R = ROOT.encode()
     return [
-        ('bad chunk size', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n' % ROOT.encode()),
-        ('two Content-Length fields', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na' % ROOT.encode()),
-        ('Content-Length and chunked', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n' % ROOT.encode()),
-        ('negative Content-Length', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: -1\r\n\r\n' % ROOT.encode()),
+        ('bad chunk size', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n' % ROOT.encode()),
+        ('two Content-Length fields', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na' % ROOT.encode()),
+        ('Content-Length and chunked', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n' % ROOT.encode()),
+        ('negative Content-Length', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: -1\r\n\r\n' % ROOT.encode()),
         ('HTTP/2.0', b'GET / HTTP/2.0\r\nHost: %s\r\n\r\n' % ROOT.encode()),
         ('HTTP/0.9', b'GET /\r\n\r\n'),
         ('bare LF line ends', b'GET /native/admin/status HTTP/1.1\nHost: x-admin.%s\n\n' % ROOT.encode()),
@@ -828,17 +828,17 @@ def malformed_cases():
         ('an obsolete folded field', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nX-A: a\r\n b\r\n\r\n' % ROOT.encode()),
         ('binary garbage', b'\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03' + b'\x00' * 64 + b'\r\n\r\n'),
         ('a control byte in the target', b'GET /a\x01b HTTP/1.1\r\nHost: %s\r\n\r\n' % ROOT.encode()),
-        ('a high byte in the target', b'GET /a\xffb HTTP/1.1\r\nHost: tokens2.%s\r\n\r\n' % ROOT.encode()),
+        ('a high byte in the target', b'GET /a\xffb HTTP/1.1\r\nHost: tokens.%s\r\n\r\n' % ROOT.encode()),
         ('a lower-case method', b'get /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % ROOT.encode()),
         ('an empty line before the request', b'\r\nGET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % ROOT.encode()),
-        ('Content-Length repeated with other values', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab' % R),
-        ('Content-Length as a list of equal values', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nContent-Length: 14, 14\r\n\r\n{ __typename }' % R),
-        ('Content-Length as a list of unequal values', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 14, 15\r\n\r\n{ __typename }' % R),
-        ('Content-Length with a plus sign', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: +14\r\n\r\n{ __typename }' % R),
-        ('Content-Length in hexadecimal', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 0xe\r\n\r\n{ __typename }' % R),
-        ('Content-Length beyond 64 bits', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 99999999999999999999999\r\n\r\n' % R),
-        ('empty Content-Length', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length:\r\n\r\n' % R),
-        ('a body on a GET', b'GET /common/thisservice HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 3\r\n\r\nabc' % R),
+        ('Content-Length repeated with other values', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab' % R),
+        ('Content-Length as a list of equal values', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nContent-Length: 14, 14\r\n\r\n{ __typename }' % R),
+        ('Content-Length as a list of unequal values', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 14, 15\r\n\r\n{ __typename }' % R),
+        ('Content-Length with a plus sign', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: +14\r\n\r\n{ __typename }' % R),
+        ('Content-Length in hexadecimal', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 0xe\r\n\r\n{ __typename }' % R),
+        ('Content-Length beyond 64 bits', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 99999999999999999999999\r\n\r\n' % R),
+        ('empty Content-Length', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length:\r\n\r\n' % R),
+        ('a body on a GET', b'GET /common/thisservice HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 3\r\n\r\nabc' % R),
         ('a fold with a tab, twice', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nX-A: a \r\n\t b\r\n   c\r\n\r\n' % R),
         ('a folded Host', b'GET /native/admin/status HTTP/1.1\r\nHost:\r\n x-admin.%s\r\n\r\n' % R),
         ('a fold right after the request line', b'GET /native/admin/status HTTP/1.1\r\n Host: x-admin.%s\r\n\r\n' % R),
@@ -850,8 +850,8 @@ def malformed_cases():
         ('a tab in a field value', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nX-A: a\tb\r\n\r\n' % R),
         ('a NUL in a field value', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nX-A: a\x00b\r\n\r\n' % R),
         ('a bare CR in a field value', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nX-A: a\rb\r\n\r\n' % R),
-        ('two Host fields', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nHost: tokens2.%s\r\n\r\n' % (R, R)),
-        ('DEL in the target', b'GET /a\x7fb HTTP/1.1\r\nHost: tokens2.%s\r\n\r\n' % R),
+        ('two Host fields', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nHost: tokens.%s\r\n\r\n' % (R, R)),
+        ('DEL in the target', b'GET /a\x7fb HTTP/1.1\r\nHost: tokens.%s\r\n\r\n' % R),
         ('a tab in the request line', b'GET\t/native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % R),
         ('a space after the version', b'GET /native/admin/status HTTP/1.1 \r\nHost: x-admin.%s\r\n\r\n' % R),
         ('HTTP/1.2', b'GET /native/admin/status HTTP/1.2\r\nHost: x-admin.%s\r\n\r\n' % R),
@@ -860,14 +860,14 @@ def malformed_cases():
         ('a method with a bad character', b'G(T /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % R),
         ('a method of 300 letters', b'G' * 300 + b' /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % R),
         ('an empty target', b'GET  HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % R),
-        ('chunked in upper case, with an extension and a trailer', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: CHUNKED\r\n\r\nE;x=y\r\n{ __typename }\r\n0\r\nX-T: v\r\n\r\n' % R),
-        ('gzip, chunked', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: gzip, chunked\r\n\r\ne\r\n{ __typename }\r\n0\r\n\r\n' % R),
-        ('chunked, gzip', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked, gzip\r\n\r\ne\r\n{ __typename }\r\n0\r\n\r\n' % R),
-        ('Transfer-Encoding: identity with a length', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: identity\r\nContent-Length: 14\r\n\r\n{ __typename }' % R),
-        ('a chunk size with a space', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\ne \r\n{ __typename }\r\n0\r\n\r\n' % R),
-        ('a chunk size of 17 digits', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\n0000000000000000e\r\n{ __typename }\r\n0\r\n\r\n' % R),
-        ('a chunk ended by LF', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\ne\n{ __typename }\n0\n\n' % R),
-        ('Expect: 100-continue', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nExpect: 100-continue\r\nContent-Length: 14\r\n\r\n{ __typename }' % R),
+        ('chunked in upper case, with an extension and a trailer', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: CHUNKED\r\n\r\nE;x=y\r\n{ __typename }\r\n0\r\nX-T: v\r\n\r\n' % R),
+        ('gzip, chunked', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: gzip, chunked\r\n\r\ne\r\n{ __typename }\r\n0\r\n\r\n' % R),
+        ('chunked, gzip', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked, gzip\r\n\r\ne\r\n{ __typename }\r\n0\r\n\r\n' % R),
+        ('Transfer-Encoding: identity with a length', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: identity\r\nContent-Length: 14\r\n\r\n{ __typename }' % R),
+        ('a chunk size with a space', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\ne \r\n{ __typename }\r\n0\r\n\r\n' % R),
+        ('a chunk size of 17 digits', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\n0000000000000000e\r\n{ __typename }\r\n0\r\n\r\n' % R),
+        ('a chunk ended by LF', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\ne\n{ __typename }\n0\n\n' % R),
+        ('Expect: 100-continue', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nExpect: 100-continue\r\nContent-Length: 14\r\n\r\n{ __typename }' % R),
         ('truncated head, then close', b'GET /native/admin/status HTTP/1.1\r\nHost: x-adm'),
     ]
 
@@ -897,17 +897,17 @@ def limits(cpp_sock, rust_sock, results, measurements):
     # The body limit: declared sizes around 20 MiB. Only the head is sent
     # for the refused one; the accepted one is sent whole.
     limit = 20 * 1024 * 1024
-    over = ('POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nContent-Length: %d\r\n\r\n'
+    over = ('POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nContent-Length: %d\r\n\r\n'
             % (ROOT, limit + 1)).encode()
     compare('Content-Length one over the body limit (head only)', over, {'section': 'limits'}, cpp_sock, rust_sock, results)
-    exact = ('POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nContent-Length: %d\r\n\r\n'
+    exact = ('POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nContent-Length: %d\r\n\r\n'
              % (ROOT, limit)).encode() + b'{ __typename }' + b' ' * (limit - 14)
     compare('a body of exactly the limit', exact, {'section': 'limits'}, cpp_sock, rust_sock, results, timeout=90)
     chunk = b'10000\r\n' + b' ' * 65536 + b'\r\n'
-    chunked_over = ('POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\n'
+    chunked_over = ('POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\n'
                     'Transfer-Encoding: chunked\r\n\r\n' % ROOT).encode() + chunk * (limit // 65536 + 1) + b'0\r\n\r\n'
     compare('a chunked body over the limit', chunked_over, {'section': 'limits'}, cpp_sock, rust_sock, results, timeout=90)
-    chunked_ok = ('POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\n'
+    chunked_ok = ('POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\n'
                   'Transfer-Encoding: chunked\r\n\r\ne\r\n{ __typename }\r\n0\r\n\r\n' % ROOT).encode()
     compare('a chunked body', chunked_ok, {'section': 'limits'}, cpp_sock, rust_sock, results)
     for name, raw in malformed_cases():
@@ -989,7 +989,7 @@ def timeouts(cpp_sock, rust_sock, measurements):
     for name, first in [
         ('a connection that sends nothing', b''),
         ('a head that stops in the middle', b'GET /native/admin/status HTTP/1.1\r\nHost: x-adm'),
-        ('a body that stops in the middle', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 100\r\n\r\nabc' % ROOT.encode()),
+        ('a body that stops in the middle', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 100\r\n\r\nabc' % ROOT.encode()),
         ('idle after a reply (keep-alive)', request('GET', '/native/admin/status', 'x-admin.' + ROOT)),
     ]:
         for which, sock in (('cpp', cpp_sock), ('rust', rust_sock)):

@@ -1,6 +1,6 @@
 # Building an app
 
-This guide describes the one pattern a psibase app follows, from chain state to the screen. It is written from the packages that follow it most closely: `packages/user/Escrow` (all Rust), `packages/user/Tokens2` (Rust service with a C++ header), and `packages/user/Invite` (C++ service with a Rust plugin). Read those beside this guide.
+This guide describes the one pattern a psibase app follows, from chain state to the screen. It is written from the packages that follow it most closely: `packages/user/Escrow` (all Rust), `packages/user/Tokens` (Rust service with a C++ header), and `packages/user/Invite` (C++ service with a Rust plugin). Read those beside this guide.
 
 > **Status: draft for review** ([#2286](https://github.com/gofractally/psibase/issues/2286)). Where practice in the tree is split, this guide picks one side; the choices are listed in [Choices this guide makes](#choices-this-guide-makes) and await confirmation.
 
@@ -204,7 +204,7 @@ mod service {
 
 - **GraphQL, not REST.** One `Query` object; `serve_graphiql` gives a browsable schema at `/graphiql`.
 - **Lists are connections** with `first`, `last`, `before`, `after`. Use `TableQuery::subindex` to list by a key prefix.
-- **Private data:** `user` is the account the request's session token names, or nothing. A query that returns one user's private data refuses unless `self.user == Some(asked_about)`. See `Tokens2/query-service/src/lib.rs` (`check_user_auth`), which also only honours `user` on its own host.
+- **Private data:** `user` is the account the request's session token names, or nothing. A query that returns one user's private data refuses unless `self.user == Some(asked_about)`. See `Tokens/query-service/src/lib.rs` (`check_user_auth`), which also only honours `user` on its own host.
 - **A query costs the node that serves it.** Keep each one bounded: an index lookup or a page, never a scan.
 
 ## 3. The plugin
@@ -320,7 +320,7 @@ pub enum ErrorType {
 
 **What a plugin cannot do.** Wait for the user, hold a connection open, run in the background, or call the browser's own APIs. A plugin that needs a decision from the user calls `host:prompt`; the call is abandoned, the user is shown the prompt, and the UI repeats the action afterwards.
 
-**Tests.** Keep logic that does not touch the host in plain functions and test them natively with `#[cfg(test)]` (see `Tokens2/plugin/src/logic.rs`).
+**Tests.** Keep logic that does not touch the host in plain functions and test them natively with `#[cfg(test)]` (see `Tokens/plugin/src/logic.rs`).
 
 `plugin/Cargo.toml` needs `crate-type = ["cdylib"]`, `[package.metadata.component] package = "myapp:plugin"`, `target.world = "impl"`, the mapping `"host:types/types" = "psibase_plugin::types"`, and a `target.dependencies` entry for each plugin it imports. Copy `Escrow/plugin/Cargo.toml`. The generated `src/bindings.rs` is committed.
 
@@ -367,18 +367,18 @@ const { mutate: create } = usePluginFunctionMutation(myapp.api.create, {
 ```
 
 - **A write resolves when the transaction is final.** Then invalidate the queries it affects. There is no notification from the node; see [Known limits](call-flows.md#known-limits).
-- **Do not `fetch` another service.** The site's content-security policy allows only the app's own address (plus `profiles` and `tokens2` for images and public metadata), and such a request would carry no user anyway.
+- **Do not `fetch` another service.** The site's content-security policy allows only the app's own address (plus `profiles` and `tokens` for images and public metadata), and such a request would carry no user anyway.
 - **No secrets in the UI.** Keys and session tokens live in the supervisor. The page never sees them.
 
 ## Using another app's data
 
 Suppose your app needs the user's token balances.
 
-1. Add the other plugin to `impl.wit` (`include tokens2:plugin/imports;`) and to `target.dependencies` in the plugin's `Cargo.toml`.
-2. Call it from **your plugin**: `tokens2::plugin::helpers::get_user_balances()` (the signed-in user's own balances).
+1. Add the other plugin to `impl.wit` (`include tokens:plugin/imports;`) and to `target.dependencies` in the plugin's `Cargo.toml`.
+2. Call it from **your plugin**: `tokens::plugin::helpers::get_user_balances()` (the signed-in user's own balances).
 3. Return what your UI needs from your own plugin function, as a typed record.
 
-The tokens2 plugin decides whether your app may have the answer. Its function is `authorized(High, whitelist = [...])`, so the first time, the user is asked whether your app may do this; the call is abandoned and the user repeats the action after approving. Design the screen so that repeating is natural.
+The tokens plugin decides whether your app may have the answer. Its function is `authorized(High, whitelist = [...])`, so the first time, the user is asked whether your app may do this; the call is abandoned and the user repeats the action after approving. Design the screen so that repeating is natural.
 
 When you write the function another app will call, you are deciding what that app learns. Return the least that serves the purpose: one balance, not the list; yes or no, not the amount. That decision lives in your plugin, not in your service, and no chain state records it.
 
@@ -448,7 +448,7 @@ Practice in the tree is not uniform. This guide teaches one side of each of thes
 
 | Topic | This guide | Also found in the tree |
 |---|---|---|
-| Plugin style | `psibase_plugin`: `TrustConfig`, `#[authorized]`, `add_to_tx()` (Escrow, Tokens2, Explorer, Invite) | `define_trust!` with `add_action_to_transaction` (most older plugins, and the package template) |
+| Plugin style | `psibase_plugin`: `TrustConfig`, `#[authorized]`, `add_to_tx()` (Escrow, Tokens, Explorer, Invite) | `define_trust!` with `add_action_to_transaction` (most older plugins, and the package template) |
 | UI to plugin | Typed descriptors and `usePluginFunctionMutation` | `supervisor.functionCall` with names as strings |
 | UI reads | Through the app's own plugin | Direct `fetch` to a service's `/graphql` |
 | Where HTTP is served | A `<service>+1` GraphQL query service | The service's own account (Branding, Identity, Chainmail, VirtualServer); REST endpoints |

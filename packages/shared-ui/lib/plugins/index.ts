@@ -7,11 +7,11 @@ import { callPluginFunction } from "./lib/call-plugin-function";
 import { Plugin as Packages } from "./packages";
 import { Plugin as Profiles } from "./profiles";
 import { Plugin as Symbol } from "./symbol";
-import { Plugin as Tokens2 } from "./tokens2";
+import { Plugin as Tokens } from "./tokens";
 
 const config = new Config("config");
 const packages = new Packages("packages");
-const tokens2 = new Tokens2("tokens2");
+const tokens = new Tokens("tokens");
 const profiles = new Profiles("profiles");
 const symbol = new Symbol("symbol");
 
@@ -28,7 +28,7 @@ const vserver = new AuthorizedGraphqlPlugin("vserver");
 export {
     config,
     packages,
-    tokens2,
+    tokens,
     profiles,
     symbol,
     vserver,

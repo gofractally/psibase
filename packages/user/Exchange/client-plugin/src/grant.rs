@@ -21,8 +21,8 @@
 //! carries a balance, a token known only through the grant, or an
 //! acceptance.
 //!
-//! The wallet's side is the tokens2 client plugin's read grant
-//! (`packages/user/Tokens2/APP-READ-GRANT.md`): `request_read`,
+//! The wallet's side is the tokens client plugin's read grant
+//! (`packages/user/Tokens/APP-READ-GRANT.md`): `request_read`,
 //! `balances_of_user(page)`, `acceptances(page)`, `acceptance(token)`.
 //! This module is the one place its names and shapes are written:
 //! - the two lists are connections, read here page by page to their end
@@ -67,7 +67,7 @@ pub struct TokenState {
 }
 
 interface! {
-    pub trait Reader = "tokens2" {
+    pub trait Reader = "tokens" {
         /// Asks the user, in the wallet's own view, to let the calling
         /// app read their balances and acceptances: `granted` or `refused`
         /// once they decided; until then the failure `needs-user`.
@@ -119,7 +119,7 @@ thread_local! {
 }
 
 fn wallet() -> reader::Proxy<Remote> {
-    reader::Proxy(Remote::new("tokens2"))
+    reader::Proxy(Remote::new("tokens"))
 }
 
 fn not_granted(error: &Error) -> bool {
@@ -239,7 +239,7 @@ pub async fn ask() -> Result<Access> {
     }
     state();
     // (The user's decision may be awaited: no limit of this plugin's.)
-    let next = match reader::Proxy(Remote::new("tokens2").timeout(0)).request_read().await {
+    let next = match reader::Proxy(Remote::new("tokens").timeout(0)).request_read().await {
         Ok(answer) if answer == GRANTED => State::Unknown,
         Ok(_) => State::Refused,
         Err(undecided) if undecided.kind() == kind::NEEDS_USER => return Err(undecided),

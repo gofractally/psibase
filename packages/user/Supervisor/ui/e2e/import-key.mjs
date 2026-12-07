@@ -9,7 +9,7 @@
 //   node import-key.mjs <port>
 //
 // Run from a tree that has signin-lib.mjs beside it and
-// ../../../Tokens2/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI): the
+// ../../../Tokens/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI): the
 // accounts are made and funded from the command line.
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -19,7 +19,7 @@ import path from "node:path";
 
 import { S, SIGN_IN, T, app, carryOn, check, done, notice, person, port, prompts, rand, record, root, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
 
-const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens2/ui/e2e/chain-cli.mjs", import.meta.url).href);
+const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
 const cli = findCli(port);
 if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
 
@@ -48,7 +48,7 @@ const toWif = (pair) => {
 /** Pushes an ordinary action as `name` with a key file; says whether the chain took it. */
 const signsFromFile = (name, file) => {
     const actions = path.join(dir, `${name}-action.json`);
-    fs.writeFileSync(actions, JSON.stringify([{ sender: name, service: "tokens2", method: "getBalance", data: { token_id: cli.networkToken() || 1, account: name } }]));
+    fs.writeFileSync(actions, JSON.stringify([{ sender: name, service: "tokens", method: "getBalance", data: { token_id: cli.networkToken() || 1, account: name } }]));
     try {
         cli.run(["push", "-s", file, actions]);
         return true;

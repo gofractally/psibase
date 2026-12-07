@@ -22,8 +22,8 @@ fn side(levels: &[(u64, u64)], more: bool) -> String {
     format!(r#"{{"edges":[{}],"pageInfo":{{"hasNextPage":{more},"hasPreviousPage":false}}}}"#, edges.join(","))
 }
 
-/// THE STAND-IN FOR THE WALLET'S PLUGIN, answering as the tokens2 client
-/// plugin's read grant does (Tokens2/APP-READ-GRANT.md): what it answers
+/// THE STAND-IN FOR THE WALLET'S PLUGIN, answering as the tokens client
+/// plugin's read grant does (Tokens/APP-READ-GRANT.md): what it answers
 /// this plugin about the signed-in user. `grant`: `off` (it does not know
 /// the questions: every test that says nothing), `none` (no grant: every
 /// read fails `not-granted: …`), `granted`. `on_request`: what
@@ -54,7 +54,7 @@ fn wallet(set: impl FnOnce(&mut Wallet)) {
 /// What the wallet answers a read made without the grant, and
 /// `request_read` before the user decided: its own words.
 const NOT_GRANTED: &str = "not-granted: you have not let exchange read your balances and accepted tokens: it asks with request_read";
-const NEEDS_USER: &str = "needs-user: tokens2 tokens2-17: exchange asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens2";
+const NEEDS_USER: &str = "needs-user: tokens tokens-17: exchange asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens";
 
 /// One page of a list of the wallet's, as a connection: the cursor of a
 /// row is its place in the list.
@@ -131,7 +131,7 @@ fn sent() -> Vec<Envelope> {
     loop {
         let mut asked = false;
         for e in broker::sent() {
-            if e.to == "tokens2" && e.in_reply_to.is_none() {
+            if e.to == "tokens" && e.in_reply_to.is_none() {
                 wallet_answers(&e);
                 asked = true;
             } else {
@@ -442,7 +442,7 @@ fn what_another_app_is_answered_says_nothing_of_the_user() {
     let nothing_of_hers = || exchange_client_plugin::own::OWN.with(|o| *o.borrow_mut() = Default::default());
     // A sell stop of one unit (far below a lot) at `ticks`: sendable only where it joins a stop she has.
     let probe = |ticks: u64| psio::to_pssz(&(api::Draft { kind: "stop".into(), market: 7, side: false, ticks, amount: "0.00000001".into(), ..Default::default() },));
-    let others = ["shop", "shop/view", "tokens2", "homepage/view"];
+    let others = ["shop", "shop/view", "tokens", "homepage/view"];
 
     // What another app is answered when she has NO stop anywhere: the reference.
     start("alice");
@@ -503,14 +503,14 @@ fn what_another_app_is_answered_says_nothing_of_the_user() {
 #[test]
 fn the_escrow_types_are_named_for_any_caller() {
     start("alice");
-    for (n, from) in ["tokens2", "tokens2/view", "shop", VIEW].into_iter().enumerate() {
+    for (n, from) in ["tokens", "tokens/view", "shop", VIEW].into_iter().enumerate() {
         let kinds: Vec<api::AccountKind> = asked_by(from, 30 + n as u64, "account_kinds", psio::to_pssz(&()));
         assert_eq!(kinds.iter().map(|k| (k.kind, k.name.as_str(), k.users)).collect::<Vec<_>>(), [(16, "Trading balance", true), (17, "A book's funds", false)]);
         assert!(kinds[1].about.contains("Never a user's"));
     }
     // Nobody signed in: the same (it says nothing of anybody).
     start("");
-    let kinds: Vec<api::AccountKind> = asked_by("tokens2", 40, "account_kinds", psio::to_pssz(&()));
+    let kinds: Vec<api::AccountKind> = asked_by("tokens", 40, "account_kinds", psio::to_pssz(&()));
     assert_eq!(kinds.len(), 2);
     assert!(sent().is_empty(), "nothing is asked of the node for it");
 }
@@ -554,7 +554,7 @@ fn a_users_history_is_pages_read_from_the_node_and_a_new_row_comes_whole_by_its_
     let out = ask(1, "history", psio::to_pssz(&(0u64, Page::first(10))));
     assert!(reply_to::<Connection<api::HistoryRow>>(&out, 1).unwrap_err().starts_with("not-signed-in"));
     start("alice");
-    for (n, from) in ["shop", "tokens2", "tokens2/view"].into_iter().enumerate() {
+    for (n, from) in ["shop", "tokens", "tokens/view"].into_iter().enumerate() {
         broker::request(plugin, from, 2 + n as u64, "history", psio::to_pssz(&(0u64, Page::first(10))));
         assert!(reply_to::<Connection<api::HistoryRow>>(&sent(), 2 + n as u64).unwrap_err().contains("own view"));
     }
@@ -983,7 +983,7 @@ fn the_wallets_lists_are_read_to_their_end_and_an_undecided_request_is_the_views
     assert_eq!(reply_to::<api::Access>(&ask(1, "access", psio::to_pssz(&())), 1).unwrap().state, "none");
     let out = ask(2, "grant", psio::to_pssz(&()));
     let undecided = reply_to::<api::Access>(&out, 2).unwrap_err();
-    assert!(undecided.starts_with("needs-user: tokens2 tokens2-17: "), "{undecided}");
+    assert!(undecided.starts_with("needs-user: tokens tokens-17: "), "{undecided}");
     assert!(!events_of(&out).contains(&"access_changed"), "nothing changed: {out:?}");
     // Still not granted, and still to be asked for: not "refused", not "off".
     let access: api::Access = reply_to(&ask(3, "access", psio::to_pssz(&())), 3).unwrap();

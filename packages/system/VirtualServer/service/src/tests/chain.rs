@@ -7,7 +7,7 @@ use psibase::{
         credentials,
         invite::{self, InvPayload},
         token_types::{Decimal, Quantity},
-        tokens2::Address,
+        tokens::Address,
         virtual_server::{fees_address, fuel_address},
     },
     *,
@@ -21,7 +21,7 @@ use crate::tables::capacity_limit_pricing::Curve;
 use super::utils::{fmt_mb, fmt_num, fmt_sys};
 
 use super::helpers::{
-    FEES, Tokens2, assert_error, buy_fuel, check_balance, credit_of, credit_row, escrow_balance,
+    FEES, Tokens, assert_error, buy_fuel, check_balance, credit_of, credit_row, escrow_balance,
     fees_held, own_balance, enable_billing as setup_enable_billing, initial_setup, send,
     system_writes,
 };
@@ -292,7 +292,7 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
 
     // Fuel cannot be taken back out by its owner, nor by whoever paid it in.
     assert_error(
-        Tokens2::push_from(&chain, PRODUCER_ACCOUNT).transfer(
+        Tokens::push_from(&chain, PRODUCER_ACCOUNT).transfer(
             token,
             fuel_address(PRODUCER_ACCOUNT, None),
             Address::own(PRODUCER_ACCOUNT),
@@ -489,7 +489,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
 
     // The receiver takes part of what was paid, then the rest. Nobody else can.
     let withdraw = |who: AccountNumber, amount: u64| {
-        Tokens2::push_from(&chain, who).transfer(
+        Tokens::push_from(&chain, who).transfer(
             token,
             fees_address(FEES),
             Address::own(who),
@@ -508,8 +508,8 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
 
     // A receiver that turns the token away is paid all the same: what its
     // trustee puts in an escrow lands whatever its state.
-    Tokens2::push_from(&chain, FEES)
-        .setState(token, psibase::services::tokens2::STATE_REJECT)
+    Tokens::push_from(&chain, FEES)
+        .setState(token, psibase::services::tokens::STATE_REJECT)
         .get()?;
     assert_error(send(&chain, token, alice, FEES, 1), "");
     Wrapper::push_from(&chain, alice).pay_fees().get()?;
@@ -539,7 +539,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
 
     let games = fuel_address(alice, Some("games"));
     let top_up = |amount: u64| {
-        Tokens2::push_from(&chain, PRODUCER_ACCOUNT)
+        Tokens::push_from(&chain, PRODUCER_ACCOUNT)
             .transfer(
                 token,
                 Address::own(PRODUCER_ACCOUNT),
@@ -691,7 +691,7 @@ fn resources_bought_in_a_transaction_pay_for_the_rest_of_it(
         let memo: psibase::Memo = "".into();
         let mut actions = Vec::new();
         if with_purchase {
-            actions.push(Tokens2::pack_from(alice).transfer(
+            actions.push(Tokens::pack_from(alice).transfer(
                 token,
                 Address::own(alice),
                 fuel_address(alice, None),
@@ -704,7 +704,7 @@ fn resources_bought_in_a_transaction_pay_for_the_rest_of_it(
             actions.push(Wrapper::pack_from(alice).refresh_res());
         }
         for _ in 0..TRANSFERS {
-            actions.push(Tokens2::pack_from(alice).transfer(
+            actions.push(Tokens::pack_from(alice).transfer(
                 token,
                 Address::own(alice),
                 Address::own(bob),
@@ -774,7 +774,7 @@ fn named_reserves(chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(games.tag.len(), 32);
     assert_ne!(games.tag, fuel_address(alice, Some("other")).tag);
     // Anybody pays into it.
-    Tokens2::push_from(&chain, PRODUCER_ACCOUNT)
+    Tokens::push_from(&chain, PRODUCER_ACCOUNT)
         .transfer(
             token,
             Address::own(PRODUCER_ACCOUNT),
@@ -951,7 +951,7 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
     invite::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
         .openDeposits()
         .get()?;
-    Tokens2::push_from(&chain, PRODUCER_ACCOUNT)
+    Tokens::push_from(&chain, PRODUCER_ACCOUNT)
         .transfer(
             token,
             Address::own(PRODUCER_ACCOUNT),
@@ -1069,7 +1069,7 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(chain: psibase:
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     chain.finish_block();
     let proven = |flags: u8| {
-        Tokens2::push_from(&chain, alice).transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], flags, 0)
+        Tokens::push_from(&chain, alice).transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], flags, 0)
     };
     // Without a merkle event, and with one (flag 1), twice in one block
     // and again in the next.
@@ -1105,7 +1105,7 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(chain: psibase:
 /// refusing a transfer, not a cancellation.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    use psibase::services::tokens2::{PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL};
+    use psibase::services::tokens::{PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL};
     let token = initial_setup(&chain)?;
     Wrapper::push(&chain).init().get()?;
     chain.finish_block();
@@ -1122,23 +1122,23 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: ps
         (&[0, 1], "the billing token must be uncancellable"),
         (&[], "the billing token must be unrecallable"),
     ] {
-        let other = Tokens2::push_from(&chain, issuer).create(precision(), 1_000_000u64.into()).get()?;
+        let other = Tokens::push_from(&chain, issuer).create(precision(), 1_000_000u64.into()).get()?;
         for setting in given_up {
-            Tokens2::push_from(&chain, issuer).setTokenConf(other, *setting, true).get()?;
+            Tokens::push_from(&chain, issuer).setTokenConf(other, *setting, true).get()?;
         }
         let said = refused(other);
         assert!(said.contains(says), "a token with only {given_up:?} given up: {said}");
     }
     // A token that may be proxied (which keeps all three rights: the
     // token service lets it give none of them up) is refused as proxied.
-    let proxied = Tokens2::push_from(&chain, issuer)
+    let proxied = Tokens::push_from(&chain, issuer)
         .createWith(precision(), 1_000_000u64.into(), TOKEN_ISSUER_SEES_ALL, PROXY_TRANSFER)
         .get()?;
     let said = refused(proxied);
     assert!(said.contains("the billing token must not be proxied"), "{said}");
     // Having given the proxy right up, and then the three rights, it is
     // a token like the first: nothing is left of what it could do.
-    Tokens2::push_from(&chain, issuer).giveUpProxy(proxied, PROXY_TRANSFER).get()?;
+    Tokens::push_from(&chain, issuer).giveUpProxy(proxied, PROXY_TRANSFER).get()?;
     assert!(refused(proxied).contains("the billing token must be unrecallable"));
     // A token that does not exist; an account that does not; a sender
     // that is not this service.
@@ -1155,7 +1155,7 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: ps
     chain.finish_block();
     // The issuer can freeze nothing: not this service's balance, not a
     // payer's fuel, not a payer's balance. Nor take from any of them.
-    let issuer_as = Tokens2::push_from(&chain, issuer);
+    let issuer_as = Tokens::push_from(&chain, issuer);
     for address in [Address::own(Wrapper::SERVICE), fuel_address(alice, None), Address::own(alice)] {
         assert_error(issuer_as.freeze(token, address.clone(), true), "token is unfreezable");
         assert_error(
@@ -1166,7 +1166,7 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: ps
     // Nobody else freezes anything either, and a payer cannot take its
     // fuel out or put a hold on settlement.
     for other in [alice, bob, PRODUCER_ACCOUNT] {
-        assert_error(Tokens2::push_from(&chain, other).freeze(token, Address::own(Wrapper::SERVICE), true), "only the token's owner");
+        assert_error(Tokens::push_from(&chain, other).freeze(token, Address::own(Wrapper::SERVICE), true), "only the token's owner");
     }
     // And settlement goes on.
     send(&chain, token, alice, bob, 1).get()?;
@@ -1190,7 +1190,7 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     chain.finish_block();
     let fuel = fuel_address(alice, None);
-    Tokens2::push_from(&chain, alice).setOrder(token, fuel.clone(), true, None).get()?;
+    Tokens::push_from(&chain, alice).setOrder(token, fuel.clone(), true, None).get()?;
     // More is bought for her, and she has it taken: the transfer that takes
     // it is proven.
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 500_0000).get()?;
@@ -1208,10 +1208,10 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -
     send(&chain, token, alice, bob, 1).get()?;
     // A named reserve, with the order on it too.
     let games = fuel_address(alice, Some("games"));
-    Tokens2::push_from(&chain, alice)
+    Tokens::push_from(&chain, alice)
         .transfer(token, Address::own(alice), games.clone(), 500_0000u64.into(), "".into(), vec![], 0, 0)
         .get()?;
-    Tokens2::push_from(&chain, alice).setOrder(token, games.clone(), true, None).get()?;
+    Tokens::push_from(&chain, alice).setOrder(token, games.clone(), true, None).get()?;
     let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
     billed.get()?;
     assert_eq!(token_calls(&billed.trace), vec!["transfer".to_string()]);
@@ -1247,7 +1247,7 @@ fn whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees(chain: psib
     // Alice's own token, made and paid for with billing on: sixteen
     // funded escrows she holds for bob; then she cancels it, with no days
     // of her own: anybody may sweep at once.
-    let a = Tokens2::push_from(&chain, alice);
+    let a = Tokens::push_from(&chain, alice);
     let doomed = a.create(psibase::services::token_types::Precision::new(0).unwrap(), 1_000_000u64.into()).get()?;
     a.mint(doomed, 1_000u64.into(), "".into()).get()?;
     let row = |kind: u8| Address { trustee: alice, beneficiary: bob, kind, tag: String::new() };
@@ -1271,7 +1271,7 @@ fn whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees(chain: psib
 
     let sweep = |rows: Vec<Address>| {
         let (fuel, disk) = (fuel_of(&chain, sweeper).value, disk_consumed(&chain));
-        Tokens2::push_from(&chain, sweeper).sweep(doomed, rows, vec![], vec![], false).get().unwrap();
+        Tokens::push_from(&chain, sweeper).sweep(doomed, rows, vec![], vec![], false).get().unwrap();
         chain.finish_block();
         (fuel_of(&chain, sweeper).value as i64 - fuel as i64, disk as i64 - disk_consumed(&chain) as i64)
     };

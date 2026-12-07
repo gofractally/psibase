@@ -126,7 +126,7 @@ if(Python_Interpreter_FOUND)
     add_psinode_test(test_ui_events)
     add_psinode_test(test_call_limits)
     set_tests_properties(psinode_test_call_limits PROPERTIES PROCESSORS 2)
-    add_psinode_test(test_tokens2_live)
+    add_psinode_test(test_tokens_live)
     add_psinode_test(test_timer)
     add_psinode_test(test_usage)
     # Database health (gofractally/psibase#2396): the recorder, a range and

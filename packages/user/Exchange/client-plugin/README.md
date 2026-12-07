@@ -122,7 +122,7 @@ What it does NOT have, and why:
   them as its proceeds;
 - whose loan a liquidation closed: told when the borrower claims;
 - deposits and withdrawals: they are the user's own transfers in the token
-  ledger (`tokens2`), of which the exchange is not told. They are in the
+  ledger (`tokens`), of which the exchange is not told. They are in the
   wallet's history of that account ("this account in your wallet").
 
 A row that arrives by its event has no cursor (the stream does not carry a

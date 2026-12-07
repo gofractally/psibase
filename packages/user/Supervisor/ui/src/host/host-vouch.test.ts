@@ -65,51 +65,51 @@ describe("the host's record of a standing permission", () => {
     });
     it("is written when the granting service's plugin says so on a call from a page of that service", async () => {
         const h = made();
-        h.page("tokens2", 7);
-        const id = h.call("vouch", { app: "tokens2", origin: "tokens2", root: 7 }, { service: "tokens2", app: "shop" });
+        h.page("tokens", 7);
+        const id = h.call("vouch", { app: "tokens", origin: "tokens", root: 7 }, { service: "tokens", app: "shop" });
         expect((await h.answerTo(id))?.method).toBe("ok");
-        expect(h.vouches.all()).toEqual([JSON.stringify(["c0ffee", "alice", "tokens2", "shop"])]);
+        expect(h.vouches.all()).toEqual([JSON.stringify(["c0ffee", "alice", "tokens", "shop"])]);
         // Said again: nothing changes.
-        h.call("vouch", { app: "tokens2", origin: "tokens2", root: 7 }, { service: "tokens2", app: "shop" });
+        h.call("vouch", { app: "tokens", origin: "tokens", root: 7 }, { service: "tokens", app: "shop" });
         await turns();
         expect(h.vouches.all()).toHaveLength(1);
     });
     it("is NOT written: no page's call at the root, the call no longer open, a page of another app, a service that is not the caller's, nobody signed in", async () => {
         const h = made();
         h.page("shop", 7);
-        h.page("tokens2", 8);
+        h.page("tokens", 8);
         const refused = [
-            h.call("vouch", { app: "tokens2", origin: "tokens2", root: 0 }, { service: "tokens2", app: "shop" }),
-            h.call("vouch", { app: "tokens2", origin: "tokens2", root: 99 }, { service: "tokens2", app: "shop" }),
-            // The broker says the chain started at tokens2, and the host knows the page that made that call is shop's.
-            h.call("vouch", { app: "tokens2", origin: "tokens2", root: 7 }, { service: "tokens2", app: "shop" }),
-            h.call("vouch", { app: "tokens2", origin: "shop", root: 7 }, { service: "tokens2", app: "shop" }),
+            h.call("vouch", { app: "tokens", origin: "tokens", root: 0 }, { service: "tokens", app: "shop" }),
+            h.call("vouch", { app: "tokens", origin: "tokens", root: 99 }, { service: "tokens", app: "shop" }),
+            // The broker says the chain started at tokens, and the host knows the page that made that call is shop's.
+            h.call("vouch", { app: "tokens", origin: "tokens", root: 7 }, { service: "tokens", app: "shop" }),
+            h.call("vouch", { app: "tokens", origin: "shop", root: 7 }, { service: "tokens", app: "shop" }),
             // The record names another service than the plugin that says it.
-            h.call("vouch", { app: "symbol", origin: "tokens2", root: 8 }, { service: "tokens2", app: "shop" }),
-            h.call("vouch", { app: "tokens2", origin: "tokens2", root: 8 }, { service: "tokens2", app: "Not/An App" }),
+            h.call("vouch", { app: "symbol", origin: "tokens", root: 8 }, { service: "tokens", app: "shop" }),
+            h.call("vouch", { app: "tokens", origin: "tokens", root: 8 }, { service: "tokens", app: "Not/An App" }),
         ];
         for (const id of refused) expect((await h.answerTo(id))?.method, String(id)).toBe("error");
         expect(h.vouches.all()).toEqual([]);
         const nobody = made("");
-        nobody.page("tokens2", 7);
-        const id = nobody.call("vouch", { app: "tokens2", origin: "tokens2", root: 7 }, { service: "tokens2", app: "shop" });
+        nobody.page("tokens", 7);
+        const id = nobody.call("vouch", { app: "tokens", origin: "tokens", root: 7 }, { service: "tokens", app: "shop" });
         expect((await nobody.answerTo(id))?.method).toBe("error");
         expect(nobody.vouches.all()).toEqual([]);
     });
     it("is removed when the plugin says none remains, on any chain or none, and again", async () => {
         const h = made();
-        h.page("tokens2", 7);
-        h.call("vouch", { app: "tokens2", origin: "tokens2", root: 7 }, { service: "tokens2", app: "shop" });
-        h.call("vouch", { app: "tokens2", origin: "tokens2", root: 7 }, { service: "tokens2", app: "market" });
+        h.page("tokens", 7);
+        h.call("vouch", { app: "tokens", origin: "tokens", root: 7 }, { service: "tokens", app: "shop" });
+        h.call("vouch", { app: "tokens", origin: "tokens", root: 7 }, { service: "tokens", app: "market" });
         await turns();
         // While serving shop's page (the permission was used up), with no page at all.
-        const id = h.call("unvouch", { app: "tokens2", origin: "shop", root: 0 }, { service: "tokens2", app: "shop" });
+        const id = h.call("unvouch", { app: "tokens", origin: "shop", root: 0 }, { service: "tokens", app: "shop" });
         expect((await h.answerTo(id))?.method).toBe("ok");
-        expect(h.vouches.all()).toEqual([JSON.stringify(["c0ffee", "alice", "tokens2", "market"])]);
-        const again = h.call("unvouch", { app: "tokens2", origin: "tokens2", root: 0 }, { service: "tokens2", app: "shop" });
+        expect(h.vouches.all()).toEqual([JSON.stringify(["c0ffee", "alice", "tokens", "market"])]);
+        const again = h.call("unvouch", { app: "tokens", origin: "tokens", root: 0 }, { service: "tokens", app: "shop" });
         expect((await h.answerTo(again))?.method).toBe("ok");
-        // Another plugin cannot take tokens2's back.
-        const other = h.call("unvouch", { app: "symbol", origin: "symbol", root: 0 }, { service: "tokens2", app: "market" });
+        // Another plugin cannot take tokens's back.
+        const other = h.call("unvouch", { app: "symbol", origin: "symbol", root: 0 }, { service: "tokens", app: "market" });
         expect((await h.answerTo(other))?.method).toBe("error");
         expect(h.vouches.all()).toHaveLength(1);
     });
@@ -131,12 +131,12 @@ describe("a transaction the broker hands the host", () => {
         const h = made();
         h.page("shop", 7);
         const cases: [number, RegExp][] = [
-            [submit(h, { app: "shop", origin: "shop", root: 7 }, ["shop", "tokens2"]), /another service is not signed for a page of shop unasked/],
-            [submit(h, { app: "tokens2", origin: "shop", root: 7 }, ["tokens2"], { confirm: true }), /declined/],
-            [submit(h, { app: "tokens2", origin: "shop", root: 7 }, ["tokens2"], { under: "tokens2" }), /holds no standing permission/],
-            [submit(h, { app: "tokens2", origin: "shop", root: 7 }, ["tokens2"], { under: "tokens2", confirm: true }), /not both/],
+            [submit(h, { app: "shop", origin: "shop", root: 7 }, ["shop", "tokens"]), /another service is not signed for a page of shop unasked/],
+            [submit(h, { app: "tokens", origin: "shop", root: 7 }, ["tokens"], { confirm: true }), /declined/],
+            [submit(h, { app: "tokens", origin: "shop", root: 7 }, ["tokens"], { under: "tokens" }), /holds no standing permission/],
+            [submit(h, { app: "tokens", origin: "shop", root: 7 }, ["tokens"], { under: "tokens", confirm: true }), /not both/],
             [submit(h, { app: "shop", origin: "shop", root: 0 }, ["shop"]), /no page asked/],
-            [submit(h, { app: "shop", origin: "shop", root: 7 }, ["tokens2", "shop"], { fuel: 1 }), /not what the host obtained|exactly 2 actions/],
+            [submit(h, { app: "shop", origin: "shop", root: 7 }, ["tokens", "shop"], { fuel: 1 }), /not what the host obtained|exactly 2 actions/],
         ];
         for (const [id, why] of cases) {
             const answer = await h.answerTo(id);
@@ -147,16 +147,16 @@ describe("a transaction the broker hands the host", () => {
     });
     it("under a standing permission: handed on once the host has recorded the grant, refused again once it is taken back", async () => {
         const h = made();
-        h.page("tokens2", 5);
+        h.page("tokens", 5);
         h.page("shop", 7);
-        const pay = () => submit(h, { app: "tokens2", origin: "shop", root: 7 }, ["tokens2"], { under: "tokens2" });
+        const pay = () => submit(h, { app: "tokens", origin: "shop", root: 7 }, ["tokens"], { under: "tokens" });
         expect((await h.answerTo(pay()))?.method).toBe("error");
-        h.call("vouch", { app: "tokens2", origin: "tokens2", root: 5 }, { service: "tokens2", app: "shop" });
+        h.call("vouch", { app: "tokens", origin: "tokens", root: 5 }, { service: "tokens", app: "shop" });
         await turns();
         expect((await h.answerTo(pay()))?.method).toBe("ok");
         expect(h.submitted).toHaveLength(1);
-        expect(h.submitted[0]).toMatchObject({ under: "tokens2", app: "tokens2", origin: "shop" });
-        h.call("unvouch", { app: "tokens2", origin: "tokens2", root: 5 }, { service: "tokens2", app: "shop" });
+        expect(h.submitted[0]).toMatchObject({ under: "tokens", app: "tokens", origin: "shop" });
+        h.call("unvouch", { app: "tokens", origin: "tokens", root: 5 }, { service: "tokens", app: "shop" });
         await turns();
         expect((await h.answerTo(pay()))?.json).toMatch(/holds no standing permission/);
         expect(h.submitted).toHaveLength(1);

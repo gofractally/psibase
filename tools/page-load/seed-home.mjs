@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Gives ONE account something for the home page (www.<root>) to show: two
-// tokens with a balance in the tokens2 service, and one transfer waiting for
+// tokens with a balance in the tokens service, and one transfer waiting for
 // it. Small on purpose (the home page's card lists a few balances; the long
 // history seed-wallet.mjs makes is for the wallet's pages).
 //
-//   node seed-home.mjs [--build ~/psibase-tokens2-build] --chain <the node's directory>
+//   node seed-home.mjs [--build ~/psibase-tokens-build] --chain <the node's directory>
 //        --target https://psibase.localhost:<port> [--user NAME] [--out /tmp/page-load-home-<port>]
 //
 // The account is secured by a key this script generates and keeps in
@@ -32,7 +32,7 @@ if (!opt("target", "")) {
 const target = new URL(opt("target", ""));
 const PORT = target.port || "443";
 const HOST = target.hostname;
-const BUILD = opt("build", path.join(os.homedir(), "psibase-tokens2-build"));
+const BUILD = opt("build", path.join(os.homedir(), "psibase-tokens-build"));
 const CHAIN = opt("chain", "");
 if (!CHAIN) {
     console.error("usage: --chain <the node's directory> is required (there is no default)");
@@ -83,7 +83,7 @@ const push = (actions, sign) => {
     fs.unlinkSync(file);
     return trace;
 };
-const act = (sender, method, data) => ({ sender, service: "tokens2", method, data });
+const act = (sender, method, data) => ({ sender, service: "tokens", method, data });
 
 const gateBefore = curl(gateUrl);
 curl("-X", "PUT", gateUrl, "-H", "Content-Type: application/json", "-d", '{"required":false}', "-o", "/dev/null");

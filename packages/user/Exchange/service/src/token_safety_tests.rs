@@ -2,11 +2,11 @@
 //! holds, and THE RECOURSE RULE on a chain: what everybody in a market
 //! gets when a token's issuer takes from, freezes or cancels what the
 //! exchange holds, or its service refuses a payment. The rules are
-//! `custody.rs` and `ledger.rs`; the reasons, `DESIGN-TOKENS2.md`.
+//! `custody.rs` and `ledger.rs`; the reasons, `DESIGN-TOKENS.md`.
 use super::*;
 use crate::custody::{BOOK_TERMS, KIND_BOOK, KIND_FUNDS, NOT_HELD_CANCELLED, STATE_CANCELLED, STATE_FIRM, STATE_PROXIED};
 use crate::ledger::PAUSED;
-use psibase::services::tokens2::{FROZEN, PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL};
+use psibase::services::tokens::{FROZEN, PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL};
 
 trait Outcome {
     fn trace(&self) -> &psibase::TransactionTrace;
@@ -89,7 +89,7 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
     assert_eq!(own_balance(alice, base), 9_000_000);
     // A deposit that expects other terms than the exchange gives is refused.
     assert!(said(
-        &transfer(alice, base, Address::own(alice), funds_of(alice), 1, FUNDS_TERMS | psibase::services::tokens2::ANYONE_DEPOSITS),
+        &transfer(alice, base, Address::own(alice), funds_of(alice), 1, FUNDS_TERMS | psibase::services::tokens::ANYONE_DEPOSITS),
         "the address's terms are not the terms the depositor expects"
     ));
     // The exchange reads the row as its trustee; a stranger is told nothing.

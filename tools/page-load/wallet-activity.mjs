@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// What the wallet (tokens2) asks the node for AFTER it has loaded: while
+// What the wallet (tokens) asks the node for AFTER it has loaded: while
 // nobody touches it, and for one transfer. Also checks, by querying as the
 // account, what seed-wallet.mjs left.
 //
@@ -43,7 +43,7 @@ const IDLE = Number(opt("idle", 120));
 const COMMIT = opt("commit", "unknown");
 const OUT = opt("out", path.join(HERE, "results"));
 const SHOTS = opt("shots", "/tmp/page-load-activity-shots");
-const ONLY = ["tokens2"];
+const ONLY = ["tokens"];
 const USER = SEED.user;
 const OTHER = SEED.counterparties.automatic[0];
 fs.mkdirSync(SHOTS, { recursive: true });
@@ -182,8 +182,8 @@ const ask = (page, query) =>
 
 // ---------------------------------------------------------------- verify the data set
 const verify = {
-    tokens2: async (page) => {
-        await page.goto(`https://${host("tokens2")}/`);
+    tokens: async (page) => {
+        await page.goto(`https://${host("tokens")}/`);
         // The account's lists as the token service answers them: a page of
         // each (at most 100 rows), and whether there is more behind it.
         // No list has a count; one that says there is more is reported
@@ -239,9 +239,9 @@ const verify = {
 
 // ---------------------------------------------------------------- the wallet
 const WALLET = {
-    tokens2: {
-        title: "tokens2 wallet (tokens2.<root>/)",
-        url: `https://${host("tokens2")}/`,
+    tokens: {
+        title: "tokens wallet (tokens.<root>/)",
+        url: `https://${host("tokens")}/`,
         ready: (page) => page.waitForFunction(() => /Your tokens[\s\S]*?Token #\d+/.test(document.querySelector("main")?.textContent ?? ""), null, { timeout: T }),
         fill: async (page, to) => {
             await page.locator('[data-sidebar="sidebar"]').getByRole("link", { name: "Send", exact: true }).click();
@@ -261,7 +261,7 @@ const WALLET = {
 
 const meta = { target: target.origin, commit: COMMIT, date: new Date().toISOString(), account: USER, sentTo: OTHER, idleSeconds: IDLE, machine: `${os.cpus()[0]?.model}, ${os.cpus().length} cores`, loadAverage1m: +os.loadavg()[0].toFixed(2), browser: "Chromium " + browser.version() };
 const result = { meta, seed: SEED.services, verified: {}, wallets: {} };
-const first = await signIn("tokens2");
+const first = await signIn("tokens");
 console.error(`signed in as ${USER} by key file`);
 for (const [name, fn] of Object.entries(verify)) {
     result.verified[name] = await fn(first.page).catch((e) => ({ error: e.message.split("\n")[0] }));
@@ -302,7 +302,7 @@ if (!flag("verify-only"))
             console.error(`${name} send: toast after ${out.sentAfterMs} ms; ${out.send.http} HTTP in ${out.send.seconds}s (settled ${settled}), ws in ${out.send.wsFramesIn} out ${out.send.wsFramesOut}; ${JSON.stringify(out.send.byRequest).slice(0, 900)}; frames ${JSON.stringify(out.send.byFrame)}`);
             console.error(`${name} filling the form: ${out.fillingTheForm.http} HTTP; ${JSON.stringify(out.fillingTheForm.byRequest).slice(0, 500)}`);
 
-            if (name === "tokens2") {
+            if (name === "tokens") {
                 // History open and untouched in this tab; the transfer is made from a second tab.
                 await page.locator('[data-sidebar="sidebar"]').getByRole("link", { name: "History", exact: true }).click();
                 await page.locator("main ul.divide-y > li").first().waitFor({ timeout: T });
@@ -320,7 +320,7 @@ if (!flag("verify-only"))
                 out.historyRowAfterMs = Date.now() - m.t;
                 await tab.quiet(3000, 20000);
                 out.arrivalOnOpenHistory = { rowsBefore: rows0, rowsAfter: await page.locator("main ul.divide-y > li").count(), ...tab.since(m) };
-                console.error(`tokens2 open History, a transfer made in another tab: rows ${rows0} -> ${out.arrivalOnOpenHistory.rowsAfter} after ${out.historyRowAfterMs} ms; ${out.arrivalOnOpenHistory.http} HTTP ${JSON.stringify(out.arrivalOnOpenHistory.byRequest)}; frames ${JSON.stringify(out.arrivalOnOpenHistory.byFrame)}`);
+                console.error(`tokens open History, a transfer made in another tab: rows ${rows0} -> ${out.arrivalOnOpenHistory.rowsAfter} after ${out.historyRowAfterMs} ms; ${out.arrivalOnOpenHistory.http} HTTP ${JSON.stringify(out.arrivalOnOpenHistory.byRequest)}; frames ${JSON.stringify(out.arrivalOnOpenHistory.byFrame)}`);
                 await sender.page.close();
             }
         } catch (e) {
@@ -337,7 +337,7 @@ const list = (o) => Object.entries(o ?? {}).map(([k, v]) => `${v}× ${k}`).join(
 let md = `# Wallet activity after load: ${meta.target}\n\n- commit \`${COMMIT}\`; ${meta.date}; ${meta.machine}; 1-minute load average ${meta.loadAverage1m}; ${meta.browser}, headless\n- account \`${USER}\` (signed in by importing its key file); transfers go to \`${OTHER}\`\n\n## The data set, as queried\n\n| | tokens held | precisions | waiting for the account | awaiting others | history entries | by kind | counterparties | auto-accept |\n|---|---|---|---|---|---|---|---|---|\n`;
 for (const [name, v] of Object.entries(result.verified))
     md += v.error && !v.history ? `| ${name} | could not be queried: ${v.error} | | | | | | | |\n` : `| ${name} | ${v.balances} | ${v.precisions.join(", ")} | ${v.waitingForAccount} | ${v.awaitingOthers} | ${v.history.entries}${v.error ? ` (stopped: ${v.error})` : ""} | ${list(v.history.byKind)} | ${v.history.counterparties} | ${v.autoAccept} |\n`;
-if (result.verified.tokens2?.history) md += `\ntokens2, the first history page as the plugin asks it (last: 25): ${result.verified.tokens2.history.firstPageBytes} B.\n`;
+if (result.verified.tokens?.history) md += `\ntokens, the first history page as the plugin asks it (last: 25): ${result.verified.tokens.history.firstPageBytes} B.\n`;
 if (Object.keys(result.wallets).length) {
     md += `\n## Idle (${IDLE} s, nobody touching the page)\n\n| Wallet | HTTP requests | per minute | of them preflights | WebSocket frames in / out | per minute | what |\n|---|---|---|---|---|---|---|\n`;
     for (const w of Object.values(result.wallets)) if (w.idle) md += `| ${w.title} | ${w.idle.http} | ${w.idle.httpPerMinute} | ${w.idle.preflights} | ${w.idle.wsFramesIn} / ${w.idle.wsFramesOut} | ${w.idle.wsFramesPerMinute} | ${list(w.idle.byRequest)}; frames: ${list(w.idle.byFrame)}; sockets: ${w.idle.socketsOpen.join(", ") || "none"} |\n`;

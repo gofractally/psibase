@@ -56,7 +56,7 @@
 // fuel app's plugin) are accepted only if they conform to the PINNED
 // SHAPE, checked from the bytes alone:
 //   exactly two actions, in this order, each sent by `u`:
-//     1. tokens2 `transfer(token_id, from, to, amount, memo, data,
+//     1. tokens `transfer(token_id, from, to, amount, memo, data,
 //        flags, terms)` with from = { u, u, kind 0, tag "" } (the user's
 //        own balance), to = { vserver, u, kind 31, tag "" } (the user's
 //        OWN fuel escrow), 0 < amount <= the capacity of the user's own
@@ -228,13 +228,13 @@ export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: str
 
 /** The fuel app and the wallet: the only services a fuel prefix has actions of. */
 export const FUEL_APP = "vserver";
-export const WALLET_APP = "tokens2";
+export const WALLET_APP = "tokens";
 /** The pinned list: (service, method), in the order they lead a transaction. */
 export const FUEL_SHAPE = [
     { service: WALLET_APP, method: "transfer" },
     { service: FUEL_APP, method: "refresh_res" },
 ] as const;
-/** The billing service's own kind for an account's fuel (rust/psibase/src/services/virtual_server.rs, `KIND_FUEL`: tokens2's first free kind, 16, + 15). */
+/** The billing service's own kind for an account's fuel (rust/psibase/src/services/virtual_server.rs, `KIND_FUEL`: tokens's first free kind, 16, + 15). */
 const KIND_FUEL = 31;
 /**
  * The memo of a refill's transfer, exactly: what the resource app's client

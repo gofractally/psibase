@@ -83,7 +83,7 @@ namespace UserService
       /// and the work is every node's, in every block that has such
       /// events. So an index is not free because no one is billed for
       /// it. Measured (roughly, on a loaded machine, in the tester): the
-      /// two indexes of a group over tokens2's activity (addGroupIndex:
+      /// two indexes of a group over tokens's activity (addGroupIndex:
       /// two tuples of four columns and the token) are about 10 us and
       /// 118 to 182 bytes of keys for each movement, on top of the eight
       /// indexes that event had.

@@ -1,12 +1,12 @@
-//! Where the exchange's funds are in the token ledger (`tokens2`), and
+//! Where the exchange's funds are in the token ledger (`tokens`), and
 //! which tokens it holds at all. The design, with its reasons, is
-//! `DESIGN-TOKENS2.md` beside the package.
+//! `DESIGN-TOKENS.md` beside the package.
 //!
 //! Two addresses, both with the exchange as trustee:
 //! - `{exchange, <user>, 16}`: a user's TRADING BALANCE. It opens under the
 //!   exchange's standing offer for kind 16 by the user's own first deposit
 //!   (or by the exchange's first payment of proceeds). The user deposits
-//!   into it and withdraws from it with their own `tokens2.transfer`; every
+//!   into it and withdraws from it with their own `tokens.transfer`; every
 //!   action of the exchange spends from it and pays into it, and nothing
 //!   the exchange pays goes anywhere else.
 //! - `{exchange, exchange, 17, <market>}`: the funds one BOOK has committed
@@ -15,7 +15,7 @@
 //!   tagged with the market's number. It is opened by the exchange's own
 //!   first transfer, which states its terms; nothing is offered for kind 17.
 //!   Only the exchange moves it.
-use psibase::services::tokens2::{
+use psibase::services::tokens::{
     Address, TokenRow, BENEFICIARY_WITHDRAWS, KEEP_ZERO, PROXY_TRANSFER, TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE,
     TOKEN_UNRECALLABLE, TRUSTEE_WITHDRAWS,
 };
@@ -71,7 +71,7 @@ pub fn not_held(token: &TokenRow) -> Option<&'static str> {
 /// FIRM: nobody but the parties of an address can ever change what is at
 /// it. The issuer gave up taking from any address, freezing and
 /// cancelling, and the token may proxy nothing. Each of the four is for
-/// good in `tokens2`, so a token found firm stays firm.
+/// good in `tokens`, so a token found firm stays firm.
 pub fn is_firm(token: &TokenRow) -> bool {
     token.cancelled == 0 && token.may_proxy == 0 && token.flags & FIRM_SETTINGS == FIRM_SETTINGS
 }
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn which_tokens_are_held_and_what_is_kept_of_each() {
-        use psibase::services::tokens2::{PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, TOKEN_ISSUER_SEES_ALL};
+        use psibase::services::tokens::{PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, TOKEN_ISSUER_SEES_ALL};
         // A plain token: held, not firm until all three rights are given up.
         assert_eq!(not_held(&token(0, 0, 0)), None);
         assert_eq!(state_of(Some(&token(0, 0, 0))), 0);

@@ -400,7 +400,7 @@ pub(crate) mod tests {
         assert_eq!((login.method.as_str(), login.from.as_str(), login.to.as_str()), (LOGIN, HOST, "shop/view"));
         assert_eq!(psio::from_pssz::<(String, String, String)>(&login.body).unwrap(), ("alice".to_string(), "shop".to_string(), "c0ffee".to_string()));
         assert_ne!(one.instance(), two.instance(), "each terminal's view is an instance of its own");
-        assert!(views.has(1, "shop") && views.has(2, "shop") && !views.has(3, "shop") && !views.has(1, "tokens2"));
+        assert!(views.has(1, "shop") && views.has(2, "shop") && !views.has(3, "shop") && !views.has(1, "tokens"));
         assert!(!broker.has("shop/view"), "the broker has no view: a reply for a member's address would go to the member");
     }
 
@@ -444,7 +444,7 @@ pub(crate) mod tests {
     fn a_plugins_event_goes_to_every_terminals_view_of_its_app_and_is_also_the_terminals_to_hear() {
         let (mut broker, plugin, mut views, one, two) = two_terminals();
         let other = Fake::default();
-        views.start(1, "tokens2", Box::new(other.clone()), "alice", "c0ffee");
+        views.start(1, "tokens", Box::new(other.clone()), "alice", "c0ffee");
         plugin.will_send(VIEWS, 0, "changed", b"x");
         poke(&mut broker, &mut views, 0);
         let (_, rest) = carry(&mut broker, &mut views);
@@ -494,7 +494,7 @@ pub(crate) mod tests {
     #[test]
     fn what_is_not_a_views_to_ask_is_refused_by_the_broker_in_its_own_words() {
         let (mut broker, _plugin, mut views, one, _two) = two_terminals();
-        one.will_send("tokens2", 5, "balances", b"");
+        one.will_send("tokens", 5, "balances", b"");
         one.will_send("vault", 6, "sign", b"");
         poke(&mut broker, &mut views, 1);
         carry(&mut broker, &mut views);

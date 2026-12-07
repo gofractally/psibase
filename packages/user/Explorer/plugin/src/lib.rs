@@ -20,7 +20,7 @@ use psibase_plugin::{
     trust::{Capabilities, TrustConfig},
     Error,
 };
-use tokens2::plugin::types::{TokenInfo, UserBalance};
+use tokens::plugin::types::{TokenInfo, UserBalance};
 
 fn assert_caller_self() {
     assert_eq!(
@@ -130,12 +130,12 @@ impl Network for ExplorerPlugin {
 impl Tokens for ExplorerPlugin {
     fn get_token(token_id: u32) -> Result<Option<TokenInfo>, Error> {
         assert_caller_self();
-        tokens2::plugin::queries::token(token_id)
+        tokens::plugin::queries::token(token_id)
     }
 
     fn get_user_balances() -> Result<Vec<UserBalance>, Error> {
         assert_caller_self();
-        tokens2::plugin::helpers::get_user_balances()
+        tokens::plugin::helpers::get_user_balances()
     }
 }
 

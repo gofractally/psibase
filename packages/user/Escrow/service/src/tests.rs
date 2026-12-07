@@ -10,7 +10,7 @@ use escrow_core::envelope;
 use escrow_core::{step, KIND_FUNDING, KIND_HELD, KIND_RELEASED, TERMS_HELD};
 use psibase::services::token_types::Precision;
 use psibase::*;
-use tokens2::Address;
+use tokens::Address;
 
 const ESCROW: AccountNumber = Wrapper::SERVICE;
 const T1: &str = "000102030405060708090a0b0c0d0e0f";
@@ -50,7 +50,7 @@ impl Deal<'_> {
     }
     /// What is at an address, asked by one of its parties.
     fn at(&self, asker: AccountNumber, address: Address) -> u64 {
-        tokens2::Wrapper::push_from(self.chain, asker).getEscrow(self.token, address).get().unwrap().amount.value
+        tokens::Wrapper::push_from(self.chain, asker).getEscrow(self.token, address).get().unwrap().amount.value
     }
     fn held(&self, ticket: &str) -> u64 {
         self.at(self.seller, self.addr(ESCROW, self.seller, KIND_HELD, ticket))
@@ -59,11 +59,11 @@ impl Deal<'_> {
         self.at(party, self.addr(ESCROW, party, KIND_RELEASED, ticket))
     }
     fn balance(&self, account: AccountNumber) -> u64 {
-        tokens2::Wrapper::push_from(self.chain, account).getBalance(self.token, account).get().unwrap().value
+        tokens::Wrapper::push_from(self.chain, account).getBalance(self.token, account).get().unwrap().value
     }
     /// The buyer's two actions of an opening.
     fn open(&self, ticket: &str, amount: u64, term: u32) -> Option<String> {
-        tokens2::Wrapper::push_from(self.chain, self.buyer)
+        tokens::Wrapper::push_from(self.chain, self.buyer)
             .transfer(self.token, Address::own(self.buyer), self.funding(ticket), amount.into(), memo("set aside"), vec![], 0, 0)
             .get()
             .unwrap();
@@ -78,7 +78,7 @@ impl Deal<'_> {
     /// A party takes what was released to it into its balance.
     fn collect(&self, party: AccountNumber, ticket: &str) -> u64 {
         let amount = self.released(party, ticket);
-        let t = tokens2::Wrapper::push_from(self.chain, party);
+        let t = tokens::Wrapper::push_from(self.chain, party);
         let _ = t.accept(self.token).trace.error_text();
         t.transfer(self.token, self.addr(ESCROW, party, KIND_RELEASED, ticket), Address::own(party), amount.into(), memo(""), vec![], 0, 0).get().unwrap();
         amount
@@ -100,11 +100,11 @@ fn setup(chain: &Chain) -> Result<Deal<'_>, psibase::Error> {
     for account in [alice, bob, carol, dave, issuer] {
         chain.new_account(account)?;
     }
-    let t = tokens2::Wrapper::push_from(chain, issuer);
+    let t = tokens::Wrapper::push_from(chain, issuer);
     let token = t.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
     t.mint(token, 100_000.into(), memo("")).get()?;
     for account in [alice, dave] {
-        let a = tokens2::Wrapper::push_from(chain, account);
+        let a = tokens::Wrapper::push_from(chain, account);
         a.accept(token).get()?;
         a.setState(token, 1).get()?;
         t.transfer(token, Address::own(issuer), Address::own(account), 10_000.into(), memo(""), vec![], 0, 0).get()?;
@@ -113,7 +113,7 @@ fn setup(chain: &Chain) -> Result<Deal<'_>, psibase::Error> {
     Ok(Deal { ids: Default::default(), chain, token, buyer: alice, seller: bob, agent: carol })
 }
 
-#[psibase::test_case(packages("Tokens2", "Escrow"))]
+#[psibase::test_case(packages("Tokens", "Escrow"))]
 fn a_deal_released_in_parts_collected_and_finished(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let d = setup(&chain)?;
     let (alice, bob, carol, dave) = (d.buyer, d.seller, d.agent, account!("dave"));
@@ -131,9 +131,9 @@ fn a_deal_released_in_parts_collected_and_finished(chain: psibase::Chain) -> Res
 
     // The row is only the escrow's to withdraw: not the seller's, the buyer's, a stranger's.
     let held = d.addr(ESCROW, bob, KIND_HELD, T1);
-    tokens2::Wrapper::push_from(&chain, bob).accept(d.token).get()?;
+    tokens::Wrapper::push_from(&chain, bob).accept(d.token).get()?;
     for who in [bob, alice, dave] {
-        let take = tokens2::Wrapper::push_from(&chain, who).transfer(d.token, held.clone(), Address::own(who), 1.into(), memo(""), vec![], 0, 0);
+        let take = tokens::Wrapper::push_from(&chain, who).transfer(d.token, held.clone(), Address::own(who), 1.into(), memo(""), vec![], 0, 0);
         assert!(take.trace.error_text().is_some(), "{who}");
     }
     // (The same creator, seed and second being refused is held natively: on this
@@ -175,7 +175,7 @@ fn a_deal_released_in_parts_collected_and_finished(chain: psibase::Chain) -> Res
     Ok(())
 }
 
-#[psibase::test_case(packages("Tokens2", "Escrow"))]
+#[psibase::test_case(packages("Tokens", "Escrow"))]
 fn refund_dispute_resolution_settlement_and_the_two_deadlines(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let d = setup(&chain)?;
     let (alice, bob, carol) = (d.buyer, d.seller, d.agent);
@@ -232,7 +232,7 @@ fn refund_dispute_resolution_settlement_and_the_two_deadlines(chain: psibase::Ch
     Ok(())
 }
 
-#[psibase::test_case(packages("Tokens2", "Escrow"))]
+#[psibase::test_case(packages("Tokens", "Escrow"))]
 fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envelope(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let d = setup(&chain)?;
     let (alice, bob, carol) = (d.buyer, d.seller, d.agent);
@@ -247,13 +247,13 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
     // A forgery: the seller deposits into its own released row (which
     // exists: a beneficiary cannot open one) with a well-formed envelope.
     let forged = envelope::pack(&envelope::Envelope { step: step::RELEASE, closed: true, disputed: false, by: alice.value, held: 0, buyer: alice.value, agent: carol.value, expires: 0, data: vec![] });
-    tokens2::Wrapper::push_from(&chain, bob)
+    tokens::Wrapper::push_from(&chain, bob)
         .transfer(d.token, Address::own(bob), d.addr(ESCROW, bob, KIND_RELEASED, T1), 1.into(), memo("forged"), forged, 0, 0)
         .get()?;
     chain.finish_block();
 
     // The seller reads the token service's history of the ticket's rows (it is their beneficiary).
-    let login = chain.login(bob, tokens2::Wrapper::SERVICE)?;
+    let login = chain.login(bob, tokens::Wrapper::SERVICE)?;
     let mut steps = Vec::new();
     let mut all = 0;
     for kind in [KIND_HELD, KIND_RELEASED] {
@@ -261,7 +261,7 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
             "query {{ history(user: \"bob\", tokenId: {}, trustee: \"escrow\", kind: {kind}, tag: \"{t1}\", last: 50) {{ edges {{ node {{ a b c d fromKind toKind amount memo data by }} }} }} }}",
             d.token
         );
-        let reply: serde_json::Value = chain.graphql_auth(tokens2::Wrapper::SERVICE, &query, &login)?;
+        let reply: serde_json::Value = chain.graphql_auth(tokens::Wrapper::SERVICE, &query, &login)?;
         assert!(reply.get("errors").is_none(), "{reply}");
         for edge in reply["data"]["history"]["edges"].as_array().unwrap() {
             let node = &edge["node"];
@@ -336,7 +336,7 @@ fn line(step: &str, by: &str, amount: &str, memo: &str) -> (String, String, Stri
     (step.to_string(), by.to_string(), amount.to_string(), memo.to_string())
 }
 
-#[psibase::test_case(packages("Tokens2", "Escrow"))]
+#[psibase::test_case(packages("Tokens", "Escrow"))]
 fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let d = setup(&chain)?;
     let (alice, bob, carol, dave) = (d.buyer, d.seller, d.agent, account!("dave"));
@@ -415,7 +415,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(chain:
     // well-formed envelope saying the buyer released all and the ticket
     // closed. It is shown as a movement with its memo, never as a step.
     let forged = envelope::pack(&envelope::Envelope { step: step::RELEASE, closed: true, disputed: true, by: alice.value, held: 0, buyer: alice.value, agent: carol.value, expires: 0, data: vec![] });
-    let t2 = tokens2::Wrapper::push_from(&chain, bob);
+    let t2 = tokens::Wrapper::push_from(&chain, bob);
     t2.accept(d.token).get()?;
     t2.transfer(d.token, d.addr(ESCROW, bob, KIND_RELEASED, T1), Address::own(bob), 100.into(), memo("collected"), vec![], 0, 0).get()?;
     t2.transfer(d.token, Address::own(bob), d.addr(ESCROW, bob, KIND_RELEASED, T1), 1.into(), memo("forged"), forged, 0, 0).get()?;
@@ -500,7 +500,7 @@ fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(chain:
     Ok(())
 }
 
-#[psibase::test_case(packages("Tokens2", "Escrow"))]
+#[psibase::test_case(packages("Tokens", "Escrow"))]
 fn a_ticket_never_disputed_stays_closed_to_its_agent_when_it_is_over(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let d = setup(&chain)?;
     let (alice, bob, carol, dave) = (d.buyer, d.seller, d.agent, account!("dave"));

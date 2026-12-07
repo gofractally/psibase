@@ -1,4 +1,4 @@
-//! The first review of the tokens2 port (REVIEW-1), pinned on a chain.
+//! The first review of the tokens port (REVIEW-1), pinned on a chain.
 //!
 //! Each test here ASSERTS WHAT HAPPENS TODAY. Where today's behaviour is a
 //! fault that the owner has still to decide the fix of, the test says so:
@@ -26,7 +26,7 @@ fn market_row(chain: &Chain, market: u64) -> Market {
 /// REVIEW-1 item 1 was: one unit recalled from a book's row refused every
 /// exit that pays both tokens, for good, and so locked the OTHER token of
 /// every such order and stop. It is ended by the recourse rule
-/// (`ledger.rs`; `DESIGN-TOKENS2.md` 5), whose tests are
+/// (`ledger.rs`; `DESIGN-TOKENS.md` 5), whose tests are
 /// `token_safety_tests.rs`. Pinned here in the review's own case: one unit
 /// taken, a partly filled bid.
 #[psibase::test_case(packages("Exchange"))]
@@ -441,7 +441,7 @@ fn review1_item10_a_trade_that_settles_others_positions_moves_only_its_senders_f
     // The order of a transaction's ledger transfers: true = into a book.
     fn directions(trace: &TransactionTrace) -> Vec<bool> {
         fn walk(t: &ActionTrace, out: &mut Vec<bool>) {
-            if t.action.service == psibase::services::tokens2::SERVICE && t.action.method == MethodNumber::from("transfer") {
+            if t.action.service == psibase::services::tokens::SERVICE && t.action.method == MethodNumber::from("transfer") {
                 // (By the memo the exchange gives each of the two.)
                 let has = |words: &[u8]| t.action.rawData.windows(words.len()).any(|w| w == words);
                 assert!(has(b"exchange commitment") != has(b"exchange settlement"));

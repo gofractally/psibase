@@ -75,8 +75,8 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:user/Supervisor/ui"\
     },\
     {\
-      "name": "@psibase/tokens2-ui",\
-      "reference": "workspace:user/Tokens2/ui"\
+      "name": "@psibase/tokens-ui",\
+      "reference": "workspace:user/Tokens/ui"\
     },\
     {\
       "name": "@psibase/vault-ui",\
@@ -107,7 +107,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/plugin-tester-ui", ["workspace:user/CommonApi/common/packages/plugin-tester/ui"]],\
     ["@psibase/profiles-ui", ["workspace:user/Profiles/ui"]],\
     ["@psibase/supervisor-ui", ["workspace:user/Supervisor/ui"]],\
-    ["@psibase/tokens2-ui", ["workspace:user/Tokens2/ui"]],\
+    ["@psibase/tokens-ui", ["workspace:user/Tokens/ui"]],\
     ["@psibase/vault-ui", ["workspace:user/Vault/ui"]],\
     ["@psibase/workshop-ui", ["workspace:user/Workshop/ui"]],\
     ["@psibase/www-ui", ["workspace:user/Www/ui"]],\
@@ -3248,11 +3248,11 @@ const RAW_RUNTIME_STATE =
         "linkType": "SOFT"\
       }]\
     ]],\
-    ["@psibase/tokens2-ui", [\
-      ["workspace:user/Tokens2/ui", {\
-        "packageLocation": "./user/Tokens2/ui/",\
+    ["@psibase/tokens-ui", [\
+      ["workspace:user/Tokens/ui", {\
+        "packageLocation": "./user/Tokens/ui/",\
         "packageDependencies": [\
-          ["@psibase/tokens2-ui", "workspace:user/Tokens2/ui"],\
+          ["@psibase/tokens-ui", "workspace:user/Tokens/ui"],\
           ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
           ["@types/node", "npm:22.19.21"],\
           ["@types/react", "npm:19.2.17"],\

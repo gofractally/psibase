@@ -11,7 +11,7 @@ import { BLOCK_EVENT_SERVICE } from "./socket";
 
 const STORAGE_KEY = "psibase.live-apps.installed.v1:";
 /** What a user who never installed or removed anything has. */
-const DEFAULT_APPS = ["tokens2"];
+const DEFAULT_APPS = ["tokens"];
 /** The node allows a socket 64 subscriptions. */
 const MAX_APPS = 32;
 

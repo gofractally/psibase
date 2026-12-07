@@ -2,7 +2,7 @@ import { PluginInterface } from "@shared/hooks/plugin-function";
 import { Account } from "@shared/lib/schemas/account";
 import { InstalledPackageMeta } from "@shared/lib/schemas/installed-package";
 
-import type { TokenInfo } from "./tokens2";
+import type { TokenInfo } from "./tokens";
 import type { BillingConfig } from "./virtual-server";
 
 export type PackageSource = {

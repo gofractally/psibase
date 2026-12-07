@@ -104,25 +104,25 @@ describe("a plugin that another plugin addressed and that is not started", () =>
         const empty = { error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0 };
         (h.host as unknown as { broker: unknown }).broker = { pluginLoaded: (app: string, added: boolean) => (told.push([app, added]), empty) };
         const call = (from: string, app: string, notification: boolean) =>
-            (h.host as unknown as { hostCall(call: unknown): void }).hostCall({ id: notification ? 0 : 7, from, app, origin: app, root: 0, method: "load_plugin", json: JSON.stringify({ app: "tokens2" }), notification, confirm: false });
+            (h.host as unknown as { hostCall(call: unknown): void }).hostCall({ id: notification ? 0 : 7, from, app, origin: app, root: 0, method: "load_plugin", json: JSON.stringify({ app: "tokens" }), notification, confirm: false });
         return { told, call };
     };
     it("is asked for at the app's own site, as for a page of the app, and the broker is told what came of it", async () => {
         const h = made(["none"]);
         const { told, call } = asked(h);
-        call("host", "tokens2", true);
+        call("host", "tokens", true);
         await turns();
         expect(h.loads()).toBe(1);
-        expect(told).toEqual([["tokens2", false]]);
+        expect(told).toEqual([["tokens", false]]);
         // Could not be asked (the node refused the token): said as not added, and asked again the next time.
         const again = made(["refused", "none"]);
         const second = asked(again);
-        second.call("host", "tokens2", true);
+        second.call("host", "tokens", true);
         await turns();
-        second.call("host", "tokens2", true);
+        second.call("host", "tokens", true);
         await turns();
         expect(again.loads()).toBe(2);
-        expect(second.told).toEqual([["tokens2", false], ["tokens2", false]]);
+        expect(second.told).toEqual([["tokens", false], ["tokens", false]]);
     });
     it("only on the BROKER's own word: a plugin's host call of that name loads nothing, whatever name it carries", async () => {
         const h = made(["none"]);
@@ -140,9 +140,9 @@ describe("a plugin that another plugin addressed and that is not started", () =>
         const h = made(["none"]);
         const { told, call } = asked(h);
         call("host", "x-admin", true);
-        call("host", "tokens2/view", true);
+        call("host", "tokens/view", true);
         await turns();
         expect(h.loads()).toBe(0);
-        expect(told).toEqual([["x-admin", false], ["tokens2/view", false]]);
+        expect(told).toEqual([["x-admin", false], ["tokens/view", false]]);
     });
 });

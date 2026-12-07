@@ -512,7 +512,7 @@ Next: cargo test of all crates + clippy, commit; then `sync_live.py --phase snap
 Live command (from the repository root):
 
     perl -e 'alarm 1500; exec @ARGV' python3 rust/node/psinode/live/sync_live.py \
-      --build /Users/dlarimer/psibase-tokens2-build \
+      --build /Users/dlarimer/psibase-tokens-build \
       --state-dump /tmp/psinode-rs-snap-build/state-dump.wasm \
       --phase snapshot --time-limit 1450 --work /tmp/psinode-rs-snap-runN --keep
 

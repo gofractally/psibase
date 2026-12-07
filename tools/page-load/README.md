@@ -197,7 +197,7 @@ through the same delay:
 |---|---|---|
 | `signup` | the click that starts a sign-up on the first screen of an empty browser (name-first: "Sign up", the name already typed; provider-first: the provider's button) | the home page's first chain content |
 | `login` | the click on "Log in", the name already typed, in a browser that holds nothing of the account but its passkey | the home page's first chain content |
-| `transfer` | the click on "Send" in the tokens2 wallet (`tokens2.<root>/send`, loaded with an empty HTTP cache and gone idle; 1 of the network's token to `--transfer-to`) | the wallet moving to the token's screen, which it does when the plugin's call has returned; then the same again at once (the second transfer) |
+| `transfer` | the click on "Send" in the tokens wallet (`tokens.<root>/send`, loaded with an empty HTTP cache and gone idle; 1 of the network's token to `--transfer-to`) | the wallet moving to the token's screen, which it does when the plugin's call has returned; then the same again at once (the second transfer) |
 | `btcwallet` | the Bitcoin wallet, only where the package is installed: (1) the vault unlocked, HTTP cache empty: navigation; (2) the vault locked: navigation, then the click on "Unlock with your passkey" | (1) the wallet's overview on screen, and its Wasm library in; (2) the card "Unlock your vault", then the overview |
 
 Each is split by where the time went: every top-level document the tab asks
@@ -284,9 +284,9 @@ scripts measure the wallet on an account that holds something:
 ```sh
 # 1. data: one account with 5 tokens (0, 2, 4, 6, 8 decimals), 1000 transfers
 #    (500 sent, 500 received, 5 counterparties) and 3 + 3 waiting transfers, in
-#    `tokens2`. Its header says exactly what it creates. It writes the
+#    `tokens`. Its header says exactly what it creates. It writes the
 #    account's key to /tmp/page-load-seed-<port>/.
-node seed-wallet.mjs --build ~/psibase-tokens2-build --chain /tmp/tokens2-chain --target https://psibase.localhost:8563
+node seed-wallet.mjs --build ~/psibase-tokens-build --chain /tmp/tokens-chain --target https://psibase.localhost:8563
 
 # 2. timed loads (four runs: +150 ms, +40 ms, no delay, +40 ms with an empty
 #    prepared-plugin cache), signed in as that account by importing its key
@@ -298,7 +298,7 @@ node seed-wallet.mjs --build ~/psibase-tokens2-build --chain /tmp/tokens2-chain 
 node wallet-activity.mjs --seed /tmp/page-load-seed-8563/seed.json --commit <commit>
 ```
 
-Pages of `PAGES` for this: `tokens2`, `tokens2-history` (first page of 25
+Pages of `PAGES` for this: `tokens`, `tokens-history` (first page of 25
 and one "Load more") and `www`.
 
 Besides the baseline's columns each run reports, per page: the requests
@@ -320,7 +320,7 @@ compared with. In the results up to 2026-12-06 the sign-in page's destination,
 the signed-out redirect and the `signup` and `login` flows were measured at the
 Homepage app (the host named after the network); they are now measured at
 `www` (the flows end when its status strip says the live view is connected)
-and, for the redirect, at `tokens2`, since `www` is public.
+and, for the redirect, at `tokens`, since `www` is public.
 
 ## Pages that paint a static shell first
 
@@ -332,10 +332,10 @@ the content marker, and the requests that had started before the first paint,
 split into the page's own files and everything else (the supervisor's frame
 and scripts, plugins, queries). `needs` lists other apps the account must have
 entered on the device before the page can show its content (for `www`:
-`tokens2`, whose plugin draws the Tokens card).
+`tokens`, whose plugin draws the Tokens card).
 
 ```sh
-node seed-wallet.mjs --target https://psibase.localhost:8573 --chain /tmp/tokens2-chain-b --transfers 60
+node seed-wallet.mjs --target https://psibase.localhost:8573 --chain /tmp/tokens-chain-b --transfers 60
 node page-load.mjs --target https://psibase.localhost:8573 --pages www --repeats 5 --delay 40 \
     --account <user> --key-file /tmp/page-load-seed-8573/<user>.pem --commit <commit> --tag www-d40
 ```

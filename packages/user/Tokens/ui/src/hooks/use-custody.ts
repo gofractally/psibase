@@ -1,0 +1,36 @@
+import { useQuery } from "@tanstack/react-query";
+
+import QueryKey from "@/lib/query-keys";
+import { zCustody } from "@/lib/schemas";
+
+import { callPluginFunction, tokens } from "@shared/lib/plugins";
+
+/**
+ * Whether `custodian` would take the user's deposit of a token in its
+ * holding of type `kind`, on what terms, and what it holds for them there
+ * now: read from the chain each time the page is opened, and again after
+ * the user moved something (the page asks). Nothing is asked until the
+ * token is known.
+ */
+export const useCustody = (
+    user: string,
+    tokenId: number | undefined,
+    custodian: string,
+    kind: number,
+    enabled = true,
+) =>
+    useQuery({
+        queryKey: QueryKey.custody(user, tokenId, custodian, kind),
+        enabled: enabled && tokenId !== undefined,
+        // What it says is what a transaction is about to be judged by.
+        staleTime: 0,
+        gcTime: 0,
+        queryFn: async () =>
+            zCustody.parse(
+                await callPluginFunction(tokens.queries.custody, [
+                    tokenId!,
+                    custodian,
+                    kind,
+                ]),
+            ),
+    });

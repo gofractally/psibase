@@ -98,8 +98,8 @@ apps cannot be approved yet, and the wallet's plugin is not loaded for
 another app's page, so the page LINKS to the wallet's own page with the
 token and amount, and says so:
 
-    https://tokens2.<root>/deposit?custodian=exchange&kind=16&token=<id>&amount=<decimal>&return=<this page, at the open market>
-    https://tokens2.<root>/withdraw?...
+    https://tokens.<root>/deposit?custodian=exchange&kind=16&token=<id>&amount=<decimal>&return=<this page, at the open market>
+    https://tokens.<root>/withdraw?...
 
 Before sending a user to deposit a token the exchange does not hold yet,
 the page has the exchange take it (`offered` / `offer` of the plugin: the
@@ -116,7 +116,7 @@ market's name one line asks to let the exchange read the user's balances
 (`access` / `grant` of the plugin); with it the list leads with the user's
 markets. What that gives is used by the plugin on the device: the page
 never sees a balance it sends anywhere, and keeps none. The wallet's page (`/deposit`, `/withdraw`:
-Tokens2 `ui/src/pages/custody.tsx`) reads those five parts and nothing else,
+Tokens `ui/src/pages/custody.tsx`) reads those five parts and nothing else,
 says from the chain who will hold the funds and on what terms, and moves
 nothing until the user presses its own button; what was sent to the user and
 still waits to be accepted is not in their balance, and the wallet's page
@@ -220,7 +220,7 @@ command's time from the click to its receipt is printed at the end.
   links to from an account it shows that the exchange holds. It lists the
   trading balances (with what is reserved in the open market, Deposit /
   Withdraw, and "this account in your wallet":
-  `https://tokens2.<root>/token/<id>/exchange/16`) and, below, the history
+  `https://tokens.<root>/token/<id>/exchange/16`) and, below, the history
   (the plugin's `history`; "Load older"; a new row by `history_added`, with
   no read). The build puts the page at `/account/index.html` too (its files
   named from the root), which the site serves for `/account`; no other path

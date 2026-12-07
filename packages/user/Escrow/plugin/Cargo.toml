@@ -10,7 +10,7 @@ publish.workspace = true
 psio.workspace = true
 escrow = { path = "../service/", version = "0.29.0" }
 escrow-core = { path = "../core", version = "0.29.0" }
-tokens2-core = { path = "../../Tokens2/core", version = "0.29.0" }
+tokens-core = { path = "../../Tokens/core", version = "0.29.0" }
 psibase.workspace = true
 psibase_plugin.workspace = true
 serde.workspace = true
@@ -35,4 +35,4 @@ world = "impl"
 "host:types" = { path = "../../Host/plugin/types/wit/world.wit" }
 "host:accounts" = { path = "../../Host/plugin/accounts/wit/world.wit" }
 "transact:plugin" = { path = "../../../system/Transact/plugin/transact/wit/world.wit" }
-"tokens2:plugin" = { path = "../../Tokens2/plugin/wit/world.wit" }
+"tokens:plugin" = { path = "../../Tokens/plugin/wit/world.wit" }

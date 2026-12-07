@@ -9,7 +9,7 @@ publish.workspace = true
 package-name = "Exchange"
 services = ["exchange"]
 [package.metadata.psibase.dependencies]
-Tokens2 = "0.29.0"
+Tokens = "0.29.0"
 HttpServer = "0.29.0"
 Transact = "0.29.0"
 Sites = "0.29.0"

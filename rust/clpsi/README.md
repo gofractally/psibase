@@ -12,12 +12,12 @@ clpsi -a https://psibase.example key import alice.pem --name alice   # into the 
 clpsi -a https://psibase.example login alice                         # the node gives a token; remembered
 clpsi                                                                # the landing page (the app www): sign in, your apps as cards; Enter opens one, F1 comes back
 clpsi apps                                                           # which apps have a client plugin, a terminal view
-clpsi tokens2                                                        # the wallet, full screen
-clpsi describe tokens2                                               # methods, events, tables (from the module's schema)
-clpsi call tokens2 balances '{"page":{"first":10}}'                  # JSON in, JSON out
-clpsi call tokens2 send '{"token":1,"to":"bob","amount":"5","memo":"","require_ack":false}' --yes
-clpsi session tokens2 --yes          # lines on stdin: `call <method> [json]`, `wait <event> [s]`, `events`
-clpsi open tokens2 --headless --size 100x30 --keys 'until:PSI 3 dump'
+clpsi tokens                                                        # the wallet, full screen
+clpsi describe tokens                                               # methods, events, tables (from the module's schema)
+clpsi call tokens balances '{"page":{"first":10}}'                  # JSON in, JSON out
+clpsi call tokens send '{"token":1,"to":"bob","amount":"5","memo":"","require_ack":false}' --yes
+clpsi session tokens --yes          # lines on stdin: `call <method> [json]`, `wait <event> [s]`, `events`
+clpsi open tokens --headless --size 100x30 --keys 'until:PSI 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
 ```
 
@@ -94,7 +94,7 @@ to the RFC's own vectors (Appendix A.3.1) by the unit test `hpke_is_rfc_9180s_by
 ## Build
 
 ```sh
-rust/clpsi/dev-build.sh            # clpsi + the tokens2 modules + the echo test plugin -> /tmp/clpsi-dev
+rust/clpsi/dev-build.sh            # clpsi + the tokens modules + the echo test plugin -> /tmp/clpsi-dev
 ```
 
 (`TARGET` chooses where cargo builds; the tree needs `external/psio`.)
@@ -106,7 +106,7 @@ rust/clpsi/dev-build.sh            # clpsi + the tokens2 modules + the echo test
 cd rust && cargo test -p clpsi -p psibase_client_plugin -p psibase_broker -p psibase_vault    # the screen, the vault's process, the runtime, the broker, the vault
 # Under packages/ a native test NEEDS the host as its target: packages/.cargo/config.toml
 # builds for wasm by default, and without --target the tests are built as wasm and do not run.
-cd packages/user && cargo test -p tokens2-client-plugin -p tokens2-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # the plugin and the view against a scripted host
+cd packages/user && cargo test -p tokens-client-plugin -p tokens-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # the plugin and the view against a scripted host
 cd packages/system/VirtualServer/client-plugin && cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # the fuel plugin's rule (a workspace of its own)
 rust/clpsi/tests/wallet_test.py [--tcp]                    # against a real node; see its header
 rust/clpsi/tests/pty_test.py                               # the interactive terminal in a real pseudo-terminal, against a real node; see its header
@@ -328,7 +328,7 @@ Shown by the OTHER app's own view, not by clpsi: see `host::present` in
 `psibase_client_plugin` and "Asking the user about another app's data" in
 the design. clpsi's part: on the broker's `present` it brings that app's
 view to the front (starting it if need be), tells it which request, and
-turns its title bar to its reserved colour: "tokens2 is asking profiles for
+turns its title bar to its reserved colour: "tokens is asking profiles for
 something of yours. You are now in profiles: it explains, you decide
 there." Keys go to that view. On `dismiss` it goes back to what was in
 front; `F1` leaves undecided. Where no terminal is open (`call`, `session`)
@@ -339,7 +339,7 @@ request waits in the other app.
 
 `clpsi` with no app opens its home screen: the apps that have a terminal
 view (asked of each candidate's site: those named with `--dev`, and
-tokens2, symbol, nft, sites; the chain keeps no list of such apps yet), and
+tokens, symbol, nft, sites; the chain keeps no list of such apps yet), and
 the accounts whose keys the vault holds. An app is opened by its row or
 its number; `F1` comes back to the home screen. Every app that was opened
 stays live behind the one in front: its plugin keeps its tables current,
@@ -423,7 +423,7 @@ the request the opener was serving.
   with the `psibase` library). In the design that is the `transact` and
   `auth-sig` client plugins' work; a plugin can only name actions of its own
   service, so the rule "a plugin adds actions of its own service only" holds.
-- **`host.ask` still carries two decisions about an app's data**: tokens2's
+- **`host.ask` still carries two decisions about an app's data**: tokens'
   `request_permission` and `balances_of_user`. They are to become the same
   redirect to the wallet's own view that profiles uses.
 - **Fuel is refilled only where `vserver` has a client plugin.** Before a
@@ -457,7 +457,7 @@ TARGET=$PWD/build-clpsi rust/clpsi/dev-build.sh /tmp/clpsi-dev          # clpsi,
 # tools/page-load/boot-chain.sh is in ~/.psibase-dev-ca. No display is needed: the pty
 # test makes its own pseudo-terminals. Each boots a chain of its own and ends it.
 export CLPSI=$PWD/build-clpsi/rust/release/clpsi CLPSI_NODE=$NODE \
-       CLPSI_DEV=/tmp/clpsi-dev/tokens2 CLPSI_ECHO=/tmp/clpsi-dev/echo CLPSI_APPS=/tmp/clpsi-dev
+       CLPSI_DEV=/tmp/clpsi-dev/tokens CLPSI_ECHO=/tmp/clpsi-dev/echo CLPSI_APPS=/tmp/clpsi-dev
 CLPSI_PORT=8778 CLPSI_CHAIN=/tmp/clpsi-pty-chain  python3 rust/clpsi/tests/pty_test.py
 CLPSI_PORT=8777 CLPSI_CHAIN=/tmp/clpsi-test-chain python3 rust/clpsi/tests/wallet_test.py --tcp
 CLPSI_PORT=8777 CLPSI_CHAIN=/tmp/clpsi-test-chain CLPSI_PRIVATE=1 python3 rust/clpsi/tests/wallet_test.py --tcp

@@ -101,7 +101,7 @@ export const TicketCard = ({ ticket: t, link = true }: { ticket: Ticket; link?: 
                   toBuyer: formatUnits(t.proposalToBuyer, precision),
               }
             : null;
-    const wallet = walletRowsUrl(siblingUrl(null, "tokens2", null).replace(/\/$/, ""), t.tokenId);
+    const wallet = walletRowsUrl(siblingUrl(null, "tokens", null).replace(/\/$/, ""), t.tokenId);
 
     const send = (s: Step) => {
         const d = escrow.deals;

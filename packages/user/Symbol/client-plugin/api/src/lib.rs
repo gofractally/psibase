@@ -2,7 +2,7 @@
 //! `/client-plugin.wasm`).
 //!
 //! A symbol is a name of 3 to 7 letters that is put on a token. Symbols
-//! are sold by the symbol service for a token of the `tokens2` service, at
+//! are sold by the symbol service for a token of the `tokens` service, at
 //! a price that moves with demand.
 //!
 //! Two kinds of method:
@@ -42,7 +42,7 @@ pub struct Quote {
     /// The price of the moment in the smallest unit of the token
     /// `token_id`, as digits. It moves with demand.
     pub price: String,
-    /// The token of the `tokens2` service symbols are sold for; 0: none.
+    /// The token of the `tokens` service symbols are sold for; 0: none.
     pub token_id: u32,
     /// The symbol service takes payment in that token now.
     pub open: bool,
@@ -80,11 +80,11 @@ interface! {
         /// whose symbol service was started before it kept who holds
         /// which symbol this FAILS with the service's sentence; it is
         /// never an empty list then. NOT for anybody: answered to
-        /// this app's own view, and to the wallet's plugin (`tokens2`)
+        /// this app's own view, and to the wallet's plugin (`tokens`)
         /// on a request the wallet's own view started; any other caller
         /// is refused.
         fn free_symbols(page: Page) -> Connection<FreeSymbol>;
-        /// The symbol on a `tokens2` token, if it has one.
+        /// The symbol on a `tokens` token, if it has one.
         fn assigned(token: u32) -> Option<String>;
 
         // ---- into a transaction handed over by another plugin ----
@@ -97,7 +97,7 @@ interface! {
         /// in the same transaction) on a token the user owns. The symbol
         /// is asked of the service by its key, never looked for in a page
         /// of `free_symbols`: one that only a later page lists is found. NOT for
-        /// anybody: for the wallet's plugin (`tokens2`) on a request the
+        /// anybody: for the wallet's plugin (`tokens`) on a request the
         /// wallet's own view started. Any other caller is refused before
         /// anything is read, in the same words whatever the name, so the
         /// refusal does not say whether the user holds it.

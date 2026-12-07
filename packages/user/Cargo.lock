@@ -447,7 +447,7 @@ dependencies = [
  "psibase_service",
  "psio",
  "serde",
- "tokens2-terms",
+ "tokens-terms",
 ]
 
 [[package]]
@@ -1271,8 +1271,8 @@ dependencies = [
  "serde",
  "serde_json",
  "t2-issuers-pkg",
- "tokens2",
- "tokens2-pkg",
+ "tokens",
+ "tokens-pkg",
 ]
 
 [[package]]
@@ -1280,7 +1280,7 @@ name = "escrow-core"
 version = "0.29.0"
 dependencies = [
  "psio",
- "tokens2-core",
+ "tokens-core",
 ]
 
 [[package]]
@@ -1306,7 +1306,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
- "tokens2-core",
+ "tokens-core",
  "wit-bindgen-rt",
 ]
 
@@ -1397,7 +1397,7 @@ dependencies = [
  "serde",
  "serde_json",
  "t2-hostile",
- "tokens2",
+ "tokens",
 ]
 
 [[package]]
@@ -1485,7 +1485,7 @@ dependencies = [
  "psibase_service",
  "psio",
  "serde",
- "tokens2-terms",
+ "tokens-terms",
 ]
 
 [[package]]
@@ -1665,7 +1665,7 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
- "tokens2-terms",
+ "tokens-terms",
 ]
 
 [[package]]
@@ -3336,10 +3336,10 @@ dependencies = [
  "psibase-user-workspace-hack",
  "psibase_service",
  "psio",
- "r-tokens2",
+ "r-tokens",
  "serde",
  "serde_json",
- "tokens2",
+ "tokens",
 ]
 
 [[package]]
@@ -3469,7 +3469,7 @@ dependencies = [
  "serde-aux",
  "serde_json",
  "symbol",
- "tokens2",
+ "tokens",
 ]
 
 [[package]]
@@ -3480,14 +3480,14 @@ dependencies = [
  "psibase-user-workspace-hack",
  "psibase_service",
  "psio",
- "r-tokens2",
+ "r-tokens",
  "serde",
  "serde_json",
- "tokens2",
+ "tokens",
 ]
 
 [[package]]
-name = "r-tokens2"
+name = "r-tokens"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
@@ -3498,8 +3498,8 @@ dependencies = [
  "serde",
  "serde-aux",
  "serde_json",
- "tokens2",
- "tokens2-core",
+ "tokens",
+ "tokens-core",
 ]
 
 [[package]]
@@ -4323,8 +4323,8 @@ dependencies = [
  "serde",
  "serde_json",
  "symbol-pkg",
- "tokens2",
- "tokens2-pkg",
+ "tokens",
+ "tokens-pkg",
 ]
 
 [[package]]
@@ -4465,7 +4465,7 @@ dependencies = [
  "psibase_service",
  "psio",
  "serde",
- "tokens2-terms",
+ "tokens-terms",
 ]
 
 [[package]]
@@ -4525,7 +4525,7 @@ dependencies = [
  "psibase_service",
  "psio",
  "serde",
- "tokens2-terms",
+ "tokens-terms",
 ]
 
 [[package]]
@@ -4616,7 +4616,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
-name = "tokens2"
+name = "tokens"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
@@ -4627,32 +4627,32 @@ dependencies = [
  "psibase_macros",
  "psibase_service",
  "psio",
- "r-tokens2",
+ "r-tokens",
  "serde",
  "serde_json",
  "t2-allow",
  "t2-approve",
  "t2-hostile",
  "t2-issuers-pkg",
- "tokens2-core",
- "tokens2-pkg",
- "tokens2-terms",
+ "tokens-core",
+ "tokens-pkg",
+ "tokens-terms",
  "wasmparser",
 ]
 
 [[package]]
-name = "tokens2-cli-view"
+name = "tokens-cli-view"
 version = "0.29.0"
 dependencies = [
  "psibase_client_plugin",
  "psio",
  "ratatui",
  "serde_json",
- "tokens2-client-api",
+ "tokens-client-api",
 ]
 
 [[package]]
-name = "tokens2-client-api"
+name = "tokens-client-api"
 version = "0.29.0"
 dependencies = [
  "psibase_client_plugin",
@@ -4660,7 +4660,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tokens2-client-plugin"
+name = "tokens-client-plugin"
 version = "0.29.0"
 dependencies = [
  "profiles-client-api",
@@ -4672,36 +4672,36 @@ dependencies = [
  "sites-client-api",
  "symbol-client-api",
  "thiserror 2.0.18",
- "tokens2",
- "tokens2-client-api",
- "tokens2-core",
- "tokens2-error-enum-shim",
+ "tokens",
+ "tokens-client-api",
+ "tokens-core",
+ "tokens-error-enum-shim",
 ]
 
 [[package]]
-name = "tokens2-core"
+name = "tokens-core"
 version = "0.29.0"
 dependencies = [
  "event-wire",
 ]
 
 [[package]]
-name = "tokens2-error-enum-shim"
+name = "tokens-error-enum-shim"
 version = "0.29.0"
 
 [[package]]
-name = "tokens2-pkg"
+name = "tokens-pkg"
 version = "0.29.0"
 dependencies = [
  "psibase-user-workspace-hack",
- "r-tokens2",
+ "r-tokens",
  "t2-terms",
- "tokens2",
- "tokens2-plugin",
+ "tokens",
+ "tokens-plugin",
 ]
 
 [[package]]
-name = "tokens2-plugin"
+name = "tokens-plugin"
 version = "0.29.0"
 dependencies = [
  "psibase",
@@ -4711,13 +4711,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
- "tokens2",
- "tokens2-core",
+ "tokens",
+ "tokens-core",
  "wit-bindgen-rt",
 ]
 
 [[package]]
-name = "tokens2-terms"
+name = "tokens-terms"
 version = "0.29.0"
 dependencies = [
  "psibase",

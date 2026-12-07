@@ -2,7 +2,7 @@
  * Queries backing the signed-in user's dashboard.
  *
  * Everything is read through the explorer plugin, which forwards queries to the
- * VirtualServer and tokens2 plugins. Those attach the user's credentials, so
+ * VirtualServer and tokens plugins. Those attach the user's credentials, so
  * data only visible to the account that owns it (balances, resource buffer,
  * consumption) is included once the user grants Explorer permission.
  */
@@ -18,7 +18,7 @@ import { Quantity } from "@shared/lib/quantity";
 // ---------------------------------------------------------------------------
 
 export interface BillingConfig {
-    /** ID of the tokens2 token resources are billed in. */
+    /** ID of the tokens token resources are billed in. */
     token: number;
     feeReceiver: string;
     enabled: boolean;
@@ -231,7 +231,7 @@ export const fetchConsumedHistory = async (
 };
 
 // ---------------------------------------------------------------------------
-// Tokens (tokens2, user-authorized)
+// Tokens (tokens, user-authorized)
 // ---------------------------------------------------------------------------
 
 export interface UserTokenBalance {

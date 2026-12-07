@@ -514,12 +514,12 @@ def tour(terminal, what):
     # (A screen is whole when its last row is the one that goes with it:
     # rows are written from the top.)
     def in_wallet(s):
-        return 'KEPT BY' in s.text() and 'Your apps' not in s.text() and s.row(0).startswith(' clpsi  tokens2 │ %s' % name) \
+        return 'KEPT BY' in s.text() and 'Your apps' not in s.text() and s.row(0).startswith(' clpsi  tokens │ %s' % name) \
             and 'Esc back  F1 or ^G home  Ctrl-C leaves' in s.row(s.rows - 1)
 
     def at_home(s):
         return 'Your apps' in s.text() and '▸ 1  Wallet' in s.text() and 'KEPT BY' not in s.text() and s.row(0).startswith(' clpsi  www │ %s' % name) \
-            and 'F1 back to tokens2  Ctrl-C leaves' in s.row(s.rows - 1)
+            and 'F1 back to tokens  Ctrl-C leaves' in s.row(s.rows - 1)
 
     terminal.send(b'\r')
     terminal.until(in_wallet, 'Enter opens the wallet; the last row says the ways back')
@@ -692,7 +692,7 @@ def p4_an_app_that_does_not_open(bob, broker, transcripts):
     private = refused('--private')
     check(private[0] == 1 and private[1] == said, 'a private clpsi says the same words: %s' % (private[1] and private[1][-1][:140]))
     # The next terminal attaches to the process that stayed, and works.
-    terminal = Terminal(bob, 'tokens2')
+    terminal = Terminal(bob, 'tokens')
     terminal.until(lambda s: 'KEPT BY' in s.text() and re.search(r' PSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet, opened by name, after the failure')
     check(broker.pid() == pid and broker.started() == started, 'the next terminal attaches to the same process (pid %d) and its app opens' % pid)
     leaves(terminal, 'that terminal')
@@ -918,7 +918,7 @@ def p9_another_app_asks_for_a_payment(bob, broker, transcripts):
         # the payment. Nothing is typed after that but ONE key.
         terminal.send(b'y')
         terminal.until(lambda s: '@nft asks the wallet to move your tokens' in s.text() and 'a   Approve 1.5000 PSI for @nft' in s.text()
-                       and 'd   Decline' in s.text() and 'You are now in tokens2' in s.row(0) and 'F1 back, undecided' in s.row(s.rows - 1),
+                       and 'd   Decline' in s.text() and 'You are now in tokens' in s.row(0) and 'F1 back, undecided' in s.row(s.rows - 1),
                        'the wallet\'s approval screen, in front by itself, naming the asker on the approve key')
         asked = terminal.screen.text()
         check('Pay     1.5000 PSI' in asked and 'From    your balance (@bob)' in asked and 'To      @prod' in asked and 'Memo    tea' in asked,
@@ -933,13 +933,13 @@ def p9_another_app_asks_for_a_payment(bob, broker, transcripts):
         terminal.send(b'\r')
         terminal.until(lambda s: re.search(r'BOUGHT: paid [0-9a-f]{64}', s.text()) and 'The shop' in s.text() and s.row(0).startswith(' clpsi  nft │ bob') and last(s),
                        'the asker\'s screen, with its transaction')
-        check('tokens2.transfer + nft.mint' in w.log_of(bob), 'the asker\'s screen is back with ONE transaction of both actions: tokens2.transfer + nft.mint')
+        check('tokens.transfer + nft.mint' in w.log_of(bob), 'the asker\'s screen is back with ONE transaction of both actions: tokens.transfer + nft.mint')
         # A second time, declined: back at the asker, told no.
         terminal.send(b'y')
         terminal.until(lambda s: 'You first approved @nft here on ' in s.text() and 'd   Decline' in s.text() and 'F1 back, undecided' in s.row(s.rows - 1), 'asked again: it says when the first approval was')
         terminal.send(b'd')
         terminal.until(lambda s: 'BUY DECLINED' in s.text() and s.row(0).startswith(' clpsi  nft │ bob') and last(s), 'declined: the asker\'s screen, told no')
-        check(w.log_of(bob).count('tokens2.transfer + nft.mint') == 1, 'declined with one key: back at the asker, and nothing more was signed')
+        check(w.log_of(bob).count('tokens.transfer + nft.mint') == 1, 'declined with one key: back at the asker, and nothing more was signed')
         leaves(terminal, 'the asker\'s terminal')
         transcripts.append(terminal.screen.transcript)
         terminal.close()

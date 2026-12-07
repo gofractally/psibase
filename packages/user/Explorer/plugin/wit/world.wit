@@ -74,7 +74,7 @@ interface network {
 
 interface tokens {
     use host:types/types.{error};
-    use tokens2:plugin/types.{token-info, user-balance};
+    use tokens:plugin/types.{token-info, user-balance};
 
     /// A token's public details, by its number.
     get-token: func(token-id: u32) -> result<option<token-info>, error>;

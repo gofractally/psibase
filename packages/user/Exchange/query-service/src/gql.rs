@@ -14,7 +14,7 @@
 //! the account, and the request must be that account's, made on the
 //! exchange's own host and not through another app's.
 //!
-//! NOTHING HERE READS TOKENS2'S ROWS. (Executions and bars are the one
+//! NOTHING HERE READS TOKENS'S ROWS. (Executions and bars are the one
 //! thing read from another service's rows: the events service's index of
 //! this app's own events, INTERIM, see `trades`.) A token's details are the
 //! token ledger's declared `getToken`; what the exchange holds for an
@@ -35,7 +35,7 @@ use core::ops::Bound;
 use exchange_core::claims;
 use exchange::custody::{book_of, funds_of, STATE_CANCELLED, STATE_FIRM};
 use exchange::tables::tables::*;
-use psibase::services::tokens2::{Wrapper as Tokens, FROZEN};
+use psibase::services::tokens::{Wrapper as Tokens, FROZEN};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use std::cell::RefCell;
 use std::collections::BTreeMap;

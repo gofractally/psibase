@@ -3,7 +3,7 @@ import { Account } from "@shared/lib/schemas/account";
 
 // The part of packages/user/Symbol/plugin/wit/world.wit that a token's
 // owner uses: which symbols they hold, and putting one on a token of the
-// `tokens2` service or taking it off.
+// `tokens` service or taking it off.
 
 /** What it takes to buy a symbol now. */
 export type SymbolQuote = {

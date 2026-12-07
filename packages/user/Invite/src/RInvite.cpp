@@ -3,7 +3,7 @@
 #include <services/system/Credentials.hpp>
 #include <services/system/VirtualServer.hpp>
 #include <services/user/Invite.hpp>
-#include <services/user/Tokens2.hpp>
+#include <services/user/Tokens.hpp>
 #include "psibase/Actor.hpp"
 #include "psibase/Rpc.hpp"
 #include "psibase/serveGraphQL.hpp"
@@ -85,7 +85,7 @@ namespace UserService
          }
 
          /// The token an invite is paid for in: the one resources are billed in. Its
-         /// number in the token service on `tokens2`; nothing where billing is not
+         /// number in the token service on `tokens`; nothing where billing is not
          /// initialized.
          std::optional<std::uint32_t> billingToken() const
          {
@@ -97,7 +97,7 @@ namespace UserService
          auto getInviteCost(uint16_t numAccounts) const
          {
             auto id    = to<SystemService::VirtualServer>().get_billing_token();
-            auto token = id ? to<Tokens2>().getToken(*id) : std::optional<Tokens2Token>{};
+            auto token = id ? to<Tokens>().getToken(*id) : std::optional<TokensToken>{};
             if (!token.has_value())
             {
                return Decimal{Quantity{0ULL}, Precision{0}};

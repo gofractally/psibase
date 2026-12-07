@@ -5,7 +5,7 @@
 // Two modes, one JSON line of results on stdout per run:
 //
 //   push  Prepares signed token transfers ahead of time (real signatures,
-//         each transaction unique; a `tokens2` transfer of 1 from the
+//         each transaction unique; a `tokens` transfer of 1 from the
 //         sender's own balance to the receiver's), then pushes them over
 //         keep-alive HTTP
 //         connections, as fast as the node answers or at a fixed offered
@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
 use psibase::services::token_types::Quantity;
-use psibase::services::tokens2::{Address, Wrapper as Tokens};
+use psibase::services::tokens::{Address, Wrapper as Tokens};
 use psibase::{AnyPrivateKey, ServiceWrapper};
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq)]

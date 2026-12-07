@@ -14,7 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 escrow = { path = "../service", version = "0.29.0" }
 escrow-core = { path = "../core", version = "0.29.0" }
-tokens2 = { path = "../../Tokens2/service", version = "0.29.0" }
-r-tokens2 = { path = "../../Tokens2/query-service", version = "0.29.0" }
+tokens = { path = "../../Tokens/service", version = "0.29.0" }
+r-tokens = { path = "../../Tokens/query-service", version = "0.29.0" }
 async-graphql.workspace = true
 psibase-user-workspace-hack.workspace = true

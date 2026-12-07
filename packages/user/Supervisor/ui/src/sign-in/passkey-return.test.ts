@@ -26,37 +26,37 @@ describe("a handle in the sign-in page's address", () => {
 
     it("with no pk_state (the vault's page was reached by an address this tab did not write): stripped, and released", async () => {
         const { takeReturn } = await import("./passkey");
-        at(`${PAGE}?app=tokens2&path=%2F&pk=HANDLE-1#pkg=SEALED`);
+        at(`${PAGE}?app=tokens&path=%2F&pk=HANDLE-1#pkg=SEALED`);
         expect(await takeReturn()).toBeUndefined();
         const now = new URL(window.location.href);
         expect(now.searchParams.get("pk")).toBeNull();
         expect(now.hash).toBe("");
-        expect(now.searchParams.get("app")).toBe("tokens2");
+        expect(now.searchParams.get("app")).toBe("tokens");
         await Promise.resolve();
         expect(asked).toEqual([{ op: "pk/release", handle: "HANDLE-1" }]);
     });
 
     it("with a pk_state this tab did not leave: stripped, and released", async () => {
         const { takeReturn } = await import("./passkey");
-        at(`${PAGE}?app=tokens2&pk=HANDLE-2&pk_state=abcd`);
+        at(`${PAGE}?app=tokens&pk=HANDLE-2&pk_state=abcd`);
         expect(await takeReturn()).toBeUndefined();
-        expect(new URL(window.location.href).search).toBe("?app=tokens2");
+        expect(new URL(window.location.href).search).toBe("?app=tokens");
         await Promise.resolve();
         expect(asked).toEqual([{ op: "pk/release", handle: "HANDLE-2" }]);
     });
 
     it("a failure with no pk_state is taken out of the address too, and nothing is asked of the vault", async () => {
         const { takeReturn } = await import("./passkey");
-        at(`${PAGE}?app=tokens2&pk_error=failed&pk_message=anything`);
+        at(`${PAGE}?app=tokens&pk_error=failed&pk_message=anything`);
         expect(await takeReturn()).toBeUndefined();
-        expect(new URL(window.location.href).search).toBe("?app=tokens2");
+        expect(new URL(window.location.href).search).toBe("?app=tokens");
         expect(asked).toEqual([]);
     });
 
     it("with the pk_state this tab left: what was begun carries on, and nothing is released", async () => {
         const { takeReturn } = await import("./passkey");
         window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s1", resume: { kind: "signin", name: "alice" } }));
-        at(`${PAGE}?app=tokens2&pk_error=cancelled&pk_state=s1`);
+        at(`${PAGE}?app=tokens&pk_error=cancelled&pk_state=s1`);
         const back = await takeReturn();
         expect(back?.resume).toEqual({ kind: "signin", name: "alice" });
         expect(back?.error?.constructor.name).toBe("Cancelled");
@@ -66,9 +66,9 @@ describe("a handle in the sign-in page's address", () => {
 
     it("an address with none of it is left as it is", async () => {
         const { takeReturn } = await import("./passkey");
-        at(`${PAGE}?app=tokens2&path=%2F`);
+        at(`${PAGE}?app=tokens&path=%2F`);
         expect(await takeReturn()).toBeUndefined();
-        expect(window.location.href).toBe(`${PAGE}?app=tokens2&path=%2F`);
+        expect(window.location.href).toBe(`${PAGE}?app=tokens&path=%2F`);
         expect(asked).toEqual([]);
     });
 });

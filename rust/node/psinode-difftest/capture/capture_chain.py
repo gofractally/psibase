@@ -62,7 +62,7 @@ from services import transfer_args  # noqa: E402
 
 # The token service. A boot with the TestUsers package gives alice and bob 1000000000
 # each of token 1, and each takes what the other sends at once.
-SERVICE = 'tokens2'
+SERVICE = 'tokens'
 
 LOG_FILTER = 'Severity >= debug'
 

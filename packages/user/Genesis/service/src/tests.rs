@@ -3,7 +3,7 @@ use psibase::services::accounts::{NewAccountMode, Wrapper as Accounts};
 use psibase::services::producers;
 use psibase::services::symbol::Wrapper as Symbol;
 use psibase::services::token_types::Quantity;
-use psibase::services::tokens2::{self, Address, AddressRow, Wrapper as Tokens2, KIND_PENDING};
+use psibase::services::tokens::{self, Address, AddressRow, Wrapper as Tokens, KIND_PENDING};
 use psibase::services::virtual_server::{fuel_address, Wrapper as VirtualServer};
 use psibase::tester::PRODUCER_ACCOUNT;
 use psibase::*;
@@ -13,7 +13,7 @@ fn balance(chain: &Chain, token: u32, account: AccountNumber) -> u64 {
     let trace = chain.run_action(
         RunMode::RPC,
         false,
-        Tokens2::pack_from(account).getBalance(token, account),
+        Tokens::pack_from(account).getBalance(token, account),
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     psio::from_pssz::<Quantity>(&trace.action_traces[0].raw_retval)
@@ -43,7 +43,7 @@ fn fuel(chain: &Chain, _token: u32, account: AccountNumber) -> u64 {
 fn waiting(chain: &Chain, token: u32, account: AccountNumber) -> Vec<AddressRow> {
     chain.select_chain();
     let handle = KvHandle::new(DbId::Service, &[], KvMode::Read);
-    let mut key = psio::to_key(&(tokens2::SERVICE, tokens2::ADDRESS_TABLE));
+    let mut key = psio::to_key(&(tokens::SERVICE, tokens::ADDRESS_TABLE));
     key.extend_from_slice(&psio::to_key(&0u8));
     key.extend_from_slice(&psio::to_key(&(account, token, Wrapper::SERVICE, KIND_PENDING)));
     let range = key.len() as u32;
@@ -72,10 +72,10 @@ fn accepted(chain: &Chain, token: u32, account: AccountNumber) -> bool {
     let trace = chain.run_action(
         RunMode::RPC,
         false,
-        Tokens2::pack_from(account).getEscrow(token, Address::own(account)),
+        Tokens::pack_from(account).getEscrow(token, Address::own(account)),
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
-    psio::from_pssz::<tokens2::Escrow>(&trace.action_traces[0].raw_retval)
+    psio::from_pssz::<tokens::Escrow>(&trace.action_traces[0].raw_retval)
         .unwrap()
         .exists
 }
@@ -121,7 +121,7 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
         .get()?
         .expect("no default token");
 
-    let row = Tokens2::push_from(&chain, PRODUCER_ACCOUNT)
+    let row = Tokens::push_from(&chain, PRODUCER_ACCOUNT)
         .getToken(token)
         .get()?
         .expect("the token does not exist");
@@ -243,7 +243,7 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
     assert_eq!(held[0].amount, WELCOME_BALANCE);
     assert_eq!(
         held[0].terms,
-        tokens2::TRUSTEE_WITHDRAWS | tokens2::BENEFICIARY_WITHDRAWS | tokens2::ALL_OR_NOTHING
+        tokens::TRUSTEE_WITHDRAWS | tokens::BENEFICIARY_WITHDRAWS | tokens::ALL_OR_NOTHING
     );
     let welcome = waiting_address(&held[0]);
     // Her fuel is held by `vserver` for her, which needed no acceptance.
@@ -270,7 +270,7 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
     // She cannot take the payment before she accepts PSI: a claim does not
     // accept by itself. Nor has she anything to send.
     let claim = |chain: &Chain| {
-        Tokens2::push_from(chain, carol).transfer(
+        Tokens::push_from(chain, carol).transfer(
             token,
             welcome.clone(),
             Address::own(carol),
@@ -285,7 +285,7 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
         claim(&chain).trace.error_text().is_some_and(|e| e.contains("has not accepted this token")),
         "a claim before the acceptance went through"
     );
-    assert!(Tokens2::push_from(&chain, carol)
+    assert!(Tokens::push_from(&chain, carol)
         .transfer(token, Address::own(carol), Address::own(PRODUCER_ACCOUNT), Quantity::new(PSI), "".into(), vec![], 0, 0)
         .trace
         .error
@@ -294,7 +294,7 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
 
     // HER OWN TWO ACTS: she accepts PSI, and still holds none; she claims
     // the payment, and holds 100. Nothing waits any more.
-    Tokens2::push_from(&chain, carol).accept(token).get()?;
+    Tokens::push_from(&chain, carol).accept(token).get()?;
     assert!(accepted(&chain, token, carol));
     assert_eq!(balance(&chain, token, carol), 0);
     claim(&chain).get()?;
@@ -305,7 +305,7 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
 
     // THE NETWORK TOKEN'S ISSUER (this service) HAS GIVEN UP BOTH RIGHTS:
     // the token says so, for good, and nobody freezes an address of it.
-    let psi = Tokens2::push_from(&chain, PRODUCER_ACCOUNT).getToken(token).get()?.unwrap();
+    let psi = Tokens::push_from(&chain, PRODUCER_ACCOUNT).getToken(token).get()?.unwrap();
     assert_eq!(psi.flags & 3, 3, "PSI is not unrecallable and unfreezable");
     assert_eq!(psi.issuer, Wrapper::SERVICE);
     for (who, address) in [
@@ -313,12 +313,12 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
         (carol, fuel_address(carol, None)),
         (sponsor, Address::own(carol)),
     ] {
-        assert!(Tokens2::push_from(&chain, who).freeze(token, address, true).trace.error.is_some());
+        assert!(Tokens::push_from(&chain, who).freeze(token, address, true).trace.error.is_some());
     }
 
     // Carol pays the producer one PSI: it lands (the producer accepts PSI),
     // and her fuel pays for the transaction.
-    Tokens2::push_from(&chain, carol)
+    Tokens::push_from(&chain, carol)
         .transfer(
             token,
             Address::own(carol),
@@ -338,7 +338,7 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
     // asks (the sign-up asks once, in the transaction that creates the
     // account). It waits too, although she now accepts PSI: nothing of a
     // welcome lands by itself.
-    Tokens2::push_from(&chain, carol).setState(token, tokens2::STATE_ACCEPT).get()?;
+    Tokens::push_from(&chain, carol).setState(token, tokens::STATE_ACCEPT).get()?;
     Wrapper::push_from(&chain, sponsor).welcome(carol).get()?;
     assert_eq!(balance(&chain, token, carol), WELCOME_BALANCE - PSI);
     let again = waiting(&chain, token, carol);

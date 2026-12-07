@@ -1,13 +1,13 @@
-# Escrow: a demo application over tokens2
+# Escrow: a demo application over tokens
 
-The purpose, in the owner's words: "a test case for the tokens2 contract to see if it
+The purpose, in the owner's words: "a test case for the tokens contract to see if it
 composes well". So this document is two things: an exact mapping of an escrow onto
-tokens2's primitives, with nothing added to tokens2, and (section 8) the list of every
-place where tokens2 made that easy, awkward or impossible. Section 9 is updated as the
+tokens' primitives, with nothing added to tokens, and (section 8) the list of every
+place where tokens made that easy, awkward or impossible. Section 9 is updated as the
 application is built.
 
 Names: **EC** the escrow contract (account `escrow`), **EA** an escrow agent, **M** the
-buyer, **N** the seller. tokens2's rule is `packages/user/Tokens2/ONE-TRANSFER-DESIGN.md`;
+buyer, **N** the seller. tokens' rule is `packages/user/Tokens/ONE-TRANSFER-DESIGN.md`;
 "row", "terms", "offer", "trustee", "beneficiary", "kind" and "tag" are its words.
 
 Lines marked **owner** are the owner's specification. Everything else is this document's
@@ -86,7 +86,7 @@ it. HELD and RELEASED are tagged with the ticket's id.
   money given to the deal and is treated like the rest.
 - **How HELD gets "only the trustee withdraws"**: EC's opening transfer states the terms
   (`terms` = 0x01; a trustee's transfer into an absent row of a kind it does not offer
-  opens the row with the terms it states). This was the first tokens2 change the escrow
+  opens the row with the terms it states). This was the first tokens change the escrow
   asked for: before it a trustee's own transfer could only open a row with both bits,
   and EC needed `setOrder` on, the transfer, `setOrder` off.
 - **EC verifies what it holds.** After the pull `open` reads HELD (`getEscrow` answers
@@ -109,7 +109,7 @@ it. HELD and RELEASED are tagged with the ticket's id.
   ever leaves the buyer's RELEASED row but by the buyer. The tests hold this over random
   sequences.
 - **Why RELEASED and not a plain transfer to the party's balance.** A row both parties
-  can withdraw is what tokens2's own waiting transfer is. But a transfer to a balance
+  can withdraw is what tokens' own waiting transfer is. But a transfer to a balance
   that lets deposits land arrives at once, with no claim step and no deadline; to one
   that asks it waits under EC all-or-nothing under a tag made from the transaction,
   which the ticket cannot name; and to one that rejects it fails, which would let a
@@ -122,7 +122,7 @@ it. HELD and RELEASED are tagged with the ticket's id.
 
 Built by the site's plugin, sent as ONE transaction:
 
-1. `tokens2.transfer(K, M's balance → {M, EC, 16, seed}, A)` by M.
+1. `tokens.transfer(K, M's balance → {M, EC, 16, seed}, A)` by M.
 2. `escrow.open(seed, agent, seller, K, A, term, memo, data)` by M, which answers the
    ticket's id. EC: makes the id and checks it is free (no ticket, no earlier deal's
    funds); accepts the token (nothing if it has: EC
@@ -152,8 +152,8 @@ issuer can take from it, and a stored amount would cost a write at every partial
 release; so "held" is what the HELD row holds when an action runs (`getEscrow`). No
 memo, no data, no history.
 
-Every step takes an optional memo (at most 80 bytes, tokens2's limit) and optional data
-(at most 200 bytes: tokens2's 256 less the envelope). They are in events only.
+Every step takes an optional memo (at most 80 bytes, tokens' limit) and optional data
+(at most 200 bytes: tokens' 256 less the envelope). They are in events only.
 
 | step | who | when | what moves | 
 |---|---|---|---|
@@ -189,13 +189,13 @@ Every step takes an optional memo (at most 80 bytes, tokens2's limit) and option
   dispute; N claims unless the ticket is disputed (by either).
 - **When the ticket's row goes.** **owner:** "Receiver claims the payment and
   transaction is complete." EC is not told when N collects (it is N's own transfer in
-  tokens2). So the row is removed: by a payment to M that empties HELD while N has
+  tokens). So the row is removed: by a payment to M that empties HELD while N has
   nothing to collect; by a `reclaim` that leaves nothing held; and otherwise by
   `finish`, which anyone may send once both are empty (the site sends it in the
   transaction of N's collecting transfer). Until then the ticket shows "paid, waiting to
   be collected". What is in M's RELEASED row does not keep a ticket: nothing of EC's
   depends on it.
-- **A frozen HELD row**: every step that moves funds fails with tokens2's "this address
+- **A frozen HELD row**: every step that moves funds fails with tokens' "this address
   is frozen"; `dispute`, `propose`, `withdraw` still work. **A cancelled token**:
   `abandon`. **The issuer took the funds**: nothing is held; `finish`.
 
@@ -218,7 +218,7 @@ resolves its open tickets (to confirm).
 
 Per step, EC's own rows: 1 get (the ticket; `open` gets the agent too); a put when the
 ticket changes or the seller is paid (`released_at`), a remove when it goes. Calls into
-tokens2: `open` 5 (two `getEscrow` for the id, `accept`, `transfer`, `getEscrow` of HELD); a release or refund 2 or 3 (`getEscrow`, `transfer`, and
+tokens: `open` 5 (two `getEscrow` for the id, `accept`, `transfer`, `getEscrow` of HELD); a release or refund 2 or 3 (`getEscrow`, `transfer`, and
 `getEscrow` of N's RELEASED when HELD is emptied toward M); a split up to 5; `dispute`,
 `propose`, `withdraw` none.
 
@@ -226,13 +226,13 @@ tokens2: `open` 5 (two `getEscrow` for the id, `accept`, `transfer`, `getEscrow`
 
 **owner:** "the escrow can embed its events inside the data memo of transfer if the event
 is tied to the transfer." So a step that moves funds emits NO escrow event of its own:
-the escrow's record of the step rides inside the `data` of the tokens2 transfer, whose
-history and UI events tokens2 emits anyway, and the human memo is the transfer's memo.
+the escrow's record of the step rides inside the `data` of the tokens transfer, whose
+history and UI events tokens emits anyway, and the human memo is the transfer's memo.
 One event per movement. Steps that move nothing keep the escrow's own events.
 
 ### The envelope
 
-tokens2 takes at most 256 bytes of `data` (`MAX_DATA`) and requires them to be well-formed
+tokens takes at most 256 bytes of `data` (`MAX_DATA`) and requires them to be well-formed
 pjson. The envelope is therefore one pjson value, a byte array, whose bytes are:
 
 | bytes | field |
@@ -252,7 +252,7 @@ envelope under 256.
 
 **How a reader knows the data is the escrow's: by the transfer, never by the marker.**
 Anyone can put any bytes in a transfer of their own. A transfer is a step of a ticket
-only if its `by` (the sender tokens2 records in the event) is EC, which sends no other
+only if its `by` (the sender tokens records in the event) is EC, which sends no other
 transfers, and one of its addresses is a HELD or RELEASED row of EC's with a tag. The
 seller's own deposit into its row, or anybody's transfer between look-alike addresses of
 their own, is not a step whatever its data says. A reader that is not the escrow sees
@@ -274,11 +274,11 @@ and no line for the movement; the amounts are read from the rows as always.
   fields are the ticket AFTER the step, so a page applies the event without asking.
   The same content goes out as a **UI** event to the ticket's readers (below).
 - **UI** `changed(ticket)` after a step that moved funds: no memo, no amounts, 16 bytes.
-  tokens2's UI event for a transfer goes to the accounts of the two addresses only: a
+  tokens' UI event for a transfer goes to the accounts of the two addresses only: a
   release `{EC, N}` → `{EC, N}` reaches N but not M or EA; a refund reaches N and M but
   not EA. The notice goes to all of the ticket's readers (a page of the escrow site
-  listens to the escrow's events; narrowing it to those tokens2 missed is the
-  alternative, at the price of the site also listening to tokens2). A page that gets it
+  listens to the escrow's events; narrowing it to those tokens missed is the
+  alternative, at the price of the site also listening to tokens). A page that gets it
   asks again. Cost: one small event per funded step, stored nowhere.
 - `agentSet(agent, registered, description)`: history and UI, public.
 
@@ -288,7 +288,7 @@ and no line for the movement; the amounts are read from the rows as always.
 events with their escrowed funds, and I suppose the EC's query engine needs the ability
 to read all events where EC is trustee and thus can interpret the transfer memos for it."
 
-- **M and N** read every event of their ticket from its opening: the tokens2 transfers
+- **M and N** read every event of their ticket from its opening: the tokens transfers
   of its rows, with memos and envelopes, and the escrow's own steps.
 - **The agent** (to confirm) is answered for a ticket only once a dispute has been
   filed on it; from then on it reads the ticket's whole history (it needs the earlier
@@ -301,17 +301,17 @@ to read all events where EC is trustee and thus can interpret the transfer memos
 
 - `ticket(id)`, `tickets(account)`, `history(ticket)` under the rule above; `agents` is
   public.
-- **`history(ticket)` merges** the escrow's own `stepped` events with tokens2's stored
+- **`history(ticket)` merges** the escrow's own `stepped` events with tokens' stored
   `transferred` events of the ticket's tag where EC is the trustee, decoding the
-  envelope under the rule above. tokens2's own `history` query answers only a party of
+  envelope under the rule above. tokens' own `history` query answers only a party of
   the address asked about (N for its rows; M only for its own RELEASED row; the agent
-  for nothing), so the escrow's query service reads them through the read rule tokens2
+  for nothing), so the escrow's query service reads them through the read rule tokens
   added for a trustee's own query service (`eventsOf`, `heldBy`, and `getEscrow` asked
   by a sub-account of the trustee) and serves them under ITS check. Memos are not
   copied into the escrow's storage.
 - The amounts a ticket shows (held, released to each side) are read the same way.
 
-## 8. What tokens2 made easy, awkward or impossible
+## 8. What tokens made easy, awkward or impossible
 
 **Easy**
 
@@ -339,21 +339,21 @@ to read all events where EC is trustee and thus can interpret the transfer memos
 
 8. **A trustee's own transfer could not choose the terms of the row it opens** (both
    bits, or an offer's, which also lets the beneficiary open rows; else `setOrder` used
-   for its side effect, three calls). **Closed by a tokens2 change**: the opening
+   for its side effect, three calls). **Closed by a tokens change**: the opening
    transfer states the terms.
 9. **No action answered a row's terms**, so a trustee could not verify in a transaction
-   what it holds on. **Closed by a tokens2 change**: `getEscrow` answers the row.
+   what it holds on. **Closed by a tokens change**: `getEscrow` answers the row.
 10. **A trustee is not told when its beneficiary withdraws.** "Complete when the
     receiver claims" cannot be noticed by EC: the ticket's row lingers until somebody
     sends `finish`.
 11. **EC reads its own holding by an action** (`getEscrow`) at every step: an ordinary
     service cannot read its row as the billing service does by privilege.
 12. **After opening, the buyer is no party of `{EC, N}`**: its wallet shows nothing of
-    the deal and tokens2 answers it nothing about the row; the seller, who cannot
+    the deal and tokens answers it nothing about the row; the seller, who cannot
     withdraw, is shown it as "held for you". Only the escrow site tells the buyer.
-13. **Who hears of a movement.** tokens2's event for a transfer goes to the parties of
+13. **Who hears of a movement.** tokens' event for a transfer goes to the parties of
     its two addresses, and its history query answers only a party of the address. The
-    buyer is told nothing of its own release, the agent nothing ever. Before tokens2's
+    buyer is told nothing of its own release, the agent nothing ever. Before tokens'
     read rule for a trustee's query service (added for this), the escrow's query service
     could read neither the rows nor the stored events of addresses EC is trustee of.
 14. **The wallet cannot name kinds 16 and 17** of another trustee: what "held" and
@@ -369,7 +369,7 @@ to read all events where EC is trustee and thus can interpret the transfer memos
     say. (An emptied row is removed, and only the trustee opens it again.)
 19. **RELEASED's "EC withdraws only on the buyer's request after the deadline" is not
     expressible in terms**: the row's bits let EC withdraw at any time, and only EC's
-    code holds the rule. (tokens2's designed-but-unbuilt `TIMED` rows are the same
+    code holds the rule. (tokens' designed-but-unbuilt `TIMED` rows are the same
     shape with the time in the row.)
 20. **EC must accept every token it is given**, and cannot cheaply know whether it has:
     `open` calls `accept` each time.
@@ -403,7 +403,7 @@ to read all events where EC is trustee and thus can interpret the transfer memos
 
 ## 9. As built, and not done
 
-Built and run: the core over tokens2's real rule (23 native tests), the service on a
+Built and run: the core over tokens' real rule (23 native tests), the service on a
 simulated chain with the real token service (5 chain tests), the query service
 (`escrow+1`; 11 native tests), the plugin (6), the site, and a browser walk of 34 steps
 on a scratch chain with billing on (`ui/e2e/escrow.mjs`): a partial release with a memo,

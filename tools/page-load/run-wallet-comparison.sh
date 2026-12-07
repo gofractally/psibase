@@ -1,5 +1,5 @@
 #!/bin/bash
-# The timed page loads of the wallet on an account with data: the tokens2
+# The timed page loads of the wallet on an account with data: the tokens
 # wallet and its History page, and the home page (www), as the account
 # seed-wallet.mjs made, on a running chain.
 #
@@ -19,7 +19,7 @@ SEED=${2:-/tmp/page-load-seed-8563/seed.json}
 TARGET=${3:-https://psibase.localhost:8563}
 USER_NAME=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['user'])" "$SEED")
 KEY=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['keyFile'])" "$SEED")
-PAGES=tokens2,tokens2-history,www
+PAGES=tokens,tokens-history,www
 run() { # tag, pages, extra options...
     local tag=$1 pages=$2; shift 2
     echo "== $tag: $(uptime)" >&2

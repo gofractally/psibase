@@ -12,9 +12,9 @@ crate-type = ["rlib"]
 [dependencies]
 # The token ledger's address and its constants: the escrow is written in
 # the token rule's own words.
-tokens2-core = { path = "../../Tokens2/core", version = "0.29.0" }
+tokens-core = { path = "../../Tokens/core", version = "0.29.0" }
 psio = { workspace = true, features = ["pjson"] }
 
 [dev-dependencies]
-# THE REAL RULE in the native tests: the in-memory ledger of tokens2.
-tokens2-core = { path = "../../Tokens2/core", version = "0.29.0", features = ["model"] }
+# THE REAL RULE in the native tests: the in-memory ledger of tokens.
+tokens-core = { path = "../../Tokens/core", version = "0.29.0", features = ["model"] }

@@ -17,7 +17,7 @@ import https from "node:https";
 import tls from "node:tls";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { claimWelcome } from "../../packages/user/Tokens2/ui/e2e/welcome.mjs";
+import { claimWelcome } from "../../packages/user/Tokens/ui/e2e/welcome.mjs";
 
 // ---------------------------------------------------------------- options
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -150,7 +150,7 @@ const PAGES = [
         signedIn: false,
         // (An app that is not public: the home page, `www`, shows its
         // landing page to a visitor.)
-        app: "tokens2",
+        app: "tokens",
         path: () => "/",
         // The same condition, reached through the node's redirect of a
         // signed-out visit: measured from the start of the navigation to the
@@ -159,14 +159,14 @@ const PAGES = [
         what: "redirected, sign-in form usable",
     },
     {
-        id: "tokens2",
-        title: "Tokens2 wallet",
+        id: "tokens",
+        title: "Tokens wallet",
         signedIn: true,
-        app: "tokens2",
+        app: "tokens",
         path: () => "/",
         // The "Your tokens" card is rendered from the wallet the plugin's
         // live.start returned: a row per balance ("Token #<id>" and the
-        // amount) or "You have no tokens yet" (Tokens2 ui/src/pages/balances.tsx).
+        // amount) or "You have no tokens yet" (Tokens ui/src/pages/balances.tsx).
         // The sidebar also says "Your tokens", so only <main> is looked at.
         marker: { selector: "main", text: "Your tokens[\\s\\S]*?(Token #\\d+|You have no tokens yet)" },
         what: "the account's balances (a row per token, or the empty state)",
@@ -190,15 +190,15 @@ const PAGES = [
         what: "the open market's price",
     },
     {
-        id: "tokens2-history",
-        title: "Tokens2 history (first page of 25)",
+        id: "tokens-history",
+        title: "Tokens history (first page of 25)",
         signedIn: true,
-        app: "tokens2",
+        app: "tokens",
         path: () => "/history",
         // The History card shows three skeletons while the plugin's
         // queries.history is pending, then a row per entry (each names its
         // token, "Token #<id>") or "Nothing has happened here yet"
-        // (Tokens2 ui/src/pages/history.tsx).
+        // (Tokens ui/src/pages/history.tsx).
         marker: { selector: "main", text: "History[\\s\\S]*?(Token #\\d+|Nothing has happened here yet)" },
         what: "the first page of history rows (or the empty state)",
         // then: one "Load more" (the next 25)
@@ -209,21 +209,21 @@ const PAGES = [
         title: "Home page (www.<root>)",
         signedIn: true,
         app: "www",
-        // The Tokens card is drawn from what the tokens2 plugin gives the
+        // The Tokens card is drawn from what the tokens plugin gives the
         // supervisor, and the supervisor asks the node for it with the
-        // account's session for tokens2: the account must have entered
-        // tokens2 on this device too.
-        needs: ["tokens2"],
+        // account's session for tokens: the account must have entered
+        // tokens on this device too.
+        needs: ["tokens"],
         path: () => "/",
         // The page paints a static shell and fills it in from the
         // supervisor's live-apps feed (Www ui/src/main.ts). The card of an
         // installed app carries data-filled once the app's plugin has given
-        // its card (for tokens2: a line per balance), and data-state="ready"
+        // its card (for tokens: a line per balance), and data-state="ready"
         // when that card is current.
-        marker: { selector: '#apps [data-app="tokens2"][data-state="ready"][data-filled]' },
+        marker: { selector: '#apps [data-app="tokens"][data-state="ready"][data-filled]' },
         // Further moments of the same load, timed the same way (see inPage).
         marks: { live: '#status[data-connection="live"]' },
-        what: "the Tokens card filled in by the tokens2 plugin (the account's balances)",
+        what: "the Tokens card filled in by the tokens plugin (the account's balances)",
     },
     {
         id: "btcwallet",
@@ -941,8 +941,8 @@ const FLOWS = [
     },
     {
         id: "transfer",
-        title: "Transfer in the tokens2 wallet: \"Send\" click → the wallet shows it sent",
-        what: `an account made a moment before in the same tab (untimed) enters tokens2, accepts the network's token and claims the 100 a sign-up is sent (untimed); the HTTP cache is emptied and tokens2.<root>/send loaded (first column) and left to go idle; 1 token to ${TRANSFER_TO}; the clock runs from the click on "Send" to the wallet moving to the token's screen, which it does when the plugin's call has returned (the transaction was accepted). Then back to the form and the same again at once.`,
+        title: "Transfer in the tokens wallet: \"Send\" click → the wallet shows it sent",
+        what: `an account made a moment before in the same tab (untimed) enters tokens, accepts the network's token and claims the 100 a sign-up is sent (untimed); the HTTP cache is emptied and tokens.<root>/send loaded (first column) and left to go idle; 1 token to ${TRANSFER_TO}; the clock runs from the click on "Send" to the wallet moving to the token's screen, which it does when the plugin's call has returned (the transaction was accepted). Then back to the form and the same again at once.`,
     },
     {
         id: "btcwallet",
@@ -1185,7 +1185,7 @@ const runFlow = async (f, newContext, profile) => {
                 }
             });
             const { name } = await liveAccount(page, w);
-            await enterApp(page, name, "tokens2");
+            await enterApp(page, name, "tokens");
             // Untimed: a new account has nothing of its own to send. The
             // sign-up accepts nothing for it (gofractally/psibase#2404):
             // its 100 of the network's token wait, held by genesis, until
@@ -1197,7 +1197,7 @@ const runFlow = async (f, newContext, profile) => {
             await emptyHttpCache(w);
             markerAt = null;
             const n0 = Date.now();
-            await page.goto(`https://${appHost("tokens2")}/send`, { timeout: TIMEOUT }).catch(() => {});
+            await page.goto(`https://${appHost("tokens")}/send`, { timeout: TIMEOUT }).catch(() => {});
             if (!(await within(TIMEOUT, () => markerAt != null))) return { note: `the send form with a balance was not seen in ${TIMEOUT / 1000} s (ended at ${page.url().slice(0, 90)}: ${await bodyText(page)})` };
             const loadMs = markerAt - n0;
             const sendOnce = async () => {

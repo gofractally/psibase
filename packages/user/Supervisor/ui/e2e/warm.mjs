@@ -1,7 +1,7 @@
 // Fetching ahead what apps are made of (Supervisor/ui/src/warm.ts): never for
 // a visitor, and for someone signed in only from the network's home page.
 // In Chromium with a virtual passkey, against a running node with the home
-// page (`www`) and the wallet (`tokens2`) installed from builds that carry
+// page (`www`) and the wallet (`tokens`) installed from builds that carry
 // their lists (/warm.json), and the development sign-up provider.
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node warm.mjs <port>

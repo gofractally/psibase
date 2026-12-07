@@ -31,7 +31,7 @@ fn walk(a: &psibase::ActionTrace, f: &mut impl FnMut(&psibase::ActionTrace)) {
 /// `getEscrow`s, and every call into the ledger whatever it is.
 pub fn ledger_calls(trace: &TransactionTrace) -> (u64, u64, u64, u64) {
     let (mut all, mut transfers, mut reads, mut ledger_calls) = (0, 0, 0, 0);
-    let ledger = psibase::services::tokens2::SERVICE;
+    let ledger = psibase::services::tokens::SERVICE;
     for a in &trace.action_traces {
         walk(a, &mut |t| {
             all += 1;

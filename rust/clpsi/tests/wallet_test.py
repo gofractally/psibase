@@ -7,7 +7,7 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
 
   M1  the runtime: request/reply, plugin to plugin through the broker, who
       is asking, a persistent table across starts of the program
-  M2  the tokens2 client plugin's reads, live: a balance changes after a
+  M2  the tokens client plugin's reads, live: a balance changes after a
       transfer made with the `psibase` tool, told by an event, not polled
   M3  its commands, each one transaction
   M4  the terminal wallet: screens, a live balance, clpsi's own question
@@ -55,14 +55,14 @@ Usage:
 Environment (defaults in brackets):
   CLPSI        the clpsi binary (dev-build.sh says where it is)        [none: must be given]
   CLPSI_NODE   psinode, rust/release/psibase, share/psibase/packages   [none: must be given]
-  CLPSI_DEV    a directory with client-plugin.wasm and cli.view.wasm of tokens2   [/tmp/clpsi-dev/tokens2]
+  CLPSI_DEV    a directory with client-plugin.wasm and cli.view.wasm of tokens   [/tmp/clpsi-dev/tokens]
   CLPSI_ECHO   a directory with the echo test plugin's client-plugin.wasm        [/tmp/clpsi-dev/echo]
   CLPSI_APPS   a directory with symbol/, nft/, sites/, profiles/, shop/ (each a client-plugin.wasm; shop/ also the echo view)   [/tmp/clpsi-dev]
   CLPSI_PORT   [8693]      CLPSI_CHAIN  [/tmp/clpsi-test-chain]
   CLPSI_HOST   the chain's host name; with another than the default, set PSIBASE_HOST (and
                PSIBASE_CA) to match for the boot script                 [psibase.localhost]
   CLPSI_OLD          a clpsi built before hit regions existed            [none]
-  CLPSI_OLD_MODULES  a directory with tokens2/cli.view.wasm built then   [none]
+  CLPSI_OLD_MODULES  a directory with tokens/cli.view.wasm built then   [none]
 
 Nothing under a home directory is used unless it is named: without
 CLPSI_OLD / CLPSI_OLD_MODULES the two checks of C14 that an older client
@@ -101,7 +101,7 @@ def given(name, what):
 
 CLPSI = given('CLPSI', 'the clpsi binary to test')
 NODE = given('CLPSI_NODE', 'a directory with psinode, rust/release/psibase and share/psibase/packages')
-DEV = os.environ.get('CLPSI_DEV', '/tmp/clpsi-dev/tokens2')
+DEV = os.environ.get('CLPSI_DEV', '/tmp/clpsi-dev/tokens')
 ECHO = os.environ.get('CLPSI_ECHO', '/tmp/clpsi-dev/echo')
 APPS = os.environ.get('CLPSI_APPS', '/tmp/clpsi-dev')
 PORT = os.environ.get('CLPSI_PORT', '8693')
@@ -158,7 +158,7 @@ def boot():
                    stdout=subprocess.DEVNULL)
     packages = ['--package-source', NODE + '/share/psibase/packages']
     psibase('install', *packages, '--local', '-y', 'XIndex', 'XEvents')
-    psibase('install', *packages, '-y', 'Tokens2')
+    psibase('install', *packages, '-y', 'Tokens')
     # `prod` may have the accounts the command line makes funded as a
     # sign-up is: fuel, and 100.0000 PSI that wait until the account accepts
     # PSI and claims them (`User.claim_welcome`).
@@ -204,7 +204,7 @@ class User:
         USERS.append(self)
         self.node = (['-a', 'https://' + HOSTNAME + ':' + PORT, '--cacert', HOME + '/.psibase-dev-ca/ca.pem']
                      if tcp else API)
-        self.dev = ['--dev', 'tokens2=' + DEV, '--dev', 'echo=' + ECHO, '--dev', 'echo2=' + ECHO,
+        self.dev = ['--dev', 'tokens=' + DEV, '--dev', 'echo=' + ECHO, '--dev', 'echo2=' + ECHO,
                     # The plugins of the apps the wallet works with, and the
                     # echo plugin once more as another app: a shop.
                     '--dev', 'symbol=' + APPS + '/symbol', '--dev', 'nft=' + APPS + '/nft',
@@ -284,10 +284,10 @@ class User:
         s.call('set_token_state', {'token': mine[0]['token_id'], 'state': 'accept'})
         s.close()
 
-    def session(self, service='tokens2', yes=False):
+    def session(self, service='tokens', yes=False):
         return Session(self, service, yes)
 
-    def headless(self, keys, size='100x30', yes=False, locked=False, app='tokens2', typed=False):
+    def headless(self, keys, size='100x30', yes=False, locked=False, app='tokens', typed=False):
         """`typed`: nothing answers the vault's question but the keys.
         `locked`: that, and the vault process is ended first, so that the
         key is locked."""
@@ -382,7 +382,7 @@ def until(session, wanted, what, seconds=30):
 def give(account, units):
     """A transfer from the treasury, made with the `psibase` tool."""
     own = lambda who: {'trustee': who, 'beneficiary': who, 'kind': 0, 'tag': ''}
-    push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
+    push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
            'data': {'token_id': 1, 'from': own('prod'), 'to': own(account), 'amount': {'value': units},
                     'memo': 'from the treasury', 'data': '', 'flags': 0, 'terms': 0}}])
 
@@ -428,7 +428,7 @@ def vault_process(alice):
     # `vouch` on the terminal: its broker checks who says it and for whom,
     # then answers it itself (this client keeps no record of vouches and
     # asks the user in its own way): accepted means nothing was recorded.
-    took = json.dumps(alice.call('echo', 'vouch_as', {'app': 'tokens2'}))
+    took = json.dumps(alice.call('echo', 'vouch_as', {'app': 'tokens'}))
     check('true' in took, 'a plugin\'s vouch for another app, from its own view\'s chain: the terminal\'s broker answers ok and records nothing: ' + took[:60])
     own = json.dumps(alice.call('echo', 'vouch_as', {'app': 'echo'}))
     check('false' in own and 'a plugin\'s own app needs none' in own, 'a vouch for the plugin\'s own app is refused by the broker: ' + own[:110])
@@ -451,7 +451,7 @@ def vault_process(alice):
     env = alice.env
     alice.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
     try:
-        refused = alice.clpsi('call', 'tokens2', 'send', json.dumps({'token': 1, 'to': 'bob', 'amount': '0.01', 'memo': '', 'require_ack': False}), ok=False)
+        refused = alice.clpsi('call', 'tokens', 'send', json.dumps({'token': 1, 'to': 'bob', 'amount': '0.01', 'memo': '', 'require_ack': False}), ok=False)
     finally:
         alice.env = env
     check(refused.returncode != 0 and 'the key is locked' in refused.stderr,
@@ -487,9 +487,9 @@ def c2_transactions(alice):
 
 def m2_reads(alice, bob):
     print('M2: the wallet, read side, live')
-    described = alice.clpsi('describe', 'tokens2')
+    described = alice.clpsi('describe', 'tokens')
     for name in ['summary()', 'balances(page:', 'history(token:', 'balance_changed(', 'synced(block:']:
-        check(name in described, 'describe tokens2 lists ' + name.rstrip('(:'))
+        check(name in described, 'describe tokens lists ' + name.rstrip('(:'))
     a = alice.session()
     summary = a.call('summary')
     check(summary['user'] == 'alice' and summary['status'] == 'live' and summary['block'] > 0,
@@ -631,7 +631,7 @@ def m4_terminal(alice, bob):
     parts = screen.split('----\n')
     check('Send' in parts[0] and 'bob' in parts[0] and '2.25' in parts[0], 'the send form')
     asked = parts[1]
-    check('clpsi asks, for the app tokens2' in asked and 'Sign this transaction' not in asked,
+    check('clpsi asks, for the app tokens' in asked and 'Sign this transaction' not in asked,
           'clpsi asks for the passphrase of the key, not whether to sign')
     check(PASSPHRASE not in screen, 'what is typed into it is not shown')
     check('⚠ clpsi asks' in asked.splitlines()[-1], 'the status bar says who is asking')
@@ -695,7 +695,7 @@ def c4b_symbol_pages():
     token = p.call('issued_tokens', PAGE)['edges'][0]['node']['id']
     # 103 symbols made by the symbol service and OFFERED to paige.
     names = ['pg' + x + y for x in 'abcd' for y in 'abcdefghijklmnopqrstuvwxyz'][:103]
-    push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
+    push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
                     'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 31, 'tag': ''},
                     'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
@@ -806,13 +806,13 @@ def c4_issuer(alice, bob):
     a.call('mint', {'token': token, 'amount': '500', 'memo': 'first'})
     until_token(a, token, '500.00', 'mint: 500.00 of it in alice\'s balance')
 
-    # A symbol: ONE transaction of the payment (tokens2) and the purchase (symbol).
-    refused = alice.clpsi('call', 'tokens2', 'buy_symbol', json.dumps({'token': token, 'name': 'cat', 'max_price': '5'}), ok=False)
+    # A symbol: ONE transaction of the payment (tokens) and the purchase (symbol).
+    refused = alice.clpsi('call', 'tokens', 'buy_symbol', json.dumps({'token': token, 'name': 'cat', 'max_price': '5'}), ok=False)
     check(refused.returncode != 0 and 'crosses apps' in refused.stderr,
           'buying a symbol adds another app\'s action: not signed without the user\'s word')
     check(a.fails('buy_symbol', {'token': token, 'name': 'cat', 'max_price': '1'}) is not None, 'a price above what was allowed is refused before anything is sent')
     a.call('buy_symbol', {'token': token, 'name': 'cat', 'max_price': '5'})
-    check('tokens2.transfer + symbol.buyfor' in log_of(alice), 'buy_symbol: one transaction, tokens2.transfer + symbol.buyFor')
+    check('tokens.transfer + symbol.buyfor' in log_of(alice), 'buy_symbol: one transaction, tokens.transfer + symbol.buyFor')
     check(a.call('token', {'id': token})['symbol'] == 'cat', 'the token is CAT')
     paid = '%.4f' % (float(psi) - 5)
     until(a, paid, 'and alice paid 5.0000 PSI for it: %s' % paid)
@@ -832,7 +832,7 @@ def c4_issuer(alice, bob):
     # theirs alone: the symbol app answers it to her in its own view and
     # to her wallet, and to nobody else.
     # (Billing is on: the account `symbol` needs fuel to send an action.)
-    push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
+    push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
                     'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 31, 'tag': ''},
                     'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
@@ -885,8 +885,8 @@ def c4_issuer(alice, bob):
     # An icon: bytes as hex in JSON; stored through sites' plugin.
     png = b'\x89PNG\r\n\x1a\n' + b'0' * 40
     a.call('set_icon', {'token': token, 'image': png.hex(), 'mime': 'image/png'})
-    check('sites.storesys + tokens2.seticon + sites.remove' in log_of(alice),
-          'set_icon: sites.storeSys + tokens2.setIcon + sites.remove, one transaction')
+    check('sites.storesys + tokens.seticon + sites.remove' in log_of(alice),
+          'set_icon: sites.storeSys + tokens.setIcon + sites.remove, one transaction')
     check(len(a.call('token', {'id': token})['icon_hash']) == 64, 'the token has an icon')
     check(a.fails('set_icon', {'token': token, 'image': (b'x' * 40000).hex(), 'mime': 'image/png'}) is not None, 'an icon over 32 KiB is refused')
     a.call('remove_icon', {'token': token})
@@ -973,7 +973,7 @@ def c4_permissions(alice):
     public = alice.home + '/alice.pub'
     psibase('create', '-k', public, 'shop')
     shop = alice.session('shop')                 # no view can be presented here
-    wallet = alice.session('tokens2')
+    wallet = alice.session('tokens')
     before = balance_of(wallet)
     error = shop.fails('shop_charge', {'token': 1, 'amount': '1', 'memo': 'tea'})
     check(error and 'no permission' in error, 'without a permission the shop takes nothing: ' + error[:50])
@@ -982,11 +982,11 @@ def c4_permissions(alice):
     # the request is on the wallet's record (a persistent table).
     asked = {'token': 1, 'each': '2', 'total': '5', 'days': 30}
     error = shop.fails('shop_ask', asked)
-    check(error and re.match(r'needs-user: tokens2 [0-9a-f]{32}: ', error) and 'shop-' not in error and 'yours to decide, in tokens2' in error,
+    check(error and re.match(r'needs-user: tokens [0-9a-f]{32}: ', error) and 'shop-' not in error and 'yours to decide, in tokens' in error,
           'request_permission with no view to present: needs-user, the app and the request: ' + error[:60])
     error = shop.fails('shop_balances')
-    check(error and re.match(r'needs-user: tokens2 [0-9a-f]{32}: ', error), 'balances_of_user the same: nothing is read before the user decided')
-    check('tokens2 asks:' not in log_of(alice), 'the wallet puts no question through the client (host.ask is the host\'s own)')
+    check(error and re.match(r'needs-user: tokens [0-9a-f]{32}: ', error), 'balances_of_user the same: nothing is read before the user decided')
+    check('tokens asks:' not in log_of(alice), 'the wallet puts no question through the client (host.ask is the host\'s own)')
     waiting = {e['node']['what']: e['node'] for e in wallet.call('decisions', PAGE)['edges']}
     permission = waiting.get('permission', {})
     check(set(waiting) == {'permission', 'balances'} and all(n['status'] == 'waiting' and n['app'] == 'shop' and n['origin'] == 'shop' for n in waiting.values()),
@@ -994,7 +994,7 @@ def c4_permissions(alice):
     check((permission.get('token'), permission.get('each'), permission.get('total'), permission.get('days')) == ('PSI', '2', '5', 30),
           'the permission\'s row holds the limits as they were asked for')
     error = shop.fails('shop_ask', asked)
-    check(error and error.split(':')[1] == ' tokens2 ' + permission['id'], 'asked again before the decision: the same request, not another')
+    check(error and error.split(':')[1] == ' tokens ' + permission['id'], 'asked again before the decision: the same request, not another')
 
     # Decided in ANOTHER run of the program, in the wallet itself: its
     # Permissions screen lists what waits; r opens it; the wallet explains.
@@ -1023,7 +1023,7 @@ def c4_permissions(alice):
     parts = shown.split('----\n')
     show('P3. the shop asked for the balances: the wallet\'s view, presented; clpsi\'s frame names the shop', parts[0])
     show('P4. allowed: back in the shop, which has its answer', parts[2])
-    check('shop is asking tokens2 for something of yours. You are now in tokens2' in parts[0].splitlines()[0],
+    check('shop is asking tokens for something of yours. You are now in tokens' in parts[0].splitlines()[0],
           'clpsi\'s frame says who asked and where the user now is')
     check('@shop asks to see your balances' in parts[0] and 'it cannot move anything' in parts[0] and 'a   Let @shop see your balances' in parts[0]
           and 'clpsi asks' not in parts[0], 'the request is explained and decided in the wallet\'s view (clpsi asks nothing itself)')
@@ -1051,7 +1051,7 @@ def c4_permissions(alice):
     wallet.call('revoke', {'app': 'shop', 'token': 1})
     check(shop.call('shop_permission', {'token': 1}) is None, 'revoke: taken back, with no transaction')
     shown = alice.headless('until:The_shop p until:asks_to_take_payments F1 until:PERMISSION: dump', app='shop', size='110x30')
-    check(re.search(r'PERMISSION: \[needs-user\] tokens2 [0-9a-f]{32}', shown) and 'shop │ alice' in shown.splitlines()[0],
+    check(re.search(r'PERMISSION: \[needs-user\] tokens [0-9a-f]{32}', shown) and 'shop │ alice' in shown.splitlines()[0],
           'F1 leaves the presented view undecided: back in the shop, which is told needs-user')
     check(['waiting'] == [e['node']['status'] for e in wallet.call('decisions', PAGE)['edges'] if e['node']['what'] == 'permission'],
           'the request still waits in the wallet')
@@ -1068,7 +1068,7 @@ def c4_permissions(alice):
           'another run: presented again, allowed: the shop hears true and has its permission')
     check(all(e['node']['what'] != 'permission' for e in wallet.call('decisions', PAGE)['edges']), 'nothing of it is left waiting')
     # Only the wallet's own view decides.
-    stolen = alice.clpsi('call', 'shop', 'relay', '{"to":"tokens2"}', ok=False)
+    stolen = alice.clpsi('call', 'shop', 'relay', '{"to":"tokens"}', ok=False)
     check(stolen.returncode != 0, 'a method the wallet does not have is not one')
 
     # Payments under it: nobody is asked.
@@ -1084,7 +1084,7 @@ def c4_permissions(alice):
     listed = wallet.call('permissions', PAGE)['edges'][0]['node']
     check(listed['app'] == 'shop' and listed['taken'] == '3.5000' and listed['left'] == '1.5000' and len(listed['payments']) == 2,
           'permissions (the wallet\'s own view): shop, 3.5000 taken, 1.5000 left, both payments')
-    refused = alice.clpsi('call', 'shop', 'relay', '{"to":"tokens2"}', ok=False)
+    refused = alice.clpsi('call', 'shop', 'relay', '{"to":"tokens"}', ok=False)
     check(refused.returncode != 0, 'a method the wallet does not have is not one')
     own = wallet.fails('pay', {'token': 1, 'amount': '1', 'memo': '', 'expected_user': 'alice'})
     check(own and 'another app' in own, 'pay is for another app\'s plugin: the wallet\'s own view cannot use it')
@@ -1123,7 +1123,7 @@ def c3b_profiles(alice, bob):
                             app='profiles')
     check('Display name   Alice Liddell' in screen and 'Saved' in screen, 'Profiles has a view of its own: alice sets her display name there')
     show('1. alice, in Profiles: her display name', screen.split('----\n')[0])
-    bob.call('profiles', 'revoke', {'app': 'tokens2'})
+    bob.call('profiles', 'revoke', {'app': 'tokens'})
     for edge in bob.call('profiles', 'requests', PAGE)['edges']:
         bob.call('profiles', 'answer_request', {'id': edge['node']['id'], 'allow': False})
     a = alice.session()
@@ -1132,34 +1132,34 @@ def c3b_profiles(alice, bob):
 
     # bob opens the wallet: a transfer from alice waits. The wallet's view
     # asks its plugin for alice's display name; the plugin asks Profiles';
-    # Profiles has no permission on record for tokens2: it writes the
+    # Profiles has no permission on record for tokens: it writes the
     # request down, has ITS OWN VIEW presented, and answers needs-user.
     # clpsi brings Profiles' view to the front; its frame says who asked.
     screen = bob.headless('until:PSI dump 2 until:asks_to_read_profiles dump colours a until:Alice_Liddell dump', size='110x30')
     parts = screen.split('----\n')
     show('2. bob, in the wallet', parts[0])
     asked = parts[1]
-    show('3. Profiles\' own view, presented for the request; clpsi\'s frame names tokens2', asked)
+    show('3. Profiles\' own view, presented for the request; clpsi\'s frame names tokens', asked)
     show('3b. where the reserved colour is (#): the frame, not the view', parts[2])
     bar = asked.splitlines()[0]
-    check('tokens2 is asking profiles for something of yours. You are now in profiles' in bar,
+    check('tokens is asking profiles for something of yours. You are now in profiles' in bar,
           'clpsi\'s frame says who asked and where the user now is (the broker\'s word for both)')
-    check('tokens2 asks to read profiles' in asked and 'their display name' in asked and 'Profiles remembers' in asked,
+    check('tokens asks to read profiles' in asked and 'their display name' in asked and 'Profiles remembers' in asked,
           'the request is explained by PROFILES\' OWN VIEW: what would be read, and that it is remembered')
-    check('It asked while you were in the app tokens2 (it wanted the profile of alice)' in asked,
+    check('It asked while you were in the app tokens (it wanted the profile of alice)' in asked,
           'with what the plugin recorded when it was asked: the origin, and whose profile')
-    check('a   Allow tokens2' in asked and 'd   Decline' in asked and 'clpsi asks' not in asked,
+    check('a   Allow tokens' in asked and 'd   Decline' in asked and 'clpsi asks' not in asked,
           'the decision is taken in that view (clpsi asks nothing itself)')
     colours = parts[2].splitlines()
     check(colours[0].startswith('####') and not any('#' in line for line in colours[1:]),
           'the frame is in the reserved colour; nothing the view drew is')
     named = parts[3]
     show('4. bob allowed it: back in the wallet, the display name beside the account', named)
-    check('alice (Alice Liddell)' in named and 'tokens2 │ bob' in named.splitlines()[0] and '⚠' not in named,
+    check('alice (Alice Liddell)' in named and 'tokens │ bob' in named.splitlines()[0] and '⚠' not in named,
           'allowed: clpsi goes back to the wallet, and the name is there (the call was delivered again by the broker)')
     granted = bob.call('profiles', 'permissions', PAGE)['edges']
-    check([e['node']['app'] for e in granted] == ['tokens2'] and granted[0]['node']['what'] == 'profiles',
-          'the permission is a row of profiles\' own persistent table: tokens2 may read profiles')
+    check([e['node']['app'] for e in granted] == ['tokens'] and granted[0]['node']['what'] == 'profiles',
+          'the permission is a row of profiles\' own persistent table: tokens may read profiles')
     check(bob.call('profiles', 'requests', PAGE)['edges'] == [], 'and the request is no longer waiting')
 
     # Again: no redirect.
@@ -1170,21 +1170,21 @@ def c3b_profiles(alice, bob):
     check('To alice: Alice Liddell' in screen, 'the send form says whose account the recipient\'s is')
 
     # bob sees what he granted, in Profiles, and takes it back.
-    screen = bob.headless('until:Apps_you_let until:tokens2 dump x until:may_no_longer_read dump', app='profiles', size='110x30')
+    screen = bob.headless('until:Apps_you_let until:tokens dump x until:may_no_longer_read dump', app='profiles', size='110x30')
     parts = screen.split('----\n')
     show('6. bob, in Profiles: what was granted', parts[0])
     show('7. bob takes it back', parts[1])
-    check('▸ tokens2' in parts[0] and 'since 20' in parts[0], 'Profiles shows that tokens2 was given access')
-    check('tokens2 may no longer read profiles' in parts[1] and bob.call('profiles', 'permissions', PAGE)['edges'] == [], 'x takes it back')
+    check('▸ tokens' in parts[0] and 'since 20' in parts[0], 'Profiles shows that tokens was given access')
+    check('tokens may no longer read profiles' in parts[1] and bob.call('profiles', 'permissions', PAGE)['edges'] == [], 'x takes it back')
 
     # The wallet's next visit is redirected again; this time bob declines.
     screen = bob.headless('until:PSI 2 until:asks_to_read_profiles dump d until:WAITS wait:1500 dump 3 until:WHEN wait:1500 dump', size='110x30')
     parts = screen.split('----\n')
     show('8. taken back: Profiles is presented again', parts[0])
     show('9. bob declines: the wallet shows plain account names, and Profiles is not brought up again', parts[2])
-    check('tokens2 asks to read profiles' in parts[0], 'revoked: Profiles\' view is presented again')
+    check('tokens asks to read profiles' in parts[0], 'revoked: Profiles\' view is presented again')
     check('Alice Liddell' not in parts[1] and 'Alice Liddell' not in parts[2], 'declined: the plain account names stay')
-    check('asks to read profiles' not in parts[1] and 'asks to read profiles' not in parts[2] and 'tokens2 │ bob' in parts[2].splitlines()[0],
+    check('asks to read profiles' not in parts[1] and 'asks to read profiles' not in parts[2] and 'tokens │ bob' in parts[2].splitlines()[0],
           'and Profiles is not presented again in this session')
     check(bob.call('profiles', 'permissions', PAGE)['edges'] == [] and bob.call('profiles', 'requests', PAGE)['edges'] == [],
           'a refusal saves nothing')
@@ -1195,24 +1195,24 @@ def c3b_profiles(alice, bob):
     # user's broker process, which the terminal before left warm.)
     bob.new_session()
     screen = bob.headless('until:PSI 2 until:asks_to_read_profiles F1 until:WAITS wait:1000 dump', size='110x30')
-    check('tokens2 │ bob' in screen.split('----\n')[0].splitlines()[0] and 'Alice Liddell' not in screen, 'F1 leaves the presented view undecided')
+    check('tokens │ bob' in screen.split('----\n')[0].splitlines()[0] and 'Alice Liddell' not in screen, 'F1 leaves the presented view undecided')
     waiting = bob.call('profiles', 'requests', PAGE)['edges']
-    check(len(waiting) == 1 and waiting[0]['node']['app'] == 'tokens2' and waiting[0]['node']['origin'] == 'tokens2'
+    check(len(waiting) == 1 and waiting[0]['node']['app'] == 'tokens' and waiting[0]['node']['origin'] == 'tokens'
           and waiting[0]['node']['account'] == 'alice', 'the request is in profiles\' persistent table: who asked, from which view, for whose profile')
 
     # Where no view can be presented (and where presenting means leaving,
     # as in a browser): the caller is told needs-user at once; the user
     # decides in Profiles in ANOTHER run of the program; the caller asks
     # again and is answered. Nothing was kept in memory in between.
-    told = bob.clpsi('call', 'tokens2', 'profile_of', '{"account":"alice"}', ok=False)
+    told = bob.clpsi('call', 'tokens', 'profile_of', '{"account":"alice"}', ok=False)
     check(told.returncode != 0 and told.stderr.strip().startswith('clpsi: needs-user: profiles ' + waiting[0]['node']['id']),
           'with no view to present, the caller is told at once: needs-user, the app and the request')
-    screen = bob.headless('until:Waiting_for_your_decision dump r until:asks_to_read_profiles a until:tokens2_may_read_profiles dump',
+    screen = bob.headless('until:Waiting_for_your_decision dump r until:asks_to_read_profiles a until:tokens_may_read_profiles dump',
                           app='profiles', size='110x30')
     show('10. the request decided later, in Profiles itself (another run of the program)', screen.split('----\n')[0])
-    check('tokens2 asks to read profiles   (r: decide)' in screen and 'tokens2 may read profiles' in screen,
+    check('tokens asks to read profiles   (r: decide)' in screen and 'tokens may read profiles' in screen,
           'Profiles lists what waits for a decision; the user decides it there')
-    again = bob.call('tokens2', 'profile_of', {'account': 'alice'})
+    again = bob.call('tokens', 'profile_of', {'account': 'alice'})
     check(again['display_name'] == 'Alice Liddell', 'and the caller, asking again, is answered: the permission is on record')
 
     # Who may reach what.
@@ -1226,7 +1226,7 @@ def c3b_profiles(alice, bob):
         if edge['node']['incoming']:
             b.call('accept', {'token': edge['node']['token_id'], 'creditor': edge['node']['creditor'], 'tag': edge['node']['tag'], 'memo': ''})
     b.close()
-    alice.call('profiles', 'grant', {'app': 'tokens2'})
+    alice.call('profiles', 'grant', {'app': 'tokens'})
 
 
 def c5_terminal(alice, bob, token):
@@ -1274,8 +1274,8 @@ def c5_terminal(alice, bob, token):
     parts = screen.split('----\n')
     check('%s costs 5.0000 PSI now' % DOG in parts[0] and 'Enter: Buy' in parts[0], 'buying a symbol shows its price first')
     asked = parts[1]
-    check('clpsi asks, for the app tokens2' in asked and 'Sign this transaction?' in asked, 'what crosses apps is asked by clpsi, naming the app')
-    check('tokens2.transfer' in asked and 'symbol.buyFor' in asked, 'with each action')
+    check('clpsi asks, for the app tokens' in asked and 'Sign this transaction?' in asked, 'what crosses apps is asked by clpsi, naming the app')
+    check('tokens.transfer' in asked and 'symbol.buyFor' in asked, 'with each action')
     check('amount: 50000' in asked and 'symbol: %s' % dog in asked and 'max_price: 50000' in asked
           and 'to: trustee=symbol beneficiary=alice kind=16' in asked,
           'and its arguments DECODED by the service\'s schema, not "method and size"')
@@ -1305,7 +1305,7 @@ def c5_terminal(alice, bob, token):
 def c6_shell(alice):
     print('C6: clpsi as a shell for all of a user\'s apps')
     listed = alice.clpsi('apps')
-    check('tokens2' in listed and 'yes: clpsi tokens2' in listed and 'symbol' in listed, '`clpsi apps`: tokens2 has a plugin and a view; symbol a plugin')
+    check('tokens' in listed and 'yes: clpsi tokens' in listed and 'symbol' in listed, '`clpsi apps`: tokens has a plugin and a view; symbol a plugin')
 
     def later():
         time.sleep(6)
@@ -1314,11 +1314,11 @@ def c6_shell(alice):
     keys = 'until:Your_apps dump 1 until:PSI F1 until:live_in_the_background dump until:You_received dump 1 until:Held_for_you dump'
     screen = alice.headless(keys, app=None)
     parts = screen.split('----\n')
-    check('Your apps' in parts[0] and 'tokens2' in parts[0] and 'signed in as alice' in parts[0], 'no app named: the home screen, with the apps that have a view')
+    check('Your apps' in parts[0] and 'tokens' in parts[0] and 'signed in as alice' in parts[0], 'no app named: the home screen, with the apps that have a view')
     check('home' in parts[0].splitlines()[0], 'clpsi\'s bar says home')
     check('open, live in the background' in parts[1], 'F1: back at home, the wallet stays live behind it')
     bar = parts[2].splitlines()[0]
-    check('✉ tokens2: You received 3.0000 PSI from prod' in bar, 'what its plugin says in the background is a notice on clpsi\'s frame: ' + bar.strip()[-60:])
+    check('✉ tokens: You received 3.0000 PSI from prod' in bar, 'what its plugin says in the background is a notice on clpsi\'s frame: ' + bar.strip()[-60:])
     check('Held for you' in parts[3] and '✉' not in parts[3].splitlines()[0], 'back in the wallet (the same instance), the notice is gone')
 
     # Another account of the vault: one user per broker, so a new session.
@@ -1366,7 +1366,7 @@ def v2_key_types(alice):
     check('signed in as kay' in out, 'the node takes the sign-in it signed: the claim names the key as the account stores it')
     # (kay's own PSI: it accepts the token and claims the welcome payment.)
     kay.claim_welcome()
-    receipt = kay.call('tokens2', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'k1', 'require_ack': False})
+    receipt = kay.call('tokens', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'k1', 'require_ack': False})
     check(len(receipt['transaction']) == 64, 'and a transaction signed with it is applied')
     check(kay.clpsi('key', 'export', 'kay').strip() == wif and kay.clpsi('key', 'export', 'kay', '--wif').strip() == wif,
           'key export: out as it came in, and as WIF')
@@ -1393,9 +1393,9 @@ def v2_key_types(alice):
 def c7_refused(alice):
     print('C7: a query the node refuses is said, not waited on forever; it is asked again on the client\'s schedule')
     env = alice.env
-    # The next two subscriptions of tokens2 are sent with a query its
+    # The next two subscriptions of tokens are sent with a query its
     # service does not answer (a hook of clpsi's, for this).
-    alice.env = dict(env, CLPSI_BREAK_QUERY='tokens2:2')
+    alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:2')
     try:
         s = alice.session()
         started = time.time()
@@ -1412,9 +1412,9 @@ def c7_refused(alice):
         s.close()
     finally:
         alice.env = env
-    check(log_of(alice).count('tokens2: its subscription is asked for again in') >= 2, 'the schedule is the client\'s, for every plugin')
+    check(log_of(alice).count('tokens: its subscription is asked for again in') >= 2, 'the schedule is the client\'s, for every plugin')
     screen = None
-    alice.env = dict(env, CLPSI_BREAK_QUERY='tokens2:1')
+    alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:1')
     try:
         screen = alice.headless('until:cannot_be_read_now dump until:head_block until:PSI dump', size='110x30')
     finally:
@@ -1431,7 +1431,7 @@ def c8_module_changed(alice):
         shutil.copy(DEV + '/' + name, work)
     env, dev = alice.env, alice.dev
     alice.env = dict(env, CLPSI_MODULE_CHECK_MS='1000')
-    alice.dev = dev + ['--dev', 'tokens2=' + work]
+    alice.dev = dev + ['--dev', 'tokens=' + work]
 
     def change(tag):
         # The same module with a custom section more: other bytes, another hash.
@@ -1446,11 +1446,11 @@ def c8_module_changed(alice):
         threading.Thread(target=later, daemon=True).start()
         screen = alice.headless('until:PSI dump until:was_updated_on_the_network until:PSI dump', size='130x30')
         parts = screen.split('----\n')
-        check('was updated' not in parts[0] and 'tokens2 was updated on the network' in parts[1].splitlines()[0],
+        check('was updated' not in parts[0] and 'tokens was updated on the network' in parts[1].splitlines()[0],
               'the terminal says on its frame that the wallet was updated and started again')
         check('PSI' in parts[1] and 'Live · head block' in parts[1], 'and the new instance rebuilt what it shows from the node')
-        check('tokens2: its client plugin changed on the network: it is started again' in log_of(alice), 'clpsi compared the module with what it started (every second here)')
-        s = alice.session('tokens2')
+        check('tokens: its client plugin changed on the network: it is started again' in log_of(alice), 'clpsi compared the module with what it started (every second here)')
+        s = alice.session('tokens')
         s.call('send', {'token': 1, 'to': 'bob', 'amount': '0.0001', 'memo': 'before', 'require_ack': False})
         check(len(s.call('requests', PAGE)['edges']) == 1, 'a session: one command on the instance\'s record (a transient table)')
         change(b'two')
@@ -1488,7 +1488,7 @@ def c9_landing(alice, bob):
         check('www │ not signed in' in parts[0].splitlines()[0] and HOSTNAME in parts[0] and 'a psibase network' in parts[0],
               'no app named, nobody signed in: the landing page (the app www), with the network')
         check(blocks[1] > blocks[0], 'its head block ticks, with no account: #%d, then #%d' % tuple(blocks))
-        check('▸ Sign in' in parts[0] and 'Create an account' in parts[0] and 'Apps on this network' in parts[0] and 'tokens2' in parts[0],
+        check('▸ Sign in' in parts[0] and 'Create an account' in parts[0] and 'Apps on this network' in parts[0] and 'tokens' in parts[0],
               'the two actions, and the apps there are')
 
         # Sign in: the client's own screen. alice's key is in the vault,
@@ -1536,7 +1536,7 @@ def c9_landing(alice, bob):
         check('Wallet' in parts[0] and before + ' PSI' in parts[0] and 'Profiles' in parts[0],
               'each app as its own client plugin describes itself (card): the wallet says %s PSI' % before)
         check(after + ' PSI' in parts[1], 'a transfer from bob changes the wallet\'s card while it is shown: %s PSI' % after)
-        check('tokens2 │ alice' in parts[2].splitlines()[0] and '^G home' in parts[2], 'Enter opens the app (the view asked the client); the frame says where one is')
+        check('tokens │ alice' in parts[2].splitlines()[0] and '^G home' in parts[2], 'Enter opens the app (the view asked the client); the frame says where one is')
         check('www │ alice' in parts[3].splitlines()[0] and 'open, live in the background' in parts[3], 'F1 comes back to the landing page; the wallet stays live behind it')
 
         # Sign out: back to the signed-out page.
@@ -1585,9 +1585,9 @@ def c12_navigation(alice):
         screen = alice.headless('until:Your_apps until:PSI clickon:Wallet until:Held_for_you dump Ctrl-G until:Your_apps dump '
                                 'F1 until:Held_for_you dump clickon:clpsi until:Your_apps dump', app=None, size='110x30')
         parts = screen.split('----\n')
-        check('Held for you' in parts[0] and 'tokens2 │ alice' in parts[0].splitlines()[0], 'a press on the wallet\'s card opens the wallet (the card is a hit region for its number)')
+        check('Held for you' in parts[0] and 'tokens │ alice' in parts[0].splitlines()[0], 'a press on the wallet\'s card opens the wallet (the card is a hit region for its number)')
         check('Esc back  F1 or ^G home' in parts[0].splitlines()[-1], 'the bar says the way back and the way home')
-        check('Your apps' in parts[1] and 'F1 back to tokens2' in parts[1].splitlines()[-1], 'Ctrl-G: home; the bar says F1 goes back to the wallet')
+        check('Your apps' in parts[1] and 'F1 back to tokens' in parts[1].splitlines()[-1], 'Ctrl-G: home; the bar says F1 goes back to the wallet')
         check('Held for you' in parts[2], 'F1 at home: back to the app the user came from')
         check('Your apps' in parts[3], 'a press on the bar\'s `clpsi` is the home key')
         # Esc: back one level inside the wallet, and at its top level out to the landing page.
@@ -1597,7 +1597,7 @@ def c12_navigation(alice):
         check('Let an app take payments' in parts[0] and 'Let an app take payments' not in parts[1] and 'EACH PAYMENT' in parts[1],
               'Esc in a form: back one level, still in the wallet')
         check('Your apps' in parts[2], 'Esc at the wallet\'s top level: the landing page')
-        check('F1 back to tokens2' in parts[2].splitlines()[-1], 'and F1 there goes back to the app just left')
+        check('F1 back to tokens' in parts[2].splitlines()[-1], 'and F1 there goes back to the app just left')
         # A tab is a hit region: a press on it is its number's key.
         screen = alice.headless('until:Your_apps 1 until:Held_for_you clickon:6_Permissions until:EACH_PAYMENT dump clickon:1_Balances until:Held_for_you dump',
                                 app=None, size='110x30')
@@ -1625,7 +1625,7 @@ def c12_navigation(alice):
 
 
 def c13_sub_accounts(alice):
-    print('C13: sub-accounts: an amount set apart under a name, held by the user for themselves (tokens2 escrows alice.alice.<type>.<tag>)')
+    print('C13: sub-accounts: an amount set apart under a name, held by the user for themselves (tokens escrows alice.alice.<type>.<tag>)')
     import hashlib
 
     def tag_of(name):
@@ -1643,11 +1643,11 @@ def c13_sub_accounts(alice):
     open(pem, 'w').write(alice.clpsi('key', 'export', 'alice', '--pem'))
 
     def raw(source, to, units):
-        action = [{'sender': 'alice', 'service': 'tokens2', 'method': 'transfer',
+        action = [{'sender': 'alice', 'service': 'tokens', 'method': 'transfer',
                    'data': {'token_id': 1, 'from': source, 'to': to, 'amount': {'value': units}, 'memo': 'raw', 'data': '', 'flags': 0, 'terms': 0}}]
         return subprocess.run([PSIBASE, 'push', '-s', pem, '-', *API], input=json.dumps(action), capture_output=True, text=True)
 
-    w = alice.session('tokens2')
+    w = alice.session('tokens')
 
     def subs():
         return {n['name']: n for n in (e['node'] for e in w.call('sub_accounts', {'page': {'first': 50}})['edges'])}
@@ -1677,7 +1677,7 @@ def c13_sub_accounts(alice):
     spendable = float(balance_of(w))
     receipt = w.call('create_sub_account', {'token': 1, 'name': 'rent', 'amount': '10', 'keep_when_empty': True})
     check(len(receipt['transaction']) == 64, 'create_sub_account: one transaction')
-    check('tokens2.setOffer + tokens2.transfer' in log_of(alice) or 'tokens2.setoffer + tokens2.transfer' in log_of(alice).lower(),
+    check('tokens.setOffer + tokens.transfer' in log_of(alice) or 'tokens.setoffer + tokens.transfer' in log_of(alice).lower(),
           'of two actions: what alice offers for the type, then the transfer that opens it')
     rent = until_sub('rent', '10.0000', 'sub_accounts lists rent with 10.0000')
     check(rent['named'] and rent['keep_when_empty'] and rent['tag'] == tag_of('rent') and rent['token'] == 'PSI',
@@ -1792,16 +1792,16 @@ NO_REQUEST = 'no-request: there is no such request to decide here'
 def payment_requests(alice, bob):
     buy = {'token': 1, 'amount': '1.5', 'to': 'prod', 'memo': 'tea', 'method': 'mint', 'data': '00', 'standing': False, 'back': ''}
     own = lambda account: {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': '', 'name': ''}
-    one_transaction = 'tokens2.transfer + nft.mint'
+    one_transaction = 'tokens.transfer + nft.mint'
     sent = lambda: log_of(alice).count(one_transaction)
     shopper = alice.session('nft')                 # no view can be presented here
-    wallet = alice.session('tokens2')
+    wallet = alice.session('tokens')
     start, sent_before = float(balance_of(wallet)), sent()
 
     # With no view to present the asker is told needs-user and the id, at
     # once; nothing is added to its transaction and nothing is sent.
     error = shopper.fails('shop_buy', buy)
-    found = re.match(r'needs-user: tokens2 ([0-9a-f]{32}): nft asks to move 1\.5000 PSI: that is yours to decide, in tokens2$', error or '')
+    found = re.match(r'needs-user: tokens ([0-9a-f]{32}): nft asks to move 1\.5000 PSI: that is yours to decide, in tokens$', error or '')
     check(found, 'request_payment with no permission: needs-user and an id of 128 random bits: ' + (error or '')[:50])
     rid = found.group(1)
     check('nft' not in rid and sent() == sent_before, 'the id says nothing of who asked, and no transaction was made')
@@ -1821,7 +1821,7 @@ def payment_requests(alice, bob):
     # read and by the decision.
     check(wallet.fails('request', {'id': '0' * 32}) == NO_REQUEST and wallet.fails('decide', {'id': '0' * 32, 'allow': True}) == NO_REQUEST,
           'a guessed id: ' + NO_REQUEST)
-    theirs = bob.session('tokens2')
+    theirs = bob.session('tokens')
     check(theirs.fails('request', {'id': rid}) == NO_REQUEST and theirs.fails('decide', {'id': rid, 'allow': True}) == NO_REQUEST
           and theirs.fails('decide_standing', {'id': rid, 'each': '1', 'total': '1', 'days': 30}) == NO_REQUEST,
           'another user\'s id (bob, with alice\'s): the same words, and nothing decided')
@@ -1845,7 +1845,7 @@ def payment_requests(alice, bob):
     asked = parts[0]
     show('PAY1. the asker asked: the wallet\'s approval screen is on top; clpsi\'s frame names the asker', asked)
     rows = asked.splitlines()
-    check('nft is asking tokens2 for something of yours. You are now in tokens2' in rows[0], 'clpsi\'s frame says who asked and where the user now is')
+    check('nft is asking tokens for something of yours. You are now in tokens' in rows[0], 'clpsi\'s frame says who asked and where the user now is')
     check('┌' in rows[1] and '@nft' in rows[2] and '└' in rows[3], 'the asking app\'s name is the first and largest thing on the screen: a box of its own')
     check('@nft asks the wallet to move your tokens' in asked and 'Pay     1.5000 PSI' in asked and 'From    your balance (@alice)' in asked
           and 'To      @prod' in asked and 'Memo    tea' in asked, 'exactly what is asked, from the record: amount, from, to, memo')
@@ -1858,7 +1858,7 @@ def payment_requests(alice, bob):
     check(colours[0].startswith('####') and not any('#' in line for line in colours[1:]), 'the frame is in the reserved colour; nothing the view drew is')
     signing = parts[2]
     show('PAY2. approved once: back at the asker; TODAY clpsi still asks about a transaction that crosses apps', signing)
-    check('clpsi asks, for the app nft' in signing and 'Sign this transaction?' in signing and 'tokens2.transfer' in signing and 'nft.mint' in signing
+    check('clpsi asks, for the app nft' in signing and 'Sign this transaction?' in signing and 'tokens.transfer' in signing and 'nft.mint' in signing
           and 'nft │ alice' in signing.splitlines()[0],
           'back at the asker by itself; the host\'s own question for a transaction two apps added to (today\'s signing rule), with both actions')
     done = parts[3]
@@ -1904,7 +1904,7 @@ def payment_requests(alice, bob):
     check('@nft → @prod' in screen, 'the wallet\'s Permissions screen lists it, with where it pays')
     # Another destination is outside it: the wallet's screen comes.
     elsewhere = shopper.fails('shop_buy', dict(buy, to='alice.alice.40'))
-    check(elsewhere and elsewhere.startswith('needs-user: tokens2 '), 'another destination is not covered: the user is asked')
+    check(elsewhere and elsewhere.startswith('needs-user: tokens '), 'another destination is not covered: the user is asked')
     # Taken back in the wallet: asked again.
     wallet.call('revoke_payment', {'app': 'nft', 'token': 1, 'to': own('prod')})
     check(wallet.call('payment_permissions', PAGE)['edges'] == [], 'revoke_payment: taken back, with no transaction')
@@ -1917,21 +1917,21 @@ def payment_requests(alice, bob):
 def c13b_custody(alice, bob):
     print('C13b: what a custodian would do with a deposit, and what it holds: one read of the wallet\'s plugin')
     # alice offered type 40 in C13 (terms 35: its trustee and its beneficiary may withdraw, kept at zero; a beneficiary may always deposit).
-    terms = bob.call('tokens2', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 40})
+    terms = bob.call('tokens', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 40})
     check(terms['takes_deposits'] is True and terms['withdrawable'] is True and terms['whole_only'] is False
           and terms['opened'] is False and terms['held'] == '0.0000' and terms['block'] > 0,
           'custody(alice, 40) for bob: the offer\'s terms, nothing opened, nothing held, read at block %d' % terms['block'])
     # A new offer (3: its trustee and its beneficiary may withdraw, in part), read by bob no earlier than its block.
-    receipt, block = alice.call_applied('tokens2', 'set_offer', {'token': 1, 'kind': 41, 'terms': 3})
-    terms = bob.call('tokens2', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 41}, at_least=block)
+    receipt, block = alice.call_applied('tokens', 'set_offer', {'token': 1, 'kind': 41, 'terms': 3})
+    terms = bob.call('tokens', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 41}, at_least=block)
     check(terms['takes_deposits'] is True and terms['withdrawable'] is True and terms['whole_only'] is False and terms['opened'] is False
           and terms['block'] >= block > 0, 'an offer that takes deposits is said so, as of its block or later (%d >= %d)' % (terms['block'], block))
-    terms = bob.call('tokens2', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 42})
+    terms = bob.call('tokens', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 42})
     check(not terms['takes_deposits'] and not terms['withdrawable'] and not terms['opened'] and terms['held'] == '0.0000',
           'no offer and no escrow: nothing can be deposited there and nothing is held')
-    refused = bob.clpsi('call', 'tokens2', 'custody', json.dumps({'token': 1, 'custodian': 'alice', 'kind': 2}), ok=False)
+    refused = bob.clpsi('call', 'tokens', 'custody', json.dumps({'token': 1, 'custodian': 'alice', 'kind': 2}), ok=False)
     check(refused.returncode != 0 and 'not a type a custodian holds deposits under' in refused.stderr, 'a type of the service\'s own is refused in words')
-    refused = bob.clpsi('call', 'tokens2', 'custody', json.dumps({'token': 1, 'custodian': 'bob', 'kind': 40}), ok=False)
+    refused = bob.clpsi('call', 'tokens', 'custody', json.dumps({'token': 1, 'custodian': 'bob', 'kind': 40}), ok=False)
     check(refused.returncode != 0 and 'not its own custodian' in refused.stderr, 'and so is the user as their own custodian')
 
 
@@ -1961,7 +1961,7 @@ def c14_contract(alice):
         if not os.path.exists(old):
             raise AssertionError('CLPSI_OLD names no file: %s' % old)
         node = alice.node
-        result = subprocess.run([old, *node, '--dev', 'tokens2=' + DEV, '--dev', 'profiles=' + APPS + '/profiles', 'open', 'tokens2', '--headless',
+        result = subprocess.run([old, *node, '--dev', 'tokens=' + DEV, '--dev', 'profiles=' + APPS + '/profiles', 'open', 'tokens', '--headless',
                                  '--size', '110x30', '--keys', 'until:PSI 6 until:EACH_PAYMENT dump'], env=alice.env, capture_output=True, text=True, timeout=120)
         check(result.returncode == 0 and 'EACH PAYMENT' in result.stdout,
               'a clpsi built before hit regions (%s) shows the wallet\'s view of now: it reads the frames and skips what it does not know %s'
@@ -1969,17 +1969,17 @@ def c14_contract(alice):
     else:
         missing.append(('a clpsi built before hit regions shows the wallet\'s view of now', 'CLPSI_OLD=<that clpsi>'))
     if before:
-        if not os.path.exists(before + '/tokens2/cli.view.wasm'):
-            raise AssertionError('CLPSI_OLD_MODULES has no tokens2/cli.view.wasm: %s' % before)
+        if not os.path.exists(before + '/tokens/cli.view.wasm'):
+            raise AssertionError('CLPSI_OLD_MODULES has no tokens/cli.view.wasm: %s' % before)
         dev = alice.dev
-        alice.dev = dev + ['--dev', 'tokens2=' + before + '/tokens2']
+        alice.dev = dev + ['--dev', 'tokens=' + before + '/tokens']
         try:
             screen = alice.headless('until:PSI dump', size='110x30')
             check('SPENDABLE' in screen, 'the clpsi of now shows a view built before hit regions (its frames have none)')
         finally:
             alice.dev = dev
     else:
-        missing.append(('the clpsi of now shows a view built before hit regions', 'CLPSI_OLD_MODULES=<a directory with tokens2/cli.view.wasm built then>'))
+        missing.append(('the clpsi of now shows a view built before hit regions', 'CLPSI_OLD_MODULES=<a directory with tokens/cli.view.wasm built then>'))
     if missing:
         skip(len(missing), 'C14, ' + '; '.join(what for what, _ in missing), 'set ' + ' and '.join(how for _, how in missing))
 
@@ -2023,7 +2023,7 @@ def c17_cards_without_polling(alice, bob):
     print('C17: nothing polls: the landing page asks a card when its app says its state changed, and at no other time')
     dev = alice.dev
     alice.dev = dev + ['--dev', 'www=' + APPS + '/www', '--dev', 'vserver=' + APPS + '/vserver']
-    asks = lambda: log_of(alice).count('www asks tokens2 for its card')
+    asks = lambda: log_of(alice).count('www asks tokens for its card')
     everything = lambda: log_of(alice).count('www asks every app for its card')
     samples = {}
     try:
@@ -2037,7 +2037,7 @@ def c17_cards_without_polling(alice, bob):
             samples['at 6 s'] = asks()
             time.sleep(6)
             samples['at 12 s'] = asks()
-            bob.call('tokens2', 'send', {'token': 1, 'to': 'alice', 'amount': '0.7', 'memo': 'card', 'require_ack': False})
+            bob.call('tokens', 'send', {'token': 1, 'to': 'alice', 'amount': '0.7', 'memo': 'card', 'require_ack': False})
         thread = threading.Thread(target=later, daemon=True)
         thread.start()
         screen = alice.headless('until:Your_apps until:PSI wait:19000 dump', app=None, size='110x30')
@@ -2047,7 +2047,7 @@ def c17_cards_without_polling(alice, bob):
     check(everything() - lists == 1, 'the cards are all asked for once, when the landing page opens')
     quiet = samples['at 12 s'] - samples['at 6 s']
     check(quiet == 0, 'over six quiet seconds (six blocks) the wallet\'s card is not asked for: %d requests' % quiet)
-    amount = [e['node']['amount'] for e in alice.call('tokens2', 'balances', PAGE)['edges'] if e['node']['token']['id'] == 1][0]
+    amount = [e['node']['amount'] for e in alice.call('tokens', 'balances', PAGE)['edges'] if e['node']['token']['id'] == 1][0]
     check(amount + ' PSI' in screen.split('----\n')[0], 'a transfer arrives: the card shows the new balance (%s PSI)' % amount)
     after = asks() - samples['at 12 s']
     check(1 <= after <= 3, 'because the wallet\'s plugin said its state changed, and the landing page asked that one card: %d request(s)' % after)
@@ -2072,10 +2072,10 @@ def c16_block_tags(alice):
     p.close()
     # Another process reads this one's write: a token made by one call is
     # in the list the next call reads, no earlier than the block it is in.
-    had = len(alice.call('tokens2', 'issued_tokens', PAGE)['edges'])
-    made, block = alice.call_applied('tokens2', 'create', {'precision': 1, 'max_issued': '10'})
+    had = len(alice.call('tokens', 'issued_tokens', PAGE)['edges'])
+    made, block = alice.call_applied('tokens', 'create', {'precision': 1, 'max_issued': '10'})
     check(made.get('block') == block and block > 0, 'create says the block its transaction is in: %s' % made.get('block'))
-    listed = alice.call('tokens2', 'issued_tokens', PAGE, at_least=block)['edges']
+    listed = alice.call('tokens', 'issued_tokens', PAGE, at_least=block)['edges']
     check(len(listed) == had + 1, 'issued_tokens --at-least-block %d in another process has the new token: %d -> %d' % (block, had, len(listed)))
     # The same in Resources: what the buffer is set to is what a read at once says.
     dev = alice.dev
@@ -2126,7 +2126,7 @@ def c11_fuel(alice, bob):
     check(before['enabled'] and before['token'] == 1 and before['threshold_percent'] == 20 and int(before['balance']) > 0,
           'vserver\'s plugin says what fuel the user has: %s of %s PSI, refilled below %d%%'
           % (before['balance_text'], before['capacity_text'], before['threshold_percent']))
-    wet.call('tokens2', 'send', send)
+    wet.call('tokens', 'send', send)
     check('fuel: ' not in log_of(wet), 'fuel well above the threshold: the plugin is asked and adds nothing')
     # wet raises their buffer (their own setting, on the chain, made with
     # the psibase tool): the fuel is now below the threshold.
@@ -2140,25 +2140,25 @@ def c11_fuel(alice, bob):
     check(pushed.returncode == 0, 'wet sets a larger buffer and a threshold of 99%% %s' % pushed.stderr.strip()[-120:])
     low = fuel_of(wet)
     check(int(low['balance']) < capacity * 99 // 100 and int(low['capacity']) == capacity, 'the fuel is below the threshold now')
-    psi = float(wet.call('tokens2', 'balances', PAGE)['edges'][0]['node']['amount'])
+    psi = float(wet.call('tokens', 'balances', PAGE)['edges'][0]['node']['amount'])
     time.sleep(11)                                       # what the plugin read is good for ten seconds
-    receipt, applied_in = wet.call_applied('tokens2', 'send', send)
+    receipt, applied_in = wet.call_applied('tokens', 'send', send)
     check(len(receipt['transaction']) == 64, 'the next transaction is applied')
     log = log_of(wet)
-    check('fuel: tokens2.transfer + vserver.refresh_res added before tokens2\'s transaction' in log,
+    check('fuel: tokens.transfer + vserver.refresh_res added before tokens\'s transaction' in log,
           'with a refill in the SAME transaction, first: the wallet\'s transfer into the fuel, and vserver\'s refresh_res')
     # (The log writes a method as its number reads: `refresh_res` comes out as `refreshqres`.)
-    check(any(line.startswith('transaction for tokens2 (origin tokens2): tokens2.transfer + vserver.refresh') and line.endswith(' + tokens2.transfer')
+    check(any(line.startswith('transaction for tokens (origin tokens): tokens.transfer + vserver.refresh') and line.endswith(' + tokens.transfer')
               for line in log.splitlines()),
           'one transaction of three actions, and the user is not asked about what was added for fuel')
     # (Another process reads this one's write: no earlier than the block
     # the transaction was applied in.)
     full = wet.call('vserver', 'fuel', at_least=applied_in)
     check(int(full['balance']) > int(low['balance']) + 100000, 'the fuel was topped up: %s -> %s' % (low['balance_text'], full['balance_text']))
-    after = float(wet.call('tokens2', 'balances', PAGE, at_least=applied_in)['edges'][0]['node']['amount'])
+    after = float(wet.call('tokens', 'balances', PAGE, at_least=applied_in)['edges'][0]['node']['amount'])
     check(17.5 < psi - after < 19.5, 'paid from wet\'s balance: %.4f PSI' % (psi - after))
     # Many transactions: it keeps working, and a refill travels with one whenever the fuel is below the threshold.
-    s = wet.session('tokens2')
+    s = wet.session('tokens')
     for i in range(12):
         s.call('send', dict(send, memo='fuel %d' % i))
     s.close()
@@ -2176,9 +2176,9 @@ def c11_fuel(alice, bob):
     # bob buys dry a little fuel (anybody may, for anybody) and sends
     # tokens, which wait for dry to accept: that takes one transaction,
     # which the little fuel pays for.
-    bob.call('tokens2', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 2, 'amount': '0.3', 'memo': 'a little fuel'})
-    bob.call('tokens2', 'send', {'token': 1, 'to': dry.name, 'amount': '40', 'memo': 'to buy fuel with', 'require_ack': False})
-    d = dry.session('tokens2')
+    bob.call('tokens', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 2, 'amount': '0.3', 'memo': 'a little fuel'})
+    bob.call('tokens', 'send', {'token': 1, 'to': dry.name, 'amount': '40', 'memo': 'to buy fuel with', 'require_ack': False})
+    d = dry.session('tokens')
     # (bob's transfer is applied; dry's wallet shows it when its block's
     # event has come, which may be a moment after the session started.)
     for _ in range(40):
@@ -2204,7 +2204,7 @@ def c11_fuel(alice, bob):
     # plugin adds no refill and the transaction is refused. The client
     # used to hide that by sending a refused transaction again, seconds
     # later.) The first: after a block later than dry's accepting the tokens.
-    _, last = bob.call_applied('tokens2', 'send', {'token': 1, 'to': 'alice', 'amount': '0.0001', 'memo': 'a block', 'require_ack': False})
+    _, last = bob.call_applied('tokens', 'send', {'token': 1, 'to': 'alice', 'amount': '0.0001', 'memo': 'a block', 'require_ack': False})
     off, went = None, 0
     for _ in range(12):
         off = dry.clpsi('call', 'profiles', 'set_profile', profile, '--at-least-block', str(last + 1), ok=False)
@@ -2218,11 +2218,11 @@ def c11_fuel(alice, bob):
     # applied: the fuel is bought in it, from what dry holds.
     _, applied_in = dry.call_applied('profiles', 'set_profile', {'display_name': 'Dry', 'bio': ''}, at_least=last + 1)
     got = dry.call('vserver', 'fuel', at_least=applied_in)
-    held = dry.call('tokens2', 'balances', PAGE, at_least=applied_in)['edges']
+    held = dry.call('tokens', 'balances', PAGE, at_least=applied_in)['edges']
     left = float(held[0]['node']['amount']) if held else 0.0
     check(int(got['balance']) > 300000, 'asked, the plugin refills in the same transaction and it is applied: dry has %s PSI of fuel '
           '(and %.4f PSI left: a refill takes what is missing, up to all there is)' % (got['balance_text'], left))
-    check('fuel: tokens2.transfer + vserver.refresh_res added before profiles\'s transaction' in log_of(dry),
+    check('fuel: tokens.transfer + vserver.refresh_res added before profiles\'s transaction' in log_of(dry),
           'whatever app the transaction is of: here Profiles\', which knows nothing of fuel')
     # In the terminal wallet the failure is shown as what it is.
     parched = made('arid' + tail, False)
@@ -2242,10 +2242,10 @@ def c20_dependent_pair(alice, bob):
     of the pair is trial-run against a head that does not have the first
     yet, and since clpsi sends nothing twice it is then refused."""
     print('C20: a dependent pair, back to back: the node holds the second until its head has the first; nothing is sent twice')
-    token = alice.call('tokens2', 'find_token', {'name': 'cat'})['id']
+    token = alice.call('tokens', 'find_token', {'name': 'cat'})['id']
 
     def cat_of(user, at_least=0):
-        rows = [e['node'] for e in user.call('tokens2', 'balances', PAGE, at_least=at_least)['edges'] if e['node']['token']['id'] == token]
+        rows = [e['node'] for e in user.call('tokens', 'balances', PAGE, at_least=at_least)['edges'] if e['node']['token']['id'] == token]
         return float(rows[0]['amount']) if rows else 0.0
     had = cat_of(bob)
     # More than bob has: his transaction can only be applied on top of alice's.
@@ -2254,11 +2254,11 @@ def c20_dependent_pair(alice, bob):
     def pushes(user):
         return [line for line in open(user.home + '/dev.log').read().splitlines() if 'transaction ' in line and ': pushed once' in line]
     before = len(pushes(bob))
-    _, block = alice.call_applied('tokens2', 'send', {'token': token, 'to': 'bob', 'amount': '7', 'memo': 'first of two', 'require_ack': False})
+    _, block = alice.call_applied('tokens', 'send', {'token': token, 'to': 'bob', 'amount': '7', 'memo': 'first of two', 'require_ack': False})
     check(block > 0, 'the first: alice sends bob 7.00 CAT, applied in block %d' % block)
     # AT ONCE, from another process and another account: bob passes on
     # more than he had before. No read in between, no wait.
-    receipt, second = bob.call_applied('tokens2', 'send', {'token': token, 'to': 'alice', 'amount': passed_on, 'memo': 'second of two',
+    receipt, second = bob.call_applied('tokens', 'send', {'token': token, 'to': 'alice', 'amount': passed_on, 'memo': 'second of two',
                                                            'require_ack': False}, at_least=block)
     check(len(receipt['transaction']) == 64 and second >= block,
           'the second, at once: bob sends on %s CAT (more than he had): applied, in block %d' % (passed_on, second))
@@ -2271,7 +2271,7 @@ def c20_dependent_pair(alice, bob):
     # A refusal is a refusal: said once, in the service's words, within a
     # block or two, and nothing is sent a second time.
     before, asked = len(pushes(bob)), time.time()
-    refused = bob.clpsi('call', 'tokens2', 'send', json.dumps({'token': token, 'to': 'alice', 'amount': '1', 'memo': 'has none', 'require_ack': False}),
+    refused = bob.clpsi('call', 'tokens', 'send', json.dumps({'token': token, 'to': 'alice', 'amount': '1', 'memo': 'has none', 'require_ack': False}),
                         '--at-least-block', str(second), ok=False)
     took = time.time() - asked
     check(refused.returncode != 0 and len(pushes(bob)) == before + 1,
@@ -2279,7 +2279,7 @@ def c20_dependent_pair(alice, bob):
     # A block the node's head will not reach: the node says "not tried",
     # clpsi says that in words, and nothing is sent again.
     before = len(pushes(bob))
-    far = bob.clpsi('call', 'tokens2', 'send', json.dumps({'token': 1, 'to': 'alice', 'amount': '0.01', 'memo': 'too far', 'require_ack': False}),
+    far = bob.clpsi('call', 'tokens', 'send', json.dumps({'token': 1, 'to': 'alice', 'amount': '0.01', 'memo': 'too far', 'require_ack': False}),
                     '--at-least-block', str(second + 1000000), ok=False)
     check(far.returncode != 0 and 'the node did not try the transaction, so nothing was applied' in far.stderr and 'Not tried' in far.stderr,
           'a block the node will not reach: "not tried", in the node\'s words: %s' % far.stderr.strip()[-160:])
@@ -2320,8 +2320,8 @@ def c19_broker_process(bob):
     check('PSI' in again and log().count('the broker process of bob runs') == started + 1, 'the next terminal attaches to the same process: none was started')
     # A terminal's views are run by the process, outside the broker (which has room for one view per app): the
     # second terminal of this process (the first showed the home screen) got the wallet's view as its own.
-    ran = [line for line in log().splitlines() if 'tokens2: its view for terminal' in line]
-    check(ran and ran[-1].endswith('tokens2: its view for terminal 2 is run by the broker process, outside the broker'),
+    ran = [line for line in log().splitlines() if 'tokens: its view for terminal' in line]
+    check(ran and ran[-1].endswith('tokens: its view for terminal 2 is run by the broker process, outside the broker'),
           'the wallet\'s view of that terminal was started by the process for terminal 2, not in the broker: %s' % (ran[-1:] or 'no such line'))
     # A terminal that comes with other settings while nobody is attached: that process ends, and one with the newcomer's settings starts.
     env = bob.env
@@ -2336,7 +2336,7 @@ def c19_broker_process(bob):
     held = subprocess.Popen([CLPSI, *bob.node, *bob.dev, 'open', '--headless', '--size', '110x24', '--keys', 'until:Your_apps wait:8000'],
                             env=dict(env, CLPSI_MODULE_CHECK_MS='59000'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     time.sleep(3)
-    refused = bob.clpsi('open', 'tokens2', '--headless', '--keys', 'dump', ok=False)
+    refused = bob.clpsi('open', 'tokens', '--headless', '--keys', 'dump', ok=False)
     check(refused.returncode != 0 and 'another `$CLPSI_MODULE_CHECK_MS`' in refused.stderr and '--private' in refused.stderr,
           'with a terminal attached, one that comes with another setting is refused in words: ' + refused.stderr.strip()[-150:])
     # --private: a broker of the process's own, whatever runs; it is a second view while the broker process has the lock.
@@ -2346,7 +2346,7 @@ def c19_broker_process(bob):
     # The passphrase a terminal's process was given goes with its hello only over a channel that is the user's alone.
     bob.clpsi('broker', 'stop')
     check(gone(), '`clpsi broker stop` ends it')
-    w = bob.session('tokens2')
+    w = bob.session('tokens')
     before = balance_of(w)
     w.close()
     send = 's text:alice Tab text:0.0001 Tab Tab Enter'
@@ -2362,7 +2362,7 @@ def c19_broker_process(bob):
     check('Passphrase of your key' in asked and 'the passphrase is not sent' in log(),
           'a directory somebody else can enter: the passphrase is NOT sent, the key counts as locked and the terminal is asked')
     check(PASSPHRASE not in log(), 'the passphrase is in no log')
-    w = bob.session('tokens2')
+    w = bob.session('tokens')
     after = balance_of(w)
     w.close()
     check(round(float(before) - float(after), 4) == 0.0001, 'one of the two transfers was signed (with the passphrase of the hello), the other never: %s -> %s' % (before, after))
@@ -2373,17 +2373,17 @@ def served(alice):
     """The modules from the app's own site on the chain, not from disk."""
     print('served from the chain')
     # Billing is on: the app's account needs fuel to store its files.
-    push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
+    push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-                    'to': {'trustee': 'vserver', 'beneficiary': 'tokens2', 'kind': 31, 'tag': ''},
+                    'to': {'trustee': 'vserver', 'beneficiary': 'tokens', 'kind': 31, 'tag': ''},
                     'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
     for name in ['client-plugin.wasm', 'cli.view.wasm']:
-        psibase('upload', '-S', 'tokens2', '-t', 'application/wasm', DEV + '/' + name, '/' + name)
-    alice.dev = [arg for i, arg in enumerate(alice.dev) if 'tokens2=' not in arg and
-                 not (arg == '--dev' and 'tokens2=' in alice.dev[i + 1])]
-    summary = alice.call('tokens2', 'summary')
+        psibase('upload', '-S', 'tokens', '-t', 'application/wasm', DEV + '/' + name, '/' + name)
+    alice.dev = [arg for i, arg in enumerate(alice.dev) if 'tokens=' not in arg and
+                 not (arg == '--dev' and 'tokens=' in alice.dev[i + 1])]
+    summary = alice.call('tokens', 'summary')
     check(summary['user'] == 'alice' and summary['status'] == 'live',
-          'the client plugin is fetched from tokens2\'s site (signed in: the identity gate lets it through)')
+          'the client plugin is fetched from tokens\'s site (signed in: the identity gate lets it through)')
     # (Kept under the hash of its bytes. It need not be the only module
     # kept: on a network whose packages ship client plugins, the plugin of
     # an app this run gives no --dev for, the fuel app's, came from its
@@ -2400,7 +2400,7 @@ def served(alice):
     # tell apart (401), so clpsi asks for a guest's token with a key it
     # makes for the occasion, and a guest is served an app's files, as a
     # browser nobody is signed in on is.
-    guest = nobody.clpsi('describe', 'tokens2', ok=False)
+    guest = nobody.clpsi('describe', 'tokens', ok=False)
     check(guest.returncode == 0 and 'summary()' in guest.stdout,
           'with nobody signed in clpsi is a guest to the node, and is served the app\'s module')
 
@@ -2430,7 +2430,7 @@ def two_terminals_of_one_process(bob, terminal):
             process.kill()
             return process.communicate()
 
-    w = bob.session('tokens2')
+    w = bob.session('tokens')
     before = balance_of(w)
     w.close()
     bob.clpsi('vault', 'stop')
@@ -2439,10 +2439,10 @@ def two_terminals_of_one_process(bob, terminal):
     env = bob.env
     try:
         # (This one has $CLPSI_PASSPHRASE: it came with its hello.)
-        gave = terminal('until:PSI dump wait:16000 dump', app='tokens2')
+        gave = terminal('until:PSI dump wait:16000 dump', app='tokens')
         time.sleep(4)
         bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
-        asked = terminal('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump wait:12000 dump Esc wait:1500 dump', app='tokens2')
+        asked = terminal('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump wait:12000 dump Esc wait:1500 dump', app='tokens')
         other, _ = ended(gave)
         out, _ = ended(asked)
     finally:
@@ -2454,7 +2454,7 @@ def two_terminals_of_one_process(bob, terminal):
           'the other terminal, attached all the while, is asked nothing and shows its own screen')
     check(log().count('the broker process of bob runs') <= runs + 1 and 'second view' not in out + other,
           'both were terminals of one broker process (none is a second view)')
-    w = bob.session('tokens2')
+    w = bob.session('tokens')
     check(balance_of(w) == before and 'Sent' not in out,
           'the passphrase the other terminal gave beforehand did not sign this terminal\'s transaction: nothing was sent (%s)' % before)
     w.close()
@@ -2488,17 +2488,17 @@ def c18_two_terminals(bob):
     check('second view' not in again, 'with the first gone the next is the first: the lock went with the process')
     if not PRIVATE:
         two_terminals_of_one_process(bob, terminal)
-    check(json.loads(bob.clpsi('call', 'tokens2', 'summary', '{}')) is not None, '`clpsi call` takes no lock and is not told of one')
+    check(json.loads(bob.clpsi('call', 'tokens', 'summary', '{}')) is not None, '`clpsi call` takes no lock and is not told of one')
 
     # OBSERVED (the report's item 2): what one process's plugin wrote to a
     # persistent table, another process's open screen does not hear; its
     # next read has it.
-    w = bob.session('tokens2')
+    w = bob.session('tokens')
     w.call('revoke', {'app': 'shop', 'token': 1})
     w.close()
-    seen = terminal('6 until:Permissions wait:6000 dump 1 wait:500 6 wait:1500 dump', app='tokens2')
+    seen = terminal('6 until:Permissions wait:6000 dump 1 wait:500 6 wait:1500 dump', app='tokens')
     time.sleep(3)
-    w = bob.session('tokens2')
+    w = bob.session('tokens')
     w.call('allow', {'app': 'shop', 'token': 1, 'each': '1', 'total': '2', 'days': 7})
     w.close()
     out, _ = seen.communicate(timeout=60)
@@ -2506,9 +2506,9 @@ def c18_two_terminals(bob):
     stale, read_again = 'shop' not in parts[0], 'shop' in parts[-1]
     print('  observed: a permission given in another process is %s on the open Permissions screen, and %s after the screen is left and entered again'
           % ('NOT shown' if stale else 'shown', 'shown' if read_again else 'NOT shown'))
-    listed = [e['node']['app'] for e in bob.call('tokens2', 'permissions', PAGE)['edges']]
+    listed = [e['node']['app'] for e in bob.call('tokens', 'permissions', PAGE)['edges']]
     check(listed == ['shop'], 'what one process wrote is what another process\'s plugin reads next (the table is the home\'s): %s' % listed)
-    w = bob.session('tokens2')
+    w = bob.session('tokens')
     w.call('revoke', {'app': 'shop', 'token': 1})
     w.close()
 
@@ -2524,7 +2524,7 @@ def c18_two_terminals(bob):
             process.kill()
             return process.communicate()
 
-    w = bob.session('tokens2')
+    w = bob.session('tokens')
     before = balance_of(w)
     w.close()
     bob.clpsi('vault', 'stop')
@@ -2532,7 +2532,7 @@ def c18_two_terminals(bob):
     bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
     try:
         other = terminal('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump wait:7000 dump '
-                         'text:%s wait:300 dump Enter wait:5000 dump' % PASSPHRASE.replace(' ', '_'), app='tokens2')
+                         'text:%s wait:300 dump Enter wait:5000 dump' % PASSPHRASE.replace(' ', '_'), app='tokens')
         time.sleep(6)
         bob.clpsi('logout')
         out, err = ended(other)
@@ -2563,7 +2563,7 @@ def c18_two_terminals(bob):
     check('this home is now signed in as bob (changed in another terminal)' in err, 'Enter ends the old session, which says why: ' + err.strip()[-70:])
     back = bob.headless('until:Your_apps dump', size='110x24', app=None)
     check('bob @' in back.splitlines()[0] and 'second view' not in back, 'and bob is signed in on this home again, in a first view')
-    w = bob.session('tokens2')
+    w = bob.session('tokens')
     check(balance_of(w) == before, 'the transaction that waited for its key when the session ended was never sent: %s' % before)
     w.close()
 
@@ -2579,7 +2579,7 @@ def main():
     if '--from' in sys.argv:
         phase = sys.argv[sys.argv.index('--from') + 1]
         alice, bob = User('alice'), User('bob')
-        token = (alice.call('tokens2', 'find_token', {'name': 'cat'}) or {}).get('id')
+        token = (alice.call('tokens', 'find_token', {'name': 'cat'}) or {}).get('id')
         if phase == 'v':
             vault_process(alice)
             return
@@ -2664,7 +2664,7 @@ def main():
         # let it, here, so that the question (checked for itself in C3b)
         # does not open over the screens the other phases look at.
         for user in (alice, bob):
-            user.call('profiles', 'grant', {'app': 'tokens2'})
+            user.call('profiles', 'grant', {'app': 'tokens'})
         m1_runtime(alice)
         c2_transactions(alice)
         a = m2_reads(alice, bob)

@@ -146,7 +146,7 @@ const Dashboard = ({ user }: { user: string }) => {
     // The sign-in page's account management, the wallet (which shows the
     // account's fuel) and the Profiles app's own page.
     const manageUrl = signIn.links.manage(location.pathname);
-    const walletUrl = siblingUrl(null, "tokens2");
+    const walletUrl = siblingUrl(null, "tokens");
     const profileUrl = signIn.links.profile();
     // The VirtualServer plugin only answers user-scoped queries for first-party
     // apps; when it refuses Explorer we point at Settings instead of erroring.
@@ -517,7 +517,7 @@ const Dashboard = ({ user }: { user: string }) => {
                                 className="h-7 text-xs"
                             >
                                 <a
-                                    href={siblingUrl(null, "tokens2")}
+                                    href={siblingUrl(null, "tokens")}
                                     target="_blank"
                                     rel="noreferrer"
                                 >

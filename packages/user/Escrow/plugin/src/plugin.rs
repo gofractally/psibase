@@ -4,7 +4,7 @@ use crate::logic;
 
 use bindings::exports::escrow::plugin as exports;
 use bindings::host::accounts::api as accounts;
-use bindings::tokens2::plugin as wallet;
+use bindings::tokens::plugin as wallet;
 use exports::agents::Guest as Agents;
 use exports::authorized::Guest as Authorized;
 use exports::deals::Guest as Deals;

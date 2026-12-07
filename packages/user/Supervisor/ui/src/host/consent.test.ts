@@ -28,7 +28,7 @@ const refill = (change: Partial<Transfer> = {}, user = "alice"): Transfer => ({
     ...change,
 });
 /** The fuel prefix as the resource app's and the wallet's plugins add it. */
-const fuel = (change: Partial<Transfer> = {}): Act[] => [act("tokens2", "transfer", packTransfer(refill(change))), act("vserver", "refresh_res", NO_ARGUMENTS)];
+const fuel = (change: Partial<Transfer> = {}): Act[] => [act("tokens", "transfer", packTransfer(refill(change))), act("vserver", "refresh_res", NO_ARGUMENTS)];
 
 const AUTO: AutoFill = { token: 1, capacity: 1000n, thresholdPercent: 20 };
 /** The stores of a browser where alice is entered at every app named, with these vouches. */
@@ -75,8 +75,8 @@ describe("OWN: a page's own app's actions, unasked", () => {
         expect(result.ok && result.checked.actions).toEqual(actionsOf(packed(actions)));
     });
     it("refused: an action of another service, also last, also the wallet's or the resource app's", async () => {
-        expect(await check([act("tokens2")])).toMatch(/another service is not signed for a page of shop unasked/);
-        expect(await check([act("shop"), act("shop"), act("tokens2")])).toMatch(/another service/);
+        expect(await check([act("tokens")])).toMatch(/another service is not signed for a page of shop unasked/);
+        expect(await check([act("shop"), act("shop"), act("tokens")])).toMatch(/another service/);
         expect(await check([act("shop"), act("vserver", "refresh_res", NO_ARGUMENTS)])).toMatch(/another service/);
     });
     it("refused: the key store has the page's app entered as another account, or as nobody", async () => {
@@ -106,47 +106,47 @@ describe("OWN: a page's own app's actions, unasked", () => {
 });
 
 describe("STANDING: under a permission the host saw the user give", () => {
-    const VOUCHED: [string, string, string][] = [["alice", "tokens2", "shop"]];
-    const pay = [act("tokens2", "transfer")];
+    const VOUCHED: [string, string, string][] = [["alice", "tokens", "shop"]];
+    const pay = [act("tokens", "transfer")];
     it("is signed when the host's record vouch[user][s][p] exists and s is entered as the user", async () => {
-        expect(await check(pay, { under: "tokens2", opener: "tokens2" }, { vouches: VOUCHED })).toBe("standing");
+        expect(await check(pay, { under: "tokens", opener: "tokens" }, { vouches: VOUCHED })).toBe("standing");
     });
     it("refused: no record (never given, given to another app, by another service, for another user, on another network)", async () => {
-        const rx = /tokens2 holds no standing permission the host saw alice give shop/;
-        expect(await check(pay, { under: "tokens2" })).toMatch(rx);
-        expect(await check(pay, { under: "tokens2" }, { vouches: [["alice", "tokens2", "market"]] })).toMatch(rx);
-        expect(await check(pay, { under: "tokens2" }, { vouches: [["alice", "symbol", "shop"]] })).toMatch(rx);
-        expect(await check(pay, { under: "tokens2" }, { vouches: [["bob", "tokens2", "shop"]] })).toMatch(rx);
-        expect(await check(pay, { under: "tokens2", chain: "another" }, { vouches: VOUCHED })).toMatch(rx);
+        const rx = /tokens holds no standing permission the host saw alice give shop/;
+        expect(await check(pay, { under: "tokens" })).toMatch(rx);
+        expect(await check(pay, { under: "tokens" }, { vouches: [["alice", "tokens", "market"]] })).toMatch(rx);
+        expect(await check(pay, { under: "tokens" }, { vouches: [["alice", "symbol", "shop"]] })).toMatch(rx);
+        expect(await check(pay, { under: "tokens" }, { vouches: [["bob", "tokens", "shop"]] })).toMatch(rx);
+        expect(await check(pay, { under: "tokens", chain: "another" }, { vouches: VOUCHED })).toMatch(rx);
     });
     it("refused after the record is removed (revocation)", async () => {
         const { stores, vouches } = await world({ vouches: VOUCHED });
         const run = async () => {
-            const r = await checkHostTransaction(packed(pay), claims(pay, { under: "tokens2" }), stores);
+            const r = await checkHostTransaction(packed(pay), claims(pay, { under: "tokens" }), stores);
             return r.ok ? r.checked.branch : r.why;
         };
         expect(await run()).toBe("standing");
-        await vouches.remove(CHAIN, "alice", "tokens2", "shop");
+        await vouches.remove(CHAIN, "alice", "tokens", "shop");
         expect(await run()).toMatch(/holds no standing permission/);
         // Removed again, given again: as it says.
-        await vouches.remove(CHAIN, "alice", "tokens2", "shop");
-        await vouches.put(CHAIN, "alice", "tokens2", "shop");
-        await vouches.put(CHAIN, "alice", "tokens2", "shop");
+        await vouches.remove(CHAIN, "alice", "tokens", "shop");
+        await vouches.put(CHAIN, "alice", "tokens", "shop");
+        await vouches.put(CHAIN, "alice", "tokens", "shop");
         expect(await run()).toBe("standing");
     });
     it("refused: an action that is not the vouching service's, the page's own included", async () => {
-        const rx = /another service is not signed under a standing permission of tokens2/;
-        expect(await check([act("tokens2"), act("shop")], { under: "tokens2" }, { vouches: VOUCHED })).toMatch(rx);
-        expect(await check([act("symbol")], { under: "tokens2" }, { vouches: VOUCHED })).toMatch(rx);
+        const rx = /another service is not signed under a standing permission of tokens/;
+        expect(await check([act("tokens"), act("shop")], { under: "tokens" }, { vouches: VOUCHED })).toMatch(rx);
+        expect(await check([act("symbol")], { under: "tokens" }, { vouches: VOUCHED })).toMatch(rx);
     });
     it("refused: the service that keeps the permission is entered as another account, or as nobody (a kept grant needs its app's session)", async () => {
-        const rx = /^not-signed-in: tokens2, which keeps the permission, is not entered as alice/;
-        expect(await check(pay, { under: "tokens2" }, { vouches: VOUCHED, entered: { shop: "alice", tokens2: "bob" } })).toMatch(rx);
-        expect(await check(pay, { under: "tokens2" }, { vouches: VOUCHED, entered: { shop: "alice" } })).toMatch(rx);
+        const rx = /^not-signed-in: tokens, which keeps the permission, is not entered as alice/;
+        expect(await check(pay, { under: "tokens" }, { vouches: VOUCHED, entered: { shop: "alice", tokens: "bob" } })).toMatch(rx);
+        expect(await check(pay, { under: "tokens" }, { vouches: VOUCHED, entered: { shop: "alice" } })).toMatch(rx);
     });
     it("refused: under the page's own app, and under what is not an app", async () => {
         expect(await check([act("shop")], { under: "shop" }, { vouches: [["alice", "shop", "shop"]] })).toMatch(/another app's/);
-        for (const under of ["", "Tokens2", "tokens2/view", "x-admin"]) expect(await check(pay, { under })).toMatch(/what vouches is not an app/);
+        for (const under of ["", "Tokens", "tokens/view", "x-admin"]) expect(await check(pay, { under })).toMatch(/what vouches is not an app/);
     });
     it("DENYLIST: never for an account-control service, though the record exists", async () => {
         for (const service of ["auth-sig", "auth-any", "auth-delg", "auth-dyn", "auth-none", "auth-rcovr", "auth-new", "accounts", "setcode", "staged-tx", "packages", "transact"]) {
@@ -155,17 +155,17 @@ describe("STANDING: under a permission the host saw the user give", () => {
                 new RegExp(`an action of ${service} is never signed under a standing permission`),
             );
         }
-        for (const service of ["tokens2", "symbol", "authority", "vserver", "profiles"]) expect(denied(service)).toBe(false);
+        for (const service of ["tokens", "symbol", "authority", "vserver", "profiles"]) expect(denied(service)).toBe(false);
     });
 });
 
 describe("CONFIRMED and the exclusive branches", () => {
     it("refused for now: what needs the user's confirmation, whatever else holds", async () => {
         expect(await check([act("shop")], { confirm: true })).toMatch(/^declined: this needs your confirmation/);
-        expect(await check([act("tokens2")], { confirm: true })).toMatch(/^declined/);
+        expect(await check([act("tokens")], { confirm: true })).toMatch(/^declined/);
     });
     it("refused, not resolved: `under` with confirm true, though the record exists", async () => {
-        expect(await check([act("tokens2")], { confirm: true, under: "tokens2" }, { vouches: [["alice", "tokens2", "shop"]] })).toMatch(
+        expect(await check([act("tokens")], { confirm: true, under: "tokens" }, { vouches: [["alice", "tokens", "shop"]] })).toMatch(
             /under a standing permission or to be confirmed, not both/,
         );
     });
@@ -177,9 +177,9 @@ describe("CONFIRMED and the exclusive branches", () => {
 describe("FUEL: the one case where another service's action is signed unasked", () => {
     it("is signed as a prefix of an own transaction, and of one under a standing permission", async () => {
         expect(await check([...fuel(), act("shop")], { fuel: 2 })).toBe("own");
-        expect(await check([...fuel(), act("tokens2", "transfer")], { fuel: 2, under: "tokens2" }, { vouches: [["alice", "tokens2", "shop"]] })).toBe("standing");
+        expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2, under: "tokens" }, { vouches: [["alice", "tokens", "shop"]] })).toBe("standing");
         // A page of the wallet itself: its own actions after its own refill.
-        expect(await check([...fuel(), act("tokens2", "transfer")], { fuel: 2, page: "tokens2" })).toBe("own");
+        expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2, page: "tokens" })).toBe("own");
         // Up to the whole capacity.
         expect(await check([...fuel({ amount: 1000n }), act("shop")], { fuel: 2 })).toBe("own");
     });
@@ -210,11 +210,11 @@ describe("FUEL: the one case where another service's action is signed unasked", 
         // The pairs and their order.
         expect(await shaped([fuel()[0]])).toMatch(/exactly 2 actions/);
         expect(await shaped([...fuel(), fuel()[1]])).toMatch(/exactly 2 actions/);
-        expect(await shaped([fuel()[1], fuel()[0]])).toMatch(/fuel action 1 is not tokens2.transfer/);
-        expect(await shaped([act("tokens2", "burn", fuel()[0].data), fuel()[1]])).toMatch(/fuel action 1 is not tokens2.transfer/);
-        expect(await shaped([act("symbol", "transfer", fuel()[0].data), fuel()[1]])).toMatch(/fuel action 1 is not tokens2.transfer/);
+        expect(await shaped([fuel()[1], fuel()[0]])).toMatch(/fuel action 1 is not tokens.transfer/);
+        expect(await shaped([act("tokens", "burn", fuel()[0].data), fuel()[1]])).toMatch(/fuel action 1 is not tokens.transfer/);
+        expect(await shaped([act("symbol", "transfer", fuel()[0].data), fuel()[1]])).toMatch(/fuel action 1 is not tokens.transfer/);
         expect(await shaped([fuel()[0], act("vserver", "conf_buffer", NO_ARGUMENTS)])).toMatch(/fuel action 2 is not vserver.refresh_res/);
-        expect(await shaped([fuel()[0], act("tokens2", "refresh_res", NO_ARGUMENTS)])).toMatch(/fuel action 2 is not vserver.refresh_res/);
+        expect(await shaped([fuel()[0], act("tokens", "refresh_res", NO_ARGUMENTS)])).toMatch(/fuel action 2 is not vserver.refresh_res/);
         // The transfer: from the user's own balance, to the user's OWN fuel escrow.
         expect(await shaped(fuel({ to: { ...refill().to, beneficiary: n("bob") } }))).toMatch(/not to the user's own fuel/);
         expect(await shaped(fuel({ to: { ...refill().to, trustee: n("bob") } }))).toMatch(/not to the user's own fuel/);
@@ -239,16 +239,16 @@ describe("FUEL: the one case where another service's action is signed unasked", 
         expect(await shaped(fuel({ flags: 2 }))).toMatch(/carries what a refill does not/);
         // (Terms stated: a refill states none.)
         expect(await shaped(fuel({ terms: 37 }))).toMatch(/carries what a refill does not/);
-        expect(await shaped([act("tokens2", "transfer", Uint8Array.of(1, 2, 3)), fuel()[1]])).toMatch(/arguments are not a transfer's/);
+        expect(await shaped([act("tokens", "transfer", Uint8Array.of(1, 2, 3)), fuel()[1]])).toMatch(/arguments are not a transfer's/);
         expect(await shaped([fuel()[0], act("vserver", "refresh_res", new Uint8Array(0))])).toMatch(/refresh_res has no arguments/);
         expect(await shaped([fuel()[0], act("vserver", "refresh_res", Uint8Array.of(0, 0))])).toMatch(/refresh_res has no arguments/);
         // Nothing else of the resource app later in the list.
         expect(await check([...fuel(), act("vserver", "conf_buffer")], { fuel: 2, page: "vserver" })).toMatch(/an action of vserver follows the fuel prefix/);
     });
     it("refused: a fuel prefix does not excuse what follows it", async () => {
-        expect(await check([...fuel(), act("tokens2", "transfer")], { fuel: 2 })).toMatch(/another service is not signed for a page of shop unasked/);
+        expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2 })).toMatch(/another service is not signed for a page of shop unasked/);
         expect(await check([...fuel(), act("shop")], { fuel: 2, confirm: true })).toMatch(/^declined/);
-        expect(await check([...fuel(), act("tokens2")], { fuel: 2, under: "tokens2" })).toMatch(/holds no standing permission/);
+        expect(await check([...fuel(), act("tokens")], { fuel: 2, under: "tokens" })).toMatch(/holds no standing permission/);
     });
 });
 
@@ -285,7 +285,7 @@ describe("the check as each place that hands a transaction on makes it (`checkSu
         const checked = await checkSubmit(tx, "shop", "alice", CHAIN, stores);
         expect(checked.branch).toBe("own");
         expect(checked.actions.every((a) => a.sender === n("alice"))).toBe(true);
-        await expect(checkSubmit({ ...tx, actions: [act("tokens2")] }, "shop", "alice", CHAIN, stores)).rejects.toThrow(/^host: an action of another service/);
+        await expect(checkSubmit({ ...tx, actions: [act("tokens")] }, "shop", "alice", CHAIN, stores)).rejects.toThrow(/^host: an action of another service/);
         await expect(checkSubmit({ ...tx, confirm: true }, "shop", "alice", CHAIN, stores)).rejects.toThrow(/^declined: /);
         await expect(checkSubmit({ ...tx, actions: [act("Not An App")] }, "shop", "alice", CHAIN, stores)).rejects.toThrow(/^host: the transaction cannot be packed/);
         // The fuel prefix is what leads the list the broker handed out.

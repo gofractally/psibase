@@ -37,7 +37,7 @@ namespace UserService
                                         Quantity floor_price);
       void                   delLength(uint8_t length);
 
-      // A symbol on a token of the `tokens2` service. The symbol service
+      // A symbol on a token of the `tokens` service. The symbol service
       // holds the symbol's NFT while it is on a token, and tells the token
       // service, which keeps the symbol with the token.
 
@@ -60,7 +60,7 @@ namespace UserService
                     psibase::AccountNumber from,
                     psibase::AccountNumber to);
 
-      /// Names the token of the `tokens2` service that symbols are sold
+      /// Names the token of the `tokens` service that symbols are sold
       /// for, and opens this service to payment in it. Only this service's
       /// own account.
       void setSaleToken(uint32_t token_id);

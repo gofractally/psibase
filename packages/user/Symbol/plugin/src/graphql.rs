@@ -67,7 +67,7 @@ pub fn fetch_free_symbol(user: AccountNumber, symbol: AccountNumber) -> Result<O
     Ok(data.free_symbol)
 }
 
-/// The symbol on a `tokens2` token, if it has one.
+/// The symbol on a `tokens` token, if it has one.
 pub fn fetch_assigned(token_id: u32) -> Result<Option<HeldSymbol>, Error> {
     let data: AssignedData =
         answer(&format!(r#"query {{ assigned(tokenId: {token_id}) {{ symbol nft offered }} }}"#))?;

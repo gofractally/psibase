@@ -11,7 +11,7 @@ import type { PluginModule } from "./wasm-module";
 /** Something the host must do for a plugin. `json` is the arguments by name. */
 export type HostCall = {
     id: number;
-    /** The module that asked (`tokens2`). */
+    /** The module that asked (`tokens`). */
     from: string;
     /** The app that module belongs to. */
     app: string;
@@ -37,7 +37,7 @@ export type HostCall = {
 
 /** What goes to a page: a reply (`inReplyTo`) or an event. */
 export type Outside = {
-    /** `tokens2/view`. */
+    /** `tokens/view`. */
     to: string;
     from: string;
     inReplyTo: number | null;

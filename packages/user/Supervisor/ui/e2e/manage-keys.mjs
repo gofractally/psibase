@@ -152,7 +152,7 @@ await step(a, `export signing key: shown on the vault's page after the passkey, 
     const actions = path.join(dir, "actions.json");
     // An ordinary action, sent by the account: the chain takes it only with the account's signature.
     const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
-    fs.writeFileSync(actions, JSON.stringify([{ sender: A, service: "tokens2", method: "getBalance", data: { token_id: token, account: A } }]));
+    fs.writeFileSync(actions, JSON.stringify([{ sender: A, service: "tokens", method: "getBalance", data: { token_id: token, account: A } }]));
     const keyFile = path.join(dir, `${A}.active.pem`);
     fs.writeFileSync(keyFile, pem, { mode: 0o600 });
     const wifFile = path.join(dir, `${A}.active.wif`);

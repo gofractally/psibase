@@ -46,7 +46,7 @@ export const Billing = () => {
         };
     }, [billingConfig]);
 
-    // The token resources are billed in: a token of the service on `tokens2`,
+    // The token resources are billed in: a token of the service on `tokens`,
     // named by its number. There is no token of the network's to default to.
     const [billingTokenId, setBillingTokenId] = useState("");
     const billingToken = /^[1-9][0-9]*$/.test(billingTokenId)
@@ -129,7 +129,7 @@ export const Billing = () => {
                         {!hasFeeReceiverAccount && (
                             <div>
                                 <Label htmlFor="billing-token-id">
-                                    Billing token (id in tokens2)
+                                    Billing token (id in tokens)
                                 </Label>
                                 <input
                                     id="billing-token-id"

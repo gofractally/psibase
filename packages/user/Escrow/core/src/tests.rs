@@ -1,12 +1,12 @@
-//! The escrow over THE REAL TOKEN RULE: `tokens2-core`'s in-memory
+//! The escrow over THE REAL TOKEN RULE: `tokens-core`'s in-memory
 //! ledger runs every transfer, offer and acceptance these tests make.
 
 use crate::envelope::{self, Envelope};
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
-use tokens2_core::actions::Action as T;
-use tokens2_core::model::MemLedger;
-use tokens2_core::{proxy, terms};
+use tokens_core::actions::Action as T;
+use tokens_core::model::MemLedger;
+use tokens_core::{proxy, terms};
 
 const EC: Account = 50;
 const ISSUER: Account = 10;
@@ -14,7 +14,7 @@ const M: Account = 11; // the buyer
 const N: Account = 12; // the seller
 const EA: Account = 13; // the agent
 const X: Account = 14; // a stranger
-const TOKENS: Account = tokens2_core::model::SERVICE;
+const TOKENS: Account = tokens_core::model::SERVICE;
 
 struct World {
     l: MemLedger,
@@ -60,14 +60,14 @@ impl Chain for World {
         self.events.push(event);
     }
     fn token_live(&mut self, token: Tid) -> bool {
-        use tokens2_core::ledger::Ledger;
+        use tokens_core::ledger::Ledger;
         self.l.token(token).is_some_and(|t| t.cancelled == 0)
     }
     fn accept(&mut self, token: Tid) -> Result<()> {
         self.l.push(EC, &T::Accept { token }).map(drop).map_err(Error::Token)
     }
     fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look> {
-        use tokens2_core::ledger::Ledger;
+        use tokens_core::ledger::Ledger;
         let amount = self.l.read(EC, token, addr).map_err(Error::Token)?;
         let row = self.l.row(token, addr);
         Ok(Look { amount, terms: row.map_or(0, |r| r.terms), exists: row.is_some() })
@@ -102,7 +102,7 @@ impl World {
         self.at(token, &Addr::tagged(EC, party, KIND_RELEASED, id))
     }
     /// The buyer sets `amount` aside for the escrow, in its own namespace, under a seed.
-    fn fund(&mut self, token: Tid, seed: u64, amount: Amount) -> tokens2_core::Result<Option<Tid>> {
+    fn fund(&mut self, token: Tid, seed: u64, amount: Amount) -> tokens_core::Result<Option<Tid>> {
         let to = funding(M, EC, seed as u32);
         self.l.push(M, &T::Transfer { token, from: Addr::own(M), to, amount, memo: "set aside".into(), data: vec![], flags: 0, terms: 0 })
     }
@@ -128,11 +128,11 @@ impl World {
     /// The transfers the token ledger recorded since `from`, as (by,
     /// from, to, amount, memo, data).
     fn transfers(&self) -> Vec<(Account, Addr, Addr, Amount, String, Vec<u8>)> {
-        use tokens2_core::events::Event as E;
+        use tokens_core::events::Event as E;
         let mut out = Vec::new();
         for (_, e) in &self.l.events {
             if let E::Transferred { from, to, amount, memo, data, by, .. } = e {
-                if e.kind() == tokens2_core::events::Kind::History {
+                if e.kind() == tokens_core::events::Kind::History {
                     out.push((*by, *from, *to, *amount, memo.clone(), data.clone()));
                 }
             }
@@ -153,13 +153,13 @@ fn s(text: &str) -> String {
 
 fn world() -> (World, Tid) {
     let mut l = MemLedger::default();
-    l.accounts.extend([TOKENS, tokens2_core::model::SYMBOLS, EC, ISSUER, M, N, EA, X]);
+    l.accounts.extend([TOKENS, tokens_core::model::SYMBOLS, EC, ISSUER, M, N, EA, X]);
     l.valid_data = |data| psio::pjson::lazy::validate(data).is_ok();
     let token = l.push(ISSUER, &T::Create { precision: 2, max_issued: 1_000_000, flags: 0, may_proxy: 0 }).unwrap().unwrap();
     l.push(ISSUER, &T::Mint { token, amount: 100_000, memo: s("") }).unwrap();
     for a in [M, X] {
         l.push(a, &T::Accept { token }).unwrap();
-        l.push(a, &T::SetState { token, state: tokens2_core::State::Accept }).unwrap();
+        l.push(a, &T::SetState { token, state: tokens_core::State::Accept }).unwrap();
         l.push(ISSUER, &T::Transfer { token, from: Addr::own(ISSUER), to: Addr::own(a), amount: 10_000, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
     }
     let mut w = World { l, tickets: BTreeMap::new(), index: BTreeSet::new(), agents: BTreeMap::new(), events: vec![] };
@@ -217,7 +217,7 @@ fn gone(w: &World, token: Tid, id: u128) {
 #[test]
 fn opening_pulls_the_amount_from_the_buyers_own_row_into_a_row_only_the_escrow_withdraws() {
     let (mut w, token) = world();
-    use tokens2_core::ledger::Ledger;
+    use tokens_core::ledger::Ledger;
     let id = ticket_id(w.l.time, M, 1);
     let funding = funding(M, EC, 1);
     let held = Addr::tagged(EC, N, KIND_HELD, id);
@@ -226,11 +226,11 @@ fn opening_pulls_the_amount_from_the_buyers_own_row_into_a_row_only_the_escrow_w
     assert_eq!(w.l.row(token, &funding).unwrap().terms, terms::DEFAULT);
     let back = T::Transfer { token, from: funding, to: Addr::own(M), amount: 1000, memo: s(""), data: vec![], flags: 0, terms: 0 };
     w.l.push(M, &back).unwrap();
-    assert_eq!(w.open(token, 1, 1000, 0), Err(Error::Token(tokens2_core::Error::Insufficient)));
+    assert_eq!(w.open(token, 1, 1000, 0), Err(Error::Token(tokens_core::Error::Insufficient)));
     assert!(w.tickets.is_empty() && w.l.row(token, &held).is_none(), "a failed opening leaves nothing");
     // Funded with more than the deal: the escrow takes the amount, the rest stays the buyer's.
     w.fund(token, 1, 1200).unwrap();
-    assert_eq!(w.open(token, 1, 1201, 0), Err(Error::Token(tokens2_core::Error::Insufficient)));
+    assert_eq!(w.open(token, 1, 1201, 0), Err(Error::Token(tokens_core::Error::Insufficient)));
     assert_eq!(w.open(token, 1, 0, 0), Err(Error::ZeroAmount));
     assert_eq!(w.open(token, 1, 1000, 0), Ok(id));
     assert_eq!((w.at(token, &funding), w.at(token, &held)), (200, 1000));
@@ -265,7 +265,7 @@ fn opening_checks_the_agent_the_parties_the_term_and_the_token_and_makes_the_id(
     assert_eq!(w.act(M, open(M, N, 1, 0)), Err(Error::SameParty));
     assert_eq!(w.act(M, open(EA, EA, 1, 0)), Err(Error::SameParty));
     assert_eq!(w.act(M, open(EA, N, 1, MAX_EXPIRY + 1)), Err(Error::BadExpiry));
-    assert_eq!(w.act(M, Action::Open { seed: 1, agent: EA, seller: N, token: 99, amount: 10, term: 0, memo: s(""), data: vec![] }), Err(Error::Token(tokens2_core::Error::TokenNotFound)));
+    assert_eq!(w.act(M, Action::Open { seed: 1, agent: EA, seller: N, token: 99, amount: 10, term: 0, memo: s(""), data: vec![] }), Err(Error::Token(tokens_core::Error::TokenNotFound)));
     let id = w.deal(token, 1, 10, 0);
     let t = w.tickets[&id].clone();
     assert_eq!((t.buyer, t.seller, t.agent, t.expires, t.window, t.released_at), (M, N, EA, w.l.time + DEFAULT_EXPIRY, DEFAULT_EXPIRY, 0));
@@ -289,7 +289,7 @@ fn opening_checks_the_agent_the_parties_the_term_and_the_token_and_makes_the_id(
     // ANOTHER CREATOR with the same seed in the same second does not collide,
     // and nobody opens a deal out of another buyer's funding: the escrow pulls from the SENDER's own row.
     w.fund(token, 7, 10).unwrap();
-    assert_eq!(w.act(X, open(EA, N, 7, 0)), Err(Error::Token(tokens2_core::Error::Insufficient)));
+    assert_eq!(w.act(X, open(EA, N, 7, 0)), Err(Error::Token(tokens_core::Error::Insufficient)));
     w.l.push(X, &T::Transfer { token, from: Addr::own(X), to: funding(X, EC, 7), amount: 10, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
     let theirs = w.run(X, open(EA, N, 7, 0)).unwrap().unwrap();
     let mine = w.run(M, open(EA, N, 7, 0)).unwrap().unwrap();
@@ -306,7 +306,7 @@ fn opening_checks_the_agent_the_parties_the_term_and_the_token_and_makes_the_id(
 #[test]
 fn a_released_row_is_the_partys_to_collect_even_before_it_accepted_the_token() {
     let (mut w, token) = world();
-    use tokens2_core::ledger::Ledger;
+    use tokens_core::ledger::Ledger;
     assert!(w.l.row(token, &Addr::own(N)).is_none(), "the seller has not accepted the token");
     let id = w.deal(token, 1, 1000, 0);
     w.act(M, release(id, 400)).unwrap();
@@ -314,14 +314,14 @@ fn a_released_row_is_the_partys_to_collect_even_before_it_accepted_the_token() {
     assert_eq!(w.l.row(token, &released).unwrap().terms, terms::DEFAULT, "either the seller or the escrow can withdraw");
     assert_eq!((w.held(token, id), w.paid(token, N, id)), (600, 400));
     let collect = T::Transfer { token, from: released, to: Addr::own(N), amount: 400, memo: s(""), data: vec![], flags: 0, terms: 0 };
-    assert_eq!(w.l.push(N, &collect), Err(tokens2_core::Error::NotAccepted));
+    assert_eq!(w.l.push(N, &collect), Err(tokens_core::Error::NotAccepted));
     for who in [M, X, EA] {
         assert!(w.l.push(who, &T::Transfer { token, from: released, to: Addr::own(who), amount: 1, memo: s(""), data: vec![], flags: 0, terms: 0 }).is_err());
     }
     assert_eq!(w.collect(N, token, id), 400);
     assert_eq!(w.l.own(N, token), 400);
     // One whose balance REJECTS the token is still paid.
-    w.l.push(N, &T::SetState { token, state: tokens2_core::State::Reject }).unwrap();
+    w.l.push(N, &T::SetState { token, state: tokens_core::State::Reject }).unwrap();
     w.act(M, release(id, 0)).unwrap();
     assert_eq!(w.paid(token, N, id), 600);
 }
@@ -601,7 +601,7 @@ fn a_frozen_held_row_stops_every_movement_and_nothing_else() {
     let id = w.deal(token, 1, 1000, 60);
     let held = Addr::tagged(EC, N, KIND_HELD, id);
     w.l.push(ISSUER, &T::Freeze { token, addr: held, frozen: true }).unwrap();
-    let frozen = Err(Error::Token(tokens2_core::Error::Frozen));
+    let frozen = Err(Error::Token(tokens_core::Error::Frozen));
     assert_eq!(w.act(M, release(id, 1)), frozen);
     assert_eq!(w.act(N, refund(id, 0)), frozen);
     w.act(M, propose(id, 500, 500)).unwrap();
@@ -623,7 +623,7 @@ fn a_cancelled_token_leaves_only_abandoning_which_removes_the_ticket() {
     let abandon = || Action::Abandon { ticket: id, memo: s("gone"), data: vec![] };
     assert_eq!(w.act(M, abandon()), Err(Error::TokenLive));
     w.l.push(ISSUER, &T::Cancel { token, days: 0 }).unwrap();
-    assert_eq!(w.act(M, release(id, 0)), Err(Error::Token(tokens2_core::Error::Cancelled)));
+    assert_eq!(w.act(M, release(id, 0)), Err(Error::Token(tokens_core::Error::Cancelled)));
     assert_eq!(w.act(X, abandon()), Err(Error::NotParty));
     w.act(EA, abandon()).unwrap();
     assert!(w.tickets.is_empty() && w.index.is_empty());
@@ -644,22 +644,22 @@ fn the_issuer_taking_the_funds_leaves_a_ticket_that_anyone_finishes() {
 #[test]
 fn a_token_whose_issuer_takes_a_fee_out_of_every_address_funds_leave_still_adds_up() {
     let mut l = MemLedger::default();
-    l.accounts.extend([TOKENS, tokens2_core::model::SYMBOLS, EC, ISSUER, M, N, EA, X]);
+    l.accounts.extend([TOKENS, tokens_core::model::SYMBOLS, EC, ISSUER, M, N, EA, X]);
     l.valid_data = |data| psio::pjson::lazy::validate(data).is_ok();
-    let flags = tokens2_core::token_flag::ISSUER_SEES_ALL;
+    let flags = tokens_core::token_flag::ISSUER_SEES_ALL;
     let token = l.push(ISSUER, &T::Create { precision: 2, max_issued: 1_000_000, flags, may_proxy: proxy::TRANSFER }).unwrap().unwrap();
     l.push(ISSUER, &T::Mint { token, amount: 100_000, memo: s("") }).unwrap();
     l.push(M, &T::Accept { token }).unwrap();
-    l.push(M, &T::SetState { token, state: tokens2_core::State::Accept }).unwrap();
+    l.push(M, &T::SetState { token, state: tokens_core::State::Accept }).unwrap();
     l.push(ISSUER, &T::Transfer { token, from: Addr::own(ISSUER), to: Addr::own(M), amount: 10_000, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
     l.issuer_services.insert(
         ISSUER,
-        tokens2_core::model::Handler::new(|l, token, ask| {
-            if let tokens2_core::ledger::Ask::Transfer { from, .. } = ask {
+        tokens_core::model::Handler::new(|l, token, ask| {
+            if let tokens_core::ledger::Ask::Transfer { from, .. } = ask {
                 let fee = T::BaseTransfer { token, from: *from, to: Addr::own(ISSUER), amount: 1, memo: "fee".into(), data: vec![], flags: 0, terms: 0 };
                 l.reenter(ISSUER, &fee)?;
             }
-            Ok(tokens2_core::ledger::Reply::Continue)
+            Ok(tokens_core::ledger::Reply::Continue)
         }),
     );
     l.push(ISSUER, &T::SetProxies { token, proxies: proxy::TRANSFER }).unwrap();
@@ -672,7 +672,7 @@ fn a_token_whose_issuer_takes_a_fee_out_of_every_address_funds_leave_still_adds_
     assert_eq!(w.held(token, id), 1000);
     // "All that is held" cannot leave: the fee comes out of HELD first.
     // The token refuses, and nothing is kept.
-    assert_eq!(w.act(M, release(id, 0)), Err(Error::Token(tokens2_core::Error::Insufficient)));
+    assert_eq!(w.act(M, release(id, 0)), Err(Error::Token(tokens_core::Error::Insufficient)));
     w.act(M, release(id, 400)).unwrap();
     assert_eq!((w.held(token, id), w.paid(token, N, id)), (599, 400));
     // A split pays the seller's part and then WHAT IS LEFT to the buyer.
@@ -691,7 +691,7 @@ fn the_envelope_round_trips_fits_the_token_ledgers_limit_and_is_valid_pjson() {
     for (step, closed, disputed, len) in [(step::RELEASE, false, false, 0), (step::RESOLVE, true, true, 1), (step::CLAIM, true, false, MAX_USER_DATA)] {
         let e = Envelope { step, closed, disputed, by: u64::MAX - 3, held: u64::MAX, buyer: u64::MAX - 1, agent: u64::MAX - 2, expires: u32::MAX, data: (0..len).map(|i| i as u8).collect() };
         let packed = envelope::pack(&e);
-        assert!(packed.len() <= tokens2_core::MAX_DATA, "{} bytes", packed.len());
+        assert!(packed.len() <= tokens_core::MAX_DATA, "{} bytes", packed.len());
         assert!(psio::pjson::lazy::validate(&packed).is_ok());
         assert_eq!(envelope::unpack(&packed), Some(e));
     }
@@ -911,17 +911,17 @@ fn opening_verifies_what_it_holds_and_refuses_a_token_whose_issuer_did_otherwise
     // The issuer's service answers every transfer "handled" and moves
     // nothing: the ledger then has no HELD row on the escrow's terms.
     let mut l = MemLedger::default();
-    l.accounts.extend([TOKENS, tokens2_core::model::SYMBOLS, EC, ISSUER, M, N, EA, X]);
-    let flags = tokens2_core::token_flag::ISSUER_SEES_ALL;
+    l.accounts.extend([TOKENS, tokens_core::model::SYMBOLS, EC, ISSUER, M, N, EA, X]);
+    let flags = tokens_core::token_flag::ISSUER_SEES_ALL;
     let token = l.push(ISSUER, &T::Create { precision: 2, max_issued: 1_000_000, flags, may_proxy: proxy::TRANSFER }).unwrap().unwrap();
     l.push(ISSUER, &T::Mint { token, amount: 100_000, memo: s("") }).unwrap();
     l.push(M, &T::Accept { token }).unwrap();
-    l.push(M, &T::SetState { token, state: tokens2_core::State::Accept }).unwrap();
+    l.push(M, &T::SetState { token, state: tokens_core::State::Accept }).unwrap();
     l.push(ISSUER, &T::Transfer { token, from: Addr::own(ISSUER), to: Addr::own(M), amount: 10_000, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
     let mut w = World { l, tickets: BTreeMap::new(), index: BTreeSet::new(), agents: BTreeMap::new(), events: vec![] };
     w.act(EA, Action::Register { description: s("") }).unwrap();
     w.fund(token, 1, 1000).unwrap();
-    w.l.issuer_services.insert(ISSUER, tokens2_core::model::Handler::new(|_, _, _| Ok(tokens2_core::ledger::Reply::Handled(0))));
+    w.l.issuer_services.insert(ISSUER, tokens_core::model::Handler::new(|_, _, _| Ok(tokens_core::ledger::Reply::Handled(0))));
     w.l.push(ISSUER, &T::SetProxies { token, proxies: proxy::TRANSFER }).unwrap();
     assert_eq!(w.open(token, 1, 1000, 0), Err(Error::WrongTerms));
     assert!(w.tickets.is_empty());

@@ -843,7 +843,7 @@ fn parse<'tu>(
         &("-I".to_owned() + repo_path + "/packages/user/CommonApi/include"),
         &("-I".to_owned() + repo_path + "/packages/user/Events/include"),
         &("-I".to_owned() + repo_path + "/packages/user/Invite/include"),
-        &("-I".to_owned() + repo_path + "/packages/user/Tokens2/include"),
+        &("-I".to_owned() + repo_path + "/packages/user/Tokens/include"),
         &("-I".to_owned() + repo_path + "/packages/user/Sites/include"),
         &("-I".to_owned() + repo_path + "/packages/local/XAdmin/include"),
         &("-I".to_owned() + repo_path + "/packages/local/XHttp/include"),

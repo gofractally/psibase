@@ -18,7 +18,7 @@ const env = process.env;
 const live = env.HOST_LIVE;
 
 describe.skipIf(!live)("the host against a node", () => {
-    it("starts tokens2's client plugin, answers a page and follows the chain", async () => {
+    it("starts tokens's client plugin, answers a page and follows the chain", async () => {
         vi.unstubAllGlobals();
         (globalThis as any).HOST_TRACE = !!env.HOST_TRACE;
         const root = new URL(live!);
@@ -80,7 +80,7 @@ describe.skipIf(!live)("the host against a node", () => {
             log: (line) => void log.push(line),
         });
         const got: Payload[] = [];
-        const channel = { app: env.HOST_APP ?? "tokens2", send: (p: Payload) => void got.push(p) };
+        const channel = { app: env.HOST_APP ?? "tokens", send: (p: Payload) => void got.push(p) };
         host.attach(channel);
         host.call(channel, 1, env.HOST_METHOD ?? "wallet", env.HOST_ARGS ?? "{}");
         await new Promise((r) => setTimeout(r, Number(env.HOST_WAIT ?? 6000)));

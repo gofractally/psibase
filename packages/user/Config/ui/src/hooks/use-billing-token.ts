@@ -11,7 +11,7 @@ export interface BillingToken {
     symbol: string;
 }
 
-/** The tokens2 token resources are billed in; `null` before billing is initialized. */
+/** The tokens token resources are billed in; `null` before billing is initialized. */
 export const useBillingToken = () =>
     useQuery({
         queryKey: QueryKey.billingToken(),

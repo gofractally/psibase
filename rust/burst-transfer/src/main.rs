@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use anyhow::{anyhow, Context};
 
 use psibase::services::token_types::Quantity;
-use psibase::services::tokens2::{Address, Wrapper as Tokens, STATE_ACCEPT};
+use psibase::services::tokens::{Address, Wrapper as Tokens, STATE_ACCEPT};
 use psibase::{
     new_account_action, preapprove_action, ActionFormatter, AnyPrivateKey, HttpSchemaFetcher,
     PackageList, ServiceWrapper, TraceFormat,
@@ -38,7 +38,7 @@ fn parse_api_endpoint(api_str: &str) -> Result<url::Url, anyhow::Error> {
 
 /// Randomly push transfers to a blockchain in bursts.
 ///
-/// The transfers are of one token of the `tokens2` service, between the own
+/// The transfers are of one token of the `tokens` service, between the own
 /// balances of accounts this tool creates. Each new account accepts the
 /// token and takes deposits of it at once, and is funded by --funder, which
 /// must hold the token (on a test chain: the TestUsers package gives `alice`
@@ -300,9 +300,9 @@ async fn main() -> Result<(), anyhow::Error> {
     let installed = PackageList::installed(&args.api, &mut client)
         .await
         .context("Failed to list installed packages")?;
-    if !installed.contains_package("Tokens2") {
+    if !installed.contains_package("Tokens") {
         return Err(anyhow!(
-            "burst-transfer depends on the Tokens2 package; install it before running"
+            "burst-transfer depends on the Tokens package; install it before running"
         ));
     }
 

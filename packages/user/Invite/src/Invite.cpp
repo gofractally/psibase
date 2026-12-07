@@ -11,7 +11,7 @@
 #include <services/user/Invite.hpp>
 #include <services/user/Nft.hpp>
 #include <services/user/REvents.hpp>
-#include <services/user/Tokens2.hpp>
+#include <services/user/Tokens.hpp>
 
 #include <psibase/Actor.hpp>
 #include "psibase/crypto.hpp"
@@ -131,25 +131,25 @@ namespace
    }
 
    // The inviter's deposit with this service.
-   Tokens2Address depositOf(AccountNumber inviter)
+   TokensAddress depositOf(AccountNumber inviter)
    {
-      return Tokens2Address::held(Invite::service, inviter, Invite::kindDeposit);
+      return TokensAddress::held(Invite::service, inviter, Invite::kindDeposit);
    }
 
    // What is held for the new accounts of one invite.
-   Tokens2Address heldFor(AccountNumber inviter, uint32_t inviteId)
+   TokensAddress heldFor(AccountNumber inviter, uint32_t inviteId)
    {
-      auto address = Tokens2Address::held(Invite::service, inviter, Invite::kindHeld);
+      auto address = TokensAddress::held(Invite::service, inviter, Invite::kindHeld);
       // A tag is 16 bytes and not all zero
       address.tag = std::format("{:032x}", static_cast<uint64_t>(inviteId) + 1);
       return address;
    }
 
-   void moveFunds(std::uint32_t token, Tokens2Address from, Tokens2Address to_, Quantity amount,
+   void moveFunds(std::uint32_t token, TokensAddress from, TokensAddress to_, Quantity amount,
                   std::string_view memo)
    {
       if (amount.value > 0)
-         to<Tokens2>().transfer(token, std::move(from), std::move(to_), amount,
+         to<Tokens>().transfer(token, std::move(from), std::move(to_), amount,
                                 psibase::Memo{std::string{memo}}, std::vector<std::uint8_t>{},
                                 std::uint8_t{0}, std::uint8_t{0});
    }
@@ -158,18 +158,18 @@ namespace
 void Invite::openDeposits()
 {
    auto token = billingToken();
-   using Terms = Tokens2::Terms;
+   using Terms = Tokens::Terms;
    // This service accepts the billing token: a trustee holds only a token
    // it has accepted, and offers nothing in one it has not.
-   to<Tokens2>().accept(token);
+   to<Tokens>().accept(token);
    // A deposit: its owner pays in (a beneficiary always may) and may take
    // it back out, in part; this service takes from it.
-   to<Tokens2>().setOffer(
+   to<Tokens>().setOffer(
        token, kindDeposit,
        std::optional<std::uint8_t>{
            std::uint8_t(Terms::trusteeWithdraws | Terms::beneficiaryWithdraws)});
    // What an invite holds: this service's alone to move, in part; gone when empty.
-   to<Tokens2>().setOffer(token, kindHeld,
+   to<Tokens>().setOffer(token, kindHeld,
                           std::optional<std::uint8_t>{std::uint8_t(Terms::trusteeWithdraws)});
 }
 
@@ -214,7 +214,7 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
          // The escrows opened below take their settings from these offers
          openDeposits();
          auto deposit = depositOf(sender);
-         check(to<Tokens2>().getEscrow(token, deposit).amount >= resources, notEnoughDeposited.data());
+         check(to<Tokens>().getEscrow(token, deposit).amount >= resources, notEnoughDeposited.data());
 
          // Reserve the exact amount needed for basic resource buffering for new accounts)
          auto resource_buffers_reserve =
@@ -279,7 +279,7 @@ void Invite::createAccount(AccountNumber newAccount, Spki newAccountKey)
    {
       auto token   = billingToken();
       auto held    = heldFor(invite->inviter, invite->id);
-      auto balance = to<Tokens2>().getEscrow(token, held).amount;
+      auto balance = to<Tokens>().getEscrow(token, held).amount;
 
       // If the amount needed to fill a standard buffer is less than the amount available
       // for the new account, only use what's needed - This leaves more resources available per
@@ -332,7 +332,7 @@ Quantity Invite::delInvite(uint32_t inviteId)
    {
       // What the invite still holds goes back to the inviter's deposit
       auto held = heldFor(invite->inviter, invite->id);
-      refund    = to<Tokens2>().getEscrow(*token, held).amount;
+      refund    = to<Tokens>().getEscrow(*token, held).amount;
       moveFunds(*token, held, depositOf(invite->inviter), refund, "Unused invite resources returned");
    }
 

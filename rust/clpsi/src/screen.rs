@@ -3,7 +3,7 @@
 //! put on a real terminal (or written out as text) elsewhere.
 //!
 //! ```text
-//!  clpsi  tokens2 │ alice @ psibase.example                    ● live #1234     <- clpsi
+//!  clpsi  tokens │ alice @ psibase.example                    ● live #1234     <- clpsi
 //! ┌────────────────────────────────────────────────────────────────────────┐
 //! │ the view's region: only here does an app draw                          │   <- the view
 //! └────────────────────────────────────────────────────────────────────────┘
@@ -434,7 +434,7 @@ mod tests {
 
     fn chrome<'a>(connection: &'a Connection, question: Option<&'a Question>) -> Chrome<'a> {
         Chrome {
-            app: "tokens2",
+            app: "tokens",
             user: "alice",
             network: "psibase.example",
             connection,
@@ -505,17 +505,17 @@ mod tests {
     fn a_question_is_clpsis_and_says_who_asks() {
         let live = Connection::Live;
         let question = Question {
-            app: "tokens2".into(),
+            app: "tokens".into(),
             title: "Sign this transaction?".into(),
-            lines: vec!["tokens2 asks to send, as alice:".into()],
+            lines: vec!["tokens asks to send, as alice:".into()],
             kind: QuestionKind::Sign { call: 1 },
         };
         let grid = compose(80, 24, &chrome(&live, Some(&question)), None);
         let text = grid.to_text();
-        assert!(text.contains("clpsi asks, for the app tokens2"));
+        assert!(text.contains("clpsi asks, for the app tokens"));
         assert!(text.contains("▶ 1. Sign and send"));
         let last = text.lines().last().unwrap();
-        assert!(last.contains("⚠ clpsi asks, for the app tokens2: Sign this transaction?"));
+        assert!(last.contains("⚠ clpsi asks, for the app tokens: Sign this transaction?"));
         let map = grid.reserved_map();
         assert!(map.lines().last().unwrap().starts_with("####"), "the status bar is in clpsi's colour");
         assert!(map.lines().nth(10).unwrap().contains('#'), "and so is the question");

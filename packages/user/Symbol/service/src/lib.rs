@@ -3,7 +3,7 @@
 pub mod events;
 
 /// The type of the escrow a buyer pays in to at this service, in the
-/// `tokens2` service: the first of the types a trustee names itself.
+/// `tokens` service: the first of the types a trustee names itself.
 pub const PAYMENT: u8 = 16;
 
 #[psibase::service_tables]
@@ -57,7 +57,7 @@ pub mod tables {
         /// Takes the price of one symbol of this length from what `buyer`
         /// has paid in to this service: its escrow of type `PAYMENT`
         /// here, in the token this service sells for (`setSaleToken`), of
-        /// the `tokens2` service. Nothing
+        /// the `tokens` service. Nothing
         /// is pulled from a balance: the buyer deposited it, and what is
         /// not spent stays theirs to withdraw. Gives the price.
         pub fn charge(&self, buyer: AccountNumber, max_price: u64) -> u64 {
@@ -71,15 +71,15 @@ pub mod tables {
             );
             if price > 0 {
                 let service = get_service();
-                tokens2::Wrapper::call().transfer(
+                tokens::Wrapper::call().transfer(
                     token,
-                    tokens2::Address {
+                    tokens::Address {
                         trustee: service,
                         beneficiary: buyer,
                         kind: crate::PAYMENT,
                         tag: String::new(),
                     },
-                    tokens2::Address::own(service),
+                    tokens::Address::own(service),
                     price.into(),
                     "symbol purchase".into(),
                     Vec::new(),
@@ -138,7 +138,7 @@ pub mod tables {
         /// The price of the moment, written with the decimal places of the
         /// token symbols are sold for (`billingToken`).
         pub async fn current_price(&self) -> Decimal {
-            let places = tokens2::Wrapper::call()
+            let places = tokens::Wrapper::call()
                 .getToken(SaleRow::token())
                 .map_or(0, |token| token.precision);
             Decimal::new(
@@ -147,7 +147,7 @@ pub mod tables {
             )
         }
 
-        /// The token of the `tokens2` service that symbols are sold for,
+        /// The token of the `tokens` service that symbols are sold for,
         /// which the price is in; 0 if this service has named none.
         pub async fn billing_token(&self) -> u32 {
             SaleRow::token()
@@ -242,7 +242,7 @@ pub mod tables {
         }
     }
 
-    /// The token of the `tokens2` service that symbols are sold for.
+    /// The token of the `tokens` service that symbols are sold for.
     #[table(name = "SaleTable", index = 4)]
     #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct SaleRow {
@@ -348,7 +348,7 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    /// A symbol in use by a token of the `tokens2` service. While it is,
+    /// A symbol in use by a token of the `tokens` service. While it is,
     /// this service holds the symbol's NFT; taking the symbol off the
     /// token offers the NFT back. One symbol per token, one token per
     /// symbol.
@@ -378,7 +378,7 @@ pub mod tables {
         /// token and must have offered the symbol's NFT to this service.
         pub fn assign(token_id: u32, symbol: AccountNumber, owner: AccountNumber) {
             let sym = Symbol::get_assert(symbol);
-            let token = tokens2::Wrapper::call().getToken(token_id).expect("token not found");
+            let token = tokens::Wrapper::call().getToken(token_id).expect("token not found");
             // (A token's issuer is the account that created it: the token
             // row says who.)
             assert_eq!(
@@ -402,7 +402,7 @@ pub mod tables {
             AssignedTable::read_write().put(&Self { tokenId: token_id, symbolId: symbol }).unwrap();
             // The token service keeps a token's symbol with the token, so
             // that it is read and reported with it: it is told.
-            tokens2::Wrapper::call().setSymbol(token_id, Some(symbol));
+            tokens::Wrapper::call().setSymbol(token_id, Some(symbol));
             crate::events::emit(&crate::events::Event::Assigned { symbol: symbol.value, token: token_id });
             crate::Wrapper::emit().history().symEvent(symbol, owner, crate::service::ASSIGNED);
         }
@@ -416,7 +416,7 @@ pub mod tables {
         /// that is on a token. Taking the symbol off offers it to the
         /// token's owner, as for any other.
         pub fn buy(token_id: u32, symbol: AccountNumber, max_price: u64, buyer: AccountNumber) {
-            let token = tokens2::Wrapper::call().getToken(token_id).expect("token not found");
+            let token = tokens::Wrapper::call().getToken(token_id).expect("token not found");
             // (A token's issuer is the account that created it: the token
             // row says who.)
             assert_eq!(
@@ -444,7 +444,7 @@ pub mod tables {
                 recipient: get_service().value,
             });
             AssignedTable::read_write().put(&Self { tokenId: token_id, symbolId: symbol }).unwrap();
-            tokens2::Wrapper::call().setSymbol(token_id, Some(symbol));
+            tokens::Wrapper::call().setSymbol(token_id, Some(symbol));
             crate::events::emit(&crate::events::Event::Assigned { symbol: symbol.value, token: token_id });
             crate::Wrapper::emit().history().symEvent(symbol, buyer, crate::service::ASSIGNED);
         }
@@ -453,7 +453,7 @@ pub mod tables {
         /// who must own the token.
         pub fn unassign(token_id: u32, owner: AccountNumber) {
             let row = Self::of_token(token_id).expect("token has no symbol");
-            let token = tokens2::Wrapper::call().getToken(token_id).expect("token not found");
+            let token = tokens::Wrapper::call().getToken(token_id).expect("token not found");
             // (A token's issuer is the account that created it: the token
             // row says who.)
             assert_eq!(
@@ -462,7 +462,7 @@ pub mod tables {
                 "only the token's owner may take its symbol off",
             );
             AssignedTable::read_write().erase(&token_id);
-            tokens2::Wrapper::call().setSymbol(token_id, None);
+            tokens::Wrapper::call().setSymbol(token_id, None);
             let sym = Symbol::get_assert(row.symbolId);
             Nft::call().credit(sym.ownerNft, owner, "symbol no longer in use".into());
             Held::moved(&sym, notify::OFFERED, get_service(), owner);
@@ -525,7 +525,7 @@ pub mod service {
 
     #[action]
     fn sellLength(length: u8, initial_price: Quantity, target: u32, floor_price: Quantity) {
-        // A price is in a token: the token of the `tokens2` service that
+        // A price is in a token: the token of the `tokens` service that
         // this service has named (`setSaleToken`). It has to exist for a
         // price to mean anything.
         assert!(SaleRow::token() != 0, "name the token symbols are sold in first");
@@ -536,29 +536,29 @@ pub mod service {
         SymbolLength::add(length, initial_price.value, target, floor_price.value);
     }
 
-    /// Offers, in `token` of the `tokens2` service, an escrow of type
+    /// Offers, in `token` of the `tokens` service, an escrow of type
     /// `PAYMENT` that anyone may open for themselves, deposit into, and
     /// take back from in part; `false` withdraws the offer.
     fn offer_payment(token: u32, open: bool) {
-        // tokens2's escrow terms: 1 the trustee may withdraw (this
+        // tokens's escrow terms: 1 the trustee may withdraw (this
         // service takes the price), 2 the beneficiary may withdraw (the
         // buyer takes back what is not spent). The beneficiary always
         // deposits, and any part may leave: neither needs a bit.
         // (This service accepts the token it is paid in: a trustee holds
         // only a token it has accepted. Accepting again is nothing.)
         if open {
-            tokens2::Wrapper::call().accept(token);
+            tokens::Wrapper::call().accept(token);
         }
         const TRUSTEE_WITHDRAWS: u8 = 1;
         const BENEFICIARY_WITHDRAWS: u8 = 2;
-        tokens2::Wrapper::call().setOffer(
+        tokens::Wrapper::call().setOffer(
             token,
             crate::PAYMENT,
             open.then_some(TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS),
         );
     }
 
-    /// Names the token of the `tokens2` service that symbols are sold
+    /// Names the token of the `tokens` service that symbols are sold
     /// for, and lets buyers pay in: it offers, in that token, an escrow of
     /// type `PAYMENT` that anyone may open for themselves, deposit into,
     /// and take back from in part. The token service has no token of the
@@ -578,7 +578,7 @@ pub mod service {
             "only symbols account can name the token symbols are sold in",
         );
         assert!(
-            tokens2::Wrapper::call().getToken(token_id).is_some(),
+            tokens::Wrapper::call().getToken(token_id).is_some(),
             "token not found",
         );
         let now = SaleRow::token();
@@ -597,14 +597,14 @@ pub mod service {
         offer_payment(token_id, true);
     }
 
-    /// The token of the `tokens2` service that symbols are sold for; 0
+    /// The token of the `tokens` service that symbols are sold for; 0
     /// if none has been named.
     #[action]
     fn getSaleToken() -> u32 {
         SaleRow::token()
     }
 
-    /// Buys a symbol and puts it on a `tokens2` token the sender owns.
+    /// Buys a symbol and puts it on a `tokens` token the sender owns.
     ///
     /// The sender first pays in: a transfer of the price, in the token
     /// symbols are sold for, from its balance to what this service holds for
@@ -632,7 +632,7 @@ pub mod service {
     ///
     /// The price of the moment is taken from what the sender has paid in to
     /// this service: its escrow of type `PAYMENT` here, in the token this
-    /// service sells for (`setSaleToken`), of the `tokens2` service. It
+    /// service sells for (`setSaleToken`), of the `tokens` service. It
     /// fails if that is less than the price. What is not spent stays the
     /// sender's, to withdraw or to spend on the next one.
     #[action]
@@ -673,7 +673,7 @@ pub mod service {
         Symbol::get(symbol).is_some()
     }
 
-    /// Puts a symbol the sender owns on a `tokens2` token the sender
+    /// Puts a symbol the sender owns on a `tokens` token the sender
     /// owns. The sender first offers the symbol's NFT to this service
     /// (`nft.credit`), in the same transaction; this service accepts it
     /// and holds it while the symbol is in use. A token has at most one
@@ -693,19 +693,19 @@ pub mod service {
         Assigned::unassign(token_id, get_sender());
     }
 
-    /// Creates a `tokens2` token for the sender with a symbol the sender
+    /// Creates a `tokens` token for the sender with a symbol the sender
     /// owns, in one action, and gives the token's number.
     ///
     /// The steps that are the sender's own (creating the token, of which
     /// the sender is then the issuer, and offering the symbol's NFT) are
     /// done as the sender, which needs the sender to have allowed it for
     /// this call: send this action through `transact.runAs` with
-    /// `tokens2.create` and `nft.credit` allowed. The numbers involved never have to
+    /// `tokens.create` and `nft.credit` allowed. The numbers involved never have to
     /// travel to the sender and back.
     #[action]
     fn newToken(symbol: AccountNumber, precision: Precision, max_issued: Quantity) -> u32 {
         let sender = get_sender();
-        let token_id = tokens2::Wrapper::call_as(sender).create(precision, max_issued);
+        let token_id = tokens::Wrapper::call_as(sender).create(precision, max_issued);
         // (Created as the sender, who is its issuer from then on.)
         let sym = Symbol::get_assert(symbol);
         Nft::call_as(sender).credit(sym.ownerNft, get_service(), "symbol for a token".into());
@@ -713,13 +713,13 @@ pub mod service {
         token_id
     }
 
-    /// The symbol of a `tokens2` token, if it has one.
+    /// The symbol of a `tokens` token, if it has one.
     #[action]
     fn getAssigned(token_id: u32) -> Option<AccountNumber> {
         Assigned::of_token(token_id).map(|row| row.symbolId)
     }
 
-    /// The `tokens2` token a symbol is on, if it is in use.
+    /// The `tokens` token a symbol is on, if it is in use.
     #[action]
     fn getTokenOf(symbol: AccountNumber) -> Option<u32> {
         Assigned::of_symbol(symbol).map(|row| row.tokenId)

@@ -123,7 +123,7 @@ interface virtual-server {
     /// Parameters:
     /// * `fee-receiver` - The account that will receive the billing fees. It
     ///   should accept the token, or its fees wait for it as pending transfers.
-    /// * `token-id` - The token (of the token service on `tokens2`) that
+    /// * `token-id` - The token (of the token service on `tokens`) that
     ///   resources are billed in
     init-billing: func(fee-receiver: string, token-id: u32) -> result<_, error>;
 
@@ -173,7 +173,7 @@ interface virtual-server {
 
 interface tokens {
     use host:types/types.{error};
-    use tokens2:plugin/types.{token-info};
+    use tokens:plugin/types.{token-info};
 
     /// A token's public details, by its number.
     get-token: func(token-id: u32) -> result<option<token-info>, error>;

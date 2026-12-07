@@ -18,10 +18,10 @@ Consider an app that wants to create a new token with a symbol. A user is presen
 
 To accomplish this, the following steps would be required:
 1. Look up how much the symbol costs
-2. transfer@tokens2: Pay the price in to what the symbol service holds for the user
+2. transfer@tokens: Pay the price in to what the symbol service holds for the user
 3. create@symbol: Buy the symbol (its NFT is offered to the user)
 4. debit@nft: Accept the symbol's NFT
-5. create@tokens2: Create a new token, of which the user is the issuer
+5. create@tokens: Create a new token, of which the user is the issuer
 6. Look up the number of the newly created token
 7. credit@nft: Offer the symbol's NFT to the symbol service
 8. assign@symbol: Put the symbol on the new token, by its number
@@ -30,7 +30,7 @@ Notice that the lookup in step 6 requires that prior actions were completed, and
 
 With Action Scripts, the entire sequence can be shrunk down to:
 1. Look up how much the symbol costs
-2. transfer@tokens2: Pay the price in to what the symbol service holds for the user
+2. transfer@tokens: Pay the price in to what the symbol service holds for the user
 3. create@symbol: Buy the symbol
 4. debit@nft: Accept the symbol's NFT
 5. newToken@symbol: Creates a new token, and puts the symbol on it
@@ -45,7 +45,7 @@ To implement the newToken@symbol Action Script, the c++ code would be significan
 uint32_t Symbol::newToken(SID symbolId, Precision p, Quantity maxIssued)
 {
     // Create new token as the sender, who is its issuer
-    auto tid = senderAt<Tokens2>().create(p, maxIssued);
+    auto tid = senderAt<Tokens>().create(p, maxIssued);
 
     // Offer the symbol's NFT to the symbol service
     auto symbolNft = getSymbol(symbolId).ownerNft;

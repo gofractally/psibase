@@ -257,7 +257,7 @@ const base = () => details.base.id;
 const quote = () => details.quote.id;
 const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
 const trading = (account) => ({ trustee: "exchange", beneficiary: account, kind: 16, tag: "" });
-const transfer = (sender, token, from, to, units) => ({ sender, service: "tokens2", method: "transfer", data: { token_id: token, from, to, amount: { value: units }, memo: "page test", data: "", flags: 0, terms: 0 } });
+const transfer = (sender, token, from, to, units) => ({ sender, service: "tokens", method: "transfer", data: { token_id: token, from, to, amount: { value: units }, memo: "page test", data: "", flags: 0, terms: 0 } });
 const ticks = () => BigInt(details.price_ticks);
 
 /** Decimal text of `units` of a token (a test's own writing of an amount). */
@@ -280,14 +280,14 @@ const throughWallet = async (way, token, amount, { accept = false } = {}) => {
     await page.selectOption("#funds-form-token", String(token));
     await page.fill('#funds-form [name="amount"]', amount);
     const back = `${home}?market=${market}`;
-    const want = `https://tokens2.${root}/${way}?custodian=exchange&kind=16&token=${token}&amount=${amount}&return=${encodeURIComponent(back)}`;
+    const want = `https://tokens.${root}/${way}?custodian=exchange&kind=16&token=${token}&amount=${amount}&return=${encodeURIComponent(back)}`;
     await page.waitForFunction((w) => document.querySelector("#funds-link")?.href === w, want, { timeout: 20000 }).catch(() => {});
     const link = await page.evaluate(() => document.querySelector("#funds-link").href);
     expect(link === want, `the ${way} link is ${link}, wanted ${want}`);
     expect(!link.includes("/send"), "a link to /send");
     await page.click("#funds-link");
     // The wallet is another app: the first visit passes the sign-in page, which brings the visitor back to the address asked for.
-    await answerSignIn(A, `tokens2.${root}`);
+    await answerSignIn(A, `tokens.${root}`);
     const at = new URL(page.url());
     expect(at.pathname === `/${way}` && at.search === new URL(want).search, `the wallet was entered at ${page.url()}, not at the address of the link`);
     // What the wallet's page read from the address: who holds it, how much was suggested, where it will lead back to.
@@ -350,7 +350,7 @@ await step("FUNDING, as a user does it: paid by another account, which WAITS in 
     const before = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => r.children[2].textContent.trim().split(" ")[0]).join(" "));
     expect(!/[1-9]/.test(before), `a new account already has a trading balance: ${before}`);
     const link = await page.evaluate(() => document.querySelector("#balances a")?.href ?? "");
-    expect(link.startsWith(`https://tokens2.${root}/token/`), `the wallet cell links to ${link}`);
+    expect(link.startsWith(`https://tokens.${root}/token/`), `the wallet cell links to ${link}`);
     await page.click("[data-account-close]");
     expect((await plugin("offered", { token: base() })) === true && (await plugin("offered", { token: quote() })) === true, "the exchange has not offered the market's tokens");
     // Paid by another account, outside the browser. A new account lets what it is sent wait.
@@ -606,7 +606,7 @@ await step("WITHDRAW through the wallet's own /withdraw page: the ticket's perce
     await page.click('#funds-form [data-percent="50"]');
     await page.waitForFunction(() => /\d/.test(document.querySelector('#funds-form [name="amount"]')?.value ?? ""), null, { timeout: 20000 });
     const half = await page.inputValue('#funds-form [name="amount"]');
-    const wantOut = `https://tokens2.${root}/withdraw?custodian=exchange&kind=16&token=${quote()}&amount=${half}&return=${encodeURIComponent(`${home}?market=${market}`)}`;
+    const wantOut = `https://tokens.${root}/withdraw?custodian=exchange&kind=16&token=${quote()}&amount=${half}&return=${encodeURIComponent(`${home}?market=${market}`)}`;
     await page.waitForFunction((w) => document.querySelector("#funds-link")?.href === w, wantOut, { timeout: 20000 }).catch(() => {});
     const withdraw = await page.evaluate(() => document.querySelector("#funds-link").href);
     expect(withdraw === wantOut, `the withdraw link is ${withdraw}, wanted ${wantOut}`);
@@ -661,10 +661,10 @@ await step("the account dialog: positions by kind (a connection), the history ta
     const recent = await text("#recent-actions");
     const stored = await page.evaluate(() => Object.keys(localStorage));
     expect(stored.length === 0, `the page keeps ${JSON.stringify(stored)} in its own localStorage`);
-    expect(history === `https://tokens2.${root}/history` && /applied/.test(recent) && recent.includes("Buy"), `history ${history}; recent "${recent.slice(0, 80)}"`);
+    expect(history === `https://tokens.${root}/history` && /applied/.test(recent) && recent.includes("Buy"), `history ${history}; recent "${recent.slice(0, 80)}"`);
     await page.click('[data-account-tab="security"]');
     const settings = await page.evaluate(() => document.querySelector("#wallet-settings-link").href);
-    expect(settings === `https://tokens2.${root}/settings`, `settings link ${settings}`);
+    expect(settings === `https://tokens.${root}/settings`, `settings link ${settings}`);
     const accounts = await page.evaluate(() => [...document.querySelector("#account").options].map((o) => o.value));
     expect(accounts.includes(A), `the connected accounts are ${JSON.stringify(accounts)}`);
     await page.click("[data-account-close]");
@@ -677,9 +677,9 @@ await step("/account: the trading balances, the history with a trade in it and a
     await page.waitForFunction((n) => document.querySelectorAll("#account-balances tr[data-account-token]").length >= n, 2, { timeout: 30000 });
     await page.waitForFunction((id) => /\d/.test(document.querySelector(`#account-balances tr[data-account-token="${id}"] td:nth-child(2)`)?.textContent ?? ""), String(base()), { timeout: 30000 });
     const held = await page.evaluate((id) => document.querySelector(`#account-balances tr[data-account-token="${id}"] td:nth-child(2)`).textContent, String(base()));
-    // The wallet's route for this account: https://tokens2.<root>/token/<id>/<trustee>/<type>
+    // The wallet's route for this account: https://tokens.<root>/token/<id>/<trustee>/<type>
     const link = await page.getAttribute(`#account-balances tr[data-account-token="${base()}"] a[data-wallet-account]`, "href");
-    expect(link === `https://tokens2.${root}/token/${base()}/exchange/16`, `the wallet link is ${link}`);
+    expect(link === `https://tokens.${root}/token/${base()}/exchange/16`, `the wallet link is ${link}`);
     // Names: @name in the one style; the app's is a link to its site, the user's is not a link.
     const names = await page.evaluate(() => ({
         app: [...document.querySelectorAll("#account-view-app a.account-name")].map((a) => [a.textContent, a.getAttribute("href")]),
@@ -689,7 +689,7 @@ await step("/account: the trading balances, the history with a trade in it and a
     }));
     expect(JSON.stringify(names.app) === JSON.stringify([["@exchange", `https://exchange.${root}`]]), `the app's name: ${JSON.stringify(names.app)}`);
     expect(JSON.stringify(names.user) === JSON.stringify([[`@${A}`, "SPAN"]]) && names.top === `@${A}`, `the user's name: ${JSON.stringify(names.user)} / ${names.top}`);
-    expect(names.wallet.some(([t, h]) => t === "@tokens2" && h === `https://tokens2.${root}`), `the wallet's name: ${JSON.stringify(names.wallet)}`);
+    expect(names.wallet.some(([t, h]) => t === "@tokens" && h === `https://tokens.${root}`), `the wallet's name: ${JSON.stringify(names.wallet)}`);
     // The history: what the steps before did, the newest first, a trade among it.
     await page.waitForFunction(() => [...document.querySelectorAll("#history-rows tr[data-kind]")].some((r) => /Sold|Bought/.test(r.textContent)), null, { timeout: 30000 });
     const before = await page.evaluate(() => [...document.querySelectorAll("#history-rows tr[data-kind]")].map((r) => r.children[2].textContent));

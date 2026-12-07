@@ -1,0 +1,17 @@
+[package]
+name = "tokens-core"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "The token ledger's rules, events and live view, with no dependency on the chain"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+event-wire = { path = "../../EventWire", version = "0.29.0" }
+
+[features]
+# The in-memory ledger the tests run against, for other crates' tests.
+model = []

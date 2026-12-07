@@ -1,7 +1,7 @@
 // The read grant in a BROWSER, end to end (gofractally/psibase#2404;
-// Tokens2/APP-READ-GRANT.md, LIVE-CHECKLIST.md steps 7 to 12): the
+// Tokens/APP-READ-GRANT.md, LIVE-CHECKLIST.md steps 7 to 12): the
 // exchange's page calls the exchange's client plugin, which calls the
-// WALLET's client plugin (tokens2), a plugin that no page has opened. A new
+// WALLET's client plugin (tokens), a plugin that no page has opened. A new
 // person signs up with a virtual passkey, is asked on the wallet's approval
 // page, says no, has the wallet forget that, says yes, and the exchange
 // shows what the grant gives; then revokes it in the wallet's Settings.
@@ -12,7 +12,7 @@
 // and none that goes anywhere but the wallet's own service carries a
 // balance, a token known only through the grant, or an acceptance.
 //
-// The chain is a RUNNING one with Exchange, Tokens2 and (for the token
+// The chain is a RUNNING one with Exchange, Tokens and (for the token
 // known only through the grant) T2Issuers installed. The script makes what
 // it needs with accounts of fresh random names: a maker (by the command
 // line), three tokens, and two markets:
@@ -36,8 +36,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
-import { findCli } from "../../Tokens2/ui/e2e/chain-cli.mjs";
-import { claimWelcome } from "../../Tokens2/ui/e2e/welcome.mjs";
+import { findCli } from "../../Tokens/ui/e2e/chain-cli.mjs";
+import { claimWelcome } from "../../Tokens/ui/e2e/welcome.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -53,7 +53,7 @@ const MAKER = `grm${rand()}`;
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const site = (app) => `https://${app}.${root}`;
 const HOME = `${site("exchange")}/`;
-const WALLET = site("tokens2");
+const WALLET = site("tokens");
 const cli = findCli(port);
 if (!cli) {
     console.error("no command-line client: PSIBASE and CHAIN_DIR name the client and the node's directory");
@@ -253,7 +253,7 @@ const toast = () => text("#toast");
 const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
 const trading = (account) => ({ trustee: "exchange", beneficiary: account, kind: 16, tag: "" });
 const q = (value) => ({ value });
-const tokens = (sender, method, data) => ({ sender, service: "tokens2", method, data });
+const tokens = (sender, method, data) => ({ sender, service: "tokens", method, data });
 const transfer = (sender, token, from, to, units, memo = "test") => tokens(sender, "transfer", { token_id: token, from, to, amount: q(units), memo, data: "", flags: 0, terms: 0 });
 const exchange = (sender, method, data) => ({ sender, service: "exchange", method, data });
 /** What the person is given beyond a sign-up's own PSI, so that their balance is a figure nothing else is: 23.4567 PSI. */
@@ -268,7 +268,7 @@ const set = await step("G0", "the chain has what the walk needs: a maker, three 
     PSI = cli.networkToken();
     must(PSI > 0, "the chain has no network token (not booted with Genesis)");
     cli.account(MAKER);
-    const make = (precision) => Number(cli.pushed([tokens(MAKER, "create", { precision, max_issued: q(10 ** 15) })], "tokens2", "create"));
+    const make = (precision) => Number(cli.pushed([tokens(MAKER, "create", { precision, max_issued: q(10 ** 15) })], "tokens", "create"));
     t1 = make(8);
     t2 = make(4);
     t3 = make(8);
@@ -388,7 +388,7 @@ await step("D1", "a DEPOSIT as a person makes it: the Deposit ticket of PSI with
     await page.waitForTimeout(1200);
     const before = await snap("deposit-ticket");
     await page.click("#ticket-content #funds-link, #ticket-content form [type=submit]");
-    await page.waitForURL((u) => u.host === `tokens2.${root}` && u.pathname === "/deposit", { timeout: 60000 });
+    await page.waitForURL((u) => u.host === `tokens.${root}` && u.pathname === "/deposit", { timeout: 60000 });
     const there = new URL(page.url());
     must(there.searchParams.get("custodian") === "exchange" && there.searchParams.get("kind") === "16" && there.searchParams.get("token") === String(PSI) && there.searchParams.get("amount") === "5", `the wallet was opened at ${page.url()}`);
     const confirm = page.getByRole("button", { name: /^Deposit .* with exchange$/ });
@@ -412,7 +412,7 @@ await step("D1", "a DEPOSIT as a person makes it: the Deposit ticket of PSI with
 });
 
 await step("D2", "a TRANSACTION from the exchange's own page (what a deposit of a token the exchange does not hold yet begins with): the exchange's plugin's `offer` of a new token is signed for the person and applied", async () => {
-    const fresh = Number(cli.pushed([tokens(MAKER, "create", { precision: 4, max_issued: q(10 ** 12) })], "tokens2", "create"));
+    const fresh = Number(cli.pushed([tokens(MAKER, "create", { precision: 4, max_issued: q(10 ** 12) })], "tokens", "create"));
     must(fresh > 0, "no token was made");
     await open(YOURS);
     const before = await plugin("offered", { token: fresh });
@@ -652,7 +652,7 @@ if (FEE) {
         await tab.close();
         return `accepted #${FEE} at ${terms}`;
     });
-} else console.log("SKIP G11 a token known only through the grant — T2Issuers is not installed, or its tokens are not made (Tokens2/ui/e2e/issuers.mjs)");
+} else console.log("SKIP G11 a token known only through the grant — T2Issuers is not installed, or its tokens are not made (Tokens/ui/e2e/issuers.mjs)");
 
 await step("G12", "with the grant: an order ticket is estimated, the account view is read and the markets are listed again (what the safety rule is then held on)", async () => {
     await open(YOURS);
@@ -691,7 +691,7 @@ await step("G13", "THE SAFETY RULE in the browser: of every request made since t
         if (host(r.url) === `exchange.${root}`) toExchange += 1;
         const all = `${r.url}\n${r.body}`;
         // (A frame of the event socket that asks the wallet's own service is the wallet's plugin's, as its HTTP reads are.)
-        const walletFrame = socket && r.body.includes("tokens2");
+        const walletFrame = socket && r.body.includes("tokens");
         const why = [];
         if (all.includes(figure) || all.includes(plain) || all.includes(balanceUnits)) why.push("the balance");
         if (!walletFrame && /accepted|rejected|acceptance/i.test(all)) why.push("an acceptance");

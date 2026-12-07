@@ -190,7 +190,7 @@ pub fn read(market: u64, interval: u32, limit: u32, before: Option<u64>) -> Resu
         .ok_or("Unknown market")?;
     // Only the query service reads candles; recording never asks the
     // token service anything.
-    let tokens = psibase::services::tokens2::Wrapper::call();
+    let tokens = psibase::services::tokens::Wrapper::call();
     let base = tokens.getToken(m.base).ok_or("Unknown candle base asset")?;
     let quote = tokens.getToken(m.quote).ok_or("Unknown candle quote asset")?;
     let price_precision = quote.precision + 18 - base.precision;

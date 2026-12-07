@@ -9,7 +9,7 @@
 //! 0) and the fuel is below that part of its capacity, it adds a refill to
 //! the transaction: a transfer from the user's balance into their fuel,
 //! which is the WALLET's action and is added by the wallet's plugin
-//! (`tokens2.refuel`: at most what is missing, no more than the user has),
+//! (`tokens.refuel`: at most what is missing, no more than the user has),
 //! and this service's own `refresh_res`, which raises the CPU limit of the
 //! very transaction the refill travels in to what the fuel then affords.
 //!
@@ -521,7 +521,7 @@ impl ApiHandler for Vserver {
         // this one its own service's action. It crosses apps, so the
         // client shows it to the user before it is signed.
         let tx = host::open_transaction().await?;
-        let wallet = tokens2_client_api::api::Proxy(Remote::new(tokens2_client_api::SERVICE));
+        let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
         let added = wallet.refuel(tx.handle(), token, missing.to_string(), "Filling the resource buffer".to_string()).await?;
         if added == "0" {
             return Ok(String::new());
@@ -581,7 +581,7 @@ impl ApiHandler for Vserver {
         }
         // The transfer is the wallet's action: its plugin adds it, at most
         // what is missing and no more than the user has.
-        let wallet = tokens2_client_api::api::Proxy(Remote::new(tokens2_client_api::SERVICE));
+        let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
         let added = wallet.refuel(tx, token, missing.to_string(), REFILL_MEMO.to_string()).await?;
         if added == "0" {
             return Ok(String::new());

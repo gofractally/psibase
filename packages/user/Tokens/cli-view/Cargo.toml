@@ -1,0 +1,20 @@
+[package]
+name = "tokens-cli-view"
+description = "The token wallet's terminal view (cli.view.wasm): what clpsi shows of the tokens client plugin"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["view"] }
+tokens-client-api = { path = "../client-plugin/api", version = "0.29.0" }
+ratatui = { version = "0.29", default-features = false }
+
+[dev-dependencies]
+# The cases every view is held to (../client-plugin/tests/view-cases.json).
+serde_json.workspace = true

@@ -190,7 +190,7 @@ function(add suffix)
             ../../packages/user/Packages/include
             ../../packages/user/Sites/include
             ../../packages/user/Symbol/include
-            ../../packages/user/Tokens2/include
+            ../../packages/user/Tokens/include
         )
         target_link_options(psitestlib${suffix} PUBLIC
             -Wl,--entry,_start

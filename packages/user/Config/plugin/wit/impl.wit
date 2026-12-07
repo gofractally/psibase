@@ -14,7 +14,7 @@ world impl {
 
     import accounts:plugin/admin;
     import accounts:plugin/api;
-    import tokens2:plugin/queries;
+    import tokens:plugin/queries;
     import packages:plugin/private-api;
     import symbol:plugin/admin;
     include staged-tx:plugin/imports;

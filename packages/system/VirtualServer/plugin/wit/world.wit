@@ -82,7 +82,7 @@ interface types {
     /// (gofractally/psibase#2408). Amounts are decimals of the billing
     /// token ("24.4150").
     record fuel-balance {
-        /// The billing token (of the `tokens2` service).
+        /// The billing token (of the `tokens` service).
         token: u32,
         /// All of it: `credit` and `waiting` together.
         total: string,
@@ -109,7 +109,7 @@ interface admin {
     /// Parameters:
     /// * `fee-receiver` - The account that will receive the billing fees. It
     ///   should accept the token, or its fees wait for it as pending transfers.
-    /// * `token-id` - The token (of the token service on `tokens2`) that
+    /// * `token-id` - The token (of the token service on `tokens`) that
     ///   resources are billed in
     init-billing: func(fee-receiver: string, token-id: u32) -> result<_, error>;
 

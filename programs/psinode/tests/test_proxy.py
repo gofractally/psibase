@@ -17,7 +17,7 @@ NAVIGATE = {'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*
             'Sec-Fetch-Mode': 'navigate'}
 REFUSED = "a page may not ask another app's host"
 # The token service: answers an account's own balance to that account only
-SERVICE = 'tokens2'
+SERVICE = 'tokens'
 
 class TestProxy(unittest.TestCase):
     @testutil.psinode_test

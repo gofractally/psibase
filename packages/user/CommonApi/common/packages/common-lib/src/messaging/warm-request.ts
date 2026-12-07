@@ -12,7 +12,7 @@ export interface WarmRequest {
     type: typeof WARM_REQUEST;
     id: string;
     payload: {
-        /** The apps, by the name of their host: "tokens2". */
+        /** The apps, by the name of their host: "tokens". */
         apps: string[];
     };
 }

@@ -1,6 +1,6 @@
 //! The escrow of gofractally/psibase#2410 (`../DESIGN.md`): its state
 //! machine, written against a trait so that the same code runs on chain
-//! and in native tests over tokens2's real rule (`tokens2-core`'s model).
+//! and in native tests over tokens's real rule (`tokens-core`'s model).
 //!
 //! The escrow keeps NO amount. What a ticket holds is what the token
 //! ledger has at `{escrow, seller, HELD, ticket}`, read when a step needs
@@ -11,28 +11,28 @@ pub mod envelope;
 #[cfg(test)]
 mod tests;
 
-pub use tokens2_core::ledger::Addr;
-pub use tokens2_core::{Account, Amount, Tid};
+pub use tokens_core::ledger::Addr;
+pub use tokens_core::{Account, Amount, Tid};
 
 /// The three kinds of address of a deal in the token ledger.
 /// FUNDING `{buyer, escrow, 16, seed}`, in the BUYER's namespace: what
 /// the buyer set aside, which the buyer takes back until the escrow, its
 /// beneficiary, pulls it at `open`.
-pub const KIND_FUNDING: u8 = tokens2_core::kind::FIRST_FREE;
+pub const KIND_FUNDING: u8 = tokens_core::kind::FIRST_FREE;
 /// HELD `{escrow, seller, 16, ticket}`: only the escrow withdraws.
-pub const KIND_HELD: u8 = tokens2_core::kind::FIRST_FREE;
+pub const KIND_HELD: u8 = tokens_core::kind::FIRST_FREE;
 /// RELEASED `{escrow, party, 17, ticket}`: the party withdraws; so may
 /// the escrow, which does so only on the buyer's request after the
 /// seller's claim deadline (`Action::Reclaim`) and never otherwise.
-pub const KIND_RELEASED: u8 = tokens2_core::kind::FIRST_FREE + 1;
+pub const KIND_RELEASED: u8 = tokens_core::kind::FIRST_FREE + 1;
 /// HELD's terms, which the escrow states in the transfer that opens it.
 /// RELEASED's are what a row its trustee opens by a transfer gets.
-pub const TERMS_HELD: u8 = tokens2_core::terms::TRUSTEE_WITHDRAWS;
-pub const TERMS_RELEASED: u8 = tokens2_core::terms::DEFAULT;
+pub const TERMS_HELD: u8 = tokens_core::terms::TRUSTEE_WITHDRAWS;
+pub const TERMS_RELEASED: u8 = tokens_core::terms::DEFAULT;
 
 /// The token ledger's limit for a memo, and what is left of its limit for
 /// `data` once the escrow's envelope is around it.
-pub const MAX_MEMO: usize = tokens2_core::MAX_MEMO;
+pub const MAX_MEMO: usize = tokens_core::MAX_MEMO;
 pub const MAX_USER_DATA: usize = 200;
 /// The longest description of an agent, in bytes.
 pub const MAX_DESCRIPTION: usize = 80;
@@ -138,7 +138,7 @@ pub struct Look {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// The token ledger refused: its own reason.
-    Token(tokens2_core::Error),
+    Token(tokens_core::Error),
     NoTicket,
     TicketExists,
     IdInUse,

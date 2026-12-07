@@ -19,7 +19,7 @@ vi.mock("./plugin/plugin-loader", () => ({
     },
 }));
 
-const ORIGIN = "http://tokens2.psibase.localhost:8080";
+const ORIGIN = "http://tokens.psibase.localhost:8080";
 
 // The vault is another origin's frame: what it answers is given here. (The
 // cases of the first group never reach it: their `finish-tx` asks for no
@@ -186,7 +186,7 @@ const supervisorWith = (
         plugin("webcrypto", "plugin", (method) => (method === "sign" ? SIGNATURE.slice() : null)),
         // The legacy resource plugin: asked for a refill, it would add one to the open transaction.
         plugin("vserver", "plugin", () => {
-            added.push({ sender: user ?? "", service: "tokens2", method: "transfer", data: new Uint8Array([9]) });
+            added.push({ sender: user ?? "", service: "tokens", method: "transfer", data: new Uint8Array([9]) });
             return null;
         }),
     ];
@@ -226,7 +226,7 @@ const tx = (
     confirm: words.confirm ?? false,
     under: words.under,
     fuel: words.fuel ?? 0,
-    opener: "tokens2",
+    opener: "tokens",
     ...(words.evidence ? { evidence: words.evidence } : {}),
 });
 /** A packed SignedTransaction of these actions, with the signer's tapos, the key's claim and its proof; then the evidence's. */
@@ -247,7 +247,7 @@ const signedTransaction = (
 const n = (name: string) => accountNumber(name)!;
 const refill = [
     {
-        service: "tokens2",
+        service: "tokens",
         method: "transfer",
         data: packTransfer({
             token: 1,
@@ -279,23 +279,23 @@ describe("Supervisor.hostSubmit", () => {
     afterEach(() => vi.restoreAllMocks());
 
     it("the test's signed transaction is one (its nested transaction is read back)", () => {
-        const list = [{ sender: "alice", ...action("tokens2") }];
+        const list = [{ sender: "alice", ...action("tokens") }];
         expect(actionsOf(transactionOfSigned(signedTransaction(list)))).toHaveLength(1);
     });
 
     it("signs the page's own app's actions, each added as that service", async () => {
         const { supervisor, calls, pushed } = supervisorWith("alice");
-        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "transfer"), action("tokens2", "burn")]));
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer"), action("tokens", "burn")]));
         expect(txCalls(calls)).toEqual(["start-tx", "add-action-to-transaction", "add-action-to-transaction", "finish-tx"]);
         const adds = calls.filter((c) => c.method === "add-action-to-transaction");
         expect(adds.map((c) => c.params[0])).toEqual(["transfer", "burn"]);
-        expect(adds.every((c) => c.caller === "tokens2")).toBe(true);
+        expect(adds.every((c) => c.caller === "tokens")).toBe(true);
         expect(pushed).toHaveLength(1);
     });
 
     it("THE SIGNED TRANSACTION'S ACTION LIST EQUALS THE CHECKED LIST EXACTLY: the legacy refill is switched off and nothing is added", async () => {
         const { supervisor, calls, pushed } = supervisorWith("alice");
-        const actions = [action("tokens2", "transfer"), action("tokens2", "burn")];
+        const actions = [action("tokens", "transfer"), action("tokens", "burn")];
         await supervisor.hostSubmit(ORIGIN, "alice", tx(actions));
         // The legacy resource plugin was never called, though finish-tx asked for a refill.
         expect(calls.some((c) => c.plugin === "vserver:plugin")).toBe(false);
@@ -304,7 +304,7 @@ describe("Supervisor.hostSubmit", () => {
     });
 
     it("refuses to send a transaction that is not the checked one: an action appended, one missing, one changed; and a second transaction", async () => {
-        const extra: Added = { sender: "alice", service: "tokens2", method: "transfer", data: new Uint8Array([9]) };
+        const extra: Added = { sender: "alice", service: "tokens", method: "transfer", data: new Uint8Array([9]) };
         const cases: [string, (added: Added[], push: (a: Added[]) => void) => void][] = [
             ["appended", (added, push) => push([...added, extra])],
             ["prepended", (added, push) => push([extra, ...added])],
@@ -314,7 +314,7 @@ describe("Supervisor.hostSubmit", () => {
         ];
         for (const [name, finish] of cases) {
             const { supervisor, pushed } = supervisorWith("alice", -1, finish);
-            await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a"), action("tokens2", "b")])), name).rejects.toThrow(
+            await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a"), action("tokens", "b")])), name).rejects.toThrow(
                 /not the one that was checked/,
             );
             expect(pushed, name).toEqual([]);
@@ -323,13 +323,13 @@ describe("Supervisor.hostSubmit", () => {
             push(added);
             push(added);
         });
-        await expect(twice.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/one transaction is sent/);
+        await expect(twice.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/one transaction is sent/);
         expect(twice.pushed).toHaveLength(1);
         // What is not a signed transaction at all.
         const { supervisor } = supervisorWith("alice", -1, () => {
             supervisor.checkOutgoing({ uri: "/push_transaction", method: "POST", headers: [], body: { tag: "bytes", val: new Uint8Array([1, 2, 3]) } });
         });
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not the one that was checked/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not the one that was checked/);
     });
 
     it("the legacy refill is switched off under either name of the resource plugin's service, and only for its `transact` interface's `auto-fill-gas-tank`", async () => {
@@ -341,7 +341,7 @@ describe("Supervisor.hostSubmit", () => {
             supervisor.call({ service: "vserver", plugin: "plugin", intf: "billing", method: "fill-gas-tank", params: [] } as never);
             push(added.slice(0, 1));
         });
-        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         expect(asked).toEqual(["undefined", "undefined"]);
         expect(calls.filter((c) => c.plugin === "vserver:plugin").map((c) => c.method)).toEqual(["fill-gas-tank"]);
         expect(pushed).toHaveLength(1);
@@ -349,14 +349,14 @@ describe("Supervisor.hostSubmit", () => {
 
     it("the guard is this transaction's only: afterwards a legacy call's refill and push are as before", async () => {
         const { supervisor, calls } = supervisorWith("alice");
-        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         // No host transaction is open: any request passes, of any content.
         expect(() =>
             supervisor.checkOutgoing({ uri: "/push_transaction", method: "POST", headers: [], body: { tag: "bytes", val: new Uint8Array([1]) } }),
         ).not.toThrow();
         // And after one that was refused or failed.
         const failing = supervisorWith("alice", 0);
-        await expect(failing.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow();
+        await expect(failing.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow();
         expect((failing.supervisor as unknown as { hostTx: unknown }).hostTx).toBeUndefined();
         expect((supervisor as unknown as { hostTx: unknown }).hostTx).toBeUndefined();
         void calls;
@@ -372,20 +372,20 @@ describe("Supervisor.hostSubmit", () => {
         });
         holder.supervisor = made.supervisor;
         // (This test's finish-tx pushes nothing, and took the guard away: the host transaction itself fails, as it must.)
-        await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not sent through the checked door/);
+        await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not sent through the checked door/);
         // Asked twice by this test's finish-tx: once under the guard (not delivered), once without (delivered).
         expect(made.calls.filter((c) => c.plugin === "vserver:plugin").map((c) => c.method)).toEqual(["auto-fill-gas-tank"]);
     });
 
     it("THE CHECK is made before anything is started: another service's action is refused", async () => {
         const { supervisor, calls } = supervisorWith("alice");
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("symbol")]))).rejects.toThrow(/another service is not signed for a page of tokens2/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("symbol")]))).rejects.toThrow(/another service is not signed for a page of tokens/);
         expect(txCalls(calls)).toEqual([]);
     });
 
     it("refuses a mixed list whole: the page's own action is not sent either", async () => {
         const { supervisor, calls, pushed } = supervisorWith("alice");
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2"), action("auth-sig", "setKey")]))).rejects.toThrow(/another service/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens"), action("auth-sig", "setKey")]))).rejects.toThrow(/another service/);
         expect(txCalls(calls)).toEqual([]);
         expect(pushed).toEqual([]);
     });
@@ -398,7 +398,7 @@ describe("Supervisor.hostSubmit", () => {
 
     it("refuses what needs the user's confirmation, and `under` with it, before any plugin is loaded", async () => {
         const { supervisor, calls } = supervisorWith("alice");
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")], { confirm: true }))).rejects.toThrow(/^declined/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")], { confirm: true }))).rejects.toThrow(/^declined/);
         await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("symbol")], { confirm: true, under: "symbol" }))).rejects.toThrow(/^declined/);
         expect(calls).toEqual([]);
     });
@@ -407,9 +407,9 @@ describe("Supervisor.hostSubmit", () => {
         const pay = tx([action("symbol", "pay")], { under: "symbol" });
         const { supervisor, calls, pushed } = supervisorWith("alice");
         sealed.users = { symbol: "alice" };
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", pay)).rejects.toThrow(/symbol holds no standing permission the host saw alice give tokens2/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", pay)).rejects.toThrow(/symbol holds no standing permission the host saw alice give tokens/);
         expect(txCalls(calls)).toEqual([]);
-        vouches.rows.add("chain-id alice symbol tokens2");
+        vouches.rows.add("chain-id alice symbol tokens");
         await supervisor.hostSubmit(ORIGIN, "alice", pay);
         expect(pushed).toHaveLength(1);
         expect(calls.filter((c) => c.method === "add-action-to-transaction").map((c) => c.caller)).toEqual(["symbol"]);
@@ -418,11 +418,11 @@ describe("Supervisor.hostSubmit", () => {
         await expect(supervisor.hostSubmit(ORIGIN, "alice", pay)).rejects.toThrow(/not-signed-in: symbol, which keeps the permission/);
         sealed.users = { symbol: "alice" };
         // Taken back.
-        vouches.rows.delete("chain-id alice symbol tokens2");
+        vouches.rows.delete("chain-id alice symbol tokens");
         await expect(supervisor.hostSubmit(ORIGIN, "alice", pay)).rejects.toThrow(/holds no standing permission/);
         expect(pushed).toHaveLength(1);
         // Never for an account-control service, record or not.
-        vouches.rows.add("chain-id alice auth-sig tokens2");
+        vouches.rows.add("chain-id alice auth-sig tokens");
         sealed.users = { "auth-sig": "alice" };
         await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("auth-sig", "setKey")], { under: "auth-sig" }))).rejects.toThrow(/never signed under a standing permission/);
     });
@@ -441,7 +441,7 @@ describe("Supervisor.hostSubmit", () => {
         // (The page is symbol's here: the wallet's transfer in the prefix is another service's.)
         const origin = "http://symbol.psibase.localhost:8080";
         await supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }));
-        expect(actionsOf(transactionOfSigned(pushed[0])).map((a) => a.service)).toEqual([n("tokens2"), n("vserver"), n("symbol")]);
+        expect(actionsOf(transactionOfSigned(pushed[0])).map((a) => a.service)).toEqual([n("tokens"), n("vserver"), n("symbol")]);
         expect(calls.some((c) => c.plugin === "vserver:plugin")).toBe(false);
         // The same actions not marked as fuel are another service's, unasked.
         await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")]))).rejects.toThrow(/another service/);
@@ -520,7 +520,7 @@ describe("Supervisor.hostSubmit", () => {
                 ["reordered", (c) => [c[1], c[0]]],
                 ["another proof", (c) => [{ ...c[0], proof: Uint8Array.of(2, 4) }, c[1]]],
                 ["another claim", (c) => [{ ...c[0], claim: { ...c[0].claim, data: Uint8Array.of(0) } }, c[1]]],
-                ["another verify service", (c) => [{ ...c[0], claim: { ...c[0].claim, service: n("tokens2") } }, c[1]]],
+                ["another verify service", (c) => [{ ...c[0], claim: { ...c[0].claim, service: n("tokens") } }, c[1]]],
             ];
             for (const [what, change] of cases) {
                 const { supervisor, pushed } = supervisorWith("alice", -1, (added, push, carried) => push(added, change(carried)));
@@ -543,14 +543,14 @@ describe("Supervisor.hostSubmit", () => {
             };
             // Listed with the app by a package of ANOTHER owner's: not the app's.
             await refused({ evidence: [piece("evilv")] }, /evilv is not a verify service of bridge's/);
-            await refused({ evidence: [piece("tokens2")] }, /tokens2 is not a verify service of bridge's/);
+            await refused({ evidence: [piece("tokens")] }, /tokens is not a verify service of bridge's/);
             await refused({ evidence: [piece("verify-sig")] }, /a key verifier checks signatures, not evidence/);
             await refused({ evidence: [piece("bridgev", new Uint8Array(0))] }, /a claim is 1 to 64 bytes/);
             await refused({ evidence: Array.from({ length: 9 }, () => piece()) }, /at most 8 pieces/);
             // Under a standing permission (recorded, and its app entered): still no evidence.
-            vouches.rows.add("chain-id alice tokens2 bridge");
-            sealed.users = { tokens2: "alice" };
-            await refused({ evidence: [piece()], under: "tokens2" }, /not signed under a standing permission/, [action("tokens2", "transfer")]);
+            vouches.rows.add("chain-id alice tokens bridge");
+            sealed.users = { tokens: "alice" };
+            await refused({ evidence: [piece()], under: "tokens" }, /not signed under a standing permission/, [action("tokens", "transfer")]);
             // A proof the legacy key store's plugin does not take, though the contract allows it.
             await refused({ evidence: [piece("bridgev", Uint8Array.of(1), new Uint8Array(262145))] }, /^host: evidence: a proof of 262145 bytes is more than this browser's key store signs with \(262144\)/);
             // THE TOTAL-SIZE MISMATCH: four proofs of 262,144 bytes pass every bound of the contract (1 MiB of proofs) and are
@@ -620,7 +620,7 @@ describe("Supervisor.hostSubmit", () => {
     });
 
     it("THE LEADING CLAIM IS THE KEY THE KEY STORE SIGNED WITH, and the first proof the signature it made (both pass this frame's own `sign`)", async () => {
-        const one = [action("tokens2")];
+        const one = [action("tokens")];
         const refused = async (finish: Parameters<typeof supervisorWith>[2], why: RegExp) => {
             const { supervisor, pushed } = supervisorWith("alice", -1, finish);
             await expect(supervisor.hostSubmit(ORIGIN, "alice", tx(one))).rejects.toThrow(why);
@@ -642,7 +642,7 @@ describe("Supervisor.hostSubmit", () => {
     });
 
     it("AN ACCOUNT THAT SIGNS ANOTHER WAY cannot use the host, and is TOLD SO: a claim that is not a key's, or more than one claim of its own", async () => {
-        const one = [action("tokens2")];
+        const one = [action("tokens")];
         // Its auth plugin answers a claim of a verify service that is not a key verifier (a passkey's, say).
         const other = supervisorWith("alice", -1, (added, _p, _c, { sign, send }) => send(signedTransaction(added, [], KEY, sign(), "verify-wa")));
         await expect(other.supervisor.hostSubmit(ORIGIN, "alice", tx(one))).rejects.toThrow(
@@ -665,14 +665,14 @@ describe("Supervisor.hostSubmit", () => {
             const { transaction, proofs } = signedOf(signedTransaction(added, [], KEY, sign()));
             send(Written.encodeChecked({ transaction, proofs, subjectiveData: [Uint8Array.of(1)] }));
         });
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^host: the transaction about to be sent is not the one that was checked: a signed transaction with subjective data$/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/^host: the transaction about to be sent is not the one that was checked: a signed transaction with subjective data$/);
         expect(pushed).toEqual([]);
     });
 
     it("EXACTLY ONE PUSH MUST BE SEEN: a legacy plugin that sends nothing, or sends by another path, has not sent the checked transaction", async () => {
         // finish-tx returns as if all went well, and nothing was pushed.
         const silent = supervisorWith("alice", -1, () => undefined);
-        await expect(silent.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not sent through the checked door/);
+        await expect(silent.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not sent through the checked door/);
         expect(silent.pushed).toEqual([]);
         // The transaction is sent to a path the door does not look at.
         const elsewhere: string[] = [];
@@ -683,17 +683,17 @@ describe("Supervisor.hostSubmit", () => {
                 elsewhere.push(uri);
             }
         });
-        await expect(other.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not sent through the checked door/);
+        await expect(other.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not sent through the checked door/);
         expect(elsewhere).toHaveLength(3);
         // A push that the door refused, and a plugin that swallowed the refusal and answered success.
         const swallowed = supervisorWith("alice", -1, (added, push) => {
             try {
-                push([...added, { sender: "alice", service: "tokens2", method: "transfer", data: new Uint8Array([9]) }]);
+                push([...added, { sender: "alice", service: "tokens", method: "transfer", data: new Uint8Array([9]) }]);
             } catch {
                 // as a plugin that ignores the failure of its request would
             }
         });
-        await expect(swallowed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not sent through the checked door/);
+        await expect(swallowed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not sent through the checked door/);
         expect(swallowed.pushed).toEqual([]);
         // And the guard is gone after each.
         for (const made of [silent, other, swallowed]) expect((made.supervisor as unknown as { hostTx: unknown }).hostTx).toBeUndefined();
@@ -724,12 +724,12 @@ describe("Supervisor.hostSubmit", () => {
             finished.push(added.map((a) => `${a.service}.${a.method}`));
             push(added);
         });
-        const first = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a1"), action("tokens2", "a2")]));
-        const second = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b1"), action("tokens2", "b2"), action("tokens2", "b3")]));
+        const first = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a1"), action("tokens", "a2")]));
+        const second = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "b1"), action("tokens", "b2"), action("tokens", "b3")]));
         await Promise.all([first, second]);
         expect(finished).toEqual([
-            ["tokens2.a1", "tokens2.a2"],
-            ["tokens2.b1", "tokens2.b2", "tokens2.b3"],
+            ["tokens.a1", "tokens.a2"],
+            ["tokens.b1", "tokens.b2", "tokens.b3"],
         ]);
         expect(pushed.map((p) => actionsOf(transactionOfSigned(p)).length)).toEqual([2, 3]);
         // One after the other, whole: start, its adds, finish; then the next.
@@ -742,34 +742,34 @@ describe("Supervisor.hostSubmit", () => {
         let turn = 0;
         const mixed = supervisorWith("alice", -1, (added, push) => {
             finished.push(added.map((a) => `${a.service}.${a.method}`));
-            push(turn++ === 0 ? [...added, { sender: "alice", service: "tokens2", method: "extra", data: new Uint8Array([9]) }] : added);
+            push(turn++ === 0 ? [...added, { sender: "alice", service: "tokens", method: "extra", data: new Uint8Array([9]) }] : added);
         });
-        const refused = mixed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a1")]));
-        const sent = mixed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b1"), action("tokens2", "b2")]));
+        const refused = mixed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a1")]));
+        const sent = mixed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "b1"), action("tokens", "b2")]));
         await expect(refused).rejects.toThrow(/not the one that was checked/);
         await sent;
-        expect(finished).toEqual([["tokens2.a1"], ["tokens2.b1", "tokens2.b2"]]);
+        expect(finished).toEqual([["tokens.a1"], ["tokens.b1", "tokens.b2"]]);
         expect(mixed.pushed.map((p) => actionsOf(transactionOfSigned(p)).map((a) => a.data.length))).toEqual([[3, 3]]);
     });
 
     it("A HOST TRANSACTION WAITS FOR APPLICATION: its one checked push is sent with `wait_for=applied`, the body untouched; another wait is refused; a legacy push is not touched", async () => {
         const { supervisor, pushed } = supervisorWith("alice");
-        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         expect(node.sentTo).toEqual([`${PUSH}?wait_for=applied`]);
         expect(node.sentBody).toBe(pushed[0]);
         // The plugin's own address already asks for application, or carries another query: kept, and asked once.
         node.sentTo = [];
         node.uri = `${PUSH}?wait_for=applied`;
-        await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         node.uri = `${PUSH}?trace=1`;
-        await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         expect(node.sentTo).toEqual([`${PUSH}?wait_for=applied`, `${PUSH}?trace=1&wait_for=applied`]);
         // It asks to wait for something else: refused, not rewritten, and nothing is sent.
         for (const wait of ["final", "", "irreversible"]) {
             node.sentTo = [];
             node.uri = `${PUSH}?wait_for=${wait}`;
             const refused = supervisorWith("alice");
-            await expect(refused.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")])), wait).rejects.toThrow(/waits for application/);
+            await expect(refused.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])), wait).rejects.toThrow(/waits for application/);
             expect(refused.pushed, wait).toEqual([]);
         }
         // With no host transaction open the request is not touched at all.
@@ -779,7 +779,7 @@ describe("Supervisor.hostSubmit", () => {
     });
 
     it("THE BLOCK the transaction is in is the node's own word, `Psibase-In-Block` of the push's answer, or it is not said: it is never guessed from the reply's stamp", async () => {
-        const sent = async () => supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        const sent = async () => supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         node.headers = [{ key: "Psibase-In-Block", value: "61" }, { key: "psibase-block", value: "55" }];
         expect(await sent()).toEqual({ block: 61, floor: 61 });
         node.headers = [{ key: "psibase-in-block", value: "58" }, { key: "psibase-block", value: "60" }];
@@ -797,15 +797,15 @@ describe("Supervisor.hostSubmit", () => {
 
     it("A REPLY THAT NAMES NO BLOCK: the receipt names none (not the reply's stamp + 1), and the session reads from the reply's stamp; no header at all, from nowhere", async () => {
         node.headers = [{ key: "psibase-block", value: "60" }, { key: "Psibase-Block-Id", value: "ab".repeat(32) }];
-        expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).toEqual({ block: 0, floor: 60 });
+        expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 0, floor: 60 });
         node.headers = [];
-        expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).toEqual({ block: 0, floor: 0 });
+        expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 0, floor: 0 });
     });
 
     it("refuses when the app is entered as another account, or as nobody", async () => {
         for (const current of ["bob", null]) {
             const { supervisor, calls } = supervisorWith(current);
-            await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not-signed-in/);
+            await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not-signed-in/);
             expect(txCalls(calls)).toEqual([]);
         }
     });
@@ -813,13 +813,13 @@ describe("Supervisor.hostSubmit", () => {
     it("abandons the transaction when an add throws mid-list: nothing is finished, and what was added is emptied", async () => {
         const { supervisor, calls } = supervisorWith("alice", 1);
         await expect(
-            supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a"), action("tokens2", "b"), action("tokens2", "c")])),
+            supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a"), action("tokens", "b"), action("tokens", "c")])),
         ).rejects.toThrow(/could not be added/);
         // start, the first add, the second add (throws), then start again to empty it. Never finish.
         expect(txCalls(calls)).toEqual(["start-tx", "add-action-to-transaction", "add-action-to-transaction", "start-tx"]);
         // The next transaction is its own.
         calls.length = 0;
-        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "d")]));
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "d")]));
         expect(txCalls(calls)).toEqual(["start-tx", "add-action-to-transaction", "finish-tx"]);
     });
 
@@ -827,7 +827,7 @@ describe("Supervisor.hostSubmit", () => {
         const { supervisor, calls } = supervisorWith("alice");
         Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: ["http://symbol.psibase.localhost:8080"] });
         try {
-            await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not from this frame's page/);
+            await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not from this frame's page/);
             expect(calls).toEqual([]);
         } finally {
             Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: undefined });
@@ -896,7 +896,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
     it("asks the vault once, through its frame, and adds the same actions again with the signature there: one push, the checked one", async () => {
         const { supervisor, calls, pushed, signatures } = signingSupervisor("alice");
         vault.request.mockResolvedValue(SIGNED);
-        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "transfer"), action("tokens2", "burn")]));
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer"), action("tokens", "burn")]));
         expect(vault.request).toHaveBeenCalledTimes(1);
         expect(vault.request).toHaveBeenCalledWith("host", "host", { op: "ks/sign", digest: hex(DIGEST), publicKey: hex(PUBLIC_KEY) });
         // Cut off at the signature, then made again from the start and finished.
@@ -913,7 +913,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         expect(signatures).toEqual(["ab".repeat(64)]);
         expect(pushed).toHaveLength(1);
         expect(actionsOf(transactionOfSigned(pushed[0])).map((a) => a.method)).toEqual([methodNumber("transfer"), methodNumber("burn")]);
-        expect(calls.filter((c) => c.method === "add-action-to-transaction").every((c) => c.caller === "tokens2")).toBe(true);
+        expect(calls.filter((c) => c.method === "add-action-to-transaction").every((c) => c.caller === "tokens")).toBe(true);
         expect(vault.signIn).not.toHaveBeenCalled();
     });
 
@@ -922,11 +922,11 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const check = vi.spyOn(supervisor as unknown as { checkHostSubmit: (...a: unknown[]) => Promise<unknown> }, "checkHostSubmit");
         const answer = deferred<typeof SIGNED>();
         vault.request.mockReturnValue(answer.promise);
-        const handed = tx([action("tokens2", "transfer")]);
+        const handed = tx([action("tokens", "transfer")]);
         const submit = supervisor.hostSubmit(ORIGIN, "alice", handed);
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         // The caller changes its own object while the vault is asked.
-        handed.actions.push(action("tokens2", "burn"));
+        handed.actions.push(action("tokens", "burn"));
         handed.actions[0].method = "freeze";
         handed.actions[0].data[0] = 99;
         answer.resolve(SIGNED);
@@ -940,10 +940,10 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
     });
 
     it("THE DOOR STAYS ARMED ACROSS ROUNDS: what a round added that the check did not see is not pushed, though the vault signed for it", async () => {
-        const extra = { sender: "alice", ...action("tokens2", "burn") };
+        const extra = { sender: "alice", ...action("tokens", "burn") };
         const { supervisor, pushed, signatures } = signingSupervisor("alice", (added) => [...added, extra]);
         vault.request.mockResolvedValue(SIGNED);
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/not the one that was checked/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not the one that was checked/);
         // The vault did sign (a digest is all it is shown): the signature went nowhere.
         expect(signatures).toEqual(["ab".repeat(64)]);
         expect(pushed).toEqual([]);
@@ -953,12 +953,12 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const { supervisor, calls } = signingSupervisor("alice");
         const answer = deferred<typeof SIGNED>();
         vault.request.mockReturnValue(answer.promise);
-        const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         const state = () => (supervisor as unknown as { hostTx?: { seen: number; passed: number } }).hostTx;
         expect(state()).toMatchObject({ seen: 0, passed: 0 });
         // A push that is not the checked transaction, while the vault is asked: refused at the door.
-        const other = signedTransaction([{ sender: "alice", ...action("tokens2", "burn") }]);
+        const other = signedTransaction([{ sender: "alice", ...action("tokens", "burn") }]);
         expect(() =>
             supervisor.checkOutgoing({ uri: "https://transact.psibase.localhost/push_transaction", method: "POST", headers: [], body: { tag: "bytes", val: other } }),
         ).toThrow(/not the one that was checked/);
@@ -980,15 +980,15 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         vi.spyOn(supervisor as unknown as { lockedEntry: () => Promise<void> }, "lockedEntry").mockImplementation(async () => {
             order.push("legacy call runs");
         });
-        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a")])).then(() => order.push("first submit done"));
+        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a")])).then(() => order.push("first submit done"));
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         // The first submit is between its rounds: the lock is released, the vault has not answered.
         const before = calls.length;
-        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
-        const two = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b")])).then(() => order.push("second submit done"));
-        const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]).then(() => order.push("preload done"));
+        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
+        const two = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "b")])).then(() => order.push("second submit done"));
+        const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens", plugin: "plugin" }]).then(() => order.push("preload done"));
         describedPlugins(supervisor);
-        const json = supervisor.getJson(ORIGIN, "id-3", { service: "tokens2", plugin: "plugin" }).then(() => order.push("getJson done"));
+        const json = supervisor.getJson(ORIGIN, "id-3", { service: "tokens", plugin: "plugin" }).then(() => order.push("getJson done"));
         expect(await settled(legacy)).toBe(false);
         expect(await settled(two)).toBe(false);
         expect(await settled(preload)).toBe(false);
@@ -1009,12 +1009,12 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         vi.spyOn(supervisor as unknown as { replyToParent: () => void }, "replyToParent").mockImplementation(() => undefined);
         const running = deferred<void>();
         vi.spyOn(supervisor as unknown as { lockedEntry: () => Promise<void> }, "lockedEntry").mockImplementation(() => running.promise);
-        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
+        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
         expect(await settled(legacy)).toBe(false);
         expect((supervisor as unknown as { hostTx?: unknown }).hostTx).toBeUndefined();
-        const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]);
+        const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens", plugin: "plugin" }]);
         describedPlugins(supervisor);
-        const json = supervisor.getJson(ORIGIN, "id-3", { service: "tokens2", plugin: "plugin" });
+        const json = supervisor.getJson(ORIGIN, "id-3", { service: "tokens", plugin: "plugin" });
         // Both are over while the legacy call is still running.
         expect(await settled(preload)).toBe(true);
         expect(await settled(json)).toBe(true);
@@ -1027,10 +1027,10 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const { supervisor, pushed } = signingSupervisor("alice");
         const first = deferred<{ ok: false; code: string; message: string }>();
         vault.request.mockReturnValueOnce(first.promise).mockResolvedValue(SIGNED);
-        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a")]));
+        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a")]));
         const failed = expect(one).rejects.toThrow(/^host: the vault could not be reached/);
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
-        const two = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b")]));
+        const two = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "b")]));
         expect(await settled(two)).toBe(false);
         first.resolve({ ok: false, code: "failed", message: "the vault could not be reached" });
         await failed;
@@ -1042,15 +1042,15 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const { supervisor } = signingSupervisor("alice");
         await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("symbol")]))).rejects.toThrow(/another service/);
         await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([]))).rejects.toThrow(/no action/);
-        await expect(supervisor.hostSubmit(ORIGIN, "bob", tx([action("tokens2")]))).rejects.toThrow(/not-signed-in/);
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")], { confirm: true }))).rejects.toThrow(/^declined/);
+        await expect(supervisor.hostSubmit(ORIGIN, "bob", tx([action("tokens")]))).rejects.toThrow(/not-signed-in/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")], { confirm: true }))).rejects.toThrow(/^declined/);
         expect(vault.request).not.toHaveBeenCalled();
     });
 
     it("a locked vault: the visitor is sent to unlock it, and the transaction ends as one that needs the user", async () => {
         const { supervisor, pushed, signatures } = signingSupervisor("alice");
         vault.request.mockResolvedValue({ ok: false, code: "locked", detail: { account: "alice" } });
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^needs-user: alice's vault is locked/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/^needs-user: alice's vault is locked/);
         expect(vault.noteLocked).toHaveBeenCalledWith("alice");
         expect(vault.signIn).toHaveBeenCalledTimes(1);
         expect(signatures).toEqual([]);
@@ -1060,7 +1060,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
     it("no key for the account in this browser (none, or one from before its key was replaced elsewhere): the visitor is sent to log in to it with its passkey, as for a locked vault", async () => {
         const { supervisor, pushed, signatures } = signingSupervisor("alice");
         vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY) } });
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^needs-user: no key for alice .* Use your passkey to sign in to alice again/);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/^needs-user: no key for alice .* Use your passkey to sign in to alice again/);
         expect(vault.noteMissing).toHaveBeenCalledWith("alice");
         expect(vault.signIn).toHaveBeenCalledTimes(1);
         expect(vault.noteLocked).not.toHaveBeenCalled();
@@ -1072,7 +1072,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const { supervisor, calls } = signingSupervisor("alice");
         const first = deferred<typeof SIGNED>();
         vault.request.mockReturnValueOnce(first.promise).mockResolvedValue(SIGNED);
-        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a")]));
+        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a")]));
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         const before = calls.length;
         const s = supervisor as unknown as {
@@ -1098,7 +1098,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const { supervisor, calls, pushed } = signingSupervisor("alice");
         const first = deferred<typeof SIGNED>();
         vault.request.mockReturnValueOnce(first.promise).mockResolvedValue(SIGNED);
-        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "a")]));
+        const one = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a")]));
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         const before = calls.length;
         const state = () => (supervisor as unknown as { hostTx?: object }).hostTx;
@@ -1124,7 +1124,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const answer = deferred<typeof SIGNED>();
         vault.request.mockReturnValue(answer.promise);
         node.headers = [{ key: "Psibase-In-Block", value: "77" }, { key: "psibase-block", value: "70" }];
-        const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         const state = (supervisor as unknown as { hostTx: { block: number; floor: number; seen: number } }).hostTx;
         // The first round was cut off before any push: nothing was read.
@@ -1139,7 +1139,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         // With a block named, it is that round's.
         node.headers = [{ key: "Psibase-In-Block", value: "90" }];
         vault.request.mockResolvedValue(SIGNED);
-        expect(await signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).toEqual({ block: 90, floor: 90 });
+        expect(await signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 90, floor: 90 });
         node.headers = [];
     });
 
@@ -1147,7 +1147,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const { supervisor, pushed } = signingSupervisor("alice");
         vault.request.mockResolvedValue(SIGNED);
         node.sentTo.length = 0;
-        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         expect(pushed).toHaveLength(1);
         expect(node.sentTo).toHaveLength(1);
         expect(new URL(node.sentTo[0]).searchParams.get("wait_for")).toBe("applied");
@@ -1165,7 +1165,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         vault.request
             .mockResolvedValueOnce({ ok: true, value: { signature: "11".repeat(64) } })
             .mockResolvedValueOnce({ ok: true, value: { signature: "22".repeat(64) } });
-        await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         expect(vault.request).toHaveBeenCalledTimes(2);
         expect(vault.request.mock.calls.map((c) => (c[2] as { digest: string }).digest)).toEqual([hex(digests[0]), hex(digests[1])]);
         // The signature that was used is the one made for the transaction that was pushed.
@@ -1205,7 +1205,7 @@ describe("what is left when a call is over", () => {
         });
         await new Promise((r) => setTimeout(r, 5));
         const now = Date.now();
-        await supervisor.entry(ORIGIN, "id-next", { service: "tokens2", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
+        await supervisor.entry(ORIGIN, "id-next", { service: "tokens", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
         expect(during).toBeGreaterThanOrEqual(now);
         expect(during).toBeGreaterThan(began);
         expect(left(supervisor)).toEqual(NOTHING);
@@ -1216,7 +1216,7 @@ describe("what is left when a call is over", () => {
         const answer = deferred<typeof SIGNED>();
         vault.request.mockReturnValue(answer.promise);
         const began = Date.now();
-        const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]));
+        const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         const during = left(supervisor);
         expect(during.clock).toBeGreaterThanOrEqual(began);
@@ -1236,14 +1236,14 @@ describe("what is left when a call is over", () => {
         const { supervisor } = signingSupervisor("alice");
         vault.request.mockResolvedValue(answer);
         const began = Date.now();
-        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(says);
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(says);
         expect(left(supervisor)).toEqual(NOTHING);
         await nextCallSeesItsOwnTime(supervisor, began - 1);
     });
 
     it("a submit in which a round throws (an action cannot be added), in the first round and in the round after the signature", async () => {
         const first = supervisorWith("alice", 0);
-        await expect(first.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/could not be added/);
+        await expect(first.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/could not be added/);
         expect(left(first.supervisor)).toEqual(NOTHING);
         // The add of the SECOND round fails: the first was cut off for the signature.
         const signatures: string[] = [];
@@ -1253,7 +1253,7 @@ describe("what is left when a call is over", () => {
         });
         vault.request.mockResolvedValue(SIGNED);
         const began = Date.now();
-        await expect(second.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/could not be added/);
+        await expect(second.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/could not be added/);
         expect(vault.request).toHaveBeenCalledTimes(1);
         expect(left(second.supervisor)).toEqual(NOTHING);
         await nextCallSeesItsOwnTime(second.supervisor, began - 1);
@@ -1262,7 +1262,7 @@ describe("what is left when a call is over", () => {
     it("a submit that needs a question nobody here can ask (needs-user)", async () => {
         const made = supervisorWith("alice", -1, () => made.supervisor.requestPrompt(), true);
         const began = Date.now();
-        await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")]))).rejects.toThrow(/^needs-user/);
+        await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/^needs-user/);
         expect(left(made.supervisor)).toEqual(NOTHING);
         await nextCallSeesItsOwnTime(made.supervisor, began - 1);
     });
@@ -1278,11 +1278,11 @@ describe("what is left when a call is over", () => {
             texts.push(message);
         };
         vault.request.mockResolvedValueOnce({ ok: false, code: "locked", detail: { account: "alice" } });
-        await text(signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")])));
+        await text(signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])));
         vault.request.mockResolvedValueOnce({ ok: false, code: "no-key", detail: { publicKey: "" } });
-        await text(signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")])));
+        await text(signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])));
         const prompting = supervisorWith("alice", -1, () => prompting.supervisor.requestPrompt(), true);
-        await text(prompting.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2")])));
+        await text(prompting.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])));
         expect(texts).toHaveLength(3);
         for (const message of texts) expect(message).not.toMatch(/^needs-user: \S+ \S+: /);
     });
@@ -1299,13 +1299,13 @@ describe("what is left when a call is over", () => {
                 // The supervisor's own questions (who is signed in, the transaction's start and end) are answered;
                 // the page's call is the plugin under test.
                 if (args.service === "host" && args.plugin === "accounts") return "alice";
-                if (args.service !== "tokens2") return null;
+                if (args.service !== "tokens") return null;
                 during = left(supervisor);
                 return plugin(supervisor);
             });
             if (answer) vault.request.mockResolvedValue(answer);
             const began = Date.now();
-            await supervisor.entry(ORIGIN, "id", { service: "tokens2", plugin: "plugin", intf: "transfer", method: "send", params: [] });
+            await supervisor.entry(ORIGIN, "id", { service: "tokens", plugin: "plugin", intf: "transfer", method: "send", params: [] });
             expect(during?.clock).toBeGreaterThanOrEqual(began);
             expect(during?.rounds).toBe(true);
             expect(left(supervisor)).toEqual(NOTHING);

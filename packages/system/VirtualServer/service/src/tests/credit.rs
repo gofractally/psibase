@@ -10,13 +10,13 @@
 use super::helpers::{
     assert_error, billing_events, buy_fuel, called_in, credit_of, credit_row, credit_row_bytes,
     enable_billing, escrow_balance, initial_setup, own_balance, refused_at, send, system_writes,
-    token_calls, Tokens2, FEES,
+    token_calls, Tokens, FEES,
 };
 use super::query::{get_billed_history, get_user_resources, query};
 use crate::tables::tables::{CapacityPricingTable, CreditTable, FeesOwedTable};
 use crate::Wrapper;
 use psibase::services::token_types::{Quantity, TID};
-use psibase::services::tokens2::Address;
+use psibase::services::tokens::Address;
 use psibase::services::virtual_server::{fuel_address, BILLING_HISTORY, BILLING_QUIET};
 use psibase::{
     account, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain, DbId, InnerTraceEnum,
@@ -630,7 +630,7 @@ fn a_named_reserve_has_a_credit_of_its_own(chain: Chain) -> Result<(), psibase::
     send(&chain, token, alice, bob, 1).get()?;
     let games = fuel_address(alice, Some("games"));
     let pay_in = |amount: u64| {
-        Tokens2::push_from(&chain, PRODUCER_ACCOUNT)
+        Tokens::push_from(&chain, PRODUCER_ACCOUNT)
             .transfer(token, Address::own(PRODUCER_ACCOUNT), games.clone(), amount.into(), "".into(), vec![], 0, 0)
             .get()
     };
@@ -728,7 +728,7 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
 
     // 1. The sender asks for a proof of its own transfer (flag 1): the
     //    tree's growth is written after settlement, on the system account.
-    let proven = Tokens2::push_from(&chain, alice).transfer(
+    let proven = Tokens::push_from(&chain, alice).transfer(
         token,
         Address::own(alice),
         Address::own(bob),
@@ -752,7 +752,7 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     //    settlement, when a charge made where no escrow can be looked at
     //    (disk) is more than his credit: the proof is emitted there.
     let fuel = fuel_address(bob, None);
-    Tokens2::push_from(&chain, bob).setOrder(token, fuel.clone(), true, None).get()?;
+    Tokens::push_from(&chain, bob).setOrder(token, fuel.clone(), true, None).get()?;
     let credit = credit_of(&chain, bob, None);
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, bob, 2 * credit).get()?;
     let disk = |bytes: u64| {

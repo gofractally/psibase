@@ -33,7 +33,7 @@ class FakeCache {
     }
 }
 
-const URL_A = "https://tokens2.example.test/plugin.wasm";
+const URL_A = "https://tokens.example.test/plugin.wasm";
 const V1 = "00112233aabbccdd";
 const V2 = "ffeeddcc00112233";
 let cache: FakeCache;
@@ -90,7 +90,7 @@ describe("kept files", () => {
 
 describe("asking sites for the current versions", () => {
     const files = [
-        { service: "tokens2", path: "/plugin.wasm" },
+        { service: "tokens", path: "/plugin.wasm" },
         { service: "accounts", path: "/plugin.wasm" },
         { service: 'bad"name', path: "/plugin.wasm" },
     ];
@@ -108,7 +108,7 @@ describe("asking sites for the current versions", () => {
         const sent = String((calls[0]![1] as RequestInit).body);
         expect(String(calls[0]![0])).toContain("/plugin-hashes");
         expect(JSON.parse(sent).files).toEqual([
-            { site: "tokens2", path: "/plugin.wasm" },
+            { site: "tokens", path: "/plugin.wasm" },
             { site: "accounts", path: "/plugin.wasm" },
         ]);
         expect(sent).not.toContain("bad");

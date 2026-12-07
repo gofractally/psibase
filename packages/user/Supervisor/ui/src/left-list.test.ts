@@ -8,10 +8,10 @@ describe("the note of apps that were left", () => {
     beforeEach(() => void takeLeft());
 
     it("is taken once, each app once, in the order left", () => {
-        noteLeft("tokens2");
+        noteLeft("tokens");
         noteLeft("btcwallet");
-        noteLeft("tokens2");
-        expect(takeLeft()).toEqual(["btcwallet", "tokens2"]);
+        noteLeft("tokens");
+        expect(takeLeft()).toEqual(["btcwallet", "tokens"]);
         expect(takeLeft()).toEqual([]);
     });
 
@@ -19,7 +19,7 @@ describe("the note of apps that were left", () => {
         noteLeft("Not A Name");
         noteLeft("");
         expect(takeLeft()).toEqual([]);
-        expect(namesIn("tokens2.<script>.www..tokens2.UPPER")).toEqual(["tokens2", "www"]);
+        expect(namesIn("tokens.<script>.www..tokens.UPPER")).toEqual(["tokens", "www"]);
         expect(namesIn(undefined)).toEqual([]);
     });
 });

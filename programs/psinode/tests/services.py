@@ -13,7 +13,7 @@ def transfer_args(sender, receiver, token, amount, memo=""):
             "memo": memo, "data": "", "flags": 0, "terms": 0}
 
 class Tokens(Service):
-    service = 'tokens2'
+    service = 'tokens'
     def transfer(self, sender, receiver, token, amount, memo):
         self.push_action(sender, 'transfer', transfer_args(sender, receiver, token, amount, memo))
     def balance(self, account, token, token_auth=None):

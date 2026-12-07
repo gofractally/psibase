@@ -153,7 +153,7 @@ const removeVouches = (idb: IDBFactory, app?: string) =>
  * LOGGING ONE APP OUT DOES NOT CALL THIS. Logging one app out does not clear
  * what its plugin keeps on this device (the user's kept choices survive
  * signing back in). Some of what is kept are GRANTS another app relies on
- * (tokens2's standing permissions, profiles' Permission table). That is safe
+ * (tokens's standing permissions, profiles' Permission table). That is safe
  * only because a grant is honoured only while the user is signed in to the
  * app that keeps it. FOR A TRANSACTION that is enforced where it is signed:
  * the check (consent.ts, STANDING) requires the key store to have the

@@ -83,7 +83,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         const during: ConsentStores = {
             ...stores(),
             verifiers: async () => {
-                evidence[0].verifyService = "tokens2";
+                evidence[0].verifyService = "tokens";
                 evidence[0].claim.fill(0xff);
                 evidence[0].proof.fill(0xff);
                 evidence.push(piece("verify-sig"));
@@ -97,7 +97,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         const earlier: ConsentStores = {
             ...stores(),
             enteredAs: async () => {
-                second[0].verifyService = "tokens2";
+                second[0].verifyService = "tokens";
                 second[0].claim[0] = 0xee;
                 return "alice";
             },
@@ -129,7 +129,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         expect(await why([act("bridge")], { evidence }, stores("throws"))).toMatch(/^unexpected: /);
     });
     it("refused: a verify service that is not on the host's list (another app's, the page's own when the list lacks it, one that is no account)", async () => {
-        expect(await why([act("bridge")], { evidence: [piece("tokens2")] })).toBe("evidence: tokens2 is not a verify service of bridge's");
+        expect(await why([act("bridge")], { evidence: [piece("tokens")] })).toBe("evidence: tokens is not a verify service of bridge's");
         expect(await why([act("bridge")], { evidence: [piece("bridgev"), piece("shop")] })).toBe("evidence: shop is not a verify service of bridge's");
         expect(await why([act("bridge")], { evidence: [piece("bridge")] }, stores({ bridge: [] }))).toBe("evidence: bridge is not a verify service of bridge's");
         expect(await why([act("bridge")], { evidence: [piece("Not An Account")] })).toBe("evidence: a verify service is not an account");
@@ -140,8 +140,8 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
             expect(await why([act("bridge")], { evidence: [piece(key)] }, stores({ bridge: ["bridge", ...KEY_VERIFIERS] }))).toBe("evidence: a key verifier checks signatures, not evidence");
     });
     it("refused: under a standing permission, though the permission stands", async () => {
-        expect(await why([act("tokens2")], { page: "shop", under: "tokens2" }, stores({}))).toBe("SIGNED");
-        expect(await why([act("tokens2")], { page: "shop", under: "tokens2", evidence: [piece("tokens2")] }, stores({ shop: ["shop", "tokens2"], tokens2: ["tokens2"] }))).toBe(
+        expect(await why([act("tokens")], { page: "shop", under: "tokens" }, stores({}))).toBe("SIGNED");
+        expect(await why([act("tokens")], { page: "shop", under: "tokens", evidence: [piece("tokens")] }, stores({ shop: ["shop", "tokens"], tokens: ["tokens"] }))).toBe(
             "evidence: a transaction with evidence is not signed under a standing permission",
         );
     });
@@ -149,7 +149,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         expect(await why([act("bridge")], { confirm: true, evidence: [piece()] })).toMatch(/^evidence: .* it is not asked about$/);
     });
     it("refused: an action of another service beside the evidence (it is the app's own transaction's alone)", async () => {
-        expect(await why([act("bridge"), act("tokens2")], { evidence: [piece()] })).toMatch(/an action of another service is not signed for a page of bridge/);
+        expect(await why([act("bridge"), act("tokens")], { evidence: [piece()] })).toMatch(/an action of another service is not signed for a page of bridge/);
     });
     it("a fuel prefix of the pinned shape may lead it, as it may any own transaction", async () => {
         const refill: Transfer = {
@@ -162,13 +162,13 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
             flags: 0,
             terms: 0,
         };
-        const actions = [act("tokens2", "transfer", packTransfer(refill)), act("vserver", "refresh_res", NO_ARGUMENTS), act("bridge", "deposit")];
+        const actions = [act("tokens", "transfer", packTransfer(refill)), act("vserver", "refresh_res", NO_ARGUMENTS), act("bridge", "deposit")];
         expect(await why(actions, { fuel: 2, evidence: [piece()] })).toBe("SIGNED");
     });
     it("`checkSubmit` hands the broker's evidence to the check", async () => {
         const request = { actions: [act("bridge")], confirm: false, under: undefined, fuel: 0, opener: "bridge" };
         expect((await checkSubmit({ ...request, evidence: [piece()] }, "bridge", "alice", "c0ffee", stores())).evidence).toHaveLength(1);
-        await expect(checkSubmit({ ...request, evidence: [piece("tokens2")] }, "bridge", "alice", "c0ffee", stores())).rejects.toThrow(/tokens2 is not a verify service of bridge's/);
+        await expect(checkSubmit({ ...request, evidence: [piece("tokens")] }, "bridge", "alice", "c0ffee", stores())).rejects.toThrow(/tokens is not a verify service of bridge's/);
     });
 });
 
@@ -337,7 +337,7 @@ describe("what leaves is what was checked: the claims and the proofs too (`whyNo
             ["one added", [KEY, a, b, a], [SIGNATURE, pa, pb, pa]],
             ["reordered", [KEY, b, a], [SIGNATURE, pb, pa]],
             ["the proofs alone reordered", [KEY, a, b], [SIGNATURE, pb, pa]],
-            ["another verify service", [KEY, { ...a, service: n("tokens2") }, b], [SIGNATURE, pa, pb]],
+            ["another verify service", [KEY, { ...a, service: n("tokens") }, b], [SIGNATURE, pa, pb]],
             ["a claim's byte changed", [KEY, { ...a, data: Uint8Array.of(0) }, b], [SIGNATURE, pa, pb]],
             ["a claim made longer", [KEY, { ...a, data: Uint8Array.of(1, 0) }, b], [SIGNATURE, pa, pb]],
             ["a proof's byte changed", [KEY, a, b], [SIGNATURE, Uint8Array.of(2, 4), pb]],
@@ -412,7 +412,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         expect(allowedVerifiers("bridge", "root", [], owners({}))).toEqual(["bridge"]);
     });
     it("an account of a package that lists the app under the app's owner, whose owner NOW is that owner", () => {
-        const packages = [pkg("root", "bridge", "bridgev", "r-bridge"), pkg("root", "tokens2", "nft")];
+        const packages = [pkg("root", "bridge", "bridgev", "r-bridge"), pkg("root", "tokens", "nft")];
         expect(allowedVerifiers("bridge", "root", packages, owners({ bridgev: "root", "r-bridge": "root", nft: "root" }))).toEqual(["bridge", "bridgev", "r-bridge"]);
     });
     it("not: a package installed by another account that lists the app (only the app's owner speaks for it)", () => {
@@ -439,7 +439,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
 
     it("THE TERMINAL'S CASES, one for one (rust/clpsi/src/driver.rs, `an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it_owned_by_that_owner_now` and `the_accounts_whose_owners_are_read_are_bounded`): the same tables, the same answers", () => {
         const installed = [
-            pkg("root", "tokens2", "r-tokens2"),
+            pkg("root", "tokens", "r-tokens"),
             pkg("bridgeco", "ethbridge", "r-ethbridge", "ethrelay", "verify-eth"),
             // Anybody may record a package under their OWN name that lists somebody else's app beside a verify service of theirs.
             pkg("mallory", "ethbridge", "verify-evil"),
@@ -473,7 +473,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         // ...and with no owners read at all, only the app itself is left.
         expect(allowedVerifiers("ethbridge", "bridgeco", installed, owners({}))).toEqual(["ethbridge"]);
         // An owner read for an account the package does not list gives nothing.
-        expect(allowedVerifiers("ethbridge", "bridgeco", installed, owners({ "verify-btc": "bridgeco", tokens2: "bridgeco" }))).toEqual(["ethbridge"]);
+        expect(allowedVerifiers("ethbridge", "bridgeco", installed, owners({ "verify-btc": "bridgeco", tokens: "bridgeco" }))).toEqual(["ethbridge"]);
 
         // The bound.
         const names = Array.from({ length: 40 }, (_, i) => `acct${String(i).padStart(2, "0")}`);
@@ -520,7 +520,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
     it("reads the app's auth service and owner, the installed packages until the app's is found, then the auth services and the owners now in ONE request each", async () => {
         const { ask, asked } = node({
             owner: { bridge: "root", bridgev: "root", sold: "mallory" },
-            pages: [[pkg("root", "tokens2")], [pkg("root", "bridge", "bridgev", "sold")], [pkg("root", "never-read")]],
+            pages: [[pkg("root", "tokens")], [pkg("root", "bridge", "bridgev", "sold")], [pkg("root", "never-read")]],
         });
         expect(await readVerifiers("bridge", ask)).toEqual(["bridge", "bridgev"]);
         expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages", "packages", "accounts", "auth-delg"]);

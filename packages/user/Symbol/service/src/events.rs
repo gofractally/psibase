@@ -19,7 +19,7 @@ pub enum Event {
     /// A new symbol. `nft` is the NFT whose owner owns the symbol; it
     /// was offered to `recipient`.
     Created { symbol: Account, nft: u32, recipient: Account },
-    /// The symbol was put on a token of the `tokens2` service.
+    /// The symbol was put on a token of the `tokens` service.
     Assigned { symbol: Account, token: u32 },
     /// The symbol was taken off that token and can be used again.
     Unassigned { symbol: Account, token: u32 },

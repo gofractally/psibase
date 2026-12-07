@@ -12,14 +12,14 @@ describe("an app's list", () => {
                     ["/assets/index-DYnuuwp3.js", 187148],
                     ["/assets/style-DOgo4VFM.css", 20614],
                 ],
-                plugins: ["tokens2:plugin"],
+                plugins: ["tokens:plugin"],
             }),
         ).toEqual({
             files: [
                 ["/assets/index-DYnuuwp3.js", 187148],
                 ["/assets/style-DOgo4VFM.css", 20614],
             ],
-            plugins: [{ service: "tokens2", plugin: "plugin" }],
+            plugins: [{ service: "tokens", plugin: "plugin" }],
         });
     });
 
@@ -38,7 +38,7 @@ describe("an app's list", () => {
                 "/assets/a.js",
                 ["/assets/kept-1.js", 10],
             ],
-            plugins: ["tokens2", "Tokens2:plugin", "tokens2:plugin/../x", 7, "host:vault"],
+            plugins: ["tokens", "Tokens:plugin", "tokens:plugin/../x", 7, "host:vault"],
         });
         expect(list.files).toEqual([["/assets/kept-1.js", 10]]);
         expect(list.plugins).toEqual([{ service: "host", plugin: "vault" }]);
@@ -94,14 +94,14 @@ describe("the connection", () => {
 
 describe("the apps a request names", () => {
     it("are host names, each once, and no more than a request may name", () => {
-        expect(namedApps(["tokens2", "tokens2", "btcwallet"])).toEqual(["tokens2", "btcwallet"]);
+        expect(namedApps(["tokens", "tokens", "btcwallet"])).toEqual(["tokens", "btcwallet"]);
         expect(namedApps(["a.b", "A", "", "-x", "x/y", 3, null, "ok-1"])).toEqual(["ok-1"]);
-        expect(namedApps("tokens2")).toEqual([]);
+        expect(namedApps("tokens")).toEqual([]);
         expect(namedApps(Array.from({ length: 20 }, (_, i) => `app${i}`)).length).toBe(MOST_APPS);
     });
     it("are each answered with the reason when nothing is done", () => {
-        expect(refused(["tokens2"], "nobody is signed in")).toEqual([
-            { app: "tokens2", files: 0, bytes: 0, plugins: 0, skipped: "nobody is signed in" },
+        expect(refused(["tokens"], "nobody is signed in")).toEqual([
+            { app: "tokens", files: 0, bytes: 0, plugins: 0, skipped: "nobody is signed in" },
         ]);
     });
 });

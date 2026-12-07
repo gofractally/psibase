@@ -255,7 +255,7 @@ export const choiceFor = (app: string): string | undefined => {
  * account only after the visitor chose one for it.
  */
 const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
-    "tokens2",
+    "tokens",
     "www", // live/home-page.ts HOME_PAGE_APP
 ]);
 

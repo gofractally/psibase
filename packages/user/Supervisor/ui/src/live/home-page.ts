@@ -22,8 +22,8 @@ import { networkNamePromise, serviceFromOrigin } from "../utils";
  * app that may use the feed without the user being asked, and the only one
  * that may take another app's access away. This is the one place the
  * supervisor writes the name. Plugins that open their reads to the home
- * page name it too (for tokens2: `HOME_PAGE_APP` in
- * Tokens2/plugin/src/logic.rs).
+ * page name it too (for tokens: `HOME_PAGE_APP` in
+ * Tokens/plugin/src/logic.rs).
  *
  * The host named after the network serves this same app (the branding
  * service makes it a proxy of `www`).
@@ -37,7 +37,7 @@ export const HOME_PAGE_APP = "www";
  * after the user signed in to it on this device. What such an app's plugin
  * tells the home page is still that plugin's decision.
  */
-export const KNOWS_EVERY_USER: ReadonlySet<string> = new Set(["tokens2"]);
+export const KNOWS_EVERY_USER: ReadonlySet<string> = new Set(["tokens"]);
 
 /** The interface an app's plugin exports for the feed (host:home/view). */
 export const VIEW_PLUGIN = "plugin";

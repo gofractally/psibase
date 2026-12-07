@@ -1,8 +1,8 @@
-//! Native Psibase exchange on the `tokens2` ledger. A user's trading
+//! Native Psibase exchange on the `tokens` ledger. A user's trading
 //! balance is the address `{exchange, <user>, 16}`; what a book has
 //! committed is `{exchange, exchange, 17, <market>}` (see `custody` and
-//! `DESIGN-TOKENS2.md`). Every movement the exchange makes is one
-//! `tokens2.transfer` between the two.
+//! `DESIGN-TOKENS.md`). Every movement the exchange makes is one
+//! `tokens.transfer` between the two.
 #![allow(non_snake_case)]
 pub mod candles;
 pub mod custody;
@@ -26,7 +26,7 @@ pub mod service {
         tables::tables::*,
     };
     use psibase::{
-        services::tokens2::Wrapper as Tokens,
+        services::tokens::Wrapper as Tokens,
         *,
     };
     const MAX_LOAN_PRICES: usize = 64;
@@ -103,7 +103,7 @@ pub mod service {
     /// again, an empty balance gives its issuer nothing to take or
     /// freeze, and no later action reads or pays anything for a token
     /// nobody trades.
-    fn list_token(token: u32) -> psibase::services::tokens2::TokenRow {
+    fn list_token(token: u32) -> psibase::services::tokens::TokenRow {
         let t = Tokens::call().getToken(token).expect("unknown token");
         if let Some(why) = not_held(&t) {
             abort_message(why);

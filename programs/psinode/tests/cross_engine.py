@@ -33,7 +33,7 @@ def scenario(producer, validator, extra_blocks, root):
         # Which execution policy the chain's services were deployed under: a
         # genesis service, and two installed through SetCode.
         versions = {}
-        for account in ('transact', 'tokens2', 'explorer'):
+        for account in ('transact', 'tokens', 'explorer'):
             try:
                 code = a.graphql('setcode', 'query { code(account:"%s") { vmVersion } }' % account)
                 versions[account] = code['code']['vmVersion']

@@ -46,21 +46,21 @@ describe("the dependency service's answer for a service it does not know", () =>
         await expect(getServiceMap("virtual-server")).resolves.toBeNull();
     });
     it("with a list is the map", async () => {
-        answers.deps = { data: { depsFor: { deps: [{ name: "tokens2", service: "tokens2" }] } } };
-        await expect(getServiceMap("exchange")).resolves.toEqual({ tokens2: "tokens2" });
+        answers.deps = { data: { depsFor: { deps: [{ name: "tokens", service: "tokens" }] } } };
+        await expect(getServiceMap("exchange")).resolves.toEqual({ tokens: "tokens" });
     });
 });
 
 describe("a plugin whose file cannot be fetched", () => {
     let plugins: Plugins;
-    const good = { id: { service: "tokens2", plugin: "plugin" }, instantiate: vi.fn(async () => undefined), dispose: () => false };
+    const good = { id: { service: "tokens", plugin: "plugin" }, instantiate: vi.fn(async () => undefined), dispose: () => false };
 
     beforeEach(() => {
         answers.deps = { errors: [{ message: "no such service" }] };
         good.instantiate.mockClear();
         plugins = new Plugins({} as Supervisor, () => undefined, () => undefined);
         // A plugin that is there and compiled (as the test harness seeds one).
-        const context = (plugins as unknown as { getServiceContext(service: string): { plugins: unknown[] } }).getServiceContext("tokens2");
+        const context = (plugins as unknown as { getServiceContext(service: string): { plugins: unknown[] } }).getServiceContext("tokens");
         context.plugins.push(good);
     });
 

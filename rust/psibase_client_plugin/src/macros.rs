@@ -5,7 +5,7 @@
 ///
 /// ```ignore
 /// interface! {
-///     pub trait Api = "tokens2" {
+///     pub trait Api = "tokens" {
 ///         fn token(id: u32) -> Option<TokenInfo>;
 ///         fn watch(token: u32, on: bool);
 ///     }

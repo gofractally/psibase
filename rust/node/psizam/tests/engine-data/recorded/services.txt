@@ -524,7 +524,7 @@ init-budget 32
 state console= retval= calls=0
 ### services | --mode service | Tokens-test.wasm@9e71f5854c9e8a64 | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function
-### services | --mode service | Tokens2-test.wasm@f2d96a264af51606 | memory init-budget
+### services | --mode service | Tokens-test.wasm@f2d96a264af51606 | memory init-budget
 admit refuse native WASM imports psibase.abortMessage, which is not a host function
 ### services | --mode service | Transact-test.wasm@8f31c261641cba7d | memory init-budget
 admit refuse native WASM imports psibase.pushTransaction, which is not a host function

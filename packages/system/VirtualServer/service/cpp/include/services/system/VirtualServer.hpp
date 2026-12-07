@@ -5,7 +5,7 @@
 #include <psibase/Service.hpp>
 #include <psibase/crypto.hpp>
 #include <psio/to_hex.hpp>
-#include <services/user/Tokens2.hpp>
+#include <services/user/Tokens.hpp>
 #include <services/user/tokenTypes.hpp>
 #include <string>
 #include <string_view>
@@ -98,7 +98,7 @@ namespace SystemService
    /// 1 - Call `init`: Initialize the service. This will derive the network specs using the
    ///     default server specs.
    /// 2 - Call `init_billing`: Initializes the billing system, naming the token (of the
-   ///     `tokens2` service) that resources are billed in. The specified `fee_receiver`
+   ///     `tokens` service) that resources are billed in. The specified `fee_receiver`
    ///     will receive all of the fees paid in it for resources by users.
    /// 3 - Call `enable_billing`: When ready, calling this action enables the
    ///     billing system. The caller must have already filled their resource buffer because
@@ -175,7 +175,7 @@ namespace SystemService
 
       /// Initializes the billing system
       ///
-      /// Resources are billed in `token`, a token of the `tokens2` service: there is
+      /// Resources are billed in `token`, a token of the `tokens` service: there is
       /// no token of the network's, so the one this service takes is named here.
       /// The fees are collected for `fee_receiver` in an escrow this service holds
       /// for it (`feesAddress`), from which it withdraws to its own balance when it
@@ -188,14 +188,14 @@ namespace SystemService
       /// Get the account that receives all resource billing fees
       std::optional<psibase::AccountNumber> get_fee_receiver();
 
-      /// The `tokens2` token resources are billed in; nothing before `init_billing`.
+      /// The `tokens` token resources are billed in; nothing before `init_billing`.
       ///
-      /// Buying fuel, for oneself or for anyone else, is a `tokens2` transfer of
+      /// Buying fuel, for oneself or for anyone else, is a `tokens` transfer of
       /// this token to `fuelAddress(account)`.
       std::optional<std::uint32_t> get_billing_token();
 
       /// Pays the fees collected since the last payment into the escrow held for the
-      /// account they were collected for (`feesAddress`): one `tokens2` transfer per
+      /// account they were collected for (`feesAddress`): one `tokens` transfer per
       /// account owed. Anybody may call it. Settling a transaction only adds to what
       /// is owed.
       void pay_fees();
@@ -206,22 +206,22 @@ namespace SystemService
       /// The escrow kind, of this service's own, of an account's fuel: what
       /// it has prepaid for resources. (The token service knows nothing of
       /// fuel: this is a trustee's kind like any other.)
-      static constexpr std::uint8_t kindFuel = UserService::Tokens2::Kind::firstFree + 15;
+      static constexpr std::uint8_t kindFuel = UserService::Tokens::Kind::firstFree + 15;
       /// The escrow type of a named reserve of fuel. Unlike an account's main
       /// fuel, a reserve is not kept when it is empty.
-      static constexpr std::uint8_t kindReserve = UserService::Tokens2::Kind::firstFree + 16;
+      static constexpr std::uint8_t kindReserve = UserService::Tokens::Kind::firstFree + 16;
       /// The escrow type in which the fees collected for the fee receiver are held.
-      static constexpr std::uint8_t kindFees = UserService::Tokens2::Kind::firstFree + 17;
+      static constexpr std::uint8_t kindFees = UserService::Tokens::Kind::firstFree + 17;
 
       /// Where an account's fuel is: `vserver.<account>.fuel`, or, with a
       /// `subAccount`, the named reserve `vserver.<account>.<kindReserve>.<tag>`,
       /// whose tag is the first 16 bytes of the sha-256 of the name.
-      static UserService::Tokens2Address fuelAddress(psibase::AccountNumber account,
+      static UserService::TokensAddress fuelAddress(psibase::AccountNumber account,
                                                      std::string_view       subAccount = {})
       {
          if (subAccount.empty())
-            return UserService::Tokens2Address::held(service, account, kindFuel);
-         auto address = UserService::Tokens2Address::held(service, account, kindReserve);
+            return UserService::TokensAddress::held(service, account, kindFuel);
+         auto address = UserService::TokensAddress::held(service, account, kindReserve);
          auto hash    = psibase::sha256(subAccount.data(), subAccount.size());
          // The token service reads an all-zero tag as "no tag".
          bool zero = true;
@@ -234,10 +234,10 @@ namespace SystemService
       }
 
       /// Where the fees collected for `feeReceiver` are held until it withdraws
-      /// them to its own balance (a `tokens2` transfer of its own, of any part).
-      static UserService::Tokens2Address feesAddress(psibase::AccountNumber feeReceiver)
+      /// them to its own balance (a `tokens` transfer of its own, of any part).
+      static UserService::TokensAddress feesAddress(psibase::AccountNumber feeReceiver)
       {
-         return UserService::Tokens2Address::held(service, feeReceiver, kindFees);
+         return UserService::TokensAddress::held(service, feeReceiver, kindFees);
       }
 
       /// Set the virtual server specs
@@ -268,7 +268,7 @@ namespace SystemService
       void del_res_sub(std::string sub_account);
 
       /// Takes what waits in the fuel escrow the running transaction is billed to
-      /// into its credit now (a `tokens2` transfer into the escrow earlier in the
+      /// into its credit now (a `tokens` transfer into the escrow earlier in the
       /// same transaction), so that the transaction's CPU limit is raised to
       /// what that fuel affords. Never needed for the purchase to count: when a
       /// transaction costs more than its payer's credit, the escrow is taken

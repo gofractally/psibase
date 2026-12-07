@@ -9,7 +9,7 @@
 //   node signing-key-offer.mjs <port>
 //
 // Run from a tree that has signin-lib.mjs beside it and
-// ../../../Tokens2/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI).
+// ../../../Tokens/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,7 +17,7 @@ import path from "node:path";
 
 import { SIGN_IN, T, app, carryOn, check, done, person, port, prompts, rand, record, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
 
-const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens2/ui/e2e/chain-cli.mjs", import.meta.url).href);
+const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
 const cli = findCli(port);
 if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
 

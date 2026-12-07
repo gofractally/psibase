@@ -53,7 +53,7 @@ test("the words name the step, the service and how many are done, and no total",
 test("only the supervisor's reports are taken as reports", () => {
     const m = (payload) => ({ type: "SUPERVISOR_PROGRESS", payload });
     assert.ok(isSupervisorProgress(m({ step: "components", done: 3 })));
-    assert.ok(isSupervisorProgress(m({ step: "asking", service: "tokens2" })));
+    assert.ok(isSupervisorProgress(m({ step: "asking", service: "tokens" })));
     assert.ok(isSupervisorProgress(m({ step: "vault" })));
     for (const bad of [
         undefined,

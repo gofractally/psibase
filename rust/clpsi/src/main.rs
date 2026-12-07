@@ -8,10 +8,10 @@
 //! ```text
 //! clpsi -a https://psibase.example key import alice.pem --name alice
 //! clpsi -a https://psibase.example login alice
-//! clpsi tokens2                                   the wallet, full screen
-//! clpsi describe tokens2                          its client plugin's methods, events, tables
-//! clpsi call tokens2 balances '{"page":{"first":10}}'
-//! clpsi call tokens2 send '{"token":1,"to":"bob","amount":"5","memo":"","require_ack":false}' --yes
+//! clpsi tokens                                   the wallet, full screen
+//! clpsi describe tokens                          its client plugin's methods, events, tables
+//! clpsi call tokens balances '{"page":{"first":10}}'
+//! clpsi call tokens send '{"token":1,"to":"bob","amount":"5","memo":"","require_ack":false}' --yes
 //! ```
 
 mod apps;
@@ -82,7 +82,7 @@ struct NodeOptions {
     /// An operator's allowance: say `x-psibase-local` to a node on this machine
     #[arg(long, global = true)]
     local: bool,
-    /// Load an app's modules (client-plugin.wasm, cli.view.wasm) from a directory: tokens2=./dir
+    /// Load an app's modules (client-plugin.wasm, cli.view.wasm) from a directory: tokens=./dir
     #[arg(long, global = true, value_name = "SERVICE=DIR")]
     dev: Vec<String>,
     /// Signing in through the browser: show the link, do not open a browser
@@ -1016,11 +1016,11 @@ mod tests {
         }
         // The keys of a headless run: the first may be the key "-".
         for words in [
-            ["clpsi", "open", "tokens2", "--headless", "--keys", "- dump"].as_slice(),
-            ["clpsi", "open", "tokens2", "--headless", "--keys=- dump"].as_slice(),
+            ["clpsi", "open", "tokens", "--headless", "--keys", "- dump"].as_slice(),
+            ["clpsi", "open", "tokens", "--headless", "--keys=- dump"].as_slice(),
         ] {
             let Command::Open(args) = parsed(words) else { panic!("{words:?}") };
-            assert_eq!((args.keys.as_str(), args.headless, args.app.as_deref()), ("- dump", true, Some("tokens2")), "{words:?}");
+            assert_eq!((args.keys.as_str(), args.headless, args.app.as_deref()), ("- dump", true, Some("tokens")), "{words:?}");
         }
         // What is not a value is still refused: an option nobody defined.
         assert!(Cli::try_parse_from(["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "-N"]).is_err());

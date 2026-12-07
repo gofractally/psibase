@@ -99,7 +99,7 @@ const host = (call: Call) => {
         return "alice";
     }
     if (call.method === "get-active-query-token")
-        return { tokens2: "tok-tokens2", www: "tok-home" }[call.params[0] as string] ?? null;
+        return { tokens: "tok-tokens", www: "tok-home" }[call.params[0] as string] ?? null;
     if (call.plugin === "transact:admin") return null;
     throw new Error(`unexpected ${call.plugin} ${call.method}`);
 };
@@ -110,9 +110,9 @@ afterEach(() => vi.restoreAllMocks());
 describe("Supervisor.asPage", () => {
     it("calls the app's host:home/view as the page that asked, with the token for that app", async () => {
         const t = setUp((call) =>
-            call.plugin === "tokens2:plugin" ? `${call.method} said` : host(call),
+            call.plugin === "tokens:plugin" ? `${call.method} said` : host(call),
         );
-        const got = await t.supervisor.asPage(HOME, "tokens2", (turn) => ({
+        const got = await t.supervisor.asPage(HOME, "tokens", (turn) => ({
             caller: turn.caller,
             user: turn.user,
             token: turn.token,
@@ -121,20 +121,20 @@ describe("Supervisor.asPage", () => {
         expect(got).toEqual({
             caller: "www",
             user: "alice",
-            token: "tok-tokens2",
+            token: "tok-tokens",
             said: "query said",
         });
 
-        const view = t.calls.find((c) => c.plugin === "tokens2:plugin")!;
+        const view = t.calls.find((c) => c.plugin === "tokens:plugin")!;
         expect(view).toMatchObject({ intf: "view", method: "query", params: [1, "two"] });
         // The plugin sees the home page as its caller: its own
         // authorization is asked about "www", not about the supervisor.
-        expect(view.stack).toEqual(["www", "tokens2"]);
+        expect(view.stack).toEqual(["www", "tokens"]);
         // The token was asked for the app named to the turn, and the user
         // signed in at the home page.
         expect(
             t.calls.filter((c) => c.method === "get-active-query-token").map((c) => c.params),
-        ).toEqual([["tokens2", "alice"]]);
+        ).toEqual([["tokens", "alice"]]);
         // A view only reads: the transaction context is emptied before and
         // after, and never finished.
         const tx = t.calls.filter((c) => c.plugin === "transact:admin").map((c) => c.method);
@@ -145,9 +145,9 @@ describe("Supervisor.asPage", () => {
     });
 
     it("says who the page is from its origin, and calls as that app", async () => {
-        const t = setUp((call) => (call.plugin === "tokens2:plugin" ? "ok" : host(call)));
+        const t = setUp((call) => (call.plugin === "tokens:plugin" ? "ok" : host(call)));
         const as = (origin: string) =>
-            t.supervisor.asPage(origin, "tokens2", (turn) => {
+            t.supervisor.asPage(origin, "tokens", (turn) => {
                 turn.view("query", []);
                 return turn.caller;
             });
@@ -156,7 +156,7 @@ describe("Supervisor.asPage", () => {
         expect(await as("https://net.psibase.localhost")).toBe("www");
         expect(await as(HOME)).toBe("www");
         // Each plugin was asked as that app: its authorization decides.
-        expect(t.calls.filter((c) => c.plugin === "tokens2:plugin").map((c) => c.stack[0])).toEqual([
+        expect(t.calls.filter((c) => c.plugin === "tokens:plugin").map((c) => c.stack[0])).toEqual([
             "mail",
             "www",
             "www",
@@ -241,7 +241,7 @@ describe("Supervisor.asPage", () => {
         await expect(
             t.supervisor.asPage(HOME, undefined, (turn) => turn.view("query", [])),
         ).rejects.toThrow("This turn names no app");
-        // Alice has no token for mail: not the home page's, not tokens2's.
+        // Alice has no token for mail: not the home page's, not tokens's.
         expect(await t.supervisor.asPage(HOME, "mail", (turn) => turn.token)).toBeUndefined();
     });
 

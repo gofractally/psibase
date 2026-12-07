@@ -21,7 +21,7 @@ import websockets
 from test_websocket import websocket_url
 
 # The token service. A boot with TestUsers gives alice and bob 1000000000 each of token 1.
-SERVICE = 'tokens2'
+SERVICE = 'tokens'
 # More than either holds
 TOO_MUCH = 10000000000
 CLIENT = '198.51.100.7'

@@ -54,7 +54,7 @@ describe("a connection opened ahead of the first subscription", () => {
         const { socket, made, states } = setup();
         socket.prepare();
         made[0].onopen!({});
-        socket.subscribe(7, "tokens2", "{ q }");
+        socket.subscribe(7, "tokens", "{ q }");
         expect(made.length).toBe(1);
         expect(states).toEqual([{ status: "connecting" }]);
         expect(made[0].sent.length).toBe(2);
@@ -65,7 +65,7 @@ describe("a connection opened ahead of the first subscription", () => {
     it("taken before it opened: everything goes when it opens, once", () => {
         const { socket, made } = setup();
         socket.prepare();
-        socket.subscribe(7, "tokens2", "{ q }");
+        socket.subscribe(7, "tokens", "{ q }");
         expect(made.length).toBe(1);
         expect(made[0].sent).toEqual([]);
         made[0].onopen!({});
@@ -77,7 +77,7 @@ describe("a connection opened ahead of the first subscription", () => {
         socket.prepare();
         made[0].onclose!({ code: 1006 });
         expect(states).toEqual([]);
-        socket.subscribe(7, "tokens2", "{ q }");
+        socket.subscribe(7, "tokens", "{ q }");
         expect(made.length).toBe(2);
         expect(ended).toEqual([]);
         made[1].onopen!({});
@@ -95,14 +95,14 @@ describe("a connection opened ahead of the first subscription", () => {
         expect(states).toEqual([]);
         expect(ended).toEqual([]);
         // A later subscription connects as if nothing had been prepared.
-        socket.subscribe(7, "tokens2", "{ q }");
+        socket.subscribe(7, "tokens", "{ q }");
         expect(made.length).toBe(2);
     });
 
     it("the timer of one that WAS taken does nothing to the live connection", () => {
         const { socket, made, timers } = setup();
         socket.prepare();
-        socket.subscribe(7, "tokens2", "{ q }");
+        socket.subscribe(7, "tokens", "{ q }");
         made[0].onopen!({});
         timers.find((t) => t.ms === PREPARED_MS)!.run();
         expect(made[0].closed).toBe(false);

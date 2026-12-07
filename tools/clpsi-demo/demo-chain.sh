@@ -31,7 +31,7 @@ stop() {
     if [ -f "$CHAIN/psinode.pid" ]; then kill "$(cat "$CHAIN/psinode.pid")" 2>/dev/null || true; sleep 1; fi
 }
 if [ "${1:-}" = stop ]; then stop; exit 0; fi
-for f in "$CLPSI" "$PSIBASE" "$MODULES/tokens2/client-plugin.wasm" "$MODULES/tokens2/cli.view.wasm" \
+for f in "$CLPSI" "$PSIBASE" "$MODULES/tokens/client-plugin.wasm" "$MODULES/tokens/cli.view.wasm" \
          "$MODULES/symbol/client-plugin.wasm" "$MODULES/nft/client-plugin.wasm" "$MODULES/sites/client-plugin.wasm" \
          "$MODULES/profiles/client-plugin.wasm" "$(dirname "$CLPSI")/vault.wasm"; do
     [ -e "$f" ] || { echo "missing: $f (rust/clpsi/dev-build.sh makes the modules and clpsi)" >&2; exit 1; }
@@ -49,14 +49,14 @@ echo "booting a chain in $CHAIN on port $PORT"
 bash "$ROOT/tools/page-load/boot-chain.sh" "$NODE" "$PORT" "$CHAIN" > /dev/null
 push() { "$PSIBASE" push - "${API[@]}" > /dev/null; }
 "$PSIBASE" install --package-source "$NODE/share/psibase/packages" --local -y XIndex XEvents "${API[@]}" > /dev/null
-"$PSIBASE" install --package-source "$NODE/share/psibase/packages" -y Tokens2 "${API[@]}" > /dev/null
+"$PSIBASE" install --package-source "$NODE/share/psibase/packages" -y Tokens "${API[@]}" > /dev/null
 echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | push
 
 # Each app's modules onto its own site. Billing is on: an app's account
 # needs fuel to store its files (what the billing service, `vserver`,
 # holds for it under its own kind 31).
-for app in tokens2 profiles symbol nft sites; do
-    echo "[{\"sender\":\"prod\",\"service\":\"tokens2\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" | push
+for app in tokens profiles symbol nft sites; do
+    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" | push
     for file in client-plugin.wasm cli.view.wasm; do
         [ -e "$MODULES/$app/$file" ] || continue
         "$PSIBASE" upload -S "$app" -t application/wasm "$MODULES/$app/$file" "/$file" "${API[@]}" > /dev/null
@@ -83,7 +83,7 @@ cat <<TRY
 The chain runs (pid $(cat "$CHAIN/psinode.pid")). Two terminals:
 
   CLPSI_HOME=$HOMES-alice $CLPSI          # alice: the home screen; 1 opens the wallet
-  CLPSI_HOME=$HOMES-bob   $CLPSI tokens2  # bob: straight into the wallet
+  CLPSI_HOME=$HOMES-bob   $CLPSI tokens  # bob: straight into the wallet
 
 FIRST, in each wallet:  2  is Waiting: "genesis sent you 100.0000 PSI". Neither account has
 accepted PSI, so its own balance is 0 and it can send nothing yet.  a  on that line agrees to
@@ -97,15 +97,15 @@ is asked once: $PASSPHRASE).  In bob's:  2  is Waiting,  a  accepts.
 One app asking another for your data (the wallet asks Profiles for a display name):
   as alice, on the home screen open profiles,  e  and give a display name
   as alice, in the wallet,  s  bob 1 ... with a transfer that waits:  :send is plain; use the
-     command line of a script:  CLPSI_HOME=$HOMES-alice CLPSI_PASSPHRASE=$PASSPHRASE $CLPSI call tokens2 send \\
+     command line of a script:  CLPSI_HOME=$HOMES-alice CLPSI_PASSPHRASE=$PASSPHRASE $CLPSI call tokens send \\
        '{"token":1,"to":"bob","amount":"1","memo":"hello","require_ack":true}'
   as bob, in the wallet,  2  (Waiting): clpsi brings PROFILES' own view to the front, its title
-     bar in its own colour naming tokens2;  a  allows,  d  declines,  F1  leaves it undecided.
+     bar in its own colour naming tokens;  a  allows,  d  declines,  F1  leaves it undecided.
      Allowed: back in the wallet, "alice (Alice ...)". Open profiles as bob:  x  takes it back.
   :  a command line (:send bob 1 psi tea   :price cat   :icon cat ~/some.png)
 From a script, as alice:
   CLPSI_HOME=$HOMES-alice $CLPSI apps
-  CLPSI_HOME=$HOMES-alice CLPSI_PASSPHRASE=$PASSPHRASE $CLPSI call tokens2 balances '{"page":{"first":10}}'
-  CLPSI_HOME=$HOMES-alice $CLPSI describe tokens2 --typescript
+  CLPSI_HOME=$HOMES-alice CLPSI_PASSPHRASE=$PASSPHRASE $CLPSI call tokens balances '{"page":{"first":10}}'
+  CLPSI_HOME=$HOMES-alice $CLPSI describe tokens --typescript
 Stop it:  $0 stop   (with the same CHAIN)
 TRY

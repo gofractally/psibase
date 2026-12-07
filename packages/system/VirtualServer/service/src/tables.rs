@@ -43,7 +43,7 @@ pub mod tables {
     #[serde(rename_all = "camelCase")]
     #[graphql(complex)]
     pub struct BillingConfig {
-        /// The `tokens2` token resources are billed in
+        /// The `tokens` token resources are billed in
         pub token: TID,
 
         /// Account number that receives all resource billing fees

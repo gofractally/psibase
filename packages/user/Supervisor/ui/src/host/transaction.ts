@@ -171,7 +171,7 @@ export const packSignedTransaction = (transaction: Uint8Array, proofs: Uint8Arra
 const Address = record("Address", { trustee: account, beneficiary: account, kind: u8, tag: utf8 });
 const Quantity = record("Quantity", { value: u64 });
 /**
- * tokens2 `transfer(token_id, from, to, amount, memo, data, flags, terms)` (packages/user/Tokens2/service/src/lib.rs).
+ * tokens `transfer(token_id, from, to, amount, memo, data, flags, terms)` (packages/user/Tokens/service/src/lib.rs).
  * `flags`: 1 a merkle event is asked for, 2 the transfer waits to be accepted.
  * `terms`: the terms the sender expects of the escrow it pays into; 0 states nothing.
  */
@@ -197,7 +197,7 @@ export type Transfer = {
     terms: number;
 };
 
-/** tokens2's `transfer` arguments from their bytes; undefined: not exactly those. */
+/** tokens's `transfer` arguments from their bytes; undefined: not exactly those. */
 export const transferOf = (data: Uint8Array): Transfer | undefined => {
     try {
         if (!TransferArgs.validate(data).ok) return undefined;
@@ -220,7 +220,7 @@ export const transferOf = (data: Uint8Array): Transfer | undefined => {
 /** The arguments of an action that has none, as `psio::to_pssz(&())` packs them: one zero byte. */
 export const NO_ARGUMENTS = Uint8Array.of(0);
 
-/** tokens2's `transfer` arguments packed (what `transferOf` reads). */
+/** tokens's `transfer` arguments packed (what `transferOf` reads). */
 export const packTransfer = (t: Transfer): Uint8Array =>
     TransferArgs.encodeChecked({
         token_id: t.token,

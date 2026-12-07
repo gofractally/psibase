@@ -1,0 +1,21 @@
+package tokens:plugin;
+
+world impl {
+    include host:accounts/imports;
+    include transact:plugin/imports;
+    // A plugin can add actions on its own service only: an icon's file
+    // goes to `sites` through its plugin.
+    include sites:plugin/imports;
+
+    export types;
+    export live;
+    export transfer;
+    export settings;
+    export issuer;
+    export queries;
+    export helpers;
+    export standing;
+    export authorized;
+    // For a home page: a card and notices, from the same view.
+    export host:home/view@0.1.0;
+}

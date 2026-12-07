@@ -49,7 +49,7 @@ ExternalProject_Add(CommonApiCommonLib_js
 set(UI_PROJECTS
     user/Host/LoginPrompt/ui:HostLoginPrompt_js
     user/Evaluations/ui:Evaluations_js
-    user/Tokens2/ui:Tokens2_js
+    user/Tokens/ui:Tokens_js
     user/Escrow/ui:Escrow_js
     user/Profiles/ui:Profiles_js
     user/Www/ui:Www_js

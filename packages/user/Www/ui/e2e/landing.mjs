@@ -2,7 +2,7 @@
 // (gofractally/psibase#2329; the landing page's content,
 // gofractally/psibase#2422). In Chromium with a virtual passkey, against a
 // running node that requires an identity, with `www` installed and the
-// bare name pointed at it (tools/tokens2-demo/demo-chain.sh), whose
+// bare name pointed at it (tools/tokens-demo/demo-chain.sh), whose
 // sign-up service uses the development provider, a stand-in with a page
 // (#login, #approve) or pages of its own (x-signup).
 //
@@ -430,7 +430,7 @@ await step("the featured apps lead to the apps", async () => {
     );
     const expected = [
         ["exchange", "Exchange"],
-        ["tokens2", "Wallet"],
+        ["tokens", "Wallet"],
         ["btcbridge", "Bitcoin bridge"],
         ["ethbridge", "Ethereum bridge"],
     ];
@@ -445,9 +445,9 @@ await step("the featured apps lead to the apps", async () => {
     await page.locator("#landing #featured-apps").screenshot({ path: `${shots}/landing-apps.png` });
     await clean();
     // Pressed: the wallet's own host (which asks a visitor to sign in).
-    await page.click('#landing [data-app-link="tokens2"]');
+    await page.click('#landing [data-app-link="tokens"]');
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    check(visited.some((u) => new URL(u).host === `tokens2.${root}`) || page.url().includes("app=tokens2"), `Wallet led to ${visited.join(" -> ")}`);
+    check(visited.some((u) => new URL(u).host === `tokens.${root}`) || page.url().includes("app=tokens"), `Wallet led to ${visited.join(" -> ")}`);
 });
 
 await step("the signing case files open from the landing page, show every part, fetch nothing from elsewhere and lead back", async () => {
@@ -518,9 +518,9 @@ await step("the network's bare name arrives at the landing page", async () => {
 });
 
 await step("an app that did not make itself public still sends a visitor to sign in", async () => {
-    await page.goto(`${S}://tokens2.${root}/`);
+    await page.goto(`${S}://tokens.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    check(page.url().includes("/sign-in.html?app=tokens2"), `it arrived at ${page.url()}`);
+    check(page.url().includes("/sign-in.html?app=tokens"), `it arrived at ${page.url()}`);
 });
 
 // Where the page offers the way in: the bar, the hero, the closing.

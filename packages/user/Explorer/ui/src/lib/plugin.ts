@@ -2,7 +2,7 @@ import type { BlockHeader } from "./types";
 
 import { PluginInterface } from "@shared/hooks/plugin-function";
 import { Account } from "@shared/lib/schemas/account";
-import type { TokenInfo, UserBalance } from "@shared/lib/plugins/tokens2";
+import type { TokenInfo, UserBalance } from "@shared/lib/plugins/tokens";
 
 export interface BlockRange {
     gt?: number;

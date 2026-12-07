@@ -2,7 +2,7 @@ use crate::tables::tables::*;
 
 use async_graphql::ComplexObject;
 use psibase::services::token_types::{Precision, TID};
-use psibase::services::tokens2::{TokenRow, Wrapper as Tokens2};
+use psibase::services::tokens::{TokenRow, Wrapper as Tokens};
 use psibase::*;
 
 impl BillingConfig {
@@ -79,7 +79,7 @@ impl BillingConfig {
     /// The token resources are billed in.
     pub fn get_token() -> TokenRow {
         let config = Self::get_assert();
-        Tokens2::call()
+        Tokens::call()
             .getToken(config.token)
             .expect("Billing token not found")
     }

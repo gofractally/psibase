@@ -1,7 +1,7 @@
 //! Actual-chain tests: token-ledger integration, actor isolation and independent
 //! custody/share/credit accounting. These are not just arithmetic-model tests.
 //!
-//! Funds are `tokens2` funds. A user's trading balance is the address
+//! Funds are `tokens` funds. A user's trading balance is the address
 //! `{exchange, <user>, 16}` (`held`); what a book has committed is
 //! `{exchange, exchange, 17, <market>}` (`native_market_balance`), both read
 //! with the ledger's own `getEscrow`.
@@ -11,7 +11,7 @@ use crate::{
     tables::tables::*,
     Wrapper,
 };
-use psibase::services::tokens2::{Address, Wrapper as Tokens, KIND_RETIRED};
+use psibase::services::tokens::{Address, Wrapper as Tokens, KIND_RETIRED};
 use psibase::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -151,12 +151,12 @@ fn state(chain: &Chain) -> Value {
         // may ever DECODE them or depend on what a row means: their layout
         // is the token service's alone, and what an escrow holds is asked
         // with its declared `getEscrow`.
-        "ledger_settings":chain.open::<_,tokens2::tables::tables::SettingsTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "ledger_tokens":chain.open::<_,tokens2::tables::tables::TokenTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "ledger_totals":chain.open::<_,tokens2::tables::tables::TotalsTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "ledger_addresses":chain.open::<_,tokens2::tables::tables::AddressTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "ledger_offers":chain.open::<_,tokens2::tables::tables::OfferTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "ledger_holders":chain.open::<_,tokens2::tables::tables::HolderTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_settings":chain.open::<_,tokens::tables::tables::SettingsTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_tokens":chain.open::<_,tokens::tables::tables::TokenTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_totals":chain.open::<_,tokens::tables::tables::TotalsTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_addresses":chain.open::<_,tokens::tables::tables::AddressTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_offers":chain.open::<_,tokens::tables::tables::OfferTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_holders":chain.open::<_,tokens::tables::tables::HolderTable>().get_index_pk().iter().collect::<Vec<_>>(),
         "escrow":chain.open::<_,EscrowTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"offered":chain.open::<_,OfferedTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"owed":chain.open::<_,OwedTable>().get_index_pk().iter().collect::<Vec<_>>()

@@ -1,12 +1,12 @@
 //! What one action owes the token ledger, kept in memory while the action
 //! runs and settled once at its end; and THE RECOURSE RULE: what everybody
 //! in a market gets when the token's issuer has taken from, frozen or
-//! cancelled what the exchange holds (`DESIGN-TOKENS2.md`, section 5).
+//! cancelled what the exchange holds (`DESIGN-TOKENS.md`, section 5).
 //!
 //! An action of the exchange is one account's, in one market. While it
 //! runs, `take` and `give` only add up, per token, what the account's
 //! trading balance owes the book and what the book owes it. `settle`, the
-//! last thing every action does, then makes ONE `tokens2.transfer` per
+//! last thing every action does, then makes ONE `tokens.transfer` per
 //! token, of the net amount, between the account's trading balance
 //! `{exchange, user, 16}` and the book's address `{exchange, exchange, 17,
 //! market}`. A market order across a hundred price levels is one transfer
@@ -82,7 +82,7 @@
 use crate::custody::{book_of, funds_of, BOOK_TERMS, FUNDS_TERMS, STATE_CANCELLED, STATE_FIRM, STATE_PROXIED};
 use crate::tables::tables::*;
 use exchange_core::claims::{part, written_down_is_due};
-use psibase::services::tokens2::{Wrapper as Tokens, FROZEN};
+use psibase::services::tokens::{Wrapper as Tokens, FROZEN};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};

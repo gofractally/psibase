@@ -15,7 +15,7 @@ postinstall = [{ sender = "symbol", service = "symbol", method = "init" }]
 
 
 [dependencies]
-tokens2 = { path = "../../Tokens2/service", version = "0.29.0" }
+tokens = { path = "../../Tokens/service", version = "0.29.0" }
 event-wire = { path = "../../EventWire", version = "0.29.0" }
 psio.workspace = true
 psibase.workspace = true
@@ -29,5 +29,5 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 symbol-pkg = { path = "..", version = "0.29.0" }
-tokens2-pkg = { path = "../../Tokens2", version = "0.29.0" }
+tokens-pkg = { path = "../../Tokens", version = "0.29.0" }
 nft = { path = "../../Nft/service", version = "0.29.0" }

@@ -263,7 +263,7 @@ std::vector<std::string> DefaultTestChain::defaultPackages()
    return {"Accounts", "AuthAny",     "AuthDelegate", "AuthNone",   "AuthSig", "CommonApi",
            "CpuLimit", "Credentials", "Events",       "Explorer",   "Invite",
            "Nft",      "Packages",    "Producers",    "HttpServer", "Sites",
-           "SetCode",  "StagedTx",    "Symbol",       "Tokens2",    "Transact"};
+           "SetCode",  "StagedTx",    "Symbol",       "Tokens",    "Transact"};
 }
 
 DefaultTestChain::DefaultTestChain() : TestChain(defaultChainInstance(), true)

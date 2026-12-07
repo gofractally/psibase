@@ -16,9 +16,9 @@ What one `run` does (the same for both nodes; ../PERF.md has the numbers):
      the C++ build, so both run the same service wasm;
   3. creates --accounts accounts that sign with one secp256k1 key (auth-sig,
      verify-k1), gives each fuel from the producer's treasury (the dev chain
-     bills resources), creates a token of the `tokens2` service and gives each
+     bills resources), creates a token of the `tokens` service and gives each
      account a balance of it (each accepts the token and takes it at once);
-  4. runs psibase-load: signed `tokens2::transfer` of 1 unit around the ring of
+  4. runs psibase-load: signed `tokens::transfer` of 1 unit around the ring of
      accounts, each transaction with a memo of its own, --connections
      transactions in flight, for --warmup + --seconds + 3 s;
   5. counts what the node put in blocks. The blocks are those the node logged
@@ -52,7 +52,7 @@ import time
 import http.client
 
 # The token service whose transfers are measured
-SERVICE = 'tokens2'
+SERVICE = 'tokens'
 
 # The bench times blocks by their "Produced block" lines. Those are debug
 # lines (gofractally/psibase#2401), so the filter asks for the block channel
@@ -330,8 +330,8 @@ class Bench:
 
         def address(trustee, beneficiary, kind):
             return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
-        # Fuel: a tokens2 transfer of the billing token (PSI, token 1 of
-        # tokens2 on a booted chain) to vserver.<account>.31 (the billing service's fuel kind).
+        # Fuel: a tokens transfer of the billing token (PSI, token 1 of
+        # tokens on a booted chain) to vserver.<account>.31 (the billing service's fuel kind).
         fuel = int(a.fuel * 10000)
         node.push([{'sender': 'prod', 'service': SERVICE, 'method': 'transfer',
                     'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 31),

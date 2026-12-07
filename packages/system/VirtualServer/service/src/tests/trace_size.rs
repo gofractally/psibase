@@ -8,7 +8,7 @@
 //! for one plain transfer with billing off and with it on, and holds the
 //! number of token movements to what the design says: one per payer.
 
-use super::helpers::{buy_fuel, enable_billing, initial_setup, send, Tokens2};
+use super::helpers::{buy_fuel, enable_billing, initial_setup, send, Tokens};
 use crate::Wrapper;
 use psibase::{account, tester::PRODUCER_ACCOUNT, ActionTrace, InnerTraceEnum, Push, TransactionTrace};
 use std::collections::BTreeMap;
@@ -72,7 +72,7 @@ fn measure(label: &str, trace: &TransactionTrace) -> Measured {
     }
     let movements = families
         .iter()
-        .filter(|(name, _)| name.contains("=> tokens2::transfer") && name.starts_with("vserver "))
+        .filter(|(name, _)| name.contains("=> tokens::transfer") && name.starts_with("vserver "))
         .map(|(_, f)| f.count)
         .sum();
     Measured { entries, packed, json, movements }
@@ -85,14 +85,14 @@ fn a_billed_transfer_moves_no_tokens_at_settlement(chain: psibase::Chain) -> Res
     let bob = account!("bob");
 
     // Billing off: the same transfer, for comparison.
-    let created = Tokens2::push_from(&chain, alice).create(
+    let created = Tokens::push_from(&chain, alice).create(
         psibase::services::token_types::Precision::new(2).unwrap(),
         1_000_000u64.into(),
     );
-    let create_off = measure("tokens2.create, billing off", &created.trace);
+    let create_off = measure("tokens.create, billing off", &created.trace);
     created.get()?;
     println!(
-        "tokens2.create, billing off: entries {}, packed {}, JSON {}",
+        "tokens.create, billing off: entries {}, packed {}, JSON {}",
         create_off.entries, create_off.packed, create_off.json
     );
     let unbilled = send(&chain, token, alice, bob, 1);
@@ -109,14 +109,14 @@ fn a_billed_transfer_moves_no_tokens_at_settlement(chain: psibase::Chain) -> Res
 
     // Creating a token writes more rows than a transfer does: every one of
     // them is a call from the node to `transact` and on to this service.
-    let created = Tokens2::push_from(&chain, alice).create(
+    let created = Tokens::push_from(&chain, alice).create(
         psibase::services::token_types::Precision::new(2).unwrap(),
         1_000_000u64.into(),
     );
-    let create = measure("tokens2.create, billing on", &created.trace);
+    let create = measure("tokens.create, billing on", &created.trace);
     created.get()?;
     println!(
-        "tokens2.create, billing on: entries {}, packed {}, JSON {}",
+        "tokens.create, billing on: entries {}, packed {}, JSON {}",
         create.entries, create.packed, create.json
     );
 
@@ -127,7 +127,7 @@ fn a_billed_transfer_moves_no_tokens_at_settlement(chain: psibase::Chain) -> Res
         "billing on / off: entries {} / {}, packed {} / {}, JSON {} / {}; movements at settlement: {}",
         on.entries, off.entries, on.packed, off.packed, on.json, off.json, on.movements
     );
-    let _ = (Tokens2::SERVICE, Wrapper::SERVICE);
+    let _ = (Tokens::SERVICE, Wrapper::SERVICE);
     assert_eq!(MOVEMENTS_PER_PLAIN_TRANSFER, on.movements);
     // Billing may not multiply what a transaction leaves in its trace.
     assert!(

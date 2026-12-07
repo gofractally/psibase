@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Gives ONE account a realistic wallet in the token service (`tokens2`), so
+// Gives ONE account a realistic wallet in the token service (`tokens`), so
 // that the page-load figures are taken on pages that have something to show.
 //
-//   node seed-wallet.mjs [--build ~/psibase-tokens2-build] [--chain /tmp/tokens2-chain]
+//   node seed-wallet.mjs [--build ~/psibase-tokens-build] [--chain /tmp/tokens-chain]
 //        [--target https://psibase.localhost:8563]
 //        [--user NAME] [--transfers 1000] [--out /tmp/page-load-seed-<port>]
 //
@@ -52,10 +52,10 @@ if (!opt("target", "")) {
 const target = new URL(opt("target", ""));
 const PORT = target.port || "443";
 const HOST = target.hostname;
-const BUILD = opt("build", path.join(os.homedir(), "psibase-tokens2-build"));
-const CHAIN = opt("chain", "/tmp/tokens2-chain");
+const BUILD = opt("build", path.join(os.homedir(), "psibase-tokens-build"));
+const CHAIN = opt("chain", "/tmp/tokens-chain");
 const OUT = opt("out", `/tmp/page-load-seed-${PORT}`);
-const SERVICES = ["tokens2"];
+const SERVICES = ["tokens"];
 const TRANSFERS = Number(opt("transfers", 1000));
 const BATCH = Number(opt("batch", 50));
 const rand = () => Array.from({ length: 5 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
@@ -89,7 +89,7 @@ const push = (actions, sign = true, traced = false) => {
     return traced ? JSON.parse(out) : undefined;
 };
 // What `sender`'s action `method` returned, from a pushed transaction's
-// trace. (A new tokens2 token's number is read here: the query that lists
+// trace. (A new tokens token's number is read here: the query that lists
 // an account's tokens answers that account's session only, and this
 // script has none.)
 const returned = (trace, sender, method) => {
@@ -113,14 +113,14 @@ const pushAll = (actions, what) => {
 // of the service.
 const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
 const SPEC = {
-    tokens2: {
+    tokens: {
         amount: (units) => String(units),
         // The tokens, created one transaction each: `create` gives the new
         // token's number.
         createAll: (act, user, max) =>
             PRECISIONS.map((precision) => {
                 const id = returned(push([act(user, "create", { precision, max_issued: String(max(precision)) })], true, true), user, "create");
-                if (!Number.isInteger(id)) throw new Error(`tokens2: creating a token with ${precision} decimal places gave no number: ${JSON.stringify(id)}`);
+                if (!Number.isInteger(id)) throw new Error(`tokens: creating a token with ${precision} decimal places gave no number: ${JSON.stringify(id)}`);
                 return { id, precision };
             }),
         // Accepting is said per token (state 1), and is what opens an

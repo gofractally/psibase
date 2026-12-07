@@ -68,7 +68,7 @@ cargo build -p psibase_client_plugin --target wasm32-unknown-unknown   # imports
 ```
 
 A worked small example is `rust/clpsi/tests/echo-plugin`; the real one is
-`packages/user/Tokens2/client-plugin`.
+`packages/user/Tokens/client-plugin`.
 
 ## Not built
 

@@ -35,7 +35,7 @@ define_trust! {
 
 /// The token wallet: the one app whose page is handed the symbols a user
 /// has been offered (its page lists what the user can put on a token).
-const WALLET_APP: &str = "tokens2";
+const WALLET_APP: &str = "tokens";
 
 struct SymbolPlugin;
 
@@ -53,7 +53,7 @@ impl Api for SymbolPlugin {
             return Err(ErrorType::BillingTokenNotSet.into());
         }
         if deposit.chars().any(|c| ('1'..='9').contains(&c)) {
-            bindings::tokens2::plugin::transfer::deposit(
+            bindings::tokens::plugin::transfer::deposit(
                 sale_token,
                 &symbol::Wrapper::SERVICE.to_string(),
                 symbol::PAYMENT,

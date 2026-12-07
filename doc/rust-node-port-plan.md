@@ -10,7 +10,7 @@
 
 Status: plan only. Nothing here has been built or run. It was written by reading
 the tree at `bytemaster/head` (commit `6e2099fdc`), the pinned psizam checkout
-(`412cf0b0`, found at `/Users/dlarimer/psibase-tokens2/external/psizam`) and the
+(`412cf0b0`, found at `/Users/dlarimer/psibase-tokens/external/psizam`) and the
 PSIO key specification. The existing build tree at
 `/Users/dlarimer/psibase-cpp-reference` was built from the same commit
 (`6e2099fdc`, with uncommitted changes to the Supervisor UI only), so its
@@ -2108,7 +2108,7 @@ node); after each, state dumps identical and the node continues to follow.
 **T27. UI events and the event indexer.** *(needs T19)* — `UiEvents.*`,
 `EventIndexer.*`, `socketSubscribe`, `eventsRegion` / `eventsWait`,
 `deferFold` / `adoptRoot`. Subjective, but user-visible. Acceptance:
-`test_ui_events.py` (911 lines) and `test_tokens2_live.py` against the Rust
+`test_ui_events.py` (911 lines) and `test_tokens_live.py` against the Rust
 node; and, on a pair of nodes synced to the same block, the history queries of
 the `events` service return the same rows.
 
@@ -2284,7 +2284,7 @@ Reuse the existing build; do not rebuild for fixtures.
 | Config template | `/Users/dlarimer/psibase-cpp-reference/share/psibase/config.in` |
 | Service wasms, test wasms, schemas | `/Users/dlarimer/psibase-cpp-reference/*.wasm`, `*-test.wasm`, `*-schema.json` |
 | Native test executables | `/Users/dlarimer/psibase-cpp-reference/native/libraries/net/test/test_*`, `psibase-common-tests`, `psibase-psio-tests` |
-| Source it was built from | `/Users/dlarimer/psibase-tokens2` at `6e2099fdc`; dependencies under its `external/` (`psio` `88cc025`, `psitri` `72b9e71`, `psizam` `412cf0b`) |
+| Source it was built from | `/Users/dlarimer/psibase-tokens` at `6e2099fdc`; dependencies under its `external/` (`psio` `88cc025`, `psitri` `72b9e71`, `psizam` `412cf0b`) |
 
 The build tree is read-only for this work: copy `share/psibase` if a tool wants
 to write beside it, and always give nodes a fresh database directory elsewhere.

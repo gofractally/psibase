@@ -103,7 +103,7 @@ choice. What the issue already settles is not repeated. Tests named are in
     into fewer writes is a change of the fee accounting, not made here.
 15. **The privileged read of the escrow's row remains**, but only for a payer whose credit
     is under the floor or does not cover a charge; the read before every run is gone
-    (tokens2 DECISIONS-FOR-REVIEW item 3).
+    (tokens DECISIONS-FOR-REVIEW item 3).
 
 ## Others that read fuel
 

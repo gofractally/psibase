@@ -1,0 +1,41 @@
+[package]
+name = "tokens-plugin"
+description = "The token wallet's plugin: a live view of the user's holdings, and the actions on them"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+tokens = { path = "../service/", version = "0.29.0" }
+tokens-core = { path = "../core", version = "0.29.0" }
+psibase.workspace = true
+psibase_plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+wit-bindgen-rt.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[package.metadata.component]
+package = "tokens:plugin"
+
+[package.metadata.component.target]
+world = "impl"
+
+[package.metadata.component.bindings.with]
+"host:types/types" = "psibase_plugin::types"
+
+[package.metadata.component.target.dependencies]
+"host:types" = { path = "../../Host/plugin/types/wit/world.wit" }
+"host:home" = { path = "../../Host/plugin/home/wit/world.wit" }
+"host:accounts" = { path = "../../Host/plugin/accounts/wit/world.wit" }
+"transact:plugin" = { path = "../../../system/Transact/plugin/transact/wit/world.wit" }
+"sites:plugin" = { path = "../../Sites/plugin/wit/world.wit" }
+
+[dev-dependencies]
+tokens-core = { path = "../core", version = "0.29.0", features = ["model"] }

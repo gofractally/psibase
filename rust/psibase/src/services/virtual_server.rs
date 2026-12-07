@@ -124,7 +124,7 @@ pub struct BufferConfig {
 /// 1 - Call `init`: Initialize the service. This will derive the network specs using the
 ///     default server specs.
 /// 2 - Call `init_billing`: Initializes the billing system, naming the token (of the
-///     `tokens2` service) that resources are billed in. The specified `fee_receiver`
+///     `tokens` service) that resources are billed in. The specified `fee_receiver`
 ///     will receive all of the fees paid in it for resources by users.
 /// 3 - Call `enable_billing`: When ready, calling this action enables the
 ///     billing system. The caller must have already filled their resource buffer because
@@ -212,7 +212,7 @@ mod service {
 
     /// Initializes the billing system
     ///
-    /// Resources are billed in `token`, a token of the `tokens2` service:
+    /// Resources are billed in `token`, a token of the `tokens` service:
     /// there is no token of the network's, so the one this service takes is
     /// named here. The fees are collected for `fee_receiver` in an escrow
     /// this service holds for it ([`super::fees_address`]), from which it
@@ -231,7 +231,7 @@ mod service {
         unimplemented!()
     }
 
-    /// The `tokens2` token resources are billed in; nothing before
+    /// The `tokens` token resources are billed in; nothing before
     /// `init_billing`.
     #[action]
     fn get_billing_token() -> Option<u32> {
@@ -240,7 +240,7 @@ mod service {
 
     /// Pays the fees collected since the last payment into the escrow held for
     /// the account they were collected for ([`super::fees_address`]): one
-    /// `tokens2` transfer per account owed. Anybody may call it; the fee
+    /// `tokens` transfer per account owed. Anybody may call it; the fee
     /// receiver calls it before withdrawing. Settling a transaction only adds
     /// to what is owed.
     #[action]
@@ -289,7 +289,7 @@ mod service {
     }
 
     /// Takes what waits in the fuel escrow the running transaction is
-    /// billed to into its credit now (a `tokens2` transfer into the escrow
+    /// billed to into its credit now (a `tokens` transfer into the escrow
     /// earlier in the same transaction), so that the transaction's CPU
     /// limit is raised to what that fuel affords.
     ///
@@ -722,18 +722,18 @@ fn a_billing_event_is_these_bytes() {
 /// (`vserver.<account>.<KIND_FUEL>`): what the account has prepaid for
 /// resources. The token service knows nothing of fuel: this is a kind in
 /// this service's own range like any other trustee's.
-pub const KIND_FUEL: u8 = crate::services::tokens2::KIND_FIRST_FREE + 15;
+pub const KIND_FUEL: u8 = crate::services::tokens::KIND_FIRST_FREE + 15;
 
 /// The escrow kind, of this service's own, of a named reserve of fuel
 /// (`vserver.<owner>.<KIND_RESERVE>.<tag>`). Unlike an account's main fuel
 /// ([`KIND_FUEL`]), a reserve is not kept when it is empty: there is one
 /// per credential, and an emptied one leaves no row behind.
-pub const KIND_RESERVE: u8 = crate::services::tokens2::KIND_FIRST_FREE + 16;
+pub const KIND_RESERVE: u8 = crate::services::tokens::KIND_FIRST_FREE + 16;
 
 /// The escrow type, of this service's own, in which it holds the fees it has
 /// collected for the fee receiver (`vserver.<fee_receiver>.<KIND_FEES>`). The
 /// receiver withdraws from it to its own balance when it likes.
-pub const KIND_FEES: u8 = crate::services::tokens2::KIND_FIRST_FREE + 17;
+pub const KIND_FEES: u8 = crate::services::tokens::KIND_FIRST_FREE + 17;
 
 /// The tag of the named reserve `sub_account`: the 32 hex digits of the
 /// first 16 bytes of the sha-256 of the name.
@@ -750,19 +750,19 @@ pub fn res_sub_tag(sub_account: &str) -> String {
 
 /// Where an account's fuel is: `vserver.<account>.fuel`, or its named
 /// reserve `vserver.<account>.<KIND_RESERVE>.<tag>`. Buying fuel, for oneself
-/// or for anyone else, is a `tokens2` transfer to this address in the token
+/// or for anyone else, is a `tokens` transfer to this address in the token
 /// `get_billing_token` names.
 pub fn fuel_address(
     account: crate::AccountNumber,
     sub_account: Option<&str>,
-) -> crate::services::tokens2::Address {
+) -> crate::services::tokens::Address {
     match sub_account {
-        None => crate::services::tokens2::Address::held(
+        None => crate::services::tokens::Address::held(
             SERVICE,
             account,
             KIND_FUEL,
         ),
-        Some(name) => crate::services::tokens2::Address {
+        Some(name) => crate::services::tokens::Address {
             trustee: SERVICE,
             beneficiary: account,
             kind: KIND_RESERVE,
@@ -772,10 +772,10 @@ pub fn fuel_address(
 }
 
 /// Where the fees collected for `fee_receiver` are held until it withdraws
-/// them: a `tokens2` transfer by the receiver from this address to its own
+/// them: a `tokens` transfer by the receiver from this address to its own
 /// balance, of any part.
-pub fn fees_address(fee_receiver: crate::AccountNumber) -> crate::services::tokens2::Address {
-    crate::services::tokens2::Address::held(SERVICE, fee_receiver, KIND_FEES)
+pub fn fees_address(fee_receiver: crate::AccountNumber) -> crate::services::tokens::Address {
+    crate::services::tokens::Address::held(SERVICE, fee_receiver, KIND_FEES)
 }
 
 #[test]

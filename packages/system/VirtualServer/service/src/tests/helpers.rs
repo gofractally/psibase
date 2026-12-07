@@ -2,14 +2,14 @@ use crate::Wrapper;
 use psibase::{
     AccountNumber, ChainEmptyResult, InnerTraceEnum, Push, ServiceWrapper, account,
     services::token_types::{Precision, Quantity, TID},
-    services::tokens2::{self, Address, STATE_ACCEPT},
+    services::tokens::{self, Address, STATE_ACCEPT},
     services::virtual_server::{fees_address, fuel_address},
     tester::PRODUCER_ACCOUNT,
 };
 
 use super::query::get_user_resources;
 
-pub(super) type Tokens2 = tokens2::Wrapper;
+pub(super) type Tokens = tokens::Wrapper;
 
 /// The account that issues the billing token in these tests.
 pub(super) const ISSUER: AccountNumber = account!("issuer");
@@ -34,7 +34,7 @@ pub(super) fn own_balance(chain: &psibase::Chain, token_id: TID, account: Accoun
     let trace = chain.run_action(
         psibase::RunMode::RPC,
         false,
-        Tokens2::pack_from(account).getBalance(token_id, account),
+        Tokens::pack_from(account).getBalance(token_id, account),
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     psio::from_pssz::<Quantity>(&trace.action_traces[0].raw_retval)
@@ -59,7 +59,7 @@ pub(super) fn send(
     to: AccountNumber,
     amount: u64,
 ) -> ChainEmptyResult {
-    Tokens2::push_from(chain, from).transfer(
+    Tokens::push_from(chain, from).transfer(
         token,
         Address::own(from),
         Address::own(to),
@@ -80,7 +80,7 @@ pub(super) fn buy_fuel(
     user: AccountNumber,
     amount: u64,
 ) -> ChainEmptyResult {
-    Tokens2::push_from(chain, buyer).transfer(
+    Tokens::push_from(chain, buyer).transfer(
         token,
         Address::own(buyer),
         fuel_address(user, None),
@@ -94,8 +94,8 @@ pub(super) fn buy_fuel(
 
 pub(super) fn accept(chain: &psibase::Chain, token: TID, account: AccountNumber) {
     // (Accepting the token, then letting what is sent land.)
-    Tokens2::push_from(chain, account).accept(token).get().unwrap();
-    Tokens2::push_from(chain, account)
+    Tokens::push_from(chain, account).accept(token).get().unwrap();
+    Tokens::push_from(chain, account)
         .setState(token, STATE_ACCEPT)
         .get()
         .unwrap();
@@ -112,17 +112,17 @@ pub(super) fn initial_setup(chain: &psibase::Chain) -> Result<TID, psibase::Erro
     chain.new_account(FEES).unwrap();
 
     let supply: u64 = 21_000_000_000_0000u64;
-    let token = Tokens2::push_from(chain, ISSUER)
+    let token = Tokens::push_from(chain, ISSUER)
         .create(Precision::new(4).unwrap(), Quantity::from(supply))
         .get()?;
-    Tokens2::push_from(chain, ISSUER)
+    Tokens::push_from(chain, ISSUER)
         .mint(token, Quantity::from(supply), "".into())
         .get()?;
 
     // Billing takes only a token whose issuer gave up taking, freezing
     // and cancelling (and that can never be proxied: `create`).
     for setting in [0u8, 1, 2] {
-        Tokens2::push_from(chain, ISSUER).setTokenConf(token, setting, true).get()?;
+        Tokens::push_from(chain, ISSUER).setTokenConf(token, setting, true).get()?;
     }
 
     for account in [alice, bob, FEES, PRODUCER_ACCOUNT] {
@@ -218,10 +218,10 @@ pub(super) fn escrow_balance(chain: &psibase::Chain, token_id: TID, address: Add
     let trace = chain.run_action(
         psibase::RunMode::RPC,
         false,
-        Tokens2::pack_from(address.beneficiary).getEscrow(token_id, address),
+        Tokens::pack_from(address.beneficiary).getEscrow(token_id, address),
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
-    psio::from_pssz::<psibase::services::tokens2::Escrow>(&trace.action_traces[0].raw_retval)
+    psio::from_pssz::<psibase::services::tokens::Escrow>(&trace.action_traces[0].raw_retval)
         .unwrap()
         .amount
         .value
@@ -270,7 +270,7 @@ pub(super) fn credit_of(chain: &psibase::Chain, account: AccountNumber, sub: Opt
 pub(super) fn token_calls(trace: &psibase::TransactionTrace) -> Vec<String> {
     fn walk(atrace: &psibase::ActionTrace, calls: &mut Vec<String>) {
         let action = &atrace.action;
-        if action.sender == Wrapper::SERVICE && action.service == Tokens2::SERVICE {
+        if action.sender == Wrapper::SERVICE && action.service == Tokens::SERVICE {
             calls.push(action.method.to_string());
         }
         for inner in &atrace.inner_traces {
@@ -355,7 +355,7 @@ pub(super) fn called_in(trace: &psibase::TransactionTrace, within: &str, method:
             || (action.service == Wrapper::SERVICE && action.method.to_string() == within);
         let own = (inside
             && action.sender == Wrapper::SERVICE
-            && action.service == Tokens2::SERVICE
+            && action.service == Tokens::SERVICE
             && action.method.to_string() == method) as usize;
         own + atrace
             .inner_traces

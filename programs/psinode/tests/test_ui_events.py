@@ -27,7 +27,7 @@ def split(type_):
     return type_ >> 56, type_ & ((1 << 56) - 1)
 EMITTER = 'ui-emitter'
 # Another service, which emits nothing while a test listens
-SERVICE = 'tokens2'
+SERVICE = 'tokens'
 
 def websocket_url(node, path='/', service=None):
     url = urllib3.util.parse_url(node.url)

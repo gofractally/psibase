@@ -27,10 +27,10 @@ export function marketUrl(current,id){
 // another plugin addresses, whether or not a page of its app is open;
 // e2e/grant.mjs holds that.)
 //
-//   https://tokens2.<root>/deposit?custodian=exchange&kind=16&token=<id>&amount=<decimal>&return=<address>
-//   https://tokens2.<root>/withdraw?...      (the same parts; amount and return optional)
+//   https://tokens.<root>/deposit?custodian=exchange&kind=16&token=<id>&amount=<decimal>&return=<address>
+//   https://tokens.<root>/withdraw?...      (the same parts; amount and return optional)
 //
-// (the wallet's pages of head: Tokens2 ui/src/pages/custody.tsx; what they
+// (the wallet's pages of head: Tokens ui/src/pages/custody.tsx; what they
 // read of the address is ui/src/lib/request-link.ts `parseCustody`: these
 // five parts and nothing else. `amount` must be plain decimal digits, no
 // separators, or the wallet drops it; `return` must be https on this app's
@@ -49,7 +49,7 @@ export function marketUrl(current,id){
 //
 // Never a link to the wallet's /send: a plain transfer to the account
 // `exchange` is not a deposit.
-const walletOrigin = (location) => `${location.protocol}//tokens2.${location.host.split('.').slice(1).join('.')}`;
+const walletOrigin = (location) => `${location.protocol}//tokens.${location.host.split('.').slice(1).join('.')}`;
 /** The kind of a trading balance in the token ledger (`{exchange, user, 16}`). */
 export const KIND_FUNDS = 16;
 /**
@@ -73,15 +73,15 @@ export function moveFunds(kind, token, amount, back = '', location = globalThis.
 export const walletPage = (path = '/', location = globalThis.location) => walletOrigin(location) + path;
 /**
  * Where the user decides a request the wallet has on record, from the
- * failure a plugin's call ended with: `needs-user: tokens2 <id>: ...` (the
+ * failure a plugin's call ended with: `needs-user: tokens <id>: ...` (the
  * wallet's words, passed on by this app's plugin: asking to read the
  * user's balances is such a request). In a browser the wallet's view is
  * not shown over another app's page: this page sends the user to
- *   https://tokens2.<root>/approve.html?request=<id>&user=<account>
+ *   https://tokens.<root>/approve.html?request=<id>&user=<account>
  * Null for any other failure, and for a request that is not the wallet's.
  */
 export function approvalPage(message, user, location = globalThis.location) {
-  const found = /^needs-user: tokens2 ([A-Za-z0-9_-]{1,64}): /.exec(String(message ?? ''));
+  const found = /^needs-user: tokens ([A-Za-z0-9_-]{1,64}): /.exec(String(message ?? ''));
   if (!found || !user) return null;
   return `${walletOrigin(location)}/approve.html?${new URLSearchParams({ request: found[1], user })}`;
 }
@@ -102,7 +102,7 @@ export function viewUrl(current, view) {
   return url.href;
 }
 // "This account in your wallet": the wallet's route for one account it shows,
-//   https://tokens2.<root>/token/<id>/<trustee>/<type>[/<tag>]
+//   https://tokens.<root>/token/<id>/<trustee>/<type>[/<tag>]
 /** The wallet's page of the trading balance the exchange holds in `token`. */
 export function walletAccount(token, tag = '', location = globalThis.location) {
   const trustee = location.hostname.split('.')[0];

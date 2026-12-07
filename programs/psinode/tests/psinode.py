@@ -921,7 +921,7 @@ class Node(API):
         '''
         own = lambda account: {"trustee": account, "beneficiary": account, "kind": 0, "tag": ""}
         # One transaction: each action needs what the one before it did.
-        actions = [Action(sender, 'tokens2', method, data) for sender, method, data in [
+        actions = [Action(sender, 'tokens', method, data) for sender, method, data in [
             ('alice', 'create', {"precision": 4, "max_issued": {"value": 1000000000000000}}),
             ('alice', 'mint', {"token_id": 1, "amount": {"value": 2 * amount}, "memo": ""}),
             ('alice', 'setState', {"token_id": 1, "state": 1}),

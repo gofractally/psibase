@@ -717,7 +717,7 @@ fn rust_and_cpp_declare_the_same_services() {
                setOwner, newAccount, getOwner, checkOwner);
     // What a boot packs for services implemented in C++, calls of services
     // implemented in Rust, and the two callbacks with a capped argument list.
-    use psibase::services::{accounts, auth_sig, http_server, nft, packages, producers, sites, tokens2, transact};
+    use psibase::services::{accounts, auth_sig, http_server, nft, packages, producers, sites, tokens, transact};
     arguments!(transact: startBoot);
     arguments!(accounts: newAccount);
     arguments!(auth_sig: newAccount);
@@ -725,7 +725,7 @@ fn rust_and_cpp_declare_the_same_services() {
     arguments!(sites: storeSys);
     arguments!(producers: setProducers);
     arguments!(http_server: registerServer);
-    arguments!(tokens2: transfer, setOrder);
+    arguments!(tokens: transfer, setOrder);
     arguments!(nft: mint);
     arguments!(x_proxy: onError);
     arguments!(x_peers: errP2P);
@@ -788,7 +788,7 @@ fn rust_views_name_parameters_as_the_implementation_does() {
         "verify-bls" => verify_bls, "verify-br1" => verify_br1, "verify-k1" => verify_k1, "verify-r1" => verify_r1, "x-admin" => x_admin, "x-db" => x_db, "x-http" => x_http,
         "x-keys" => x_keys, "x-packages" => x_packages, "x-sites" => x_sites,
         "credential" => credentials, "nft" => nft, "staged-tx" => staged_tx, "symbol" => symbol,
-        "tokens2" => tokens2, "vserver" => virtual_server, "wsauth" => ws_auth,
+        "tokens" => tokens, "vserver" => virtual_server, "wsauth" => ws_auth,
     }
 
     let mut problems = Vec::new();

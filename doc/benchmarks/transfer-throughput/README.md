@@ -73,5 +73,5 @@ per-block event indexing added
 
 [raw/full_run.sh](raw/full_run.sh) is the script that produced the three later
 columns; its paths are those of the server it ran on. The benchmark itself is
-`packages/user/Tokens2/test/src/TransferBench.cpp`; each run prints `BENCH` lines,
+`packages/user/Tokens/test/src/TransferBench.cpp`; each run prints `BENCH` lines,
 which are what the `raw/*.txt` files hold.

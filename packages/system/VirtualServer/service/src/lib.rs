@@ -61,7 +61,7 @@ mod tx_cache;
 /// What an account has to spend on resources ("fuel") is in two places. Its CREDIT is a figure
 /// in this service's own table: a transaction lowers it by what it cost, in one write of that
 /// row, and the token service is not entered. Its FUEL ESCROW (`vserver.<account>.fuel` in the
-/// `tokens2` service) is where what is bought for it arrives and waits. The escrow is taken
+/// `tokens` service) is where what is bought for it arrives and waits. The escrow is taken
 /// WHOLE into the credit, in one transfer into this service's own balance, when the credit is
 /// under the floor (`set_billing_params`) before a transaction runs, when a transaction costs
 /// more than the credit, or when the account asks (`refresh_res`); never otherwise. A
@@ -85,7 +85,7 @@ mod tx_cache;
 /// 1 - Call `init`: Initialize the service. This will derive the network specs using the
 ///     default server specs.
 /// 2 - Call `init_billing`: Initializes the billing system, naming the token (of the
-///     `tokens2` service) that resources are billed in. The specified `fee_receiver`
+///     `tokens` service) that resources are billed in. The specified `fee_receiver`
 ///     will receive all of the fees paid in it for resources by users.
 /// 3 - Call `enable_billing`: When ready, calling this action enables the
 ///     billing system. The caller must have already filled their resource buffer because
@@ -170,7 +170,7 @@ mod service {
         cpu_limit::Wrapper as CpuLimit,
         nft::Wrapper as Nft,
         token_types::Quantity,
-        tokens2::Wrapper as Tokens2,
+        tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
         virtual_server::{BILLING_HISTORY, BILLING_QUIET},
     };
@@ -267,7 +267,7 @@ mod service {
 
     /// Initializes the billing system
     ///
-    /// Resources are billed in `token`, a token of the `tokens2` service: there is
+    /// Resources are billed in `token`, a token of the `tokens` service: there is
     /// no token of the network's, so the one this service takes is named here.
     /// This publishes the service's offers for it: fuel (`vserver.<account>.fuel`)
     /// and named reserves of fuel, which anybody may then open and pay into for
@@ -276,7 +276,7 @@ mod service {
     /// The fees collected for `fee_receiver` are counted as owed to it, and paid
     /// by `pay_fees` into an escrow this service holds for it
     /// (`psibase::services::virtual_server::fees_address`), from which it
-    /// withdraws to its own balance when it likes, with a `tokens2` transfer of
+    /// withdraws to its own balance when it likes, with a `tokens` transfer of
     /// its own, of any part. A deposit into an escrow by its trustee lands
     /// whatever the beneficiary's state for the token is, so nothing is asked of
     /// the receiver.
@@ -287,7 +287,7 @@ mod service {
     fn init_billing(fee_receiver: AccountNumber, token: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
         assert!(Accounts::call().exists(fee_receiver), "Fee_receiver DNE");
-        let billing_token = Tokens2::call().getToken(token).expect("Billing token not found");
+        let billing_token = Tokens::call().getToken(token).expect("Billing token not found");
         // THE BILLING TOKEN'S ISSUER MUST BE UNABLE TO STOP A SETTLEMENT,
         // for good. Four things, each irreversible in the token service,
         // so each holds from here on:
@@ -299,7 +299,7 @@ mod service {
         //   transaction that would unfreeze it among them);
         // - uncancellable: the issuer cannot cancel the issuance, after
         //   which nothing of the token moves.
-        use psibase::services::tokens2::{TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE};
+        use psibase::services::tokens::{TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE};
         assert!(billing_token.may_proxy == 0, "the billing token must not be proxied (may_proxy 0)");
         assert!(billing_token.flags & TOKEN_UNRECALLABLE != 0, "the billing token must be unrecallable");
         assert!(billing_token.flags & TOKEN_UNFREEZABLE != 0, "the billing token must be unfreezable");
@@ -315,10 +315,10 @@ mod service {
         // payer's escrow is taken into that balance, at points where
         // nothing may be allocated, so the row has to be there before the
         // first is taken. Deposits by others land.
-        Tokens2::call().accept(token);
-        Tokens2::call().setState(token, psibase::services::tokens2::STATE_ACCEPT);
+        Tokens::call().accept(token);
+        Tokens::call().setState(token, psibase::services::tokens::STATE_ACCEPT);
         for (kind, terms) in fuel::offers() {
-            Tokens2::call().setOffer(token, kind, Some(terms));
+            Tokens::call().setOffer(token, kind, Some(terms));
         }
         // The row settlement adds this receiver's fees to
         FeesOwed::open(fee_receiver);
@@ -338,14 +338,14 @@ mod service {
         BillingConfig::get().map(|c| c.fee_receiver)
     }
 
-    /// The `tokens2` token resources are billed in; nothing before `init_billing`.
+    /// The `tokens` token resources are billed in; nothing before `init_billing`.
     #[action]
     fn get_billing_token() -> Option<u32> {
         BillingConfig::get().map(|c| c.token)
     }
 
     /// Pays the fees collected since the last payment into the escrow held for
-    /// the account they were collected for: one `tokens2` transfer per account
+    /// the account they were collected for: one `tokens` transfer per account
     /// owed. Anybody may call it, whenever they like; the fee receiver calls it
     /// before withdrawing. Settling a transaction only adds to what is owed,
     /// so that a transaction moves tokens once, for its payer, and not again
@@ -408,14 +408,14 @@ mod service {
         BillingConfig::get().map(|c| c.enabled).unwrap_or(false)
     }
 
-    // Fuel is bought with a `tokens2` transfer, by anybody for anybody, to
+    // Fuel is bought with a `tokens` transfer, by anybody for anybody, to
     // `vserver.<account>.fuel` (or to a named reserve of it;
     // `psibase::services::virtual_server::fuel_address`). This service
     // takes no part in it and is not told: what is bought waits in the
     // escrow until the account's credit runs low, and is then taken whole.
 
     /// Takes what waits in the fuel escrow the running transaction is billed
-    /// to into its credit now (a `tokens2` transfer into the escrow earlier in
+    /// to into its credit now (a `tokens` transfer into the escrow earlier in
     /// the same transaction), so that the transaction's CPU limit is raised
     /// to what that fuel affords.
     ///
@@ -456,7 +456,7 @@ mod service {
 
         // `config` was read at the top and is used again after the transfer
         // below (for the CPU limit), where it used to be read anew. That is
-        // sound while a `tokens2` transfer calls nobody who could change the
+        // sound while a `tokens` transfer calls nobody who could change the
         // billing configuration: the billing token is never proxied, and
         // `init_billing` / `enable_billing` take this service itself as the
         // sender.
@@ -505,8 +505,8 @@ mod service {
         tx_cache::billable::set_sub(sender, sub_account.clone());
 
         // Warning: a reserve whose credit is low has its escrow taken here, which
-        // calls into the tokens2 service, which is not re-entrant. Therefore
-        // tokens2 may not use `bill_to_sub`.
+        // calls into the tokens service, which is not re-entrant. Therefore
+        // tokens may not use `bill_to_sub`.
         if sender == billable_account {
             CpuLimit::rpc().setCpuLimit(get_cpu_limit(sender, Some(sub_account.clone())));
         }
@@ -760,7 +760,7 @@ mod service {
         // Therefore, we must be very careful if we are introducing inline action calls to other
         // services in this action.
         //
-        // The service that is writing may be `tokens2` itself, which cannot be called from
+        // The service that is writing may be `tokens` itself, which cannot be called from
         // inside its own action. So nothing here looks at a payer's escrow: a charge is added
         // up, and whether the payer can pay it is checked where taking its escrow is safe
         // (`useNetSys`, `useCpuSys`, settlement). A relay's collateral, which a free needs, is

@@ -32,7 +32,7 @@ if (!/^\d+$/.test(port ?? "")) {
     process.exit(2);
 }
 const A = process.argv[3] ?? `ha${rand()}1`;
-const wallet = process.env.WALLET ?? "tokens2";
+const wallet = process.env.WALLET ?? "tokens";
 // The network's host name: each test network has its own (PSIBASE_HOST).
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;

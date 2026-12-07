@@ -17,8 +17,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
-import { FUEL_KIND, findCli } from "../../../Tokens2/ui/e2e/chain-cli.mjs";
-import { claimWelcome } from "../../../Tokens2/ui/e2e/welcome.mjs";
+import { FUEL_KIND, findCli } from "../../../Tokens/ui/e2e/chain-cli.mjs";
+import { claimWelcome } from "../../../Tokens/ui/e2e/welcome.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -304,7 +304,7 @@ const psi = (amount) => `${amount} PSI`;
  * to the account alone (`get_resources`, `userResources`), so this walk
  * cannot read it: it can say that an account was billed (its escrow was
  * taken), not what a transaction cost. The wallet's fuel line shows both
- * parts (Tokens2/ui/e2e/addresses.mjs walks that).
+ * parts (Tokens/ui/e2e/addresses.mjs walks that).
  */
 let readerFunded = false;
 const fuelOf = (account) => {
@@ -313,14 +313,14 @@ const fuelOf = (account) => {
         readerFunded = true;
     }
     const address = { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "" };
-    const trace = JSON.parse(cli.run(["push", "--trace", "json", "-"], JSON.stringify([{ sender: "vserver", service: "tokens2", method: "getEscrow", data: { token_id: PSI, address } }])));
+    const trace = JSON.parse(cli.run(["push", "--trace", "json", "-"], JSON.stringify([{ sender: "vserver", service: "tokens", method: "getEscrow", data: { token_id: PSI, address } }])));
     if (trace.error) throw new Error(trace.error);
     let found;
     const walk = (node) => {
         if (Array.isArray(node)) return node.forEach(walk);
         if (!node || typeof node !== "object") return;
         const a = node.action;
-        if (a?.service === "tokens2" && a.method === "getEscrow" && a.data?.address?.beneficiary === account && a.data.address.trustee === "vserver" && node.retval !== undefined) found = node.retval;
+        if (a?.service === "tokens" && a.method === "getEscrow" && a.data?.address?.beneficiary === account && a.data.address.trustee === "vserver" && node.retval !== undefined) found = node.retval;
         Object.values(node).forEach(walk);
     };
     walk(trace);

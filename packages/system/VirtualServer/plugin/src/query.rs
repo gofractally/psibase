@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::bindings::tokens2::plugin as TokensPlugin;
+use crate::bindings::tokens::plugin as TokensPlugin;
 use crate::errors::ErrorType;
 use psibase::services::token_types::Decimal;
 use psibase_plugin::host::server;

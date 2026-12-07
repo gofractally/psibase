@@ -11,15 +11,15 @@
 #include <services/system/AuthSig.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
-#include <services/user/Tokens2.hpp>
+#include <services/user/Tokens.hpp>
 #include <services/user/tokenTypes.hpp>
 
 using namespace SystemService;
 using namespace psibase;
 using UserService::Precision;
 using UserService::Quantity;
-using UserService::Tokens2;
-using UserService::Tokens2Address;
+using UserService::Tokens;
+using UserService::TokensAddress;
 
 namespace
 {
@@ -112,14 +112,14 @@ TEST_CASE("guest: it is sent tokens like any account, and cannot take or spend t
 {
    Fixture f;
    auto    alice = f.t.from(f.alice);
-   auto    a     = alice.to<Tokens2>();
+   auto    a     = alice.to<Tokens>();
    auto    token = a.create(Precision{4}, Quantity{std::uint64_t{1'000'000'0000u}}).returnVal();
    REQUIRE(a.mint(token, Quantity{std::uint64_t{1'000'0000u}}, psibase::Memo{""}).succeeded());
 
    const auto transfer = [&](auto&& from, AccountNumber sender, AccountNumber receiver,
                              std::uint64_t amount)
    {
-      return from.transfer(token, Tokens2Address::own(sender), Tokens2Address::own(receiver),
+      return from.transfer(token, TokensAddress::own(sender), TokensAddress::own(receiver),
                            Quantity{amount}, psibase::Memo{""}, std::vector<std::uint8_t>{},
                            std::uint8_t{0}, std::uint8_t{0});
    };
@@ -132,7 +132,7 @@ TEST_CASE("guest: it is sent tokens like any account, and cannot take or spend t
    REQUIRE(transfer(a, f.alice, guest, 100'0000u).succeeded());
    CHECK(a.getBalance(token, f.alice).returnVal().value == 900'0000u);
 
-   transactor<Tokens2> g{guest, Tokens2::service};
+   transactor<Tokens> g{guest, Tokens::service};
    for (auto action : {g.accept(token), g.setState(token, std::uint8_t{1}),
                        transfer(g, guest, f.alice, 1'0000u)})
       CHECK(f.push({action}).failed(denied));

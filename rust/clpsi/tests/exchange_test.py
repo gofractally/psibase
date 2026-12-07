@@ -2,7 +2,7 @@
 """The exchange's client plugin and terminal view against a real node.
 
 Boots a chain of its own, installs the Exchange package beside the
-runtime's, seeds a market with the `psibase` tool (two tokens2 tokens
+runtime's, seeds a market with the `psibase` tool (two tokens
 nobody can recall or change, a relay, resting orders on both sides, a few
 trades, a stop), and checks, through `clpsi call` and the headless terminal:
 
@@ -149,7 +149,7 @@ def exchange(sender, method, data):
 
 
 def tokens(sender, method, data):
-    return {'sender': sender, 'service': 'tokens2', 'method': method, 'data': data}
+    return {'sender': sender, 'service': 'tokens', 'method': method, 'data': data}
 
 
 def own(account):
@@ -645,7 +645,7 @@ def x7_funds(alice, bob, base, quote):
     refused(alice, 'deposit', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a deposit of more than her wallet has', yes=True)
     refused(alice, 'deposit', {'token': 9999, 'amount': 5, 'memo': ''}, 'there is no token 9999', 'a deposit of a token that does not exist', yes=True)
     # The wallet balance is the wallet's to tell, under the read grant the
-    # user gives the exchange in the wallet (Tokens2/APP-READ-GRANT.md). A
+    # user gives the exchange in the wallet (Tokens/APP-READ-GRANT.md). A
     # read asks nobody: without the grant it fails `not-granted`. The
     # exchange asks with its `grant` (the wallet's `request_read`), which
     # fails `needs-user` until the user has decided in the wallet.
@@ -657,10 +657,10 @@ def x7_funds(alice, bob, base, quote):
         asked = user.clpsi('call', 'exchange', 'grant', '{}', ok=False)
         check(asked.returncode != 0 and 'needs-user' in asked.stderr,
               '%s: the exchange asking to read needs the user\'s decision first (%s)' % (user.name, asked.stderr.strip()[-60:]))
-        waiting = user.call('tokens2', 'decisions', {'page': {'first': 10}})
+        waiting = user.call('tokens', 'decisions', {'page': {'first': 10}})
         ids = [e['node']['id'] for e in waiting['edges']]
         check(len(ids) >= 1, '%s: the request is on record in the wallet, to be decided there' % user.name)
-        user.call('tokens2', 'decide', {'id': ids[-1], 'allow': allow})
+        user.call('tokens', 'decide', {'id': ids[-1], 'allow': allow})
         access = user.call('exchange', 'grant', {})
         check(access['state'] == ('granted' if allow else 'refused'), '%s: asked again after the decision, the exchange is told "%s"' % (user.name, access['state']))
         again = user.clpsi('call', 'exchange', 'wallet_balance', json.dumps({'token': base}), ok=False)
@@ -939,7 +939,7 @@ def x10_history(alice, bob, market, base, quote):
     _, block = do('withdraw', {'token': base, 'amount': 1_111, 'memo': 'history'}, yes=True)
     check(alice.call('exchange', 'history', {'market': 0, 'page': {'first': 1}}, at_least=block)['edges'][0]['cursor'] == top,
           'a deposit and a withdrawal add no row here: they are the wallet\'s record (the exchange is not told of them)')
-    wallet = alice.call('tokens2', 'history', {'token': base, 'page': {'first': 4}}, at_least=block)
+    wallet = alice.call('tokens', 'history', {'token': base, 'page': {'first': 4}}, at_least=block)
     check(len(wallet['edges']) >= 2, 'and the wallet\'s history of the token has them (%d rows read)' % len(wallet['edges']))
     # Nobody else's.
     theirs = rows(page(bob))

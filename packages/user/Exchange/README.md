@@ -1,7 +1,7 @@
 # Exchange
 
 A Psibase service using native objective `Table` records and the token ledger
-`tokens2` (packages/user/Tokens2). Anyone can create a book for a
+`tokens` (packages/user/Tokens). Anyone can create a book for a
 token pair by funding both sides of its relay. Multiple independently funded
 books can use the same pair, with distinct market IDs and isolated collateral,
 relay reserves and lending vaults. A creator chooses base/quote orientation and
@@ -12,7 +12,7 @@ answers GraphQL (`/graphql`) and pql (`/pql`) and nothing else: every list a
 connection, an account's own lists to that account only. `ui/` is the web
 page, a view of the client plugin ([ui/README.md](ui/README.md)); `e2e/` is
 its browser test. The repository's `packages/deprecated/ExchangeDemo/` scripts (the legacy demo harness, no longer maintained) boot and seed a local
-development chain (they are of the service before its move to tokens2: see
+development chain (they are of the service before its move to tokens: see
 the hand-off).
 
 `client-plugin/` and `cli-view/` are the exchange for a client that runs
@@ -45,9 +45,9 @@ before the upgrade do not exist.
 
 ## Funds in the token ledger
 
-How the exchange holds funds in `tokens2`, which tokens it holds, what margin
+How the exchange holds funds in `tokens`, which tokens it holds, what margin
 requires of a token and what happens when a token's issuer acts on funds the
-exchange holds are in [DESIGN-TOKENS2.md](DESIGN-TOKENS2.md); the choices
+exchange holds are in [DESIGN-TOKENS.md](DESIGN-TOKENS.md); the choices
 that are the owner's to look at in
 [DECISIONS-FOR-REVIEW.md](DECISIONS-FOR-REVIEW.md); what was not walked on a
 live chain in [LIVE-CHECKLIST.md](LIVE-CHECKLIST.md). In short:

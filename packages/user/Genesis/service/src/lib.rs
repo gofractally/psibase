@@ -1,7 +1,7 @@
 //! What a booted network starts with (gofractally/psibase#2331):
 //!
 //! * one default token, `PSI`: an ordinary transferable token of the
-//!   `tokens2` service, with the symbol `psi`, 4 decimal places and at most
+//!   `tokens` service, with the symbol `psi`, 4 decimal places and at most
 //!   1,000,000,000 ever issued, all of it issued at boot;
 //! * the chain's resource billing set to take it, and switched on;
 //! * the accounts that act from the first block (the producers, `root`, and
@@ -79,7 +79,7 @@ pub mod service {
         producers::{self, Wrapper as Producers},
         symbol::Wrapper as Symbol,
         token_types::{Precision, Quantity},
-        tokens2::{Address, Wrapper as Tokens2, FLAG_WAIT, STATE_ACCEPT},
+        tokens::{Address, Wrapper as Tokens, FLAG_WAIT, STATE_ACCEPT},
         virtual_server::{fuel_address, Wrapper as VirtualServer},
     };
     use psibase::*;
@@ -96,13 +96,13 @@ pub mod service {
     }
 
     fn held() -> u64 {
-        Tokens2::call().getBalance(config().token, Wrapper::SERVICE).value
+        Tokens::call().getBalance(config().token, Wrapper::SERVICE).value
     }
 
     /// Moves `amount` from what this service holds to `to`.
     fn pay(token: u32, to: Address, amount: u64, memo: &str) {
         if amount > 0 {
-            Tokens2::call().transfer(token, own(), to, Quantity::new(amount), memo.into(), Vec::new(), 0, 0);
+            Tokens::call().transfer(token, own(), to, Quantity::new(amount), memo.into(), Vec::new(), 0, 0);
         }
     }
 
@@ -119,10 +119,10 @@ pub mod service {
         let table = ConfigTable::read_write();
         assert!(table.get_index_pk().get(&()).is_none(), "the default token already exists");
 
-        let token = Tokens2::call().create(Precision::new(PRECISION).unwrap(), MAX_ISSUED.into());
+        let token = Tokens::call().create(Precision::new(PRECISION).unwrap(), MAX_ISSUED.into());
         // (This service is the token's issuer from here on, for good:
         // the issuer of a token is the account that created it.)
-        Tokens2::call().mint(token, MAX_ISSUED.into(), "initial issue".into());
+        Tokens::call().mint(token, MAX_ISSUED.into(), "initial issue".into());
         // THE NETWORK'S TOKEN IS BILLED IN, so its issuer (this service)
         // gives up, for good, every power an issuer has over other
         // accounts' addresses: to transfer from them (0, unrecallable),
@@ -131,7 +131,7 @@ pub mod service {
         // proxied. An issuer that kept any of these could halt the
         // chain; `init_billing` takes no token whose issuer kept one.
         for setting in 0..=2u8 {
-            Tokens2::call().setTokenConf(token, setting, true);
+            Tokens::call().setTokenConf(token, setting, true);
         }
         table.put(&ConfigRow { token, started: false }).unwrap();
     }
@@ -204,8 +204,8 @@ pub mod service {
             // the first producer is the network's own account, set up by
             // the boot before anybody exists, and the treasury is the
             // network's to place (gofractally/psibase#2404).
-            Tokens2::call_from(*first).accept(token);
-            Tokens2::call_from(*first).setState(token, STATE_ACCEPT);
+            Tokens::call_from(*first).accept(token);
+            Tokens::call_from(*first).setState(token, STATE_ACCEPT);
             pay(token, Address::own(*first), TREASURY, "treasury");
         }
 
@@ -215,13 +215,13 @@ pub mod service {
 
     /// THE TERMS PAGE of each token this service issues, at
     /// `/token/<symbol or number>/terms` on this service's host: the one
-    /// every issuer serves (`tokens2-terms`; gofractally/psibase#2404,
+    /// every issuer serves (`tokens-terms`; gofractally/psibase#2404,
     /// decision 33). This service's own text is its site's file
     /// `/token/terms.txt`. Every other request goes to the site.
     #[action]
     #[allow(non_snake_case, unused_variables)]
     fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        tokens2_terms::serve(&request)
+        tokens_terms::serve(&request)
     }
 
     /// The default token.
@@ -315,7 +315,7 @@ pub mod service {
         // flag): this service accepts nothing as the account and sets
         // nothing for it. The account claims it by its own two acts:
         // accepting PSI, and the transfer out of the waiting address.
-        Tokens2::call().transfer(
+        Tokens::call().transfer(
             token,
             own(),
             Address::own(account),
