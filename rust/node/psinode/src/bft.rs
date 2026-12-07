@@ -798,7 +798,7 @@ impl Node {
     }
 
     // Skip terms whose leaders have already advanced to a later view
-    fn skip_advanced_leaders(&self, mut new_term: TermNum) -> TermNum {
+    pub(crate) fn skip_advanced_leaders(&self, mut new_term: TermNum) -> TermNum {
         let views = &self.bft.producer_views[0];
         if views.is_empty() {
             return new_term;

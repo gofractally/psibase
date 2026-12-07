@@ -474,6 +474,8 @@ fn every_native_type_is_covered() {
         format!("snapshot part: blockid={} nrows=1 db=2 [0001,)", "07".repeat(32))
     );
     seen.push(43);
+    // The leave message has a file of its own (`the_leave_message_is_as_the_vectors_say`).
+    seen.push(46);
     seen.sort();
     seen.dedup();
     assert_eq!(seen, NATIVE_MESSAGE_TYPES);
@@ -524,4 +526,103 @@ fn sequence_numbers_are_cyclic() {
         RouteMetric::INFINITE
     );
     assert_eq!(RouteMetric { value: 1 }.add(&RouteMetric { value: 2 }).value, 3);
+}
+
+/// `doc/consensus/vectors/leaving.json`: the leave message
+/// (`doc/consensus/leaving.md`), which no C++ node of the captures sent.
+/// Made here with a fixed key; run with `PSIBASE_WRITE_LEAVE_VECTORS=1` to
+/// rewrite the file.
+#[test]
+fn the_leave_message_is_as_the_vectors_say() {
+    use vectors::{claim, J};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/leaving.json");
+    let secret = secp256k1::SecretKey::from_slice(&psibase::sha256(b"psibase leave vector key")).unwrap();
+    let public = secp256k1::PublicKey::from_secret_key(secp256k1::SECP256K1, &secret);
+    let mut spki = unhex("3036301006072a8648ce3d020106052b8104000a032200");
+    spki.extend_from_slice(&public.serialize());
+    let signer = Claim {
+        service: AccountNumber::from_exact("verify-k1").unwrap(),
+        rawData: spki,
+    };
+    let head: psibase::Checksum256 = {
+        let mut id = psibase::sha256(b"psibase leave vector block");
+        id[..4].copy_from_slice(&41u32.to_be_bytes());
+        id
+    };
+    let message = LeaveMessage {
+        term: 7,
+        producer: AccountNumber::from_exact("prod").unwrap(),
+        head,
+        signer: signer.clone(),
+    };
+    let preimage = signature_preimage(&message);
+    let digest = psibase::sha256(&preimage);
+    let signature = secp256k1::SECP256K1
+        .sign_ecdsa(&secp256k1::Message::from_slice(&digest).unwrap(), &secret)
+        .serialize_compact()
+        .to_vec();
+    assert_eq!(verify_k1(&signer, &preimage, &signature), Some(true));
+    let signed = Message::Leave(SignedMessage::new(&message, signature.clone()));
+    let frame = signed.encode();
+    let envelope = Message::RoutingEnvelope(RoutingEnvelope {
+        destination: AccountNumber::from_exact("other").unwrap(),
+        data: frame.clone(),
+    })
+    .encode();
+
+    // What the frame is, whatever the file says.
+    assert_eq!(frame[0], 46);
+    assert_eq!(preimage[0], 46);
+    assert_eq!(decode_frame(&frame), Ok(Frame::Native(signed.clone())));
+    assert_eq!(signed.name(), "LeaveMessage");
+    assert!(signed.is_signed());
+    let log = format!("leave: term=7 producer=prod head={}", hex(&head).to_uppercase());
+    assert_eq!(signed.to_log_string(), log);
+    let decoded = vectors::decode(&frame, false);
+    assert_eq!(decoded.signed.as_ref().map(|s| s.preimage.clone()), Some(preimage.clone()));
+
+    let made = J::Arr(vec![J::Obj(vec![
+        ("name", J::str("LeaveMessage")),
+        ("kind", J::str("frame")),
+        ("source", J::str("made")),
+        ("message", J::str("LeaveMessage")),
+        ("type", J::Num(46)),
+        ("signed", J::Bool(true)),
+        ("frame", J::hex(&frame)),
+        ("log", J::str(log)),
+        ("fields", decoded.fields),
+        ("preimage", J::hex(&preimage)),
+        ("sha256", J::hex(&digest)),
+        ("signer", claim(&signer)),
+        ("signature", J::hex(&signature)),
+        ("envelopeTo", J::str("other")),
+        ("envelope", J::hex(&envelope)),
+    ])]);
+    let mut text = String::new();
+    made.write(0, &mut text);
+    text.push('\n');
+    if std::env::var_os("PSIBASE_WRITE_LEAVE_VECTORS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let file = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
+    assert_eq!(file, text, "{} is not what this test makes", path.display());
+
+    // and the file read as a reader of another node reads it
+    let vectors: Value = serde_json::from_str(&file).unwrap();
+    let vector = &vectors[0];
+    let frame = bytes(vector, "frame");
+    let Ok(Frame::Native(Message::Leave(read))) = decode_frame(&frame) else {
+        panic!("not a leave message");
+    };
+    let value = read.unpack().unwrap();
+    assert_eq!(u64::from(value.term), vector["fields"]["term"].as_u64().unwrap());
+    assert_eq!(value.producer.to_string(), vector["fields"]["producer"].as_str().unwrap());
+    assert_eq!(hex(&value.head), vector["fields"]["head"].as_str().unwrap());
+    assert_eq!(read.signed_bytes(), bytes(vector, "preimage"));
+    assert_eq!(read.signature, bytes(vector, "signature"));
+    assert_eq!(verify_k1(&value.signer, &read.signed_bytes(), &read.signature), Some(true));
+    let Ok(Frame::Native(Message::RoutingEnvelope(outer))) = decode_frame(&bytes(vector, "envelope")) else {
+        panic!("not an envelope");
+    };
+    assert_eq!(outer.data, frame);
 }

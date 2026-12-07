@@ -622,7 +622,19 @@ async fn event_loop(
     // the close). A node that stops because it cannot go on (no room, a
     // consensus failure, the link gone) does not try.
     if matches!(exit, Exit::Signal | Exit::StopAtBlock) {
-        match node.finish_open_block_for_stop() {
+        let finished = node.finish_open_block_for_stop();
+        // A leader says that it is leaving (doc/consensus/leaving.md). The
+        // message is routed behind its head, the block just finished or an
+        // earlier one, so it is handed over here and the one wait below
+        // covers both.
+        let leaving = match node.send_leave() {
+            Ok(sent) => sent,
+            Err(e) => {
+                log::warn!(target: "consensus", "Stopping: the producers were not told: {e:?}");
+                false
+            }
+        };
+        match finished.map(|finished| finished || leaving) {
             Ok(true) => {
                 if let Err(e) = node.flush_production() {
                     log::warn!(target: "consensus", "Stopping: after the last block: {e:?}");

@@ -42,6 +42,7 @@ pub mod cft;
 pub mod consensus_record;
 pub mod create_snapshot;
 pub mod http;
+pub mod leaving;
 pub mod logging;
 pub mod load_snapshot;
 pub mod mounts;

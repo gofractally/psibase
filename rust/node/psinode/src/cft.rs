@@ -47,6 +47,8 @@ pub struct RandomTimer {
     /// Whether somebody waits (C++: an `async_wait` that was not cancelled
     /// and has not fired).
     waiting: bool,
+    /// Whether the wait in progress was shortened by [`Self::bring_forward`].
+    brought_forward: bool,
 }
 
 impl Default for RandomTimer {
@@ -55,6 +57,7 @@ impl Default for RandomTimer {
             duration: Duration::ZERO,
             expiration: Instant::now(),
             waiting: false,
+            brought_forward: false,
         }
     }
 }
@@ -72,9 +75,32 @@ impl RandomTimer {
     /// Updates existing waiters
     pub fn restart(&mut self) {
         self.expiration = Instant::now() + self.duration;
+        self.brought_forward = false;
     }
     pub fn cancel(&mut self) {
         self.waiting = false;
+        self.brought_forward = false;
+    }
+    /// The wait in progress, if there is one, ends at a time uniformly
+    /// distributed in [now, now + upper_bound] unless it ends sooner. The
+    /// duration is not changed: whatever restarts the timer afterwards
+    /// restarts it with the time it had (`doc/consensus/leaving.md`).
+    /// Returns whether somebody waits.
+    pub fn bring_forward(&mut self, upper_bound: Duration) -> bool {
+        if !self.waiting {
+            return false;
+        }
+        let wait = Duration::from_nanos(rand::random_range(0..=upper_bound.as_nanos() as u64));
+        let at = Instant::now() + wait;
+        if at < self.expiration {
+            self.expiration = at;
+            self.brought_forward = true;
+        }
+        true
+    }
+    /// Whether the expiry just taken was one brought forward. True once.
+    pub fn take_brought_forward(&mut self) -> bool {
+        std::mem::take(&mut self.brought_forward)
     }
     pub fn deadline(&self) -> Option<Instant> {
         self.waiting.then_some(self.expiration)
@@ -501,7 +527,8 @@ impl Node {
     }
 
     /// The callback of the election timer (`randomize_timer`'s lambda).
-    pub(crate) fn on_election_timer(&mut self) -> ForkResult<()> {
+    /// (Public for the tests.)
+    pub fn on_election_timer(&mut self) -> ForkResult<()> {
         if !self.is_cft() {
             return Ok(());
         }
@@ -514,6 +541,9 @@ impl Node {
         if self.state == ProducerState::Leader && self.is_sole_producer() {
             return self.randomize_timer();
         }
+        // An expiry that a leader's leave brought forward says nothing
+        // about how slow the network is.
+        let leader_left = self.cft.election_timer.take_brought_forward();
         // A producer that may not sign now starts no election
         // (request_vote), and its timeout is not that of a network that
         // failed to elect: it is left as it is.
@@ -522,7 +552,7 @@ impl Node {
         {
             return self.request_vote();
         }
-        if self.is_quorum_reachable() {
+        if self.is_quorum_reachable() && !leader_left {
             self.cft.timeout.increase();
         }
         if self.state == ProducerState::Leader {

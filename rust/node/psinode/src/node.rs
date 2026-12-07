@@ -396,6 +396,14 @@ impl Node {
                 self.send_all_view_changes(peer);
                 Ok(())
             }
+            // leaving
+            Message::Leave(msg) => {
+                let data = msg.unpack().map_err(|e| other(e.to_string()))?;
+                if self.verify_signature(peer, &msg, Some((data.head, data.producer))) {
+                    self.recv_leave(peer, &data)?;
+                }
+                Ok(())
+            }
             Message::WasmProducer(msg) => {
                 if self.verify_signature(peer, &msg, None) {
                     // T23. C++ `blocknet::recv(WasmProducerMessage)` hands
