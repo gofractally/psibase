@@ -116,7 +116,7 @@ const made = (node: ReturnType<typeof playedNode>, user = "alice", submitted: Su
     };
     inner.answer = (id, method, json) => void replies.push({ id, method, value: JSON.parse(json) });
     let last = 100;
-    const call = (method: string, args: unknown, app = "tokens2", root = 0) => {
+    const call = (method: string, args: unknown, app = "tokens", root = 0) => {
         const id = ++last;
         inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method, json: JSON.stringify(args) } as HostCall);
         return id;
@@ -188,19 +188,19 @@ describe("a floor per page view", () => {
     it("a new page view has no floor: its first read names no block and takes the node's head; the next read names that head", async () => {
         const node = playedNode(41, false);
         const h = made(node);
-        h.page("tokens2");
+        h.page("tokens");
         expect(h.body(await h.answerTo(h.call("read", { request })))).toBe("groups as of block 41");
         await h.answerTo(h.call("query", { request }));
         expect(node.asked).toEqual([
-            { app: "tokens2", atLeast: 0 },
-            { app: "tokens2", atLeast: 41 },
+            { app: "tokens", atLeast: 0 },
+            { app: "tokens", atLeast: 41 },
         ]);
         expect(h.waits).toEqual([]);
     });
     it("it rises with the stamp of every answer (a read never goes back), and is each page view's own", async () => {
         const node = playedNode(41, false);
         const h = made(node);
-        h.page("tokens2");
+        h.page("tokens");
         await h.answerTo(h.call("read", { request }));
         node.head = 45;
         await h.answerTo(h.call("read", { request }));
@@ -208,49 +208,49 @@ describe("a floor per page view", () => {
         h.page("profiles");
         await h.answerTo(h.call("read", { request }, "profiles"));
         await h.answerTo(h.call("read", { request }));
-        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens2 0", "tokens2 41", "profiles 0", "tokens2 45"]);
+        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens 0", "tokens 41", "profiles 0", "tokens 45"]);
     });
     it("it ends with the page view: the host outlives a page, the floor does not (a reload takes the node's head)", async () => {
         const node = playedNode(41, false);
         const h = made(node);
-        const first = h.page("tokens2");
+        const first = h.page("tokens");
         await h.answerTo(h.call("read", { request }));
         // The page is reloaded; the node behind the name is now one that is behind (or the chain was made again).
         h.host.detach(first.channel);
         node.head = 12;
-        h.page("tokens2");
+        h.page("tokens");
         expect(h.body(await h.answerTo(h.call("read", { request })))).toBe("groups as of block 12");
-        expect(node.asked[1]).toEqual({ app: "tokens2", atLeast: 0 });
+        expect(node.asked[1]).toEqual({ app: "tokens", atLeast: 0 });
         expect(h.waits).toEqual([]);
     });
     it("it rises with the block of an event delivered while the page is open, for every page open then, and not for one opened after", async () => {
         const node = playedNode(50, false);
         const h = made(node);
-        h.page("tokens2");
+        h.page("tokens");
         h.page("exchange");
-        const { sub } = await h.subscribe("tokens2", 49);
+        const { sub } = await h.subscribe("tokens", 49);
         h.event(sub, 50);
         h.page("profiles");
         await h.answerTo(h.call("read", { request }));
         await h.answerTo(h.call("read", { request }, "exchange"));
         await h.answerTo(h.call("read", { request }, "profiles"));
-        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens2 50", "exchange 50", "profiles 0"]);
+        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens 50", "exchange 50", "profiles 0"]);
     });
     it("a block's notice with no event of the service in it raises nothing", async () => {
         const node = playedNode(49, false);
         const h = made(node);
-        h.page("tokens2");
-        const { sub } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { sub } = await h.subscribe("tokens", 49);
         h.event(sub, 50, []);
         await h.answerTo(h.call("read", { request }));
-        expect(node.asked).toEqual([{ app: "tokens2", atLeast: 49 }]);
+        expect(node.asked).toEqual([{ app: "tokens", atLeast: 49 }]);
     });
     it("it rises with the block the user's own transaction is in: for the pages open, for a page opened in the next moments, and no longer after that", async () => {
         const node = playedNode(60, false);
         const h = made(node, "alice", { id: "", block: 60 });
-        const wallet = h.page("tokens2");
+        const wallet = h.page("tokens");
         h.inner.open.set(7, { channel: wallet.channel, id: 1 });
-        await h.answerTo(h.call("submit", { actions: [{ service: "tokens2", method: "credit", data: "0102" }] }, "tokens2", 7));
+        await h.answerTo(h.call("submit", { actions: [{ service: "tokens", method: "credit", data: "0102" }] }, "tokens", 7));
         await h.answerTo(h.call("read", { request }));
         // The user goes to another app right after: that page's first read is not below the write.
         h.page("exchange");
@@ -259,18 +259,18 @@ describe("a floor per page view", () => {
         h.clock.now += FLOOR_STATED_MS;
         h.page("profiles");
         await h.answerTo(h.call("read", { request }, "profiles"));
-        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens2 60", "exchange 60", "profiles 0"]);
+        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens 60", "exchange 60", "profiles 0"]);
     });
     it("it rises with what the page's frame says it sent the page itself (the legacy relay of the page's own service's events): that page's alone", async () => {
         const node = playedNode(50, false);
         const h = made(node);
-        const wallet = h.page("tokens2");
+        const wallet = h.page("tokens");
         h.page("exchange");
         // The page's live wallet heard an event of block 50 from the frame's own socket, before this host's socket said it.
         h.host.pageSaw(wallet.channel, 50);
         await h.answerTo(h.call("query", { request }));
         await h.answerTo(h.call("query", { request }, "exchange"));
-        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens2 50", "exchange 0"]);
+        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens 50", "exchange 0"]);
     });
     it("a read a plugin makes for another app's page carries that page's floor (the page whose call is at the root)", async () => {
         const node = playedNode(50, false);
@@ -278,19 +278,19 @@ describe("a floor per page view", () => {
         const shop = h.page("exchange");
         await h.answerTo(h.call("read", { request }, "exchange"));
         h.inner.open.set(9, { channel: shop.channel, id: 1 });
-        await h.answerTo(h.call("read", { request }, "tokens2", 9));
-        expect(node.asked[1]).toEqual({ app: "tokens2", atLeast: 50 });
+        await h.answerTo(h.call("read", { request }, "tokens", 9));
+        expect(node.asked[1]).toEqual({ app: "tokens", atLeast: 50 });
     });
     it("the host's own question for a page (the network's name) carries that page's floor and raises it", async () => {
         const node = playedNode(41, false);
         const h = made(node);
-        const wallet = h.page("tokens2");
+        const wallet = h.page("tokens");
         await h.answerTo(h.call("read", { request }));
         node.head = 44;
         h.host.networkName(wallet.channel, 1);
         await turns();
         await h.answerTo(h.call("read", { request }));
-        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens2 0", "branding 41", "tokens2 44"]);
+        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens 0", "branding 41", "tokens 44"]);
         expect(wallet.got.find((p) => p.kind === "network-name")).toMatchObject({ ok: true, name: "net", block: 44 });
     });
 });
@@ -300,15 +300,15 @@ describe("THE WALLET'S CASE: an event of block N reaches the page while the node
         const node = playedNode(49, false);
         const h = made(node);
         h.pauses.hold = true;
-        const wallet = h.page("tokens2");
-        const { id, sub } = await h.subscribe("tokens2", 49);
+        const wallet = h.page("tokens");
+        const { id, sub } = await h.subscribe("tokens", 49);
         // Another account's transaction is applied in block 50: its event is sent now. The head is still 49.
         h.event(sub, 50);
         expect(h.replies.filter((r) => r.id === id).pop()).toMatchObject({ method: "next", value: { block: 50, answer: null } });
         // The plugin tells its view, the view asks for the groups again, the plugin reads (a plain `query`: no block of its own).
         const read = h.call("query", { request });
         await turns();
-        expect(node.asked).toEqual([{ app: "tokens2", atLeast: 50 }]);
+        expect(node.asked).toEqual([{ app: "tokens", atLeast: 50 }]);
         // Answered as of 49: NOT given to the plugin (what the page shows is kept).
         expect(h.replies.some((r) => r.id === read)).toBe(false);
         // The block is published; the next ask is answered at 50 and that is what the plugin gets.
@@ -324,8 +324,8 @@ describe("THE WALLET'S CASE: an event of block N reaches the page while the node
     it("a node that honours the header: ONE request, parked until block N is published, answered at N with `Psibase-Waited`; nothing is asked again", async () => {
         const node = playedNode(49, true);
         const h = made(node);
-        h.page("tokens2");
-        const { sub } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { sub } = await h.subscribe("tokens", 49);
         h.event(sub, 50);
         const read = h.call("read", { request });
         await turns();
@@ -335,14 +335,14 @@ describe("THE WALLET'S CASE: an event of block N reaches the page while the node
         const got = await h.answerTo(read);
         expect(h.body(got)).toBe("groups as of block 50");
         expect(got!.value.block).toEqual({ number: 50, id: "" });
-        expect(node.asked).toEqual([{ app: "tokens2", atLeast: 50 }]);
+        expect(node.asked).toEqual([{ app: "tokens", atLeast: 50 }]);
         expect(h.waits).toEqual([]);
     });
     it("`read_at` with the event's block (what the wallet's `groups` was changed to in 241f08fe1) behaves the same: the host's floor already says it", async () => {
         const node = playedNode(49, false);
         const h = made(node);
-        h.page("tokens2");
-        const { sub } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { sub } = await h.subscribe("tokens", 49);
         h.event(sub, 50);
         h.pauses.hold = true;
         const read = h.call("read_at", { request, at_least: 50 });
@@ -358,8 +358,8 @@ describe("an answer below the floor", () => {
     it("a node that does not know the header and does not get there: asked 3 more times, then the answer is given as it is and the floor comes down, so the next read does not wait", async () => {
         const node = playedNode(49, false);
         const h = made(node);
-        h.page("tokens2");
-        const { sub } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { sub } = await h.subscribe("tokens", 49);
         // Block 50 was never finished (its producer failed): the event was of a block that does not come.
         h.event(sub, 50);
         const got = await h.answerTo(h.call("read", { request }));
@@ -376,8 +376,8 @@ describe("an answer below the floor", () => {
     it("a node that honours the header and whose wait runs out: its answer says it waited and is short; asked ONCE more, at once; then taken as it is", async () => {
         const node = playedNode(49, true);
         const h = made(node);
-        h.page("tokens2");
-        const { sub } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { sub } = await h.subscribe("tokens", 49);
         h.event(sub, 50);
         const read = h.call("read", { request });
         await turns();
@@ -395,8 +395,8 @@ describe("an answer below the floor", () => {
     it("no session: a node that honours the header does not park the request; the answer comes at once, is short, and is asked for again as from a node that ignores the header", async () => {
         const node = playedNode(49, true, false);
         const h = made(node);
-        h.page("tokens2");
-        const { sub } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { sub } = await h.subscribe("tokens", 49);
         h.event(sub, 50);
         h.pauses.hold = true;
         const read = h.call("read", { request });
@@ -410,33 +410,33 @@ describe("an answer below the floor", () => {
     it("FAR below (more than 3 blocks): the floor is dropped, the answer is taken, and the plugins are told to read again (their subscription ends with the kind `reset`)", async () => {
         const node = playedNode(900, false);
         const h = made(node);
-        h.page("tokens2");
-        const { id, sub } = await h.subscribe("tokens2", 900);
+        h.page("tokens");
+        const { id, sub } = await h.subscribe("tokens", 900);
         h.event(sub, 901);
         // The chain the page knew is gone: the node now answers from block 12.
         node.head = 12;
         const got = await h.answerTo(h.call("read", { request }));
         expect(h.body(got)).toBe("groups as of block 12");
-        expect(node.asked).toEqual([{ app: "tokens2", atLeast: 901 }]);
+        expect(node.asked).toEqual([{ app: "tokens", atLeast: 901 }]);
         expect(h.waits).toEqual([]);
         const ended = h.replies.find((r) => r.id === id && r.method === "error");
         expect(String(ended?.value)).toMatch(/^reset: /);
         // The floor is now what was answered: the next read asks for 12, and is used.
         await h.answerTo(h.call("read", { request }));
-        expect(node.asked[1]).toEqual({ app: "tokens2", atLeast: 12 });
+        expect(node.asked[1]).toEqual({ app: "tokens", atLeast: 12 });
     });
     it(`two nodes far apart answering in turn do not make a loop: the plugins are told to read again at most once in ${REREAD_EVERY_MS / 1000} s; every answer is still taken`, async () => {
         const node = playedNode(900, false);
         const h = made(node);
-        h.page("tokens2");
-        await h.subscribe("tokens2", 900);
+        h.page("tokens");
+        await h.subscribe("tokens", 900);
         const resets = () => h.replies.filter((r) => r.method === "error" && String(r.value).startsWith("reset: ")).length;
         for (const head of [12, 900, 12, 900, 12]) {
             node.head = head;
             const got = await h.answerTo(h.call("read", { request }));
             expect(got!.value.block.number).toBe(head);
             // (The plugin subscribes again when it is told, as a plugin does.)
-            if (resets() && h.replies.filter((r) => r.method === "next").length < 2) await h.subscribe("tokens2", head);
+            if (resets() && h.replies.filter((r) => r.method === "next").length < 2) await h.subscribe("tokens", head);
         }
         expect(resets()).toBe(1);
         expect(h.waits).toEqual([]);
@@ -444,8 +444,8 @@ describe("an answer below the floor", () => {
     it("a plugin's own block far above what the node has (its own mistake, or a number it kept from another chain) holds nothing and drops nothing", async () => {
         const node = playedNode(49, false);
         const h = made(node);
-        h.page("tokens2");
-        const { id } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { id } = await h.subscribe("tokens", 49);
         const got = await h.answerTo(h.call("read_at", { request, at_least: 9000 }));
         expect(got!.value.block.number).toBe(49);
         expect(node.asked).toHaveLength(1);
@@ -455,8 +455,8 @@ describe("an answer below the floor", () => {
         const node = playedNode(49, false);
         node.answerAt = () => ({ body: text("unstamped"), block: 0 });
         const h = made(node);
-        h.page("tokens2");
-        const { sub } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { sub } = await h.subscribe("tokens", 49);
         h.event(sub, 50);
         expect(h.body(await h.answerTo(h.call("read", { request })))).toBe("unstamped");
         expect(node.asked).toHaveLength(1);
@@ -467,8 +467,8 @@ describe("the floor is dropped", () => {
     it("on the event socket's reset notice: the next read names no block and its answer is taken, also of a lower block", async () => {
         const node = playedNode(50, false);
         const h = made(node);
-        h.page("tokens2");
-        const { id, sub } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { id, sub } = await h.subscribe("tokens", 49);
         h.event(sub, 50);
         h.say({ type: "reset", block: 48 });
         // (The socket itself ends the subscription for it, as before.)
@@ -476,14 +476,14 @@ describe("the floor is dropped", () => {
         node.head = 48;
         const got = await h.answerTo(h.call("read", { request }));
         expect(got!.value.block.number).toBe(48);
-        expect(node.asked).toEqual([{ app: "tokens2", atLeast: 0 }]);
+        expect(node.asked).toEqual([{ app: "tokens", atLeast: 0 }]);
         expect(h.waits.filter((ms) => ms === ASK_AGAIN.ms)).toEqual([]);
     });
     it("on a change of chain id, learned when the socket's connection was lost and speaks again", async () => {
         const node = playedNode(50, false);
         const h = made(node);
-        h.page("tokens2");
-        const { sub } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { sub } = await h.subscribe("tokens", 49);
         h.event(sub, 50);
         // The first connection did not ask for the chain's id.
         expect(h.clock.headStamps).toBe(0);
@@ -501,13 +501,13 @@ describe("the floor is dropped", () => {
         expect(h.logs.some((line) => line.startsWith("the floor is dropped: the node's chain is decaf0"))).toBe(true);
         const got = await h.answerTo(h.call("read", { request }));
         expect(got!.value.block.number).toBe(3);
-        expect(node.asked).toEqual([{ app: "tokens2", atLeast: 0 }]);
+        expect(node.asked).toEqual([{ app: "tokens", atLeast: 0 }]);
     });
     it("the same chain id after a reconnect drops nothing", async () => {
         const node = playedNode(50, false);
         const h = made(node);
-        h.page("tokens2");
-        const { sub } = await h.subscribe("tokens2", 49);
+        h.page("tokens");
+        const { sub } = await h.subscribe("tokens", 49);
         h.event(sub, 50);
         h.sockets[0].onclose!({ code: 1006 });
         await turns();
@@ -515,6 +515,6 @@ describe("the floor is dropped", () => {
         h.say({ type: "subscribed" });
         await turns();
         await h.answerTo(h.call("read", { request }));
-        expect(node.asked).toEqual([{ app: "tokens2", atLeast: 50 }]);
+        expect(node.asked).toEqual([{ app: "tokens", atLeast: 50 }]);
     });
 });
