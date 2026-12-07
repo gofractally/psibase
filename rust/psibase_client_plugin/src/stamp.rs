@@ -142,9 +142,136 @@ pub fn overdue(provisional_until: u64, now_ms: u64) -> bool {
     provisional_until != 0 && now_ms >= provisional_until
 }
 
+// ------------------------------------------------------------- the floor
+//
+// A query says the block it wants to be answered at or after
+// (gofractally/psibase#2425): the request header [`AT_LEAST_BLOCK`]. A node
+// that knows it waits for that block, for a bounded time, and answers with
+// what it then has; a node that does not answers at once. Either way the
+// answer says its real block, and what an answer BELOW the block asked for
+// is, is the client's to judge, by the one rule below. Every host applies
+// it (the browser's is `packages/user/Supervisor/ui/src/host/floor.ts`,
+// which states the same numbers); a plugin does not: it asks its host
+// ([`crate::host::read`], [`crate::host::read_at`]) and is given the answer
+// the rule let through, with its stamp.
+//
+// THE FLOOR is the block a host sends: the highest block what it shows has
+// been seen at. It rises with the block of every event delivered, the
+// block the user's own transaction is in, and the stamp of every answer
+// used; it belongs to one view of the chain (a page view, a session of the
+// terminal) and starts at none. The header is a request to wait and never
+// a condition: nothing may be left unable to load for it.
+
+/// The request header: the block the answer should be of, or later, in
+/// decimal. The node's contract: do not rename.
+pub const AT_LEAST_BLOCK: &str = "Psibase-At-Least-Block";
+/// The reply header of an answer the node parked: for how many milliseconds.
+pub const WAITED: &str = "Psibase-Waited";
+
+/// How far below the floor an answer may be and still be "the node is a
+/// moment behind": the 3 blocks beyond which the node does not wait.
+pub const NEAR_BLOCKS: u32 = 3;
+/// After an answer the node did NOT wait for (it does not know the header,
+/// there is no session, its list is full): how often it is asked again.
+pub const ASK_AGAIN_TIMES: u32 = 3;
+/// And how long apart: in all about one block interval.
+pub const ASK_AGAIN_MS: u32 = 350;
+/// After an answer the node parked until its own wait ran out: how often
+/// it is asked again, at once (the node's wait is the pause).
+pub const ASK_AGAIN_AFTER_WAIT: u32 = 1;
+
+/// What an answer is to the floor it was asked for with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Floor {
+    /// At the floor or above, or the node said no block, or there is no
+    /// floor: the answer is used (and the floor rises to its stamp).
+    Use,
+    /// 1 to [`NEAR_BLOCKS`] below: what is held is kept and the node is
+    /// asked again, a bounded number of times ([`ask_again`]); then the
+    /// answer is used as it is and the floor comes DOWN to it.
+    Again,
+    /// Further below: the chain that was known is gone, or another node
+    /// answered. The floor is dropped, the answer is used, and what is
+    /// held of the chain is read again.
+    Far,
+}
+
+/// The rule: what an answer stamped `got` is to a floor of `floor` (0: none).
+pub fn against_floor(floor: u32, got: Option<&Stamp>) -> Floor {
+    match got {
+        Some(got) if floor != 0 && got.number != 0 && got.number < floor => match floor - got.number <= NEAR_BLOCKS {
+            true => Floor::Again,
+            false => Floor::Far,
+        },
+        _ => Floor::Use,
+    }
+}
+
+/// Whether an answer that was short is asked for once more, and after how
+/// many milliseconds: `asked` is how often it was asked again already,
+/// `waited` whether the node parked the last one ([`WAITED`]). `None`: no
+/// more; the answer is used as it is.
+pub fn ask_again(asked: u32, waited: bool) -> Option<u32> {
+    match waited {
+        true => (asked < ASK_AGAIN_AFTER_WAIT).then_some(0),
+        false => (asked < ASK_AGAIN_TIMES).then_some(ASK_AGAIN_MS),
+    }
+}
+
+/// What a plugin's own `at_least` ([`crate::host::read_at`]) adds to the
+/// floor a host holds: nothing when it is more than [`NEAR_BLOCKS`] above
+/// what the node answers (that is not the host's knowledge of the chain:
+/// it is not asked for again and drops nothing); otherwise the higher.
+pub fn wanted(held: u32, explicit: u32, got: Option<&Stamp>) -> u32 {
+    match got {
+        Some(got) if explicit > held && got.number != 0 && explicit - got.number.min(explicit) > NEAR_BLOCKS => held,
+        _ => held.max(explicit),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_below_the_floor_is_asked_again_when_near_and_drops_the_floor_when_far() {
+        let got = |number| Some(at(number, "aa"));
+        // At or above the floor; no stamp; no floor: used.
+        assert_eq!(against_floor(50, got(50).as_ref()), Floor::Use);
+        assert_eq!(against_floor(50, got(51).as_ref()), Floor::Use);
+        assert_eq!(against_floor(50, None), Floor::Use);
+        assert_eq!(against_floor(0, got(7).as_ref()), Floor::Use);
+        // The event of block 50 came while the head was 49: asked again.
+        assert_eq!(against_floor(50, got(49).as_ref()), Floor::Again);
+        assert_eq!(against_floor(50, got(47).as_ref()), Floor::Again);
+        // More than 3 short: the chain that was known is gone.
+        assert_eq!(against_floor(50, got(46).as_ref()), Floor::Far);
+        assert_eq!(against_floor(50, got(1).as_ref()), Floor::Far);
+    }
+
+    #[test]
+    fn asking_again_is_bounded_whether_or_not_the_node_waited() {
+        // A node that does not know the header: 3 more asks, 350 ms apart.
+        assert_eq!((0..5).map(|asked| ask_again(asked, false)).collect::<Vec<_>>(), [Some(350), Some(350), Some(350), None, None]);
+        // A node that parked the request and whose wait ran out: 1 more, at once.
+        assert_eq!((0..3).map(|asked| ask_again(asked, true)).collect::<Vec<_>>(), [Some(0), None, None]);
+    }
+
+    #[test]
+    fn a_plugins_own_block_counts_only_while_the_node_can_be_waited_for_it() {
+        let got = |number| Some(at(number, ""));
+        assert_eq!(wanted(40, 50, got(49).as_ref()), 50);
+        assert_eq!(wanted(40, 50, got(47).as_ref()), 50);
+        assert_eq!(wanted(40, 50, got(46).as_ref()), 40);
+        assert_eq!(wanted(0, 9000, got(46).as_ref()), 0);
+        assert_eq!(wanted(60, 50, got(46).as_ref()), 60);
+        // No stamp: nothing says the answer is short.
+        assert_eq!(wanted(40, 50, None), 50);
+        // The two rules together: a read for an event of block 50, answered at 49 and then at 50.
+        let floor = wanted(0, 50, got(49).as_ref());
+        assert_eq!(against_floor(floor, got(49).as_ref()), Floor::Again);
+        assert_eq!(against_floor(floor, got(50).as_ref()), Floor::Use);
+    }
 
     fn at(number: u32, id: &str) -> Stamp {
         Stamp { number, id: id.to_string() }

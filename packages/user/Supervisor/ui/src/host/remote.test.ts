@@ -39,6 +39,7 @@ const fakeHost = (services: Services) => {
         renewed: () => void (renewed += 1),
         // (In the order things reached the host: a floor it is told, a page it is given, a call.)
         notBelow: (block: number) => void order.push(`floor ${block}`),
+        pageSaw: (c: Channel, block: number) => void order.push(`saw ${c.app} ${block}`),
         end: () => undefined,
     } as unknown as ClientHost;
     return { host, attached, detached, services, renewed: () => renewed, order };
@@ -451,5 +452,32 @@ describe("the floor a frame states in its hello (the block of the user's transac
         await turns();
         expect(s.made()).toBe(2);
         expect(s.fake().order).toEqual(["floor 379", "attach profiles"]);
+    });
+});
+
+describe("a frame says what it sent its page itself (the legacy relay of the page's own service's events): that page view's floor", () => {
+    it("reaches the host for that page, as a block number, before the call the page makes because of it", async () => {
+        const s = setup();
+        const frame = s.frame(hello("alice", "lock-a"));
+        const wallet = s.page("tokens2");
+        const other = s.page("profiles");
+        frame.host.attach(wallet.channel);
+        frame.host.attach(other.channel);
+        await turns();
+        frame.host.pageSaw(wallet.channel, 50);
+        frame.host.call(wallet.channel, 1, "groups", "{}");
+        await turns();
+        expect(s.fake().order).toEqual(["attach tokens2", "attach profiles", "saw tokens2 50", "call groups"]);
+    });
+    it("anything but a block number, and a page the frame does not have, is nothing", async () => {
+        const s = setup();
+        const frame = s.frame(hello("alice", "lock-a"));
+        const wallet = s.page("tokens2");
+        frame.host.attach(wallet.channel);
+        await turns();
+        for (const block of [0, -1, 1.5, NaN, 2 ** 32, "50" as unknown as number]) frame.host.pageSaw(wallet.channel, block);
+        frame.host.pageSaw(s.page("tokens2").channel, 50);
+        await turns();
+        expect(s.fake().order).toEqual(["attach tokens2"]);
     });
 });

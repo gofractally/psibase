@@ -42,6 +42,12 @@ export type ToHost =
     | { t: "call"; ch: string; id: number; method: string; args: string }
     /** The network's name, for the page `ch` (answered as a payload). */
     | { t: "network-name"; ch: string; id: number }
+    /**
+     * The page `ch` was sent an event (or an answer) of `block` by this frame itself (the legacy relay of a
+     * page's own service's events, ../own-events.ts): that page view's floor rises to it (floor.ts), so that
+     * what the page reads through its plugin because of the event is not of the block before.
+     */
+    | { t: "saw"; ch: string; block: number }
     | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
     | { t: "submitted"; n: number; ok: false; error: string }
     /** The user's token, read from the key store (the answer to `welcome` and `renew`); none: there is none for this user. */
@@ -309,6 +315,11 @@ export const serveHost = (
                 // Before the token is known the call waits for the host, or for the session's end.
                 if (!host && !signedOut) held.push(run);
                 else run();
+            } else if (message.t === "saw") {
+                const channel = frame.channels.get(message.ch);
+                // Only a block number is taken, for a page of this frame, and it only raises that page's floor.
+                const block = statedBlock(message.block);
+                if (channel && block) void host?.then((h) => h.pageSaw(channel, block), () => undefined);
             } else if (message.t === "network-name") {
                 const channel = frame.channels.get(message.ch);
                 if (!channel) return;
@@ -340,7 +351,7 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "networkName" | "end">;
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "networkName" | "pageSaw" | "end">;
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -402,6 +413,11 @@ export const remoteHost = (
             const ch = names.get(channel);
             if (ch === undefined) return;
             port.post({ t: "network-name", ch, id });
+        },
+        pageSaw(channel, block) {
+            const ch = names.get(channel);
+            if (ch === undefined) return;
+            port.post({ t: "saw", ch, block });
         },
         end() {
             for (const ch of channels.keys()) port.post({ t: "detach", ch });

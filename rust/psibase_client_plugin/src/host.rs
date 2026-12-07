@@ -152,10 +152,15 @@ crate::interface! {
         /// [`crate::stamp`]). Use [`read`]. A client that has no such
         /// service answers "no such method" (`Error::is_unknown_method`): then use `query`.
         fn read(request: Query) -> crate::stamp::Stamped;
-        /// The same, of block `at_least` or later: an answer the node
-        /// stamps with an earlier block is asked for again by the client
-        /// (a bounded number of times; then it is given as it is, and its
-        /// stamp says so). Use [`read_at`].
+        /// The same, of block `at_least` or later: the client asks the
+        /// node for that block (`Psibase-At-Least-Block`), and an answer
+        /// the node still stamps a little earlier is asked for again by
+        /// the client (a bounded number of times; then it is given as it
+        /// is, and its stamp says so: [`crate::stamp::against_floor`]).
+        /// Use [`read_at`]. EVERY read (`query`, `read`) is already asked
+        /// for at the block of the last event the client delivered and of
+        /// the user's last transaction: `at_least` is for a block only
+        /// the plugin knows of.
         fn read_at(request: Query, at_least: u32) -> crate::stamp::Stamped;
         /// The same query on the event socket: answered at a block, then
         /// followed by the service's events from the next block on. Use
@@ -238,9 +243,13 @@ pub fn read(query: impl Into<String>) -> Call<crate::stamp::Stamped> {
 
 /// A read made BECAUSE of something of block `at_least` (an event of that
 /// block; the plugin's own transaction in it): the answer is of that
-/// block or later. Right in one round trip when the node answers a query
-/// at the block whose events it has sent, and still right when it does
-/// not: the client asks again. The stamp of what comes back tells.
+/// block or later. Right in one round trip when the node waits for the
+/// block it is asked for (gofractally/psibase#2425), and still right when
+/// it does not: the client asks again. The stamp of what comes back tells.
+///
+/// A plugin seldom needs it: the client itself asks every [`read`] and
+/// [`query`] for the block of the last event it delivered and of the
+/// user's last transaction (the floor: [`crate::stamp::against_floor`]).
 pub fn read_at(query: impl Into<String>, at_least: u32) -> Call<crate::stamp::Stamped> {
     proxy().read_at(Query::graphql(query), at_least)
 }

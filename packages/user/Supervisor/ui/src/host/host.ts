@@ -874,6 +874,14 @@ export class ClientHost {
     /** When the plugins were last told to read again (`REREAD_EVERY_MS`). */
     private rereadAt = -Infinity;
 
+    /**
+     * The page `channel` was sent something of `block` by another way than this host (the legacy relay of
+     * a page's own service's events, in the page's frame): its floor rises as for an event of this host's.
+     */
+    pageSaw(channel: Channel, block: number) {
+        this.raise([channel], block);
+    }
+
     private pushedIn(block: number) {
         if (block > this.pushed.block) this.pushed = { block, at: this.deps.now() };
         this.raise(this.channels, block);
@@ -1000,7 +1008,7 @@ export class ClientHost {
      * refused for a state that does not have it yet. So it is not sent
      * until the head is there. Nothing is asked when a stamp at or above the
      * floor has been seen already (a read, an event). Otherwise the head is
-     * awaited as `read_at` awaits a block (`ASK_AGAIN`): while the event
+     * awaited a bounded number of times (`ASK_AGAIN`): while the event
      * socket is live its block events say it, with no request; without one
      * (and when the socket has said nothing for four turns) the node is
      * asked for a stamp (`deps.headStamp`: one small request of the

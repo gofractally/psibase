@@ -2,8 +2,9 @@
 //
 // A receipt through the host is of APPLICATION: it names the block the
 // transaction is IN while the node's head is still the block before. The
-// host therefore keeps a floor (host.ts: `floor`) and answers no read, and
-// sends no transaction, while the node is below it. But the floor is in the
+// host therefore keeps a floor (host.ts: `floor`, `pushed`), asks every read
+// for that block (floor.ts) and sends no transaction while the node is
+// below it. But the floor is in the
 // host's memory, and a host ENDS with its last tab: the user's only tab
 // reloaded right after "Saved" starts a NEW host, whose first read would be
 // answered as of the block before the write (seen: the Profiles page showed
@@ -25,7 +26,9 @@
 // within about a block's time, so the record matters for a moment only;
 // past `FLOOR_STATED_MS` it is absent. A stale number must never be taken:
 // on a network whose head is below it (a development chain made again)
-// every read would be held until the bound (host.ts, `ASK_AGAIN`). What is
+// a read would be asked for again for nothing, and the next transaction held
+// until the bound (host.ts, `ASK_AGAIN`). (A read is never held long: a
+// floor far above what the node answers is dropped, floor.ts.) What is
 // read is checked (two whole numbers in range, a time not in the future);
 // anything else is absent. `clearHostState()` removes the records.
 //

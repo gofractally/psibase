@@ -261,6 +261,17 @@ describe("a floor per page view", () => {
         await h.answerTo(h.call("read", { request }, "profiles"));
         expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens2 60", "exchange 60", "profiles 0"]);
     });
+    it("it rises with what the page's frame says it sent the page itself (the legacy relay of the page's own service's events): that page's alone", async () => {
+        const node = playedNode(50, false);
+        const h = made(node);
+        const wallet = h.page("tokens2");
+        h.page("exchange");
+        // The page's live wallet heard an event of block 50 from the frame's own socket, before this host's socket said it.
+        h.host.pageSaw(wallet.channel, 50);
+        await h.answerTo(h.call("query", { request }));
+        await h.answerTo(h.call("query", { request }, "exchange"));
+        expect(node.asked.map((a) => `${a.app} ${a.atLeast}`)).toEqual(["tokens2 50", "exchange 0"]);
+    });
     it("a read a plugin makes for another app's page carries that page's floor (the page whose call is at the root)", async () => {
         const node = playedNode(50, false);
         const h = made(node);
@@ -419,7 +430,7 @@ describe("an answer below the floor", () => {
         const h = made(node);
         h.page("tokens2");
         await h.subscribe("tokens2", 900);
-        let resets = () => h.replies.filter((r) => r.method === "error" && String(r.value).startsWith("reset: ")).length;
+        const resets = () => h.replies.filter((r) => r.method === "error" && String(r.value).startsWith("reset: ")).length;
         for (const head of [12, 900, 12, 900, 12]) {
             node.head = head;
             const got = await h.answerTo(h.call("read", { request }));
