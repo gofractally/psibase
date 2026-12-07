@@ -23,8 +23,8 @@ namespace TestService
       // (CallFlags::runModeCallback), which a node applying the block
       // makes and whose outcome it ignores.
       std::string mode;
-      // The service writes a row of its own: the node then calls
-      // transact::kvNotify for it, and that the resource service.
+      // The service writes a row of its own. The node calls no service
+      // for a write (gofractally/psibase#2437); it counts what is stored.
       bool write = false;
       // The service aborts ("stop") when its calls are done.
       bool                  abort = false;
