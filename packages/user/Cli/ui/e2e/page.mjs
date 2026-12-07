@@ -45,7 +45,10 @@ const views = new Map();
 const page = (nodes) => JSON.stringify({ edges: nodes.map((node, i) => ({ node, cursor: String(i) })), pageInfo: { hasNextPage: false, hasPreviousPage: false, startCursor: "", endCursor: "" }, block: 0 });
 addEventListener("message", async (event) => {
     const r = event.data;
+    // (The test itself: have the host ask the terminal page, as a plugin's pick_files or read_file would.)
+    if (r?.type === "STAND_IN_ASK") return say([...views].find(([, app]) => app === "www")[0], { kind: "host-ask", id: r.id, method: r.method, json: JSON.stringify(r.args) });
     if (r?.type !== "CLIENT_PLUGIN_REQUEST") return;
+    if (r.action === "host-answer") return parent.postMessage({ type: "STAND_IN_ANSWER", id: r.id, ok: r.ok, json: r.json }, "*");
     if (r.action === "open") {
         views.set(r.channel, r.view ?? "cli");
         say(r.channel, { kind: "state", state: { status: "live", reason: "", user: "alice", service: r.view ?? "cli", session: 1 } });
@@ -70,7 +73,7 @@ const exe =
     process.env.CHROME ??
     path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 const browser = await chromium.launch({ executablePath: exe, headless: true });
-const context = await browser.newContext({ viewport: { width: 1100, height: 640 } });
+const context = await browser.newContext({ viewport: { width: 1100, height: 640 }, acceptDownloads: true });
 const page = await context.newPage();
 const log = [];
 page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
@@ -165,6 +168,49 @@ await step("the window's size is the terminal's: narrower, and the view is told"
     await page.setViewportSize({ width: 700, height: 420 });
     await until((t) => t.split("\n")[0].length < 100 && t.includes("Your apps"), "the landing page at the new size");
     await page.screenshot({ path: `${shots}/page-small.png` });
+});
+
+await step("the user's files: the terminal's own question first, the browser's chooser on Enter, and bytes read by the number given", async () => {
+    await page.setViewportSize({ width: 1100, height: 640 });
+    await page.evaluate(() => {
+        window.__answers = {};
+        addEventListener("message", (e) => e.data?.type === "STAND_IN_ANSWER" && (window.__answers[e.data.id] = e.data));
+    });
+    const ask = (id, method, args) => page.evaluate((m) => document.querySelector("iframe").contentWindow.postMessage({ type: "STAND_IN_ASK", ...m }, "*"), { id, method, args });
+    const answer = async (id) => (await page.waitForFunction((n) => window.__answers[n], id, { timeout: 10000 })).jsonValue();
+    await ask(7, "pick_files", { app: "www", title: "Add files", multiple: true, folders: false });
+    const asked = await until("www asks for files of yours", "the terminal's own question");
+    check(asked.includes("clpsi asks, for the app www") && asked.includes("▶ 1. Choose files") && asked.includes("2. Choose nothing"), asked);
+    // A key that is not the question's goes to nobody; no chooser yet.
+    await page.keyboard.press("q");
+    check(!(await page.evaluate(() => (window.__rounds ?? []).length > 2)), "a key reached the view while the question was open");
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10000 }), page.keyboard.press("Enter")]);
+    check(chooser.isMultiple(), "the chooser takes one file only");
+    await chooser.setFiles([{ name: "a.txt", mimeType: "text/plain", buffer: Buffer.from("hello world") }, { name: "b.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 1, 2, 255]) }]);
+    const picked = await answer(7);
+    check(picked.ok && JSON.stringify(JSON.parse(picked.json)) === JSON.stringify([{ key: 1, name: "a.txt", path: "a.txt", size: 11 }, { key: 2, name: "b.bin", path: "b.bin", size: 4 }]), `chosen: ${picked.json}`);
+    await until((t) => !t.includes("asks for files of yours"), "the question gone");
+    await ask(8, "read_file", { key: 1, offset: 6, length: 100 });
+    check(JSON.parse((await answer(8)).json) === Buffer.from("world").toString("hex"), "the bytes read");
+    await ask(9, "read_file", { key: 3, offset: 0, length: 1 });
+    const none = await answer(9);
+    check(!none.ok && none.json === "no such file was chosen", `a number nobody was given: ${JSON.stringify(none)}`);
+    // Esc on the question: nothing is chosen, and no chooser was shown.
+    await ask(10, "pick_files", { app: "www", title: "Add files", multiple: false, folders: false });
+    await until("www asks for a file of yours", "the question for one file");
+    await page.keyboard.press("Escape");
+    const nothing = await answer(10);
+    check(nothing.ok && nothing.json === "[]", `nothing chosen: ${JSON.stringify(nothing)}`);
+    // A file to keep is saved by the browser when it is whole.
+    await ask(11, "save_file", { app: "www", name: "kept.txt" });
+    const kept = JSON.parse((await answer(11)).json)[0];
+    await ask(12, "write_file", { key: kept.key, offset: 0, bytes: Buffer.from("kept bytes").toString("hex") });
+    await answer(12);
+    const [download] = await Promise.all([page.waitForEvent("download", { timeout: 10000 }), ask(13, "finish_file", { key: kept.key })]);
+    check(download.suggestedFilename() === "kept.txt", `saved as ${download.suggestedFilename()}`);
+    const to = `${shots}/kept.txt`;
+    await download.saveAs(to);
+    check(fs.readFileSync(to, "utf8") === "kept bytes", "what was saved");
 });
 
 console.log(`\n${passed} passed, 0 failed`);
