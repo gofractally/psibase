@@ -95,6 +95,11 @@ pub struct ConfigRow {
     /// How many distinct services a transaction may call: the count is
     /// defined in doc/consensus/service-count.md.
     pub maxServicesPerTransaction: Option<u32>,
+    /// The fixed bytes billed for each stored row
+    /// (gofractally/psibase#2437); absent: 128. See [`ConfigRow::storage_cost`].
+    pub storageRowOverhead: Option<u32>,
+    /// The least a row's key and value are billed as; absent: 128.
+    pub storageMinObject: Option<u32>,
 }
 
 impl ConfigRow {
@@ -129,6 +134,27 @@ impl ConfigRow {
         } else {
             None
         }
+    }
+
+    pub const DEFAULT_STORAGE_ROW_OVERHEAD: u32 = 128;
+    pub const DEFAULT_STORAGE_MIN_OBJECT: u32 = 128;
+    /// The most either of the two may be; the node refuses a row above it.
+    pub const STORAGE_COST_CEILING: u32 = 65536;
+
+    pub fn row_overhead(&self) -> u32 {
+        self.storageRowOverhead.unwrap_or(Self::DEFAULT_STORAGE_ROW_OVERHEAD)
+    }
+
+    pub fn min_object(&self) -> u32 {
+        self.storageMinObject.unwrap_or(Self::DEFAULT_STORAGE_MIN_OBJECT)
+    }
+
+    /// What a stored row is billed as (gofractally/psibase#2437):
+    /// `storageRowOverhead + max(key + value, storageMinObject)`, where
+    /// `key_len` is that of the whole stored key, the node's prefix for the
+    /// service included. C++ `ConfigRow::storageCost`.
+    pub fn storage_cost(&self, key_len: u64, value_len: u64) -> u64 {
+        self.row_overhead() as u64 + (key_len + value_len).max(self.min_object() as u64)
     }
 
     pub fn call_depth_limit(&self) -> u32 {
@@ -1015,6 +1041,8 @@ impl Default for ConfigRow {
             maxHistoryEvents: 57344,
             maxCallDepth: None,
             maxServicesPerTransaction: None,
+            storageRowOverhead: None,
+            storageMinObject: None,
         }
     }
 }

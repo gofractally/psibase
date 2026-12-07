@@ -64,6 +64,85 @@ pub fn call_or_abort(action: &[u8], flags: u64) -> u32 {
     size
 }
 
+/// What an execution has written so far, in billed bytes
+/// (gofractally/psibase#2437): the node's counters, as
+/// [kv_get_storage_usage] reads them. All four start at zero with the
+/// execution and only grow. A row is billed as [crate::ConfigRow::storage_cost].
+///
+/// * objective (the service and native databases together): a new row adds
+///   its cost to `objectiveAdded`; a replaced row adds the difference of the
+///   two costs to `objectiveAdded` or to `objectiveRemoved`; a removed row
+///   adds its cost to `objectiveRemoved`.
+/// * write-only: every put adds its whole cost to `writeOnlyAdded` (bytes
+///   written, not a net); a remove adds nothing.
+///
+/// On the wire: 32 bytes, the four numbers in this order, little-endian.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[allow(non_snake_case)]
+pub struct StorageUsage {
+    pub objectiveAdded: u64,
+    pub objectiveRemoved: u64,
+    pub writeOnlyAdded: u64,
+    pub writeOnlyRemoved: u64,
+}
+
+impl StorageUsage {
+    pub const SIZE: usize = 32;
+
+    /// What was written since `earlier`, an earlier reading of the same
+    /// execution.
+    pub fn since(&self, earlier: &StorageUsage) -> StorageUsage {
+        StorageUsage {
+            objectiveAdded: self.objectiveAdded - earlier.objectiveAdded,
+            objectiveRemoved: self.objectiveRemoved - earlier.objectiveRemoved,
+            writeOnlyAdded: self.writeOnlyAdded - earlier.writeOnlyAdded,
+            writeOnlyRemoved: self.writeOnlyRemoved - earlier.writeOnlyRemoved,
+        }
+    }
+
+    /// The net change of objective state: added less removed.
+    pub fn objective_net(&self) -> i128 {
+        self.objectiveAdded as i128 - self.objectiveRemoved as i128
+    }
+
+    pub fn from_bytes(bytes: &[u8; Self::SIZE]) -> StorageUsage {
+        let u = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        StorageUsage {
+            objectiveAdded: u(0),
+            objectiveRemoved: u(8),
+            writeOnlyAdded: u(16),
+            writeOnlyRemoved: u(24),
+        }
+    }
+}
+
+/// What this execution has written so far (gofractally/psibase#2437).
+/// Privileged services only: the node aborts any other caller.
+pub fn kv_get_storage_usage() -> StorageUsage {
+    let mut bytes = [0u8; StorageUsage::SIZE];
+    unsafe {
+        let size = native_raw::kvGetStorageUsage();
+        if size as usize != StorageUsage::SIZE {
+            abort_message("kvGetStorageUsage: unexpected result size");
+        }
+        native_raw::getResult(bytes.as_mut_ptr(), size, 0);
+    }
+    StorageUsage::from_bytes(&bytes)
+}
+
 /// Get the most-recent result when the size is known in advance
 ///
 /// Other functions set the result.

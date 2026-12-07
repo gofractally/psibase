@@ -120,6 +120,18 @@ extern "C" {
     /// Remove a key-value pair if it exists
     pub fn kvRemove(db: KvHandle, key: *const u8, key_len: u32);
 
+    /// What this execution has written so far, in billed bytes
+    /// (gofractally/psibase#2437).
+    ///
+    /// Sets result to 32 bytes, four `u64` in little-endian: objectiveAdded,
+    /// objectiveRemoved, writeOnlyAdded, writeOnlyRemoved
+    /// ([crate::StorageUsage]), and returns the size. The counters count
+    /// every chargeable write of the execution, the caller's own included:
+    /// read twice and subtract. Privileged services only
+    /// ("kvGetStorageUsage requires privileges" otherwise). Use [getResult]
+    /// to get result.
+    pub fn kvGetStorageUsage() -> u32;
+
     /// Get a key-value pair, if any
     ///
     /// If key exists, then sets result to value and returns size. If key does not
