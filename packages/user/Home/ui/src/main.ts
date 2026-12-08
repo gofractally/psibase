@@ -9,14 +9,15 @@
 // the network's own rounds (the account module), made at the top.
 //
 // WHAT A FRAME MAY SAY, and all of it: its height, its route and title,
-// "open app X", "the person wants to sign in / switch / manage / sign
-// out", and who its own host says is signed in. A frame is known by THE
+// "open app X", "open this address in a tab of its own", "the person
+// wants to sign in / switch / manage / sign out", and who its own host
+// says is signed in. A frame is known by THE
 // WINDOW THIS PAGE CREATED and by the ORIGIN the browser reports for the
 // message, never by what the message says; a route is the app's own path
 // or nothing; a title is shown cut short. Everything else is ignored.
 import { account, withDockReturn } from "@psibase/common-lib/account";
 
-import { type Desk, type Side, SIDES, STORE_KEY, address, closed, deskOf, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
+import { type Desk, MAX_ROUTE, type Side, SIDES, STORE_KEY, address, closed, deskOf, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
 import "./dock.css";
 import { type One, oneSupervisor, startOne } from "./one";
 
@@ -72,6 +73,16 @@ const greeted = new Set<string>();
  * which no frame may show: the frame is then an empty box that says nothing, and this is how the dock knows.
  */
 const HELLO_WAIT_MS = 2500;
+
+/** A tab of its own for an ordinary web address; the new page gets no hold on this one. */
+const ownTab = (href: string) => {
+    try {
+        const to = new URL(href);
+        if (to.protocol === "https:" || to.protocol === location.protocol) window.open(to.href, "_blank", "noopener,noreferrer");
+    } catch {
+        // Not an address.
+    }
+};
 
 const appOf = (name: string) => apps.find((a) => a.app === name) ?? CANDIDATES.find((a) => a.app === name);
 
@@ -360,7 +371,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (!app || event.origin !== originOf(app, here)) return;
     // (The spike: what the app's page asks of the supervisor, carried on a channel opened as that app's view.)
     if (one?.from(app, event.data)) return;
-    const m = event.data as { dock?: unknown; type?: unknown; height?: unknown; path?: unknown; title?: unknown; how?: unknown; app?: unknown; want?: unknown; account?: unknown } | null;
+    const m = event.data as { dock?: unknown; type?: unknown; height?: unknown; path?: unknown; title?: unknown; how?: unknown; app?: unknown; want?: unknown; account?: unknown; href?: unknown } | null;
     if (!m || m.dock !== 1 || typeof m.type !== "string") return;
     switch (m.type) {
         case "hello":
@@ -395,8 +406,16 @@ window.addEventListener("message", (event: MessageEvent) => {
             return;
         }
         case "open-app":
-            // Only the app in front may bring another forward.
-            if (app === active && isApp(m.app) && apps.some((a) => a.app === m.app)) show(m.app, isRoute(m.path) ? m.path : undefined, true);
+            // Only the app in front may bring another forward. One that is not among the dock's apps (an
+            // account's own site, an app the dock does not list) has a tab of its own.
+            if (app !== active || !isApp(m.app)) return;
+            if (apps.some((a) => a.app === m.app)) show(m.app, isRoute(m.path) ? m.path : undefined, true);
+            else ownTab(`${originOf(m.app, here)}${isRoute(m.path) ? m.path : "/"}`);
+            return;
+        case "open-link":
+            // A link in the app in front that opens a tab of its own: the frame may open no window, so the dock
+            // does, for an ordinary web address, and the browser allows it only while the person's press is fresh.
+            if (app === active && typeof m.href === "string" && m.href.length <= MAX_ROUTE) ownTab(m.href);
             return;
         case "account":
             // The person pressed, in the app in front, for a round only a top-level page can make.
@@ -454,7 +473,7 @@ const start = (account_: string | null) => {
     if (!who) return;
     // The accounts the dock has been open as in this browser: asked for now, to be there when the sheet is opened.
     void account.accounts;
-    if (ONE) one ??= startOne(originOf("supervisor", here), (app, message) => frames.get(app)?.contentWindow?.postMessage(message, originOf(app, here)));
+    if (ONE) one ??= startOne(originOf("supervisor", here), (app, message) => frames.get(app)?.contentWindow?.postMessage(message, originOf(app, here)), () => who);
     const at = parse(location.pathname, location.search, location.hash);
     if (at) show(at.app, at.path, false);
     void readApps()

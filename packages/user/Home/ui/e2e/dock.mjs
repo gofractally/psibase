@@ -9,7 +9,8 @@
 //
 // Run from a directory that holds lib.mjs and node_modules/playwright-core.
 // APPS=<accounts, comma separated> names the apps opened (default: every
-// one the desktop shows). SHOTS=<dir>: where pictures go. Every step prints
+// one the desktop shows). ONE=1 runs it with the spike on: the dock's one
+// supervisor for every app. SHOTS=<dir>: where pictures go. Every step prints
 // "ok" or "FAIL"; the first failure ends the run. What it measured is
 // written to /tmp/home-dock/dock.json.
 import fs from "node:fs";
@@ -60,7 +61,13 @@ await step(p, `signing up at www as ${A}: its signed-in page links to the deskto
     await page.waitForSelector("#tiles a.tile", { timeout: T });
     out.tiles = await page.locator("#tiles a.tile").evaluateAll((l) => l.map((a) => a.dataset.open));
     await shot("1-desktop");
-    return `tiles: ${out.tiles.join(", ")}`;
+    // ONE=1: the spike, the dock's one supervisor for every app (kept in the dock's own storage from here on).
+    if (process.env.ONE === "1") {
+        await page.goto(`${HOME}/?one=1`);
+        await page.waitForFunction(() => window.__home?.oneSupervisor === true, null, { timeout: T });
+        await page.waitForSelector("#tiles a.tile", { timeout: T });
+    }
+    return `tiles: ${out.tiles.join(", ")}${process.env.ONE === "1" ? "; the dock's one supervisor is on" : ""}`;
 });
 
 const APPS = (process.env.APPS ?? out.tiles.join(",")).split(",").filter(Boolean);
@@ -137,6 +144,16 @@ if (APPS.includes("tokens")) {
         const row = f.locator('[data-testid="token-row"]', { hasText: "PSI" }).first();
         await row.waitFor({ timeout: T });
         await row.click();
+        // A link in the app that opens a tab of its own (the token's terms, on its issuer's site): the frame may
+        // open no window, so the dock opens it.
+        const terms = f.locator('a[target="_blank"][href*="/token/"]').first();
+        let tab = "no such link on this screen";
+        if (await terms.count()) {
+            const [opened] = await Promise.all([page.context().waitForEvent("page", { timeout: 15000 }), terms.click()]);
+            tab = new URL(opened.url() === "about:blank" ? await terms.getAttribute("href") : opened.url()).host;
+            check(new URL(page.url()).host === `home.${root}` && frameOf(page, "tokens") !== undefined, "the link took the dock or the frame away");
+            await opened.close();
+        }
         const claim = f.getByRole("button", { name: /Accept PSI's terms to claim/ }).first();
         await claim.waitFor({ timeout: T });
         await claim.click();
@@ -148,7 +165,7 @@ if (APPS.includes("tokens")) {
         const state = await dockState(page);
         out.walletRoute = state.routes.tokens;
         check((await address()) === `/@tokens${state.routes.tokens}`, `the address ${await address()} is not the wallet's route ${state.routes.tokens}`);
-        return `100.0000 PSI; the dock's address followed the wallet to ${await address()}`;
+        return `100.0000 PSI; the dock's address followed the wallet to ${await address()}; a link for a tab of its own was opened by the dock: ${tab}`;
     });
 
     await step(p, "Back, Forward, reload and a deep link: the address is the app's place, and the app goes where the address says", async () => {
@@ -176,6 +193,50 @@ if (APPS.includes("tokens")) {
         return `Back: ${before}; Forward and reload: ${deep}`;
     });
 }
+
+if (APPS.includes("ipfs"))
+    await step(p, "Files, inside the dock: a folder made (a signed transaction of the file store's own)", async () => {
+        await open("ipfs", A);
+        const f = frameOf(page, "ipfs");
+        await f.locator('[data-testid="new-folder"]').click();
+        await f.locator('[data-testid="name-field"]').fill("from-the-dock");
+        await f.locator('[data-testid="name-field"]').press("Enter");
+        await f.locator('[data-testid="file-row"][data-name="from-the-dock"]').waitFor({ state: "visible", timeout: T });
+        await shot("3-files-folder");
+        return "the folder from-the-dock is listed";
+    });
+
+if (APPS.includes("profiles"))
+    await step(p, "Profile, inside the dock: the display name saved (a signed transaction), and there after the frame loads again", async () => {
+        await open("profiles", A);
+        let f = frameOf(page, "profiles");
+        await f.waitForFunction(() => !document.getElementById("display-name").disabled, null, { timeout: T });
+        await f.locator("#display-name").fill("Set from the dock");
+        await f.locator("#save").click();
+        await f.waitForFunction(() => document.getElementById("save-status")?.textContent === "Saved", null, { timeout: T });
+        await page.reload();
+        const end = Date.now() + T;
+        for (;;) {
+            f = frameOf(page, "profiles");
+            if (f && (await f.evaluate(() => document.getElementById("display-name")?.value).catch(() => "")) === "Set from the dock") break;
+            if (Date.now() > end) throw new Error("the name is not there after a reload");
+            await page.waitForTimeout(200);
+        }
+        return "Saved; still there after a reload of the dock at /@profiles/";
+    });
+
+if (APPS.includes("contacts"))
+    await step(p, "Contacts, inside the dock: a contact added (kept on this device by the app's plugin)", async () => {
+        await open("contacts", A);
+        const f = frameOf(page, "contacts");
+        await f.locator('[data-testid="add"]').click();
+        await f.locator('[data-testid="add-form"] #account').fill("prod");
+        await f.locator('[data-testid="add-form"] #nickname').fill("The producer");
+        await f.locator('[data-testid="add-form"] button[type="submit"]').click();
+        const row = f.locator('[data-testid="contact-row"]').first();
+        await row.waitFor({ state: "visible", timeout: T });
+        return (await row.innerText()).replace(/\s+/g, " ").slice(0, 60);
+    });
 
 await step(p, "the dock on each side, and at a phone's width", async () => {
     await page.goto(`${HOME}/@${APPS.includes("ipfs") ? "ipfs" : APPS[0]}/`);
@@ -220,6 +281,11 @@ await step(p, "the dock on each side, and at a phone's width", async () => {
     check(await page.locator("#foot").isVisible(), "narrow: no bar along the bottom");
     await page.waitForTimeout(500);
     await shot("4-phone");
+    if (APPS.includes("tokens")) {
+        await page.click('#foot [data-open="tokens"]');
+        await page.waitForTimeout(1500);
+        await shot("4-phone-wallet");
+    }
     await page.click('#foot [data-do="drawer"]');
     await page.waitForTimeout(400);
     check(await page.locator("#dock .me").isVisible(), "narrow: the drawer does not open");

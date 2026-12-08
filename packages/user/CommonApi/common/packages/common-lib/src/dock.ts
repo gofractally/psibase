@@ -10,7 +10,9 @@
 //   (b) it hides the chrome the dock now provides (anything the page marks
 //       `data-dock-hide`: its own account menu, its link home);
 //   (c) it never navigates the top window, and what would have left the
-//       page for a round of signing in is asked of the dock instead.
+//       page is asked of the dock instead: a round of signing in, a link to
+//       another app (the dock shows that app), a link that opens a tab of
+//       its own (the dock opens it).
 //
 // WHEN A PAGE IS "IN THE DOCK", AND WHY A HOSTILE PARENT CANNOT MAKE IT SO.
 // Never because a message said so. Two things decide, both the browser's:
@@ -211,13 +213,16 @@ const enter = () => {
             } catch {
                 return;
             }
-            if (to.origin === window.location.origin) return;
+            // A link that opens a tab of its own: the frame may open no window (its sandbox), so the dock is asked
+            // to. It opens one only while the press that asked is fresh, as a browser does for any page.
+            const ownTab = link.target === "_blank";
+            if (to.origin === window.location.origin && !ownTab) return;
+            if (to.protocol !== "https:" && to.protocol !== "http:") return;
             const root = window.location.host.slice(window.location.host.indexOf(".") + 1);
-            if (to.protocol !== window.location.protocol || !to.host.endsWith(`.${root}`)) return;
-            const app = to.host.slice(0, to.host.length - root.length - 1);
-            if (app.includes(".")) return;
+            const app = to.protocol === window.location.protocol && to.host.endsWith(`.${root}`) ? to.host.slice(0, to.host.length - root.length - 1) : "";
             event.preventDefault();
-            post({ type: "open-app", app, path: `${to.pathname}${to.search}${to.hash}` });
+            if (app && !app.includes(".") && to.origin !== window.location.origin && !ownTab) post({ type: "open-app", app, path: `${to.pathname}${to.search}${to.hash}` });
+            else post({ type: "open-link", href: to.href });
         },
         true,
     );

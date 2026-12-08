@@ -67,8 +67,8 @@ body[data-width="wide"][data-side="top"] .me, body[data-width="wide"][data-side=
 #foot, #shade { display: none; }
 body[data-width="narrow"] { --thick: 62px; }
 body[data-width="narrow"] #dock { left: auto; right: 0; top: 0; bottom: 0; width: 250px; height: auto; flex-direction: column; align-items: stretch; padding: 14px; overflow-y: auto;
-    transform: translateX(100%); transition: transform .2s; box-shadow: -10px 0 40px rgba(0, 0, 0, .35); z-index: 40; }
-body[data-width="narrow"].drawer #dock { transform: none; }
+    transform: translateX(100%); transition: transform .2s; z-index: 40; }
+body[data-width="narrow"].drawer #dock { transform: none; box-shadow: -10px 0 40px rgba(0, 0, 0, .35); }
 body[data-width="narrow"] #dock .item, body[data-width="narrow"] #dock .me { flex-direction: row; gap: 12px; font-size: 15px; text-align: left; }
 body[data-width="narrow"] #dock .sep { height: 1px; width: auto; margin: 4px 0; }
 body[data-width="narrow"] #dock .item .x { display: block; top: 14px; right: 8px; }

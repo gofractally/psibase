@@ -18,8 +18,12 @@
 //     `<app>:<its own name>` so that no page can name another's.
 //   supervisor → app: `state`, `reply`, `event`, `network-name`, to the
 //     window of the app the channel was opened for, at that app's origin.
-// What a page asks of the frame itself (`session`, `accounts`, `sign-out`,
-// `switch-intent`) is not carried: in the dock those are the dock's.
+// What a page asks of the frame itself is not carried: in the dock the
+// account is the dock's. `session` and `accounts` the dock answers itself
+// (who it is signed in as: the one account for every app here), so that a
+// page with an account menu does not start the legacy supervisor to ask;
+// `sign-out` and `switch-intent` are not answered (the page's library asks
+// the dock for those rounds: common-lib account.ts).
 
 const REQUEST = "CLIENT_PLUGIN_REQUEST";
 const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
@@ -52,9 +56,9 @@ export interface One {
 
 /**
  * The one frame. `origin`: the supervisor's; `tell(app, message)`: posts to
- * the window of `app`, at that app's origin.
+ * the window of `app`, at that app's origin; `who()`: the dock's account.
  */
-export const startOne = (origin: string, tell: (app: string, message: object) => void): One => {
+export const startOne = (origin: string, tell: (app: string, message: object) => void, who: () => string | null): One => {
     const element = document.createElement("iframe");
     element.src = `${origin}/host.html`;
     element.hidden = true;
@@ -86,7 +90,14 @@ export const startOne = (origin: string, tell: (app: string, message: object) =>
         from(app, data) {
             const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown; method?: unknown; args?: unknown; as?: unknown } | null;
             if (!m || m.type !== REQUEST) return false;
-            if (typeof m.channel !== "string" || m.channel.length > 64 || typeof m.action !== "string" || !CARRIED.has(m.action)) return true;
+            if (typeof m.channel !== "string" || m.channel.length > 64 || typeof m.action !== "string") return true;
+            // The dock's own answers: who is signed in here, for every app.
+            if ((m.action === "session" || m.action === "accounts") && typeof m.id === "number") {
+                const user = who();
+                tell(app, { type: MESSAGE, channel: m.channel, payload: m.action === "session" ? { kind: "session", id: m.id, user, accounts: user ? [user] : [] } : { kind: "accounts", id: m.id, accounts: user ? [user] : [] } });
+                return true;
+            }
+            if (!CARRIED.has(m.action)) return true;
             const channel = `${app}:${m.channel}`;
             if (m.action === "open") {
                 if (channels.has(channel)) return true;

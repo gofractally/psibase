@@ -556,23 +556,23 @@ const connect = (): ClientPlugin => {
     // to its own frame of the supervisor's host on a channel opened as
     // this app's view (packages/user/Home/ui/src/one.ts). Whether the
     // parent is the dock is the browser's word (dock.ts); that the dock
-    // carries the channel is the dock's own, said from its origin. What a
-    // page asks of the frame itself (`session`, `accounts`, `sign-out`,
-    // `switch-intent`) is not carried: the dock answers for the account.
+    // carries the channel is the dock's own, said from its origin. Of what
+    // a page asks of the frame itself, the dock answers `session` and
+    // `accounts` (the dock's account: the one account for every app there);
+    // `sign-out` and `switch-intent` are the dock's own rounds.
     const dockTarget = async (): Promise<Target | undefined> => {
-        if (window.parent === window) return undefined;
         const hello = await dock.ready;
-        return hello?.supervisor ? { frame: window.parent, origin: dockOrigin(), answers: [] } : undefined;
+        return hello?.supervisor ? { frame: window.parent, origin: dockOrigin(), answers: ["session", "accounts"] } : undefined;
     };
+    /** The host-only frame; for a page inside another (and only then: a page of its own waits for nothing), the dock's first. */
+    const ownFrame = (): Promise<Target | undefined> => (window.parent === window ? hostOnlyFrame() : dockTarget().then((found) => found ?? hostOnlyFrame()));
 
     const usesLegacy = () =>
         supervisorInUse() || !!document.getElementById(SUPERVISOR_FRAME);
     const opened: Promise<void> = (
         usesLegacy()
             ? legacyFrame()
-            : dockTarget()
-                  .then((found) => found ?? hostOnlyFrame())
-                  .then((found) => found ?? legacyFrame())
+            : ownFrame().then((found) => found ?? legacyFrame())
     ).then((found) => {
         target = found;
         post({ action: "open" });
