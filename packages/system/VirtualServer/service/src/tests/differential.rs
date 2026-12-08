@@ -10,7 +10,7 @@
 //! transaction trace, every event.
 //!
 //! THE OLD SERVICE is not in the repository. It is this crate at commit
-//! 2e4c275d7, built by
+//! e3640381f, built by
 //! `tools/vserver-baseline.sh <build-dir>`, which prints the file's path;
 //! the test is given that path in the environment variable
 //! `VSERVER_BASELINE_WASM` and checks the file against `BASELINE_SHA256`
@@ -33,7 +33,7 @@
 //! two figures; no event is emitted for a disk movement, and the billing
 //! record carries the disk figures; the curve, the pool and the surge
 //! figures are one row; the block's start emits a UI event and keeps the
-//! open bars. The baseline is the service as that left it, 2e4c275d7.
+//! open bars. The baseline is the service as that left it, e3640381f.
 //!
 //! REPLACED ON PURPOSE for gofractally/psibase#2445 (the baseline was
 //! 8c472338a). #2445 changes what billing does to every transaction that
@@ -143,8 +143,8 @@ use psibase::{
 
 /// The commit the baseline is built from and the sha256 of the build
 /// (`tools/vserver-baseline.sh`).
-const BASELINE_COMMIT: &str = "2e4c275d7";
-const BASELINE_SHA256: &str = "4A1F7790D327B6B76D968F42913610B581168CFA8D7962136091CEF2B575AC50";
+const BASELINE_COMMIT: &str = "e3640381f";
+const BASELINE_SHA256: &str = "59D17DFBA50A5CF8FDCB7E88194049406C173A514014CE65AFA43523ED85F24C";
 
 /// The old service and the mock clock, or why the test cannot run.
 fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
