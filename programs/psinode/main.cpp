@@ -2163,6 +2163,10 @@ void run(const std::string&              db_path,
        [&chainContext, &node]
        { boost::asio::post(chainContext, [&node] { node.retry_deferred_transactions(); }); });
    auto clearCompilesFinished = psibase::finally{[&wasmCache] { wasmCache.onCompilesFinished({}); }};
+   // The node makes each block's state delta, names it in the next header
+   // and refuses a block whose header names another
+   // (doc/consensus/state-deltas.md)
+   node.chain().stateDeltas = true;
    node.chain().setProofWatchdogLimit(std::chrono::milliseconds(proof_timeout_ms));
    // What this node's producers have voted for and signed. It is not chain
    // state (it is not in the state checksum or in a snapshot, and a fork
