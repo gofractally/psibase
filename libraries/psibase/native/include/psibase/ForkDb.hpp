@@ -690,7 +690,7 @@ namespace psibase
          auto     blockNumKey = psio::encode(psio::key{}, info.header.blockNum);
          Database database(systemContext->sharedDatabase, revision);
          auto     session = database.startWrite(writer);
-         database.kvPutRaw(DbId::blockLog, blockNumKey, psio::to_pssz(block->block().unpack()));
+         database.kvPutRaw(DbId::blockLog, blockNumKey, toStored(block->block().unpack()));
          if (!block->signature().empty())
          {
             database.kvPutRaw(DbId::blockProof, blockNumKey,
@@ -1007,7 +1007,7 @@ namespace psibase
             Database db{systemContext->sharedDatabase, head->revision};
             auto     session  = db.startRead();
             auto     blockNum = getBlockNum(id);
-            if (auto block = db.kvGet<Block>(DbId::blockLog, blockNum))
+            if (auto block = db.getBlock(blockNum))
             {
                if (BlockInfo{*block}.blockId == id)
                {
@@ -1031,13 +1031,14 @@ namespace psibase
          {
             Database db{systemContext->sharedDatabase, head->revision};
             auto     session = db.startRead();
-            if (auto next = db.kvGet<Block>(DbId::blockLog, num + 1))
+            // The headers only: nothing of a row is inflated
+            if (auto next = db.getBlockHeader(num + 1))
             {
-               return next->header.previous;
+               return next->previous;
             }
-            else if (auto block = db.kvGet<Block>(DbId::blockLog, num))
+            else if (auto header = db.getBlockHeader(num))
             {
-               return BlockInfo{*block}.blockId;
+               return BlockInfo{*header}.blockId;
             }
             else
             {
@@ -1057,7 +1058,7 @@ namespace psibase
          {
             Database db{systemContext->sharedDatabase, head->revision};
             auto     session = db.startRead();
-            if (auto block = db.kvGet<Block>(DbId::blockLog, num))
+            if (auto block = db.getBlock(num))
             {
                auto proof = db.kvGet<std::vector<char>>(DbId::blockProof, num);
                auto id    = BlockInfo{*block}.blockId;
@@ -2947,7 +2948,7 @@ namespace psibase
                }
 
                // load block
-               auto block = db.kvGet<Block>(DbId::blockLog, info.header.blockNum);
+               auto block = db.getBlock(info.header.blockNum);
                if (!block)
                {
                   break;
