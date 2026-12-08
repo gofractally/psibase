@@ -1321,8 +1321,8 @@ export class Supervisor implements AppInterface {
                 // (`view`) is taken only when the origin recorded just now is the terminal page's; then the
                 // check is made for that app with the terminal page as the session (consent.ts, `shell`).
                 // From any other origin a transaction that names a view is refused.
-                const { SHELL_APP } = await import("./host/shell");
-                if (transaction.view !== undefined && originApp !== SHELL_APP)
+                const { isShell } = await import("./host/shell");
+                if (transaction.view !== undefined && !isShell(originApp))
                     throw new Error("host: only the network's terminal page speaks for an app it names");
                 const shell = transaction.view !== undefined ? originApp : undefined;
                 const app = transaction.view ?? originApp;

@@ -457,6 +457,9 @@ namespace SystemService
       constexpr std::string_view switchPage     = "/switch.html";
       constexpr std::string_view switchByVisitor = "psibase-visitor";
       constexpr std::string_view vaultOwnFrame = "/frame.html";
+      // The dock's account (packages/user/Home): the same name as
+      // common-lib's `DOCK_APP` (dock.ts).
+      constexpr std::string_view dockApp = "home";
 
       // True for a top-level page load, where a redirect is the right answer.
       bool isNavigation(const HttpRequest& req)
@@ -714,7 +717,28 @@ namespace SystemService
                               (req.method == "GET" || req.method == "HEAD") &&
                               (req.path() == vaultFrame || req.path() == vaultOwnFrame) && dest &&
                               *dest == "iframe";
-            if (!topLevel && !enterFrame)
+            // AND THE DOCK (`home`, packages/user/Home; gofractally/psibase#2444,
+            // an experiment): the network's own page that shows each app's
+            // page in a frame beside itself. It asks an app's host for ONE
+            // thing: the document of that frame (a GET navigation whose
+            // destination is a frame). Why that does not weaken the rule:
+            // the rule keeps one app's page from reading or changing what
+            // the visitor has at another app's host with that host's
+            // session. The page that asks for a frame's document cannot
+            // read the answer (the frame is another origin's), a GET
+            // navigation changes nothing (a link from `www` to an app is
+            // the same request and has always been let through), and
+            // whether the browser then draws the document is the app's
+            // own word (`frame-ancestors` in its policy). Everything the
+            // framed page goes on to ask is asked by the app's own page of
+            // its own host. Only a page of the dock's host: a frame's
+            // document asked for by any other app's page is refused as
+            // before, whatever the app's policy says. (The dock's page
+            // sends a Referer for this reason: without one the source is
+            // not known, and the request is refused.)
+            bool dockFrame = iequal(cross.from, dockApp) && isNavigation(req) && dest &&
+                             *dest == "iframe";
+            if (!topLevel && !enterFrame && !dockFrame)
             {
                std::string_view msg =
                    R"({"error":"a page may not ask another app's host; use /proxy/<service>/ on its own host"})";

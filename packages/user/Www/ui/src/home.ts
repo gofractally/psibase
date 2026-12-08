@@ -9,7 +9,7 @@
 // once per block. The page's first paint waits for none of this: the
 // scripts are modules, run once the document has been read.
 import type { LiveApp, LiveFeed, LiveNotice } from "@psibase/common-lib";
-import { account } from "@psibase/common-lib/account";
+import { DOCK_APP, account } from "@psibase/common-lib/account";
 
 import { type AppsPlugin, showApps } from "./apps";
 
@@ -896,9 +896,27 @@ let connected = false;
  * the node has said someone is signed in: the supervisor's frame sends a
  * visitor to sign in, so it is never made for one.
  */
+/**
+ * The way to the dock (gofractally/psibase#2444, an experiment), for someone signed in, on a network that has it:
+ * asked of this page's own service (`installed`: the dock's site has a front page). No dock: no link.
+ */
+const showDesktopLink = () => {
+    const link = document.getElementById("desktop-link") as HTMLAnchorElement | null;
+    if (!link) return;
+    void fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `query { dock: installed(account: "${DOCK_APP}") }` })
+        .then((reply) => reply.json())
+        .then((answer: { data?: { dock?: unknown } }) => {
+            if (answer.data?.dock !== true) return;
+            link.href = account.links.desktop();
+            link.hidden = false;
+        })
+        .catch(() => undefined);
+};
+
 export const connect = () => {
     if (connected) return;
     connected = true;
+    showDesktopLink();
     setTimeout(() => {
         slow = true;
         renderStatus();

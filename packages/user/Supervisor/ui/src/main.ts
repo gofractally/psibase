@@ -22,7 +22,7 @@ import { registerLiveApps } from "./live/feed";
 import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
 import { ENTERED, answerEntered, enteredMessage, handToVault } from "./entered-message";
-import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
+import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { chainMoved } from "./plugin/plugin-host";
 import { signedButApart } from "./signed-mark";
 import { Supervisor } from "./supervisor";
@@ -55,8 +55,10 @@ const shouldHandleMessage = (message: MessageEvent) => {
     // app on an https network.
     const isSameRootHostname = ofThisNetwork(message.origin);
 
+    // (Or the dock's page is the top window and this frame's page is the app it shows: host/origin.ts `underDock`,
+    // which says why the rule is there and why that is admitted.)
     const shouldRespond =
-        (fromTop || isEmbedded) && fromParent && isSameRootHostname;
+        (fromTop || isEmbedded || underDock()) && fromParent && isSameRootHostname;
     if (!shouldRespond) {
         console.error("Supervisor rejected postMessage()");
     }

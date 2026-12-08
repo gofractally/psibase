@@ -1257,6 +1257,23 @@ psibase_package(
     DEPENDS ${Cli_js_DEP} ClientPlugins ${CLI_HOST_FILE}
 )
 
+# The dock, served at home.<root> (gofractally/psibase#2444, an experiment):
+# one top-level page that carries the account and the apps and runs each
+# app's page in a frame. Static files only. Development networks only
+# (DevDefault): the name is provisional, and an app's page may be framed by
+# this host only where the app's own content policy names it.
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/Home.psi
+    NAME Home
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "The dock: your account and your apps on one page, each app in a frame"
+    SERVICE home
+        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/ui/dist/*  /
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/postinstall.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)"
+    DEPENDS ${Home_js_DEP}
+)
+
 # The key vault, served at vault.<root> (gofractally/psibase#2334): the
 # passkey and every private key live on this origin, apart from Supervisor.
 # Static files only; apps reach it through host:vault and Supervisor.
@@ -1825,7 +1842,7 @@ psibase_package(
     # Contacts, Profiles.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Genesis
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis
 )
 
 psibase_package(
@@ -1915,7 +1932,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Cli Vault BtcWallet Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Cli Home Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -1960,6 +1977,7 @@ install(
           ${SERVICE_DIR}/HttpServer.psi
           ${SERVICE_DIR}/Www.psi
           ${SERVICE_DIR}/Cli.psi
+          ${SERVICE_DIR}/Home.psi
           ${SERVICE_DIR}/Vault.psi
           ${SERVICE_DIR}/BtcWallet.psi
           ${SERVICE_DIR}/Identity.psi

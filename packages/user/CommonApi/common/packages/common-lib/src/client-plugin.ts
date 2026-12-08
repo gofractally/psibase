@@ -177,6 +177,7 @@ import {
     isClientHostReady,
     isClientPluginMessage,
 } from "./messaging/client-plugin";
+import { dock, dockOrigin } from "./dock";
 import { siblingUrl } from "./rpc";
 import { getSupervisor, supervisorInUse } from "./supervisor";
 
@@ -549,12 +550,29 @@ const connect = (): ClientPlugin => {
             else document.addEventListener("DOMContentLoaded", add);
         });
 
+    // A SPIKE (gofractally/psibase#2444): IN THE DOCK, WHERE THE DOCK SAYS IT
+    // HOLDS THE ONE SUPERVISOR FOR EVERY APP, this page makes no frame of
+    // its own: its requests go to its parent, the dock, which carries them
+    // to its own frame of the supervisor's host on a channel opened as
+    // this app's view (packages/user/Home/ui/src/one.ts). Whether the
+    // parent is the dock is the browser's word (dock.ts); that the dock
+    // carries the channel is the dock's own, said from its origin. What a
+    // page asks of the frame itself (`session`, `accounts`, `sign-out`,
+    // `switch-intent`) is not carried: the dock answers for the account.
+    const dockTarget = async (): Promise<Target | undefined> => {
+        if (window.parent === window) return undefined;
+        const hello = await dock.ready;
+        return hello?.supervisor ? { frame: window.parent, origin: dockOrigin(), answers: [] } : undefined;
+    };
+
     const usesLegacy = () =>
         supervisorInUse() || !!document.getElementById(SUPERVISOR_FRAME);
     const opened: Promise<void> = (
         usesLegacy()
             ? legacyFrame()
-            : hostOnlyFrame().then((found) => found ?? legacyFrame())
+            : dockTarget()
+                  .then((found) => found ?? hostOnlyFrame())
+                  .then((found) => found ?? legacyFrame())
     ).then((found) => {
         target = found;
         post({ action: "open" });
