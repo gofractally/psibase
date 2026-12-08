@@ -408,8 +408,9 @@ class TestUiEvents(unittest.TestCase):
     async def test_first_subscriber_reads_again_once(self, cluster):
         # With no socket subscribed the node does not write UI events at
         # all. The first socket to subscribe while a block that has already
-        # emitted some is being built cannot be given that block: it is
-        # sent nothing of it and, when the block ends, ONE EventsReset(that
+        # emitted some is being built cannot be given that block whole: it
+        # is sent what the block emits from then on (gofractally/psibase#2451;
+        # nothing here does) and, when the block ends, ONE EventsReset(that
         # block). From the next block on it is sent everything, exactly.
         # History events are always written (the indexer reads them), so a
         # block with only those is whole and brings no reset.
@@ -455,7 +456,8 @@ class TestUiEvents(unittest.TestCase):
         reset = None
         for n in range(8):
             after, messages = await attempt(n, 'pub', {'bit': 0, 'text': 'unseen %d' % n})
-            # Nothing of the incomplete block, and at most one message: the reset
+            # Nothing of what the incomplete block emitted before, and at
+            # most one message: the reset
             self.assertLessEqual(len(messages), 1, messages)
             for kind, block, _ in messages:
                 self.assertEqual((kind, block), (RESET, after + 1))
