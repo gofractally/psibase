@@ -646,7 +646,8 @@ mod service {
     /// What one transaction cost `account`, kept for an account that asked
     /// for it ([`super::BILLING_HISTORY`]): the same figures as the UI
     /// event ([`super::Billed`]). `disk_moved` is 1 when the transaction
-    /// did anything to the account's disk; `disk` says what
+    /// wrote or removed any billed byte, or reserved, gave back or
+    /// redeemed; `disk` says what
     /// ([`super::DiskRecord`]). Of one size.
     #[event(history)]
     fn billed(

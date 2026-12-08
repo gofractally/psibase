@@ -188,7 +188,8 @@ impl BilledEvent {
         self.disk_cost.to_string()
     }
 
-    /// Whether it did anything to the account's disk.
+    /// Whether it wrote or removed any billed byte (also when it removed
+    /// as many as it wrote), or reserved, gave back or redeemed.
     pub async fn disk_moved(&self) -> bool {
         self.disk_moved != 0
     }
