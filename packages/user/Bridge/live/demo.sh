@@ -21,6 +21,9 @@
 #   ALICE, BOB  the account on A and the account on B (default alice, bob; made if missing)
 #   WAIT        seconds to wait for anything the chains must come to show (default 300)
 #
+# Before anything that could change a chain's consensus, and after it, the
+# script waits for the change of consensus to end.
+#
 # Every step waits on what a chain's public queries show, never on a
 # push's exit alone.
 set -uo pipefail
@@ -37,7 +40,9 @@ export RELAY_CARRIER_CA=${RELAY_CARRIER_CA:-$CA}
 say() { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
 missing() { printf '\nCANNOT RUN: %s\n' "$*" >&2; exit 2; }
-failed() { printf '\nFAILED: %s\n' "$*" >&2; exit 1; }
+# (From inside a $(...) too: the whole run stops, not only that part.)
+trap 'exit 1' TERM
+failed() { printf '\nFAILED: %s\n' "$*" >&2; [ "$BASH_SUBSHELL" -gt 0 ] && kill -TERM $$; exit 1; }
 
 # The host of a service on a chain: https://chaina.lvh.me:8823 -> https://bridge.chaina.lvh.me:8823
 host() { printf '%s' "$1" | sed -E "s#^(https?://)#\\1$2.#"; }
@@ -46,8 +51,12 @@ curl_() { if [ -f "$CA" ]; then curl -sS --max-time 20 --cacert "$CA" "$@"; else
 query() {
     curl_ -H 'Content-Type: application/graphql' --data "query { $3 }" "$(host "$1" "$2")/graphql" 2>/dev/null | jq -c '.data // empty' 2>/dev/null
 }
-# push <chain> <actions as JSON>: what the tool printed, and its exit.
-push() { "$PSIBASE" push -a "$1/" - <<<"$2" 2>&1; }
+# What a push printed is looked at for the one refusal that must stop the run.
+stop_on() {
+    case "$1" in *"Missing required code"*) failed "a chain refused a block with 'Missing required code'. Nothing more is sent: report this as it is. What the tool printed: $1" ;; esac
+}
+# push <chain> <actions as JSON>: what the tool printed.
+push() { local out; out=$("$PSIBASE" push -a "$1/" - <<<"$2" 2>&1); stop_on "$out"; printf '%s\n' "$out"; }
 # wait_for <what, for the reader> <command that prints "yes" when it is so>
 wait_for() {
     local what=$1 until=$((SECONDS + WAIT)); shift
@@ -55,6 +64,21 @@ wait_for() {
         [ $SECONDS -lt $until ] || return 1
         sleep 2
     done
+}
+
+# A CHANGE OF CONSENSUS MUST HAVE ENDED before the next step that could
+# begin one (a staged transaction, a package with a verify service).
+# `producers` shows the block a pending change began at; none: no change
+# is pending.
+consensus_state() {
+    local answer
+    answer=$(query "$1" producers 'jointStart')
+    [ -n "$answer" ] || { echo unknown; return; }
+    [ "$(jq -r '.jointStart' <<< "$answer")" = null ] && echo yes || echo no
+}
+settled() { # chain, name
+    [ "$(consensus_state "$1")" != unknown ] || missing "chain $2 does not answer the producers query 'jointStart', so it cannot be told whether a change of consensus is still pending there; nothing that could begin another is sent"
+    wait_for "the change of consensus to end" consensus_state "$1" || missing "a change of consensus is still pending on chain $2 after $WAIT s: wait for it to end and run again"
 }
 
 # ---- what a chain shows ----
@@ -109,13 +133,21 @@ endorse() { # chain, name, the other chain's id
     channel=$(query "$1" relay 'chains { channel chain }' | jq -r --arg c "$3" '[.chains[] | select(.chain == $c)][0].channel // empty')
     [ -n "$channel" ] || missing "chain $2 holds no channel for the other chain: register it first (the carrier's --register)"
     [ "${ENDORSE:-}" = 1 ] || missing "chain $2's producers have not endorsed a channel for the other chain, and bridge uses no other. Run with ENDORSE=1, or: $PSIBASE push -a $1/ --proposer prod - <<< '[{\"sender\":\"producers+3\",\"service\":\"relay\",\"method\":\"endorse\",\"data\":{\"channel\":\"$channel\"}}]'"
+    settled "$1" "$2"
     say "chain $2: proposing that its producers endorse channel $channel"
-    "$PSIBASE" push -a "$1/" --proposer prod - <<< "[{\"sender\":\"producers+3\",\"service\":\"relay\",\"method\":\"endorse\",\"data\":{\"channel\":\"$channel\"}}]" 2>&1 | tail -2
+    local out
+    out=$("$PSIBASE" push -a "$1/" --proposer prod - <<< "[{\"sender\":\"producers+3\",\"service\":\"relay\",\"method\":\"endorse\",\"data\":{\"channel\":\"$channel\"}}]" 2>&1)
+    stop_on "$out"
+    tail -2 <<< "$out"
     has() { [ -n "$(endorsed "$1" "$2")" ] && echo yes || echo no; }
     wait_for "the endorsement" has "$1" "$3" || missing "chain $2 still shows no endorsed channel after $WAIT s: the proposal was not accepted by its producers"
 }
+settled "$A" A
+settled "$B" B
 endorse "$A" A "$ID_B"
 endorse "$B" B "$ID_A"
+settled "$A" A
+settled "$B" B
 CH_AB=$(endorsed "$A" "$ID_B")   # on A, for messages from B
 CH_BA=$(endorsed "$B" "$ID_A")   # on B, for messages from A
 say "chain A accepts chain B's messages on channel $CH_AB"
