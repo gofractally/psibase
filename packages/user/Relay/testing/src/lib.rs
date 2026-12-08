@@ -134,14 +134,27 @@ impl TestChain {
         merkle::Wrapper::push_from(&this.chain, merkle::SERVICE).setRange(RANGE).get().unwrap();
         // Every chain begins crash-tolerant. A chain is proven to another
         // only under BFT: one producer suffices.
+        // One change of consensus at a time: whatever the boot announced
+        // has ended before the next is asked for.
+        this.settle();
         let bft = ConsensusData::BftConsensus(BftConsensus { producers: vec![Producer { name: PRODUCER, auth: this.key.claim(), finality: None }] });
         producers::Wrapper::push_from(&this.chain, producers::SERVICE).setConsensus(bft).get().unwrap();
-        for _ in 0..3 {
-            this.chain.start_block();
-        }
+        this.settle();
         let consensus = this.status().consensus;
         assert!(consensus.next.is_none() && matches!(consensus.current.data, ConsensusData::BftConsensus(_)), "the chain did not settle on BFT");
         this
+    }
+
+    /// Finishes blocks until no change of consensus is pending.
+    pub fn settle(&self) {
+        for _ in 0..20 {
+            self.chain.start_block();
+            if self.status().consensus.next.is_none() {
+                self.chain.start_block();
+                return;
+            }
+        }
+        panic!("a change of consensus did not end in 20 blocks");
     }
 
     pub fn status(&self) -> StatusRow {

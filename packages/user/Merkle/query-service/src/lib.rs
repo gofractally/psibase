@@ -256,6 +256,12 @@ pub struct Identity {
     pub irreversible: u32,
     /// The range length: a checkpoint block is a multiple of it.
     pub range: u32,
+    /// A change of the producers, of a verify service or of the proof
+    /// configuration has been announced and has not ended.
+    pub change_pending: bool,
+    /// The consensus now in office is BFT: only then can a block be
+    /// proven final to another chain.
+    pub bft: bool,
 }
 
 fn status() -> Result<StatusRow, String> {
@@ -280,6 +286,8 @@ pub fn identity() -> Result<Identity, String> {
         head: head.as_ref().map_or(0, |head| head.blockNum),
         irreversible: head.as_ref().map_or(0, |head| head.commitNum),
         range: range_length_now(),
+        change_pending: status.consensus.next.is_some(),
+        bft: matches!(status.consensus.current.data, psibase::ConsensusData::BftConsensus(_)),
     })
 }
 

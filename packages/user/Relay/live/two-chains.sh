@@ -76,12 +76,28 @@ boot() { # name host port
     curl -sS --unix-socket "$dir/socket" "http://x-admin.$host/native/admin/keys" > "$dir/keys.json"
     local claim
     claim=$(python3 -c "import json,sys;k=json.load(open('$dir/keys.json'))[0];print(json.dumps({'service':k['service'],'rawData':k['rawData']}))")
+    # ONE CHANGE OF CONSENSUS AT A TIME: wait until none is pending before
+    # asking for the next (asked of the chain, not slept).
+    settled() { # what: waits until merkle+1 says no change is pending (and, with "bft", that the consensus is BFT)
+        local want=${1:-} reply
+        for _ in $(seq 1 120); do
+            reply=$(curl -sS --unix-socket "$dir/socket" "http://merkle.$host/graphql" -H 'Content-Type: application/graphql' -d 'query { identity { changePending bft } }' 2>/dev/null || true)
+            if echo "$reply" | grep -q '"changePending":false'; then
+                [ "$want" != bft ] && return 0
+                echo "$reply" | grep -q '"bft":true' && return 0
+            fi
+            sleep 1
+        done
+        echo "chain $name: a change of consensus did not end; see $dir/node.log" >&2; return 1
+    }
+    settled
     # The range length, then BFT with the one producer. Each is an act of an
     # account of the chain's own, proposed by the producer.
     echo "[{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
         P push $api --proposer prod - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
     echo "[{\"sender\":\"producers\",\"service\":\"producers\",\"method\":\"setConsensus\",\"data\":{\"consensus\":{\"BftConsensus\":{\"producers\":[{\"name\":\"prod\",\"auth\":$claim}]}}}}]" |
         P push $api --proposer prod - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
+    settled bft
     # An account that carries and sends: it accepts any sender, and signs nothing.
     P create $api -i carrier > "$dir/carrier.log" 2>&1 || { echo "creating the account carrier on chain $name failed; see $dir/carrier.log" >&2; }
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
