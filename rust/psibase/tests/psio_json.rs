@@ -444,8 +444,14 @@ fn package_files() {
     assert!(reread::<psibase::PrettyAction>(r#"{"sender":"Tokens","service":"tokens","method":"init"}"#)
         .starts_with("error: "));
     // The install manifest: services by account, an object.
-    let manifest = r#"{"services":{"tokens":{"flags":[],"server":"r-tokens","schema":null}},"data":[{"account":"tokens","filename":"/index.html"}]}"#;
+    // `files` (what the package put in Files) is optional: absent it is
+    // written `null`, as every absent optional is (`schema`, above), and a
+    // manifest written before the field was there is read as having none.
+    let manifest = r#"{"services":{"tokens":{"flags":[],"server":"r-tokens","schema":null}},"data":[{"account":"tokens","filename":"/index.html"}],"files":null}"#;
     assert_eq!(reread::<psibase::PackageManifest>(manifest), manifest);
+    assert_eq!(reread::<psibase::PackageManifest>(&manifest.replace(r#","files":null"#, "")), manifest);
+    let in_files = r#"{"services":{},"data":[],"files":[{"account":"tokens","filename":"/index.html"}]}"#;
+    assert_eq!(reread::<psibase::PackageManifest>(in_files), in_files);
 }
 
 // ── IP addresses and socket endpoints ───────────────────────────────────────
