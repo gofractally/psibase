@@ -510,6 +510,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bridge-core"
+version = "0.29.0"
+dependencies = [
+ "psio",
+ "tokens-core",
+]
+
+[[package]]
 name = "brotli"
 version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
