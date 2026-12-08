@@ -273,4 +273,43 @@ namespace psibase
    };
    inline constexpr std::string_view sendFileHeader = "X-Psibase-Send-File";
    inline constexpr std::uint32_t    sendFileFlag   = 1;
+
+   /// One row of an HttpRows reply.
+   struct HttpRow
+   {
+      /// The database the row is in, as the number of its DbId. A node
+      /// sends rows of `service` and `writeOnly`.
+      std::uint32_t db = 0;
+      /// The whole key of the row in that database: a handle's prefix
+      /// followed by the key passed with it.
+      std::vector<char> key;
+      PSIO_REFLECT(HttpRow, db, key)
+   };
+
+   /// A reply whose body is the values of rows, one after the other
+   /// (gofractally/psibase#2431): a file kept as chunks.
+   ///
+   /// A query service does not build such a body. It answers with status
+   /// 200, the content type and headers of the whole file, the header
+   /// `sendRowsHeader` with the value `1`, and this record, packed, as the
+   /// body. The node sends the headers and then the rows' values as fast as
+   /// the client takes them, a row at a time. It answers `Range`,
+   /// `If-Range`, `If-None-Match` (against the reply's `ETag`) and `HEAD`
+   /// itself.
+   ///
+   /// The rows must be ones whose value never changes while the key exists
+   /// (content named by its hash): the node reads each when it is about to
+   /// send it, at the state published then.
+   struct HttpRows
+   {
+      /// The bytes of the whole body.
+      std::uint64_t size = 0;
+      /// Every row but the last holds exactly this many bytes; the last
+      /// holds the rest (at least one byte).
+      std::uint64_t rowSize = 0;
+      /// The rows, in order: `ceil(size / rowSize)` of them.
+      std::vector<HttpRow> rows;
+      PSIO_REFLECT(HttpRows, size, rowSize, rows)
+   };
+   inline constexpr std::string_view sendRowsHeader = "X-Psibase-Send-Rows";
 }  // namespace psibase

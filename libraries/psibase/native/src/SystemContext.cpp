@@ -118,6 +118,22 @@ namespace psibase
       return sharedDb.headBlockNum();
    }
 
+   std::optional<std::vector<char>> SharedState::readRow(DbId                  dbId,
+                                                         std::span<const char> key) const
+   {
+      auto sharedDb = [&]
+      {
+         std::lock_guard<std::mutex> lock{impl->mutex};
+         return impl->db;
+      }();
+      auto     head = sharedDb.getHead();
+      Database db{std::move(sharedDb), std::move(head)};
+      auto     session = db.startRead();
+      if (auto value = db.kvGetRaw(dbId, key))
+         return std::vector<char>(value->begin(), value->end());
+      return std::nullopt;
+   }
+
    bool SharedState::needGenesis() const
    {
       auto sharedDb = [&]
