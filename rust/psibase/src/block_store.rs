@@ -1,0 +1,384 @@
+//! The form a block has in the block log (`DbId::BlockLog`, key the block
+//! number): doc/consensus/block-sections.md, section 11.
+//!
+//! It is not consensus (ids, hashes and signatures are over the block's
+//! bytes as section 1 of that file defines them), but it is a format: both
+//! nodes write it and every reader of the block log reads it, services
+//! among them. This is the one pair of functions for it, [`to_stored`] and
+//! [`from_stored`], and [`stored_header`] for a reader that wants the
+//! header only and so decompresses nothing.
+//!
+//! ```text
+//! 01                                  the form
+//! le32(n) header                      the PSSZ of the BlockHeader, n bytes
+//! proofHash                           32 bytes
+//! part: transactions                  the PSSZ of vector<nested<Transaction>>
+//! part: subjectiveData                the PSSZ of vector<vector<bytes>>
+//! part: proofs                        the PSSZ of vector<vector<bytes>>
+//!
+//! part = 00                           absent (the proofs only)
+//!      | 01 le32(n) bytes             as it is, n bytes
+//!      | 02 le32(n) le32(m) bytes     deflate (RFC 1951): n bytes when inflated, m bytes here
+//! ```
+
+use crate::{Block, BlockHeader, Checksum256};
+
+/// The first byte of a stored block.
+pub const STORED_BLOCK_FORM: u8 = 1;
+/// The part is not there (the proofs section of a block without it).
+pub const PART_ABSENT: u8 = 0;
+/// The part's bytes, as they are.
+pub const PART_PLAIN: u8 = 1;
+/// The part's bytes as a raw deflate stream (RFC 1951: no zlib or gzip
+/// wrapper, no checksum).
+pub const PART_DEFLATE: u8 = 2;
+
+/// The deflate level this library writes with. It is not in the row: a
+/// reader inflates whatever wrote it.
+pub const STORED_BLOCK_LEVEL: u32 = 3;
+
+/// What is said of a row of the block log that is not a stored block.
+/// One text for every way of being wrong, with the way after it.
+pub const NOT_A_STORED_BLOCK: &str = "block log row is not a stored block";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredBlockError(pub &'static str);
+
+impl std::fmt::Display for StoredBlockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{NOT_A_STORED_BLOCK}: {}", self.0)
+    }
+}
+
+impl std::error::Error for StoredBlockError {}
+
+fn compress(bytes: &[u8], level: u32) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::with_capacity(bytes.len() / 4 + 64), flate2::Compression::new(level));
+    encoder.write_all(bytes).expect("writing to memory");
+    encoder.finish().expect("writing to memory")
+}
+
+/// Exactly `n` bytes, or nothing: the stream must end where the part
+/// ends, and must not hold more than it said.
+fn decompress(bytes: &[u8], n: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    // (What it said is not believed before the bytes are there.)
+    let mut out = Vec::with_capacity(n.min(bytes.len().saturating_mul(64)));
+    let mut decoder = flate2::read::DeflateDecoder::new(bytes);
+    // One byte more than it said would show that it holds more.
+    (&mut decoder).take(n as u64 + 1).read_to_end(&mut out).ok()?;
+    (out.len() == n && decoder.total_in() == bytes.len() as u64).then_some(out)
+}
+
+fn le32(n: usize) -> [u8; 4] {
+    u32::try_from(n).expect("a part of a block is shorter than 4 GiB").to_le_bytes()
+}
+
+fn put_part(out: &mut Vec<u8>, bytes: &[u8], level: Option<u32>) {
+    if let Some(level) = level {
+        // Nothing of so few bytes gets shorter.
+        if bytes.len() > 64 {
+            let compressed = compress(bytes, level);
+            // Compressed only if that is shorter, the lengths counted.
+            if compressed.len() + 4 < bytes.len() {
+                out.push(PART_DEFLATE);
+                out.extend_from_slice(&le32(bytes.len()));
+                out.extend_from_slice(&le32(compressed.len()));
+                out.extend_from_slice(&compressed);
+                return;
+            }
+        }
+    }
+    out.push(PART_PLAIN);
+    out.extend_from_slice(&le32(bytes.len()));
+    out.extend_from_slice(bytes);
+}
+
+/// The block as it is stored, written with [`STORED_BLOCK_LEVEL`].
+pub fn to_stored(block: &Block) -> Vec<u8> {
+    to_stored_with(block, Some(STORED_BLOCK_LEVEL))
+}
+
+/// The block as it is stored. `level`: the deflate level (1 to 9);
+/// `None`: every part as it is. Any of them is read by [`from_stored`].
+pub fn to_stored_with(block: &Block, level: Option<u32>) -> Vec<u8> {
+    let header = psio::to_pssz(&block.header);
+    let mut out = Vec::with_capacity(header.len() + 64);
+    out.push(STORED_BLOCK_FORM);
+    out.extend_from_slice(&le32(header.len()));
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&block.proofHash);
+    put_part(&mut out, &psio::to_pssz(&block.transactions), level);
+    put_part(&mut out, &psio::to_pssz(&block.subjectiveData), level);
+    match &block.proofs {
+        // Signatures do not compress: the proofs are stored as they are.
+        Some(proofs) => put_part(&mut out, &psio::to_pssz(proofs), None),
+        None => out.push(PART_ABSENT),
+    }
+    out
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize, what: &'static str) -> Result<&'a [u8], StoredBlockError> {
+        if self.0.len() < n {
+            return Err(StoredBlockError(what));
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Ok(head)
+    }
+    fn le32(&mut self, what: &'static str) -> Result<usize, StoredBlockError> {
+        Ok(u32::from_le_bytes(self.take(4, what)?.try_into().unwrap()) as usize)
+    }
+    /// `None`: absent.
+    fn part(&mut self) -> Result<Option<std::borrow::Cow<'a, [u8]>>, StoredBlockError> {
+        match self.take(1, "it ends before a part")?[0] {
+            PART_ABSENT => Ok(None),
+            PART_PLAIN => {
+                let n = self.le32("it ends in a part's length")?;
+                Ok(Some(self.take(n, "it ends in a part")?.into()))
+            }
+            PART_DEFLATE => {
+                let n = self.le32("it ends in a part's length")?;
+                let m = self.le32("it ends in a part's length")?;
+                let bytes = self.take(m, "it ends in a part")?;
+                decompress(bytes, n)
+                    .map(|b| Some(b.into()))
+                    .ok_or(StoredBlockError("a part does not decompress to the length it says"))
+            }
+            _ => Err(StoredBlockError("a part of an unknown kind")),
+        }
+    }
+    fn header(&mut self) -> Result<&'a [u8], StoredBlockError> {
+        match self.take(1, "it is empty")?[0] {
+            STORED_BLOCK_FORM => {}
+            _ => return Err(StoredBlockError("its first byte is not 01")),
+        }
+        let n = self.le32("it ends in the header's length")?;
+        self.take(n, "it ends in the header")
+    }
+}
+
+/// The PSSZ of the header of a stored block: bytes of the row, nothing
+/// decompressed.
+pub fn stored_header_bytes(row: &[u8]) -> Result<&[u8], StoredBlockError> {
+    Reader(row).header()
+}
+
+/// The header of a stored block. Nothing is decompressed.
+pub fn stored_header(row: &[u8]) -> Result<BlockHeader, StoredBlockError> {
+    psio::from_pssz(stored_header_bytes(row)?).map_err(|_| StoredBlockError("its header is not a header"))
+}
+
+/// The block of a row of the block log. The row is all of one stored
+/// block, or it is refused; a block as it was stored before (its PSSZ) is
+/// refused.
+pub fn from_stored(row: &[u8]) -> Result<Block, StoredBlockError> {
+    let mut reader = Reader(row);
+    let header = psio::from_pssz(reader.header()?).map_err(|_| StoredBlockError("its header is not a header"))?;
+    let proof_hash: Checksum256 = reader.take(32, "it ends in proofHash")?.try_into().unwrap();
+    let transactions = reader.part()?.ok_or(StoredBlockError("it has no transactions part"))?;
+    let subjective = reader.part()?.ok_or(StoredBlockError("it has no subjective data part"))?;
+    let proofs = reader.part()?;
+    if !reader.0.is_empty() {
+        return Err(StoredBlockError("it has bytes after its last part"));
+    }
+    let block = Block {
+        header,
+        transactions: psio::from_pssz(&transactions).map_err(|_| StoredBlockError("its transactions part is not a list of transactions"))?,
+        subjectiveData: psio::from_pssz(&subjective).map_err(|_| StoredBlockError("its subjective data part is not a list of lists"))?,
+        proofHash: proof_hash,
+        proofs: proofs
+            .map(|p| psio::from_pssz(&p).map_err(|_| StoredBlockError("its proofs part is not a list of lists")))
+            .transpose()?,
+    };
+    block.check_sections().map_err(|_| StoredBlockError("its parts differ in length"))?;
+    Ok(block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{sha256, AccountNumber, Action, MethodNumber, SignedTransaction, Transaction};
+
+    fn transaction(data: Vec<u8>) -> SignedTransaction {
+        SignedTransaction {
+            transaction: psio::pssz::Nested::new(&Transaction {
+                tapos: Default::default(),
+                actions: vec![Action {
+                    sender: AccountNumber::from_exact("alice").unwrap(),
+                    service: AccountNumber::from_exact("tokens").unwrap(),
+                    method: MethodNumber::from("credit"),
+                    rawData: data,
+                }],
+                claims: Vec::new(),
+            })
+            .unwrap(),
+            proofs: vec![vec![0xee; 64]],
+            subjectiveData: Some(vec![vec![7; 8], vec![]]),
+        }
+    }
+
+    /// Bytes no compressor shortens.
+    fn noise(seed: u8, n: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut hash = sha256(&[seed]);
+        while out.len() < n {
+            out.extend_from_slice(&hash);
+            hash = sha256(&hash);
+        }
+        out.truncate(n);
+        out
+    }
+
+    fn block(transactions: Vec<SignedTransaction>) -> Block {
+        let mut block = Block { proofs: Some(Vec::new()), ..Default::default() };
+        block.header.blockNum = 9;
+        block.header.producer = AccountNumber::from_exact("prod").unwrap();
+        for trx in transactions {
+            block.push(trx);
+        }
+        block.proofHash = crate::proof_hash(block.proofs.as_ref().unwrap());
+        block.header.trxHash = crate::trx_hash(&block).unwrap();
+        block
+    }
+
+    /// The kinds of the three parts of a row, in order.
+    fn kinds(row: &[u8]) -> Vec<u8> {
+        let mut reader = Reader(row);
+        reader.header().unwrap();
+        reader.take(32, "").unwrap();
+        let mut kinds = Vec::new();
+        for _ in 0..3 {
+            kinds.push(reader.0[0]);
+            reader.part().unwrap();
+        }
+        assert!(reader.0.is_empty());
+        kinds
+    }
+
+    #[test]
+    fn a_block_comes_back_as_it_was_stored() {
+        let repeating = block((0..40).map(|i| transaction(vec![i; 100])).collect());
+        let row = to_stored(&repeating);
+        assert_eq!(kinds(&row), [PART_DEFLATE, PART_DEFLATE, PART_PLAIN], "the proofs are never compressed");
+        assert!(row.len() < psio::to_pssz(&repeating).len() / 2);
+        assert_eq!(from_stored(&row).unwrap(), repeating);
+        // The header is read from the row's own bytes.
+        assert_eq!(stored_header(&row).unwrap(), repeating.header);
+        assert_eq!(stored_header_bytes(&row).unwrap(), &psio::to_pssz(&repeating.header)[..]);
+        assert_eq!(&row[5..5 + stored_header_bytes(&row).unwrap().len()], stored_header_bytes(&row).unwrap());
+
+        // Whatever level wrote it, and with nothing compressed: the same
+        // block, from rows that differ.
+        let mut rows = vec![row];
+        for level in [None, Some(1), Some(6), Some(9)] {
+            let row = to_stored_with(&repeating, level);
+            assert_eq!(from_stored(&row).unwrap(), repeating, "{level:?}");
+            rows.push(row);
+        }
+        assert_eq!(kinds(&rows[1]), [PART_PLAIN; 3]);
+        rows.sort();
+        rows.dedup();
+        assert!(rows.len() >= 3, "rows of one block need not be the same bytes");
+    }
+
+    #[test]
+    fn a_part_that_does_not_shrink_is_stored_as_it_is() {
+        let incompressible = block(vec![transaction(noise(0, 5000))]);
+        let row = to_stored(&incompressible);
+        // (The subjective data of one transaction is too short to try.)
+        assert_eq!(kinds(&row), [PART_PLAIN; 3]);
+        assert_eq!(row, to_stored_with(&incompressible, None));
+        assert_eq!(from_stored(&row).unwrap(), incompressible);
+        // No longer than the block and what the form adds: a byte, the
+        // header's length, and a byte and a length for each part, less
+        // what PSSZ spent on the same.
+        assert!(row.len() <= psio::to_pssz(&incompressible).len() + 20);
+        // One part compressed, the other not.
+        let mut trx = transaction(noise(1, 5000));
+        trx.subjectiveData = Some(vec![vec![7; 8]; 40]);
+        let mixed = block(vec![trx]);
+        assert_eq!(kinds(&to_stored(&mixed)), [PART_PLAIN, PART_DEFLATE, PART_PLAIN]);
+        assert_eq!(from_stored(&to_stored(&mixed)).unwrap(), mixed);
+    }
+
+    #[test]
+    fn a_block_without_proofs_or_without_a_body_is_stored_so() {
+        let full = block((0..10).map(|i| transaction(vec![i; 50])).collect());
+        let without = full.clone().without_proofs();
+        let row = to_stored(&without);
+        assert_eq!(kinds(&row)[2], PART_ABSENT);
+        assert_eq!(*row.last().unwrap(), PART_ABSENT);
+        assert_eq!(from_stored(&row).unwrap(), without);
+        assert_eq!(from_stored(&row).unwrap().proofHash, full.proofHash);
+        assert!(crate::body_matches_header(&from_stored(&row).unwrap()));
+
+        let header_only = Block::header_only(full.header.clone());
+        let row = to_stored(&header_only);
+        assert_eq!(from_stored(&row).unwrap(), header_only);
+        assert_eq!(stored_header(&row).unwrap(), full.header);
+
+        let empty = block(Vec::new());
+        assert_eq!(from_stored(&to_stored(&empty)).unwrap(), empty);
+    }
+
+    #[test]
+    fn a_row_that_is_not_a_stored_block_is_refused() {
+        let good = block((0..40).map(|i| transaction(vec![i; 100])).collect());
+        let row = to_stored(&good);
+        let refused = |row: &[u8]| {
+            let error = from_stored(row).expect_err("refused");
+            assert!(error.to_string().starts_with(NOT_A_STORED_BLOCK), "{error}");
+            error.0
+        };
+        assert_eq!(refused(&[]), "it is empty");
+        // The block as it was stored before: its PSSZ.
+        assert_eq!(refused(&psio::to_pssz(&good)), "its first byte is not 01");
+        assert!(stored_header(&psio::to_pssz(&good)).is_err());
+        let mut other = row.clone();
+        other[0] = 2;
+        assert_eq!(refused(&other), "its first byte is not 01");
+        // Cut anywhere, it is not a block.
+        for n in 0..row.len() {
+            refused(&row[..n]);
+        }
+        let mut longer = row.clone();
+        longer.push(0);
+        assert_eq!(refused(&longer), "it has bytes after its last part");
+        // A part of a kind nobody knows; a missing part.
+        let at = 5 + stored_header_bytes(&row).unwrap().len() + 32;
+        assert_eq!(row[at], PART_DEFLATE);
+        let mut unknown = row.clone();
+        unknown[at] = 3;
+        assert_eq!(refused(&unknown), "a part of an unknown kind");
+        let mut missing = row[..at].to_vec();
+        missing.extend_from_slice(&[PART_ABSENT, PART_ABSENT, PART_ABSENT]);
+        assert_eq!(refused(&missing), "it has no transactions part");
+        // A compressed part that says another length than it has, either way.
+        for change in [1u32, u32::MAX] {
+            let mut lying = row.clone();
+            let said = u32::from_le_bytes(lying[at + 1..at + 5].try_into().unwrap());
+            lying[at + 1..at + 5].copy_from_slice(&said.wrapping_add(change).to_le_bytes());
+            assert_eq!(refused(&lying), "a part does not decompress to the length it says");
+        }
+        // Compressed bytes that are not a stream.
+        let mut broken = row.clone();
+        for byte in &mut broken[at + 9..at + 20] {
+            *byte ^= 0xff;
+        }
+        refused(&broken);
+        // Parts that are not sections, or not of one length.
+        let plain = to_stored_with(&good, None);
+        let mut uneven = good.clone();
+        uneven.subjectiveData.pop();
+        assert_eq!(refused(&to_stored_with(&uneven, None)), "its parts differ in length");
+        let mut garbage = plain[..at].to_vec();
+        garbage.extend_from_slice(&[PART_PLAIN, 3, 0, 0, 0, 9, 9, 9, PART_PLAIN, 0, 0, 0, 0, PART_ABSENT]);
+        assert_eq!(refused(&garbage), "its transactions part is not a list of transactions");
+    }
+}

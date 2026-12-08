@@ -4,6 +4,7 @@ mod actions;
 mod auth;
 mod block;
 mod block_id;
+mod block_store;
 mod boot;
 #[cfg(not(target_family = "wasm"))]
 pub mod cli;
@@ -63,6 +64,7 @@ pub use actions::*;
 pub use auth::*;
 pub use block::*;
 pub use block_id::*;
+pub use block_store::*;
 pub use boot::*;
 pub use crypto::*;
 pub use db::*;

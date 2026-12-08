@@ -1246,7 +1246,7 @@ impl ForkDb {
                         log::debug!(target: "chain", "Read head block: block {} {}", num, id_text(&id));
                     }
                     // load block
-                    let Some(block) = db.kv_get::<Block, _>(DbId::BlockLog, &num)? else {
+                    let Some(block) = db.get_block(num)? else {
                         break;
                     };
                     let proof = db
@@ -1480,7 +1480,7 @@ impl ForkDb {
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
         let block_num = get_block_num(id);
-        if let Some(block) = db.kv_get::<Block, _>(DbId::BlockLog, &block_num)? {
+        if let Some(block) = db.get_block(block_num)? {
             if BlockInfo::new(block.header.clone()).blockId == *id {
                 let proof = db
                     .kv_get::<Vec<u8>, _>(DbId::BlockProof, &block_num)?
@@ -1510,10 +1510,11 @@ impl ForkDb {
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
         let mut found = true;
-        let id = if let Some(next) = db.kv_get::<Block, _>(DbId::BlockLog, &num.wrapping_add(1))? {
-            next.header.previous
-        } else if let Some(block) = db.kv_get::<Block, _>(DbId::BlockLog, &num)? {
-            BlockInfo::new(block.header).blockId
+        // (Headers only: nothing of a stored block is decompressed.)
+        let id = if let Some(next) = db.get_block_header(num.wrapping_add(1))? {
+            next.previous
+        } else if let Some(header) = db.get_block_header(num)? {
+            BlockInfo::new(header).blockId
         } else {
             found = false;
             Checksum256::default()
@@ -1544,7 +1545,7 @@ impl ForkDb {
         };
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
-        match db.kv_get::<Block, _>(DbId::BlockLog, &num)? {
+        match db.get_block(num)? {
             Some(block) => {
                 let proof = db
                     .kv_get::<Vec<u8>, _>(DbId::BlockProof, &num)?

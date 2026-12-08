@@ -226,6 +226,9 @@ fn made() -> Value {
                 "blockWithoutProofs": hex(&psio::to_pssz(&stripped.block)),
                 "signedBlock": hex(&psio::to_pssz(&signed)),
                 "signedBlockWithoutProofs": hex(&psio::to_pssz(&stripped)),
+                // The block log's row with nothing compressed (section 11)
+                "storedPlain": hex(&psibase::to_stored_with(&signed.block, None)),
+                "storedPlainWithoutProofs": hex(&psibase::to_stored_with(&stripped.block, None)),
             })
         })
         .collect();
@@ -241,7 +244,33 @@ fn made() -> Value {
             })
         })
         .collect();
-    json!({ "blocks": blocks, "init": init, "initBefore": "010400000000" })
+    // A block whose transactions and subjective data deflate: the row as
+    // this library writes it (another writer's bytes may differ).
+    let repeating: Parts = (0..24u8)
+        .map(|i| (transaction(40, 1), vec![vec![i % 3; 8], vec![]], vec![vec![0xd0 + (i % 16); 64]]))
+        .collect();
+    let repeating = block_of("a block that deflates", &repeating).block;
+    let row = psibase::to_stored(&repeating);
+    let plain = psibase::to_stored_with(&repeating, None);
+    let stored = json!({
+        "block": hex(&psio::to_pssz(&repeating)),
+        "row": hex(&row),
+        "rowPlain": hex(&plain),
+    });
+    let mut cut = row.clone();
+    cut.pop();
+    let mut longer = row.clone();
+    longer.push(0);
+    let mut other_form = row.clone();
+    other_form[0] = 0;
+    let not_stored = json!([
+        { "why": "the block as it was stored before, its PSSZ", "row": hex(&psio::to_pssz(&repeating)) },
+        { "why": "cut short", "row": hex(&cut) },
+        { "why": "a byte after the last part", "row": hex(&longer) },
+        { "why": "another form", "row": hex(&other_form) },
+        { "why": "empty", "row": "" },
+    ]);
+    json!({ "blocks": blocks, "init": init, "initBefore": "010400000000", "stored": stored, "notStored": not_stored })
 }
 
 #[test]
@@ -334,6 +363,19 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             let decoded: Transaction = psio::from_pssz(transaction).unwrap();
             assert_eq!(decoded.claims.len(), proofs.len(), "{name}");
         }
+        // The block log's row, nothing compressed: these bytes exactly,
+        // and the block again from them; the header from the row alone.
+        for (member, block) in [("storedPlain", &full.block), ("storedPlainWithoutProofs", &stripped.block)] {
+            let row = bytes(&case[member]);
+            assert_eq!(psibase::to_stored_with(block, None), row, "{name}");
+            assert_eq!(&psibase::from_stored(&row).unwrap(), block, "{name}");
+            assert_eq!(psibase::stored_header(&row).unwrap(), header, "{name}");
+            assert_eq!(row[0], 1);
+            assert_eq!(&row[1..5], &le32(bytes(&case["header"]).len())[..]);
+            assert_eq!(&row[5..5 + bytes(&case["header"]).len()], &bytes(&case["header"])[..]);
+        }
+        assert_eq!(*bytes(&case["storedPlainWithoutProofs"]).last().unwrap(), 0, "{name}: no proofs part");
+
         // Without the section it is the same block: only the section is
         // gone, the id is the same, and it is shorter.
         assert_eq!(stripped.block.proofs, None, "{name}");
@@ -418,6 +460,21 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
     let before = bytes(&file["initBefore"]);
     assert_eq!(before, [1, 4, 0, 0, 0, 0]);
     assert!(psinode_net::decode_native(&before).is_err());
+
+    // A stored block with deflated parts: any reader gets the block from
+    // the row; the row's bytes are this writer's.
+    let stored = &file["stored"];
+    let block: Block = psio::from_pssz(&bytes(&stored["block"])).unwrap();
+    assert_eq!(psibase::from_stored(&bytes(&stored["row"])).unwrap(), block);
+    assert_eq!(psibase::from_stored(&bytes(&stored["rowPlain"])).unwrap(), block);
+    assert_eq!(psibase::to_stored_with(&block, None), bytes(&stored["rowPlain"]));
+    assert!(bytes(&stored["row"]).len() < bytes(&stored["rowPlain"]).len() / 2);
+    let not_stored = file["notStored"].as_array().unwrap();
+    assert_eq!(not_stored.len(), 5);
+    for case in not_stored {
+        let error = psibase::from_stored(&bytes(&case["row"])).expect_err(&text(&case["why"]));
+        assert!(error.to_string().starts_with("block log row is not a stored block: "), "{error}");
+    }
 
     // The file is what this test would write.
     assert_eq!(file, made(), "run with PSIBASE_WRITE_BLOCK_SECTIONS_VECTORS=1");

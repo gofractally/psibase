@@ -147,7 +147,11 @@ impl Out<'_> {
 fn write_db(database: &Database, db: DbId, out: &mut Out, mut merkle: Option<&mut KvMerkle>) -> Result<()> {
     let mut key = Vec::new();
     while let Some(row) = native(database.kv_greater_equal_raw(db, &key, 0))? {
-        out.row(db as u32, &row.key, &row.value)?;
+        if db == DbId::BlockLog {
+            out.row(db as u32, &row.key, &block_for_file(&row.key, &row.value)?)?;
+        } else {
+            out.row(db as u32, &row.key, &row.value)?;
+        }
         if let Some(merkle) = merkle.as_deref_mut() {
             merkle
                 .push(&row.key, &row.value)
@@ -236,12 +240,22 @@ pub fn consensus_changes(shared: &SharedDatabase) -> Result<Vec<ConsensusChangeR
 
 /// A block of the log without its transactions, as the C++ writes it
 /// (`block = psio::to_pssz(psibase::Block{header})`), and its id.
-pub fn header_only(num: BlockNum, bytes: &[u8]) -> Result<(Vec<u8>, Checksum256)> {
-    let block: Block = psio::from_pssz(bytes).map_err(|e| Failed(format!("block {num}: {e}")))?;
-    let id = BlockInfo::new(block.header.clone()).blockId;
+pub fn header_only(num: BlockNum, row: &[u8]) -> Result<(Block, Checksum256)> {
+    // (A row of the block log, in the stored form. Only the header is
+    // read: nothing is decompressed.)
+    let header = psibase::stored_header(row).map_err(|e| Failed(format!("block {num}: {e}")))?;
+    let id = BlockInfo::new(header.clone()).blockId;
     // Drop transactions. We don't need them
-    let bytes = psio::to_pssz(&Block::header_only(block.header));
-    Ok((bytes, id))
+    Ok((Block::header_only(header), id))
+}
+
+/// A row of the block log as a snapshot file carries it: the PSSZ of the
+/// block, not the form it is stored in. The stored form is each node's
+/// own (two nodes need not compress alike), and a file one node writes is
+/// read, and compared byte for byte, by another.
+fn block_for_file(key: &[u8], row: &[u8]) -> Result<Vec<u8>> {
+    let block = psibase::from_stored(row).map_err(|e| Failed(format!("block log row {key:02x?}: {e}")))?;
+    Ok(psio::to_pssz(&block))
 }
 
 /// C++ `write_consensus_change_blocks` with `start = 0`.
@@ -266,7 +280,7 @@ fn write_consensus_change_blocks(
                 };
                 let (block, id) = header_only(num, &bytes)?;
                 last_id = id;
-                out.row(DbId::BlockLog as u32, &block_key, &block)?;
+                out.row(DbId::BlockLog as u32, &block_key, &psio::to_pssz(&block))?;
             }
             ChangeStep::Proof(num) => {
                 commit_required.push(last_id);
@@ -631,13 +645,14 @@ mod tests {
         block.proofs = Some(Vec::new());
         block.push(psibase::SignedTransaction::default());
         let id = BlockInfo::new(block.header.clone()).blockId;
-        let (bytes, header_id) = header_only(7, &psio::to_pssz(&block)).unwrap();
+        let (read, header_id) = header_only(7, &psibase::to_stored(&block)).unwrap();
         assert_eq!(header_id, id);
-        let read: Block = psio::from_pssz(&bytes).unwrap();
         assert_eq!(read.header, block.header);
         assert!(read.transactions.is_empty());
         // and again: nothing changes
-        assert_eq!(header_only(7, &bytes).unwrap().0, bytes);
+        assert_eq!(header_only(7, &psibase::to_stored(&read)).unwrap().0, read);
+        // (a block as it was stored before is no row of the log)
+        assert!(header_only(7, &psio::to_pssz(&block)).is_err());
         assert!(header_only(7, &[1, 2, 3]).is_err());
     }
 

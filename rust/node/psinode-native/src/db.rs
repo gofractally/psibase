@@ -3245,6 +3245,32 @@ impl Database {
     pub fn kv_remove<K: psio::key::KeyPack + ?Sized>(&self, db: DbId, key: &K) -> Result<()> {
         self.kv_remove_raw(db, &psio::to_key(key))
     }
+    /// Writes a block to the block log, in the form blocks are stored in
+    /// (`psibase::to_stored`; doc/consensus/block-sections.md, section 11).
+    /// Every write of a block to the log is this one.
+    pub fn put_block(&self, block: &psibase::Block) -> Result<()> {
+        self.kv_put_raw(DbId::BlockLog, &psio::to_key(&block.header.blockNum), &psibase::to_stored(block))
+    }
+    /// A block of the block log (`psibase::from_stored`). A row that is
+    /// not a stored block is an error.
+    pub fn get_block(&self, num: psibase::BlockNum) -> Result<Option<psibase::Block>> {
+        match self.kv_get_raw(DbId::BlockLog, &psio::to_key(&num))? {
+            None => Ok(None),
+            Some(row) => psibase::from_stored(&row)
+                .map(Some)
+                .map_err(|e| Error::Message(format!("block {num}: {e}"))),
+        }
+    }
+    /// The header of a block of the block log. Nothing of the block is
+    /// decompressed.
+    pub fn get_block_header(&self, num: psibase::BlockNum) -> Result<Option<psibase::BlockHeader>> {
+        match self.kv_get_raw(DbId::BlockLog, &psio::to_key(&num))? {
+            None => Ok(None),
+            Some(row) => psibase::stored_header(&row)
+                .map(Some)
+                .map_err(|e| Error::Message(format!("block {num}: {e}"))),
+        }
+    }
     /// C++ `kvGet<V>(db, key)`. The C++ decodes the row as trusted bytes;
     /// here a row that is not a `V` is an error.
     pub fn kv_get<V, K>(&self, db: DbId, key: &K) -> Result<Option<V>>

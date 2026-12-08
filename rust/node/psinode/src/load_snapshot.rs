@@ -521,7 +521,11 @@ fn read_rows(
                 blocks.push(BlockNum::from_be_bytes(key.try_into().expect("four bytes")));
                 // Only insert entries in the block log if they are missing.
                 if native(database.kv_get_raw(DbId::BlockLog, key))?.is_none() {
-                    native(database.kv_put_raw(DbId::BlockLog, key, value))?;
+                    // (The file has the PSSZ of the block; the log has
+                    // its stored form.)
+                    let block: Block = psio::from_pssz(value).map_err(|e| Refused(format!("blockLog: {e}")))?;
+                    check(psio::to_key(&block.header.blockNum) == key, "wrong key in blockLog")?;
+                    native(database.put_block(&block))?;
                     *rows.entry(db).or_default() += 1;
                 }
             }
@@ -554,7 +558,7 @@ fn read_rows(
 fn get_block(database: &Database, num: BlockNum) -> Result<Option<Block>> {
     match native(database.kv_get_raw(DbId::BlockLog, &psio::to_key(&num)))? {
         Some(bytes) => Ok(Some(
-            psio::from_pssz::<Block>(&bytes).map_err(|e| Refused(format!("block {num}: {e}")))?,
+            psibase::from_stored(&bytes).map_err(|e| Refused(format!("block {num}: {e}")))?,
         )),
         None => Ok(None),
     }

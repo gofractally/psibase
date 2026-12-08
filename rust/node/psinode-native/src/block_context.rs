@@ -913,9 +913,11 @@ impl BlockContext {
 
         self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
 
-        // TODO (C++): avoid repacking
-        self.db
-            .kv_put(DbId::BlockLog, &current.header.blockNum, &*current)?;
+        // The block log holds the block in its stored form (compressed
+        // here, on the thread that executes blocks).
+        let stored = std::time::Instant::now();
+        self.db.put_block(&current)?;
+        crate::block_store_stats::record(stored.elapsed());
         let proof = prover.prove(&BlockSignatureInfo::new(&block_id).data, claim)?;
         self.db
             .kv_put(DbId::BlockProof, &current.header.blockNum, &proof)?;

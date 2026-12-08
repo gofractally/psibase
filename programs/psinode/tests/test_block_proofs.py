@@ -39,6 +39,16 @@ def dump(node, path):
     with open(path, 'rb') as f:
         return hashlib.sha256(f.read()).hexdigest()
 
+def boot(node, packages):
+    # Node.boot waits on the block headers Explorer serves from the block
+    # log. The Explorer service of today reads the log's rows as they were
+    # before blocks were stored in their own form (block-sections.md,
+    # section 11), so this test waits on the producers and the head instead.
+    node.run_psibase(['boot'] + node.node_args() + ['-p', node.producer] + packages)
+    node.wait(lambda n: n.get_producers() == ([node.producer], []))
+    before = tapos_head(node)
+    node.wait(lambda n: tapos_head(n) != before)
+
 def without_proofs_in_config(node):
     # Before the first section of the file: the key is the node's own
     path = os.path.join(node.dir, 'config')
@@ -56,7 +66,7 @@ class TestBlockProofs(unittest.TestCase):
         bare = cluster.make_node(start=False)
         without_proofs_in_config(bare)
         bare.start()
-        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        boot(a, ['Minimal', 'Explorer', 'AuthSig'])
         full.connect(a)
         bare.connect(a)
 
@@ -109,6 +119,14 @@ class TestBlockProofs(unittest.TestCase):
         self.assertEqual(fblocks, bblocks)
         # A signature of 64 bytes at least is left off for each
         self.assertLessEqual(bbytes + 64 * (SIGNED + 1), fbytes)
+
+        # What storing the blocks cost each node (on the thread that executes them)
+        for (name, node) in [('producer', a), ('full', full), ('without proofs', bare)]:
+            with node.log() as f:
+                for line in f:
+                    m = re.search(r'Block log: (.*)$', line)
+                    if m:
+                        print('BLOCK-LOG %s: %s' % (name, m.group(1)))
 
         # One state
         fsum = dump(full, os.path.join(cluster.dir, 'full.state'))

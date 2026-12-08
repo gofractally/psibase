@@ -74,6 +74,10 @@ struct Totals {
     hash_of_wire: Duration,
     close: Duration,
     arrival: Duration,
+    stored_full: u64,
+    stored_stripped: u64,
+    store: Duration,
+    load: Duration,
 }
 
 fn main() {
@@ -177,6 +181,13 @@ fn main() {
         // the header, in one pass over the sections.
         block.header.trxHash = trx_hash;
         t.arrival = fastest(&mut || assert!(psibase::body_matches_header(std::hint::black_box(&block))));
+        // The block log's row (section 11): its size with and without the
+        // proofs, and the time to make it and to read it back.
+        let mut row = Vec::new();
+        t.store = fastest(&mut || row = psibase::to_stored(std::hint::black_box(&block)));
+        t.load = fastest(&mut || assert!(psibase::from_stored(std::hint::black_box(&row)).is_ok()));
+        t.stored_full = row.len() as u64;
+        t.stored_stripped = psibase::to_stored(&block.clone().without_proofs()).len() as u64;
         // For comparison: SHA-256 once over the block's packed bytes, the
         // least any hash of the body as it travels could cost.
         t.hash_of_wire = fastest(&mut || {
@@ -206,6 +217,10 @@ fn main() {
             total.hash_of_wire += t.hash_of_wire;
             total.close += t.close;
             total.arrival += t.arrival;
+            total.stored_full += t.stored_full;
+            total.stored_stripped += t.stored_stripped;
+            total.store += t.store;
+            total.load += t.load;
         }
     }
 
@@ -227,11 +242,15 @@ fn main() {
         println!("  offsets and lengths          {:>12}  {:>5.1} %", encoding, share(encoding));
         println!("in sections, with proofs       {:>12}  {:>9.1} per block  {:>7.1} per transaction with proofs", t.full, per(t.full, t.blocks), per(t.full, t.user_transactions));
         println!("in sections, without proofs    {:>12}  {:>9.1} per block  {:>7.1} per transaction with proofs  ({:.1} % of with)", t.stripped, per(t.stripped, t.blocks), per(t.stripped, t.user_transactions), 100.0 * t.stripped as f64 / t.full as f64);
+        println!("block log row, with proofs     {:>12}  {:>9.1} per block  {:>7.1} per transaction with proofs  ({:.1} % of the block)", t.stored_full, per(t.stored_full, t.blocks), per(t.stored_full, t.user_transactions), 100.0 * t.stored_full as f64 / t.full as f64);
+        println!("block log row, without proofs  {:>12}  {:>9.1} per block  {:>7.1} per transaction with proofs  ({:.1} % of the block without)", t.stored_stripped, per(t.stored_stripped, t.blocks), per(t.stored_stripped, t.user_transactions), 100.0 * t.stored_stripped as f64 / t.stripped as f64);
         let micros = |d: Duration, n: u64| d.as_secs_f64() * 1e6 / n.max(1) as f64;
         println!("Merkle root as it was          {:>9.2} us per block  {:>7.3} us per transaction", micros(t.merkle, t.blocks), micros(t.merkle, t.transactions));
         println!("the two hashes, fed            {:>9.2} us per block  {:>7.3} us per transaction", micros(t.hashes, t.blocks), micros(t.hashes, t.transactions));
         println!("trxHash of the two, at the end {:>9.2} us per block", micros(t.close, t.blocks));
         println!("body held to the header (R7)   {:>9.2} us per block  {:>7.3} us per transaction", micros(t.arrival, t.blocks), micros(t.arrival, t.transactions));
+        println!("block to its row (deflate)     {:>9.2} us per block  {:>7.3} us per transaction", micros(t.store, t.blocks), micros(t.store, t.transactions));
+        println!("row to its block (inflate)     {:>9.2} us per block  {:>7.3} us per transaction", micros(t.load, t.blocks), micros(t.load, t.transactions));
         println!("SHA-256 of the packed block    {:>9.2} us per block", micros(t.hash_of_wire, t.blocks));
     }
     println!("most transactions in a block: {largest}");

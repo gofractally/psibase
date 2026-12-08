@@ -426,7 +426,7 @@ impl ForkDb {
         let block_num_key = psio::to_key(&info.header.blockNum);
         let database = Database::new(self.system_context.shared_database.clone(), state.revision.clone());
         let _session = database.start_write(self.writer.clone())?;
-        database.kv_put_raw(DbId::BlockLog, &block_num_key, &psio::to_pssz(&block.block))?;
+        database.put_block(&block.block)?;
         if !block.signature.is_empty() {
             database.kv_put_raw(DbId::BlockProof, &block_num_key, &psio::to_pssz(&block.signature))?;
         }

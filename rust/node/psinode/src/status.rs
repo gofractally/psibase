@@ -229,8 +229,15 @@ pub fn dump_state(
             out.write_all(&db.to_le_bytes()).map_err(io)?;
             out.write_all(&(kv.key.len() as u32).to_le_bytes()).map_err(io)?;
             out.write_all(&kv.key).map_err(io)?;
-            out.write_all(&(kv.value.len() as u32).to_le_bytes()).map_err(io)?;
-            out.write_all(&kv.value).map_err(io)?;
+            // A dump is compared with another node's: a block is written
+            // as its PSSZ, not as this node stored it.
+            let value = if db_id == DbId::BlockLog {
+                psio::to_pssz(&psibase::from_stored(&kv.value).map_err(|e| e.to_string())?)
+            } else {
+                kv.value
+            };
+            out.write_all(&(value.len() as u32).to_le_bytes()).map_err(io)?;
+            out.write_all(&value).map_err(io)?;
             rows += 1;
             // The next key in order: this one with a zero byte appended.
             key = kv.key;
