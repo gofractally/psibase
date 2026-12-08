@@ -153,10 +153,9 @@ So such a node knows, from the header alone, that it has the transactions
 and the subjective data the producer signed for, and holds the hash that
 any proofs section it is ever given must have.
 
-The Rust node does 1 to 3 while it executes the block (the hashes are fed
-as each transaction is applied; the comparison is the comparison of the id
-that every block gets). `psibase::body_matches_header` does them without
-executing anything.
+A node does this when the block arrives, before it executes anything: R7
+(section 9) says at which point and what follows. `psibase::
+body_matches_header` is the check.
 
 ## 4. Which form a node takes: `InitMessage`
 
@@ -248,7 +247,8 @@ Such a node:
 - does not check a block against `maxBlockSize` beyond what it has: the
   limit counts the bytes of the packed transactions and of the proofs, and
   it counts the transactions only. A block the limit forbids is refused by
-  the nodes that have the proofs;
+  the nodes that have the proofs. This is decided, not open: such a node
+  trusts the producers, and a block they made is the block it has;
 - follows forks, catches up and loads snapshots as any node does: nothing
   of fork choice, of the hello exchange or of irreversibility reads the
   proofs section;
@@ -496,3 +496,46 @@ a Bitcoin wallet's.
 whose `proofs` when it is there, has another number of entries than
 `transactions` is refused (`block sections differ in length`) before
 anything of it is executed.
+
+**R7. The body is held to the header when the block arrives.** For every
+block a node is given by a peer (`BlockMessage`), in this order:
+
+1. the block is ignored if it is at or before the last committed block,
+   skipped if it is known, dropped if its parent is unknown (as before;
+   none of these is a fault of the peer);
+2. a node that verifies proofs refuses a block without its proofs section
+   (`block has no proofs section`, section 4);
+3. **the body check**: the three sections have one length (R6);
+   `executionHash` is computed from `transactions` and `subjectiveData`;
+   `proofHash` is computed from `proofs` if the section is there and must
+   equal the block's `proofHash` member, else the member is taken as it
+   came; and `SHA-256(executionHash proofHash)` must equal the header's
+   `trxHash`. A block that fails any of these is refused with the one
+   message `block body does not match trxHash` (after the block's number
+   and id, as the node's other messages of a block);
+4. the producer's signature is verified (or, in catch-up, the block is
+   taken on its hash link for now), the block is kept, and it may be passed
+   on and executed.
+
+A refused block (2 or 3) is treated as any block a node refuses from a
+peer: nothing of it is kept (it is not in the fork database, so the same
+id with its right body is still taken, from this peer or another), it is
+not passed on, and the connection to the peer that sent it is closed.
+The check is before the signature because it costs less than a signature
+and needs nothing but the block.
+
+The check is the same hashing as section 2, once over the sections: on the
+bench chain (section 10) it took as long as feeding the two hashes during
+execution, within 1 % (about 0.7 us a transfer, 900 us for a block of
+1,300, on a quiet machine). A node does not hash a body twice: a block
+that passed the check is executed without feeding the hashes again, and
+the header it writes has the `trxHash` and the block the `proofHash` that
+were checked. That is safe because execution runs every transaction of
+exactly those sections, in order, or fails the block. A block that did
+not come through this check (one read back from the block log, one a
+producer builds) is hashed as it is executed or built.
+V: any block of `blocks`, altered in one byte of `transactions`, of
+`subjectiveData` or of `proofs`, or in its `proofHash` member, or with a
+section one entry short, fails the check with the same header and id; the
+Rust tests alter each (`rust/node/psinode/tests/block_proofs.rs`,
+`rust/node/psinode-net/tests/block_sections.rs`).

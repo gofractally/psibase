@@ -288,3 +288,78 @@ fn a_node_that_verifies_proofs_refuses_a_block_without_them() {
     );
     assert!(node.actions.iter().any(|a| matches!(a, Action::Disconnect { peer } if *peer == SOURCE)));
 }
+
+/// R7: a node holds the body of a block to the header's `trxHash` when
+/// the block arrives. A block that was altered in any section is refused
+/// with one message before its signature is looked at, nothing of it is
+/// kept, and the peer is dropped; a node without proofs does the same
+/// with what it has.
+#[test]
+fn a_block_whose_body_is_not_the_headers_is_refused_when_it_arrives() {
+    use psinode_native::fork_db::BODY_IS_NOT_THE_HEADERS;
+    common::record_log();
+    type Change = fn(&mut Block);
+    let with_proofs: [(&str, Change); 6] = [
+        ("a byte of a transaction", |b| {
+            let last = b.transactions.pop().unwrap();
+            let mut raw = last.into_bytes();
+            *raw.last_mut().unwrap() ^= 1;
+            b.transactions.push(psio::pssz::Nested::unchecked(raw));
+        }),
+        ("a byte of the subjective data", |b| b.subjectiveData[0][0][0] ^= 1),
+        ("one more item of subjective data", |b| b.subjectiveData[1].push(Vec::new())),
+        ("a byte of a proof", |b| b.proofs.as_mut().unwrap()[0][0][0] ^= 1),
+        ("proofHash", |b| b.proofHash[0] ^= 1),
+        ("a section one entry short", |b| {
+            b.subjectiveData.pop();
+        }),
+    ];
+    let without_proofs: [(&str, Change); 3] = [with_proofs[0], with_proofs[1], with_proofs[4]];
+    for trusting in [false, true] {
+        let changes: &[(&str, Change)] = if trusting { &without_proofs } else { &with_proofs };
+        for (what, change) in changes {
+            let dir = tempfile::tempdir().unwrap();
+            let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+            if trusting {
+                system_context.trust_producers_for_transaction_proofs();
+            }
+            let mut node = Node::new(ForkDb::new(system_context).unwrap()).unwrap();
+            if trusting {
+                node.without_proofs();
+            }
+            node.connect_peer(SOURCE, true).unwrap();
+            let head = node.chain.get_head_state().info.blockId;
+            let good = block(&head, node.chain.get_head().blockNum + 1, 2);
+            let good = if trusting { stripped(&good) } else { good };
+            let mut bad = good.clone();
+            change(&mut bad.block);
+            assert!(body_matches_header(&good.block) && !body_matches_header(&bad.block), "{what}");
+            // The header is the same: so are the id and the signature.
+            let id = block_id(&bad.block.header);
+            assert_eq!(id, block_id(&good.block.header));
+            node.recv(
+                SOURCE,
+                Message::Block(BlockMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(&bad)) }),
+            )
+            .unwrap();
+            assert!(node.chain.get(&id).unwrap().is_none(), "{what}: nothing of the block is kept");
+            assert_eq!(node.chain.bodies_checked, 0, "{what}");
+            assert!(
+                node.stats.last_peer_error.as_deref().is_some_and(|e| e.ends_with(BODY_IS_NOT_THE_HEADERS)),
+                "{what}: {:?}",
+                node.stats.last_peer_error
+            );
+            assert!(
+                node.actions.iter().any(|a| matches!(a, Action::Disconnect { peer } if *peer == SOURCE)),
+                "{what}"
+            );
+            // The block as it was made gets past this check.
+            node.connect_peer(1, true).unwrap();
+            let _ = node.recv(
+                1,
+                Message::Block(BlockMessage { block: psio::pssz::Nested::new(&good).unwrap() }),
+            );
+            assert_eq!(node.chain.bodies_checked, 1, "{what}");
+        }
+    }
+}
