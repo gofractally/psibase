@@ -10,6 +10,13 @@ using namespace psibase;
 using namespace UserService;
 using namespace SystemService;
 
+// What `events` calls on the merkle service at the start of a block.
+struct MerkleBlockStart
+{
+   std::optional<psibase::Checksum256> blockStart();
+};
+PSIO_REFLECT(MerkleBlockStart, method(blockStart))
+
 namespace
 {
    bool    merkleSaved = false;
@@ -294,6 +301,20 @@ void Events::startBlock()
 {
    check(getSender() == Transact::service, "wrong sender");
    open<EventMerkleTable>().put({});
+   // THE RANGE ROOT (the design book's services/relay.md, "One proof of
+   // finality for a range of blocks"; gofractally/psibase#2448). The
+   // merkle service takes the event root of the block before into its
+   // range tree, and in a checkpoint block whose range held a merkle event
+   // gives the leaf that commits to the range's root: the first leaf of
+   // this block's tree. A chain without the merkle service has no range
+   // tree and starts its blocks as before.
+   static constexpr AccountNumber merkle{"merkle"};
+   auto code = kvGet<CodeRow>(CodeRow::db, codeKey(merkle));
+   if (code && code->codeHash != Checksum256{})
+   {
+      if (auto leaf = to<MerkleBlockStart>(merkle).blockStart())
+         getMerkle().push_impl(*leaf);
+   }
 }
 
 void Events::sync()

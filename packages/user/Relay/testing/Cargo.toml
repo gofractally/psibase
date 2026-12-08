@@ -1,0 +1,25 @@
+[package]
+name = "relay-testing"
+description = "For tests of services that use relay: real messages between two tester chains in one test"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+relay = { path = "../service", version = "0.29.0" }
+relay-core = { path = "../core", version = "0.29.0" }
+merkle-core = { path = "../../Merkle/core", version = "0.29.0" }
+k256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+psio.workspace = true
+psibase.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow = "1"
+futures = "0.3"
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+relay-pkg = { path = "..", version = "0.29.0" }
+relay-test-pkg = { path = "../test-service", version = "0.29.0" }
+rly-echo = { path = "../test-service/echo", version = "0.29.0" }

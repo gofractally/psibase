@@ -25,16 +25,8 @@ pub const MAX_AHEAD: u64 = 65_536;
 #[psibase::service_tables]
 pub mod tables {
     use psibase::{AccountNumber, Checksum256};
+    pub use relay_core::Verifier;
     use relay_core::{ChainId, ChannelId};
-
-    /// A verify service the registered consensus names, and its code hash
-    /// there. A signature of that chain is checked by the local service of
-    /// the same name, which must have the same code.
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Verifier {
-        pub service: AccountNumber,
-        pub codeHash: Checksum256,
-    }
 
     /// ONE CHANNEL (relay.md "Chains"): a registration of a sending chain,
     /// named by the chain id and the consensus it was registered with.
@@ -55,13 +47,14 @@ pub mod tables {
         /// The channel this chain's producers chose for `chain`. At most
         /// one a chain.
         pub endorsed: bool,
-        /// THE SENDING CHAIN IS CRASH-TOLERANT (CFT): a proof is the word
-        /// of any one of its producers (relay.md RL-O14). Such a channel
-        /// is never endorsed.
+        /// THE CONSENSUS HELD IS CRASH-TOLERANT (CFT): a proof from it is
+        /// the word of any one of its producers (relay.md RL-O14). Such a
+        /// channel is never endorsed, and no checkpoint can be taken on
+        /// it until a change to BFT has been followed.
         pub anyOneProducer: bool,
-        /// Whether the producers were proven to descend from the chain
-        /// id. Not built: every channel rests on the producers its
-        /// registrant gave.
+        /// The producers were proven to descend from the chain id: from
+        /// its first block, by each change of producers since. Every
+        /// channel is.
         pub descentProven: bool,
         /// Advisory addresses of nodes of the chain.
         pub endpoints: Vec<String>,
@@ -171,26 +164,7 @@ pub struct Carried {
     pub message: Vec<u8>,
 }
 
-/// WHAT A RECEIVING SERVICE IMPLEMENTS: an action of this name and these
-/// arguments. There is no trait; `relay` calls it on the service a message
-/// names.
-#[psibase::service(name = "relay-recv", actions = "ReceiverActions", wrapper = "Receiver", structs = "receiver_structs", dispatch = false, pub_constant = false)]
-#[allow(non_snake_case, unused_variables)]
-pub mod receiver {
-    use psibase::AccountNumber;
-    use relay_core::{ChainId, ChannelId};
-
-    /// A proven message. `channel` is the channel it was proven on;
-    /// `payload` is the bytes as sent, which the receiver validates as its
-    /// own type. The receiver MUST check that its caller (`get_sender()`)
-    /// is `relay`, that `channel` is the one channel of `fromChain` it
-    /// accepts, and that `fromService` is one it accepts. If this fails,
-    /// the delivery is undone and can be made again.
-    #[action]
-    fn onMessage(channel: ChannelId, fromChain: ChainId, fromService: AccountNumber, payload: Vec<u8>) {
-        unimplemented!()
-    }
-}
+pub use relay_core::receiver::{self, Receiver};
 
 #[psibase::service(name = "relay", tables = "tables", recursive = true)]
 #[allow(non_snake_case)]
@@ -199,7 +173,7 @@ pub mod service {
     use crate::{Carried, MAX_AHEAD};
     use psibase::services::{merkle, producers, transact};
     use psibase::*;
-    use relay_core::{channel_id, message_key, message_leaf, read_consensus, ChainId, ChannelId, EventsClaim, Message, ProducerChange, RelayClaim, MAX_PAYLOAD};
+    use relay_core::{channel_id, message_key, message_leaf, ChainId, ChannelId, EventsClaim, Message, RelayClaim, MAX_PAYLOAD};
 
     fn own_chain() -> ChainId {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
@@ -213,11 +187,22 @@ pub mod service {
     /// A signature of the sending chain is checked by the local verify
     /// service of the same name, and only while that service has the code
     /// the sending chain's consensus names.
+    ///
+    /// WHICH CODE THIS CHAIN'S VERIFY SERVICE HAS is read from the status
+    /// row's consensus, not from the code table: a claim proof is checked
+    /// against the chain as it was at the start of the block, and the
+    /// consensus in the status row is the verify code as of then. Code
+    /// set earlier in this same block did not check this transaction's
+    /// proofs.
     fn require_verifiers(verifiers: &[Verifier]) {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let consensus = kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap().consensus;
+        let services = match &consensus.next {
+            Some(next) => &next.consensus.services,
+            None => &consensus.current.services,
+        };
         for verifier in verifiers {
-            let code = kv_get::<CodeRow, _>(&native, &code_key(verifier.service)).unwrap();
-            let same = code.is_some_and(|code| code.flags & CodeRow::IS_VERIFY != 0 && code.codeHash == verifier.codeHash);
+            let same = services.iter().any(|code| code.codeNum == verifier.service && code.codeHash == verifier.codeHash);
             if !same {
                 abort_message(&format!(
                     "this chain does not have the verify service {} with the code that chain's consensus names: its signatures cannot be checked here",
@@ -243,40 +228,38 @@ pub mod service {
     /// messages proven from it. Anyone may (relay.md RL-O1).
     ///
     /// `chainId`: the id of the other chain's first block. `name`: a
-    /// label. `producers`: the pssz bytes of the other chain's
-    /// `JointConsensus` as its node holds them; `relay` stores their hash
-    /// (its `consensusState`). `changes`: the producer changes since the
-    /// chain began; must be empty. `endpoints`: advisory addresses of its
-    /// nodes.
+    /// label. `consensus`: the consensusState now in force on that chain.
+    /// `changes`: how many changes of producers it has had since its
+    /// first block. `endpoints`: advisory addresses of its nodes.
     ///
-    /// THIS IS THE TRUST DECISION (RL-R17). The proof that these
-    /// producers descend from the chain id is not built: the channel
-    /// rests on the producers given, and is marked so (`descentProven` is
-    /// false). A channel for a crash-tolerant chain is marked
+    /// The transaction carries a `DescentClaim` for that chain id,
+    /// consensus and count, which `verify-rly` has checked against its
+    /// proof: the first block's header, whose id is the chain id and
+    /// which names the first producers, and every change of producers
+    /// since, each proven by the set before it. A registration is not an
+    /// assertion.
+    ///
+    /// THIS IS THE TRUST DECISION (RL-R17): what the proof does not
+    /// cover is a false line of descent signed with keys of producers
+    /// long retired. A channel for a crash-tolerant consensus is marked
     /// `anyOneProducer`.
     #[action]
-    fn register(chainId: ChainId, name: String, producers: Vec<u8>, changes: Vec<ProducerChange>, endpoints: Vec<String>) -> ChannelId {
+    fn register(chainId: ChainId, name: String, consensus: Checksum256, changes: u32, endpoints: Vec<String>) -> ChannelId {
         if chainId == own_chain() {
             abort_message("a chain does not register itself");
-        }
-        if !changes.is_empty() {
-            abort_message("a registration that follows changes of producers is not accepted yet: give the consensus now in force");
         }
         if name.len() > 64 || endpoints.len() > 8 || endpoints.iter().any(|endpoint| endpoint.len() > 256) {
             abort_message("a name is at most 64 bytes; at most 8 addresses of at most 256 bytes");
         }
-        let (state, consensus) = read_consensus(&producers).unwrap_or_else(|why| abort_message(why));
-        if consensus.next.is_some() {
-            abort_message("that chain is changing its producers: register it when the change has ended");
-        }
-        let verifiers: Vec<Verifier> = consensus.current.services.iter().map(|service| Verifier { service: service.codeNum, codeHash: service.codeHash }).collect();
-        for producer in consensus.current.data.producers() {
-            if !verifiers.iter().any(|verifier| verifier.service == producer.auth.service) {
-                abort_message("a producer's key names a verify service that chain's consensus does not: its blocks are not signed");
-            }
-        }
-        require_verifiers(&verifiers);
-        let channel = channel_id(&chainId, &state);
+        let proven = claims().into_iter().find_map(|claim| match claim {
+            RelayClaim::Descent(claim) if claim.chain == chainId && claim.consensus == consensus && claim.changes == changes => Some(claim),
+            _ => None,
+        });
+        let Some(proven) = proven else {
+            abort_message("the transaction carries no claim that these producers descend from that chain id");
+        };
+        require_verifiers(&proven.verifiers);
+        let channel = channel_id(&chainId, &consensus);
         let table = ChainTable::read_write();
         if table.get_index_pk().get(&channel).is_some() {
             abort_message("that chain is already registered with these producers");
@@ -285,16 +268,16 @@ pub mod service {
             .put(&Channel {
                 channel,
                 chain: chainId,
-                start: state,
+                start: consensus,
                 name,
-                consensus: state,
-                changes: 0,
+                consensus,
+                changes,
                 endorsed: false,
-                anyOneProducer: matches!(consensus.current.data, ConsensusData::CftConsensus(_)),
-                descentProven: false,
+                anyOneProducer: proven.anyOneProducer,
+                descentProven: true,
                 endpoints,
                 registrant: get_sender(),
-                verifiers,
+                verifiers: proven.verifiers,
             })
             .unwrap();
         channel
@@ -384,7 +367,9 @@ pub mod service {
             require_verifiers(&row.verifiers);
             if claim.changes != 0 {
                 row.consensus = claim.toConsensus;
-                row.changes += claim.changes;
+                row.changes = row.changes.saturating_add(claim.changes);
+                // A checkpoint is proven only by a BFT set.
+                row.anyOneProducer = false;
                 table.put(&row).unwrap();
             } else if claim.toConsensus != row.consensus {
                 abort_message("a checkpoint that followed no change of producers must end at the consensus it starts from");
@@ -503,5 +488,3 @@ pub mod service {
     }
 }
 
-#[cfg(test)]
-mod tests;

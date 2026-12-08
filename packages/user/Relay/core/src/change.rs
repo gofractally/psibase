@@ -1,0 +1,163 @@
+//! A chain's line of producers, checked from headers alone: its first
+//! block, and each change of producers since.
+//!
+//! WHAT THE NODE DOES (rust/node/psinode-native `block_context.rs`,
+//! `fork_db.rs`, `fork_db_snapshot.rs`; psinode `snapshot.rs`):
+//!
+//! - A chain's first block is block 2. Its id is the chain id. Its header
+//!   carries `newConsensus`: the first producers. Its `consensusState` is
+//!   the hash of {current: the empty consensus, next: {those producers,
+//!   block 2}}. From block 3 the hash is of {current: those producers}.
+//! - A change starts at a block S whose header carries `newConsensus` =
+//!   C1. From S the `consensusState` is the hash of J1 = {current: C0,
+//!   next: {C1, S}}. The change ends at the first block E whose
+//!   `commitNum` is at or past S. From E + 1 it is the hash of
+//!   {current: C1}.
+//! - While C0 is BFT, the change is proven by a `BlockConfirm` for E: the
+//!   commits of a deciding share of C0, and of C1 (`nextCommits`). (The
+//!   node itself accepts a confirm for any block C of the change, S <= C
+//!   <= E. This crate does not: see `check_change`.)
+//! - While C0 is crash-tolerant there is no confirm: the proof is the
+//!   block signature of E by a producer of C0. It is the word of that one
+//!   producer. Every chain begins crash-tolerant, so every chain's first
+//!   change rests on one signature of a producer of its first set.
+
+use crate::{check_confirm, read_header, BlockConfirm, HeaderRead, SignatureCheck};
+use psibase::{Checksum256, Consensus, ConsensusData, JointConsensus, PendingConsensus};
+
+/// One change of producers (relay.md `ProducerChange`): the headers at
+/// which it started, was committed and ended, as bytes, and the proof:
+/// `confirm` out of a BFT set, `signature` out of a crash-tolerant one.
+/// Exactly one of the two.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct ProducerChange {
+    /// The header that carries `newConsensus`.
+    pub started: Vec<u8>,
+    /// The header the confirm is for: the same header as `ended`. Empty
+    /// when the outgoing set is crash-tolerant.
+    pub committed: Vec<u8>,
+    /// The last header of the change: the first whose `commitNum` is at
+    /// or past `started`.
+    pub ended: Vec<u8>,
+    /// The commits of both sets for `committed`.
+    pub confirm: Option<BlockConfirm>,
+    /// The block signature of `ended` by its producer.
+    pub signature: Option<Vec<u8>>,
+}
+
+/// The hash a header names once a consensus is in force with no change
+/// pending.
+pub fn settled(consensus: &Consensus) -> Checksum256 {
+    psibase::sha256(&psio::to_pssz(&JointConsensus { current: consensus.clone(), next: None }))
+}
+
+/// What a block's producer signs: `00 ce a8 'B'` and the block id; the
+/// signature is over the SHA-256 of these 36 bytes.
+pub fn block_signing_hash(id: &Checksum256) -> Checksum256 {
+    psibase::sha256(psibase::BlockSignatureInfo::new(id).as_ref())
+}
+
+/// The verify services the keys of a consensus's producers name, with
+/// the code hash the consensus names for each: in order of account, each
+/// once. `Err` if a key names a service the consensus does not, or none.
+pub fn key_services(consensus: &Consensus) -> Result<Vec<(psibase::AccountNumber, Checksum256)>, &'static str> {
+    let mut out: Vec<(psibase::AccountNumber, Checksum256)> = Vec::new();
+    for producer in consensus.data.producers() {
+        let service = producer.auth.service;
+        if service == psibase::AccountNumber::default() {
+            return Err("a producer of the chain has no key: its blocks are not signed");
+        }
+        let code = consensus.services.iter().find(|code| code.codeNum == service).ok_or("a producer's key names a verify service the consensus does not")?;
+        if !out.iter().any(|(name, _)| *name == service) {
+            out.push((service, code.codeHash));
+        }
+    }
+    out.sort_by_key(|(name, _)| name.value);
+    Ok(out)
+}
+
+/// THE FIRST BLOCK OF A CHAIN: its header's bytes hash to the chain id,
+/// and it names the first producers. Gives that first consensus. Nothing
+/// is signed: the chain id commits to the header.
+pub fn check_first_block(chain: &Checksum256, header: &[u8]) -> Result<Consensus, &'static str> {
+    let read = read_header(header).ok_or("the first block's header is not a block header")?;
+    if read.id != *chain {
+        return Err("the header given is not the chain's first block: its id is not the chain id");
+    }
+    if read.blockNum != 2 || read.previous != [0u8; 32] {
+        return Err("the header given is not a chain's first block");
+    }
+    let full: psibase::BlockHeader = psio::from_pssz(header).map_err(|_| "the first block's header does not unpack")?;
+    let first = full.newConsensus.ok_or("the first block names no producers")?;
+    let joint = JointConsensus { current: Consensus::default(), next: Some(PendingConsensus { consensus: first.clone(), blockNum: 2 }) };
+    if read.consensusState != psibase::sha256(&psio::to_pssz(&joint)) || read.commitNum != 2 {
+        return Err("the first block does not put its producers in force");
+    }
+    if first.data.producers().is_empty() {
+        return Err("the first block names no producers");
+    }
+    Ok(first)
+}
+
+/// CHECKS ONE CHANGE OF PRODUCERS out of the consensus `from`, and gives
+/// the consensus it leaves in force. The signatures to check are added to
+/// `checks`.
+///
+/// The verify services the new producers' keys name must be ones the old
+/// producers' keys named, with the same code: `relay` checked those
+/// against this chain's own when the channel was registered, and a claim
+/// does not carry them again.
+pub fn check_change(from: &Consensus, change: &ProducerChange, checks: &mut Vec<SignatureCheck>) -> Result<Consensus, &'static str> {
+    let started = read_header(&change.started).ok_or("a producer change's first header is not a block header")?;
+    let full: psibase::BlockHeader = psio::from_pssz(&change.started).map_err(|_| "a producer change's first header does not unpack")?;
+    let to = full.newConsensus.ok_or("a producer change's first header names no new producers")?;
+    if to.data.producers().is_empty() {
+        return Err("a producer change names no producers");
+    }
+    let joint = JointConsensus { current: from.clone(), next: Some(PendingConsensus { consensus: to.clone(), blockNum: started.blockNum }) };
+    let state = psibase::sha256(&psio::to_pssz(&joint));
+    if started.consensusState != state {
+        return Err("a producer change does not start from the consensus held");
+    }
+    let ended = read_header(&change.ended).ok_or("a producer change's last header is not a block header")?;
+    if ended.consensusState != state || ended.commitNum < started.blockNum || ended.blockNum < started.blockNum {
+        return Err("a producer change's last header does not end the change");
+    }
+    match (&from.data, &change.confirm, &change.signature) {
+        (ConsensusData::BftConsensus(_), Some(confirm), None) => {
+            // THE CONFIRMED HEADER MUST ITSELF SHOW THE CHANGE HAS ENDED:
+            // it still names the change as pending and its commitNum has
+            // reached the change's start, so it is the change's last
+            // block. A confirm on an earlier block of the change would
+            // not show that the change ended with these producers: until
+            // the last block the pending set can still be replaced.
+            if change.committed != change.ended {
+                return Err("a producer change's confirm must be for its last header");
+            }
+            let committed: HeaderRead = ended.clone();
+            checks.extend(check_confirm(&joint, &committed, confirm)?);
+        }
+        (ConsensusData::CftConsensus(cft), None, Some(signature)) => {
+            if !change.committed.is_empty() {
+                return Err("a change out of a crash-tolerant set has no committed header: it is proven by a block signature");
+            }
+            let signer = cft.producers.iter().find(|producer| producer.name == ended.producer).ok_or("the producer of a producer change's last header is not a producer of the consensus held")?;
+            if signer.auth.service == psibase::AccountNumber::default() {
+                return Err("a producer of the chain has no key: its blocks are not signed");
+            }
+            if !from.services.iter().any(|code| code.codeNum == signer.auth.service) {
+                return Err("a producer's key names a verify service the consensus does not");
+            }
+            checks.push(SignatureCheck { hash: block_signing_hash(&ended.id), claim: signer.auth.clone(), signature: signature.clone() });
+        }
+        (ConsensusData::BftConsensus(_), _, _) => return Err("a change out of a BFT set is proven by a confirm, and by nothing else"),
+        (ConsensusData::CftConsensus(_), _, _) => return Err("a change out of a crash-tolerant set is proven by a block signature, and by nothing else"),
+    }
+    let before = key_services(from)?;
+    for service in key_services(&to)? {
+        if !before.contains(&service) {
+            return Err("the chain's new producers use a verify service, or a version of one, its old producers did not: register the chain again");
+        }
+    }
+    Ok(to)
+}

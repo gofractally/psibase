@@ -1,0 +1,16 @@
+[package]
+name = "rly-echo"
+description = "Test service: sends relay messages and keeps what it receives"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+relay = { path = "../../service", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+serde.workspace = true
+psibase-user-workspace-hack.workspace = true

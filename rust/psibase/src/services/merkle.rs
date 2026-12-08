@@ -17,6 +17,22 @@ mod service {
     fn emit(thread: u8, key: Vec<u8>, value: Vec<u8>, days: u16) -> u32 {
         unimplemented!()
     }
+
+    /// Sets the range length: a power of two from 2 to 65,536. Only the
+    /// `merkle` account.
+    #[action]
+    fn setRange(length: u32) {
+        unimplemented!()
+    }
+
+    /// The start of a block: takes the event root of the block before
+    /// into the range tree, and in a checkpoint block whose range held a
+    /// merkle event returns the hash of the range-root leaf. From the
+    /// `events` service and nobody else.
+    #[action]
+    fn blockStart() -> Option<crate::Checksum256> {
+        unimplemented!()
+    }
 }
 
 #[test]
