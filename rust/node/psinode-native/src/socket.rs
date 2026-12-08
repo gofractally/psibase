@@ -277,6 +277,10 @@ pub trait Socket {
     /// Called on shutdown. Drops whatever the socket holds of its
     /// connection.
     fn abandon(&self) {}
+    /// The node is stopping and its connections are about to be dropped:
+    /// a socket that still owes an answer gives the node's
+    /// (gofractally/psibase#2419, `wait_ended`). The socket stays.
+    fn end_wait(&self) {}
     /// Whether this stands for a socket of another thread in a change of
     /// flags ([`SocketRouter`]).
     fn is_stand_in(&self) -> bool {
@@ -1168,6 +1172,14 @@ impl Sockets {
 
     fn rc(&self) -> Rc<Sockets> {
         self.this.upgrade().expect("in use")
+    }
+
+    /// See [`Socket::end_wait`]: every socket of this set.
+    pub fn end_waits(&self) {
+        let sockets: Vec<Rc<dyn Socket>> = self.inner.borrow().sockets.iter().flatten().cloned().collect();
+        for socket in sockets {
+            socket.end_wait();
+        }
     }
 
     pub fn shutdown(&self) {

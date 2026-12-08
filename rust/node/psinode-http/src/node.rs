@@ -1338,6 +1338,13 @@ impl Node {
         self.drain_local();
     }
 
+    /// The node is stopping: every request of this thread that is still
+    /// held is answered `wait_ended`
+    /// (`packages/system/Transact/PUSH-LEVELS.md`).
+    pub fn end_waits(&self) {
+        self.sockets.end_waits();
+    }
+
     /// C++ `Sockets::shutdown` and the end of the session rows.
     pub fn shutdown_sockets(&self) {
         // The run queue's workers first: a run in progress is cut off and

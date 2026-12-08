@@ -508,6 +508,20 @@ set_tests_properties(rust-node-clean-stop PROPERTIES
     TIMEOUT 700
 )
 
+# A request psinode-rs holds when it is told to stop is answered 503
+# {"outcome":"wait_ended"} (programs/psinode/tests/test_wait_ended.py;
+# packages/system/Transact/PUSH-LEVELS.md).
+add_test(
+    NAME rust-node-wait-ended
+    COMMAND ${rust_node_python_test} --test test_wait_ended --time-limit 300
+)
+set_tests_properties(rust-node-wait-ended PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
 # psinode-rs with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging
