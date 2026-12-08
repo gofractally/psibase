@@ -125,6 +125,98 @@ namespace psibase
       return id;
    }
 
+   namespace
+   {
+      void feed32(Sha256Stream& hash, std::size_t n)
+      {
+         auto value = static_cast<std::uint32_t>(n);
+         char bytes[4];
+         std::memcpy(bytes, &value, 4);
+         hash.update(bytes);
+      }
+      void feed(Sha256Stream& hash, std::span<const char> bytes)
+      {
+         feed32(hash, bytes.size());
+         hash.update(bytes);
+      }
+      void feedList(Sha256Stream& hash, const std::vector<std::vector<char>>& items)
+      {
+         feed32(hash, items.size());
+         for (const auto& item : items)
+            feed(hash, item);
+      }
+   }  // namespace
+
+   void BlockHashes::pushTransaction(std::span<const char>                 transaction,
+                                     const std::vector<std::vector<char>>& subjectiveData)
+   {
+      feed(execution, transaction);
+      feedList(execution, subjectiveData);
+   }
+
+   void BlockHashes::pushProofs(const std::vector<std::vector<char>>& p)
+   {
+      feedList(proofs, p);
+   }
+
+   void BlockHashes::push(const SignedTransaction& trx)
+   {
+      static const std::vector<std::vector<char>> none;
+      pushTransaction({trx.transaction.data(), trx.transaction.size()},
+                      trx.subjectiveData ? *trx.subjectiveData : none);
+      pushProofs(trx.proofs);
+   }
+
+   Checksum256 BlockHashes::trxHashOf(const Checksum256& executionHash,
+                                      const Checksum256& proofHash)
+   {
+      char both[64];
+      std::memcpy(both, executionHash.data(), 32);
+      std::memcpy(both + 32, proofHash.data(), 32);
+      return sha256(both, sizeof(both));
+   }
+
+   SignedTransaction Block::signedTransaction(std::size_t i) const
+   {
+      check(i < transactions.size() && i < subjectiveData.size() &&
+                (!proofs || i < proofs->size()),
+            "block sections differ in length");
+      SignedTransaction result;
+      result.transaction    = transactions[i];
+      result.subjectiveData = subjectiveData[i];
+      if (proofs)
+         result.proofs = (*proofs)[i];
+      return result;
+   }
+
+   Checksum256 Block::executionHash() const
+   {
+      check(transactions.size() == subjectiveData.size(), "block sections differ in length");
+      BlockHashes hashes;
+      for (std::size_t i = 0; i < transactions.size(); ++i)
+         hashes.pushTransaction({transactions[i].data(), transactions[i].size()},
+                                subjectiveData[i]);
+      return hashes.executionHash();
+   }
+
+   Checksum256 Block::proofHashOf(const std::vector<std::vector<std::vector<char>>>& proofs)
+   {
+      BlockHashes hashes;
+      for (const auto& p : proofs)
+         hashes.pushProofs(p);
+      return hashes.proofHash();
+   }
+
+   bool Block::bodyMatchesHeader() const
+   {
+      if (transactions.size() != subjectiveData.size() ||
+          (proofs && proofs->size() != transactions.size()))
+         return false;
+      if (proofs && proofHashOf(*proofs) != proofHash)
+         return false;
+      return BlockHashes::trxHashOf(executionHash(), proofHash) == header.trxHash;
+   }
+
    Checksum256 BlockInfo::makeBlockId(BlockHeader header)
    {
       // (the hash; BlockInfo writes the number over its first bytes)

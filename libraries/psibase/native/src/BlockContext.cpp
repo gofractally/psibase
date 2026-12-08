@@ -155,6 +155,8 @@ namespace psibase
          maxBlockSize    = config.maxBlockSize;
          maxEvents       = {config.maxUiEvents, config.maxHistoryEvents};
          eventCount      = {};
+         hashes          = {};
+         receivedBody    = false;
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
          {
@@ -194,9 +196,22 @@ namespace psibase
       check(src.header.previous == current.header.previous,
             "block previous does not match expected");
       check(src.header.blockNum == current.header.blockNum, "block num does not match expected");
-      current.transactions = std::move(src.transactions);
+      // R6 (doc/consensus/block-sections.md): before anything of it is
+      // executed
+      check(src.subjectiveData.size() == src.transactions.size() &&
+                (!src.proofs || src.proofs->size() == src.transactions.size()),
+            "block sections differ in length");
+      receivedBody           = true;
+      current.transactions   = std::move(src.transactions);
+      current.subjectiveData = std::move(src.subjectiveData);
+      current.proofHash      = src.proofHash;
+      current.proofs         = std::move(src.proofs);
       for (const auto& trx : current.transactions)
-         transactionBytes += blockBytes(trx);
+         transactionBytes += trx.size();
+      if (current.proofs)
+         for (const auto& proofs : *current.proofs)
+            for (const auto& proof : proofs)
+               transactionBytes += proof.size();
       checkBlockSize();
       db.kvPut(StatusRow::db, status.key(), status);
       active = true;
@@ -762,14 +777,17 @@ namespace psibase
       }
    }
 
-   Checksum256 BlockContext::makeTransactionMerkle()
+   // A transaction that was applied joins the block: an entry in each
+   // section, and both hashes are fed (block-sections.md, section 2)
+   void BlockContext::addToBlock(SignedTransaction&& trx)
    {
-      Merkle m;
-      for (const SignedTransaction& trx : current.transactions)
-      {
-         m.push(TransactionInfo{trx});
-      }
-      return m.root();
+      check(!!trx.subjectiveData, "Missing subjective data");
+      hashes.push(trx);
+      current.transactions.push_back(std::move(trx.transaction));
+      current.subjectiveData.push_back(std::move(*trx.subjectiveData));
+      if (!current.proofs)
+         current.proofs.emplace();
+      current.proofs->push_back(std::move(trx.proofs));
    }
 
    // May start joint consensus if the set of services changed
@@ -952,7 +970,24 @@ namespace psibase
       }
 
       status->current.consensusState = current.header.consensusState = sha256(status->consensus);
-      status->current.trxHash = current.header.trxHash = makeTransactionMerkle();
+      // The proofs section, if the block has it, gives proofHash; a block
+      // that came without it keeps the member it came with, and its id
+      // then says whether that was the producer's.
+      if (receivedBody)
+      {
+         // Whoever ran its transactions ran exactly these sections
+         if (current.proofs)
+            current.proofHash = Block::proofHashOf(*current.proofs);
+         status->current.trxHash = current.header.trxHash =
+             BlockHashes::trxHashOf(current.executionHash(), current.proofHash);
+      }
+      else
+      {
+         if (!current.proofs)
+            current.proofs.emplace();
+         current.proofHash       = hashes.proofHash();
+         status->current.trxHash = current.header.trxHash = hashes.trxHash();
+      }
       current.header.eventMerkleRoot = status->current.eventMerkleRoot;
 
       status->head = current;  // Also calculates blockId
@@ -1055,7 +1090,7 @@ namespace psibase
       check(!trx.subjectiveData, "Subjective data should be set by the block producer");
       trx.subjectiveData = exec(trx, trace, initialWatchdogLimit, enableUndo, commit);
       transactionBytes += blockBytes(trx);
-      current.transactions.push_back(std::move(trx));
+      addToBlock(std::move(trx));
    }
 
    std::uint64_t BlockContext::blockBytes(const SignedTransaction& trx)
@@ -1088,7 +1123,7 @@ namespace psibase
       assert(!isProducing);
       check(!!trx.subjectiveData, "Missing subjective data");
       exec(trx, trace, std::nullopt, false, true);
-      current.transactions.push_back(std::move(trx));
+      addToBlock(std::move(trx));
    }
 
    void BlockContext::execAsyncAction(Action&& action)
@@ -1116,9 +1151,12 @@ namespace psibase
    // TODO: caller needs to verify proofs
    void BlockContext::execAllInBlock()
    {
-      for (auto& trx : current.transactions)
+      // The sections are the block's already: each transaction runs with
+      // its entry of each (the hashes are taken from the sections when the
+      // block is finished)
+      for (std::size_t i = 0; i < current.transactions.size(); ++i)
       {
-         check(!!trx.subjectiveData, "Missing subjective data");
+         auto             trx = current.signedTransaction(i);
          TransactionTrace trace;
          exec(trx, trace, std::nullopt, false, true);
       }

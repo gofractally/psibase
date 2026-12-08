@@ -364,6 +364,8 @@ fn rust_and_cpp_declare_the_same_types() {
     same_schema_and_bytes::<BlockHeader>(&mut f, "BlockHeader");
     same_schema_and_bytes::<BlockInfo>(&mut f, "BlockInfo");
     same_schema_and_bytes::<StatusRow>(&mut f, "StatusRow");
+    same_schema_and_bytes::<Block>(&mut f, "Block");
+    same_schema_and_bytes::<SignedBlock>(&mut f, "SignedBlock");
     same_schema_and_bytes::<ProducerChangeFinality>(&mut f, "ProducerChangeFinality");
     same_schema_and_bytes::<ProducerChangeRecord>(&mut f, "ProducerChangeRecord");
     same_schema_and_bytes::<ScheduledSnapshotRow>(&mut f, "ScheduledSnapshotRow");

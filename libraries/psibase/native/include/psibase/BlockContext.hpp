@@ -197,7 +197,13 @@ namespace psibase
       std::function<void(std::uint64_t, std::chrono::nanoseconds)> speculativeCompileHook;
       void                                     callTimer(psio::pssz_view<TimerRow> row);
       Checksum256                              makeEventMerkleRoot();
-      Checksum256                              makeTransactionMerkle();
+      // The hashes of the block's body, fed as transactions join it or
+      // are replayed (doc/consensus/block-sections.md, section 2)
+      BlockHashes hashes;
+      // The sections are a block's that was given whole (start(Block&&)):
+      // whether it has a proofs section is as it came
+      bool receivedBody = false;
+      void addToBlock(SignedTransaction&& trx);
       std::pair<ConstRevisionPtr, Checksum256> writeRevision(
           const Prover&,
           const Claim&,

@@ -290,6 +290,28 @@ namespace
          status.current    = withDelta;
          status.head       = BlockInfo{plain};
          f.add<StatusRow>("StatusRow", {StatusRow{}, status});
+         // The block: no transactions; two, with and without the proofs
+         // section (doc/consensus/block-sections.md, section 1)
+         Block empty{};
+         empty.header = plain;
+         empty.proofs.emplace();
+         Block two{};
+         two.header = withDelta;
+         for (int i = 0; i < 2; ++i)
+         {
+            Transaction t{};
+            t.tapos.refBlockIndex = static_cast<std::uint8_t>(i + 1);
+            two.transactions.push_back(psio::shared_pssz<Transaction>{t});
+         }
+         two.subjectiveData = {{}, {{'\x51', '\x52'}, {}}};
+         two.proofHash[0]   = 0x9f;
+         two.proofs         = {{{{'\xa1'}}, {}}};
+         auto bare          = two;
+         bare.proofs.reset();
+         f.add<Block>("Block", {Block{}, empty, two, bare});
+         f.add<SignedBlock>("SignedBlock",
+                            {SignedBlock{}, SignedBlock{two, {'\x5b', '\x5b'}, {}},
+                             SignedBlock{bare, {'\x5b'}, std::vector<char>{'\x0a'}}});
       }
       // The node's records for a light client: one record without the
       // finality part (a fixed part of 29 bytes) and one with it (33).
