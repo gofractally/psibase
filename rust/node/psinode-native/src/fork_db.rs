@@ -681,6 +681,26 @@ fn link_suffices(prev: &BlockHeaderState, info: &BlockInfo) -> bool {
 /// many blocks that its last header says are irreversible.
 pub const CATCH_UP_MIN: usize = 4;
 
+thread_local! {
+    /// Where the time of the received blocks this thread ran went, summed
+    /// (a measurement: `psinode-rs-delta-bench`): the producer's
+    /// signature; the start of the block; the proofs of its transactions;
+    /// its transactions; the close (the status row, `onBlock`, the history
+    /// index, and the revision); of the close, the revision alone (the
+    /// block's changes folded into the trees, the light tree, the entry
+    /// stored).
+    pub static BLOCK_PHASES: std::cell::Cell<[std::time::Duration; 6]> = const { std::cell::Cell::new([std::time::Duration::ZERO; 6]) };
+}
+fn phase(i: usize, since: &mut std::time::Instant) {
+    let now = std::time::Instant::now();
+    BLOCK_PHASES.with(|phases| {
+        let mut all = phases.get();
+        all[i] += now - *since;
+        phases.set(all);
+    });
+    *since = now;
+}
+
 /// What executing a block produced.
 pub struct ExecutedBlock {
     /// The state of the block, its revision set.
@@ -766,6 +786,19 @@ fn previous_delta(
     Ok(Some(Some(deltas.reference(prev.block_id())?)))
 }
 
+/// Publishes as the head a block this node executed as it was given it.
+/// On a node that has state deltas the block's delta is in its file
+/// first (the delta thread is waited for here, as it would be when the
+/// next block starts): a node whose head is such a block has the head's
+/// delta after any stop.
+fn set_head_executed(system_context: &SystemContext, writer: &WriterPtr, revision: ConstRevisionPtr) -> Result<()> {
+    let deltas = system_context.state_deltas.borrow().clone();
+    if let (Some(deltas), Some(id)) = (deltas, revision.block_id()) {
+        deltas.stored(&id)?;
+    }
+    Ok(system_context.shared_database.set_head(writer, revision)?)
+}
+
 /// A block that is the head, as the node's event hub is given it.
 fn published_block(
     header: &psibase::BlockHeader,
@@ -834,6 +867,7 @@ fn execute_checked_block_state(
         // (If the block fails, the context goes with what says so:
         // `ui_event_stream::StreamedBlock`.)
         ctx.stream_ui_events.set(stream_ui_events);
+        let mut since = std::time::Instant::now();
         let claim = if verify_signature {
             validate_block_signature(system_context, prev, &state.info, &block.signature)?
         } else {
@@ -843,6 +877,7 @@ fn execute_checked_block_state(
         // The one copy of the block's body made here: the context owns
         // what it executes and writes to the block log, and the block as
         // it was received stays with the fork database for its peers.
+        phase(0, &mut since);
         match previous_delta(system_context, prev)? {
             // A node that has state deltas: the header names the delta of
             // the block before as this node made it, or the block is
@@ -867,19 +902,23 @@ fn execute_checked_block_state(
             None => ctx.previous_delta.set(block.block.header.previousDelta),
         }
         ctx.start_block(block.block.clone())?;
+        phase(1, &mut since);
         if body_checked {
             ctx.body_was_checked(block.block.header.trxHash);
         }
         let proof_traces =
             validate_transaction_signatures(system_context, &ctx, &block.block, prev_revision)?;
+        phase(2, &mut since);
         let executed = ctx.exec_all_in_block();
         traces = std::mem::take(&mut *ctx.transaction_traces.borrow_mut());
         executed?;
+        phase(3, &mut since);
         let (new_revision, id) = ctx.write_revision(
             &FixedProver::new(block.signature.clone()),
             &claim,
             Some(&state.get_prods_auth_revision()?),
         )?;
+        phase(4, &mut since);
         // TODO (C++): diff header fields
         check(id == *state.block_id(), "blockId does not match")?;
         state.revision = Some(new_revision);
@@ -1321,6 +1360,7 @@ impl ForkDb {
                 prev = Some(state);
             }
         }
+        this.regenerate_head_delta()?;
         // TODO (C++): if this doesn't exist, the database is corrupt
         this.commit_index = *this
             .by_blocknum_index
@@ -1787,6 +1827,59 @@ impl ForkDb {
         }
     }
 
+    /// State deltas, at start: a head that this node produced and whose
+    /// delta has no file (the node was stopped before the delta thread
+    /// wrote it) is run again on the state it was produced on, which the
+    /// fork database kept beside it, to make that delta. Nothing of the
+    /// run is stored but the delta; its block id must be the head's.
+    fn regenerate_head_delta(&mut self) -> Result<()> {
+        let Some(deltas) = self.system_context.state_deltas.borrow().clone() else {
+            return Ok(());
+        };
+        let head = self.head_state().clone();
+        if head.block_num() < 2 || deltas.has(head.block_id())? {
+            return Ok(());
+        }
+        let text = block_text(&head.info.header, head.block_id());
+        let sc = self.system_context.clone();
+        let Some(before) = sc.shared_database.get_before_head(&self.writer, &head.info.header.previous)? else {
+            // A state from a snapshot (see "Limits" in the definition).
+            log::warn!(target: "chain", "{text}: this node has no state delta of its head and not the state before it; it cannot produce or check the next block");
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        let info = self.read_head(&before)?;
+        check(
+            info.blockId == head.info.header.previous,
+            "the state kept beside the head is not the state before the head",
+        )?;
+        let prev = match self.states.get(&info.blockId) {
+            Some(prev) if prev.revision.is_some() => prev.clone(),
+            _ => {
+                let prev = BlockHeaderState::from_revision(info, &sc, before)?;
+                prev.load_auth_state(&sc, &self.writer)?;
+                prev
+            }
+        };
+        let block = self
+            .blocks
+            .get(head.block_id())
+            .map(|stored| stored.block.clone())
+            .ok_or_else(|| Error::msg("the head block is not in the block log"))?;
+        let mut again = head.clone();
+        again.revision = None;
+        execute_block_state(&sc, &self.writer, &prev, again, &block, false, false, false)
+            .map_err(|failure| Error::msg(format!("{text}: making the state delta of the head again: {}", failure.error)))?;
+        let reference = deltas.reference(head.block_id())?;
+        log::info!(
+            target: "chain",
+            "{text}: made the state delta of the head again ({} bytes, {:.3} ms)",
+            reference.size,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        Ok(())
+    }
+
     fn try_set_head(&mut self, new_head: Checksum256, on_accept_block: OnAcceptBlock<'_>) -> ForkResult<bool> {
         if self.head == new_head {
             // (Commits of a run that are still owed: `commit_what_the_run_asked_for`.)
@@ -2061,9 +2154,7 @@ impl ForkDb {
         // The entry is stored with the head's move, in one publication of
         // the fork database (`SharedDatabase::set_head`): the head never
         // names a block without one.
-        self.system_context
-            .shared_database
-            .set_head(&self.writer, revision)?;
+        set_head_executed(&self.system_context, &self.writer, revision)?;
         self.release_block_hold(id);
         self.unstored.remove(id);
         for (id, events) in events.drain(..) {
@@ -2334,9 +2425,7 @@ impl ForkDb {
             }
             if store {
                 let revision = self.states[&id].revision.clone().expect("executed");
-                self.system_context
-                    .shared_database
-                    .set_head(&self.writer, revision)?;
+                set_head_executed(&self.system_context, &self.writer, revision)?;
                 self.release_block_hold(&id);
                 // The events of the blocks before it that waited, then its own.
                 let own = self.executed_ui_events.take();
@@ -3142,9 +3231,21 @@ impl ForkDb {
             bc.store_revision.set(false);
             let (revision, id) =
                 bc.write_revision(&self.prover, &claim, Some(&head.get_next_auth_revision()?))?;
-            self.system_context
-                .shared_database
-                .set_head(&self.writer, revision.clone())?;
+            // State deltas: the delta thread may still be at this block,
+            // and closing a block waits for nothing. The state the block
+            // was produced on stays beside the head until the head moves
+            // again: a node that was stopped before the delta's file was
+            // written makes it again from that (`regenerate_head_delta`).
+            match (&head.revision, self.system_context.state_deltas.borrow().is_some()) {
+                (Some(before), true) => self
+                    .system_context
+                    .shared_database
+                    .set_head_produced(&self.writer, revision.clone(), before)?,
+                _ => self
+                    .system_context
+                    .shared_database
+                    .set_head(&self.writer, revision.clone())?,
+            }
             // The block is the head: its events go to the node's hub
             // (C++ `takeUiEvents`, `addBlockEvent`, `hub->publish`). The
             // hand-off is one move of the buffer; nothing is waited for.

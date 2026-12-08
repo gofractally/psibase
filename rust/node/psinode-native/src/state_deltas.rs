@@ -6,7 +6,7 @@
 //! | Thread | Does |
 //! |---|---|
 //! | The thread that executes the block | Appends every write to a covered database to the block's write log (`db::WriteLog`), hands over what a transaction wrote when it is applied, and the rest when the block's revision is made. It reads no value before and waits for nothing |
-//! | The delta thread ([`StateDeltas`] has one) | Takes the records as they are handed over. For each key it sees for the first time it reads the value before the block, from the state of the block before, with a session of its own. When the block is closed it writes the records in key order, cuts and hashes them, publishes the id and the size, and writes the file |
+//! | The delta thread ([`StateDeltas`] has one) | Takes the records as they are handed over. For each key it sees for the first time it reads the value before the block, from the state of the block before, with a session of its own. When the block is closed it writes the records in key order, cuts and hashes them, writes the file, and then publishes the id and the size |
 //!
 //! No tree is shared between the two: the delta thread has an ordered map
 //! of its own (a `BTreeMap`, not the libart++ variant of the design; the
@@ -24,10 +24,21 @@
 //! they are (this version compresses nothing). A delta of a block that a
 //! fork replaced is not removed in this version, and nothing is pruned.
 //!
-//! A node whose head has no file (it was stopped before the delta thread
-//! wrote it, or its state came from a snapshot) cannot name the delta of
-//! its head: it neither produces nor accepts the next block. See
-//! "Limits" in the definition.
+//! # Through a restart
+//!
+//! The delta thread writes a delta's file before it publishes what names
+//! it, so the delta a header names is in its file on the node that made
+//! or checked that header. For the head:
+//!
+//! | The head is | Its delta's file |
+//! |---|---|
+//! | A block this node executed as it was given it | Is written before the head is published ([`StateDeltas::stored`]): the node waits for the delta thread there, as it would have at the next block |
+//! | A block this node produced | May not be written when the head is published: closing a block waits for nothing. The state the block was produced on is kept beside the head in the same publication (`SharedDatabase::set_head_produced`), and a node that starts with a head that has no file runs the head block again on that state to make it (`ForkDb::new`) |
+//! | The last block of a delta the node applied | Is written before the state is published ([`apply_block_deltas`]) |
+//!
+//! A clean stop waits for the thread ([`StateDeltas::finish`], and the
+//! handle's drop). A state that came from a snapshot has no delta of its
+//! head: see "Limits" in the definition.
 
 use crate::db::{ConstRevisionPtr, Database, SharedDatabaseRef};
 use crate::error::{check, Error, Result};
@@ -299,6 +310,35 @@ impl StateDeltas {
         }
     }
 
+    /// Waits until the delta of `block_id` is in its file, if the delta
+    /// thread is still at it: before a head that is not this node's own
+    /// production is published.
+    pub fn stored(&self, block_id: &Checksum256) -> Result<()> {
+        self.settle(block_id, true)
+    }
+
+    /// Whether this node has the delta of `block_id` (waits like
+    /// [`Self::stored`]).
+    pub fn has(&self, block_id: &Checksum256) -> Result<bool> {
+        self.settle(block_id, true)?;
+        if self.shared.known.borrow().0.contains_key(block_id) {
+            return Ok(true);
+        }
+        Ok(match &self.shared.directory {
+            Some(directory) => file_of(directory, block_id).exists(),
+            None => self.shared.memory.borrow().contains_key(block_id),
+        })
+    }
+
+    /// Waits for every closed block's delta: a clean stop.
+    pub fn finish(&self) -> Result<()> {
+        let ids: Vec<Checksum256> = self.shared.pending.borrow().keys().copied().collect();
+        for id in ids {
+            self.settle(&id, true)?;
+        }
+        Ok(())
+    }
+
     pub fn totals(&self) -> Totals {
         self.shared.totals.borrow().clone()
     }
@@ -331,17 +371,28 @@ fn delta_thread(database: SharedDatabaseRef, directory: Option<PathBuf>, queue: 
             return;
         }
     };
+    // For the tests of a stop that is not clean: the thread is this late
+    // with every block's file.
+    let late = std::env::var("PSINODE_RS_TEST_STATE_DELTA_LATE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis);
     for job in queue {
         let slot = job.slot.clone();
-        match make(&shared, job) {
+        let made = make(&shared, job);
+        if let (Some(late), Ok(Some(_))) = (late, &made) {
+            std::thread::sleep(late);
+        }
+        match made {
             Ok(Some((made, bytes, block_id))) => {
-                let bytes = Arc::new(bytes);
-                publish(&slot, Ok((made.clone(), Some(bytes.clone()))));
-                if let Some(directory) = &directory {
-                    match write_stored(directory, &block_id, &bytes) {
+                // The file first: a delta that a header names, or that a
+                // published head waits for, is in its file.
+                match &directory {
+                    Some(directory) => match write_stored(directory, &block_id, &bytes) {
                         Ok(()) => publish(&slot, Ok((made, None))),
                         Err(e) => publish(&slot, Err(format!("{}: {e}", directory.display()))),
-                    }
+                    },
+                    None => publish(&slot, Ok((made, Some(Arc::new(bytes))))),
                 }
             }
             // The block was given up.
@@ -457,100 +508,172 @@ pub fn apply(database: &Database, bytes: &[u8]) -> Result<Applied> {
 
 // ---- joining ---------------------------------------------------------------
 
-/// The state of a node that joins by deltas after one more delta.
+/// The state of a node that joins by deltas after more deltas.
 #[derive(Debug, Clone)]
 pub struct Joined {
     /// The block the state is now the state of.
     pub head: psibase::BlockInfo,
     pub applied: Applied,
+    /// Where the time went (a measurement): the id of the bytes (hashing);
+    /// the records applied; the delta's file kept; the revision (the
+    /// changes folded into the trees, the light tree); the publication
+    /// (the head moved, the block before dropped).
+    pub times: [Duration; 5],
 }
 
-/// One step of joining by deltas: the state of the store's head becomes
-/// the state of the block after it, by applying that block's delta in
-/// native code. No service runs.
-///
-/// `next_header` is the header of the block after the delta's block; the
-/// caller has checked that it belongs to the chain (its hash is linked
-/// from a block the caller trusts). Checked here, before anything is
-/// kept:
-///
-/// 1. the delta's bytes are the ones `next_header.previousDelta` names
-///    (the id of their IPFS file and their length);
-/// 2. the delta is of one block, the one after the store's head (the
-///    first block of a chain if the store has none);
-/// 3. the state after it says its head is that block, with the id
-///    `next_header.previous`, and that id is the id of the header the
-///    state holds.
-///
-/// The delta is applied in one transaction of the store with the move of
-/// the head, and the state it makes records its block (the status row is
-/// a row of the delta): a node that stops part way has applied a delta
-/// whole or not at all, and never applies one twice.
+/// One step of joining by deltas: [`apply_block_deltas`] of one delta.
 pub fn apply_block_delta(
     system_context: &crate::system_context::SystemContext,
     writer: &crate::db::WriterPtr,
     bytes: &[u8],
     next_header: &psibase::BlockHeader,
-    // Where this node keeps its deltas ([`directory_of`]): the delta is
-    // kept there, so the node can name it when it runs the next block and
-    // serve it to others.
+    store: Option<&Path>,
+) -> Result<Joined> {
+    apply_block_deltas(system_context, writer, &[(bytes, next_header)], store)
+}
+
+/// Joining by deltas: the state of the store's head becomes the state of
+/// a later block, by applying the deltas of the blocks between in native
+/// code. No service runs.
+///
+/// `deltas` are those of the blocks after the store's head, in order,
+/// each with the header of the block after its own; the caller has
+/// checked that the headers belong to the chain (their hashes are linked
+/// from a block the caller trusts). Checked here for each, before
+/// anything of it is kept:
+///
+/// 1. the delta's bytes are the ones the header's `previousDelta` names
+///    (the id of their IPFS file and their length);
+/// 2. the delta is of one block, the one after the block before it (the
+///    first block of a chain if the store has none);
+/// 3. the state after it says its head is that block, with the id the
+///    header has as `previous`, and that id is the id of the header the
+///    state holds.
+///
+/// All of them are applied in one transaction of the store with the move
+/// of the head (but a delta that changes the consensus begins and ends a
+/// transaction of its own: the light tree of its block is made from the
+/// block before). The state a transaction leaves records its last block
+/// (the status row is a row of every delta): a node that stops part way
+/// has applied a delta whole or not at all, and never applies one twice.
+///
+/// `store`: where this node keeps its deltas ([`directory_of`]). Each
+/// delta is kept there, so the node can name the last one when it runs
+/// the next block, and serve them all.
+///
+/// An error: the deltas of the transactions that were published stay
+/// applied (the store's head says which); nothing else is kept.
+pub fn apply_block_deltas(
+    system_context: &crate::system_context::SystemContext,
+    writer: &crate::db::WriterPtr,
+    deltas: &[(&[u8], &psibase::BlockHeader)],
     store: Option<&Path>,
 ) -> Result<Joined> {
     use psibase::{status_key, StatusRow};
     let shared = &system_context.shared_database;
-    let reference = state_delta::reference(bytes);
-    check(
-        next_header.previousDelta == Some(reference),
-        "state delta: these are not the bytes the header of the next block names",
-    )?;
-    let database = Rc::new(Database::new(shared.clone(), shared.get_head()));
-    let session = database.start_write_owned(writer.clone())?;
-    let before: Option<StatusRow> = database.kv_get(StatusRow::DB, &status_key())?;
-    let block_num = match before.as_ref().and_then(|status| status.head.as_ref()) {
-        Some(head) => head.header.blockNum + 1,
-        None => 2,
+    let mut times = [Duration::ZERO; 5];
+    let mut since = Instant::now();
+    let mut lap = |i: usize| {
+        let now = Instant::now();
+        times[i] += now - since;
+        since = now;
     };
-    check(next_header.blockNum == block_num + 1, "state delta: the header is not of the block after the delta's")?;
-    let had_next = before.as_ref().is_some_and(|status| status.consensus.next.is_some());
-    let applied = apply(&database, bytes)?;
-    check(
-        applied.first_block == block_num && applied.last_block == block_num,
-        "state delta: not the delta of the block after this node's head",
-    )?;
-    let after: Option<StatusRow> = database.kv_get(StatusRow::DB, &status_key())?;
-    let Some(head) = after.as_ref().and_then(|status| status.head.clone()) else {
-        return Err(Error::msg("state delta: the state has no head block"));
+    let mut total = Applied::default();
+    let mut result_head = None;
+    let mut next = 0;
+    while next < deltas.len() {
+        // One transaction of the store
+        let database = Rc::new(Database::new(shared.clone(), shared.get_head()));
+        let session = database.start_write_owned(writer.clone())?;
+        let mut status: Option<StatusRow> = database.kv_get(StatusRow::DB, &status_key())?;
+        let mut head: Option<psibase::BlockInfo> = None;
+        while next < deltas.len() {
+            let (bytes, next_header) = deltas[next];
+            let reference = state_delta::reference(bytes);
+            lap(0);
+            check(
+                next_header.previousDelta == Some(reference),
+                "state delta: these are not the bytes the header of the next block names",
+            )?;
+            let block_num = match status.as_ref().and_then(|status| status.head.as_ref()) {
+                Some(head) => head.header.blockNum + 1,
+                None => 2,
+            };
+            check(next_header.blockNum == block_num + 1, "state delta: the header is not of the block after the delta's")?;
+            let one = database.start_write(writer.clone())?;
+            let applied = apply(&database, bytes)?;
+            check(
+                applied.first_block == block_num && applied.last_block == block_num,
+                "state delta: not the delta of the block after this node's head",
+            )?;
+            let after: Option<StatusRow> = database.kv_get(StatusRow::DB, &status_key())?;
+            let Some(new_head) = after.as_ref().and_then(|status| status.head.clone()) else {
+                return Err(Error::msg("state delta: the state has no head block"));
+            };
+            check(new_head.header.blockNum == block_num, "state delta: the state is not the state of the delta's block")?;
+            check(
+                new_head.blockId == next_header.previous,
+                "state delta: the state is not the state of the block the next header builds on",
+            )?;
+            check(
+                psibase::block_id(&new_head.header) == new_head.blockId,
+                "state delta: the state's head has another id than its header",
+            )?;
+            let after = after.expect("checked");
+            let changed = status.as_ref().is_none_or(|before| before.consensus != after.consensus);
+            if changed && head.is_some() {
+                // It begins a transaction of its own: taken back here
+                // (the nested session is abandoned) and applied again.
+                drop(one);
+                break;
+            }
+            one.commit()?;
+            // The block's light tree, as executing the block leaves it
+            // (`BlockContext::start`, `write_revision`): the auth services
+            // of the outgoing producers are there while a consensus change
+            // is under way, from the block that begins it.
+            let had_next = status.as_ref().is_some_and(|status| status.consensus.next.is_some());
+            if after.consensus.next.is_none() {
+                database.set_prev_auth_services(None)?;
+            } else if !had_next
+                && !after.consensus.current.services.is_empty()
+                && database.get_prev_auth_services()?.is_none()
+            {
+                let base = database.get_base_auth_services()?;
+                database.set_prev_auth_services(base.as_ref())?;
+            }
+            lap(1);
+            if let Some(directory) = store {
+                write_stored(directory, &new_head.blockId, bytes)
+                    .map_err(|e| Error::msg(format!("{}: {e}", directory.display())))?;
+            }
+            lap(2);
+            total.first_block = if total.last_block == 0 { applied.first_block } else { total.first_block };
+            total.last_block = applied.last_block;
+            for (sum, n) in total.records.iter_mut().zip(applied.records) {
+                *sum += n;
+            }
+            status = Some(after);
+            head = Some(new_head);
+            next += 1;
+            if changed {
+                break;
+            }
+        }
+        let head = head.expect("a transaction has a delta");
+        let revision = session.finish_revision(&head.blockId)?;
+        lap(3);
+        // One publication: the block's entry and the head.
+        shared.set_head(writer, revision)?;
+        // The state of the block before is not kept.
+        shared.remove_revisions(writer, &head.blockId)?;
+        lap(4);
+        result_head = Some(head);
+    }
+    let Some(head) = result_head else {
+        return Err(Error::msg("state delta: no delta to apply"));
     };
-    check(head.header.blockNum == block_num, "state delta: the state is not the state of the delta's block")?;
-    check(
-        head.blockId == next_header.previous,
-        "state delta: the state is not the state of the block the next header builds on",
-    )?;
-    check(psibase::block_id(&head.header) == head.blockId, "state delta: the state's head has another id than its header")?;
-    // The block's light tree, as executing the block leaves it
-    // (`BlockContext::start`, `write_revision`): the auth services of the
-    // outgoing producers are there while a consensus change is under way,
-    // from the block that begins it.
-    let status = after.expect("checked");
-    if status.consensus.next.is_none() {
-        database.set_prev_auth_services(None)?;
-    } else if !had_next
-        && !status.consensus.current.services.is_empty()
-        && database.get_prev_auth_services()?.is_none()
-    {
-        let base = database.get_base_auth_services()?;
-        database.set_prev_auth_services(base.as_ref())?;
-    }
-    if let Some(directory) = store {
-        write_stored(directory, &head.blockId, bytes)
-            .map_err(|e| Error::msg(format!("{}: {e}", directory.display())))?;
-    }
-    let revision = session.finish_revision(&head.blockId)?;
-    // One publication: the block's entry and the head.
-    shared.set_head(writer, revision)?;
-    // The state of the block before is not kept.
-    shared.remove_revisions(writer, &head.blockId)?;
-    Ok(Joined { head, applied })
+    Ok(Joined { head, applied: total, times })
 }
 
 /// The last step of joining by deltas: the node's own rows that say where

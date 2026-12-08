@@ -449,6 +449,35 @@ fn link_entry(
     Ok(())
 }
 
+/// State deltas: the state the head was produced on, kept in the fork
+/// database beside the head (`layout::BEFORE_HEAD_TAG`).
+fn link_before_head(session: &Writer, top_root: &mut SharedRoot, r: &Revision) -> Result<()> {
+    for (part, tree) in [
+        (BlockPart::Light, LIGHT_TREE),
+        (BlockPart::Objective, OBJECTIVE_TREE),
+        (BlockPart::EventIndex(0), EVENT_TREE),
+    ] {
+        session.upsert_tree(top_root, &layout::before_head_part_key(part), &r.trees[tree])?;
+    }
+    Ok(())
+}
+
+/// See [`link_before_head`]. `None`: none is kept.
+fn load_before_head(s: &storage::ReadSession, top_root: &SharedRoot) -> Result<Option<Revision>> {
+    let Some(objective) = s.get_tree(top_root, &layout::before_head_part_key(BlockPart::Objective))? else {
+        return Ok(None);
+    };
+    let mut revision = Revision::default();
+    revision.trees[OBJECTIVE_TREE] = objective;
+    revision.trees[EVENT_TREE] = s
+        .get_tree(top_root, &layout::before_head_part_key(BlockPart::EventIndex(0)))?
+        .unwrap_or_default();
+    revision.trees[LIGHT_TREE] = s
+        .get_tree(top_root, &layout::before_head_part_key(BlockPart::Light))?
+        .unwrap_or_default();
+    Ok(Some(revision))
+}
+
 /// Checks a `HostConfigRow`'s JSON before it is stored; the error is the
 /// reason it is refused.
 pub type ValidateHostConfig = Box<dyn Fn(&[u8]) -> std::result::Result<(), String>>;
@@ -790,7 +819,11 @@ impl SharedDatabaseImpl {
     /// head's key in one publication of the fork database, at the store's
     /// sync level. (The entry is written here whether or not it was stored
     /// before: the head never names a block without one.)
-    fn set_head(&self, session: &Writer, r: ConstRevisionPtr) -> Result<()> {
+    ///
+    /// `before` (state deltas): the state the block was produced on, kept
+    /// in the same publication until the head moves again; `None` removes
+    /// what was kept.
+    fn set_head(&self, session: &Writer, r: ConstRevisionPtr, before: Option<&Revision>) -> Result<()> {
         self.owns(session)?;
         let Some(block_id) = r.block_id else {
             return fail("setHead needs the revision of a block");
@@ -799,6 +832,14 @@ impl SharedDatabaseImpl {
         // edited from the tree that is committed when it opens.
         session.edit_top_root(true, |top| {
             link_entry(session, top, &block_id, &r)?;
+            match before {
+                Some(before) => link_before_head(session, top, before)?,
+                None => {
+                    if session.get_into(&*top, &layout::before_head_part_key(BlockPart::Objective), None, None)? {
+                        session.remove_range(top, &layout::BEFORE_HEAD_BEGIN, &layout::BEFORE_HEAD_END)?;
+                    }
+                }
+            }
             Ok::<(), Error>(session.upsert(top, &layout::HEAD_KEY, &block_id)?)
         })?;
         session.set_head_cache(&r.trees[OBJECTIVE_TREE])?;
@@ -1273,7 +1314,24 @@ impl SharedDatabase {
         Ok(Rc::new(self.imp.trie.start_owned_writer()?))
     }
     pub fn set_head(&self, writer: &Writer, revision: ConstRevisionPtr) -> Result<()> {
-        self.imp.set_head(writer, revision)
+        self.imp.set_head(writer, revision, None)
+    }
+    /// State deltas: [`Self::set_head`] for a block this node produced on
+    /// the state `before`, which is kept beside the head, in the same
+    /// publication, until the head moves again
+    /// ([`Self::get_before_head`]).
+    pub fn set_head_produced(&self, writer: &Writer, revision: ConstRevisionPtr, before: &Revision) -> Result<()> {
+        self.imp.set_head(writer, revision, Some(before))
+    }
+    /// The state the head was produced on, if the head is a block this
+    /// node produced. `block_id`: the block it is the state of, which the
+    /// head's header names (the caller checks the state against it).
+    pub fn get_before_head(&self, writer: &Writer, block_id: &Checksum256) -> Result<Option<ConstRevisionPtr>> {
+        self.imp.owns(writer)?;
+        Ok(load_before_head(writer, &writer.get_top_root()?)?.map(|mut revision| {
+            revision.block_id = Some(*block_id);
+            Arc::new(revision)
+        }))
     }
     /// Stores `revision` under `block_id`, as the session that made it
     /// would have (`Session::write_revision`): for a revision that was

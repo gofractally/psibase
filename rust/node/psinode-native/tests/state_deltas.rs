@@ -407,6 +407,53 @@ fn every_header_names_the_delta_of_the_block_before_and_a_validating_node_agrees
     eprintln!("delta thread: {:?} for {} blocks; the executing thread waited {:?} in all for an id", totals.thread_time, totals.blocks, totals.waited);
 }
 
+/// Section 6 of the definition: what a producer that was killed between
+/// publishing its head and the delta thread's write of the file finds, and
+/// does.
+#[test]
+fn a_producer_whose_heads_delta_has_no_file_makes_it_again_at_start() {
+    let Produced { node, blocks, .. } = produced("restart");
+    let head = id_of(blocks.last().unwrap());
+    let bytes = node.deltas().bytes(&head).unwrap().expect("the file");
+    let Node { scratch, shared, system_context, db } = node;
+    let directory = state_deltas::directory_of(&shared.directory());
+    drop(db);
+    drop(system_context);
+    drop(shared);
+    let file = directory.join(format!("{}.delta", psio::hex::to_hex(&head)));
+    std::fs::remove_file(&file).unwrap();
+
+    let (shared, system_context) = context(&scratch, OpenMode::Resize);
+    let mut db = ForkDb::new(system_context.clone()).unwrap();
+    db.set_term(1);
+    assert_eq!(*db.get_head_state().block_id(), head);
+    assert_eq!(std::fs::read(&file).unwrap(), bytes, "the delta made again is the delta");
+    let mut node = Node { scratch, shared, system_context, db };
+    let state = node.state();
+    let next = node.produce(Vec::new());
+    assert_eq!(next.block.header.previous, head);
+    assert_eq!(next.block.header.previousDelta, Some(state_delta::reference(&bytes)));
+    // the run that made it again left nothing else
+    assert_eq!(blocks.last().unwrap().block.header.blockNum + 1, next.block.header.blockNum);
+    let _ = state;
+
+    // A head that the node did not produce on a state it kept: nothing to
+    // make it from. (The node says so and goes on; it cannot name the
+    // delta.)
+    let head = id_of(&next);
+    let _ = node.deltas().bytes(&head).unwrap().expect("the file");
+    let Node { scratch, shared, system_context, db } = node;
+    drop(db);
+    drop(system_context);
+    drop(shared);
+    let (shared, system_context) = context(&scratch, OpenMode::Resize);
+    let db = ForkDb::new(system_context.clone()).unwrap();
+    assert_eq!(*db.get_head_state().block_id(), head, "a head with its file: nothing is run");
+    drop(db);
+    drop(system_context);
+    drop(shared);
+}
+
 #[test]
 fn a_node_joins_by_applying_the_deltas_and_then_runs_blocks() {
     let Produced { node: mut producer, blocks, states } = produced("served");

@@ -710,6 +710,14 @@ async fn event_loop(
     // T23: C++ `node.consensus().async_shutdown()`: a pending block is
     // abandoned (after a clean stop, one with nothing in it).
     node.async_shutdown();
+    // State deltas: the delta thread finishes the blocks that are closed
+    // and their files are written before the node goes on stopping.
+    let deltas = node.chain.system_context().state_deltas.borrow().clone();
+    if let Some(deltas) = deltas {
+        if let Err(e) = deltas.finish() {
+            log::error!(target: "psinode", "Stopping: the state delta of a block was not written: {e}");
+        }
+    }
     // C++ `disconnect_all(false)`: close code `shutdown`. The link's tasks
     // report their end through the event queue, so it is drained while they
     // close (a full queue would hold them until the manager's own limit);
