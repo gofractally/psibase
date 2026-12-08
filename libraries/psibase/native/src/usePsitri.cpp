@@ -833,7 +833,15 @@ namespace psibase
       {
          storage::shared_root  roots[numTrees];
          storage::delta::mark  marks[numTrees];
+         std::size_t           written = 0;
       };
+      // The keys the open write session wrote or removed in the `native`
+      // and `service` databases, in the order of the writes, when the
+      // session keeps them (Database::logWrites): what a block's state
+      // delta is made from (doc/consensus/state-deltas.md, section 2). A
+      // nested session that is abandoned takes its keys with it.
+      bool                                           logWrites = false;
+      std::vector<std::pair<DbId, std::vector<char>>> written;
       bool                                           writing = false;
       Revision                                       work;
       // One set of changes per tree; a database's keys are in it as they
@@ -1048,6 +1056,7 @@ namespace psibase
          writing  = false;
          deferred = {};
          frames.clear();
+         written.clear();
          for (auto& changes : pending)
             changes.clear();
          for (auto& root : work.roots)
@@ -1119,6 +1128,7 @@ namespace psibase
                frame.roots[i] = work.roots[i];
                frame.marks[i] = pending[i].save();
             }
+            frame.written = written.size();
          }
       }
 
@@ -1215,6 +1225,7 @@ namespace psibase
                work.roots[i] = std::move(frame.roots[i]);
                pending[i].restore(frame.marks[i]);
             }
+            written.resize(frame.written);
             frames.pop_back();
          }
       }
@@ -1532,6 +1543,15 @@ namespace psibase
    {
       return impl->commitSubjective(sockets, closing);
    }
+   void Database::logWrites(bool on)
+   {
+      impl->logWrites = on;
+   }
+   std::vector<std::pair<DbId, std::vector<char>>> Database::takeWritten()
+   {
+      return std::exchange(impl->written, {});
+   }
+
    void Database::abortSubjective()
    {
       impl->abortSubjective();
@@ -1611,6 +1631,8 @@ namespace psibase
           {
              check(!isNodeRecord(db),
                    "the node's records are not written through a database session");
+             if (impl->logWrites && (db == DbId::native || db == DbId::service))
+                impl->written.emplace_back(db, std::vector<char>(key.begin(), key.end()));
              if (isIndependent(db))
                 impl->subjectiveWrite();
              const auto k = impl->key(revision, db, key);
@@ -1630,6 +1652,8 @@ namespace psibase
           {
              check(!isNodeRecord(db),
                    "the node's records are not written through a database session");
+             if (impl->logWrites && (db == DbId::native || db == DbId::service))
+                impl->written.emplace_back(db, std::vector<char>(key.begin(), key.end()));
              if (isIndependent(db))
                 impl->subjectiveWrite();
              const auto k = impl->key(revision, db, key);
