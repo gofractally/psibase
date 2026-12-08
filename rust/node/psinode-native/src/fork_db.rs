@@ -371,13 +371,18 @@ impl BlockHeaderState {
             result.producers = result.next_producers.take().expect("ends joint consensus");
         }
         if let Some(new_consensus) = &result.info.header.newConsensus {
+            // The state the header changes is the one the producer
+            // compared with when it listed `authCode`
+            // (`update_auth_services`): the pending set's when a change
+            // is pending and has not just ended, else the current set's.
+            // (Taken to be the current set's always, a block that changed
+            // the verify services again while a change that had added one
+            // was pending was refused, "Missing required code", by the
+            // producer itself and by every node that followed.)
+            let base_auth_state = result.next_producers.as_ref().unwrap_or(&result.producers).auth_state();
             let next_producers = Rc::new(ProducerSet::of_consensus(new_consensus));
             result.next_producers = Some(next_producers.clone());
-            let prods_auth_state = result.producers.auth_state();
-            if let Some(auth_state) = prods_auth_state {
-                // (As the C++: the state the header changes is taken to be
-                // the current producers', also when a change is already
-                // pending. See NOTES.md, "Looks like a bug".)
+            if let Some(auth_state) = base_auth_state {
                 *next_producers.auth_state.borrow_mut() = Some(BlockAuthState::next(
                     system_context,
                     writer,
