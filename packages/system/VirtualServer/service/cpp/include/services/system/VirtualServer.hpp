@@ -586,7 +586,9 @@ namespace SystemService
                             uint64_t               reserved,
                             uint64_t               paid,
                             uint64_t               cost_basis,
-                            uint64_t               spot_price);
+                            uint64_t               spot_price,
+                            uint32_t               block_num,
+                            uint32_t               time_sec);
          };
       };
    };
@@ -686,6 +688,8 @@ namespace SystemService
               reserved,
               paid,
               cost_basis,
-              spot_price));
+              spot_price,
+              block_num,
+              time_sec));
 
 }  // namespace SystemService

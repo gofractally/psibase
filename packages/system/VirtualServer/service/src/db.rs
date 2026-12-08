@@ -43,6 +43,16 @@ fn status() -> Option<psibase::StatusRow> {
     kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key()).ok().flatten()
 }
 
+/// The block being built and its time in seconds since 1970: one read.
+pub fn now() -> (u32, u32) {
+    status().map_or((0, 0), |status| {
+        (
+            status.current.blockNum,
+            status.current.time.floor::<psibase::psio::time::Seconds>().ticks().max(0) as u32,
+        )
+    })
+}
+
 pub fn current_block() -> u32 {
     status().map_or(0, |status| status.current.blockNum)
 }

@@ -1161,6 +1161,8 @@ mod service {
         paid: u64,
         cost_basis: u64,
         spot_price: u64,
+        block_num: u32,
+        time_sec: u32,
     ) {
     }
 

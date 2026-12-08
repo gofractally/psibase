@@ -9,7 +9,7 @@ use crate::{
     },
 };
 
-use async_graphql::{connection::Connection, *};
+use async_graphql::{connection::{Connection, Edge}, *};
 use psibase::{
     AccountNumber, EventConnection, EventQuery, MethodNumber, RawKey, Table,
     TableQuery, is_auth,
@@ -316,10 +316,27 @@ pub struct DiskMovedEvent {
     cost_basis: u64,
     #[serde(deserialize_with = "deserialize_number_from_string")]
     spot_price: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    block_num: u32,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    time_sec: u32,
+    /// The event's number: the cursor of the history.
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    id: u64,
 }
 
 #[Object]
 impl DiskMovedEvent {
+    /// The block it happened in.
+    pub async fn block(&self) -> u32 {
+        self.block_num
+    }
+
+    /// That block's time, in seconds since 1970.
+    pub async fn time(&self) -> u32 {
+        self.time_sec
+    }
+
     pub async fn account(&self) -> AccountNumber {
         self.account
     }
@@ -1149,16 +1166,49 @@ impl Query {
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
-    ) -> async_graphql::Result<EventConnection<DiskMovedEvent>> {
+    ) -> async_graphql::Result<Connection<u64, DiskMovedEvent>> {
         self.check_user_auth(account)?;
 
-        EventQuery::new("history.vserver.disk_moved")
-            .condition_with_params("account = ?".to_string(), vec![account.to_string()])
-            .first(first)
-            .last(last)
-            .before(before)
-            .after(after)
-            .query()
+        // (Each node says its own block and time, so this is read as
+        // rows and not through `EventQuery`, whose nodes have a `block`
+        // object of their own.)
+        let cursor = |text: Option<String>, name: &str| -> async_graphql::Result<Option<u64>> {
+            text.map(|t| t.parse::<u64>().map_err(|_| async_graphql::Error::new(format!("'{name}' is not a cursor"))))
+                .transpose()
+        };
+        let (before, after) = (cursor(before, "before")?, cursor(after, "after")?);
+        if first.is_some() && last.is_some() {
+            return Err(async_graphql::Error::new("Cannot specify both 'first' and 'last'"));
+        }
+        const MOST: i32 = 1000;
+        let backwards = last.is_some();
+        let count = last.or(first).unwrap_or(MOST).clamp(0, MOST) as usize;
+        let mut condition = "account = ?".to_string();
+        if let Some(before) = before {
+            condition += &format!(" AND ROWID < {before}");
+        }
+        if let Some(after) = after {
+            condition += &format!(" AND ROWID > {after}");
+        }
+        let mut rows: Vec<DiskMovedEvent> = sql(
+            format!(
+                "SELECT ROWID AS id, * FROM {MOVEMENTS} WHERE {condition} ORDER BY ROWID {} LIMIT {}",
+                if backwards { "DESC" } else { "ASC" },
+                count + 1
+            ),
+            vec![account.to_string()],
+        )?;
+        let more = rows.len() > count;
+        rows.truncate(count);
+        if backwards {
+            rows.reverse();
+        }
+        let mut connection = Connection::new(
+            if backwards { more } else { after.is_some() },
+            if backwards { before.is_some() } else { more },
+        );
+        connection.edges.extend(rows.into_iter().map(|row| Edge::new(row.id, row)));
+        Ok(connection)
     }
 
     /// What an account pays to give an account it creates enough fuel to act:

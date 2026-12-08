@@ -415,11 +415,14 @@ pub struct Disk {
     /// The row is being written inside a user's action: a new row is
     /// bracketed as the system's own.
     in_action: bool,
+    /// The block being built and its time, read when the first movement
+    /// is told.
+    now: Option<(u32, u32)>,
 }
 
 impl Disk {
     pub fn open(pricing: CapacityPricing, in_action: bool) -> Self {
-        Disk { pricing_before: pricing.clone(), pricing, surge: None, account: None, in_action }
+        Disk { pricing_before: pricing.clone(), pricing, surge: None, account: None, in_action, now: None }
     }
 
     fn surge(&mut self) -> &mut DiskSurge {
@@ -472,6 +475,7 @@ impl Disk {
 
     fn told(&mut self, account: AccountNumber, kind: u8, bytes: u64, tokens: i64, price: Price, basis_delta: i64) {
         let spot = self.pricing.spot();
+        let (block, time) = *self.now.get_or_insert_with(crate::db::now);
         let row = self.account(account).clone();
         crate::Wrapper::emit().history().disk_moved(
             account,
@@ -486,6 +490,8 @@ impl Disk {
             row.paid,
             row.cost_basis,
             spot,
+            block,
+            time,
         );
     }
 

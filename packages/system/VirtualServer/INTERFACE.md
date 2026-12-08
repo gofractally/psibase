@@ -83,7 +83,8 @@ difference by the number of blocks.
 ## Events (history)
 
 `disk_moved(account, kind: u8, bytes: u64, tokens: i64, curve: u64, net_surge: u64,
-acct_surge: u64, basis_delta: i64, reserved: u64, paid: u64, cost_basis: u64, spot_price: u64)`
+acct_surge: u64, basis_delta: i64, reserved: u64, paid: u64, cost_basis: u64, spot_price: u64,
+block_num: u32, time_sec: u32)`
 
 | `kind` | Name | `tokens` | `curve` | `basis_delta` |
 |---|---|---|---|---|
@@ -131,7 +132,7 @@ from the market cost (curve and surge) less what give-backs paid.
 | `diskDays(days)` | Per UTC day, oldest first, at most 366: `day` (days since 1970), `spotOpen spotHigh spotLow spotClose`, `surgeOpen surgeHigh surgeLow surgeClose` (per MB), `used reserved unpaid capacity` and `index` at the day's close. From `block_summary` events | None |
 | `resourceDays(days)` | `cpuUnitNs`, `netUnitBits` (the billable units now), and `days`: per UTC day, oldest first, at most 366, `day`, `cpuOpen cpuHigh cpuLow cpuClose`, `netOpen netHigh netLow netClose`: the price of one billable unit, in the billing token. From `block_summary` events | None |
 | `diskAccountDays(account, days)` | Per UTC day, oldest first, at most 366: `day`, and the account's `reserved`, `paid` and `costBasis` at the day's close (as its last movement up to then left them). From `disk_moved` events | The account |
-| `diskHistory(account, first, last, before, after)` | The account's `disk_moved` events with their block and time. `kind` is `reserve`, `useReserved`, `useMarket`, `free`, `giveBack` or `returned` | The account |
+| `diskHistory(account, first, last, before, after)` | The account's `disk_moved` events, oldest first, as a connection (`edges { cursor node }`, `pageInfo`; at most 1000 a page). Each node has the event's fields (`account kind bytes tokens tokensUnits curve netSurge acctSurge basisDelta reserved paid costBasis spotPrice`) and `block` (the block it happened in) and `time` (that block's time, seconds since 1970, a number). `kind` is `reserve`, `useReserved`, `useMarket`, `free`, `giveBack` or `returned` | The account |
 | `blockUsageHistory(...)` | `block_summary` events, with the fields above | None |
 | `diskPricing` | The curve's row: `remainingCapacity maxCapacity curveD maxReserve collateral reserved unpaid spotPrice utilizationPct` | None |
 

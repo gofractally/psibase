@@ -714,7 +714,9 @@ mod service {
     ///   free, the value the freed bytes were given;
     /// * `reserved`, `paid`, `cost_basis`: the account's reservation, its
     ///   bytes paid for and its cost basis after;
-    /// * `spot_price`: the curve's price after, per MB.
+    /// * `spot_price`: the curve's price after, per MB;
+    /// * `block_num`, `time_sec`: the block it happened in and that
+    ///   block's time, in seconds since 1970.
     #[event(history)]
     fn disk_moved(
         account: AccountNumber,
@@ -729,6 +731,8 @@ mod service {
         paid: u64,
         cost_basis: u64,
         spot_price: u64,
+        block_num: u32,
+        time_sec: u32,
     ) {
     }
 
