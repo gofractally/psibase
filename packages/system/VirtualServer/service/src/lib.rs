@@ -281,9 +281,6 @@ mod service {
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.account(prealloc as i128);
         pricing.put();
-        // (Made here, where `Transact` counts what this transaction
-        // stores: the rows are on the count like any other.)
-        DiskPool::default().put();
         DiskSurge::initialize(&disk_params, crate::db::current_block());
     }
 
@@ -904,19 +901,22 @@ mod service {
         let (net_usage, net_price) = net.new_block();
         let mut cpu = RateLimitPricing::get_assert(Cpu);
         let (cpu_usage, cpu_price) = cpu.new_block();
-        let Some(pricing) = CapacityPricing::get(Disk) else {
+        let Some(mut pricing) = CapacityPricing::get(Disk) else {
             return;
         };
         // Disk: the block before enters the network's rate of taking
-        // disk, and the spot price joins the index's running sum.
+        // disk, and the spot price joins the index's running sum. (The
+        // surge figures and the pool are in the pricing row: one write.)
         let spot = pricing.spot();
-        let (surge, index) = DiskSurge::new_block(block_num, spot);
+        let index = DiskSurge::new_block(&mut pricing, block_num, spot);
+        pricing.put();
+        let surge = &pricing.surge;
 
         // THE FIGURES OF THIS BLOCK'S START, once: for the open bars, for
         // everybody who is looking (a UI event, stored nowhere), and
         // every 10 blocks for the history. `cpu_price` and `net_price`
         // are what the block before was charged at.
-        let pool_bytes = DiskPool::get().bytes;
+        let pool_bytes = pricing.pool.bytes;
         let summary = Summary {
             block_num,
             time_sec: crate::db::current_time_sec(),

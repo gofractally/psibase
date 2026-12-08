@@ -232,13 +232,10 @@ impl DiskAccountRow {
 }
 
 impl DiskPool {
+    /// The pool, from the capacity pricing row it is kept in: one read
+    /// of that row.
     pub fn get() -> Self {
-        crate::db::read::<DiskPoolTable, _>().get_index_pk().get(&()).unwrap_or_default()
-    }
-
-    /// [DB WRITE] The row is made at `init`; its fields are fixed-size.
-    pub(crate) fn put(&self) {
-        crate::db::write::<DiskPoolTable, _>().put(self).unwrap();
+        CapacityPricing::get(ResourceType::Disk).map(|pricing| pricing.pool).unwrap_or_default()
     }
 
     /// Divides `bytes` (already among the pool's) among accounts whose
@@ -254,20 +251,17 @@ impl DiskPool {
 }
 
 impl DiskSurge {
+    /// The surge figures, from the capacity pricing row they are kept
+    /// in: one read of that row.
     pub fn get() -> Option<Self> {
-        crate::db::read::<DiskSurgeTable, _>().get_index_pk().get(&())
+        CapacityPricing::get(ResourceType::Disk).map(|pricing| pricing.surge)
     }
 
     pub fn get_assert() -> Self {
         Self::get().expect("disk surge not initialized")
     }
 
-    /// [DB WRITE] No allocation: the row exists and its fields are fixed-size.
-    fn put(&self) {
-        crate::db::write::<DiskSurgeTable, _>().put(self).unwrap();
-    }
-
-    /// Makes the row and its controller in `diff-adj`: the same one CPU
+    /// Makes the figures and their controller in `diff-adj`: the same one CPU
     /// and network are priced by, on the network's rate of taking disk.
     /// Its value is the surge MULTIPLIER, whose floor is `SURGE_FLOOR`
     /// (no fee).
@@ -293,7 +287,9 @@ impl DiskSurge {
             ..Default::default()
         };
         row.set_params(params);
-        row.put();
+        let mut pricing = CapacityPricing::get_assert(ResourceType::Disk);
+        pricing.surge = row;
+        pricing.put();
         crate::db::write::<IndexPointsTable, _>()
             .put(&IndexPoints { points: vec![IndexPoint { block, cumulative: 0 }] })
             .unwrap();
@@ -334,9 +330,10 @@ impl DiskSurge {
     /// The multiplier kept is what the controller answers BEFORE it takes
     /// this block's figure in (one call, not two): a rush in block N is
     /// averaged at the start of N + 1 and shows in the fee from N + 2.
-    /// With it, the index as of this block.
-    pub fn new_block(block: u32, spot: u64) -> (Self, DiskIndex) {
-        let mut row = Self::get_assert();
+    /// Returns the index as of this block. THE CALLER WRITES the
+    /// pricing row, once.
+    pub fn new_block(pricing: &mut CapacityPricing, block: u32, spot: u64) -> DiskIndex {
+        let row = &mut pricing.surge;
         let n = row.blocks_avg.max(1) as u128;
         let sample = row.taken.max(0) as u128;
         row.avg_taken = ((sample + (n - 1) * row.avg_taken as u128) / n) as u64;
@@ -350,10 +347,8 @@ impl DiskSurge {
         let blocks = block.saturating_sub(row.block).max(1);
         row.cumulative = row.cumulative.wrapping_add((spot as u64).wrapping_mul(blocks as u64));
         row.block = block;
-        row.put();
         let points = row.keep_index_point();
-        let index = row.index_of(&points, spot);
-        (row, index)
+        row.index_of(&points, spot)
     }
 
     /// Adds a point of the running sum every sixteenth of the window and
@@ -413,7 +408,7 @@ impl DiskSurge {
 /// The parameters, from the two rows that hold them.
 pub fn params() -> DiskParams {
     let pricing = CapacityPricing::get_assert(ResourceType::Disk);
-    let surge = DiskSurge::get_assert();
+    let surge = &pricing.surge;
     DiskParams {
         give_back_fee_ppm: pricing.give_back_fee_ppm,
         surge_target_rate: surge.target_rate,
@@ -452,10 +447,9 @@ pub fn set_params(params: &DiskParams) {
     check_params(params);
     let mut pricing = CapacityPricing::get_assert(ResourceType::Disk);
     pricing.give_back_fee_ppm = params.give_back_fee_ppm;
+    pricing.surge.set_params(params);
     pricing.put();
-    let mut surge = DiskSurge::get_assert();
-    surge.set_params(params);
-    surge.put();
+    let surge = &pricing.surge;
     DiffAdjust::call().set_targets(surge.diff_adjust_id, params.surge_idle_ppm, params.surge_congested_ppm);
     DiffAdjust::call().set_ppm(
         surge.diff_adjust_id,
@@ -498,14 +492,12 @@ fn free_beneficiary(payer: AccountNumber) -> AccountNumber {
 /// The rows a transaction's disk movements work on, each read at most
 /// once and written at most once.
 pub struct Disk {
+    /// The curve, the pool and the surge figures: one row.
     pub pricing: CapacityPricing,
     pricing_before: CapacityPricing,
-    surge: Option<(DiskSurge, DiskSurge)>,
     /// The account's row, from the transaction's copy of it
     /// (`tx_cache::account`), to which it returns at `close`.
     account: Option<DiskAccountRow>,
-    /// The pool of freed bytes, and as it was read.
-    pool: Option<(DiskPool, DiskPool)>,
     /// Inside a user's action (`buy_disk`, `sell_disk`): the account's
     /// row is written at `close`, a new one bracketed as the system's
     /// own. Otherwise settlement writes it, once, with the fuel.
@@ -514,23 +506,15 @@ pub struct Disk {
 
 impl Disk {
     pub fn open(pricing: CapacityPricing, in_action: bool) -> Self {
-        Disk { pricing_before: pricing.clone(), pricing, surge: None, account: None, pool: None, in_action }
+        Disk { pricing_before: pricing.clone(), pricing, account: None, in_action }
     }
 
     fn surge(&mut self) -> &mut DiskSurge {
-        if self.surge.is_none() {
-            let row = DiskSurge::get_assert();
-            self.surge = Some((row.clone(), row));
-        }
-        &mut self.surge.as_mut().unwrap().0
+        &mut self.pricing.surge
     }
 
     fn pool(&mut self) -> &mut DiskPool {
-        if self.pool.is_none() {
-            let row = DiskPool::get();
-            self.pool = Some((row.clone(), row));
-        }
-        &mut self.pool.as_mut().unwrap().0
+        &mut self.pricing.pool
     }
 
     /// The account's bytes paid for change by `delta`: its accrued bytes
@@ -827,22 +811,12 @@ impl Disk {
 
     /// Writes what changed: each row once.
     ///
-    /// [DB WRITE] The pricing, surge and pool rows exist and keep their
-    /// size. The account's row is written here only inside an action
+    /// [DB WRITE] The pricing row (with the pool and the surge figures)
+    /// exists and keeps its size. The account's row is written here only inside an action
     /// (`tx_cache::account::write`); otherwise at settlement, once.
     pub fn close(self) {
         if self.pricing != self.pricing_before {
             self.pricing.put();
-        }
-        if let Some((row, before)) = &self.surge {
-            if row != before {
-                row.put();
-            }
-        }
-        if let Some((row, before)) = &self.pool {
-            if row != before {
-                row.put();
-            }
         }
         if let Some(row) = self.account {
             // The disk's figures return to the transaction's copy of the
@@ -867,6 +841,8 @@ impl PartialEq for CapacityPricing {
             && self.reserved == other.reserved
             && self.unpaid == other.unpaid
             && self.give_back_fee_ppm == other.give_back_fee_ppm
+            && self.pool == other.pool
+            && self.surge == other.surge
     }
 }
 
@@ -876,23 +852,21 @@ impl PartialEq for CapacityPricing {
 /// THIS RUNS IN EVERY BILLED TRANSACTION, so the common cases read as
 /// little as they can and write nothing: the account's row is the one
 /// the transaction reads anyway, for its fuel (ONE read); an account with
-/// bytes paid for costs one more, the pool's row. Only when there is
-/// something to redeem is the pricing row read, and the pool's row
-/// written; the account's row is written at settlement, with its fuel.
+/// bytes paid for costs one more, the capacity pricing row, which holds
+/// the pool. Only when there is something to redeem is that row written;
+/// the account's row is written at settlement, with its fuel.
 pub fn redeem_at_start(account: AccountNumber) {
     let row = account::get(account);
     if row.paid == 0 {
         return;
     }
-    let pool = DiskPool::get();
-    if row.accrued_at(&pool).min(row.paid) == 0 {
-        return;
-    }
     let Some(pricing) = CapacityPricing::get(ResourceType::Disk) else {
         return;
     };
+    if row.accrued_at(&pricing.pool).min(row.paid) == 0 {
+        return;
+    }
     let mut disk = Disk::open(pricing, false);
-    disk.pool = Some((pool.clone(), pool));
     disk.redeem(account);
     disk.close();
 }

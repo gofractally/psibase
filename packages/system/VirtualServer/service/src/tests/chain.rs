@@ -1303,8 +1303,7 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chai
     // Nothing went to the fee receiver for the bytes: they are in the
     // pool, for the accounts that have paid for disk.
     assert!((fee_first - fee_nothing).abs() < 100 && (fee_second - fee_nothing).abs() < 100, "{fee_nothing}, {fee_first}, {fee_second}");
-    use crate::tables::tables::DiskPoolTable;
-    let pool = chain.open::<_, DiskPoolTable>().get_index_pk().get(&()).unwrap();
+    let pool = super::disk::pool(&chain);
     println!("sweeper: the pool holds {} bytes", pool.bytes);
     assert_eq!(pool.bytes, 4096);
     Ok(())

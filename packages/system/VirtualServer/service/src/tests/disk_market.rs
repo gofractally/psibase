@@ -12,7 +12,7 @@ use super::disk::{
 use super::helpers::{billing_events, buy_fuel, push_actions, send, ISSUER};
 use crate::tables::disk::give_back_split;
 use crate::tables::tables::{
-    CapacityPricingTable, CreditTable, DiskAccountTable, DiskPoolTable, DiskSurgeTable, FeesOwedTable,
+    CapacityPricingTable, CreditTable, DiskAccountTable, FeesOwedTable,
     IndexPointsTable,
 };
 use crate::Wrapper;
@@ -461,9 +461,7 @@ fn own_rows(chain: &Chain) -> Vec<(&'static str, Vec<u8>, Vec<u8>)> {
         ("fuel of a reserve", prefix::<CreditTable, _>()),
         ("fees owed", prefix::<FeesOwedTable, _>()),
         ("account", prefix::<DiskAccountTable, _>()),
-        ("disk surge", prefix::<DiskSurgeTable, _>()),
         ("index points", prefix::<IndexPointsTable, _>()),
-        ("pool", prefix::<DiskPoolTable, _>()),
     ];
     chain.select_chain();
     let handle = psibase::KvHandle::new(DbId::Service, &[], psibase::KvMode::Read);
@@ -593,31 +591,33 @@ fn what_a_transaction_pays_in_overhead(chain: Chain) -> Result<(), psibase::Erro
         );
     };
     line("A transfer between two existing balances; the payer has no bytes paid for", "start: account. Settlement: capacity pricing", &t_plain);
-    line("The same; the payer has bytes paid for, nothing accrued", "start: account, pool. Settlement: capacity pricing", &t_holder);
-    line("The same; the payer has bytes accrued: redeemed at its start", "start: account, pool, capacity pricing. Settlement: capacity pricing", &t_accrued);
-    line("A row replaced in place: no net", "start: account, pool. Settlement: capacity pricing", &t_in_place);
-    line("A new row, covered by the payer's reservation", "start: account, pool. Settlement: capacity pricing, pool", &t_reserved);
-    line("A new row, from the market", "start: account, pool. Settlement: capacity pricing, pool, disk surge", &t_market);
-    line("Frees a row its payer paid for", "start: account, pool. Settlement: capacity pricing, pool", &t_free);
-    line("Frees a row its payer did not pay for", "start: account. Settlement: capacity pricing, pool", &t_other);
+    line("The same; the payer has bytes paid for, nothing accrued", "start: account, capacity pricing. Settlement: capacity pricing", &t_holder);
+    line("The same; the payer has bytes accrued: redeemed at its start", "start: account, capacity pricing. Settlement: capacity pricing", &t_accrued);
+    line("A row replaced in place: no net", "start: account, capacity pricing. Settlement: capacity pricing", &t_in_place);
+    line("A new row, covered by the payer's reservation", "start: account, capacity pricing. Settlement: capacity pricing", &t_reserved);
+    line("A new row, from the market", "start: account, capacity pricing. Settlement: capacity pricing", &t_market);
+    line("Frees a row its payer paid for", "start: account, capacity pricing. Settlement: capacity pricing", &t_free);
+    line("Frees a row its payer did not pay for", "start: account. Settlement: capacity pricing", &t_other);
 
     // What must hold whatever the machine: which rows are written. EVERY
     // billed transaction writes three rows of this service, as it did
     // before disk reservations: the curve's (the system's own bytes: the
     // record of the transaction), the fees owed, and the payer's one row,
-    // which holds its fuel and its disk. Disk adds the pool's row when
-    // bytes paid for change, and the surge row when bytes are taken from
-    // the market; nothing else.
+    // which holds its fuel and its disk. DISK ADDS NO ROW: the pool and
+    // the surge figures are in the curve's row.
     const EVERY: [&str; 3] = ["capacity pricing", "fees owed", "account"];
-    let with = |more: &[&'static str]| EVERY.iter().copied().chain(more.iter().copied()).collect::<Vec<_>>();
-    assert_eq!(t_plain.written, with(&[]));
-    assert_eq!(t_holder.written, with(&[]), "nothing accrued: nothing more is written");
-    assert_eq!(t_in_place.written, with(&[]));
-    assert_eq!(t_accrued.written, with(&["pool"]));
-    assert_eq!(t_reserved.written, with(&["pool"]));
-    assert_eq!(t_market.written, with(&["disk surge", "pool"]));
-    assert_eq!(t_free.written, with(&["pool"]));
-    assert_eq!(t_other.written, with(&["pool"]));
+    for (name, measured) in [
+        ("plain", &t_plain),
+        ("holder", &t_holder),
+        ("in place", &t_in_place),
+        ("accrued", &t_accrued),
+        ("reserved", &t_reserved),
+        ("market", &t_market),
+        ("free", &t_free),
+        ("other", &t_other),
+    ] {
+        assert_eq!(measured.written, EVERY, "{name}");
+    }
     assert_eq!((t_plain.disk_cost, t_holder.disk_cost, t_reserved.disk_cost, t_free.disk_cost, t_other.disk_cost), (0, 0, 0, 0, 0));
     assert!(t_market.disk_cost > 0);
     let _ = (surge(&chain), ask::<DiskParams>(&chain, Wrapper::pack_from(ALICE).get_disk_params()), give_back_split(0, 0, 0));
