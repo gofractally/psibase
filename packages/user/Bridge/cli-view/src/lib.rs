@@ -7,10 +7,13 @@
 //! chain; what is ON ITS WAY; and the WRAPPED tokens here with what is
 //! LOCKED here for other chains.
 //!
-//! A page does not carry a transfer: of one from another chain it shows
-//! the chain and the number the person entered and whether it was
-//! received here, and Enter on it shows the relay app's own sentence, with
-//! the carrier program's command.
+//! A transfer from another chain is opened by ITS LINK, which carries
+//! the chain, the number and the transfer's body. Enter on it receives
+//! it: the plugin has the relay app prove it and sends the bridge's
+//! `receive`, then takes it into the balance. Where the relay app cannot
+//! prove it, its own sentence is shown. One that expired can be voided
+//! here; one of yours that was voided there is taken back under ON ITS
+//! WAY.
 //!
 //! It holds no logic: every key is a call to its own app's plugin, every
 //! refusal is shown in the plugin's (or the service's) words, and it reads
@@ -25,9 +28,6 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::cell::RefCell;
 
-/// What comes before a command in the relay app's sentence.
-const COMMAND_FOLLOWS: &str = "The carrier program can: ";
-
 /// How many transfers one screen asks for.
 pub const PAGE: u32 = 20;
 
@@ -37,7 +37,7 @@ const AMOUNT: usize = 1;
 const CHAIN: usize = 2;
 const ACCOUNT: usize = 3;
 const DAYS: usize = 4;
-const LABELS: [&str; 5] = ["Token", "Amount", "To chain", "To account", "Proof kept for (days)"];
+const LABELS: [&str; 5] = ["Token", "Amount", "To chain", "To account", "Can be received for (days)"];
 
 #[derive(Clone, Default, PartialEq)]
 enum Mode {
@@ -51,8 +51,8 @@ enum Mode {
     /// The first screen: which row is selected, of what was received and
     /// is not yet in the balance, and then of the transfers given.
     Waiting(usize),
-    /// The same screen, typing a link: the sending chain and the number.
-    Link { fields: [String; 2], focus: usize },
+    /// The same screen, typing or pasting a link.
+    Link(String),
     /// Screen 4: which wrapped token is selected.
     Holdings(usize),
 }
@@ -68,12 +68,6 @@ struct Ui {
     /// A transfer opened by its link with nobody signed in: shown, not kept.
     shown: Option<api::Waiting>,
     deposits: Vec<api::Deposit>,
-    /// Delivered here for the account, and waiting to be received.
-    delivered: Vec<api::Delivered>,
-    /// Why the delivered transfers cannot be listed, where they cannot.
-    not_listed: String,
-    /// What the bridge holds for the account.
-    held: Vec<api::HeldTransfer>,
     holdings: api::Holdings,
     message: String,
     failed: bool,
@@ -95,9 +89,9 @@ fn plugin() -> api::api::Proxy<Remote> {
 
 const MENU_HINT: &str = "w received and waiting   s send   o on its way   h wrapped and locked   Esc leave";
 const SEND_HINT: &str = "Tab the next field   Enter send   Esc back";
-const SENT_HINT: &str = "↑↓ a transfer   r read again   Esc back";
-const WAITING_HINT: &str = "↑↓ a row   Enter take into balance, receive, or try again   l open a link   f forget   r read again   Esc back";
-const LINK_HINT: &str = "type the sending chain's id and the transfer's number   Tab the next field   Enter open   Esc cancel";
+const SENT_HINT: &str = "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
+const WAITING_HINT: &str = "↑↓ a row   Enter take into balance, or receive   v void one that expired   l open a link   f forget   r read again   Esc back";
+const LINK_HINT: &str = "paste the link the sender gave you   Enter open   Esc cancel";
 const HOLDINGS_HINT: &str = "↑↓ a wrapped token   b send it back   r read again   Esc back";
 
 fn hint_of(mode: &Mode) -> &'static str {
@@ -106,7 +100,7 @@ fn hint_of(mode: &Mode) -> &'static str {
         Mode::Send { .. } => SEND_HINT,
         Mode::Sent(_) => SENT_HINT,
         Mode::Waiting(_) => WAITING_HINT,
-        Mode::Link { .. } => LINK_HINT,
+        Mode::Link(_) => LINK_HINT,
         Mode::Holdings(_) => HOLDINGS_HINT,
     }
 }
@@ -147,12 +141,33 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// What this chain can say of a transfer from another chain.
+/// How far a transfer from another chain is, in a row.
 fn waiting_state(row: &api::Waiting) -> String {
     match row.state.as_str() {
         state::RECEIVED => "Received.".to_string(),
+        state::READY => "Ready: Enter receives it.".to_string(),
+        state::WAITING => "Sent only a moment ago: it can be received shortly.".to_string(),
+        state::EXPIRED => "Expired, not received. v voids it; its sender then takes it back.".to_string(),
+        state::VOIDED => "Voided: it was not received in time. Its sender takes it back.".to_string(),
+        state::LOST => "Expired, and the time to void it has passed.".to_string(),
+        state::NOT_SENT => "That chain knows no such transfer.".to_string(),
         state::NOT_RECEIVED => "Not received here yet.".to_string(),
         _ => format!("Not known: {}", row.problem),
+    }
+}
+
+/// What a transfer from another chain says, where its link said: for the
+/// row. None: the link did not say, or it is not a transfer but that
+/// chain's word about one; then [`waiting_about`] says which, below the row.
+fn waiting_what(row: &api::Waiting) -> Option<String> {
+    (row.has_body && !row.receiver.is_empty()).then(|| format!("{} {} for {}", row.amount, row.token_name, row.receiver))
+}
+
+fn waiting_about(row: &api::Waiting) -> Option<&'static str> {
+    match (row.has_body, row.receiver.is_empty()) {
+        (false, _) => Some("This link is incomplete: it does not say what the transfer is, so it cannot be received from here."),
+        (true, true) => Some("Not a transfer: that chain's word that a transfer sent from here was not received in time."),
+        (true, false) => None,
     }
 }
 
@@ -162,21 +177,18 @@ fn waiting_rows(ui: &Ui) -> Vec<&api::Waiting> {
 }
 
 /// How many rows of the first screen come before the transfers given:
-/// what is in the deposit, what was delivered, what is held.
+/// what is in the deposit.
 fn before_links(ui: &Ui) -> usize {
-    ui.deposits.len() + ui.delivered.len() + ui.held.len()
+    ui.deposits.len()
 }
 
-/// What pressing Enter on a delivered transfer will come to, where it is
-/// not simply received.
-fn delivered_note(row: &api::Delivered) -> String {
-    match row.would.as_str() {
-        api::would::APPLIED => "Enter receive".to_string(),
-        api::would::HELD => format!("Enter receive (it will be held: {})", row.why),
-        api::would::DROPPED => format!("Enter receive (it will be dropped: {})", row.why),
-        api::would::SENT_BACK => "Enter receive (it will be sent back)".to_string(),
-        _ => "not received until this chain's producers endorse a channel for that chain".to_string(),
-    }
+/// A link's three parts: the sending chain, the number, the body (which
+/// may be missing). `/receive?from=<chain>&n=<seq>&body=<body>`, with or
+/// without what comes before the `?`.
+pub fn link_parts(link: &str) -> Option<(String, u64, String)> {
+    let query = link.trim().rsplit('?').next()?.split('#').next()?;
+    let part = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')));
+    Some((part("from")?.to_string(), part("n")?.parse().ok()?, part("body").unwrap_or_default().to_string()))
 }
 
 fn redraw() {
@@ -192,10 +204,19 @@ fn redraw() {
             let mut cursor = None;
             let row_style = |selected: bool| if selected { bold } else { Style::new() };
             let mark = |selected: bool| if selected { "▸" } else { " " };
+            // A SENTENCE OF THE VIEW'S, laid out by the screen's width:
+            // none is cut off on a narrow terminal.
+            let width = (area.width as usize).saturating_sub(4).max(20);
+            let note = |lines: &mut Vec<Line<'static>>, text: &str, style: Style| {
+                for line in wrapped(text, width) {
+                    lines.push(Line::styled(format!("  {line}"), style));
+                }
+            };
+            let warn = Style::new().fg(Color::Yellow);
             match &ui.mode {
                 Mode::Menu => {
                     lines.push(Line::styled("Bridge", head));
-                    lines.push(Line::styled("  A token is locked on the chain it comes from, and the receiver gets it wrapped on the other.", dim));
+                    note(&mut lines, "A token is locked on the chain it comes from, and the receiver gets it wrapped on the other.", dim);
                     lines.push(Line::from(""));
                     let count = |n: usize, one: &str, many: &str| match (ui.loaded, n) {
                         (false, _) | (_, 0) => String::new(),
@@ -207,13 +228,7 @@ fn redraw() {
                         (false, _) | (_, 0) => String::new(),
                         (_, n) => format!("   {n} you were given"),
                     };
-                    let here = match (ui.loaded, ui.delivered.len(), ui.held.len()) {
-                        (false, _, _) | (_, 0, 0) => String::new(),
-                        (_, d, 0) => format!("   {d} delivered"),
-                        (_, 0, h) => format!("   {h} held"),
-                        (_, d, h) => format!("   {d} delivered   {h} held"),
-                    };
-                    lines.push(Line::styled(format!("  w   Received, not yet in your balance{}{here}{given}", count(ui.deposits.len(), "to take into your balance", "to take into your balance")), bold));
+                    lines.push(Line::styled(format!("  w   Received, not yet in your balance{}{given}", count(ui.deposits.len(), "to take", "to take")), bold));
                     hits.push((lines.len(), "s".to_string()));
                     lines.push(Line::styled("  s   Send to another chain", bold));
                     hits.push((lines.len(), "o".to_string()));
@@ -230,15 +245,19 @@ fn redraw() {
                     lines.push(Line::from(""));
                     let first = lines.len();
                     for (i, label) in LABELS.iter().enumerate() {
-                        lines.push(Line::from(format!("  {label:<24}{}", fields[i])));
+                        lines.push(Line::from(format!("  {label:<28}{}", fields[i])));
                     }
-                    cursor = Some((26 + fields[*focus].chars().count() as u16, (first + *focus) as u16));
+                    cursor = Some((30 + fields[*focus].chars().count() as u16, (first + *focus) as u16));
                     lines.push(Line::from(""));
-                    lines.push(Line::styled("  Token: its number or its symbol. To chain: that chain's id (64 hex digits).", dim));
-                    lines.push(Line::styled("  The amount is locked here. The receiver gets the same amount wrapped on the other chain,", dim));
-                    lines.push(Line::styled("  which can be sent back at any time. A wrapped token is sent only to its home chain.", dim));
-                    lines.push(Line::styled("  Check the account on the other chain: this chain cannot see whether it exists there.", dim));
-                    lines.push(Line::styled("  Enter sends: one transaction.", dim));
+                    for text in [
+                        "Token: its number or its symbol. To chain: that chain's id (64 hex digits).",
+                        "The amount is locked here. The receiver gets the same amount wrapped on the other chain, which can be sent back at any time. A wrapped token is sent only to its home chain.",
+                        "Check the account on the other chain: this chain cannot see whether it exists there.",
+                        "It can be received there for the days you give it (1 to 22). Not received in that time, it can be voided there, and you take it back here.",
+                        "Enter sends: one transaction. You get a link: the transfer is received with it. Keep it.",
+                    ] {
+                        note(&mut lines, text, dim);
+                    }
                 }
                 Mode::Sent(selected) => {
                     lines.push(Line::styled("On its way", head));
@@ -257,19 +276,32 @@ fn redraw() {
                         lines.push(Line::from(""));
                         lines.push(Line::styled(format!("{} {} to {} on chain {chain}", row.amount, row.token_name, row.receiver), head));
                         let first = if row.locked { "Locked here" } else { "Wrapped token on its way home from here" };
-                        lines.push(Line::from(format!("  (1) {first:<44}{:>20}", if row.state == state::SENT { "done" } else { "not known" })));
-                        lines.push(Line::from(format!("  (2) {:<44}{:>20}", format!("Received on chain {chain}"), "not known here")));
+                        let sent = matches!(row.state.as_str(), state::SENT | state::CAN_TAKE_BACK | state::TAKEN_BACK);
+                        lines.push(Line::from(format!("  (1) {first:<44}{:>22}", if sent { "done" } else { "not known" })));
+                        let there = match row.state.as_str() {
+                            state::CAN_TAKE_BACK | state::TAKEN_BACK => "not received in time",
+                            _ => "this chain is not told",
+                        };
+                        lines.push(Line::from(format!("  (2) {:<44}{:>22}", format!("Received on chain {chain}"), there)));
                         match row.state.as_str() {
-                            state::SENT => lines.push(Line::from("  Sent. It arrives when somebody carries it.")),
-                            state::NOT_SENT => lines.push(Line::styled("  The relay app does not know this transfer yet.", dim)),
-                            _ => lines.push(Line::styled(format!("  Whether it was sent is asked of the relay app, which could not say: {}", row.problem), Style::new().fg(Color::Yellow))),
+                            state::SENT => note(&mut lines, "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.", Style::new()),
+                            state::CAN_TAKE_BACK if row.has_body => note(&mut lines, "It was not received in time and was voided there. t takes it back into your balance.", warn),
+                            state::CAN_TAKE_BACK => note(&mut lines, "It was not received in time and was voided there. To take it back this device needs the transfer's link, which it does not have: the device it was sent from has it.", warn),
+                            state::TAKEN_BACK => note(&mut lines, "It was not received in time, and you took it back.", Style::new()),
+                            state::NOT_SENT => note(&mut lines, "This chain does not show this transfer as sent yet. r reads again.", dim),
+                            _ => note(&mut lines, &format!("Whether it was sent could not be read: {}", row.problem), warn),
                         }
-                        lines.push(Line::from(""));
-                        lines.push(Line::styled("  Anyone can carry it to that chain, at any time. What that chain's bridge is opened with:", dim));
-                        lines.push(Line::from(format!("  {}", row.link)));
+                        if row.state == state::SENT {
+                            lines.push(Line::from(""));
+                            note(&mut lines, "Anyone can receive it on that chain with this link, until it expires. Without the link it can be neither received nor taken back: keep it.", dim);
+                            let letters: Vec<char> = row.link.chars().collect();
+                            for part in letters.chunks((area.width as usize).max(1)) {
+                                lines.push(Line::from(part.iter().collect::<String>()));
+                            }
+                        }
                     }
                 }
-                Mode::Waiting(_) | Mode::Link { .. } => {
+                Mode::Waiting(_) | Mode::Link(_) => {
                     let selected = match &ui.mode {
                         Mode::Waiting(selected) => Some(*selected),
                         _ => None,
@@ -284,42 +316,9 @@ fn redraw() {
                         lines.push(Line::styled(format!("{} {} {}   Enter take into balance", mark(selected == Some(i)), deposit.amount, deposit.token_name), row_style(selected == Some(i))));
                     }
                     lines.push(Line::from(""));
-                    // Then what was delivered here and waits for the
-                    // bridge to receive it: it is on this chain, so its
-                    // amount and token are known.
-                    lines.push(Line::styled("Waiting for you: delivered", head));
-                    if !ui.not_listed.is_empty() {
-                        for line in wrapped(&ui.not_listed, (area.width as usize).saturating_sub(4)) {
-                            lines.push(Line::styled(format!("  {line}"), dim));
-                        }
-                    } else if ui.delivered.is_empty() {
-                        lines.push(Line::styled("  Nothing.", dim));
-                    }
-                    for (i, row) in ui.delivered.iter().enumerate() {
-                        let at = ui.deposits.len() + i;
-                        hits.push((lines.len(), format!("row:{at}")));
-                        lines.push(Line::styled(
-                            format!("{} {} {} from chain {}   number {}   {}", mark(selected == Some(at)), row.amount, row.token_name, short(&row.from_chain), row.seq, delivered_note(row)),
-                            row_style(selected == Some(at)),
-                        ));
-                    }
-                    // What the bridge took and holds, with why.
-                    if !ui.held.is_empty() {
-                        lines.push(Line::from(""));
-                        lines.push(Line::styled("Held", head));
-                    }
-                    for (i, row) in ui.held.iter().enumerate() {
-                        let at = ui.deposits.len() + ui.delivered.len() + i;
-                        hits.push((lines.len(), format!("row:{at}")));
-                        lines.push(Line::styled(
-                            format!("{} {} {} from chain {}   number {}   {}   Enter try again", mark(selected == Some(at)), row.amount, row.token_name, short(&row.from_chain), row.seq, row.why),
-                            row_style(selected == Some(at)),
-                        ));
-                    }
-                    lines.push(Line::from(""));
-                    // Then the transfers the person was given and that
-                    // are not here: the chain and the number they entered.
-                    lines.push(Line::styled("Waiting for you: not delivered here yet", head));
+                    // Then the transfers the person was given: what the
+                    // link's body says, and how far the relay app says it is.
+                    lines.push(Line::styled("Waiting for you", head));
                     let rows = waiting_rows(ui);
                     if rows.is_empty() {
                         lines.push(Line::styled("  No transfer you were given is waiting. l opens one by its link.", dim));
@@ -327,20 +326,22 @@ fn redraw() {
                     for (i, row) in rows.iter().enumerate() {
                         let at = before_links(ui) + i;
                         hits.push((lines.len(), format!("row:{at}")));
-                        lines.push(Line::styled(
-                            format!("{} from chain {}   number {}   {}", mark(selected == Some(at)), short(&row.from_chain), row.seq, waiting_state(row)),
-                            row_style(selected == Some(at)),
-                        ));
+                        let what = waiting_what(row).map(|what| format!("{what}   ")).unwrap_or_default();
+                        lines.push(Line::styled(format!("{} {what}from chain {}   number {}", mark(selected == Some(at)), short(&row.from_chain), row.seq), row_style(selected == Some(at))));
+                        // Below the row, laid out by the screen's width.
+                        let state = if row.refused.is_empty() { waiting_state(row) } else { format!("The bridge would refuse it: {}.", row.refused) };
+                        for text in waiting_about(row).into_iter().chain([state.as_str()]) {
+                            for line in wrapped(text, width.saturating_sub(2)) {
+                                lines.push(Line::styled(format!("    {line}"), dim));
+                            }
+                        }
                     }
-                    lines.push(Line::styled("  A page does not carry a transfer yet: its proof is on the other chain, which a page cannot ask.", dim));
-                    lines.push(Line::styled("  The carrier program carries it; what it delivered shows above. Enter on a transfer says how.", dim));
-                    if let Mode::Link { fields, focus } = &ui.mode {
+                    note(&mut lines, "Enter receives one, in two steps: it is received here, then taken into your balance.", dim);
+                    if let Mode::Link(text) = &ui.mode {
                         lines.push(Line::from(""));
                         lines.push(Line::styled("Open a transfer by its link", head));
-                        let first = lines.len();
-                        lines.push(Line::from(format!("  From chain   {}", fields[0])));
-                        lines.push(Line::from(format!("  Number       {}", fields[1])));
-                        cursor = Some((15 + fields[*focus].chars().count() as u16, (first + *focus) as u16));
+                        lines.push(Line::from(format!("  Link   {text}")));
+                        cursor = Some((9 + text.chars().count() as u16, (lines.len() - 1) as u16));
                     }
                 }
                 Mode::Holdings(selected) => {
@@ -367,26 +368,8 @@ fn redraw() {
             }
             lines.push(Line::from(""));
             let colour = if ui.failed { Color::LightRed } else { Color::Green };
-            // A COMMAND TO COPY (the relay app's sentence ends with the
-            // carrier program's): the sentence wrapped as any, then the
-            // command by itself, from the first column, with nothing of
-            // the view's in it: no indent, no break between words. A
-            // frame is as wide as the screen and no wider, so a command
-            // longer than that continues on the next row at the exact
-            // column where the row ended.
-            let (words, command) = match ui.message.split_once(COMMAND_FOLLOWS) {
-                Some((words, command)) => (format!("{words}{}", COMMAND_FOLLOWS.trim_end()), Some(command.trim().to_string())),
-                None => (ui.message.clone(), None),
-            };
-            for line in wrapped(&words, (area.width as usize).saturating_sub(4)) {
+            for line in wrapped(&ui.message, (area.width as usize).saturating_sub(4)) {
                 lines.push(Line::styled(format!("  {line}"), Style::new().fg(colour)));
-            }
-            if let Some(command) = command {
-                lines.push(Line::from(""));
-                let letters: Vec<char> = command.chars().collect();
-                for row in letters.chunks((area.width as usize).max(1)) {
-                    lines.push(Line::from(row.iter().collect::<String>()));
-                }
             }
             for (line, key) in hits {
                 if (line as u16) < area.height {
@@ -432,11 +415,7 @@ async fn load() -> Result<()> {
                 let sent = plugin().sent(Page::first(PAGE)).await?;
                 let waiting = plugin().waiting(Page::first(PAGE)).await?;
                 let deposits = plugin().deposits().await?;
-                // What was delivered is the relay app's to list: where
-                // its page cannot, the plugin's sentence is shown.
-                let delivered = plugin().delivered().await.map_err(|error| error.text().to_string());
-                let held = plugin().held().await?;
-                Ok::<_, pcp::Error>((sent, waiting, deposits, delivered, held))
+                Ok::<_, pcp::Error>((sent, waiting, deposits))
             };
             let own = match own.await {
                 Ok(own) => Some(own),
@@ -447,12 +426,7 @@ async fn load() -> Result<()> {
                 ui.loaded = true;
                 ui.holdings = holdings;
                 ui.signed_in = own.is_some();
-                let (sent, waiting, deposits, delivered, held) = own.map(|(s, w, d, v, h)| (s.edges, w.edges, d, v, h)).unwrap_or((Vec::new(), Vec::new(), Vec::new(), Ok(Vec::new()), Vec::new()));
-                (ui.delivered, ui.not_listed) = match delivered {
-                    Ok(rows) => (rows, String::new()),
-                    Err(why) => (Vec::new(), why),
-                };
-                ui.held = held;
+                let (sent, waiting, deposits) = own.map(|(s, w, d)| (s.edges, w.edges, d)).unwrap_or((Vec::new(), Vec::new(), Vec::new()));
                 ui.sent = sent.into_iter().map(|e| e.node).collect();
                 ui.waiting = waiting.into_iter().map(|e| e.node).collect();
                 ui.deposits = deposits;
@@ -575,7 +549,7 @@ impl ViewHandler for View {
                 "Enter" => {
                     let days = fields[DAYS].trim();
                     let Ok(days) = (if days.is_empty() { Ok(api::DEFAULT_DAYS) } else { days.parse::<u16>() }) else {
-                        say(Err(pcp::Error::new("a proof is kept 1 to 30 days")));
+                        say(Err(pcp::Error::new("a transfer is given 1 to 22 days to be received")));
                         return Ok(());
                     };
                     say(Ok("Sending: one transaction…".to_string()));
@@ -601,6 +575,14 @@ impl ViewHandler for View {
             Mode::Sent(selected) => match code {
                 "Esc" | "q" => enter(Mode::Menu),
                 "r" => reload().await,
+                "t" => {
+                    if let Some(row) = with(|ui| ui.sent.get(selected).cloned()) {
+                        say(Ok("Taking it back: one transaction…".to_string()));
+                        let back = plugin().take_back(row.to_chain.clone(), row.seq).await;
+                        reload().await;
+                        say(back.map(|receipt| receipt.text));
+                    }
+                }
                 _ => {
                     if let Some(row) = moved(code, selected, with(|ui| ui.sent.len())) {
                         with(|ui| ui.mode = Mode::Sent(row));
@@ -610,14 +592,15 @@ impl ViewHandler for View {
                 }
             },
             Mode::Waiting(selected) => {
-                let (transfers, deposits, delivered, held) = with(|ui| (waiting_rows(ui).into_iter().cloned().collect::<Vec<_>>(), ui.deposits.clone(), ui.delivered.clone(), ui.held.clone()));
-                let first_link = deposits.len() + delivered.len() + held.len();
+                let (transfers, deposits) = with(|ui| (waiting_rows(ui).into_iter().cloned().collect::<Vec<_>>(), ui.deposits.clone()));
+                let first_link = deposits.len();
+                let link = selected.checked_sub(first_link).and_then(|at| transfers.get(at));
                 match code {
                     "Esc" | "q" => enter(Mode::Menu),
                     "r" => reload().await,
-                    "l" => enter(Mode::Link { fields: Default::default(), focus: 0 }),
+                    "l" => enter(Mode::Link(String::new())),
                     "f" => {
-                        if let Some(row) = selected.checked_sub(first_link).and_then(|at| transfers.get(at)) {
+                        if let Some(row) = link {
                             if with(|ui| ui.shown.take().is_some_and(|shown| shown.seq == row.seq && shown.from_chain == row.from_chain)) {
                                 say(Ok(String::new()));
                             } else {
@@ -627,27 +610,25 @@ impl ViewHandler for View {
                             }
                         }
                     }
+                    "v" => {
+                        if let Some(row) = link {
+                            say(Ok("Voiding it: the relay app's transaction…".to_string()));
+                            let voided = plugin().void(row.from_chain.clone(), row.seq).await;
+                            reload().await;
+                            say(voided.map(|_| format!("Voided. Chain {} is sent a notice, and the sender takes the transfer back there once the notice is received.", short(&row.from_chain))));
+                        }
+                    }
                     "Enter" => {
                         if let Some(deposit) = deposits.get(selected) {
                             say(Ok("Taking it into your balance…".to_string()));
                             let taken = plugin().take(deposit.token).await;
                             reload().await;
                             say(taken.map(|receipt| receipt.text));
-                        } else if let Some(row) = delivered.get(selected - deposits.len()) {
-                            // ONE press: the plugin sends what it takes.
+                        } else if let Some(row) = link {
+                            // ONE press: the plugin sends both transactions.
+                            // (The body is the one kept with the link.)
                             say(Ok("Receiving…".to_string()));
-                            let received = plugin().receive(row.from_chain.clone(), row.seq).await;
-                            reload().await;
-                            say(received.map(|received| received.text));
-                        } else if let Some(row) = held.get(selected - deposits.len() - delivered.len()) {
-                            say(Ok("Trying again…".to_string()));
-                            let again = plugin().try_again(row.from_chain.clone(), row.seq).await;
-                            reload().await;
-                            say(again.map(|again| again.text));
-                        } else if let Some(row) = transfers.get(selected - first_link) {
-                            // The relay app's answer, as it gives it: that
-                            // it is here, or how it is carried.
-                            let received = plugin().receive(row.from_chain.clone(), row.seq).await;
+                            let received = plugin().receive(row.from_chain.clone(), row.seq, String::new()).await;
                             reload().await;
                             say(received.map(|received| received.text));
                         }
@@ -661,21 +642,16 @@ impl ViewHandler for View {
                     }
                 }
             }
-            Mode::Link { mut fields, mut focus } => match code {
+            Mode::Link(mut text) => match code {
                 "Esc" => enter(Mode::Waiting(0)),
-                "Tab" | "Down" | "BackTab" | "Up" => {
-                    focus = 1 - focus;
-                    with(|ui| ui.mode = Mode::Link { fields, focus });
-                }
                 "Enter" => {
-                    let Ok(seq) = fields[1].trim().parse::<u64>() else {
-                        say(Err(pcp::Error::new("a transfer's number is digits")));
+                    let Some((chain, seq, body)) = link_parts(&text) else {
+                        say(Err(pcp::Error::new("that is not a transfer's link: it has the sending chain (from=), the number (n=) and the body (body=)")));
                         return Ok(());
                     };
-                    let chain = fields[0].trim().to_string();
                     // Kept for the signed-in account; shown to anybody.
-                    let opened = match plugin().add_link(chain.clone(), seq).await {
-                        Err(error) if error.kind() == kind::NOT_SIGNED_IN => plugin().transfer(chain, seq).await.map(|shown| (shown, false)),
+                    let opened = match plugin().add_link(chain.clone(), seq, body.clone()).await {
+                        Err(error) if error.kind() == kind::NOT_SIGNED_IN => plugin().transfer(chain, seq, body).await.map(|shown| (shown, false)),
                         other => other.map(|kept| (kept, true)),
                     };
                     match opened {
@@ -688,15 +664,15 @@ impl ViewHandler for View {
                                 say(Ok(String::new()));
                             } else {
                                 with(|ui| ui.shown = Some(transfer));
-                                say(Ok("Sign in to keep it in this list.".to_string()));
+                                say(Ok("Sign in to keep it in this list, and to receive it.".to_string()));
                             }
                         }
                         Err(error) => say(Err(error)),
                     }
                 }
                 _ => {
-                    if typed(&mut fields[focus], &key) {
-                        with(|ui| ui.mode = Mode::Link { fields, focus });
+                    if typed(&mut text, &key) {
+                        with(|ui| ui.mode = Mode::Link(text));
                     }
                 }
             },

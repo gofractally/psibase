@@ -257,6 +257,14 @@ interface! {
         /// never one. If the second is not applied the amount is in the
         /// deposit, and `take` finishes it.
         ///
+        /// THE FIRST TRANSFER FROM A CHAIN takes one transaction more,
+        /// before the two: the bridge's `listen`, which declares to the
+        /// relay app the channel the bridge accepts that chain on. The
+        /// relay app proves a transfer only for a declared channel.
+        ///
+        /// One the relay app says was received here already is answered
+        /// so, and nothing is signed.
+        ///
         /// Refused before anything is signed where the body is missing,
         /// is not the one the proven record names, or says what the
         /// bridge would refuse; and with the relay app's own sentence

@@ -1,28 +1,37 @@
 //! The bridge plugin against a played host: no node and no broker. The
-//! host here keeps the persistent tables, answers the queries the plugin
-//! makes of its own service, plays the wallet's plugin (which adds the
-//! user's own transfers to a transaction, as the real one does) and the
-//! relay app's plugin AS IT IS TODAY (`relay-client-api`: it says whether
-//! this chain sent or received a message and nothing of the other chain,
-//! and it does not carry), and records every transaction the plugin had
-//! signed.
+//! host here keeps the persistent tables; answers the queries the plugin
+//! makes of its own service; plays the wallet's plugin (which adds the
+//! user's own transfers to a transaction, as the real one does); plays
+//! the relay app's plugin (`relay-client-api`: how far a message is, THE
+//! PROOF of one attached to a transaction the bridge's plugin opened, and
+//! the void of an expired one); and records every transaction the plugin
+//! had signed.
+//!
+//! RELAY PROVES A HASH: a transfer is a record and a BODY. The played
+//! relay answers real `relay_core` records and claims, packed; the played
+//! chain, when a transaction is submitted, holds the plugin to what the
+//! real host and chain do: a transaction that was proven into carries
+//! only the bridge's own actions, and `bridge.receive`'s arguments are
+//! the channel, the claims and the record relay answered, with a body
+//! whose SHA-256 is the record's.
 
 use bridge_client_plugin::__dispatcher as plugin;
-use bridge_client_plugin::api::{state, Delivered, Deposit, HeldTransfer, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting};
-use bridge_client_plugin::{InboxMessage, InboxOf};
-use bridge_core::payload::{self, BridgePayload, Lock, Return, TokenRef};
+use bridge_client_plugin::api::{state, Deposit, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, MAX_LINKS};
 use bridge_client_plugin::logic::{self, Act};
-use relay_client_api::Carried;
+use bridge_core::payload::{self, BridgePayload, Lock, Return, TokenRef};
+use bridge_core::reason;
 use psibase::services::token_types::Quantity;
 use psibase::services::tokens::{Address, Wrapper as Tokens};
-use psibase::{AccountNumber, Memo, ServiceWrapper};
+use psibase::{sha256, AccountNumber, Checksum256, Memo, ServiceWrapper};
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK, VIEWS};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::Applied;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::{Connection, Page};
-use std::collections::{BTreeMap, BTreeSet};
+use relay_client_api::Carried;
+use relay_core::{CheckpointClaim, EventsClaim, Record};
+use std::collections::BTreeMap;
 use tokens_client_api::TokenInfo;
 
 const VIEW: &str = "bridge/view";
@@ -45,24 +54,10 @@ fn account(name: &str) -> AccountNumber {
     AccountNumber::from_exact(name).unwrap()
 }
 
-/// A token of this chain as the wallet knows it: number 7, CFE, two places.
+/// A token of this chain as the wallet knows it.
 fn token(id: u32, symbol: &str, unrecallable: bool, uncancellable: bool) -> TokenInfo {
     TokenInfo { id, precision: 2, symbol: symbol.to_string(), unrecallable, uncancellable, ..TokenInfo::default() }
 }
-
-/// The channel this chain holds for a chain, as relay's sentence names it.
-const CHANNEL: &str = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0";
-
-/// What relay's plugin says when it is asked to carry: its own sentence,
-/// with the carrier program's command.
-fn cannot_carry(user: &str) -> String {
-    format!(
-        "This page cannot carry a message yet: its proof is on the other chain, which a page cannot ask. \
-         The carrier program can: carry https://node.chain-b.example <the address of this network> --as {user} --channel {CHANNEL} --once"
-    )
-}
-
-const NO_CHANNEL: &str = "this chain has no channel for that chain: nothing from it can be received here until it is registered";
 
 /// The channel this chain's producers endorsed for a chain: its id (hex).
 fn channel_of(chain: &str) -> String {
@@ -72,30 +67,70 @@ fn channel_bytes(chain: &str) -> [u8; 32] {
     logic::chain_id(&channel_of(chain)).unwrap()
 }
 
-fn lock(home: u8, home_token: u32, amount: u64, receiver: &str) -> Vec<u8> {
-    let lock = Lock { token: TokenRef { home: [home; 32], token: home_token }, precision: 2, maxIssued: 1_000_000_000, amount, receiver: account(receiver).value, sender: Some(account("carol").value) };
+/// A Lock's body: `amount` of token `home_token` of chain `home`, from
+/// `sender` there to `receiver`.
+fn lock(home: u8, home_token: u32, amount: u64, receiver: &str, sender: &str) -> Vec<u8> {
+    let lock = Lock { token: TokenRef { home: [home; 32], token: home_token }, precision: 2, maxIssued: 1_000_000_000, amount, receiver: account(receiver).value, sender: Some(account(sender).value) };
     payload::pack(&BridgePayload::Lock(lock)).unwrap()
 }
 
-fn ret(home: u8, home_token: u32, amount: u64, receiver: &str) -> Vec<u8> {
-    payload::pack(&BridgePayload::Return(Return { token: TokenRef { home: [home; 32], token: home_token }, amount, receiver: account(receiver).value, sender: Some(account("carol").value) })).unwrap()
+/// A Return's body.
+fn ret(home: u8, home_token: u32, amount: u64, receiver: &str, sender: &str) -> Vec<u8> {
+    payload::pack(&BridgePayload::Return(Return { token: TokenRef { home: [home; 32], token: home_token }, amount, receiver: account(receiver).value, sender: Some(account(sender).value) })).unwrap()
 }
 
-/// A message in relay's inbox for the bridge, and what the bridge's
-/// service would do with it.
+/// A body as a link carries it.
+fn text(body: &[u8]) -> String {
+    logic::body_text(body)
+}
+
+/// The words of relay's plugin where it cannot prove (`relay_client_api::failure`).
+const NO_PROVIDER: &str = "no-provider: no provider of that chain is entered: enter one in the Relay app";
+const NOT_ALLOWED: &str = "not-allowed: node.chain-b.example is not on your list of outside hosts for bridge and relay: allow it first";
+const NOT_READY: &str = "not-ready: that chain has not sent it, or its proof is not ready yet";
+const RELAY_NO_CHANNEL: &str = "no-channel: the bridge has declared no channel for that chain: nothing from it counts yet";
+
+/// The bridge plugin's own sentences.
+const NO_CHANNEL: &str = "This chain does not accept transfers from that chain: its producers have endorsed no channel for it.";
+const NO_LINK: &str = "This page does not have that transfer's link, and it is received only with it. Its sender has the link.";
+const NOT_ITS_LINK: &str = "This link is not that transfer's: it may be the link of another transfer.";
+const EXPIRED: &str = "It was not received in time and has expired here. It can be voided now; its sender then takes it back on the chain it was sent from.";
+const LOST: &str = "It was not received in time, and the time in which it could be voided has passed too.";
+const THIS_CHAIN: &str = "that is this chain: a transfer arrives from another chain";
+const NOT_AN_ID: &str = "a chain is named by its id: 64 hex digits";
+
+/// A transfer this chain's bridge sent: its `sent` event.
 #[derive(Clone)]
-struct Row {
-    from_chain: String,
+struct SentEvent {
     seq: u64,
-    from_service: String,
-    payload: Vec<u8>,
-    /// "applied", "held", "dropped", "sent-back"; and the reason's number.
-    would: &'static str,
-    reason: u8,
+    to: String,
+    token: u32,
+    units: u64,
+    receiver: String,
+    locked: bool,
+    body: Vec<u8>,
 }
 
-fn row(from_chain: &str, seq: u64, payload: Vec<u8>) -> Row {
-    Row { from_chain: from_chain.to_string(), seq, from_service: "bridge".to_string(), payload, would: "applied", reason: 0 }
+/// A record another chain sent here, as the relay app's plugin knows it
+/// through a provider of that chain.
+#[derive(Clone)]
+struct Incoming {
+    record: Record,
+    /// This chain does not hold the record's checkpoint yet: its claim comes too.
+    with_checkpoint: bool,
+    /// "ready", "waiting", "expired", "lost"; or "voided" (here).
+    state: &'static str,
+    /// This chain's relay has accepted it.
+    received: bool,
+}
+
+/// A void the bridge recorded: the bridge's `voided` rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VoidRow {
+    channel: String,
+    seq: u64,
+    body_hash: [u8; 32],
+    refunded: bool,
 }
 
 struct Host {
@@ -110,29 +145,41 @@ struct Host {
     endorsed: Vec<String>,
     deposits: BTreeMap<u32, u64>,
     vaults: BTreeMap<(u32, String), u64>,
-    /// The `sent` events, the oldest first: (seq, to chain, token, units, receiver, locked).
-    sent_events: Vec<(u64, String, u32, u64, String, bool)>,
-    /// What the bridge holds: (from chain, seq, reason, payload).
-    held: Vec<(String, u64, u8, Vec<u8>)>,
+    /// The `sent` events, the oldest first.
+    sent_events: Vec<SentEvent>,
+    voids: Vec<VoidRow>,
+    /// A body (hex) the bridge would refuse now, and the reason's number.
+    would_refuse: BTreeMap<String, u8>,
     /// The number the next wrapped token gets when a receive makes one.
     next_wrapped: u32,
-    // ---- relay's inbox for the bridge ----
-    /// None: relay's plugin cannot list it (the partial of today).
-    inbox: Option<Vec<Row>>,
-    limit: u32,
     // ---- relay's plugin ----
-    /// The chains this chain holds a channel for.
+    /// The chains the bridge here has declared a channel for
+    /// (`relay.listen`, which the bridge's `listen`, `send` and first
+    /// `receive` do).
     channels: Vec<String>,
-    /// (from chain, seq): the messages delivered on this chain.
-    delivered: BTreeSet<(String, u64)>,
-    /// The relay app cannot be asked at all: why.
-    relay_down: Option<String>,
-    /// What the plugin asked relay to carry.
-    carries: Vec<(String, u64)>,
+    incoming: BTreeMap<(String, u64), Incoming>,
+    /// A provider of the other chains is entered in the relay app.
+    provider: bool,
+    /// The relay app's plugin fails every request: with these words.
+    relay_fails: Option<String>,
+    /// It fails only `prove_into`: with these words.
+    prove_fails: Option<String>,
+    /// What `prove_into` finds the record to be by then, if not what
+    /// `carried` said a moment before.
+    prove_finds: Option<&'static str>,
+    /// What the plugin asked relay to prove, and into which transaction.
+    proofs_asked: Vec<(u64, String, u64)>,
+    /// What relay's plugin proved into each open transaction.
+    proven: BTreeMap<u64, logic::Proven>,
+    /// What the plugin asked relay to void.
+    voids_asked: Vec<(String, u64)>,
     // ---- transactions ----
     open: BTreeMap<u64, Vec<Act>>,
-    /// The transactions applied, in order.
+    /// How many opened transactions the plugin dropped.
+    dropped: usize,
+    /// The transactions applied, in order; and which of them carried a proof.
     applied: Vec<Vec<Act>>,
+    carried_proof: Vec<bool>,
     /// The refusal of the n-th submit from now, if it is refused.
     refusals: Vec<Option<String>>,
     queries: Vec<String>,
@@ -157,16 +204,22 @@ impl Host {
             deposits: BTreeMap::new(),
             vaults: BTreeMap::new(),
             sent_events: Vec::new(),
-            held: Vec::new(),
+            voids: Vec::new(),
+            would_refuse: BTreeMap::new(),
             next_wrapped: 12,
-            inbox: None,
-            limit: 256,
             channels: vec![there(), third()],
-            delivered: BTreeSet::new(),
-            relay_down: None,
-            carries: Vec::new(),
+            incoming: BTreeMap::new(),
+            provider: true,
+            relay_fails: None,
+            prove_fails: None,
+            prove_finds: None,
+            proofs_asked: Vec::new(),
+            proven: BTreeMap::new(),
+            voids_asked: Vec::new(),
             open: BTreeMap::new(),
+            dropped: 0,
             applied: Vec::new(),
+            carried_proof: Vec::new(),
             refusals: Vec::new(),
             queries: Vec::new(),
             events: Vec::new(),
@@ -177,19 +230,46 @@ impl Host {
         host
     }
 
-    /// The carrier program (or anybody) delivered message `seq` of `from`
-    /// here: `units` of `token` are in the signed-in account's deposit.
-    fn delivered_here(&mut self, from: &str, seq: u64, token: u32, units: u64) {
-        self.delivered.insert((from.to_string(), seq));
-        *self.deposits.entry(token).or_default() += units;
+    /// The bridge of chain `from` sent this chain a transfer with this
+    /// body, as number `seq`: relay's plugin can prove it. Its record.
+    fn arriving(&mut self, from: &str, seq: u64, body: &[u8]) -> Record {
+        self.arriving_from(from, seq, "bridge", body)
+    }
+
+    /// The same, sent by any service of that chain (`relay`: a notice).
+    fn arriving_from(&mut self, from: &str, seq: u64, service: &str, body: &[u8]) -> Record {
+        let record = Record { fromChain: logic::chain_id(from).unwrap(), toChain: logic::chain_id(&here()).unwrap(), seq, fromService: account(service), toService: account("bridge"), expires: 1_900_000_000, bodyHash: sha256(body) };
+        // (Every second record's checkpoint is one this chain holds already.)
+        self.incoming.insert((from.to_string(), seq), Incoming { record: record.clone(), with_checkpoint: seq % 2 == 0, state: "ready", received: false });
+        record
+    }
+
+    /// THE NOTICE chain `from`'s relay sends: this chain's transfer
+    /// `voided_seq` to it, with this body, was voided there. The notice
+    /// is that chain's record number `seq`.
+    fn notice_arriving(&mut self, from: &str, seq: u64, voided_seq: u64, voided_body: &[u8]) -> Record {
+        self.arriving_from(from, seq, "relay", &logic::notice_body(voided_seq, voided_body))
+    }
+
+    /// What relay's plugin answers for a record it can prove: the claims
+    /// and the record, as `logic` reads them.
+    fn proof_of(&self, from: &str, seq: u64) -> logic::Proven {
+        let incoming = &self.incoming[&(from.to_string(), seq)];
+        let chain = incoming.record.fromChain;
+        let range_root = sha256(&seq.to_le_bytes());
+        logic::Proven {
+            channel: channel_bytes(from),
+            checkpoint: incoming.with_checkpoint.then(|| CheckpointClaim { chain, fromConsensus: [1; 32], toConsensus: [1; 32], changes: 0, checkpoint: 40, rangeRoot: range_root }),
+            events: EventsClaim { chain, checkpoint: 40, rangeRoot: range_root, leaves: vec![sha256(&psio::to_pssz(&incoming.record))] },
+            record: incoming.record.clone(),
+        }
     }
 
     fn home_json(&self, row: &(String, u32, u32)) -> String {
         format!(r#"{{"homeChain":"{}","homeToken":{},"token":{}}}"#, row.0, row.1, row.2)
     }
 
-    /// The bridge's query service, played: the fields the plugin asks.
-    /// What a message says, as the bridge's service reads it.
+    /// What a body says, as the bridge's service reads it.
     fn said_json(&self, bytes: &[u8]) -> String {
         let name = |number: u64| AccountNumber::new(number).to_string();
         match payload::unpack(bytes) {
@@ -205,10 +285,35 @@ impl Host {
         }
     }
 
+    /// The bridge's `judged`: what `receive` would do now with a body
+    /// from a service of a chain.
+    fn judged_json(&self, from_chain: &str, from_service: &str, body: &[u8]) -> String {
+        let (would, why) = if !self.endorsed.iter().any(|chain| chain == from_chain) {
+            ("no-channel", 0)
+        } else if let Some(why) = self.would_refuse.get(&logic::hex(body)) {
+            ("refused", *why)
+        } else if from_service == "relay" {
+            match payload::unpack_voided(body) {
+                Some(_) => ("recorded", 0),
+                None => ("refused", reason::MALFORMED),
+            }
+        } else if from_service != "bridge" {
+            ("refused", reason::NOT_BRIDGE)
+        } else if payload::unpack(body).is_none() {
+            ("refused", reason::MALFORMED)
+        } else {
+            ("received", 0)
+        };
+        let words = if why == 0 { "" } else { reason::words(why) };
+        format!(r#"{{"would":"{would}","reason":{why},"why":"{words}",{}}}"#, self.said_json(body))
+    }
+
+    /// The bridge's query service, played: the fields the plugin asks.
     fn answer_query(&mut self, query: &str) -> String {
         self.queries.push(query.to_string());
         let number = |text: &str, name: &str| -> u64 { text.split_once(name).unwrap().1.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap() };
         let quoted = |text: &str, name: &str| -> String { text.split_once(name).unwrap().1.split('"').next().unwrap().to_string() };
+        let unhex = |text: &str| -> Vec<u8> { (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect() };
         let mut fields = Vec::new();
         if query.contains("home(localToken: ") {
             let token = number(query, "home(localToken: ") as u32;
@@ -231,19 +336,20 @@ impl Host {
             let chain = quoted(query, "channel(chain: \"");
             fields.push(format!(r#""channel":{}"#, if self.endorsed.contains(&chain) { format!("\"{}\"", channel_of(&chain)) } else { "null".to_string() }));
         }
-        if query.contains("judged(channel: \"") {
-            let bytes = quoted(query, "payload: \"");
-            let found = self.inbox.iter().flatten().find(|row| logic::hex(&row.payload) == bytes).expect("a message of the inbox");
-            let why = if found.reason == 0 { "" } else { bridge_core::reason::words(found.reason) };
-            fields.push(format!(r#""judged":{{"would":"{}","reason":{},"why":"{why}",{}}}"#, found.would, found.reason, self.said_json(&found.payload)));
+        if query.contains("judged(fromChain: \"") {
+            let (from_chain, from_service, body) = (quoted(query, "judged(fromChain: \""), quoted(query, "fromService: \""), unhex(&quoted(query, "body: \"")));
+            fields.push(format!(r#""judged":{}"#, self.judged_json(&from_chain, &from_service, &body)));
         }
-        if query.contains("held {") {
+        if query.contains("voided(channel: \"") {
+            let (channel, first) = (quoted(query, "voided(channel: \""), quoted(query, "first: \"").parse::<u64>().unwrap());
             let rows: Vec<String> = self
-                .held
+                .voids
                 .iter()
-                .map(|(chain, seq, why, bytes)| format!(r#"{{"channel":"{}","fromChain":"{chain}","seq":"{seq}","reason":{why},"why":"{}",{}}}"#, channel_of(chain), bridge_core::reason::words(*why), self.said_json(bytes)))
+                .filter(|row| row.channel == channel && row.seq >= first)
+                .take(50)
+                .map(|row| format!(r#"{{"seq":"{}","bodyHash":"{}","refunded":{}}}"#, row.seq, logic::hex(&row.body_hash), row.refunded))
                 .collect();
-            fields.push(format!(r#""held":[{}]"#, rows.join(",")));
+            fields.push(format!(r#""voided":[{}]"#, rows.join(",")));
         }
         if query.contains("wrappedTokens") {
             fields.push(format!(r#""wrappedTokens":[{}]"#, self.wrapped.iter().map(|row| self.home_json(row)).collect::<Vec<_>>().join(",")));
@@ -279,7 +385,7 @@ impl Host {
                 .iter()
                 .rev()
                 .take(first)
-                .map(|(seq, to, token, units, receiver, locked)| format!(r#"{{"seq":"{seq}","toChain":"{to}","token":{token},"amount":"{units}","receiver":"{receiver}","locked":{locked}}}"#))
+                .map(|e| format!(r#"{{"seq":"{}","toChain":"{}","token":{},"amount":"{}","receiver":"{}","locked":{},"body":"{}"}}"#, e.seq, e.to, e.token, e.units, e.receiver, e.locked, logic::hex(&e.body)))
                 .collect();
             fields.push(format!(r#""sentBy":[{}]"#, rows.join(",")));
         }
@@ -335,67 +441,90 @@ impl Host {
         }
     }
 
-    /// The relay app's plugin, played as it is today: what one chain can
-    /// tell, and no carrying.
+    /// The relay app's plugin, played (`relay.carrier`): how far a record
+    /// is, its proof into a transaction of the caller's, and the void.
     fn carry(&mut self, envelope: &Envelope) -> (&'static str, Vec<u8>) {
         use relay_client_api::api::args as c;
         use relay_client_api::state as said;
         let fail = |text: &str| (ERROR, psio::to_pssz(&text.to_string()));
-        if let Some(why) = &self.relay_down {
+        if let Some(why) = &self.relay_fails {
             return fail(why);
         }
         let answer = |state: &str| (OK, psio::to_pssz(&Carried { state: state.to_string(), ..Carried::default() }));
-        let waits = |host: &Host, chain: &str, seq: u64| host.inbox.iter().flatten().any(|row| row.from_chain == chain && row.seq == seq);
         match envelope.method.as_str() {
-            // What the bridge's plugin needs of relay's to list what was
-            // delivered: not in the partial of today.
-            "inboxes" => match &self.inbox {
-                None => fail("no such method: inboxes"),
-                Some(rows) => {
-                    let all: Vec<InboxOf> = self
-                        .channels
-                        .iter()
-                        .map(|chain| {
-                            let messages: Vec<InboxMessage> = rows.iter().filter(|row| row.from_chain == *chain).map(|row| InboxMessage { seq: row.seq, from_service: row.from_service.clone(), payload: row.payload.clone() }).collect();
-                            InboxOf { from_chain: chain.clone(), channel: channel_of(chain), waiting: messages.len() as u32, limit: self.limit, full: messages.len() as u32 >= self.limit, messages }
-                        })
-                        .collect();
-                    (OK, psio::to_pssz(&all))
-                }
-            },
             "carried" => {
                 let a: c::carried = psio::from_pssz(&envelope.body).unwrap();
                 if a.to_chain == here() {
-                    // The receiving chain: received on its channel for that chain, or not.
-                    if !self.channels.contains(&a.from_chain) {
-                        return fail(NO_CHANNEL);
+                    // The receiving chain: received or voided here (its
+                    // own word); else, WHETHER OR NOT THE BRIDGE HAS
+                    // DECLARED A CHANNEL for that chain (the real plugin's
+                    // `carried_here` goes on to the provider without one), with a provider of the sending
+                    // chain, how far it is, who sent it and its body's
+                    // hash; else only that it was not received.
+                    match self.incoming.get(&(a.from_chain, a.seq)) {
+                        Some(incoming) if incoming.received => answer(said::RECEIVED),
+                        Some(incoming) if incoming.state == said::VOIDED => answer(said::VOIDED),
+                        _ if !self.provider => answer(said::NOT_RECEIVED),
+                        None => answer(said::NOT_SENT),
+                        Some(incoming) => (
+                            OK,
+                            psio::to_pssz(&Carried { state: incoming.state.to_string(), ready_at_block: 0, from_service: incoming.record.fromService.to_string(), body_hash: incoming.record.bodyHash.to_vec(), expires: incoming.record.expires }),
+                        ),
                     }
-                    answer(if waits(self, &a.from_chain, a.seq) || self.delivered.contains(&(a.from_chain, a.seq)) { said::RECEIVED } else { said::NOT_RECEIVED })
                 } else if a.from_chain == here() {
                     // The sending chain: sent, or not.
-                    let sent = self.sent_events.iter().filter(|event| event.1 == a.to_chain).count() as u64;
+                    let sent = self.sent_events.iter().filter(|event| event.to == a.to_chain).count() as u64;
                     answer(if a.seq < sent { said::SENT } else { said::NOT_SENT })
                 } else {
                     fail("neither of those chains is this one: this page can say nothing of a message between two other chains")
                 }
             }
-            "carry" => {
-                let a: c::carry = psio::from_pssz(&envelope.body).unwrap();
-                self.carries.push((a.from_chain.clone(), a.seq));
+            "prove_into" => {
+                let a: c::prove_into = psio::from_pssz(&envelope.body).unwrap();
+                assert!(self.open.contains_key(&a.tx), "relay is asked to prove into a transaction the plugin opened");
+                self.proofs_asked.push((a.tx, a.from_chain.clone(), a.seq));
+                if let Some(why) = &self.prove_fails {
+                    return fail(why);
+                }
+                if !self.provider {
+                    return fail(NO_PROVIDER);
+                }
+                // A record is proven for the channel the calling app's
+                // service has declared for that chain.
                 if !self.channels.contains(&a.from_chain) {
-                    return fail(NO_CHANNEL);
+                    return fail(RELAY_NO_CHANNEL);
                 }
-                // A message already delivered is not an error. Anything else: it cannot.
-                match waits(self, &a.from_chain, a.seq) || self.delivered.contains(&(a.from_chain, a.seq)) {
-                    true => (OK, Vec::new()),
-                    false => fail(&cannot_carry(&self.user)),
+                let Some(incoming) = self.incoming.get(&(a.from_chain.clone(), a.seq)) else { return fail(NOT_READY) };
+                match self.prove_finds.unwrap_or(incoming.state) {
+                    "waiting" => fail(NOT_READY),
+                    // Nothing is proven of what can no longer be received.
+                    gone @ ("expired" | "lost") => (OK, psio::to_pssz(&relay_client_api::Proven { state: gone.to_string(), ..Default::default() })),
+                    _ => {
+                        // The evidence is attached to the caller's
+                        // transaction by relay's plugin: noted here.
+                        let proof = self.proof_of(&a.from_chain, a.seq);
+                        let answer = relay_client_api::Proven {
+                            state: said::READY.to_string(),
+                            channel: proof.channel.to_vec(),
+                            checkpoint: proof.checkpoint.as_ref().map(psio::to_pssz),
+                            events: psio::to_pssz(&proof.events),
+                            record: psio::to_pssz(&proof.record),
+                        };
+                        self.proven.insert(a.tx, proof);
+                        (OK, psio::to_pssz(&answer))
+                    }
                 }
+            }
+            "void" => {
+                let a: c::void = psio::from_pssz(&envelope.body).unwrap();
+                self.voids_asked.push((a.from_chain, a.seq));
+                (OK, Vec::new())
             }
             other => panic!("the plugin asked the relay app for {other}"),
         }
     }
 
-    /// A message is applied: into its receiver's deposit; a Lock of a
+    /// A transfer is applied: into its receiver's deposit; a Lock of a
     /// token that has no wrapped form here makes one.
     fn arrives(&mut self, bytes: &[u8]) {
         let (token, units, receiver) = match payload::unpack(bytes).unwrap() {
@@ -417,41 +546,92 @@ impl Host {
         }
     }
 
+    /// A voided transfer of this chain is given back: into its sender's deposit.
+    fn refunded(&mut self, bytes: &[u8]) {
+        let (token, units, sender) = match payload::unpack(bytes).unwrap() {
+            BridgePayload::Lock(lock) => (lock.token.token, lock.amount, lock.sender),
+            BridgePayload::Return(ret) => {
+                let home = logic::hex(&ret.token.home);
+                (self.wrapped.iter().find(|row| row.0 == home && row.1 == ret.token.token).expect("a wrapped token here").2, ret.amount, ret.sender)
+            }
+        };
+        if sender.map(|sender| AccountNumber::new(sender).to_string()) == Some(self.user.clone()) {
+            *self.deposits.entry(token).or_default() += units;
+        }
+    }
+
     fn submit(&mut self, handle: u64) -> (&'static str, Vec<u8>) {
         let actions = self.open.remove(&handle).expect("an open transaction");
+        let proven = self.proven.remove(&handle);
+        // THE HOST'S RULE: a proof goes only in a transaction whose
+        // actions are all the app's own. And relay's own actions are
+        // never in a transaction of this plugin's.
+        assert!(actions.iter().all(|a| a.service != "relay"), "nothing of relay's is in a transaction of this plugin's");
+        if proven.is_some() {
+            assert!(actions.iter().all(|a| a.service == "bridge"), "a transaction that carries a proof has only the bridge's own actions: {:?}", actions.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>());
+        }
+        for action in actions.iter().filter(|a| a.service == "bridge" && a.method == "receive") {
+            // What the chain reads: the typed arguments, which must be
+            // the channel, the claims and the record relay answered for
+            // THIS transaction, and a body with the record's hash.
+            let (channel, checkpoint, events, record, body): (Checksum256, Option<CheckpointClaim>, EventsClaim, Record, Vec<u8>) = psio::from_pssz(&action.data).expect("bridge.receive's arguments");
+            let proven = proven.as_ref().expect("bridge.receive is in a transaction relay proved into");
+            assert_eq!((&channel, &checkpoint, &events, &record), (&proven.channel, &proven.checkpoint, &proven.events, &proven.record), "the claims and the record relay answered");
+            assert_eq!(sha256(&body), record.bodyHash, "the plugin checks the body before anything is signed");
+        }
         if !self.refusals.is_empty() {
             if let Some(why) = self.refusals.remove(0) {
                 return (ERROR, psio::to_pssz(&why));
             }
         }
         // What the chain does with it, as far as the plugin reads it back.
-        assert!(actions.iter().all(|a| a.service != "relay"), "nothing of relay's is in a transaction of this plugin's");
-        for action in actions.iter().filter(|a| a.service == "bridge" && (a.method == "receive" || a.method == "apply")) {
-            let (channel, seq): ([u8; 32], u64) = psio::from_pssz(&action.data).unwrap();
-            let chain = self.channels.iter().find(|chain| channel_bytes(chain) == channel).expect("a channel of this chain").clone();
-            if action.method == "apply" {
-                // A held message is applied once nothing holds it (reason 0 here).
-                if let Some(at) = self.held.iter().position(|row| row.0 == chain && row.1 == seq && row.2 == 0) {
-                    let (_, _, _, bytes) = self.held.remove(at);
-                    self.arrives(&bytes);
+        for action in actions.iter().filter(|a| a.service == "bridge") {
+            match action.method.as_str() {
+                "receive" => {
+                    let (_, _, _, record, body): (Checksum256, Option<CheckpointClaim>, EventsClaim, Record, Vec<u8>) = psio::from_pssz(&action.data).unwrap();
+                    let from = logic::hex(&record.fromChain);
+                    let incoming = self.incoming.get_mut(&(from.clone(), record.seq)).expect("a record relay knows");
+                    // Processed already: the bridge answers false, and nothing is done.
+                    if std::mem::replace(&mut incoming.received, true) {
+                        continue;
+                    }
+                    if record.fromService == account("relay") {
+                        let voided = payload::unpack_voided(&body).expect("a notice's body");
+                        if !self.voids.iter().any(|row| row.channel == channel_of(&from) && row.seq == voided.seq) {
+                            self.voids.push(VoidRow { channel: channel_of(&from), seq: voided.seq, body_hash: voided.bodyHash, refunded: false });
+                        }
+                    } else {
+                        self.arrives(&body);
+                    }
                 }
-                continue;
-            }
-            // `receive`: what waits is taken; what does not is nothing.
-            let Some(at) = self.inbox.as_ref().and_then(|rows| rows.iter().position(|row| row.from_chain == chain && row.seq == seq)) else { continue };
-            let taken = self.inbox.as_mut().unwrap().remove(at);
-            self.delivered.insert((chain.clone(), seq));
-            match taken.would {
-                "applied" => self.arrives(&taken.payload),
-                "held" => self.held.push((chain, seq, taken.reason, taken.payload)),
-                _ => {}
+                "refund" => {
+                    let (channel, seq, body): (Checksum256, u64, Vec<u8>) = psio::from_pssz(&action.data).expect("bridge.refund's arguments");
+                    let at = self.voids.iter().position(|row| row.channel == logic::hex(&channel) && row.seq == seq).expect("the plugin asks a refund only of what was voided");
+                    assert_eq!(sha256(&body), self.voids[at].body_hash, "the body the notice named");
+                    if !std::mem::replace(&mut self.voids[at].refunded, true) {
+                        self.refunded(&body);
+                    }
+                }
+                "listen" => {
+                    // The bridge declares the endorsed channel for that chain to relay.
+                    assert!(actions.len() == 1 && proven.is_none(), "bridge.listen is a transaction of its own, with no proof");
+                    let (chain,): (Checksum256,) = psio::from_pssz(&action.data).expect("bridge.listen's argument");
+                    let chain = logic::hex(&chain);
+                    assert!(self.endorsed.contains(&chain), "the plugin has the bridge listen only where a channel is endorsed");
+                    if !self.channels.contains(&chain) {
+                        self.channels.push(chain);
+                    }
+                }
+                "open" | "send" => {}
+                other => panic!("the plugin added bridge.{other}"),
             }
         }
-        // (After the bridge's part: a take in the same transaction takes what just arrived.)
+        // (After the bridge's part: a take in the same transaction takes what was just given back.)
         if actions.iter().any(|a| a.service == "tokens" && a.method == "transfer") && actions.iter().any(|a| a.service == "tokens" && a.method == "accept") {
             self.deposits.clear();
         }
         self.applied.push(actions);
+        self.carried_proof.push(proven.is_some());
         (OK, psio::to_pssz(&Applied { id: format!("{:064x}", self.applied.len()), block: None }))
     }
 
@@ -510,6 +690,15 @@ impl Host {
                             let a: args::tx_submit = psio::from_pssz(&envelope.body).unwrap();
                             self.submit(a.handle)
                         }
+                        "tx_drop" => {
+                            // Forgotten: nothing of it is signed, and
+                            // what relay proved into it goes with it.
+                            let a: args::tx_drop = psio::from_pssz(&envelope.body).unwrap();
+                            self.open.remove(&a.handle).expect("an open transaction is dropped");
+                            self.proven.remove(&a.handle);
+                            self.dropped += 1;
+                            (OK, Vec::new())
+                        }
                         other => panic!("the plugin asked the host for {other}"),
                     },
                     other => panic!("the plugin sent a request to {other}"),
@@ -552,33 +741,30 @@ impl Host {
         self.view("status", psio::to_pssz(&(to.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
-    fn transfer(&mut self, from: &str, seq: u64) -> Waiting {
-        psio::from_pssz(&self.view("transfer", psio::to_pssz(&(from.to_string(), seq))).unwrap()).unwrap()
+    fn take_back(&mut self, to: &str, seq: u64) -> Result<Receipt, String> {
+        self.view("take_back", psio::to_pssz(&(to.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
-    fn add_link(&mut self, from: &str, seq: u64) -> Result<Waiting, String> {
-        self.view("add_link", psio::to_pssz(&(from.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    /// `body`: as a link carries it; empty: not given.
+    fn transfer(&mut self, from: &str, seq: u64, body: &str) -> Result<Waiting, String> {
+        self.view("transfer", psio::to_pssz(&(from.to_string(), seq, body.to_string()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+
+    fn add_link(&mut self, from: &str, seq: u64, body: &str) -> Result<Waiting, String> {
+        self.view("add_link", psio::to_pssz(&(from.to_string(), seq, body.to_string()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
     fn waiting(&mut self) -> Vec<Waiting> {
-        let page: Connection<Waiting> = psio::from_pssz(&self.view("waiting", psio::to_pssz(&(Page::first(20),))).unwrap()).unwrap();
+        let page: Connection<Waiting> = psio::from_pssz(&self.view("waiting", psio::to_pssz(&(Page::first(100),))).unwrap()).unwrap();
         page.edges.into_iter().map(|e| e.node).collect()
     }
 
-    fn receive(&mut self, from: &str, seq: u64) -> Result<Received, String> {
-        self.view("receive", psio::to_pssz(&(from.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    fn receive(&mut self, from: &str, seq: u64, body: &str) -> Result<Received, String> {
+        self.view("receive", psio::to_pssz(&(from.to_string(), seq, body.to_string()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
-    fn delivered(&mut self) -> Result<Vec<Delivered>, String> {
-        self.view("delivered", psio::to_pssz(&())).map(|bytes| psio::from_pssz(&bytes).unwrap())
-    }
-
-    fn held_rows(&mut self) -> Vec<HeldTransfer> {
-        psio::from_pssz(&self.view("held", psio::to_pssz(&())).unwrap()).unwrap()
-    }
-
-    fn try_again(&mut self, from: &str, seq: u64) -> Result<Received, String> {
-        self.view("try_again", psio::to_pssz(&(from.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    fn void(&mut self, from: &str, seq: u64) -> Result<(), String> {
+        self.view("void", psio::to_pssz(&(from.to_string(), seq))).map(drop)
     }
 
     fn deposits(&mut self) -> Vec<Deposit> {
@@ -593,63 +779,117 @@ impl Host {
         psio::from_pssz(&self.view("holdings", psio::to_pssz(&())).unwrap()).unwrap()
     }
 
-    /// A send that is applied: the service's `sent` event of it follows.
-    fn sends(&mut self, token: &str, id: u32, amount: &str, units: u64, to: &str, receiver: &str, locked: bool) -> SendReceipt {
-        let seq = self.sent_events.iter().filter(|event| event.1 == to).count() as u64;
-        self.sent_events.push((seq, to.to_string(), id, units, receiver.to_string(), locked));
-        self.send(token, amount, to, receiver, 7).unwrap()
+    /// THE BODY THE BRIDGE'S SERVICE GIVES a transfer the signed-in
+    /// account sends: a Lock of a token of this chain, a Return of a
+    /// wrapped one.
+    fn body_of_send(&self, id: u32, units: u64, receiver: &str) -> Vec<u8> {
+        match self.wrapped.iter().find(|row| row.2 == id) {
+            None => lock(0xaa, id, units, receiver, &self.user),
+            Some(row) => payload::pack(&BridgePayload::Return(Return { token: TokenRef { home: logic::chain_id(&row.0).unwrap(), token: row.1 }, amount: units, receiver: account(receiver).value, sender: Some(account(&self.user).value) })).unwrap(),
+        }
     }
+
+    /// A send that is applied: the service's `sent` event of it, with its
+    /// body, follows.
+    fn sends(&mut self, token: &str, id: u32, amount: &str, units: u64, to: &str, receiver: &str, days: u16) -> SendReceipt {
+        let seq = self.sent_events.iter().filter(|event| event.to == to).count() as u64;
+        let locked = !self.wrapped.iter().any(|row| row.2 == id);
+        let body = self.body_of_send(id, units, receiver);
+        self.sent_events.push(SentEvent { seq, to: to.to_string(), token: id, units, receiver: receiver.to_string(), locked, body });
+        self.send(token, amount, to, receiver, days).unwrap()
+    }
+
+    /// The names of the actions of each transaction applied.
+    fn names(&self) -> Vec<Vec<String>> {
+        self.applied.iter().map(|actions| actions.iter().map(|a| format!("{}.{}", a.service, a.method)).collect()).collect()
+    }
+
+    /// Nothing was signed.
+    #[track_caller]
+    fn nothing_signed(&self) {
+        assert!(self.applied.is_empty(), "something was signed: {:?}", self.names());
+    }
+
+    /// `receive` is refused with these words; nothing more was signed;
+    /// and NO OPENED TRANSACTION IS LEFT, nor a proof without one.
+    #[track_caller]
+    fn no_receive(&mut self, from: &str, seq: u64, body: &str, words: &str) {
+        let before = self.applied.len();
+        assert_eq!(self.receive(from, seq, body), Err(words.to_string()));
+        assert_eq!(self.applied.len(), before, "a refused receive signed something: {:?}", self.names());
+        assert!(self.open.is_empty() && self.proven.is_empty(), "a refused receive left a transaction open");
+    }
+}
+
+const NOT_YET: &str = "That transfer cannot be taken back yet: it has not been voided on the other chain, or this chain has not been told. Until it expires it can still be received there.";
+
+/// The body a link carries: what follows `&body=`.
+fn body_in(link: &str) -> Vec<u8> {
+    logic::body_of(link.split_once("&body=").expect("a link has a body").1).expect("a link's body is read back")
 }
 
 // ---- send ----
 
 #[test]
-fn a_token_never_sent_before_is_opened_deposited_and_sent_in_one_transaction() {
+fn a_token_never_sent_before_is_opened_deposited_and_sent_in_one_transaction_and_the_link_carries_the_body() {
     let mut host = Host::start();
-    let receipt = host.sends("cfe", 7, "10", 1000, &there(), "bob", true);
+    let receipt = host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
     // ONE transaction, and exactly the list the chain tests push.
     let expected = logic::send_actions(account("alice"), 7, 1000, &[0xbb; 32], account("bob"), 7, false);
-    assert_eq!(host.applied, vec![expected.clone()]);
-    assert_eq!(expected.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>(), ["bridge.open", "tokens.transfer", "bridge.send"]);
+    assert_eq!(host.applied, vec![expected]);
+    assert_eq!(host.names(), [["bridge.open", "tokens.transfer", "bridge.send"]]);
     assert_eq!(receipt.seq, Some(0));
-    assert_eq!(receipt.link, format!("/receive?from={}&n=0", here()));
     assert_eq!(
         receipt.text,
-        "10.00 CFE is locked here. bob receives 10.00 wrapped CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number 0."
+        "10.00 CFE is locked here. bob receives 10.00 wrapped CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with."
     );
     assert_eq!(host.events, ["transfers_changed"]);
 
-    // It is kept on this device, and shown with what this chain's relay says: sent.
+    // THE LINK CARRIES THE BODY: the bytes of the service's `sent` event.
+    let body = host.sent_events[0].body.clone();
+    assert_eq!(receipt.link, format!("/receive?from={}&n=0&body={}", here(), text(&body)));
+    assert_eq!(body_in(&receipt.link), body);
+    assert_eq!(payload::unpack(&body_in(&receipt.link)), payload::unpack(&lock(0xaa, 7, 1000, "bob", "alice")));
+    assert!(receipt.link["/receive?".len()..].chars().all(|c| c.is_ascii_alphanumeric() || "=&-_".contains(c)), "nothing in the link needs escaping: {}", receipt.link);
+
+    // It is kept on this device WITH ITS BODY, and shown with what this
+    // chain's relay says: sent.
     let sent = host.sent();
     assert_eq!(sent.len(), 1);
     let row = &sent[0];
-    assert_eq!((row.token, row.token_name.as_str(), row.amount.as_str(), row.units, row.receiver.as_str(), row.locked), (7, "CFE", "10.00", 1000, "bob", true));
-    assert_eq!((row.state.as_str(), row.problem.as_str(), row.link.as_str()), (state::SENT, "", receipt.link.as_str()));
+    assert_eq!((row.to_chain.clone(), row.seq, row.token, row.token_name.as_str(), row.amount.as_str(), row.units, row.receiver.as_str(), row.locked), (there(), 0, 7, "CFE", "10.00", 1000, "bob", true));
+    assert_eq!((row.state.as_str(), row.problem.as_str(), row.link.as_str(), row.has_body), (state::SENT, "", receipt.link.as_str(), true));
 }
 
 #[test]
 fn a_token_sent_before_is_not_opened_again_and_a_second_send_gets_the_next_number() {
     let mut host = Host::start();
     host.opened.push(7);
-    let first = host.sends("#7", 7, "2.5", 250, &there(), "bob", true);
-    let second = host.sends("7", 7, "2.5", 250, &there(), "bob", true);
-    let expected = logic::send_actions(account("alice"), 7, 250, &[0xbb; 32], account("bob"), 7, true);
-    assert_eq!(expected.len(), 2, "into the deposit, and send");
-    assert_eq!(host.applied, vec![expected.clone(), expected]);
+    let first = host.sends("#7", 7, "2.5", 250, &there(), "bob", 1);
+    let second = host.sends("7", 7, "2.5", 250, &there(), "bob", 22);
+    assert_eq!(host.applied, vec![logic::send_actions(account("alice"), 7, 250, &[0xbb; 32], account("bob"), 1, true), logic::send_actions(account("alice"), 7, 250, &[0xbb; 32], account("bob"), 22, true)]);
+    assert_eq!(host.names(), [["tokens.transfer", "bridge.send"], ["tokens.transfer", "bridge.send"]]);
     // The same token, amount, chain and receiver twice: each is its own transfer.
     assert_eq!((first.seq, second.seq), (Some(0), Some(1)));
     assert_eq!(host.sent().len(), 2);
+    // One day is said as one day.
+    assert!(first.text.ends_with("It is on its way, as number 0, and can be received there for 1 day. Keep the link: it is what the transfer is received with."), "{}", first.text);
+    assert!(second.text.contains("as number 1, and can be received there for 22 days."), "{}", second.text);
 }
 
 #[test]
 fn a_wrapped_token_is_sent_home_without_opening_and_the_words_say_so() {
     let mut host = Host::start();
     host.wrapped.push((there(), 3, 12));
-    let receipt = host.sends("12", 12, "4", 400, &there(), "carol", false);
+    let receipt = host.sends("12", 12, "4", 400, &there(), "carol", 7);
     assert_eq!(host.applied, vec![logic::send_actions(account("alice"), 12, 400, &[0xbb; 32], account("carol"), 7, true)]);
-    assert_eq!(receipt.text, "4.00 wrapped #12 is on its way home. carol receives 4.00 of the original on chain bbbbbbbb…. It is on its way, as number 0.");
-    assert!(!host.sent()[0].locked);
-    assert_eq!(host.sent()[0].token_name, "wrapped #12");
+    assert_eq!(
+        receipt.text,
+        "4.00 wrapped #12 is on its way home. carol receives 4.00 of the original on chain bbbbbbbb…. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with."
+    );
+    assert_eq!(body_in(&receipt.link), ret(0xbb, 3, 400, "carol", "alice"));
+    let sent = host.sent();
+    assert_eq!((sent[0].locked, sent[0].token_name.as_str(), sent[0].has_body), (false, "wrapped #12", true));
 }
 
 #[test]
@@ -658,8 +898,8 @@ fn send_refuses_before_anything_is_signed_what_the_service_would_refuse() {
     host.wrapped.push((there(), 3, 12));
     host.endorsed = vec![there()];
     let unknown = chain(0xdd);
+    let days = "a transfer is given 1 to 22 days to be received";
     let cases: Vec<(&str, &str, String, &str, u16, &str)> = vec![
-        // A wrapped token to a chain that is not its home.
         ("12", "1", third(), "bob", 7, "this chain's producers have endorsed no channel to that chain, and bridge uses no other"),
         ("cfe", "0", there(), "bob", 7, "amount must be more than zero"),
         ("cfe", "0.00", there(), "bob", 7, "amount must be more than zero"),
@@ -671,10 +911,11 @@ fn send_refuses_before_anything_is_signed_what_the_service_would_refuse() {
         ("cfe", "1", unknown, "bob", 7, "this chain's producers have endorsed no channel to that chain, and bridge uses no other"),
         ("9", "1", there(), "bob", 7, "only a token its issuer can no longer take back (unrecallable) can be sent to another chain"),
         ("cnc", "1", there(), "bob", 7, "only a token its issuer can no longer cancel (uncancellable) can be sent to another chain"),
-        ("cfe", "1", there(), "bob", 0, "a proof is kept 1 to 30 days"),
-        ("cfe", "1", there(), "bob", 31, "a proof is kept 1 to 30 days"),
+        ("cfe", "1", there(), "bob", 0, days),
+        ("cfe", "1", there(), "bob", 23, days),
+        ("cfe", "1", there(), "bob", 30, days),
         ("nope", "1", there(), "bob", 7, "there is no token nope"),
-        ("cfe", "1", "bbbb".to_string(), "bob", 7, "a chain is named by its id: 64 hex digits"),
+        ("cfe", "1", "bbbb".to_string(), "bob", 7, NOT_AN_ID),
         ("cfe", "ten", there(), "bob", 7, "“ten” is not an amount"),
     ];
     for (token, amount, to, receiver, days, words) in cases {
@@ -696,6 +937,7 @@ fn a_refusal_of_the_chain_is_said_in_the_services_own_words() {
     // The user says no to the transaction.
     host.refusals = vec![Some("declined: you did not approve the transaction".to_string())];
     assert_eq!(host.send("cfe", "10", &there(), "bob", 7), Err("declined: you did not approve the transaction".to_string()));
+    host.nothing_signed();
 }
 
 #[test]
@@ -705,26 +947,105 @@ fn a_send_whose_number_cannot_be_read_yet_says_so() {
     let receipt = host.send("cfe", "10", &there(), "bob", 7).unwrap();
     assert_eq!(receipt.seq, None);
     assert!(receipt.link.is_empty());
-    assert!(receipt.text.ends_with("It is on its way; its number could not be read yet."), "{}", receipt.text);
+    assert!(receipt.text.ends_with("which can be sent back at any time. It is on its way; its number could not be read yet."), "{}", receipt.text);
     assert_eq!(host.applied.len(), 1);
+    assert!(host.sent().is_empty(), "without its number and its body nothing is kept of it on this device");
 }
+
+// ---- the body as a link carries it ----
+
+#[test]
+fn a_body_goes_into_a_link_and_comes_back_whatever_its_length() {
+    for length in 0..=70usize {
+        let body: Vec<u8> = (0..length).map(|i| (i * 37 + length * 11 + 200) as u8).collect();
+        let written = logic::body_text(&body);
+        // No padding, and only letters, digits, `-` and `_`.
+        assert_eq!(written.len(), (length * 4).div_ceil(3), "length {length}");
+        assert!(written.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "{written}");
+        assert_eq!(logic::body_of(&written), Some(body.clone()), "length {length}");
+        // White space around it (a link copied with a space) is nothing.
+        assert_eq!(logic::body_of(&format!(" {written}\n")), Some(body));
+    }
+    assert_eq!(logic::body_text(&[0xfb, 0xff]), "-_8", "the alphabet a link needs no escaping for");
+    assert_eq!(logic::body_of("-_8"), Some(vec![0xfb, 0xff]));
+    // The real bodies.
+    for body in [lock(0xaa, 7, 1000, "bob", "alice"), ret(0xbb, 3, 400, "carol", "alice"), logic::notice_body(42, b"x")] {
+        assert_eq!(logic::body_of(&logic::body_text(&body)), Some(body));
+    }
+}
+
+#[test]
+fn text_that_is_not_a_body_is_not_read_as_one() {
+    // A character outside the alphabet: the padding and the two
+    // characters of the other base64; a space within.
+    for bad in ["ab+d", "ab/d", "QQ==", "QUI=", "ab d", "abc\u{e9}"] {
+        assert_eq!(logic::body_of(bad), None, "{bad}");
+    }
+    // A length no bytes give: one more than a multiple of four.
+    for bad in ["A", "AAAAA", "AAAAAAAAA"] {
+        assert_eq!(logic::body_of(bad), None, "{bad}");
+    }
+    // What is left over in the last character must be nothing: "AQ" is
+    // one byte (1); "AR" would be the same byte with a bit left over.
+    assert_eq!(logic::body_of("AQ"), Some(vec![1]));
+    assert_eq!(logic::body_of("AR"), None);
+    assert_eq!(logic::body_of("AAE"), Some(vec![0, 1]));
+    assert_eq!(logic::body_of("AAF"), None);
+    // Longer than a body can be.
+    assert_eq!(logic::body_of(&"A".repeat(2800)), Some(vec![0; 2100]));
+    assert_eq!(logic::body_of(&"A".repeat(2804)), None);
+
+    // And what a person pasted that is not a body is refused in words.
+    let mut host = Host::start_as("bob");
+    for call in ["transfer", "add_link", "receive"] {
+        assert_eq!(host.view(call, psio::to_pssz(&(there(), 0u64, "not a body!".to_string()))), Err("that is not a transfer's body: copy the whole link".to_string()), "{call}");
+    }
+    host.nothing_signed();
+}
+
+// ---- the app's own views, signed in ----
 
 #[test]
 fn commands_are_the_apps_own_views_and_need_somebody_signed_in() {
     let mut host = Host::start();
-    let body = psio::to_pssz(&("cfe".to_string(), "1".to_string(), there(), "bob".to_string(), 7u16));
+    let send = psio::to_pssz(&("cfe".to_string(), "1".to_string(), there(), "bob".to_string(), 7u16));
+    let named = psio::to_pssz(&(there(), 0u64));
+    let with_body = psio::to_pssz(&(there(), 0u64, String::new()));
     // Another app's plugin, and another app's view.
-    assert_eq!(host.call_on("shop", "shop", "send", body.clone()), Err("this is for the Bridge app's own view".to_string()));
-    assert_eq!(host.call_on("shop", "shop/view", "take", psio::to_pssz(&(7u32,))), Err("this is for the Bridge app's own view".to_string()));
-    assert_eq!(host.call_on("shop", "shop", "receive", psio::to_pssz(&(there(), 0u64))), Err("this is for the Bridge app's own view".to_string()));
-    assert!(host.applied.is_empty());
+    let not_ours = Err("this is for the Bridge app's own view".to_string());
+    assert_eq!(host.call_on("shop", "shop", "send", send.clone()), not_ours);
+    assert_eq!(host.call_on("shop", "shop/view", "take", psio::to_pssz(&(7u32,))), not_ours);
+    assert_eq!(host.call_on("shop", "shop", "receive", with_body.clone()), not_ours);
+    assert_eq!(host.call_on("shop", "shop/view", "take_back", named.clone()), not_ours);
+    assert_eq!(host.call_on("shop", "shop/view", "void", named.clone()), not_ours);
+    assert_eq!(host.call_on("shop", "shop/view", "transfer", with_body.clone()), not_ours);
+    assert_eq!(host.call_on("shop", "shop/view", "holdings", psio::to_pssz(&())), not_ours);
+    host.nothing_signed();
+    assert!(host.proofs_asked.is_empty() && host.voids_asked.is_empty());
 
     let mut host = Host::start_as("");
-    assert_eq!(host.view("send", body), Err("not-signed-in: sign in first".to_string()));
-    assert_eq!(host.view("receive", psio::to_pssz(&(there(), 0u64))), Err("not-signed-in: sign in first".to_string()));
-    // A transfer named by a link is shown whoever is signed in, or nobody.
-    let shown = host.transfer(&there(), 0);
-    assert_eq!(shown, Waiting { from_chain: there(), seq: 0, state: state::NOT_RECEIVED.to_string(), problem: String::new(), kept: false });
+    let sign_in = Err("not-signed-in: sign in first".to_string());
+    assert_eq!(host.view("send", send), sign_in);
+    assert_eq!(host.view("receive", with_body.clone()), sign_in);
+    assert_eq!(host.view("add_link", with_body.clone()), sign_in);
+    assert_eq!(host.view("take_back", named.clone()), sign_in);
+    assert_eq!(host.view("void", named), sign_in);
+    assert_eq!(host.view("deposits", psio::to_pssz(&())), sign_in);
+    assert_eq!(host.view("take", psio::to_pssz(&(7u32,))), sign_in);
+    assert_eq!(host.view("sent", psio::to_pssz(&(Page::first(20),))), sign_in);
+    // A TRANSFER NAMED BY A LINK IS SHOWN WHOEVER IS SIGNED IN, or nobody:
+    // with its body, what it says.
+    host.wrapped.push((there(), 3, 12));
+    host.arriving(&there(), 0, &lock(0xbb, 3, 1000, "bob", "carol"));
+    let shown = host.transfer(&there(), 0, &text(&lock(0xbb, 3, 1000, "bob", "carol"))).unwrap();
+    assert_eq!(
+        shown,
+        Waiting { from_chain: there(), seq: 0, state: state::READY.to_string(), has_body: true, token: 12, token_name: "wrapped #12".to_string(), amount: "10.00".to_string(), units: 1000, receiver: "bob".to_string(), ..Waiting::default() }
+    );
+    // And the wrapped tokens here are shown to anybody.
+    assert_eq!(host.holdings().wrapped.len(), 1);
+    host.nothing_signed();
+    assert!(host.proofs_asked.is_empty());
 }
 
 // ---- on its way ----
@@ -732,280 +1053,642 @@ fn commands_are_the_apps_own_views_and_need_somebody_signed_in() {
 #[test]
 fn a_transfer_sent_is_said_as_sent_and_no_more_is_known_on_the_sending_chain() {
     let mut host = Host::start();
-    host.sends("cfe", 7, "10", 1000, &there(), "bob", true);
+    let receipt = host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
     let sent = host.status(&there(), 0).unwrap();
     assert_eq!((sent.state.as_str(), sent.problem.as_str()), (state::SENT, ""));
-    assert_eq!((sent.amount.as_str(), sent.token_name.as_str(), sent.receiver.as_str(), sent.link), ("10.00", "CFE", "bob", format!("/receive?from={}&n=0", here())));
-    // Delivered on the other chain or not: the answer here is the same.
-    assert_eq!(host.status(&there(), 0).unwrap().state, state::SENT);
+    assert_eq!((sent.amount.as_str(), sent.token_name.as_str(), sent.receiver.as_str(), sent.link.clone(), sent.has_body), ("10.00", "CFE", "bob", receipt.link.clone(), true));
+    // THE BRIDGE IS ASKED FIRST whether it was voided: its channel for
+    // that chain, and its voids on that channel from this number.
+    assert!(host.queries.iter().any(|q| q.contains(&format!(r#"channel(chain: "{}")"#, there()))));
+    assert!(host.queries.iter().any(|q| q.contains(&format!(r#"voided(channel: "{}", first: "0")"#, channel_of(&there())))), "{:?}", host.queries);
 
     // A transfer kept on this device that this chain's relay does not know.
     host.sent_events.clear();
     assert_eq!(host.status(&there(), 0).unwrap().state, state::NOT_SENT);
 
     // The relay app cannot be asked: the transfer is still shown, with its link.
-    host.relay_down = Some("no such app: relay".to_string());
+    host.relay_fails = Some("no such app: relay".to_string());
     let unknown = host.status(&there(), 0).unwrap();
     assert_eq!((unknown.state.as_str(), unknown.problem.as_str()), (state::UNKNOWN, "no such app: relay"));
-    assert_eq!((unknown.amount.as_str(), unknown.link), ("10.00", format!("/receive?from={}&n=0", here())));
+    assert_eq!((unknown.amount.as_str(), unknown.link, unknown.has_body), ("10.00", receipt.link, true));
+
+    // No channel is endorsed for that chain any more: nothing can have
+    // been voided on one, and relay's word is given.
+    host.relay_fails = None;
+    host.endorsed.clear();
+    assert_eq!(host.status(&there(), 0).unwrap().state, state::NOT_SENT);
 
     assert_eq!(host.status(&there(), 5), Err("no transfer number 5 to chain bbbbbbbb… was sent from this device".to_string()));
-    assert!(host.carries.is_empty(), "looking carries nothing");
+    assert_eq!(host.status("bbbb", 0), Err(NOT_AN_ID.to_string()));
+    assert!(host.proofs_asked.is_empty() && host.voids_asked.is_empty(), "looking proves and voids nothing");
+    assert_eq!(host.applied.len(), 1, "only the send was signed");
 }
 
-// ---- waiting for you ----
+// ---- a transfer from another chain, and the links kept ----
 
 #[test]
-fn a_transfer_from_another_chain_is_shown_with_what_was_entered_and_whether_it_is_here() {
+fn a_transfer_from_another_chain_is_shown_with_how_far_it_is_and_what_its_body_says() {
     let mut host = Host::start_as("bob");
-    // Not received: it may not have been sent, or not carried. Only what was entered is said.
-    let waiting = host.transfer(&there(), 9);
-    assert_eq!(waiting, Waiting { from_chain: there(), seq: 9, state: state::NOT_RECEIVED.to_string(), problem: String::new(), kept: false });
-    // Received: the carrier program delivered it.
-    host.delivered_here(&there(), 9, 12, 1000);
-    assert_eq!(host.transfer(&there(), 9).state, state::RECEIVED);
-    // A chain this chain holds no channel for: relay's words.
-    let unknown = host.transfer(&chain(0xdd), 0);
-    assert_eq!((unknown.state.as_str(), unknown.problem.as_str()), (state::UNKNOWN, NO_CHANNEL));
-    // The relay app cannot be asked.
-    host.relay_down = Some("no such app: relay".to_string());
-    let unknown = host.transfer(&there(), 2);
-    assert_eq!((unknown.state.as_str(), unknown.problem.as_str()), (state::UNKNOWN, "no such app: relay"));
+    host.wrapped.push((there(), 3, 12));
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    // That chain sent no such transfer (its provider's word).
+    let nothing = host.transfer(&there(), 9, "").unwrap();
+    assert_eq!(nothing, Waiting { from_chain: there(), seq: 9, state: state::NOT_SENT.to_string(), ..Waiting::default() });
+    // Sent, and it can be received. WITHOUT ITS BODY nothing of it is said.
+    host.arriving(&there(), 9, &body);
+    let bare = host.transfer(&there(), 9, "").unwrap();
+    assert_eq!(bare, Waiting { from_chain: there(), seq: 9, state: state::READY.to_string(), ..Waiting::default() });
+    // WITH ITS BODY: the token here, the amount, the receiver.
+    let shown = host.transfer(&there(), 9, &text(&body)).unwrap();
+    assert_eq!((shown.has_body, shown.kept, shown.token, shown.token_name.as_str(), shown.amount.as_str(), shown.units, shown.receiver.as_str(), shown.refused.as_str()), (true, false, 12, "wrapped #12", "10.00", 1000, "bob", ""));
+    // A token of this chain coming home.
+    let home = host.transfer(&there(), 9, &text(&ret(0xaa, 7, 400, "bob", "carol"))).unwrap();
+    assert_eq!((home.token, home.token_name.as_str(), home.amount.as_str(), home.receiver.as_str()), (7, "CFE", "4.00", "bob"));
+    // A wrapped token that has never arrived here: no token yet, and the
+    // amount as its smallest unit counts it.
+    let first = host.transfer(&there(), 9, &text(&lock(0xbb, 4, 700, "bob", "carol"))).unwrap();
+    assert_eq!((first.token, first.token_name.as_str(), first.amount.as_str(), first.units), (0, "wrapped token", "700", 700));
+    // WHAT THE BRIDGE WOULD REFUSE NOW is said, in the service's words.
+    let to_nobody = lock(0xbb, 3, 5, "nobody", "carol");
+    host.would_refuse.insert(logic::hex(&to_nobody), reason::NO_ACCOUNT);
+    assert_eq!(host.transfer(&there(), 9, &text(&to_nobody)).unwrap().refused, "its receiver is not an account here");
+    assert_eq!(host.transfer(&there(), 9, &text(&[1, 2, 3])).unwrap().refused, "this is not a bridge message");
+    // Each state relay's plugin can say.
+    for said in [state::WAITING, state::EXPIRED, state::LOST, state::VOIDED] {
+        host.incoming.get_mut(&(there(), 9)).unwrap().state = said;
+        assert_eq!(host.transfer(&there(), 9, "").unwrap().state, said);
+    }
+    host.incoming.get_mut(&(there(), 9)).unwrap().received = true;
+    assert_eq!(host.transfer(&there(), 9, "").unwrap().state, state::RECEIVED);
+
+    // A chain the bridge has declared no channel for: relay's plugin
+    // still says what that chain's provider says.
+    assert_eq!(host.transfer(&chain(0xdd), 0, "").unwrap().state, state::NOT_SENT);
+    // With a body from a chain no channel is endorsed for: the bridge's own sentence.
+    assert_eq!(host.transfer(&chain(0xdd), 0, &text(&body)).unwrap().refused, NO_CHANNEL);
+    // The relay app cannot be asked: what the body says is still shown.
+    host.relay_fails = Some(NO_PROVIDER.to_string());
+    let unknown = host.transfer(&there(), 2, &text(&body)).unwrap();
+    assert_eq!((unknown.state.as_str(), unknown.problem.as_str(), unknown.amount.as_str()), (state::UNKNOWN, NO_PROVIDER, "10.00"));
+    // No provider of that chain is entered: only that it is not received here.
+    host.relay_fails = None;
+    host.provider = false;
+    assert_eq!(host.transfer(&there(), 2, "").unwrap().state, state::NOT_RECEIVED);
     // What is not a transfer from another chain is refused in words.
-    assert_eq!(host.view("transfer", psio::to_pssz(&(here(), 0u64))), Err("that is this chain: a transfer arrives from another chain".to_string()));
-    assert_eq!(host.view("transfer", psio::to_pssz(&("bbbb".to_string(), 0u64))), Err("a chain is named by its id: 64 hex digits".to_string()));
-    assert!(host.applied.is_empty() && host.carries.is_empty());
+    assert_eq!(host.transfer(&here(), 0, ""), Err(THIS_CHAIN.to_string()));
+    assert_eq!(host.transfer("bbbb", 0, ""), Err(NOT_AN_ID.to_string()));
+    host.nothing_signed();
+    assert!(host.proofs_asked.is_empty(), "looking proves nothing");
 }
 
 #[test]
-fn the_transfers_a_user_was_given_are_kept_until_received_or_forgotten() {
+fn the_transfers_a_user_was_given_are_kept_with_their_bodies_until_received_or_forgotten() {
     let mut host = Host::start_as("bob");
+    host.wrapped.push((there(), 3, 12));
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    host.arriving(&there(), 0, &body);
+    host.arriving(&there(), 1, &body);
     assert!(host.waiting().is_empty());
-    assert!(host.add_link(&there(), 0).unwrap().kept);
-    host.add_link(&there(), 1).unwrap();
-    host.add_link(&there(), 1).unwrap();
-    assert_eq!(host.add_link(&here(), 0), Err("that is this chain: a transfer arrives from another chain".to_string()));
-    assert_eq!(host.waiting().iter().map(|w| (w.seq, w.state.as_str(), w.kept)).collect::<Vec<_>>(), [(0, state::NOT_RECEIVED, true), (1, state::NOT_RECEIVED, true)]);
+
+    // WITH ITS BODY: kept, and shown with what the body says.
+    let kept = host.add_link(&there(), 0, &text(&body)).unwrap();
+    assert_eq!((kept.kept, kept.has_body, kept.amount.as_str(), kept.receiver.as_str()), (true, true, "10.00", "bob"));
+    // WITHOUT: kept as what was entered.
+    let bare = host.add_link(&there(), 1, "").unwrap();
+    assert_eq!(bare, Waiting { from_chain: there(), seq: 1, state: state::READY.to_string(), kept: true, ..Waiting::default() });
+    // The same again changes nothing.
+    host.add_link(&there(), 1, "").unwrap();
     assert_eq!(host.events.iter().filter(|e| *e == "transfers_changed").count(), 2, "told once for each that was new");
+    assert_eq!(host.waiting().iter().map(|w| (w.seq, w.kept, w.has_body, w.amount.as_str())).collect::<Vec<_>>(), [(0, true, true, "10.00"), (1, true, false, "")]);
+    // The kept one is shown with its body though none is given.
+    assert_eq!(host.transfer(&there(), 0, "").unwrap().amount, "10.00");
+
+    // THE BODY ADDED LATER to a link kept without one.
+    let later = host.add_link(&there(), 1, &text(&body)).unwrap();
+    assert_eq!((later.kept, later.has_body), (true, true));
+    assert_eq!(host.waiting().iter().map(|w| (w.seq, w.has_body, w.token_name.as_str(), w.amount.as_str(), w.receiver.as_str())).collect::<Vec<_>>(), [(0, true, "wrapped #12", "10.00", "bob"), (1, true, "wrapped #12", "10.00", "bob")]);
+    // A body it has is not replaced by another, nor by none.
+    host.add_link(&there(), 1, &text(&lock(0xbb, 3, 5, "bob", "carol"))).unwrap();
+    host.add_link(&there(), 1, "").unwrap();
+    assert_eq!(host.waiting()[1].amount, "10.00");
+
+    assert_eq!(host.add_link(&here(), 0, ""), Err(THIS_CHAIN.to_string()));
+    assert_eq!(host.add_link("bbbb", 0, ""), Err(NOT_AN_ID.to_string()));
+
+    // FORGOTTEN.
     host.view("forget_link", psio::to_pssz(&(there(), 1u64))).unwrap();
-    assert_eq!(host.waiting().len(), 1);
-    // Delivered: it shows as received, and a receive takes it off the list.
-    host.delivered_here(&there(), 0, 12, 1000);
-    assert_eq!(host.waiting()[0].state, state::RECEIVED);
-    host.receive(&there(), 0).unwrap();
+    assert_eq!(host.waiting().iter().map(|w| w.seq).collect::<Vec<_>>(), [0]);
+    // RECEIVED, with the body kept with the link: it is off the list.
+    host.receive(&there(), 0, "").unwrap();
     assert!(host.waiting().is_empty());
+    assert_eq!(host.names(), [vec!["bridge.receive"], vec!["tokens.accept", "tokens.transfer"]]);
+}
+
+#[test]
+fn a_device_keeps_at_most_a_hundred_links() {
+    let mut host = Host::start_as("bob");
+    for seq in 0..MAX_LINKS as u64 {
+        assert!(host.add_link(&there(), seq, "").unwrap().kept, "{seq}");
+    }
+    assert_eq!(MAX_LINKS, 100);
+    assert_eq!(host.add_link(&there(), 100, ""), Err("100 transfers are kept here, and that is the most: receive or forget one first".to_string()));
+    assert_eq!(host.waiting().len(), 100);
+    // One kept already is still found, and takes a body.
+    assert!(host.add_link(&there(), 5, &text(&lock(0xbb, 3, 1000, "bob", "carol"))).unwrap().has_body);
+    // Forget one: the next is kept.
+    host.view("forget_link", psio::to_pssz(&(there(), 0u64))).unwrap();
+    assert!(host.add_link(&there(), 100, "").unwrap().kept);
+    host.nothing_signed();
 }
 
 // ---- receive ----
 
 #[test]
-fn receive_gives_relays_sentence_with_its_command_and_signs_nothing() {
-    let mut host = Host::start_as("bob");
-    host.add_link(&there(), 0).unwrap();
-    // The transfer is not here: relay's plugin cannot carry it, and says how it is carried.
-    let said = host.receive(&there(), 0).unwrap_err();
-    assert_eq!(said, cannot_carry("bob"), "relay's sentence, unchanged");
-    assert!(said.ends_with(&format!("carry https://node.chain-b.example <the address of this network> --as bob --channel {CHANNEL} --once")), "{said}");
-    assert_eq!(host.carries, vec![(there(), 0)]);
-    assert!(host.applied.is_empty() && host.open.is_empty(), "no transaction");
-    assert_eq!(host.waiting().len(), 1, "it still waits");
-    // Relay's other refusals come as they are, too.
-    assert_eq!(host.receive(&chain(0xdd), 0), Err(NO_CHANNEL.to_string()));
-    host.relay_down = Some("no such app: relay".to_string());
-    assert_eq!(host.receive(&there(), 0), Err("no such app: relay".to_string()));
-    // And what is not a transfer from another chain is not asked of relay at all.
-    host.carries.clear();
-    assert_eq!(host.receive(&here(), 0), Err("that is this chain: a transfer arrives from another chain".to_string()));
-    assert_eq!(host.receive("bbbb", 0), Err("a chain is named by its id: 64 hex digits".to_string()));
-    assert!(host.carries.is_empty() && host.applied.is_empty());
-}
-
-#[test]
-fn a_transfer_delivered_where_the_inbox_cannot_be_listed_is_received_by_its_number_and_then_taken() {
-    // Relay's plugin of today: it says the transfer was delivered here,
-    // and cannot list its inbox. The bridge is asked to receive that
-    // number (which does nothing if it was received), and what arrived
-    // shows in the deposit.
+fn receiving_ones_own_transfer_is_one_press_and_two_transactions() {
     let mut host = Host::start_as("bob");
     host.wrapped.push((there(), 3, 12));
-    host.add_link(&there(), 4).unwrap();
-    assert_eq!(host.delivered(), Err("What was delivered here and waits to be received cannot be listed yet: the relay app's page does not say. A transfer is received by its chain and its number.".to_string()));
-    host.delivered_here(&there(), 4, 12, 1000);
-    let received = host.receive(&there(), 4).unwrap();
-    assert_eq!(received.text, "Received here. What arrived for you shows under “Received, not yet in your balance”: take it into your balance there.");
-    assert_eq!((received.taken, received.drained), (false, 0));
-    assert_eq!(host.applied, vec![logic::receive_actions(&channel_bytes(&there()), 4, None)], "the bridge's receive, alone");
-    assert!(host.waiting().is_empty(), "it is no longer waiting");
-    assert_eq!(host.deposits(), vec![Deposit { token: 12, token_name: "wrapped #12".to_string(), amount: "10.00".to_string(), units: 1000 }]);
-    // THE TAKE: one transaction, exactly the list the chain tests push.
-    let taken = host.take(12).unwrap();
-    let take = logic::take_actions(account("bob"), 12, 1000);
-    assert_eq!(take.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>(), ["tokens.accept", "tokens.transfer"]);
-    assert_eq!(host.applied[1], take);
-    assert_eq!(taken.text, "10.00 wrapped #12 is in your balance.");
-    assert!(host.deposits().is_empty());
-    // A chain with no endorsed channel: said, and nothing signed.
-    host.delivered_here(&third(), 0, 12, 5);
-    host.endorsed = vec![there()];
-    assert_eq!(host.receive(&third(), 0), Err("this chain's producers have endorsed no channel for that chain: the bridge receives nothing from it".to_string()));
-    assert_eq!(host.applied.len(), 2);
-}
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    let record = host.arriving(&there(), 4, &body);
+    let proof = host.proof_of(&there(), 4);
+    assert!(proof.checkpoint.is_some() && proof.record == record);
+    let received = host.receive(&there(), 4, &text(&body)).unwrap();
+    // THE FIRST: the bridge's `receive`, ALONE, with the claims and the
+    // record relay proved into that very transaction, and the body. THE
+    // SECOND: the wallet's accept and the transfer out of the deposit.
+    assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)], logic::take_actions(account("bob"), 12, 1000)]);
+    assert_eq!(host.names(), [vec!["bridge.receive"], vec!["tokens.accept", "tokens.transfer"]]);
+    assert_eq!(host.carried_proof, [true, false], "the proof is in the first and not in the second");
+    assert_eq!(host.proofs_asked.iter().map(|(_, from, seq)| (from.clone(), *seq)).collect::<Vec<_>>(), [(there(), 4)], "relay is asked once, for that chain and number");
+    assert_eq!((received.text.as_str(), received.taken), ("Received: 10.00 wrapped #12 is in your balance.", true));
+    assert!(host.deposits().is_empty() && host.open.is_empty());
+    assert_eq!(host.events, ["transfers_changed"]);
+    // The arguments, read back as the service reads them.
+    let (channel, checkpoint, events, read, bytes): (Checksum256, Option<CheckpointClaim>, EventsClaim, Record, Vec<u8>) = psio::from_pssz(&host.applied[0][0].data).unwrap();
+    assert_eq!((channel, checkpoint, events, read, bytes), (channel_bytes(&there()), proof.checkpoint.clone(), proof.events.clone(), record, body));
 
-// ---- delivered here: waiting in relay's inbox ----
-
-#[test]
-fn what_was_delivered_for_the_account_is_listed_with_what_it_says() {
-    let mut host = Host::start_as("bob");
-    host.wrapped.push((there(), 3, 12));
-    let mut held = row(&there(), 2, ret(0xaa, 7, 400, "bob"));
-    (held.would, held.reason) = ("held", bridge_core::reason::FROZEN);
-    host.inbox = Some(vec![row(&there(), 0, lock(0xbb, 3, 1000, "bob")), row(&there(), 1, lock(0xbb, 3, 5, "carol")), held, row(&third(), 0, lock(0xcc, 9, 250, "bob"))]);
-    let rows = host.delivered().unwrap();
-    // Bob's own, and not carol's: a wrapped token that is here, a token of
-    // this chain coming home (which would be held), and a wrapped token
-    // that does not exist here yet.
-    assert_eq!(
-        rows.iter().map(|r| (r.from_chain.clone(), r.seq, r.token, r.token_name.as_str(), r.amount.as_str(), r.would.as_str(), r.why.as_str())).collect::<Vec<_>>(),
-        [
-            (there(), 0, 12, "wrapped #12", "10.00", "applied", ""),
-            (there(), 2, 7, "CFE", "4.00", "held", "the token's issuer has frozen it"),
-            (third(), 0, 0, "wrapped token", "250", "applied", ""),
-        ]
-    );
-    assert!(rows.iter().all(|r| r.receiver == "bob"));
-    assert!(host.applied.is_empty() && host.carries.is_empty(), "looking signs nothing");
+    // A TOKEN OF THIS CHAIN COMING HOME: the same. (This record's
+    // checkpoint is held here already: no checkpoint claim.)
+    let body = ret(0xaa, 7, 400, "bob", "carol");
+    host.arriving(&there(), 5, &body);
+    let proof = host.proof_of(&there(), 5);
+    assert!(proof.checkpoint.is_none());
+    let received = host.receive(&there(), 5, &text(&body)).unwrap();
+    assert_eq!((received.text.as_str(), received.taken), ("Received: 4.00 CFE is in your balance.", true));
+    assert_eq!(host.applied[2..], [vec![logic::receive(&proof, &body)], logic::take_actions(account("bob"), 7, 400)]);
 }
 
 #[test]
-fn receiving_ones_own_delivered_transfer_is_one_transaction() {
+fn a_wrapped_tokens_first_arrival_is_the_same_two_transactions_and_it_is_in_the_balance() {
     let mut host = Host::start_as("bob");
-    host.wrapped.push((there(), 3, 12));
-    host.inbox = Some(vec![row(&there(), 4, lock(0xbb, 3, 1000, "bob"))]);
-    host.add_link(&there(), 4).unwrap();
-    let received = host.receive(&there(), 4).unwrap();
-    // ONE transaction, and exactly the list of `logic`: receive, accept, out of the deposit.
-    let expected = logic::receive_actions(&channel_bytes(&there()), 4, Some((account("bob"), 12, 1000)));
-    assert_eq!(expected.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>(), ["bridge.receive", "tokens.accept", "tokens.transfer"]);
-    assert_eq!(host.applied, vec![expected]);
-    assert_eq!((received.text.as_str(), received.taken, received.drained), ("Received: 10.00 wrapped #12 is in your balance.", true, 0));
-    assert!(host.carries.is_empty(), "relay is not asked to carry what is here");
-    assert!(host.waiting().is_empty() && host.delivered().unwrap().is_empty() && host.deposits().is_empty());
-    // A token of this chain coming home: the same.
-    host.inbox = Some(vec![row(&there(), 5, ret(0xaa, 7, 400, "bob"))]);
-    assert_eq!(host.receive(&there(), 5).unwrap().text, "Received: 4.00 CFE is in your balance.");
-    assert_eq!(host.applied[1], logic::receive_actions(&channel_bytes(&there()), 5, Some((account("bob"), 7, 400))));
-}
-
-#[test]
-fn a_tokens_first_arrival_is_two_transactions_on_the_one_press() {
-    let mut host = Host::start_as("bob");
-    host.inbox = Some(vec![row(&there(), 0, lock(0xbb, 3, 1000, "bob")), row(&there(), 1, lock(0xbb, 4, 700, "bob"))]);
-    // No wrapped token of it is here: the receive makes it (number 12).
-    let received = host.receive(&there(), 0).unwrap();
-    assert_eq!(host.applied, vec![logic::receive_actions(&channel_bytes(&there()), 0, None), logic::take_actions(account("bob"), 12, 1000)]);
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    host.arriving(&there(), 0, &body);
+    // No wrapped token of it is here: before, the page can name none.
+    let before = host.transfer(&there(), 0, &text(&body)).unwrap();
+    assert_eq!((before.token, before.token_name.as_str()), (0, "wrapped token"));
+    // The receive makes it (number 12), and the second transaction takes it.
+    let proof = host.proof_of(&there(), 0);
+    let received = host.receive(&there(), 0, &text(&body)).unwrap();
+    assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)], logic::take_actions(account("bob"), 12, 1000)]);
     // The person is told what any arrival tells them.
     assert_eq!((received.text.as_str(), received.taken), ("Received: 10.00 wrapped #12 is in your balance.", true));
     assert!(host.deposits().is_empty());
-
-    // The second transaction is refused: it is in the deposit, and `take` finishes it.
-    host.next_wrapped = 8;
-    host.refusals = vec![None, Some("chain: service 'tokens' aborted with message: the receiver rejects this token".to_string())];
-    let received = host.receive(&there(), 1).unwrap();
-    assert_eq!((received.text.as_str(), received.taken), ("Received, not yet in your balance. Taking it into your balance was refused: the receiver rejects this token.", false));
-    assert_eq!(host.applied.len(), 3, "the receive was applied; the take was not");
-    assert_eq!(host.deposits(), vec![Deposit { token: 8, token_name: "wrapped TEA".to_string(), amount: "7.00".to_string(), units: 700 }]);
-    host.take(8).unwrap();
-    assert_eq!(host.applied[3], logic::take_actions(account("bob"), 8, 700));
+    assert_eq!(host.wrapped, [(there(), 3, 12)]);
 }
 
 #[test]
-fn what_the_bridge_makes_of_a_press_is_said_in_the_reasons_words() {
+fn receiving_for_somebody_else_is_one_transaction_and_says_who_it_waits_for() {
     let mut host = Host::start_as("carol");
     host.wrapped.push((there(), 3, 12));
-    let with = |seq: u64, receiver: &str, would: &'static str, reason: u8| {
-        let mut row = row(&there(), seq, lock(0xbb, 3, 1000, receiver));
-        (row.would, row.reason) = (would, reason);
-        row
-    };
-    host.inbox = Some(vec![
-        with(0, "bob", "applied", 0),
-        with(1, "nobody", "sent-back", 0),
-        with(2, "carol", "held", bridge_core::reason::FROZEN),
-        with(3, "carol", "dropped", bridge_core::reason::PAST_MAXIMUM),
-    ]);
-    let texts: Vec<String> = (0..4).map(|seq| host.receive(&there(), seq).unwrap().text).collect();
-    assert_eq!(
-        texts,
-        [
-            // Somebody else's: received for them, and nothing of carol's.
-            "Received: 10.00 wrapped #12 is waiting for bob, who takes it into their balance.",
-            "Sent back to the account that sent it: nobody is not an account here.",
-            "Held: the token's issuer has frozen it. It shows under “Held”.",
-            "Dropped: it is for more than the token can ever be issued.",
-        ]
-    );
-    // Each press: the bridge's receive, alone.
-    assert_eq!(host.applied, (0..4).map(|seq| logic::receive_actions(&channel_bytes(&there()), seq, None)).collect::<Vec<_>>());
-    assert!(host.inbox.as_ref().unwrap().is_empty());
+    let body = lock(0xbb, 3, 1000, "bob", "dave");
+    host.arriving(&there(), 0, &body);
+    let proof = host.proof_of(&there(), 0);
+    let received = host.receive(&there(), 0, &text(&body)).unwrap();
+    assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)]]);
+    assert_eq!((received.text.as_str(), received.taken), ("Received: 10.00 wrapped #12 is waiting for bob, who takes it into their balance.", false));
+    assert!(host.deposits().is_empty(), "nothing of carol's");
+    // The first arrival of a token, for somebody else: named once it is made.
+    let body = lock(0xbb, 4, 700, "bob", "dave");
+    host.arriving(&there(), 1, &body);
+    host.next_wrapped = 8;
+    let received = host.receive(&there(), 1, &text(&body)).unwrap();
+    assert_eq!(received.text, "Received: 7.00 wrapped TEA is waiting for bob, who takes it into their balance.");
+    assert_eq!(host.names(), [["bridge.receive"], ["bridge.receive"]]);
 }
 
 #[test]
-fn a_full_inbox_is_emptied_first_eight_a_transaction_and_said_in_one_line() {
+fn receive_asks_how_far_the_transfer_is_first_and_says_each_state_with_nothing_opened() {
     let mut host = Host::start_as("bob");
     host.wrapped.push((there(), 3, 12));
-    host.limit = 10;
-    // Nine of other people's (dust and junk among them) and bob's own, the last: the inbox is full.
-    let mut rows: Vec<Row> = (0..9).map(|seq| row(&there(), seq, lock(0xbb, 3, 1, "nobody"))).collect();
-    for junk in &mut rows[..3] {
-        (junk.would, junk.reason) = ("dropped", bridge_core::reason::NOT_BRIDGE);
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    host.arriving(&there(), 0, &body);
+    host.add_link(&there(), 0, &text(&body)).unwrap();
+    let cases = [
+        ("voided", "It was not received in time and was voided here. Its sender takes it back on the chain it was sent from."),
+        ("expired", EXPIRED),
+        ("lost", LOST),
+        ("waiting", "It was sent only a moment ago. It can be received shortly: try again."),
+    ];
+    for (said, words) in cases {
+        host.incoming.get_mut(&(there(), 0)).unwrap().state = said;
+        host.no_receive(&there(), 0, "", words);
     }
-    rows.push(row(&there(), 9, lock(0xbb, 3, 1000, "bob")));
-    host.inbox = Some(rows);
-    let received = host.receive(&there(), 9).unwrap();
-    let channel = channel_bytes(&there());
-    assert_eq!(
-        host.applied,
-        vec![
-            (0..8).map(|seq| logic::receive(&channel, seq)).collect::<Vec<_>>(),
-            vec![logic::receive(&channel, 8)],
-            logic::receive_actions(&channel, 9, Some((account("bob"), 12, 1000))),
-        ]
-    );
-    assert_eq!((received.drained, received.taken), (9, true));
-    assert_eq!(received.text, "Received: 10.00 wrapped #12 is in your balance. 9 other transfers that were waiting were received first: the inbox was full.");
+    // That chain sent no number 7.
+    host.no_receive(&there(), 7, &text(&body), "That chain knows no such transfer.");
+    // NOTHING WAS OPENED for any of it, and relay was not asked for a proof.
+    assert!(host.proofs_asked.is_empty() && host.dropped == 0, "nothing was opened");
+    assert_eq!(host.waiting().len(), 1, "the link is still kept");
 
-    // An inbox that is not full is left as it is: the press is the one transaction.
-    host.limit = 256;
-    host.inbox = Some(vec![row(&there(), 10, lock(0xbb, 3, 1, "carol")), row(&there(), 11, lock(0xbb, 3, 2000, "bob"))]);
-    let received = host.receive(&there(), 11).unwrap();
-    assert_eq!((received.drained, host.applied.len(), host.inbox.as_ref().unwrap().len()), (0, 4, 1));
+    // What is not a transfer from another chain is not asked of relay at all.
+    host.no_receive(&here(), 0, &text(&body), THIS_CHAIN);
+    host.no_receive("bbbb", 0, &text(&body), NOT_AN_ID);
+    // A failure of relay's plugin, asked how far it is: unchanged.
+    for words in [NOT_ALLOWED, "no such app: relay"] {
+        host.relay_fails = Some(words.to_string());
+        host.no_receive(&there(), 0, "", words);
+    }
+    host.nothing_signed();
+    assert!(host.proofs_asked.is_empty());
 }
 
 #[test]
-fn what_the_bridge_holds_for_the_account_is_listed_with_why_and_tried_again() {
+fn a_transfer_received_already_is_said_so_and_nothing_is_signed() {
+    // Somebody else received the transfer a moment ago (anybody may).
     let mut host = Host::start_as("bob");
-    let frozen = bridge_core::reason::FROZEN;
-    host.held = vec![(there(), 3, frozen, ret(0xaa, 7, 400, "bob")), (there(), 4, frozen, ret(0xaa, 7, 1, "carol")), (there(), 5, bridge_core::reason::UNKNOWN_ALTERNATIVE, vec![9, 9])];
-    let rows = host.held_rows();
+    host.wrapped.push((there(), 3, 12));
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    host.arriving(&there(), 0, &body);
+    host.add_link(&there(), 0, &text(&body)).unwrap();
+    host.incoming.get_mut(&(there(), 0)).unwrap().received = true;
+    host.deposits.insert(12, 1000);
+    let received = host.receive(&there(), 0, "").unwrap();
+    assert_eq!((received.text.as_str(), received.taken), ("It was received here already. What arrived for you and is not yet in your balance shows under “Received, not yet in your balance”.", false));
+    // NOTHING IS SIGNED, opened or proven; and the link is forgotten.
+    host.nothing_signed();
+    assert!(host.open.is_empty() && host.proofs_asked.is_empty() && host.dropped == 0);
+    assert!(host.waiting().is_empty());
+    assert_eq!(host.events.iter().filter(|e| *e == "transfers_changed").count(), 2, "the link kept, and the link forgotten");
+    // What arrived is where the sentence says: in the deposit, and `take` takes it.
+    assert_eq!(host.deposits(), vec![Deposit { token: 12, token_name: "wrapped #12".to_string(), amount: "10.00".to_string(), units: 1000 }]);
+    assert_eq!(host.take(12).unwrap().text, "10.00 wrapped #12 is in your balance.");
+    // With no link at all, and whoever it was for: the same answer.
+    assert!(host.receive(&there(), 0, "").unwrap().text.starts_with("It was received here already."));
+    assert_eq!(host.applied.len(), 1, "only the take");
+}
+
+#[test]
+fn a_transfer_with_no_link_is_refused_before_anything_is_opened() {
+    let mut host = Host::start_as("bob");
+    host.wrapped.push((there(), 3, 12));
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    host.arriving(&there(), 0, &body);
+    // THE RELAY APP SAYS WHO SENT IT: the other chain's bridge. A
+    // transfer, then, and this page has no link of it: not given, none
+    // kept, or one kept without its body.
+    host.no_receive(&there(), 0, "", NO_LINK);
+    host.add_link(&there(), 0, "").unwrap();
+    host.no_receive(&there(), 0, "", NO_LINK);
+    assert!(host.proofs_asked.is_empty() && host.dropped == 0, "nothing was opened, and no proof was fetched");
+    host.nothing_signed();
+
+    // WHO SENT IT IS NOT KNOWN (no provider of that chain is entered):
+    // it may be a notice, so the plugin goes on, and relay's plugin says
+    // what is missing. The transaction it opened for the proof is dropped.
+    // (What becomes of the transaction it opened for the proof is the
+    // next test but one's.)
+    host.provider = false;
+    assert_eq!(host.receive(&there(), 0, ""), Err(NO_PROVIDER.to_string()));
+    assert_eq!(host.proofs_asked.len(), 1, "relay was asked for the proof");
+    host.provider = true;
+    host.open.clear();
+    host.proven.clear();
+
+    // A RECORD FROM SOME OTHER SERVICE of that chain, with no link: a transfer's sentence.
+    host.arriving_from(&there(), 1, "mallory", &body);
+    host.no_receive(&there(), 1, "", NO_LINK);
+    // With a body: proven, and the bridge would refuse it.
+    host.no_receive(&there(), 1, &text(&body), "The bridge would refuse it: a message is accepted only from the bridge of the sending chain.");
+    host.nothing_signed();
+}
+
+#[test]
+fn receive_refuses_after_the_proof_what_the_chain_would_refuse_and_drops_its_transaction() {
+    let mut host = Host::start_as("bob");
+    host.wrapped.push((there(), 3, 12));
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    host.arriving(&there(), 0, &body);
+    host.add_link(&there(), 0, "").unwrap();
+
+    // A LINK THAT IS NOT THIS TRANSFER'S: a larger amount, another
+    // receiver, one byte changed, a byte more.
+    let mut one_byte = body.clone();
+    *one_byte.last_mut().unwrap() ^= 1;
+    let mut longer = body.clone();
+    longer.push(0);
+    for other in [lock(0xbb, 3, 100_000, "bob", "carol"), lock(0xbb, 3, 1000, "mallory", "carol"), one_byte, longer] {
+        host.no_receive(&there(), 0, &text(&other), NOT_ITS_LINK);
+    }
+    assert_eq!(host.dropped, 4, "each time the transaction opened for the proof was dropped");
+
+    // THE BRIDGE WOULD REFUSE IT: the reason's words.
+    host.would_refuse.insert(logic::hex(&body), reason::NO_ACCOUNT);
+    host.no_receive(&there(), 0, &text(&body), "The bridge would refuse it: its receiver is not an account here.");
+    host.would_refuse.insert(logic::hex(&body), reason::FROZEN);
+    host.no_receive(&there(), 0, &text(&body), "The bridge would refuse it: the token's issuer has frozen it.");
+    host.would_refuse.clear();
+    assert_eq!(host.dropped, 6);
+
+    // IT EXPIRED (or its void window passed) between the two questions.
+    host.prove_finds = Some("expired");
+    host.no_receive(&there(), 0, &text(&body), EXPIRED);
+    host.prove_finds = Some("lost");
+    host.no_receive(&there(), 0, &text(&body), LOST);
+    host.prove_finds = None;
+    assert_eq!(host.dropped, 8);
+
+    // NOTHING WAS SIGNED in any of it, and the link is still kept.
+    host.nothing_signed();
+    assert_eq!(host.waiting().len(), 1);
+    // And then it is received with its true body.
+    assert_eq!(host.receive(&there(), 0, &text(&body)).unwrap().text, "Received: 10.00 wrapped #12 is in your balance.");
+    assert!(host.open.is_empty());
+}
+
+#[test]
+fn when_relay_cannot_prove_it_its_failure_is_the_answer_and_the_opened_transaction_is_dropped() {
+    let mut host = Host::start_as("bob");
+    host.wrapped.push((there(), 3, 12));
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    host.arriving(&there(), 0, &body);
+    // RELAY CANNOT PROVE IT: its failure, unchanged; and nothing is left open.
+    for (n, words) in [NO_PROVIDER, NOT_ALLOWED, NOT_READY, "no such app: relay"].into_iter().enumerate() {
+        host.prove_fails = Some(words.to_string());
+        host.no_receive(&there(), 0, &text(&body), words);
+        assert_eq!(host.dropped, n + 1);
+    }
+    host.nothing_signed();
+}
+
+// ---- the first transfer from a chain ----
+
+#[test]
+fn the_first_transfer_from_a_chain_is_listen_then_receive_then_the_take() {
+    let mut host = Host::start_as("bob");
+    // The bridge here has never sent to that chain nor received from it:
+    // it has declared no channel, and relay proves nothing for it yet.
+    // This chain's producers have endorsed one.
+    host.channels.clear();
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    let record = host.arriving(&there(), 0, &body);
+    // Relay's plugin can already say how far it is: ready.
+    assert_eq!(host.transfer(&there(), 0, &text(&body)).unwrap().state, state::READY);
+    // It cannot PROVE it yet: no channel is declared. The plugin has the
+    // bridge declare it, and asks again.
+    let received = host.receive(&there(), 0, &text(&body)).unwrap();
+    // THREE TRANSACTIONS on the one press: the bridge's `listen` alone;
+    // the bridge's `receive` alone, with the proof; the wallet's two.
+    let proof = host.proof_of(&there(), 0);
+    assert_eq!(host.applied, vec![vec![logic::listen(&[0xbb; 32])], vec![logic::receive(&proof, &body)], logic::take_actions(account("bob"), 12, 1000)]);
+    assert_eq!(host.names(), [vec!["bridge.listen"], vec!["bridge.receive"], vec!["tokens.accept", "tokens.transfer"]]);
+    assert_eq!(host.carried_proof, [false, true, false]);
+    assert_eq!(proof.record, record);
+    // Relay was asked twice, into two transactions: the first was dropped.
+    assert_eq!(host.proofs_asked.iter().map(|(_, from, seq)| (from.clone(), *seq)).collect::<Vec<_>>(), [(there(), 0), (there(), 0)]);
+    assert_ne!(host.proofs_asked[0].0, host.proofs_asked[1].0);
+    assert_eq!(host.dropped, 1);
+    assert!(host.open.is_empty() && host.proven.is_empty());
+    assert_eq!((received.text.as_str(), received.taken), ("Received: 10.00 wrapped #12 is in your balance.", true));
+    assert_eq!(host.channels, [there()]);
+
+    // The second from that chain: no listen.
+    let body = lock(0xbb, 3, 5, "bob", "carol");
+    host.arriving(&there(), 1, &body);
+    host.receive(&there(), 1, &text(&body)).unwrap();
+    assert_eq!(host.names()[3..], [vec!["bridge.receive"], vec!["tokens.accept", "tokens.transfer"]]);
+}
+
+#[test]
+fn a_first_transfer_from_a_chain_with_no_endorsed_channel_is_refused_and_nothing_is_signed() {
+    let mut host = Host::start_as("bob");
+    host.channels.clear();
+    host.endorsed.clear();
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    host.arriving(&there(), 0, &body);
+    // (Its body says what the bridge would refuse, before any press.)
+    assert_eq!(host.transfer(&there(), 0, &text(&body)).unwrap().refused, NO_CHANNEL);
+    host.no_receive(&there(), 0, &text(&body), NO_CHANNEL);
+    assert_eq!(host.dropped, 1, "the transaction opened for the proof");
+    host.nothing_signed();
+
+    // Endorsed, and THE CHAIN REFUSES THE LISTEN (or the user says no):
+    // said in its words; nothing else is opened.
+    host.endorsed.push(there());
+    host.refusals = vec![Some("declined: you did not approve the transaction".to_string())];
+    host.no_receive(&there(), 0, &text(&body), "declined: you did not approve the transaction");
+    assert!(host.channels.is_empty());
+    // The listen applied, and relay still cannot prove it: its failure, and the transaction dropped.
+    host.prove_finds = Some("waiting");
+    let before = host.applied.len();
+    assert_eq!(host.receive(&there(), 0, &text(&body)), Err(NOT_READY.to_string()));
+    assert_eq!(host.names()[before..], [vec!["bridge.listen"]], "the listen was signed; nothing else");
+    assert!(host.open.is_empty() && host.proven.is_empty(), "the transaction opened for the second proof is dropped");
+}
+
+#[test]
+fn a_refused_first_transaction_is_said_in_the_chains_words_and_the_link_stays() {
+    let mut host = Host::start_as("bob");
+    host.wrapped.push((there(), 3, 12));
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    host.arriving(&there(), 0, &body);
+    host.add_link(&there(), 0, &text(&body)).unwrap();
+    // The chain refuses the receive (the vault frozen since the page asked, say).
+    host.refusals = vec![Some("chain: service 'bridge' aborted with message: the token's issuer has frozen it".to_string())];
+    assert_eq!(host.receive(&there(), 0, ""), Err("chain: the token's issuer has frozen it".to_string()));
+    // The user says no.
+    host.refusals = vec![Some("declined: you did not approve the transaction".to_string())];
+    assert_eq!(host.receive(&there(), 0, ""), Err("declined: you did not approve the transaction".to_string()));
+    host.nothing_signed();
+    assert!(host.open.is_empty() && host.proven.is_empty());
+    assert_eq!(host.waiting().len(), 1, "it still waits");
+}
+
+#[test]
+fn when_the_second_transaction_is_refused_it_is_received_and_in_the_deposit_and_take_finishes_it() {
+    let mut host = Host::start_as("bob");
+    let body = lock(0xbb, 4, 700, "bob", "carol");
+    host.arriving(&there(), 1, &body);
+    host.next_wrapped = 8;
+    host.refusals = vec![None, Some("chain: service 'tokens' aborted with message: the receiver rejects this token".to_string())];
+    let received = host.receive(&there(), 1, &text(&body)).unwrap();
     assert_eq!(
-        rows,
-        vec![HeldTransfer { from_chain: there(), seq: 3, token: 7, token_name: "CFE".to_string(), amount: "4.00".to_string(), units: 400, receiver: "bob".to_string(), reason: frozen, why: "the token's issuer has frozen it".to_string() }],
-        "bob's own, and not what is held for others or cannot be read"
+        (received.text.as_str(), received.taken),
+        ("Received, not yet in your balance. Taking it into your balance was refused: the receiver rejects this token. It shows under “Received, not yet in your balance”.", false)
     );
-    // Try again: one transaction, the bridge's `apply`. Still frozen.
-    let again = host.try_again(&there(), 3).unwrap();
-    assert_eq!(host.applied, vec![vec![logic::apply(&channel_bytes(&there()), 3)]]);
-    assert_eq!(again.text, "Still held: the token's issuer has frozen it.");
-    assert_eq!(host.held_rows().len(), 1);
-    // The issuer unfroze it (the played service applies a row whose reason is gone).
-    host.held[0].2 = 0;
-    let again = host.try_again(&there(), 3).unwrap();
-    assert_eq!(again.text, "It is no longer held. What arrived for you shows under “Received, not yet in your balance”.");
-    assert!(host.held_rows().is_empty());
-    assert_eq!(host.deposits(), vec![Deposit { token: 7, token_name: "CFE".to_string(), amount: "4.00".to_string(), units: 400 }]);
-    // Nothing is held under that number any more: said, and nothing signed.
-    assert_eq!(host.try_again(&there(), 3), Err("the bridge holds no transfer number 3 from chain bbbbbbbb… was sent".replace(" was sent", "")));
+    assert_eq!(host.names(), [["bridge.receive"]], "the receive was applied; the take was not");
+    // IT IS IN THE DEPOSIT, and `take` finishes it: one transaction.
+    assert_eq!(host.deposits(), vec![Deposit { token: 8, token_name: "wrapped TEA".to_string(), amount: "7.00".to_string(), units: 700 }]);
+    let taken = host.take(8).unwrap();
+    assert_eq!(host.applied[1], logic::take_actions(account("bob"), 8, 700));
+    assert_eq!(taken.text, "7.00 wrapped TEA is in your balance.");
+    assert!(host.deposits().is_empty());
+    // The user says no to the second: the same.
+    let body = lock(0xbb, 4, 50, "bob", "carol");
+    host.arriving(&there(), 2, &body);
+    host.refusals = vec![None, Some("declined: you did not approve the transaction".to_string())];
+    let received = host.receive(&there(), 2, &text(&body)).unwrap();
+    assert_eq!(received.text, "Received, not yet in your balance. Taking it into your balance was refused: you did not approve the transaction. It shows under “Received, not yet in your balance”.");
+    assert_eq!(host.deposits()[0].units, 50);
+}
+
+// ---- void, the notice, and taking back ----
+
+#[test]
+fn void_asks_the_relay_app_and_signs_nothing_itself() {
+    let mut host = Host::start_as("bob");
+    assert_eq!(host.void(&there(), 4), Ok(()));
+    assert_eq!(host.voids_asked, [(there(), 4)], "relay's plugin is asked, with the chain and the number");
+    host.nothing_signed();
+    assert!(host.open.is_empty(), "the bridge's plugin opens no transaction for it");
+    assert_eq!(host.events, ["transfers_changed"]);
+    // This chain as the sending chain; what is not a chain's id.
+    assert_eq!(host.void(&here(), 4), Err(THIS_CHAIN.to_string()));
+    assert_eq!(host.void("bbbb", 4), Err(NOT_AN_ID.to_string()));
+    // Relay's own refusal, unchanged.
+    host.relay_fails = Some(NO_PROVIDER.to_string());
+    assert_eq!(host.void(&there(), 5), Err(NO_PROVIDER.to_string()));
+    assert_eq!(host.voids_asked.len(), 1);
+    assert_eq!(host.events.len(), 1);
+}
+
+#[test]
+fn a_notice_is_received_by_its_number_and_the_transfer_is_then_taken_back_once() {
+    let mut host = Host::start();
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 1);
+    let body = host.sent_events[0].body.clone();
+    let on_there = channel_bytes(&there());
+    // Not voided: nothing to take back.
+    assert_eq!(host.take_back(&there(), 0), Err(NOT_YET.to_string()));
+    assert_eq!(host.status(&there(), 0).unwrap().state, state::SENT);
+
+    // It expired there and was voided. THE NOTICE is that chain's record
+    // number 3, from its relay. Received by that number, WITH NO BODY: the
+    // plugin rebuilds it from the transfer this device sent.
+    host.notice_arriving(&there(), 3, 0, &body);
+    let proof = host.proof_of(&there(), 3);
+    let received = host.receive(&there(), 3, "").unwrap();
+    assert_eq!(host.applied[1], vec![logic::receive(&proof, &logic::notice_body(0, &body))]);
+    assert_eq!(host.applied.len(), 2, "one transaction: nothing arrives with a notice");
+    assert_eq!((received.text.as_str(), received.taken), ("This chain now knows: your transfer number 0 to chain bbbbbbbb… was not received there in time. Take it back under “On its way”.", false));
+    assert_eq!(host.voids, [VoidRow { channel: channel_of(&there()), seq: 0, body_hash: sha256(&body), refunded: false }]);
+
+    // SENT now shows it can be taken back.
+    assert_eq!(host.sent()[0].state, state::CAN_TAKE_BACK);
+    assert_eq!(host.status(&there(), 0).unwrap().state, state::CAN_TAKE_BACK);
+
+    // THE NOTICE TOLD AGAIN (relay sends another record, number 4, which
+    // this chain has not received): this chain knows already. Nothing is
+    // signed, and nothing is left open.
+    host.notice_arriving(&there(), 4, 0, &body);
+    let again = host.receive(&there(), 4, "").unwrap();
+    assert_eq!((again.text.as_str(), again.taken), ("This chain knows already that transfer number 0 to chain bbbbbbbb… was not received there in time. Take it back under “On its way”.", false));
     assert_eq!(host.applied.len(), 2);
+    assert!(host.open.is_empty() && host.proven.is_empty() && host.dropped == 1);
+
+    // TAKE BACK: ONE transaction: the bridge's refund WITH THE ORIGINAL
+    // BODY, the wallet's accept, and out of the deposit.
+    let taken = host.take_back(&there(), 0).unwrap();
+    assert_eq!(host.applied[2], logic::take_back_actions(&on_there, 0, &body, account("alice"), 7, 1000));
+    assert_eq!(host.names()[2], ["bridge.refund", "tokens.accept", "tokens.transfer"]);
+    assert_eq!(host.carried_proof, [false, true, false]);
+    let (channel, seq, bytes): (Checksum256, u64, Vec<u8>) = psio::from_pssz(&host.applied[2][0].data).unwrap();
+    assert_eq!((channel, seq, bytes), (on_there, 0, body.clone()));
+    assert_eq!(taken.text, "Taken back: 10.00 CFE is in your balance again.");
+    assert!(host.deposits().is_empty());
+    assert_eq!(host.status(&there(), 0).unwrap().state, state::TAKEN_BACK);
+    // ONCE.
+    assert_eq!(host.take_back(&there(), 0), Err("that transfer was taken back already".to_string()));
+    assert_eq!(host.applied.len(), 3);
+    // Told again after it was taken back: said so, and nothing is signed.
+    assert_eq!(host.receive(&there(), 4, "").unwrap().text, "This chain knows already that transfer number 0 to chain bbbbbbbb… was not received there in time. It was taken back.");
+    assert_eq!(host.applied.len(), 3);
+    assert!(host.open.is_empty() && host.proven.is_empty());
+    assert_eq!(host.status(&there(), 0).unwrap().state, state::TAKEN_BACK);
+    assert_eq!(host.voids.len(), 1);
+}
+
+#[test]
+fn take_back_refuses_before_anything_is_signed_what_cannot_be_taken_back() {
+    let mut host = Host::start();
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 1);
+    let body = host.sent_events[0].body.clone();
+    // Not sent from this device.
+    assert_eq!(host.take_back(&there(), 5), Err("no transfer number 5 to chain bbbbbbbb… was sent from this device".to_string()));
+    assert_eq!(host.take_back("bbbb", 0), Err(NOT_AN_ID.to_string()));
+    // Not voided, or this chain has not been told.
+    assert_eq!(host.take_back(&there(), 0), Err(NOT_YET.to_string()));
+    // Voided, and no channel is endorsed for that chain any more.
+    host.voids.push(VoidRow { channel: channel_of(&there()), seq: 0, body_hash: sha256(&body), refunded: false });
+    host.endorsed.clear();
+    assert_eq!(host.take_back(&there(), 0), Err(NO_CHANNEL.to_string()));
+    host.endorsed.push(there());
+    // THIS DEVICE DOES NOT HAVE THE BODY (the service's event gave none).
+    host.sent_events.push(SentEvent { seq: 1, to: there(), token: 7, units: 500, receiver: "bob".to_string(), locked: true, body: Vec::new() });
+    let receipt = host.send("cfe", "5", &there(), "bob", 1).unwrap();
+    assert_eq!((receipt.seq, receipt.link.clone()), (Some(1), format!("/receive?from={}&n=1&body=", here())));
+    // A link that carries nothing is not one to keep: the text does not say so.
+    assert!(receipt.text.ends_with("It is on its way, as number 1, and can be received there for 1 day."), "{}", receipt.text);
+    assert!(!host.status(&there(), 1).unwrap().has_body);
+    host.voids.push(VoidRow { channel: channel_of(&there()), seq: 1, body_hash: [9; 32], refunded: false });
+    assert_eq!(host.status(&there(), 1).unwrap().state, state::CAN_TAKE_BACK);
+    assert_eq!(host.take_back(&there(), 1), Err("This device does not have that transfer's link, and it is taken back only with it.".to_string()));
+    assert_eq!(host.applied.len(), 2, "the two sends, and nothing else");
+    // The chain refuses the refund (the vault frozen): its words, and it can still be taken back.
+    host.refusals = vec![Some("chain: service 'bridge' aborted with message: the token's issuer has frozen it".to_string())];
+    assert_eq!(host.take_back(&there(), 0), Err("chain: the token's issuer has frozen it".to_string()));
+    assert_eq!(host.status(&there(), 0).unwrap().state, state::CAN_TAKE_BACK);
+    assert_eq!(host.take_back(&there(), 0).unwrap().text, "Taken back: 10.00 CFE is in your balance again.");
+}
+
+#[test]
+fn a_wrapped_token_sent_home_and_voided_is_taken_back_as_the_wrapped_token() {
+    let mut host = Host::start();
+    host.wrapped.push((there(), 3, 12));
+    host.sends("12", 12, "4", 400, &there(), "carol", 1);
+    let body = host.sent_events[0].body.clone();
+    host.notice_arriving(&there(), 0, 0, &body);
+    assert_eq!(host.receive(&there(), 0, "").unwrap().text, "This chain now knows: your transfer number 0 to chain bbbbbbbb… was not received there in time. Take it back under “On its way”.");
+    let taken = host.take_back(&there(), 0).unwrap();
+    assert_eq!(host.applied[2], logic::take_back_actions(&channel_bytes(&there()), 0, &body, account("alice"), 12, 400));
+    assert_eq!(taken.text, "Taken back: 4.00 wrapped #12 is in your balance again.");
+}
+
+#[test]
+fn a_notice_of_a_transfer_this_device_did_not_send_is_not_rebuilt_here() {
+    let mut host = Host::start();
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 1);
+    // Somebody else's transfer to that chain (number 9) was voided there.
+    let theirs = lock(0xaa, 7, 250, "bob", "dave");
+    host.notice_arriving(&there(), 3, 9, &theirs);
+    let not_ours = "That is the other chain's notice that a transfer sent from here was not received there in time. This device did not send that transfer, so it cannot pass the notice on; the device that sent it can.";
+    host.no_receive(&there(), 3, "", not_ours);
+    assert_eq!(host.applied.len(), 1, "only the send was signed");
+    // A notice naming this device's NUMBER with another body's hash is not its notice either.
+    host.notice_arriving(&there(), 4, 0, &theirs);
+    host.no_receive(&there(), 4, "", not_ours);
+    // WITH THE NOTICE'S BODY GIVEN, anybody has it recorded: its sender takes it back.
+    let proof = host.proof_of(&there(), 3);
+    let notice = logic::notice_body(9, &theirs);
+    let received = host.receive(&there(), 3, &text(&notice)).unwrap();
+    assert_eq!(host.applied[1], vec![logic::receive(&proof, &notice)]);
+    assert_eq!((received.text.as_str(), received.taken), ("This chain now knows: a transfer to chain bbbbbbbb… was not received there in time. Its sender takes it back.", false));
+    assert_eq!(host.status(&there(), 0).unwrap().state, state::SENT, "this device's own transfer is as it was");
+    // Told again, with its body given: this chain knows already; its sender takes it back.
+    host.notice_arriving(&there(), 6, 9, &theirs);
+    assert_eq!(host.receive(&there(), 6, &text(&notice)).unwrap().text, "This chain knows already that transfer number 9 to chain bbbbbbbb… was not received there in time. Its sender takes it back.");
+    assert_eq!(host.applied.len(), 2);
+    // A transfer's body beside a notice's record is not the notice's body.
+    let mine = host.sent_events[0].body.clone();
+    host.notice_arriving(&there(), 5, 0, &mine);
+    host.no_receive(&there(), 5, &text(&mine), NOT_ITS_LINK);
 }
 
 // ---- take, and what is held ----
@@ -1026,6 +1709,7 @@ fn take_moves_all_that_is_in_the_deposit_and_refuses_an_empty_one() {
     assert_eq!(listed[1], Deposit { token: 12, token_name: "wrapped #12".to_string(), amount: "2.50".to_string(), units: 250 });
     let taken = host.take(12).unwrap();
     assert_eq!(host.applied, vec![logic::take_actions(account("bob"), 12, 250)]);
+    assert_eq!(host.names(), [["tokens.accept", "tokens.transfer"]]);
     assert_eq!(taken.text, "2.50 wrapped #12 is in your balance.");
     host.refusals = vec![Some("chain: service 'tokens' aborted with message: the receiver rejects this token".to_string())];
     host.deposits.insert(12, 1);
@@ -1037,9 +1721,9 @@ fn holdings_are_the_wrapped_tokens_here_and_what_is_locked_for_the_chains_sent_t
     let mut host = Host::start();
     host.wrapped.push((there(), 3, 12));
     host.wrapped.push((third(), 1, 8));
-    host.sends("cfe", 7, "10", 1000, &there(), "bob", true);
-    host.sends("cfe", 7, "5", 500, &there(), "bob", true);
-    host.sends("12", 12, "1", 100, &there(), "bob", false);
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    host.sends("cfe", 7, "5", 500, &there(), "bob", 7);
+    host.sends("12", 12, "1", 100, &there(), "bob", 7);
     host.vaults.insert((7, there()), 124_000);
     let holdings = host.holdings();
     assert_eq!(

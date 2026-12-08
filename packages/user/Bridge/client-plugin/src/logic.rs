@@ -103,6 +103,13 @@ pub fn receive(proven: &Proven, body: &[u8]) -> Act {
     of_bridge("receive", psio::to_pssz(&(proven.channel, proven.checkpoint.clone(), proven.events.clone(), proven.record.clone(), body.to_vec())))
 }
 
+/// `bridge.listen(chain)`: the bridge declares to relay the channel it
+/// listens on for a chain, the endorsed one. Anyone's to send.
+pub fn listen(chain: &[u8; 32]) -> Act {
+    let chain: Checksum256 = *chain;
+    of_bridge("listen", psio::to_pssz(&(chain,)))
+}
+
 /// `bridge.refund(channel, seq, body)`: a voided transfer, back into its
 /// sender's deposit. Anyone's to send.
 pub fn refund(channel: &[u8; 32], seq: u64, body: &[u8]) -> Act {
