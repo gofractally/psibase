@@ -53,7 +53,9 @@ impl Admin for HostAccounts {
     fn connect(account: String, app: String) {
         check_caller(&[HOST_APP], "connect@host:accounts/admin");
         AppsTable::new(&app).connect(&account);
-        UserTable::new(&account).add_connected_app(&app);
+        if app != HOST_APP {
+            UserTable::new(&account).add_connected_app(&app);
+        }
     }
 
     fn disconnect(account: String, app: String) {
