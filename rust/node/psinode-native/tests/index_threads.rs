@@ -56,9 +56,9 @@ const IMPORTS: &str = r#"
 /// What a transaction asks of the index services.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Load {
-    /// Four requests: `idxa` on thread 1, `idxb` on thread 2 (its value is
-    /// what the transaction read in `events1`), `idxfail` on thread 1,
-    /// `idxroot` on thread 3.
+    /// Four requests: `idxa` on thread 3, `idxb` on thread 2 (its value is
+    /// what the transaction read in `events3`), `idxfail` on thread 3,
+    /// `idxroot`, which cannot fail, on thread 1.
     Standard,
     /// The standard four and one to `idxslow`, which never ends, on
     /// thread 2 with 20 ms of gas.
@@ -76,8 +76,10 @@ enum Load {
     Calls,
     /// A request to `idxfail` alone, with a value of this many bytes.
     Fails(u32),
+    /// This many requests, to this thread and service, with this gas.
+    Requests(u32, u32, &'static str, u64),
     /// A request to `idxa`, then one to `idxb` whose value is what four
-    /// reads of the table of failed events of `events1` gave (the size
+    /// reads of the table of failed events of `events3` gave (the size
     /// found, or -1); a transaction with an action then makes one to
     /// `idxfail`.
     Expiry,
@@ -95,7 +97,7 @@ enum Load {
 }
 
 /// A `transact` that, for every transaction, reads the count row of
-/// `events1` and makes the index requests of `load`.
+/// `events3` and makes the index requests of `load`.
 fn transact(load: Load) -> Vec<u8> {
     let request = |gas: u64, thread: u32, service: &str, key: (u32, u32), value: (u32, u32)| {
         format!(
@@ -106,15 +108,20 @@ fn transact(load: Load) -> Vec<u8> {
     let second = 1_000_000_000u64;
     let a = match load {
         Load::Memory => request(second, 2, "idxmem", (32, 2), (40, 5)),
-        Load::Forge => request(second, 1, "idxforge", (32, 2), (40, 5)),
+        Load::Forge => request(second, 3, "idxforge", (32, 2), (40, 5)),
         Load::Slow => request(1_000_000, 2, "idxslow", (32, 2), (40, 5)),
-        Load::Calls => request(second, 1, "idxcall", (32, 2), (40, 5)),
-        Load::Fails(len) => request(second, 1, "idxfail", (48, 1), (2048, len)),
-        Load::Key(len) => request(second, 1, "idxa", (1024, len), (40, 5)),
-        _ => request(second, 1, "idxa", (32, 2), (40, 5)),
+        Load::Calls => request(second, 3, "idxcall", (32, 2), (40, 5)),
+        Load::Fails(len) => request(second, 3, "idxfail", (48, 1), (2048, len)),
+        Load::Requests(_, thread, service, gas) => request(gas, thread, service, (32, 2), (40, 5)),
+        Load::Key(len) => request(second, 3, "idxa", (1024, len), (40, 5)),
+        _ => request(second, 3, "idxa", (32, 2), (40, 5)),
     };
     let mut rest = String::new();
-    if load == Load::Expiry {
+    if let Load::Requests(count, thread, service, gas) = load {
+        for _ in 1..count {
+            rest += &format!("(drop {})\n", request(gas, thread, service, (32, 2), (40, 5)));
+        }
+    } else if load == Load::Expiry {
         rest += "(i32.store (i32.const 400) (call $kvGreaterEqual (local.get $h) (i32.const 300) (i32.const 3) (i32.const 3)))\n";
         rest += "(i32.store (i32.const 404) (call $kvMax (local.get $h) (i32.const 300) (i32.const 3)))\n";
         rest += "(i32.store (i32.const 408) (call $kvLessThan (local.get $h) (i32.const 304) (i32.const 3) (i32.const 2)))\n";
@@ -125,7 +132,7 @@ fn transact(load: Load) -> Vec<u8> {
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (48, 1), (400, 16)));
         rest += &format!(
             "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then (drop {})))\n",
-            request(second, 1, "idxfail", (48, 1), (40, 5))
+            request(second, 3, "idxfail", (48, 1), (40, 5))
         );
     } else if load == Load::Memory {
         rest += &format!("(drop {})\n", request(second, 2, "idxmem", (48, 1), (40, 5)));
@@ -135,13 +142,13 @@ fn transact(load: Load) -> Vec<u8> {
         // node that produces stops it, after 1 ms)
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_)) {
+    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::Requests(..)) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         if load != Load::Three {
-            rest += &format!("(drop {})\n", request(second, 1, "idxfail", (48, 1), (40, 5)));
+            rest += &format!("(drop {})\n", request(second, 3, "idxfail", (48, 1), (40, 5)));
         }
-        rest += &format!("(drop {})\n", request(second, 3, "idxroot", (49, 1), (40, 5)));
+        rest += &format!("(drop {})\n", request(0, 1, "idxroot", (49, 1), (40, 5)));
     }
     if load == Load::WithSlow {
         rest += &format!("(drop {})\n", request(20_000_000, 2, "idxslow", (50, 1), (40, 5)));
@@ -161,7 +168,7 @@ fn transact(load: Load) -> Vec<u8> {
   (func (export "called") (param i64 i64))
   (func (export "processTransaction")
     (local $h i32)
-    ;; What `events1` holds now: the count of `idxa`, or -1
+    ;; What `events3` holds now: the count of `idxa`, or -1
     (i32.store (i32.const 200) (i32.const -1))
     (local.set $h (call $kvOpen (i32.const {events1}) (i32.const 0) (i32.const 0) (i32.const 1)))
     (if (i32.ne (call $kvGet (local.get $h) (i32.const 16) (i32.const 1)) (i32.const -1))
@@ -169,7 +176,7 @@ fn transact(load: Load) -> Vec<u8> {
     (i32.store (i32.const 208) {a})
     {rest}))
 "#,
-        events1 = DbId::Events1 as u32,
+        events1 = DbId::Events3 as u32,
         failed_key = psio::to_key(&psibase::failed_index_event_key(3, 2))
             .iter()
             .map(|byte| format!("\\{byte:02x}"))
@@ -373,13 +380,13 @@ fn genesis(load: Load) -> SignedTransaction {
                 vmVersion: 1,
                 code: transact(load),
             },
-            service("idxa", privileged, store(DbId::Events1, false)),
+            service("idxa", privileged, store(DbId::Events3, false)),
             service("idxb", privileged, store(DbId::Events2, false)),
             service(
                 "idxfail",
                 privileged,
                 failing(
-                    DbId::Events1,
+                    DbId::Events3,
                     match load {
                         Load::Aborts => "(call $abortMessage (i32.const 16) (i32.const 1))",
                         Load::Returns => "",
@@ -387,13 +394,13 @@ fn genesis(load: Load) -> SignedTransaction {
                     },
                 ),
             ),
-            service("idxroot", privileged | CodeRow::INDEX_CANNOT_FAIL, store(DbId::Events3, true)),
+            service("idxroot", privileged | CodeRow::INDEX_CANNOT_FAIL, store(DbId::Events1, true)),
             service("idxslow", privileged, slow(DbId::Events2)),
-            service("idxforge", privileged, forging(DbId::Events1)),
+            service("idxforge", privileged, forging(DbId::Events3)),
             service(
                 "idxcall",
                 privileged,
-                failing(DbId::Events1, "(drop (call $call (i32.const 2000) (i32.const 0) (i64.const 0)))"),
+                failing(DbId::Events3, "(drop (call $call (i32.const 2000) (i32.const 0) (i64.const 0)))"),
             ),
             service("idxmem", privileged, remembering(DbId::Events2, None)),
             service("idxmemf", privileged, remembering(DbId::Events3, Some(3))),
@@ -512,8 +519,9 @@ impl Node {
             }
             Mode::Inline => {
                 let database = shared.clone();
-                Some(Spawn::Inline(Box::new(move |_metered| {
-                    let mut context = SystemContext::new(database.clone(), WasmCache::metered(16, None)?);
+                Some(Spawn::Inline(Box::new(move |metered| {
+                    let cache = if metered { WasmCache::metered(16, None)? } else { WasmCache::new(16, None)? };
+                    let mut context = SystemContext::new(database.clone(), cache);
                     context.trace = false;
                     Ok(context)
                 })))
@@ -581,9 +589,18 @@ impl Node {
 
     /// Applies a block another node produced.
     fn apply(&mut self, block: &Block) -> Result<Checksum256, String> {
+        self.apply_setting(block, None)
+    }
+
+    /// Applies a block in which the chain's limits were set to `row` (the
+    /// tests write the row as the node, not by a transaction).
+    fn apply_setting(&mut self, block: &Block, row: Option<psibase::ConfigRow>) -> Result<Checksum256, String> {
         let bc = BlockContext::new(&self.system_context, self.revision.clone(), self.writer.clone(), false).unwrap();
         bc.keep_ui_events.set(true);
         bc.start_block(block.clone()).map_err(|e| e.to_string())?;
+        if let Some(row) = row {
+            bc.db.kv_put(psibase::ConfigRow::DB, &row.key(), &row).unwrap();
+        }
         bc.exec_all_in_block().map_err(|e| e.to_string())?;
         let (revision, id) = bc
             .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
@@ -609,8 +626,10 @@ impl Node {
     fn rows(&self, db: DbId) -> Map {
         self.rows_at(&self.revision, db)
     }
+    /// The rows of `events3` (the ordinary services of most loads),
+    /// `events2` and `events1` (the services that cannot fail).
     fn events(&self) -> [Map; 3] {
-        [self.rows(DbId::Events1), self.rows(DbId::Events2), self.rows(DbId::Events3)]
+        [self.rows(DbId::Events3), self.rows(DbId::Events2), self.rows(DbId::Events1)]
     }
 }
 
@@ -704,7 +723,7 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
             assert_eq!(given.5, 3 + i / PER_BLOCK);
         }
         // `idxb`: the key is the number of the request before it, the
-        // value what the transaction read in `events1`: the count as the
+        // value what the transaction read in `events3`: the count as the
         // block before left it, the same for every transaction of a block
         // although thread 1 was at work on this block all along.
         let b = stored(&events[1]);
@@ -720,7 +739,7 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
         let mut root = [0u8; 32];
         root[..4].copy_from_slice(&done.to_le_bytes());
         let mut roots = [None; NUM_INDEX_THREADS];
-        roots[3] = Some(root);
+        roots[1] = Some(root);
         for node in [&threads, &inline, &follower, &follower_inline] {
             assert_eq!(node.revision.block_id(), Some(&id));
             let (combined, each) = node.last_roots.unwrap();
@@ -750,10 +769,10 @@ fn the_combined_root_is_in_the_header_only_when_a_node_is_told_so() {
     for round in 1..=3u32 {
         let (block, id) = on.produce(5);
         let (root, roots) = on.last_roots.unwrap();
-        // Thread 3's service reported its count; no other thread a root
+        // Thread 1's service reported its count; no other thread a root
         let mut expected = [0u8; 32];
         expected[..4].copy_from_slice(&(round * 5).to_le_bytes());
-        assert_eq!(roots, [None, None, None, Some(expected)]);
+        assert_eq!(roots, [None, Some(expected), None, None]);
         assert_eq!(root, combine_roots(&roots));
         assert_eq!(block.header.eventMerkleRoot, root);
         // The same on the chain thread, and on a node that follows (it
@@ -863,9 +882,9 @@ fn a_block_given_up_leaves_nothing_and_forks_have_their_own_events() {
     let (_, id_b) = node.produce(5);
     let fork_b = node.revision.clone();
     assert_ne!(id_a, id_b);
-    assert_eq!(stored(&node.rows_at(&fork_a, DbId::Events1)).len(), 6);
-    assert_eq!(stored(&node.rows_at(&fork_b, DbId::Events1)).len(), 9);
-    assert_eq!(node.rows_at(&parent, DbId::Events1), before[0]);
+    assert_eq!(stored(&node.rows_at(&fork_a, DbId::Events3)).len(), 6);
+    assert_eq!(stored(&node.rows_at(&fork_b, DbId::Events3)).len(), 9);
+    assert_eq!(node.rows_at(&parent, DbId::Events3), before[0]);
     // A block on fork A reads fork A's events (the value `idxb` is given)
     node.revision = fork_a;
     node.produce(1);
@@ -874,7 +893,7 @@ fn a_block_given_up_leaves_nothing_and_forks_have_their_own_events() {
     // The stored entries are what a node reads after a restart: the same
     // parts under each block's id
     let reread = node.shared.get_revision(&node.writer, &id_b).unwrap().unwrap();
-    assert_eq!(stored(&node.rows_at(&reread, DbId::Events1)).len(), 9);
+    assert_eq!(stored(&node.rows_at(&reread, DbId::Events3)).len(), 9);
 }
 
 /// An event that never ends is ended by its gas, on every node alike and
@@ -908,7 +927,7 @@ fn an_event_out_of_gas_fails_the_same_on_every_node() {
     assert!(!events2.contains_key(&b"y"[..]));
     assert_eq!(failed_events(&events2), [(3, 4, account("idxslow")), (3, 9, account("idxslow"))]);
     assert_eq!(
-        failed_events(&follower.rows(DbId::Events1)),
+        failed_events(&follower.rows(DbId::Events3)),
         [(3, 2, account("idxfail")), (3, 7, account("idxfail"))]
     );
 }
@@ -921,7 +940,7 @@ fn an_index_service_cannot_call_another_service() {
     let (genesis_block, _) = producer.produce_genesis(Load::Calls);
     let (block, id) = producer.produce(1);
     assert_eq!(record_of(&block).unwrap(), (1, vec![0]));
-    let events1 = producer.rows(DbId::Events1);
+    let events1 = producer.rows(DbId::Events3);
     assert_eq!(failed_events(&events1), [(3, 0, account("idxcall"))]);
     assert_eq!(events1.len(), 1);
     let mut follower = Node::new("calls-follower", Mode::Threads);
@@ -935,6 +954,112 @@ fn an_index_service_cannot_call_another_service() {
     other.apply(&genesis_block).unwrap();
     let error = other.apply(&unmarked).unwrap_err();
     assert!(error.contains("an index service cannot call another service"), "{error}");
+}
+
+/// One index thread is for the index services that cannot fail. Its events
+/// state no gas and are limited by their number: so many a transaction
+/// (`ConfigRow`, 7 unless the producers set another), so many a block.
+#[test]
+fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
+    assert_eq!(psibase::ConfigRow::CANNOT_FAIL_INDEX_THREAD, 1);
+    assert_eq!(psibase::ConfigRow::default().cannot_fail_events_per_transaction(), 7);
+    let second = 1_000_000_000u64;
+    let attempt = |name: &str, load: Load| -> Result<(), String> {
+        let mut node = Node::new(name, Mode::Threads);
+        node.produce_genesis(load);
+        let bc = node.begin();
+        let (_, result) = bc.push_transaction(transaction(1), true, true);
+        result.map_err(|e| e.to_string())
+    };
+    // Another service is not indexed there, and one that cannot fail is
+    // indexed nowhere else
+    let error = attempt("class-other", Load::Requests(1, 1, "idxa", 0)).unwrap_err();
+    assert!(error.contains("only an index service that cannot fail is indexed on the thread"), "{error}");
+    let error = attempt("class-elsewhere", Load::Requests(1, 3, "idxroot", second)).unwrap_err();
+    assert!(error.contains("is indexed on the thread of the services that cannot fail only"), "{error}");
+    // No gas is stated there
+    let error = attempt("class-gas", Load::Requests(1, 1, "idxroot", 1)).unwrap_err();
+    assert!(error.contains("states no gas"), "{error}");
+    // Seven a transaction; the eighth fails it, and says the limit
+    attempt("class-seven", Load::Requests(7, 1, "idxroot", 0)).unwrap();
+    let error = attempt("class-eight", Load::Requests(8, 1, "idxroot", 0)).unwrap_err();
+    assert!(error.contains("transaction exceeds maxCannotFailEventsPerTransaction (7)"), "{error}");
+
+    // The producers set other limits: 3 a transaction, 7 a block. They
+    // hold from the next block on.
+    let mut producer = Node::new("caps", Mode::Threads);
+    let mut follower = Node::new("caps-follower", Mode::Threads);
+    let (genesis_block, _) = producer.produce_genesis(Load::Requests(3, 1, "idxroot", 0));
+    follower.apply(&genesis_block).unwrap();
+    let limits = |per_block: u32, per_transaction: u32| psibase::ConfigRow {
+        maxCannotFailEventsPerBlock: Some(per_block),
+        maxCannotFailEventsPerTransaction: Some(per_transaction),
+        ..Default::default()
+    };
+    let set = |node: &mut Node, row: psibase::ConfigRow, transactions: u32| -> Result<(Block, Checksum256), String> {
+        let bc = node.begin();
+        bc.db.kv_put(psibase::ConfigRow::DB, &row.key(), &row).unwrap();
+        for _ in 0..transactions {
+            node.next += 1;
+            let (_, result) = bc.push_transaction(transaction(node.next), true, true);
+            result.map_err(|e| e.to_string())?;
+        }
+        Ok(node.finish(&bc))
+    };
+    // The block that sets 2 a transaction is still held to 7: its
+    // transaction of 3 is taken
+    let (block, id) = set(&mut producer, limits(7, 2), 1).unwrap();
+    assert_eq!(follower.apply_setting(&block, Some(limits(7, 2))).unwrap(), id);
+    // The next block is held to 2
+    let bc = producer.begin();
+    let (_, result) = bc.push_transaction(transaction(100), true, true);
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("transaction exceeds maxCannotFailEventsPerTransaction (2)"), "{error}");
+    drop(bc);
+    // 3 a transaction and 7 a block, from the block after this one
+    let (block, id) = set(&mut producer, limits(7, 3), 0).unwrap();
+    assert_eq!(follower.apply_setting(&block, Some(limits(7, 3))).unwrap(), id);
+
+    // A block has room for two such transactions. The node that produces
+    // puts the third off: it is not in the block, and it is in the next.
+    let bc = producer.begin();
+    bc.defer_uncompiled_code.set(true);
+    for n in 0..2 {
+        let (trace, result) = bc.push_transaction(transaction(200 + n), true, true);
+        result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    }
+    let (_, result) = bc.push_transaction(transaction(202), true, true);
+    let error = result.unwrap_err();
+    assert!(matches!(error, psinode_native::error::Error::Deferred(_)), "{error}");
+    bc.defer_uncompiled_code.set(false);
+    let (block, id) = producer.finish(&bc);
+    assert_eq!(block.transactions.len(), 2);
+    assert_eq!(producer.threads().stats().requests, 3 + 6);
+    assert_eq!(follower.apply(&block).unwrap(), id);
+    let bc = producer.begin();
+    let (trace, result) = bc.push_transaction(transaction(202), true, true);
+    result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    let (block, id) = producer.finish(&bc);
+    assert_eq!(follower.apply(&block).unwrap(), id);
+
+    // A block with three such transactions is not valid: a node that
+    // follows refuses it. (Made by a producer whose own limit is higher:
+    // the same chain, with the row left as it was on this node alone.)
+    let mut cheat = Node::new("caps-cheat", Mode::Threads);
+    let mut honest = Node::new("caps-honest", Mode::Threads);
+    let (genesis_block, _) = cheat.produce_genesis(Load::Requests(3, 1, "idxroot", 0));
+    honest.apply(&genesis_block).unwrap();
+    let (block, id) = set(&mut cheat, limits(7, 3), 0).unwrap();
+    assert_eq!(honest.apply_setting(&block, Some(limits(7, 3))).unwrap(), id);
+    let bc = cheat.begin();
+    bc.max_cannot_fail_for_test(100, 3);
+    for n in 0..3 {
+        let (trace, result) = bc.push_transaction(transaction(300 + n), true, true);
+        result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    }
+    let (block, _) = cheat.finish(&bc);
+    let error = honest.apply(&block).unwrap_err();
+    assert!(error.contains("block exceeds maxCannotFailEventsPerBlock (7)"), "{error}");
 }
 
 /// A failed event's row holds the event (its key and its value) and can be
@@ -957,7 +1082,7 @@ fn a_failed_event_is_read_for_an_hour() {
     blocks.push(producer.produce_at(failed_at, vec![failing_transaction(1)]));
     assert_eq!(record_of(&blocks[0].0).unwrap(), (3, vec![2]));
     let row = |node: &Node| -> Option<psibase::FailedIndexEventRow> {
-        let rows = node.rows(DbId::Events1);
+        let rows = node.rows(DbId::Events3);
         let value = rows.get(&psio::to_key(&psibase::failed_index_event_key(3, 2)))?;
         Some(psio::from_pssz(value).unwrap())
     };
@@ -1009,7 +1134,7 @@ fn a_service_cannot_write_the_table_of_failed_events() {
     node.produce_genesis(Load::Forge);
     let (block, _) = node.produce(1);
     assert_eq!(record_of(&block).unwrap(), (1, vec![0]));
-    let events1 = node.rows(DbId::Events1);
+    let events1 = node.rows(DbId::Events3);
     assert_eq!(failed_events(&events1), [(3, 0, account("idxforge"))]);
     assert_eq!(events1.len(), 1);
 }
@@ -1150,7 +1275,7 @@ fn events_are_indexed_while_the_block_is_built_and_the_join_waits_for_the_rest()
     // for thread 3 event 35.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let done = || (1..=3).map(|thread| bc.index_progress(thread).unwrap()).collect::<Vec<_>>();
-    while done() != [35, 34, 36] {
+    while done() != [36, 34, 35] {
         assert!(std::time::Instant::now() < deadline, "not indexed while the block is open: {:?}", done());
         std::thread::yield_now();
     }
@@ -1161,9 +1286,9 @@ fn events_are_indexed_while_the_block_is_built_and_the_join_waits_for_the_rest()
     let (block, id) = node.finish(&bc);
     assert_eq!(record_of(&block).unwrap().0, 40);
     node.next = 10;
-    assert_eq!(stored(&node.rows(DbId::Events1)).len(), 10);
-    assert_eq!(stored(&node.rows(DbId::Events2)).len(), 10);
     assert_eq!(stored(&node.rows(DbId::Events3)).len(), 10);
+    assert_eq!(stored(&node.rows(DbId::Events2)).len(), 10);
+    assert_eq!(stored(&node.rows(DbId::Events1)).len(), 10);
 
     // The same block with all the work at the join
     assert_eq!(inline.produce(10).1, id);
@@ -1211,7 +1336,7 @@ fn a_key_is_at_most_64_bytes() {
     // (indexed: no event failed, so the block has no record)
     assert!(record_of(&block).is_none());
     assert_eq!(node.threads().stats().requests, 1);
-    let stored = node.rows(DbId::Events1);
+    let stored = node.rows(DbId::Events3);
     assert!(stored.values().any(|row| row.windows(64).any(|w| w == [0u8; 64])));
 
     let mut node = Node::new("key-65", Mode::Threads);

@@ -204,6 +204,10 @@ fn verify_config_row(key: &[u8], value: &[u8]) -> Result<()> {
         u64::from(row.maxUiEvents) + u64::from(row.maxHistoryEvents) <= (1u64 << 20),
         "maxUiEvents and maxHistoryEvents too big",
     )?;
+    check(
+        row.cannot_fail_events_per_block() <= crate::index_threads::MAX_BLOCK_INDEX_EVENTS,
+        "maxCannotFailEventsPerBlock is more than the index requests a block may hold",
+    )?;
     // The limits on calls (gofractally/psibase#2409): no deeper than a trace
     // can be encoded, and no lower than the transaction that sets them
     // again needs, whoever writes the row.
@@ -1421,6 +1425,12 @@ impl Host for NativeFunctions {
             "index request key too long",
         )?;
         check(value.len as usize <= MAX_UI_EVENT_SIZE, "index request value too large")?;
+        // The thread of the services that cannot fail takes no gas: its
+        // events are limited by their number.
+        check(
+            thread != ConfigRow::CANNOT_FAIL_INDEX_THREAD || gas == 0,
+            "an index request to the thread of the services that cannot fail states no gas",
+        )?;
         let (memory, host) = cx.memory_and_host();
         let key = memory.slice(key)?;
         let value = if flags & 1 != 0 { None } else { Some(memory.slice(value)?) };

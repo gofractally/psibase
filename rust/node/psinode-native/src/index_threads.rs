@@ -55,8 +55,9 @@ pub const MAX_INDEX_KEY: usize = 64;
 /// store in a block, besides two for each event the block failed. Local:
 /// no service can tell what has been dropped.
 pub const DROP_ERASED: u64 = 64;
-/// The CodeRow flag of an index service that cannot fail (PB-E12).
-pub const CANNOT_FAIL: u64 = CodeRow::INDEX_CANNOT_FAIL;
+/// The index thread of the index services that cannot fail (PB-E12,
+/// `CodeRow::INDEX_CANNOT_FAIL`). Its engine counts no gas.
+pub const CANNOT_FAIL_THREAD: usize = psibase::ConfigRow::CANNOT_FAIL_INDEX_THREAD as usize;
 
 // ── The event log ───────────────────────────────────────────────────────────
 
@@ -641,17 +642,19 @@ fn drop_erased(block: &BlockContext, writer: &crate::db::WriterPtr, db: DbId, no
 /// The state an index thread keeps from block to block: its system
 /// context, with the module cache and storage session of its own.
 struct Partition {
-    context: Option<Rc<SystemContext>>,
+    /// One whose engine counts gas and one whose engine does not (the
+    /// chain thread, doing the work of every index thread, needs both).
+    contexts: [Option<Rc<SystemContext>>; 2],
     port: Rc<crate::event_indexer::IndexerPort>,
     said: bool,
 }
 
 impl Partition {
     fn new() -> Partition {
-        Partition { context: None, port: Rc::default(), said: false }
+        Partition { contexts: [None, None], port: Rc::default(), said: false }
     }
     fn context(&mut self, make: &dyn Fn(bool) -> Result<SystemContext>, metered: bool) -> Result<Rc<SystemContext>> {
-        if let Some(context) = &self.context {
+        if let Some(context) = &self.contexts[usize::from(metered)] {
             return Ok(context.clone());
         }
         let context = Rc::new(make(metered)?);
@@ -660,7 +663,7 @@ impl Partition {
             "an index thread for index requests needs a metered module cache, and only it",
         )?;
         *context.indexer_port.borrow_mut() = Some(self.port.clone());
-        self.context = Some(context.clone());
+        self.contexts[usize::from(metered)] = Some(context.clone());
         Ok(context)
     }
 
@@ -689,7 +692,7 @@ impl Partition {
             instances: 0,
         };
         let outcome = (|| -> Result<()> {
-            let context = self.context(make, true)?;
+            let context = self.context(make, thread != CANNOT_FAIL_THREAD)?;
             let writer = context.shared_database.create_writer();
             let block = BlockContext::new(&context, shared.base.for_thread(), writer.clone(), true)?;
             // The time a read is made at: it decides which rows of the
@@ -720,10 +723,9 @@ impl Partition {
                 out.queued_events = out.queued_events.max((log.published() - next) as u32);
                 next += 1;
                 out.events += 1;
-                let cannot_fail = block
-                    .db
-                    .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(request.service))?
-                    .is_some_and(|row| row.flags & CANNOT_FAIL != 0);
+                // The chain thread lets only a service that cannot fail
+                // be indexed on this thread, and on no other.
+                let cannot_fail = thread == CANNOT_FAIL_THREAD;
                 // What the block says of the event, on a node that follows
                 let marked = !shared.producing && shared.failed.test(request.event_num);
                 if marked && cannot_fail {

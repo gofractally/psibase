@@ -200,6 +200,13 @@ pub struct BlockContext {
     /// What `index_event_count` was when the transaction being executed
     /// began.
     index_tx_start: Cell<u32>,
+    /// The block's index requests so far to the thread of the services
+    /// that cannot fail, what that was when the transaction being
+    /// executed began, and the most a block and a transaction may make
+    /// (`ConfigRow`, as the block before left it).
+    cannot_fail_count: Cell<u32>,
+    cannot_fail_tx_start: Cell<u32>,
+    max_cannot_fail: Cell<[u32; 2]>,
     /// The block's index work, where the node has index threads and the
     /// block is one of the chain's (`keep_ui_events`).
     index: RefCell<Option<crate::index_threads::BlockIndex>>,
@@ -309,6 +316,12 @@ impl BlockContext {
             indexer_finished: Cell::new(false),
             index_event_count: Cell::new(0),
             index_tx_start: Cell::new(0),
+            cannot_fail_count: Cell::new(0),
+            cannot_fail_tx_start: Cell::new(0),
+            max_cannot_fail: Cell::new([
+                ConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK,
+                ConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION,
+            ]),
             index: RefCell::new(None),
             history_threaded: Cell::new(false),
             index_record_count: Cell::new(None),
@@ -430,6 +443,12 @@ impl BlockContext {
             self.transactions_applied.set(0);
             self.index_event_count.set(0);
             self.index_tx_start.set(0);
+            self.cannot_fail_count.set(0);
+            self.cannot_fail_tx_start.set(0);
+            self.max_cannot_fail.set([
+                config.cannot_fail_events_per_block(),
+                config.cannot_fail_events_per_transaction(),
+            ]);
             self.index_record_count.set(None);
             self.history_threaded.set(false);
             // The block's index work begins with the block: the threads
@@ -1305,6 +1324,8 @@ impl BlockContext {
         let index_before = self.index_event_count.get();
         let index_mark = self.index.borrow().as_ref().map(|index| index.mark());
         self.index_tx_start.set(index_before);
+        let cannot_fail_before = self.cannot_fail_count.get();
+        self.cannot_fail_tx_start.set(cannot_fail_before);
         let result = (|| -> Result<Vec<Vec<u8>>> {
             self.check_active()?;
             *self.deferral.borrow_mut() = None;
@@ -1403,6 +1424,7 @@ impl BlockContext {
             // Not in the block: its index requests are forgotten and
             // their numbers are the next transaction's.
             self.index_event_count.set(index_before);
+            self.cannot_fail_count.set(cannot_fail_before);
             if let (Some(index), Some(mark)) = (self.index.borrow_mut().as_mut(), &index_mark) {
                 index.rollback(mark);
             }
@@ -1488,6 +1510,13 @@ impl BlockContext {
         self.index.borrow().as_ref().map(|index| index.progress(thread))
     }
 
+    /// For a test of a node that follows: this block is built as by a
+    /// producer that holds itself to other limits than the chain's.
+    #[doc(hidden)]
+    pub fn max_cannot_fail_for_test(&self, per_block: u32, per_transaction: u32) {
+        self.max_cannot_fail.set([per_block, per_transaction]);
+    }
+
     /// An index request of the transaction being executed (`indexEvent`):
     /// numbers it and logs it for its index thread. Returns the event's
     /// number in the block. Fails if the block cannot take it.
@@ -1515,6 +1544,45 @@ impl BlockContext {
             return Err(Error::msg(
                 "transaction exceeds the index requests a block may hold",
             ));
+        }
+        // One thread is for the services that cannot fail, and they are
+        // indexed nowhere else. What a service is, is read where the
+        // transaction is: the same on every node.
+        let trusted = self
+            .db
+            .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?
+            .is_some_and(|row| row.flags & CodeRow::INDEX_CANNOT_FAIL != 0);
+        if thread == ConfigRow::CANNOT_FAIL_INDEX_THREAD {
+            check(
+                trusted,
+                "only an index service that cannot fail is indexed on the thread of the services that cannot fail",
+            )?;
+            let [per_block, per_transaction] = self.max_cannot_fail.get();
+            let made = self.cannot_fail_count.get();
+            let by_transaction = made - self.cannot_fail_tx_start.get();
+            if by_transaction >= per_transaction {
+                return Err(Error::msg(format!(
+                    "transaction exceeds maxCannotFailEventsPerTransaction ({per_transaction}): the index requests a transaction may make to the services that cannot fail"
+                )));
+            }
+            if made >= per_block {
+                // As above: a producer offers it again in a later block,
+                // unless it is over the limit alone.
+                if self.defer_uncompiled_code.get() && by_transaction < per_block {
+                    let why = "the block has no room for the transaction's index requests to the services that cannot fail";
+                    *self.deferral.borrow_mut() = Some(why.into());
+                    return Err(Error::Deferred(why.into()));
+                }
+                return Err(Error::msg(format!(
+                    "block exceeds maxCannotFailEventsPerBlock ({per_block}): the index requests a block may make to the services that cannot fail"
+                )));
+            }
+            self.cannot_fail_count.set(made + 1);
+        } else {
+            check(
+                !trusted,
+                "an index service that cannot fail is indexed on the thread of the services that cannot fail only",
+            )?;
         }
         if let Some(index) = self.index.borrow_mut().as_mut() {
             index.emit(

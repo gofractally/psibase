@@ -249,11 +249,14 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
                 let artifacts = settings.artifacts.clone();
                 // (index requests only: the history index stays with the
                 // node's own context here)
-                Some(Spawn::Inline(Box::new(move |_metered| {
+                Some(Spawn::Inline(Box::new(move |metered| {
                     let artifacts = artifacts
                         .as_ref()
                         .map(psizam::engine::ArtifactCache::in_directory);
-                    let mut context = SystemContext::new(database.clone(), WasmCache::metered(128, artifacts)?);
+                    // (no watchdog either way: an index event is ended
+                    // by what it does, never by this node's clock)
+                    let cache = if metered { WasmCache::metered(128, artifacts)? } else { WasmCache::new(128, artifacts)? };
+                    let mut context = SystemContext::new(database.clone(), cache);
                     context.trace = false;
                     Ok(context)
                 })))

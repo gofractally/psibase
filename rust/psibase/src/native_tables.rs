@@ -102,6 +102,16 @@ pub struct ConfigRow {
     /// The least a row's key and value are billed as. Read it through
     /// [`ConfigRow::storage_min_object`].
     pub storageMinObject: Option<u32>,
+    /// The most index requests a block may make to the index thread of
+    /// the services that cannot fail (thread
+    /// [`ConfigRow::CANNOT_FAIL_INDEX_THREAD`]). A producer puts off the
+    /// transaction that would pass it; a block that passes it is not
+    /// valid. Read it through [`ConfigRow::cannot_fail_events_per_block`].
+    pub maxCannotFailEventsPerBlock: Option<u32>,
+    /// The most a transaction may make. The transaction that makes one
+    /// more fails. Read it through
+    /// [`ConfigRow::cannot_fail_events_per_transaction`].
+    pub maxCannotFailEventsPerTransaction: Option<u32>,
 }
 
 /// What the writes of one execution added to and removed from the billed
@@ -159,6 +169,26 @@ impl ConfigRow {
         } else {
             None
         }
+    }
+
+    /// The index thread of the index services that cannot fail
+    /// ([`CodeRow::INDEX_CANNOT_FAIL`]): only they are indexed there, and
+    /// they nowhere else.
+    pub const CANNOT_FAIL_INDEX_THREAD: u32 = 1;
+    /// NOT THE OWNER'S NUMBER: a placeholder until the cost of a merkle
+    /// event is measured.
+    pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK: u32 = 5000;
+    /// The owner's, 2026-12-08.
+    pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION: u32 = 7;
+
+    pub fn cannot_fail_events_per_block(&self) -> u32 {
+        self.maxCannotFailEventsPerBlock
+            .unwrap_or(Self::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK)
+    }
+
+    pub fn cannot_fail_events_per_transaction(&self) -> u32 {
+        self.maxCannotFailEventsPerTransaction
+            .unwrap_or(Self::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION)
     }
 
     pub fn call_depth_limit(&self) -> u32 {
@@ -1071,6 +1101,8 @@ impl Default for ConfigRow {
             maxServicesPerTransaction: None,
             storageRowOverhead: None,
             storageMinObject: None,
+            maxCannotFailEventsPerBlock: None,
+            maxCannotFailEventsPerTransaction: None,
         }
     }
 }
