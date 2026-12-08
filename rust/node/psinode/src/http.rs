@@ -78,6 +78,14 @@ pub const STATE_CHECKSUM_TARGET: &str = "/native/admin/rs/state-checksum";
 /// has it (PSSZ `Block`: for measuring a delta against its block). 404 for
 /// a block this node has no delta or no next block of.
 pub const STATE_DELTA_TARGET: &str = "/native/admin/rs/state-delta/";
+/// `GET`: the delta set of the node's last finished checkpoint
+/// (doc/consensus/state-deltas.md, section 12), from the merge thread's
+/// state file: `{"checkpoint": N, "id": "<set id>", "fanOut": F,
+/// "lowestLevel": L, "rate": R, "deltas": [{"first", "last", "kind":
+/// "base" or the level, "id", "size", "reserved"}], "decided": [{"first",
+/// "last", "kind", "place", "bytes"}]}`; `{"checkpoint": null}` before the
+/// first.
+pub const STATE_DELTA_SET_TARGET: &str = "/native/admin/rs/state-delta-set";
 /// How many sockets the node has (the socket set, WebSockets, outgoing
 /// requests): what a test looks at to see that nothing leaks.
 pub const SOCKETS_TARGET: &str = "/native/admin/rs/sockets";
@@ -416,6 +424,10 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
         crate::delta_stream::STATE_DELTA_STREAMS_TARGET,
         Box::new(|_: &HttpNode| crate::delta_stream::streams_status()),
     ));
+    http.extra_get.push((STATE_DELTA_SET_TARGET, {
+        let directory = psinode_native::state_deltas::directory_of(&system.shared_database.directory());
+        Box::new(move |_: &HttpNode| state_delta_set_status(&directory))
+    }));
     http.extra_get.push((SOCKETS_TARGET, {
         Box::new(move |node: &HttpNode| {
             let (sockets, websockets, clients) = node.socket_counts();
@@ -1005,6 +1017,52 @@ mod tests {
             assert!(record.get(name).is_some(), "{name}");
         }
     }
+}
+
+/// [`STATE_DELTA_SET_TARGET`]: a read of one file. Nothing waits for the
+/// merge thread.
+fn state_delta_set_status(directory: &std::path::Path) -> Vec<u8> {
+    use psinode_native::state_delta_set::{set_directory, set_id, Kind, Schedule};
+    let schedule = std::fs::read_to_string(psinode_native::state_delta_merger::state_file(directory))
+        .ok()
+        .and_then(|text| Schedule::from_text(&text, |_| Some(())).ok());
+    let Some((schedule, checkpoint)) = schedule.and_then(|s| s.checkpoint.map(|c| (s, c))) else {
+        return b"{\"checkpoint\":null}".to_vec();
+    };
+    let kind = |kind: Kind| match kind {
+        Kind::Base => "\"base\"".to_string(),
+        Kind::Level(level) => level.to_string(),
+    };
+    let deltas: Vec<String> = schedule
+        .entries
+        .iter()
+        .map(|e| {
+            format!(
+                "{{\"first\":{},\"last\":{},\"kind\":{},\"id\":\"{}\",\"size\":{},\"reserved\":{}}}",
+                e.first,
+                e.last,
+                kind(e.kind),
+                psio::hex::to_hex(&e.made.reference.id).to_lowercase(),
+                e.made.reference.size,
+                e.reserved
+            )
+        })
+        .collect();
+    let decided: Vec<String> = schedule
+        .decided
+        .iter()
+        .map(|d| format!("{{\"first\":{},\"last\":{},\"kind\":{},\"place\":{},\"bytes\":{}}}", d.first, d.last, kind(d.kind), d.place, d.bytes))
+        .collect();
+    format!(
+        "{{\"checkpoint\":{checkpoint},\"id\":\"{}\",\"fanOut\":{},\"lowestLevel\":{},\"rate\":{},\"deltas\":[{}],\"decided\":[{}]}}",
+        psio::hex::to_hex(&set_id(&set_directory(&schedule.entries))).to_lowercase(),
+        schedule.params.fan_out,
+        schedule.params.lowest_level,
+        schedule.params.rate,
+        deltas.join(","),
+        decided.join(",")
+    )
+    .into_bytes()
 }
 
 /// [`STATE_DELTA_TARGET`]: a read of the block log at the head and of a

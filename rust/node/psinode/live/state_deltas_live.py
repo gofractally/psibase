@@ -64,6 +64,8 @@ class Node:
         self.producer = producer
         self.peers = list(peers)
         self.child = None
+        # more of the node's environment (state_delta_merge_live.py)
+        self.env = {}
 
     def start(self):
         argv = [self.args.psinode_rs, self.dir, '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
@@ -72,7 +74,7 @@ class Node:
             argv += ['-p', self.name]
         for peer in self.peers:
             argv += ['--peer', peer]
-        env = dict(os.environ, PSINODE_RS_PREFIX=self.args.build)
+        env = dict(os.environ, PSINODE_RS_PREFIX=self.args.build, **self.env)
         log = open(os.path.join(self.dir, 'psinode-rs.log'), 'a')
         self.child = subprocess.Popen(argv, stdout=log, stderr=log, env=env)
         deadline = time.time() + 120

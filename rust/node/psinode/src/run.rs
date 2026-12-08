@@ -963,6 +963,28 @@ fn run_with(
         log::info!(target: "psinode", "Checked {keys} keys");
     }
     let (system_context, shared) = open_database(settings)?;
+    // The merge thread (doc/consensus/state-deltas.md, section 12): it
+    // merges block deltas as their blocks become irreversible and writes
+    // the delta set of each checkpoint. Nothing of the node waits for it.
+    // PROVISIONAL: the three parameters are the node's (the design has
+    // them in chain state), and the rate's default is not approved.
+    // `PSINODE_RS_STATE_DELTA_MERGE=F,L,R` gives others (tests: small
+    // ranges, so that levels and a move of the base come within minutes).
+    let _merge_thread = {
+        let mut params = psinode_native::state_delta_set::Params::default();
+        if let Ok(text) = std::env::var("PSINODE_RS_STATE_DELTA_MERGE") {
+            let numbers: Vec<u64> = text.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            let [fan_out, lowest_level, rate] = numbers[..] else {
+                return Err(format!("PSINODE_RS_STATE_DELTA_MERGE={text}: not FAN-OUT,LOWEST-LEVEL,RATE"));
+            };
+            params = psinode_native::state_delta_set::Params { fan_out: fan_out as u32, lowest_level: lowest_level as u32, rate };
+        }
+        psinode_native::state_delta_merger::MergeThread::start(
+            shared.share(),
+            psinode_native::state_deltas::directory_of(&shared.directory()),
+            params,
+        )?
+    };
     // From here a write the store has no room for stops the node
     // (`storage_full.rs`).
     let storage_full = crate::storage_full::Watch::install(&shared);

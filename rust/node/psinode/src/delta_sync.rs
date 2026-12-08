@@ -39,6 +39,22 @@ pub struct Synced {
     pub records: [u64; 3],
     pub fetching: Duration,
     pub applying: Duration,
+    /// Joined from a delta set: its checkpoint, its id, its deltas and
+    /// their bytes, the records applied from them (put, remove, part) and
+    /// the time applying them took (the id of every chunk checked is in
+    /// `fetching`).
+    pub set: Option<JoinedSet>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JoinedSet {
+    pub checkpoint: BlockNum,
+    pub id: Checksum256,
+    pub deltas: usize,
+    pub bytes: u64,
+    pub records: [u64; 3],
+    pub checking: Duration,
+    pub applying: Duration,
 }
 
 /// Fetches what follows [`crate::http::STATE_DELTA_TARGET`]. `None`: the
@@ -169,18 +185,32 @@ impl<T: std::io::Read + std::io::Write> Link for T {}
 /// out at its end, and the database then holds a state nobody vouched
 /// for (the error says so).
 ///
+/// `from_set`: a database with no state asks for the node's delta set
+/// (`doc/consensus/state-deltas.md`, section 12) and, if the node has
+/// one, takes the base and the merged deltas after it, checks each chunk
+/// and each file against the set, applies them in one transaction, and
+/// goes on with the block deltas after the checkpoint. The set id is
+/// the node's word: nothing attests it yet.
+///
 /// `progress`: called after each group with the head and the deltas
 /// applied so far.
+#[allow(clippy::too_many_arguments)]
 pub fn delta_sync_stream(
     database: &Path,
     address: &str,
     host: &str,
+    from_set: bool,
     trusted_head: Option<Checksum256>,
     batch: Batch,
     notes: &mut Vec<String>,
     progress: &mut dyn FnMut(BlockNum, u64),
 ) -> Result<Synced, String> {
-    use crate::delta_stream::{read_delta_frame, FRAME_DELTA, FRAME_END, FRAME_ERROR, STATE_DELTA_STREAM_TARGET};
+    use crate::delta_stream::{
+        read_delta_frame, FRAME_CHUNK, FRAME_DELTA, FRAME_END, FRAME_ERROR, FRAME_SET, STATE_DELTA_STREAM_TARGET,
+    };
+    use psinode_native::state_delta_merger::{merged_directory, state_file};
+    use psinode_native::state_delta_set::{file_of, made_of, set_directory, set_id, Mapped, Schedule};
+    use std::io::Write;
     use psinode_http::tungstenite::{self, protocol::WebSocketConfig, Message};
     std::fs::create_dir_all(database).map_err(|e| format!("{}: {e}", database.display()))?;
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
@@ -214,6 +244,7 @@ pub fn delta_sync_stream(
             .map_err(|e| format!("{address}: {e}"))?;
     let position = match &local_head {
         Some(head) => format!("{{\"after\":{},\"id\":\"{}\"}}", head.header.blockNum, psio::hex::to_hex(&head.blockId)),
+        None if from_set => "{\"after\":1,\"set\":true}".to_string(),
         None => "{\"after\":1}".to_string(),
     };
     socket.send(Message::Text(position.into())).map_err(|e| format!("{address}: {e}"))?;
@@ -227,6 +258,19 @@ pub fn delta_sync_stream(
     let mut found_trusted = false;
     let mut failed: Option<String> = None;
     let mut since = Instant::now();
+    // A set being taken: its schedule, the entry and the chunks of it so
+    // far, the file being written.
+    struct Taking {
+        schedule: Schedule,
+        entry: usize,
+        chunks: Vec<(Checksum256, u32)>,
+        file: Option<(std::fs::File, std::path::PathBuf)>,
+    }
+    let mut taking: Option<Taking> = None;
+    // The head a set left, whose own delta comes next and is kept, not applied.
+    let mut set_head: Option<psibase::BlockInfo> = None;
+    let mut keep_only = false;
+    let merged = merged_directory(&store);
     let mut apply = |waiting: &mut Vec<(Vec<u8>, BlockHeader)>, result: &mut Synced| -> Result<(), String> {
         if waiting.is_empty() {
             return Ok(());
@@ -258,6 +302,126 @@ pub fn delta_sync_stream(
             continue;
         };
         match frame.first() {
+            Some(&FRAME_SET) => {
+                if local_head.is_some() || taking.is_some() || set_head.is_some() || result.deltas != 0 || !waiting.is_empty() || frame.len() < 41 {
+                    return Err(format!("{address}: a delta set where none comes"));
+                }
+                let checkpoint = u32::from_le_bytes(frame[1..5].try_into().expect("4"));
+                let id: Checksum256 = frame[5..37].try_into().expect("32");
+                let block_len = u32::from_le_bytes(frame[37..41].try_into().expect("4")) as usize;
+                if frame.len() < 41 + block_len {
+                    return Err(format!("{address}: a delta set that is cut short"));
+                }
+                let block = &frame[41..41 + block_len];
+                if set_id(block) != id {
+                    return Err(format!("{address}: the delta set's block is not the one its id names"));
+                }
+                let text = std::str::from_utf8(&frame[41 + block_len..]).map_err(|_| format!("{address}: the delta set's state is not text"))?;
+                let schedule = Schedule::from_text(text, |_| None)?;
+                // Every delta's id, size and place are now known from the
+                // block the id names.
+                if schedule.checkpoint != Some(checkpoint) || schedule.entries.is_empty() || set_directory(&schedule.entries) != block {
+                    return Err(format!("{address}: the delta set's state is not of the set"));
+                }
+                std::fs::create_dir_all(&merged).map_err(|e| format!("{}: {e}", merged.display()))?;
+                result.set = Some(JoinedSet { checkpoint, id, deltas: schedule.entries.len(), ..Default::default() });
+                taking = Some(Taking { schedule, entry: 0, chunks: Vec::new(), file: None });
+            }
+            Some(&FRAME_CHUNK) => {
+                let Some(taken) = taking.as_mut().filter(|_| frame.len() >= 9) else {
+                    return Err(format!("{address}: a piece of a delta set where none comes"));
+                };
+                let entry = &taken.schedule.entries[taken.entry];
+                let index = u32::from_le_bytes(frame[1..5].try_into().expect("4")) as usize;
+                let chunk = u32::from_le_bytes(frame[5..9].try_into().expect("4")) as usize;
+                let bytes = &frame[9..];
+                let had: u64 = taken.chunks.iter().map(|c| c.1 as u64).sum();
+                let left = entry.made.reference.size - had;
+                if index != taken.entry
+                    || chunk != taken.chunks.len()
+                    || bytes.len() as u64 != left.min(psinode_native::state_delta::CHUNK as u64)
+                {
+                    return Err(format!("{address}: not the next piece of the delta of blocks {} to {}", entry.first, entry.last));
+                }
+                let checking = Instant::now();
+                taken.chunks.push((psibase::sha256(bytes), bytes.len() as u32));
+                let set = result.set.as_mut().expect("with the set");
+                set.checking += checking.elapsed();
+                set.bytes += bytes.len() as u64;
+                if taken.file.is_none() {
+                    let path = merged.join(format!("{}.partial", entry.name()));
+                    let file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    taken.file = Some((file, path));
+                }
+                let (file, path) = taken.file.as_mut().expect("made");
+                file.write_all(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                if had + bytes.len() as u64 == entry.made.reference.size {
+                    // The file is whole: its tree must be the one the set links.
+                    if made_of(&taken.chunks) != entry.made {
+                        return Err(format!(
+                            "{address}: the delta of blocks {} to {} is not the one the set names",
+                            entry.first, entry.last
+                        ));
+                    }
+                    let (file, path) = taken.file.take().expect("made");
+                    drop(file);
+                    let to = file_of(&merged, &entry.made.reference.id);
+                    std::fs::rename(&path, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+                    taken.chunks.clear();
+                    taken.entry += 1;
+                }
+                if taken.entry == taken.schedule.entries.len() {
+                    // Every delta of the set is here and checked: the
+                    // base, then each after it, in one transaction.
+                    let taken = taking.take().expect("there");
+                    result.fetching += since.elapsed();
+                    let started = Instant::now();
+                    let mut maps = Vec::new();
+                    for entry in &taken.schedule.entries {
+                        let path = file_of(&merged, &entry.made.reference.id);
+                        maps.push(Mapped::open(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+                    }
+                    let slices: Vec<&[u8]> = maps.iter().map(|m| m.as_ref()).collect();
+                    // (the node that starts on this database goes on merging from here)
+                    let state = state_file(&store);
+                    std::fs::write(&state, taken.schedule.to_text()).map_err(|e| format!("{}: {e}", state.display()))?;
+                    let set = result.set.as_mut().expect("with the set");
+                    let joined = state_deltas::apply_set(&system_context, &writer, &slices, set.checkpoint)
+                        .map_err(|e| format!("the delta set at block {}: {e}", set.checkpoint))?;
+                    set.records = joined.applied.records;
+                    set.applying = started.elapsed();
+                    expected = set.checkpoint;
+                    keep_only = true;
+                    set_head = Some(joined.head);
+                    since = Instant::now();
+                }
+            }
+            Some(&FRAME_DELTA) if taking.is_some() => {
+                return Err(format!("{address}: a block's delta before the delta set is whole"));
+            }
+            Some(&FRAME_DELTA) if keep_only => {
+                // The delta of the checkpoint's own block: this node has
+                // its state already. It is kept, so that the node can name
+                // it when it runs the next block.
+                let delta = read_delta_frame(&frame)?;
+                let head = set_head.as_ref().expect("with the set");
+                if delta.block_num != expected
+                    || delta.next_header.blockNum != expected + 1
+                    || delta.next_header.previousDelta != Some(delta.reference)
+                    || psinode_native::state_delta::reference(delta.delta) != delta.reference
+                    || delta.next_header.previous != head.blockId
+                {
+                    return Err(format!("block {expected}: not the delta of the delta set's last block"));
+                }
+                state_deltas::write_stored(&store, &head.blockId, delta.delta).map_err(|e| format!("{}: {e}", store.display()))?;
+                last_header = Some(psibase::block_id(&delta.next_header));
+                found_trusted = trusted_head.is_some_and(|trusted| Some(trusted) == last_header);
+                expected += 1;
+                keep_only = false;
+                if found_trusted {
+                    break;
+                }
+            }
             Some(&FRAME_DELTA) => {
                 let delta = read_delta_frame(&frame)?;
                 if delta.block_num != expected {
@@ -300,6 +464,10 @@ pub fn delta_sync_stream(
     apply(&mut waiting, &mut result)?;
     drop(apply);
     let _ = socket.close(None);
+    if taking.is_some() {
+        return Err(failed.unwrap_or_else(|| format!("{address}: the stream ended before the delta set was whole")));
+    }
+    let head = head.or(set_head);
     if let Some(head) = &head {
         state_deltas::finish_join(&system_context, &writer, head).map_err(|e| e.to_string())?;
     }

@@ -15,6 +15,7 @@
 //! |---|---|
 //! | `replay` | Every block is run as a received block is (`ForkDb`, one block at a time, its state stored and made the head): the producer's signature, the proofs of the transactions, the transactions, the close. `--make-deltas`: with the state delta service, as a node has it |
 //! | `replay-run` | The same blocks given to `ForkDb` as a peer that is behind gets them, in runs (catch-up): the total only |
+//! | `set` | The chain's delta sets are made first (not timed; `--fan-out`, `--lowest-level`, `--rate`, as `psinode-rs-delta-merge`). Then, timed: the deltas of the last set, each chunk hashed and each file's id checked against the set, applied in one transaction (`state_deltas::apply_set`); then the block deltas after the checkpoint as in `deltas` |
 //! | `deltas` | Every delta applied (`state_deltas::apply_block_deltas`), `--batch` of them to a publication of the store, each checked against the header after it |
 
 use psibase::{Block, BlockInfo, Checksum256, DbId, SignedBlock};
@@ -52,6 +53,7 @@ fn main() {
     let mut batch = 1usize;
     let mut csv: Option<PathBuf> = None;
     let mut ranges: Vec<(u32, u32)> = Vec::new();
+    let mut params = psinode_native::state_delta_set::Params::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| fail("a value is missing"));
@@ -71,6 +73,9 @@ fn main() {
             "--make-deltas" => make_deltas = true,
             "--batch" => batch = value().parse().unwrap_or_else(|_| fail("--batch")),
             "--csv" => csv = Some(PathBuf::from(value())),
+            "--fan-out" => params.fan_out = value().parse().unwrap_or_else(|_| fail("--fan-out")),
+            "--lowest-level" => params.lowest_level = value().parse().unwrap_or_else(|_| fail("--lowest-level")),
+            "--rate" => params.rate = value().parse().unwrap_or_else(|_| fail("--rate")),
             "--ranges" => {
                 for range in value().split(',') {
                     let (a, b) = range.split_once('-').unwrap_or_else(|| fail("--ranges A-B,..."));
@@ -157,10 +162,59 @@ fn main() {
             }
             drop(db);
         }
-        "deltas" => {
+        "deltas" | "set" => {
             names = vec!["id (hashing)", "records", "file kept", "revision", "publication"];
             let writer = shared.create_writer();
             let store = state_deltas::directory_of(&shared.directory());
+            // The set of the last checkpoint that has a block after it
+            // whose delta a header names: made before the clock starts.
+            let mut from = 0usize;
+            let mut set_started = started;
+            if mode == "set" {
+                use psinode_native::state_delta_set::{file_of, made_of, Mapped, Merger};
+                let merged = work.with_extension("merged");
+                let _ = std::fs::remove_dir_all(&merged);
+                let mut merger = Merger::open(params, &merged, None, None).unwrap_or_else(|e| fail(e));
+                let first = chain[0].0.block.header.blockNum;
+                let last_named = first + chain.len() as u32 - 2;
+                while merger.schedule.next_checkpoint() <= last_named as u64 {
+                    let checkpoint = merger.schedule.next_checkpoint() as u32;
+                    merger
+                        .checkpoint(checkpoint, &mut |n| chain[(n - first) as usize].2.clone().ok_or_else(|| format!("no delta of block {n}")))
+                        .unwrap_or_else(|e| fail(e));
+                }
+                let Some(set) = merger.set() else { fail("the chain does not reach a checkpoint") };
+                println!("the set at block {}: {}", set.checkpoint, set.line());
+                set_started = Instant::now();
+                let at = Instant::now();
+                let mut maps = Vec::new();
+                let mut bytes = 0usize;
+                for entry in &set.entries {
+                    let map = Mapped::open(&file_of(&merged, &entry.made.reference.id)).unwrap_or_else(|e| fail(e));
+                    let chunks: Vec<_> = map.as_ref().chunks(1 << 20).map(|c| (psibase::sha256(c), c.len() as u32)).collect();
+                    if made_of(&chunks) != entry.made {
+                        fail("a delta is not the one the set names");
+                    }
+                    bytes += map.as_ref().len();
+                    maps.push(map);
+                }
+                let hashing = at.elapsed();
+                let slices: Vec<&[u8]> = maps.iter().map(|m| m.as_ref()).collect();
+                let joined = state_deltas::apply_set(&system_context, &writer, &slices, set.checkpoint).unwrap_or_else(|e| fail(e));
+                let mut parts = joined.times.to_vec();
+                parts[0] = hashing;
+                from = (set.checkpoint - first + 1) as usize;
+                rows.push(Row {
+                    num: set.checkpoint,
+                    transactions: chain[..from].iter().map(|g| g.0.block.transactions.len()).sum(),
+                    block_bytes: 0,
+                    delta_bytes: bytes,
+                    total: at.elapsed(),
+                    parts,
+                });
+                println!("the set's {} deltas, {bytes} bytes: {:.3} s", set.entries.len(), at.elapsed().as_secs_f64());
+            }
+            let chain = &chain[from..];
             // (the last block's delta has no header that names it)
             let steps: Vec<(&[u8], &psibase::BlockHeader, &SignedBlock)> = chain
                 .windows(2)
@@ -188,6 +242,9 @@ fn main() {
             }
             if let Some(head) = &head {
                 state_deltas::finish_join(&system_context, &writer, head).unwrap_or_else(|e| fail(e));
+            }
+            if mode == "set" {
+                println!("from the set to the head: {:.3} s", set_started.elapsed().as_secs_f64());
             }
         }
         other => fail(format!("--mode {other}")),
@@ -226,7 +283,7 @@ fn main() {
             totals.waited.as_secs_f64()
         );
     }
-    let step = if mode == "replay-run" { 256 } else if mode == "deltas" { batch as u32 } else { 1 };
+    let step = if mode == "replay-run" { 256 } else if mode == "deltas" || mode == "set" { batch as u32 } else { 1 };
     for (a, b) in ranges {
         let within: Vec<&Row> = rows.iter().filter(|r| r.num >= a && r.num <= b).collect();
         if within.is_empty() {
