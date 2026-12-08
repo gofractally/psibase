@@ -11,6 +11,7 @@
 #include <psibase/check.hpp>
 #include <psibase/db.hpp>
 #include <span>
+#include <thread>
 #include <vector>
 
 namespace psibase
@@ -41,11 +42,6 @@ namespace psibase
    {
       BlockNum    blockNum = 0;
       Checksum256 blockId  = {};
-      // Not 0 when the run is the callback of a transaction that was
-      // applied in a block being executed: the number of that block. It
-      // has no id yet. The transaction is in this block, not in
-      // `blockNum`, and its effect is in the state from this block on.
-      BlockNum inBlock = 0;
    };
    // Looks the head of the sending run up. Only a socket that reports it
    // calls this, and only while it is being sent to; the others (peers,
@@ -65,6 +61,12 @@ namespace psibase
                           std::span<const char> data,
                           std::uint32_t         flags,
                           const HeadBlock*      head);
+      /// In place of something a service sent from the callback of a
+      /// block that was never published as this node's head: what was
+      /// sent is dropped, and a socket that owes an answer says that
+      /// nothing was confirmed (gofractally/psibase#2419, `lost`). The
+      /// others have nothing to say.
+      virtual void       sendLost(Writer& writer);
       virtual bool       canAutoClose() const;
       virtual bool       supportsP2P() const;
       virtual SocketInfo info() const = 0;
@@ -203,6 +205,47 @@ namespace psibase
       bool      applyChanges(std::vector<SocketChange>&& diff,
                              SocketAutoCloseSet*         owner,
                              const DatabaseCallbacks*    callbacks);
+
+      // The hold (gofractally/psibase#2419,
+      // packages/system/Transact/PUSH-LEVELS.md, N1/N3).
+      //
+      // From holdForBlock until endBlockHold, what the calling thread's
+      // services send to sockets is kept and not sent: it is said in
+      // `onBlock` of block `num` (`id`), which is not the head yet. A
+      // reply that says "in block `num`" must not reach its caller before
+      // a query can read that block. A socket with something kept is not
+      // closed meanwhile (the service that answers lets go of it).
+      void holdForBlock(BlockNum num, const Checksum256& id);
+      void endBlockHold();
+      // The head is published and is block `headNum`. `idAt`: the id of
+      // the block with a number on the head's chain. What was kept for a
+      // block of that chain is sent, in the order it was given, stamped
+      // with that block. What was kept for a block that is not on it, at
+      // or below the head, is lost: each socket is told so once
+      // (Socket::sendLost) in place of what it was sent. What was kept
+      // for a later block stays.
+      void releaseBlockHold(Writer&                                     writer,
+                            BlockNum                                    headNum,
+                            const std::function<Checksum256(BlockNum)>& idAt);
+      // How many sends wait for their block to be the head
+      std::size_t blockHoldSize();
+
+     private:
+      struct HeldSend
+      {
+         BlockNum                  num;
+         Checksum256               id;
+         std::shared_ptr<Socket>   socket;
+         std::vector<char>         data;
+         std::uint32_t             flags;
+         std::optional<BlockStamp> head;
+         // Keeps the socket open until it has been sent to
+         std::shared_ptr<CloseLock> lock;
+      };
+      bool                                         holding = false;
+      std::thread::id                              holdThread;
+      std::pair<BlockNum, Checksum256>             holdBlock;
+      std::vector<HeldSend>                        held;
    };
 
 }  // namespace psibase

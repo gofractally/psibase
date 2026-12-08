@@ -147,10 +147,6 @@ namespace psibase::http
    // nowhere else: a service cannot set or alter them.
    constexpr std::string_view blockHeader   = "Psibase-Block";
    constexpr std::string_view blockIdHeader = "Psibase-Block-Id";
-   // Set beside the two above on the reply that says a transaction was
-   // applied: the number of the block it is in, which is being executed
-   // and has no id yet (BlockStamp::inBlock).
-   constexpr std::string_view inBlockHeader = "Psibase-In-Block";
 
    // Whether a Cache-Control value lets a cache answer with this reply
    // later: `immutable`, `max-age` or `s-maxage`. Directive names are
@@ -189,7 +185,6 @@ namespace psibase::http
       // are removed whether or not the node then sets them.
       res.erase(blockHeader);
       res.erase(blockIdHeader);
-      res.erase(inBlockHeader);
       if (!head || res.result() == bhttp::status::not_modified)
          return;
       for (auto [iter, end] = res.equal_range(bhttp::field::cache_control); iter != end; ++iter)
@@ -240,12 +235,6 @@ namespace psibase::http
          expose += blockHeader;
          expose += ", ";
          expose += blockIdHeader;
-      }
-      if (head->inBlock)
-      {
-         res.set(inBlockHeader, std::to_string(head->inBlock));
-         expose += ", ";
-         expose += inBlockHeader;
       }
       res.set(bhttp::field::access_control_expose_headers, expose);
    }
@@ -515,6 +504,52 @@ namespace psibase::http
              });
       }
       void onLock(CloseLock&&) override { assert(!"Incoming HttpSocket should not call onLock"); }
+      // The node's own answer to a request it ends itself: 503 and JSON
+      // (gofractally/psibase#2419, PUSH-LEVELS.md "Outcomes from the
+      // node"). No state was read for it. On the session's strand.
+      void nodeAnswer(std::string_view json)
+      {
+         if (replySent.exchange(true))
+            return;
+         HttpReply result{.status      = HttpStatus::serviceUnavailable,
+                          .contentType = "application/json",
+                          .body        = std::vector<char>(json.begin(), json.end())};
+         sendImpl([result = std::move(result)](HttpSocket* self) mutable
+                  { return self->callback(std::move(result), nullptr); });
+      }
+      // What the request was answered from the callback of a block that
+      // did not become this node's head
+      void sendLost(Writer&) override
+      {
+         session->post(
+             [self = this->shared_from_this()]
+             {
+                self->nodeAnswer(
+                    R"({"outcome":"lost","error":"the block this was answered from did not become this node's head; nothing is confirmed. Push the same transaction again to learn what became of it."})");
+             });
+      }
+      // The call of the service returned and the request has no answer:
+      // a service holds it. If the server stops before the service
+      // answers, the node does.
+      void heldByService()
+      {
+         session->post(
+             [self = this->shared_from_this()]
+             {
+                if (self->replySent.load())
+                   return;
+                auto end = [weak = std::weak_ptr{self}]
+                {
+                   if (auto self = weak.lock())
+                      self->nodeAnswer(
+                          R"({"outcome":"wait_ended","error":"the node is stopping and ends this request with its outcome unknown; what it waited for may still happen. Ask again, or push the same transaction again, to learn what became of it."})");
+                };
+                if (self->session->stopping())
+                   end();
+                else
+                   self->session->end_held_request = std::move(end);
+             });
+      }
       // A reply whose body is part of a file in the node's file store
       // (HttpFileReply in Rpc.hpp). The headers come from the service; the
       // bytes go from the file to the connection without passing through a
@@ -709,6 +744,7 @@ namespace psibase::http
       {
          if (!session)
             return;
+         session->end_held_request = nullptr;
          session->pause_read = false;
          {
             auto  endTime = steady_clock::now();
@@ -1492,6 +1528,7 @@ namespace psibase::http
             // call to serve. Otherwise, the trace is reported with the response.
             if (!socket->replySent.load())
             {
+               socket->heldByService();
                auto trace = std::move(socket->trace);
                socket->trace.error.reset();
                auto  error  = trace.error;

@@ -1,5 +1,7 @@
 #include <psibase/Socket.hpp>
 
+#include <algorithm>
+
 #include <psibase/api.hpp>
 #include <psibase/nativeTables.hpp>
 
@@ -285,7 +287,11 @@ void Sockets::shutdown()
    std::unique_lock l{mutex};
    stopped         = true;
    auto tmpsockets = std::move(sockets);
+   // (the locks in it do nothing once this has stopped)
+   auto tmpheld = std::move(held);
+   held.clear();
    l.unlock();
+   tmpheld.clear();
    for (const auto& sock : tmpsockets)
    {
       if (sock)
@@ -317,8 +323,103 @@ std::int32_t Sockets::send(Writer&               writer,
          return wasi_errno_badf;
    }
 
+   // Said in the callback of a block that is not the head yet: kept
+   // until it is (holdForBlock)
+   {
+      std::unique_lock l{mutex};
+      if (holding && std::this_thread::get_id() == holdThread)
+      {
+         HeldSend item{.num    = holdBlock.first,
+                       .id     = holdBlock.second,
+                       .socket = p,
+                       .data   = std::vector<char>(buf.begin(), buf.end()),
+                       .flags  = flags};
+         l.unlock();
+         // The head of the run, looked up now: it is this block
+         if (head)
+            item.head = (*head)();
+         if (p->canAutoClose())
+         {
+            auto lock = lockClose(std::static_pointer_cast<AutoCloseSocket>(p));
+            // Its close has begun: nothing is written to it any more
+            if (!lock)
+               return 0;
+            item.lock = std::make_shared<CloseLock>(std::move(lock));
+         }
+         l.lock();
+         held.push_back(std::move(item));
+         return 0;
+      }
+   }
+
    p->sendAt(writer, buf, flags, head);
    return 0;
+}
+
+void Socket::sendLost(Writer&) {}
+
+void Sockets::holdForBlock(BlockNum num, const Checksum256& id)
+{
+   std::lock_guard l{mutex};
+   holding    = true;
+   holdThread = std::this_thread::get_id();
+   holdBlock  = {num, id};
+}
+
+void Sockets::endBlockHold()
+{
+   std::lock_guard l{mutex};
+   holding = false;
+}
+
+std::size_t Sockets::blockHoldSize()
+{
+   std::lock_guard l{mutex};
+   return held.size();
+}
+
+void Sockets::releaseBlockHold(Writer&                                     writer,
+                               BlockNum                                    headNum,
+                               const std::function<Checksum256(BlockNum)>& idAt)
+{
+   std::vector<HeldSend> ready;
+   {
+      std::lock_guard l{mutex};
+      if (held.empty())
+         return;
+      std::vector<HeldSend> stay;
+      for (auto& item : held)
+         (item.num > headNum ? stay : ready).push_back(std::move(item));
+      held = std::move(stay);
+   }
+   std::vector<std::pair<BlockNum, Checksum256>> ids;
+   std::vector<Socket*>                          told;
+   for (auto& item : ready)
+   {
+      auto pos = std::find_if(ids.begin(), ids.end(),
+                              [&](const auto& known) { return known.first == item.num; });
+      if (pos == ids.end())
+         pos = ids.insert(ids.end(), {item.num, idAt(item.num)});
+      // A socket that fails does not keep the others from being sent to
+      try
+      {
+         if (pos->second == item.id)
+         {
+            const HeadBlock head = [&] { return item.head; };
+            item.socket->sendAt(writer, item.data, item.flags, item.head ? &head : nullptr);
+         }
+         else if (std::find(told.begin(), told.end(), item.socket.get()) == told.end())
+         {
+            told.push_back(item.socket.get());
+            item.socket->sendLost(writer);
+         }
+      }
+      catch (...)
+      {
+      }
+      // The socket may be closed now
+      item.lock.reset();
+   }
 }
 void Sockets::add(Writer&                        writer,
                   const std::shared_ptr<Socket>& socket,
