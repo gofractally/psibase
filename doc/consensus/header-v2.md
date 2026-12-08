@@ -341,7 +341,11 @@ on and need not change. It now finds the header inside the row itself
 
 ## 8. Services: what does not work on a chain of this form
 
-Not changed here (the services under `packages/` are another agent's).
+Not changed here. The services under `packages/` are psibase-ea's, which
+makes every edit of this section in one commit that lands in the same push
+as the node change of both nodes; until then the tests of those services
+(Explorer's, for one, which names `trxMerkleRoot`) are red on the node
+branches, as expected.
 
 1. **`db`: `blockHeader` and `blockHeaders` fail on every block.**
    `Db.cpp` finds the header with `blockLogHeaderSlice`
