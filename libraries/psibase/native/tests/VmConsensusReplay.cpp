@@ -107,9 +107,10 @@ namespace
       check(source.header.blockNum == manifest.blockNum &&
                 source.transactions.size() == manifest.transactions,
             "replay block does not match its manifest");
-      for (auto& trx : source.transactions)
+      check(source.proofs.has_value(), "replay block has no proofs section");
+      for (size_t n = 0; n < source.transactions.size(); ++n)
       {
-         check(trx.subjectiveData.has_value(), "replay transaction has no recorded subjective data");
+         auto trx = source.signedTransaction(n);
          check(trx.proofs.size() == trx.transaction->claims().size(), "replay proof/claim count mismatch");
       }
 
@@ -153,8 +154,9 @@ namespace
       BlockContext block(system, shared.getHead(), writer, false);
       block.start(std::move(source));
       Checksum256 transactionDigest{}, proofDigest{};
-      for (auto& trx : block.current.transactions)
+      for (size_t n = 0; n < block.current.transactions.size(); ++n)
       {
+         auto trx           = block.current.signedTransaction(n);
          auto transactionId = sha256(trx.transaction.data(), trx.transaction.size());
          for (size_t i = 0; i < trx.proofs.size(); ++i)
          {
