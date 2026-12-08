@@ -28,6 +28,8 @@ interface api {
 
     /// Prompts the user to connect an account to the active app and logs them
     /// in with it.
+    ///
+    /// If the current user's session has expired, they are logged out first.
     connect-account: func() -> result<_, error>;
 }
 

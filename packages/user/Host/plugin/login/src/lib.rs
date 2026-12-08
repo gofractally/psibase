@@ -46,7 +46,8 @@ impl Api for HostLogin {
     }
 
     fn connect_account() -> Result<(), Error> {
-        get_assert_top_level_app("connect_account", &[])?;
+        let app = get_assert_top_level_app("connect_account", &[])?;
+        session::clear_expired(&app);
         Prompt::prompt("connect", None);
         Ok(())
     }

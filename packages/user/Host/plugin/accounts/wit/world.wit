@@ -4,10 +4,17 @@ interface api {
     use host:types/types.{error};
 
     /// Returns true if there is a user logged in to the currently active top-level application.
+    /// Like `get-current-user`, stays true after the session expires.
     is-logged-in: func() -> bool;
 
-    /// Gets the account name of the user logged into the active application.
-    /// May also return None if no user is logged in.
+    /// Gets the account name of the user logged into the active application,
+    /// or none if no user is logged in.
+    ///
+    /// This reports who the user is, not whether their session is valid; it stays
+    /// set after the session expires. Calls that need the session (queries and
+    /// transactions through host:http) fail with a session-expired error instead.
+    /// Same model as Auth0's SPA SDK: "Authentication is about who you are (id token),
+    /// not what you can do (access token)."
     get-current-user: func() -> option<string>;
 
     /// Retrieves the accounts connected to the active app.

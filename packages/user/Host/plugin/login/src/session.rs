@@ -25,6 +25,16 @@ pub(crate) fn login(user: &str, app: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Clears the current user of `app` if their session has expired.
+/// The cookie expires with the token, so it needs no clearing.
+pub(crate) fn clear_expired(app: &str) {
+    if let Some(user) = HostAccounts::get_current_user(app) {
+        if HostAuth::get_active_query_token(app, &user).is_none() {
+            HostAccounts::clear_current_user(app);
+        }
+    }
+}
+
 pub(crate) fn logout(app: &str) {
     if HostAccounts::get_current_user(app).is_some() {
         HostAuth::clear_cookie(app);
