@@ -118,7 +118,10 @@ fn a_proof_is_found_by_emitter_and_key(chain: psibase::Chain) -> Result<(), psib
     // has no field that could hold one.
     assert_eq!(merkle_core::unhex(&exact.block.header).unwrap(), psio::to_pssz(&proven.header));
     let fields = query(&chain, "__schema { types { name fields { name } } }").to_string();
-    for body in ["transactions", "actions", "signedTransaction", "subjectiveData", "proofs"] {
+    // (`proofs` is not in this list: it is the name of the query a carrier
+    // asks, relay.md's, which gives the proofs of events and checkpoints,
+    // nothing of a transaction's.)
+    for body in ["transactions", "actions", "signedTransaction", "subjectiveData"] {
         assert!(!fields.contains(body), "{body}");
     }
     assert_eq!(refused(&format!("proof(emitter: \"bob\", key: \"{key}\")")), "there is no event under this emitter and key");

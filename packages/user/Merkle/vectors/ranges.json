@@ -1,0 +1,206 @@
+{
+  "description": "Range trees (services/relay.md, 'One proof of finality for a range of blocks'). A full binary tree of `length` leaves; leaf i is the event root of block checkpoint - length + i, zero for every block not listed in eventRoots; node = sha256(01 || left || right); leaves are not hashed again. path: the siblings of one block's leaf, from the leaf up. rangeRootLeaf: the leaf the merkle service adds in the checkpoint block (key: the checkpoint number, four bytes little-endian; value: the range root; hash: sha256(00 || packed)).",
+  "ranges": [
+    {
+      "what": "P = 4, one event",
+      "length": 4,
+      "checkpoint": 8,
+      "eventRoots": [
+        {
+          "block": 5,
+          "root": "2594b6a92ebfb1c3312deb7d01c015fb95e9fbe9bd7bc6b527af07813ec7b910"
+        }
+      ],
+      "rangeRoot": "010d1508960a1aad6e1432a033fe81773f63125ebc35b3886695f054497d58f6",
+      "path": {
+        "block": 5,
+        "place": 1,
+        "siblings": [
+          "0000000000000000000000000000000000000000000000000000000000000000",
+          "ae0798d0ecaed2b778eddebf18f071a561c53658c05e76cedecc27cafbdbc577"
+        ]
+      },
+      "rangeRootLeaf": {
+        "emitter": "merkle",
+        "key": "08000000",
+        "value": "010d1508960a1aad6e1432a033fe81773f63125ebc35b3886695f054497d58f6",
+        "packed": "1000000000009c16968d4d0a100000001400000008000000010d1508960a1aad6e1432a033fe81773f63125ebc35b3886695f054497d58f6",
+        "hash": "2961d79fe451720f96104034c1a1df8edeed91d4fd7a03ab1290b1db0ecc4bb7"
+      }
+    },
+    {
+      "what": "P = 4, events in the first and last block",
+      "length": 4,
+      "checkpoint": 8,
+      "eventRoots": [
+        {
+          "block": 4,
+          "root": "fb5e512425fc9449316ec95969ebe71e2d576dbab833d61e2a5b9330fd70ee02"
+        },
+        {
+          "block": 7,
+          "root": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b"
+        }
+      ],
+      "rangeRoot": "1892fabb3a826ac548ab557c667aa1a7d7fe05114b28fa562a8c98c036bc90e5",
+      "path": {
+        "block": 7,
+        "place": 3,
+        "siblings": [
+          "0000000000000000000000000000000000000000000000000000000000000000",
+          "9765c77e08ca4ea1a9d0d21ef170d5eb108b2a2e8481923d4fac79db79ed5a93"
+        ]
+      },
+      "rangeRootLeaf": {
+        "emitter": "merkle",
+        "key": "08000000",
+        "value": "1892fabb3a826ac548ab557c667aa1a7d7fe05114b28fa562a8c98c036bc90e5",
+        "packed": "1000000000009c16968d4d0a1000000014000000080000001892fabb3a826ac548ab557c667aa1a7d7fe05114b28fa562a8c98c036bc90e5",
+        "hash": "c2c9454731dfb7857421c7bf2ea11bbd58ddf6c15509c14d929fed5c89cc9441"
+      }
+    },
+    {
+      "what": "P = 4, the first range of a chain: blocks 0 and 1 do not exist",
+      "length": 4,
+      "checkpoint": 4,
+      "eventRoots": [
+        {
+          "block": 2,
+          "root": "26b25d457597a7b0463f9620f666dd10aa2c4373a505967c7c8d70922a2d6ece"
+        },
+        {
+          "block": 3,
+          "root": "9d9f290527a6be626a8f5985b26e19b237b44872b03631811df4416fc1713178"
+        }
+      ],
+      "rangeRoot": "b04a613d866b9e7c70ab463e7c24975d32b7de9db97fa6bbad15c4fd63110a4b",
+      "path": {
+        "block": 2,
+        "place": 2,
+        "siblings": [
+          "9d9f290527a6be626a8f5985b26e19b237b44872b03631811df4416fc1713178",
+          "ae0798d0ecaed2b778eddebf18f071a561c53658c05e76cedecc27cafbdbc577"
+        ]
+      },
+      "rangeRootLeaf": {
+        "emitter": "merkle",
+        "key": "04000000",
+        "value": "b04a613d866b9e7c70ab463e7c24975d32b7de9db97fa6bbad15c4fd63110a4b",
+        "packed": "1000000000009c16968d4d0a100000001400000004000000b04a613d866b9e7c70ab463e7c24975d32b7de9db97fa6bbad15c4fd63110a4b",
+        "hash": "6eec1cc86f80bbb9b88919492dc8d2e105f35470b6eb4851a8111b080ac0fdfd"
+      }
+    },
+    {
+      "what": "P = 128, one event",
+      "length": 128,
+      "checkpoint": 256,
+      "eventRoots": [
+        {
+          "block": 200,
+          "root": "a77802d8305178be2db1ab04fdd5ca3b8c03ad5d45ca35132ff6a04c7faec115"
+        }
+      ],
+      "rangeRoot": "f3aa0a319b8ceeb37454f82f9dd87f9dc6faffa28686f8e799ed6a85294a2a24",
+      "path": {
+        "block": 200,
+        "place": 72,
+        "siblings": [
+          "0000000000000000000000000000000000000000000000000000000000000000",
+          "ae0798d0ecaed2b778eddebf18f071a561c53658c05e76cedecc27cafbdbc577",
+          "90534fe0aff6db9edb29eee74e78a386916a581c8e6465349493e1a6c87241e1",
+          "bea16162721bca4b6e1782cbdc695a471522157c6716f508db47c599195340f4",
+          "30765fef341bdfe749c391bf956a9f03d363941b2eb8f85ab16bb6eb0d3c4def",
+          "f1a0a71a6550c41bc8d4dac4f186b6d274a839f2f95ad9e3bb651d45810c5a1f",
+          "c6984907d2e534964351393bc85f04374065b63870cc859c68192def090c1017"
+        ]
+      },
+      "rangeRootLeaf": {
+        "emitter": "merkle",
+        "key": "00010000",
+        "value": "f3aa0a319b8ceeb37454f82f9dd87f9dc6faffa28686f8e799ed6a85294a2a24",
+        "packed": "1000000000009c16968d4d0a100000001400000000010000f3aa0a319b8ceeb37454f82f9dd87f9dc6faffa28686f8e799ed6a85294a2a24",
+        "hash": "36000a301578a3a1b9e02b2faf3c60ee6c160122deb0a790e05377bb7d95a9c0"
+      }
+    },
+    {
+      "what": "P = 128, events in the first and last block",
+      "length": 128,
+      "checkpoint": 256,
+      "eventRoots": [
+        {
+          "block": 128,
+          "root": "50c8ba3a6170f0a2fb6736ece8a603576ef6309a35e810911599bc6211b554a9"
+        },
+        {
+          "block": 255,
+          "root": "81ff65efc4487853bdb4625559e69ab44f19e0f5efbd6d5b2af5e3ab267c8e06"
+        }
+      ],
+      "rangeRoot": "abde86ccf3d5dd177a869805f7fa84abaaa7b15a8914835c0f272d7f1c38945d",
+      "path": {
+        "block": 128,
+        "place": 0,
+        "siblings": [
+          "0000000000000000000000000000000000000000000000000000000000000000",
+          "ae0798d0ecaed2b778eddebf18f071a561c53658c05e76cedecc27cafbdbc577",
+          "90534fe0aff6db9edb29eee74e78a386916a581c8e6465349493e1a6c87241e1",
+          "bea16162721bca4b6e1782cbdc695a471522157c6716f508db47c599195340f4",
+          "30765fef341bdfe749c391bf956a9f03d363941b2eb8f85ab16bb6eb0d3c4def",
+          "f1a0a71a6550c41bc8d4dac4f186b6d274a839f2f95ad9e3bb651d45810c5a1f",
+          "ebeb327110384f61a58c1d4c979427d06345bb6e0bc123321d7cc87a3375114a"
+        ]
+      },
+      "rangeRootLeaf": {
+        "emitter": "merkle",
+        "key": "00010000",
+        "value": "abde86ccf3d5dd177a869805f7fa84abaaa7b15a8914835c0f272d7f1c38945d",
+        "packed": "1000000000009c16968d4d0a100000001400000000010000abde86ccf3d5dd177a869805f7fa84abaaa7b15a8914835c0f272d7f1c38945d",
+        "hash": "68462bd40ddefc8a77eb5438a2a777e0fb73be0a528eba05ab569f4f5ef91b25"
+      }
+    },
+    {
+      "what": "P = 128, the first range of a chain",
+      "length": 128,
+      "checkpoint": 128,
+      "eventRoots": [
+        {
+          "block": 2,
+          "root": "26b25d457597a7b0463f9620f666dd10aa2c4373a505967c7c8d70922a2d6ece"
+        },
+        {
+          "block": 3,
+          "root": "9d9f290527a6be626a8f5985b26e19b237b44872b03631811df4416fc1713178"
+        },
+        {
+          "block": 64,
+          "root": "c31425b44a7ed682a3356bf6820141e1584a15c43b6d6793f552e5d4621586f7"
+        },
+        {
+          "block": 127,
+          "root": "8d12d9fcf1bb74eb413e34f28b96439b1260da900a2c70af2440c5c7dbb43c03"
+        }
+      ],
+      "rangeRoot": "59828d6778cbf13a2a94fb4eafbbf509527fce6165ba74b9472a7dbcefcaef00",
+      "path": {
+        "block": 127,
+        "place": 127,
+        "siblings": [
+          "0000000000000000000000000000000000000000000000000000000000000000",
+          "ae0798d0ecaed2b778eddebf18f071a561c53658c05e76cedecc27cafbdbc577",
+          "90534fe0aff6db9edb29eee74e78a386916a581c8e6465349493e1a6c87241e1",
+          "bea16162721bca4b6e1782cbdc695a471522157c6716f508db47c599195340f4",
+          "30765fef341bdfe749c391bf956a9f03d363941b2eb8f85ab16bb6eb0d3c4def",
+          "9c79a38c885c611dc04756397201b7f1c5ba4971e7c9b75c62da44463ed7eadb",
+          "fb96ae080b4ef003c3a646aa08781ea6cd08b4b6475dc02a77f637cbddd5213e"
+        ]
+      },
+      "rangeRootLeaf": {
+        "emitter": "merkle",
+        "key": "80000000",
+        "value": "59828d6778cbf13a2a94fb4eafbbf509527fce6165ba74b9472a7dbcefcaef00",
+        "packed": "1000000000009c16968d4d0a10000000140000008000000059828d6778cbf13a2a94fb4eafbbf509527fce6165ba74b9472a7dbcefcaef00",
+        "hash": "c1d7d1e09b5c45a108cfb5f7bf665dfa10645d972d92ef2671d432e23da63079"
+      }
+    }
+  ]
+}

@@ -10,7 +10,7 @@ publish.workspace = true
 
 [package.metadata.psibase]
 package-name = "Relay"
-services = ["relay", "verify-rly"]
+services = ["relay", "verify-relay"]
 
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"

@@ -19,7 +19,10 @@ pub const NOT_IMPLEMENTED: &str = "not implemented in psinode-rs yet";
 
 /// The options of the C++ `psinode` that `psinode-rs` acts on. Everything
 /// else that is given is reported.
-pub const IMPLEMENTED: [&str; 19] = [
+pub const IMPLEMENTED: [&str; 20] = [
+    // The node's light records (`psinode_native::fork_db`,
+    // `LIGHT-RECORDS.md`): how long a BlockConfirm is kept.
+    "confirm-retention",
     // Usage metering (`run.rs`, `psinode_native::usage_meter`).
     "usage-metering",
     "usage-trusted-proxy",
@@ -100,6 +103,9 @@ pub struct Settings {
     pub producer: psibase::AccountNumber,
     /// T23: `proof-timeout-ms`
     pub proof_timeout_ms: u64,
+    /// `confirm-retention`: how long a `BlockConfirm` that no producer
+    /// change rests on is kept; `None`: for good
+    pub confirm_retention: Option<std::time::Duration>,
     /// The options that were given and are not acted on, each as the text
     /// that follows [`NOT_IMPLEMENTED`] in the log
     pub not_implemented: Vec<String>,
@@ -176,6 +182,7 @@ impl Settings {
                 "health-span" | "health-recorder" if http => {}
                 // The HTTP server's TLS context (`tls` below).
                 "tls-cert" | "tls-key" if http => {}
+                "confirm-retention" => {}
                 _ if http && psinode_options::options::THREAD_OPTIONS.contains(&name) => {}
                 "listen" => {
                     for spec in &options.listen {
@@ -292,6 +299,8 @@ impl Settings {
             stop_at_block: options.rust.stop_at_block,
             producer: startup.config.host.producer,
             proof_timeout_ms: options.proof_timeout_ms,
+            confirm_retention: (options.rust.confirm_retention != 0)
+                .then(|| std::time::Duration::from_secs(options.rust.confirm_retention)),
             not_implemented,
         })
     }

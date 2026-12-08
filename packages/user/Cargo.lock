@@ -3702,6 +3702,7 @@ dependencies = [
  "psibase-user-workspace-hack",
  "psibase_service",
  "psio",
+ "relay-core",
  "serde",
  "serde_json",
 ]
@@ -3999,11 +4000,15 @@ dependencies = [
 name = "relay-core"
 version = "0.29.0"
 dependencies = [
+ "k256",
  "merkle-core",
  "psibase",
  "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
  "psio",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4014,6 +4019,31 @@ dependencies = [
  "r-relay",
  "relay",
  "verify-relay",
+]
+
+[[package]]
+name = "relay-test-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-user-workspace-hack",
+ "rly-echo",
+]
+
+[[package]]
+name = "relay-testing"
+version = "0.29.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "k256",
+ "merkle-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "relay",
+ "relay-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4084,6 +4114,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bd124222d17ad93a644ed9d011a40f4fb64aa54275c08cc216524a9ea82fb09f"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "rly-echo"
+version = "0.29.0"
+dependencies = [
+ "merkle-core",
+ "merkle-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "relay",
+ "relay-core",
+ "relay-pkg",
+ "relay-test-pkg",
+ "relay-testing",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

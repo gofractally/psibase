@@ -5,12 +5,13 @@
 //! this crate; `verify-relay` checks a claim proof against its claim with
 //! it; the carrier and the tests build claims and proofs with it.
 //!
-//! THE FIRST FORM OF THE PROOF (see `../INTERFACE.md`, "The first form").
-//! The types are relay.md's. Where the node does not yet supply what the
-//! page's proof needs, a member is carried with its degenerate value, and
-//! every such place is marked FIRST FORM below.
+//! The types are relay.md's ("A proof"). Where a member is another
+//! chain's header or consensus, it is declared here as bytes: the same
+//! bytes on the wire as the node's type in that place, read as carried and
+//! never encoded again (RL-R21).
 #![allow(non_snake_case)]
 
+use merkle_core::range::{range_fold, range_root_leaf_hash};
 use merkle_core::{leaf_hash, root_from_path, Leaf};
 use psibase::{AccountNumber, BlockNum, Checksum256};
 
@@ -55,7 +56,8 @@ pub struct Message {
 }
 
 /// THE KEY OF A MESSAGE'S MERKLE EVENT on the sending chain: the pssz
-/// bytes of (`toChain`, `seq`), 40 bytes. A carrier computes it from what
+/// bytes of (`toChain`, `seq`): 41 bytes, the byte 40 (the size of the
+/// record's fixed part), the chain id, and the number little-endian. A carrier computes it from what
 /// the receiving chain says (RL-R20).
 pub fn message_key(toChain: &ChainId, seq: u64) -> Vec<u8> {
     psio::to_pssz(&(*toChain, seq))
@@ -74,10 +76,6 @@ pub fn channel_id(chain: &ChainId, consensusState: &Checksum256) -> ChannelId {
 
 /// CLAIM: the range root of one checkpoint of a chain, reached from a
 /// known consensus (relay.md `CheckpointClaim`).
-///
-/// FIRST FORM: a range is ONE block. `checkpoint` is that block's number,
-/// `rangeRoot` is that block's event root (a range tree of one leaf is the
-/// leaf), `changes` is 0 and `toConsensus` equals `fromConsensus`.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct CheckpointClaim {
     pub chain: ChainId,
@@ -103,13 +101,54 @@ pub struct EventsClaim {
     pub leaves: Vec<Checksum256>,
 }
 
-/// WHAT A TRANSACTION'S CLAIM HOLDS: `Claim { service: verify-relay,
-/// rawData: pssz(RelayClaim) }`. relay.md has the two claim types and does
-/// not say how a claim tells which it is; this variant does.
+/// A verify service a chain's producers' keys name, and its code hash in
+/// that chain's consensus. A signature of that chain is checked by the
+/// local service of the same name, which must have the same code.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct Verifier {
+    pub service: AccountNumber,
+    pub codeHash: Checksum256,
+}
+
+/// CLAIM: these producers descend from this chain id: what a registration
+/// stands on (relay.md "Registering a chain": the first block names the
+/// first producers, and each change since is made final by the set before
+/// it).
+///
+/// NOT IN relay.md, which has `register` check the chain of changes from
+/// its arguments: `relay` reads claims only, so the chain of changes is a
+/// claim proof like the others, and this is its claim.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct DescentClaim {
+    pub chain: ChainId,
+    /// The consensusState in force after the changes, none pending.
+    pub consensus: Checksum256,
+    /// Producer changes since the first block.
+    pub changes: u32,
+    /// That consensus is crash-tolerant: a proof from it is the word of
+    /// any one of its producers.
+    pub anyOneProducer: bool,
+    /// The verify services its producers' keys name.
+    #[psio(max = 16)]
+    pub verifiers: Vec<Verifier>,
+}
+
+/// CLAIM PROOF for a [`DescentClaim`]: the header of the chain's first
+/// block, as bytes, and every change of producers since.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct DescentProof {
+    pub first: Vec<u8>,
+    #[psio(max = 255)]
+    pub changes: Vec<ProducerChange>,
+}
+
+/// WHAT A TRANSACTION'S CLAIM HOLDS: `Claim { service: verify-rly,
+/// rawData: pssz(RelayClaim) }`.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub enum RelayClaim {
     Checkpoint(CheckpointClaim),
     Events(EventsClaim),
+    Descent(DescentClaim),
 }
 
 impl RelayClaim {
@@ -127,14 +166,19 @@ impl RelayClaim {
     }
 }
 
-/// The place of one leaf (relay.md `EventPath`).
-///
-/// DIFFERS FROM relay.md by `count`: the tree a block's events form today
-/// (RFC 6962's shape) cannot be folded from a place and its siblings
-/// without the number of leaves, and the root does not commit to that
-/// number (events.md PB-E-O30, not decided). The count is not trusted: a
-/// wrong one makes the path fail. What a path shows is that the leaf is
-/// under the root, not where.
+/// WHAT A CLAIM PROOF HOLDS: the pssz bytes of this. Its kind must be the
+/// claim's kind.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub enum RelayProof {
+    Checkpoint(CheckpointProof),
+    Events(EventsProof),
+    Descent(DescentProof),
+}
+
+/// The place of one leaf in its block (relay.md `EventPath`). `count` is
+/// the number of leaves in the partition's tree: with `event` it fixes
+/// which levels have a sibling. It is not trusted: a wrong one makes the
+/// path fail. What a path shows is that the leaf is under the root.
 #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 #[pssz(max_dynamic_data = 65535)]
 pub struct EventPath {
@@ -142,79 +186,88 @@ pub struct EventPath {
     pub event: u16,
     /// Index thread. There is one today: 0.
     pub partition: u8,
+    /// How many leaves the partition's tree has in this block.
+    pub count: u32,
     /// Leaf to the partition's root.
     #[psio(max = 16)]
     pub siblings: Vec<Checksum256>,
-    /// How many leaves the partition's tree has in this block.
-    pub count: u32,
 }
 
-/// One change of producers (relay.md `ProducerChange`). FIRST FORM: none
-/// is followed; a proof that carries one is refused. The headers are bytes
-/// as carried.
+/// One producer's signature in a confirm (the node's `ProducerConfirm`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-pub struct ProducerChange {
-    pub started: Vec<u8>,
-    pub committed: Vec<u8>,
-    pub ended: Vec<u8>,
-    pub confirm: Finality,
-}
-
-/// One producer's signature (the node's `ProducerConfirm`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-pub struct ProducerSignature {
+pub struct ProducerConfirm {
     pub producer: AccountNumber,
     pub signature: Vec<u8>,
 }
 
-/// WHAT MAKES THE LAST HEADER OF A CHECKPOINT PROOF FINAL under the
-/// consensus the proof carries. It stands where relay.md has the node's
-/// `BlockConfirm`.
-///
-/// FIRST FORM: `blockSignature`, for a chain whose consensus is CFT
-/// (relay.md "Consensus of the sending chain", the CFT row): the signature
-/// of the last header's producer over that block, on a header whose
-/// `commitNum` is at or past the checkpoint. It shows that ONE producer of
-/// the consensus held says the checkpoint block is irreversible. `commits`
-/// is where a BFT quorum's commit signatures go; a proof for a BFT
-/// consensus is refused until the node supplies them for these blocks.
+/// One signature for many producers (the node's `AggregateConfirm`). Not
+/// accepted yet (RL-O15).
 #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-pub struct Finality {
-    pub blockSignature: Vec<u8>,
-    pub commits: Vec<ProducerSignature>,
+pub struct AggregateConfirm {
+    pub signers: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+/// THE PROOF THAT A BLOCK IS IRREVERSIBLE (the node's `BlockConfirm`,
+/// `libraries/net/include/psibase/bft.hpp`): the commits of a deciding
+/// share of the producers, and during a change of producers of the
+/// incoming set as well.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct BlockConfirm {
+    pub blockNum: BlockNum,
+    pub commits: Vec<ProducerConfirm>,
+    pub nextCommits: Option<Vec<ProducerConfirm>>,
+    pub aggregate: Option<AggregateConfirm>,
+    pub nextAggregate: Option<AggregateConfirm>,
+}
+
+/// What a producer signs to commit a block (the node's `CommitMessage`):
+/// the signature is over the SHA-256 of the byte 39 and these bytes.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
+pub struct CommitMessage {
+    pub block_id: Checksum256,
+    pub producer: AccountNumber,
+    pub signer: psibase::Claim,
+}
+
+/// The type byte of a commit message on the wire.
+pub const COMMIT_TYPE: u8 = 39;
+
+/// The hash a producer's commit signature is over.
+pub fn commit_signing_hash(block_id: &Checksum256, producer: AccountNumber, signer: &psibase::Claim) -> Checksum256 {
+    let mut bytes = vec![COMMIT_TYPE];
+    bytes.extend_from_slice(&psio::to_pssz(&CommitMessage { block_id: *block_id, producer, signer: signer.clone() }));
+    psibase::sha256(&bytes)
 }
 
 /// CLAIM PROOF for a [`CheckpointClaim`] (relay.md `CheckpointProof`).
-///
-/// A header is its bytes exactly as the sending chain's node holds them,
-/// packed without `authCode`: what the block id is the hash of. It is
-/// hashed as carried and never encoded again (RL-R21).
-///
-/// FIRST FORM: `changes` is empty; `consensus` is the pssz bytes of the
-/// sending chain's `JointConsensus`, with no change pending; `headers` run
-/// from the checkpoint block to the signed header; `confirm` is that
-/// header's producer's signature; `partitionRoots` and `path` (the place
-/// of the range-root leaf) are empty, the range root being the checkpoint
-/// block's event root itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct CheckpointProof {
+    /// Since the claim's `fromConsensus`.
     pub changes: Vec<ProducerChange>,
-    /// Must hash to the claim's `toConsensus`.
+    /// The pssz bytes of the sending chain's `JointConsensus`. Must hash
+    /// to the claim's `toConsensus`.
     pub consensus: Vec<u8>,
-    /// Checkpoint block to its finality point.
+    /// Checkpoint block to its finality point: each header's bytes, packed
+    /// without `authCode`.
     #[psio(max = 255)]
     pub headers: Vec<Vec<u8>>,
     /// For the last header.
-    pub confirm: Finality,
+    pub confirm: BlockConfirm,
+    /// Of the checkpoint block.
     #[psio(max = 255)]
     pub partitionRoots: Vec<Checksum256>,
+    /// Of the range-root leaf.
     pub path: EventPath,
+    /// The pssz bytes of the `JointConsensus` the claim starts from, which
+    /// must hash to its `fromConsensus`. Absent when the proof follows no
+    /// change: a change is checked against the producers before it, and a
+    /// claim holds only their hash.
+    pub from: Option<Vec<u8>>,
 }
 
 /// CLAIM PROOF for an [`EventsClaim`] (relay.md `EventsProof`).
-///
-/// FIRST FORM: `block` is the claim's `checkpoint`, `siblings` is empty
-/// and there is one partition root, which is the range root.
 #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct EventsProof {
     /// The events' block.
@@ -230,15 +283,33 @@ pub struct EventsProof {
     pub paths: Vec<EventPath>,
 }
 
+/// THE EVENT ROOT A HEADER CARRIES for these partition roots. There is
+/// one partition today, and the header's event root is its root as it is.
+/// When there are more, how they hash to the event root is this function.
+pub fn event_root(partition_roots: &[Checksum256]) -> Option<Checksum256> {
+    match partition_roots {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
+/// The root a leaf folds up to in its partition's tree. `None` when the
+/// path does not fit the place.
+pub fn partition_root_of(leaf: Checksum256, path: &EventPath) -> Option<Checksum256> {
+    let folded = root_from_path(leaf, path.event as u64, path.count as u64, &path.siblings)?;
+    Some(merkle_core::partition_root(path.count as u64, folded))
+}
+
 /// THE MEMBERS OF ANOTHER CHAIN'S HEADER THAT ARE READ, from its bytes as
 /// carried (relay.md: `previous`, the block number, `commitNum`,
-/// `consensusState`, the event root; and here the producer, whose
-/// signature is checked). Nothing else is read; whatever else the bytes
-/// hold is hashed with the rest.
+/// `consensusState`, the event root). Nothing else is read here; whatever
+/// else the bytes hold is hashed with the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderRead {
     pub previous: Checksum256,
     pub blockNum: BlockNum,
+    /// Read only where a block signature is checked: a change out of a
+    /// crash-tolerant set.
     pub producer: AccountNumber,
     pub commitNum: BlockNum,
     pub consensusState: Checksum256,
@@ -276,15 +347,9 @@ pub fn read_header(bytes: &[u8]) -> Option<HeaderRead> {
         producer: AccountNumber::new(u64::from_le_bytes(bytes[48..56].try_into().unwrap())),
         commitNum: u32::from_le_bytes(bytes[60..64].try_into().unwrap()),
         consensusState: word32(bytes, 64),
-        eventMerkleRoot: word32(bytes, 132),
+        eventMerkleRoot: word32(bytes, 128),
         id,
     })
-}
-
-/// What a block's producer signs: `00 ce a8 'B'` and the block id; the
-/// signature is over the SHA-256 of these 36 bytes.
-pub fn block_signing_hash(id: &Checksum256) -> Checksum256 {
-    psibase::sha256(psibase::BlockSignatureInfo::new(id).as_ref())
 }
 
 /// ONE SIGNATURE TO CHECK: by the local verify service `claim.service`,
@@ -296,32 +361,141 @@ pub struct SignatureCheck {
     pub signature: Vec<u8>,
 }
 
-/// CHECKS A CHECKPOINT PROOF AGAINST ITS CLAIM, all but the signature,
-/// which it returns for the caller to check with the verify service the
-/// key names. `Err` says why not, in words for a person.
+/// The most commit signatures one claim proof may ask to be checked: a
+/// proof is checked within the node's time limit for one proof.
+pub const MAX_SIGNATURES: usize = 256;
+
+/// How many of `n` BFT producers must commit: more than two thirds.
+pub fn bft_threshold(n: usize) -> usize {
+    n * 2 / 3 + 1
+}
+
+/// How many of `n` crash-tolerant producers must agree: more than half.
+pub fn cft_threshold(n: usize) -> usize {
+    n / 2 + 1
+}
+
+/// The commits of one set of producers for a block, as signatures to
+/// check: a deciding share of the set, each named once, in ascending
+/// order of account number, each with its own key and a verify service
+/// the consensus names. `incoming`: the set is the one taking office in a
+/// change, which may be crash-tolerant; the set in office must be BFT.
+fn commits_of(consensus: &psibase::Consensus, incoming: bool, block_id: &Checksum256, commits: &[ProducerConfirm], out: &mut Vec<SignatureCheck>) -> Result<(), &'static str> {
+    let (producers, threshold) = match &consensus.data {
+        psibase::ConsensusData::BftConsensus(bft) => (&bft.producers, bft_threshold(bft.producers.len())),
+        psibase::ConsensusData::CftConsensus(cft) if incoming => (&cft.producers, cft_threshold(cft.producers.len())),
+        psibase::ConsensusData::CftConsensus(_) => return Err("the chain is crash-tolerant: it gives no proof that a block is irreversible"),
+    };
+    if consensus.aggregateFinality.is_some() {
+        return Err("a chain that proves finality with one aggregated signature is not accepted yet");
+    }
+    if commits.len() < threshold {
+        return Err("the confirm has not the commits of a deciding share of the producers");
+    }
+    let mut last: Option<AccountNumber> = None;
+    for commit in commits {
+        if last.is_some_and(|last| last.value >= commit.producer.value) {
+            return Err("the confirm's commits are not in order of producer, each once");
+        }
+        last = Some(commit.producer);
+        let producer = producers.iter().find(|producer| producer.name == commit.producer).ok_or("a commit is by an account that is not a producer of the consensus")?;
+        // The key the node checks a commit with: the producer's `auth`.
+        let key = &producer.auth;
+        if key.service == AccountNumber::default() {
+            return Err("a producer of the chain has no key: its commits are not signed");
+        }
+        if !consensus.services.iter().any(|service| service.codeNum == key.service) {
+            return Err("a producer's key names a verify service the consensus does not");
+        }
+        out.push(SignatureCheck { hash: commit_signing_hash(block_id, producer.name, key), claim: key.clone(), signature: commit.signature.clone() });
+    }
+    Ok(())
+}
+
+/// A CONFIRM AGAINST A BLOCK ID UNDER A CONSENSUS, as the signatures to
+/// check. During a change of producers both sets must have committed.
+pub fn check_confirm(consensus: &psibase::JointConsensus, block: &HeaderRead, confirm: &BlockConfirm) -> Result<Vec<SignatureCheck>, &'static str> {
+    if confirm.blockNum != block.blockNum {
+        return Err("the confirm is for another block than the last header");
+    }
+    if confirm.aggregate.is_some() || confirm.nextAggregate.is_some() {
+        return Err("a chain that proves finality with one aggregated signature is not accepted yet");
+    }
+    let mut checks = Vec::new();
+    commits_of(&consensus.current, false, &block.id, &confirm.commits, &mut checks)?;
+    match (&consensus.next, &confirm.nextCommits) {
+        (Some(next), Some(commits)) => commits_of(&next.consensus, true, &block.id, commits, &mut checks)?,
+        (Some(_), None) => return Err("during a change of producers the incoming set must have committed as well"),
+        (None, Some(_)) => return Err("the confirm has commits of an incoming set, and no change of producers is under way"),
+        (None, None) => {}
+    }
+    if checks.len() > MAX_SIGNATURES {
+        return Err("the proof asks for more signatures to be checked than one proof may");
+    }
+    Ok(checks)
+}
+
+/// Reads a consensus from its bytes and gives its hash: the
+/// `consensusState` a header names.
+pub fn read_consensus(bytes: &[u8]) -> Result<(Checksum256, psibase::JointConsensus), &'static str> {
+    let consensus: psibase::JointConsensus = psio::from_pssz(bytes).map_err(|_| "the consensus given does not unpack")?;
+    if consensus.current.data.producers().is_empty() {
+        return Err("the consensus given names no producer");
+    }
+    Ok((psibase::sha256(bytes), consensus))
+}
+
+/// CHECKS A CHECKPOINT PROOF AGAINST ITS CLAIM (relay.md, the table
+/// "`verify-relay` checks, for a `CheckpointClaim`"), all but the
+/// signatures, which it returns for the caller to check, each with the
+/// verify service its key names. `Err` says why not, in words for a
+/// person.
 ///
-/// What holds when this returns `Ok` and the signature verifies: a
-/// producer of the consensus that hashes to `claim.toConsensus` signed a
-/// block that descends from block `claim.checkpoint` through the headers
-/// given and whose `commitNum` is at or past it, every one of those
-/// headers names that consensus, and `claim.rangeRoot` is the event root
-/// of block `claim.checkpoint`.
-pub fn check_checkpoint(claim: &CheckpointClaim, proof: &CheckpointProof) -> Result<SignatureCheck, &'static str> {
-    // FIRST FORM: no change of producers is followed.
-    if claim.changes != 0 || !proof.changes.is_empty() {
-        return Err("a proof that follows a change of producers is not accepted yet");
+/// What holds when this returns `Ok` and every signature verifies: from
+/// the consensus `claim.fromConsensus`, by `claim.changes` changes of
+/// producers each made final by the set before it, the chain reached the
+/// consensus `claim.toConsensus`; a deciding share of that consensus's
+/// producers committed a block that descends from block
+/// `claim.checkpoint` through the headers given; and the leaf (emitter
+/// `merkle`, key `claim.checkpoint`, value `claim.rangeRoot`) is under
+/// the event root of block `claim.checkpoint`.
+pub fn check_checkpoint(claim: &CheckpointClaim, proof: &CheckpointProof) -> Result<Vec<SignatureCheck>, &'static str> {
+    let mut checks = Vec::new();
+
+    // The producer changes, in order, from fromConsensus.
+    if proof.changes.len() != claim.changes as usize {
+        return Err("the proof has not the number of producer changes the claim names");
     }
-    if claim.fromConsensus != claim.toConsensus {
-        return Err("a proof that follows no change of producers must end at the consensus it starts from");
+    let mut held = claim.fromConsensus;
+    if proof.changes.is_empty() != proof.from.is_none() {
+        return Err("the proof carries the consensus it starts from when it follows a change, and only then");
     }
-    if psibase::sha256(&proof.consensus) != claim.toConsensus {
+    if let Some(from) = &proof.from {
+        let (state, from) = read_consensus(from)?;
+        if state != claim.fromConsensus || from.next.is_some() {
+            return Err("the consensus the proof starts from is not the one the claim names");
+        }
+        let mut current = from.current;
+        for change in &proof.changes {
+            current = check_change(&current, change, &mut checks)?;
+        }
+        held = settled(&current);
+    }
+    // The consensus is what the last change left in force. It hashes to
+    // what the last header names; with no change pending in it, to
+    // toConsensus. (A checkpoint that falls during a change of producers
+    // is confirmed by both sets, and the consensus held stays the one
+    // before the change until the change itself is posted.)
+    if held != claim.toConsensus {
+        return Err("the producer changes do not lead to the consensus the claim names");
+    }
+    let (state, consensus) = read_consensus(&proof.consensus)?;
+    if settled(&consensus.current) != claim.toConsensus {
         return Err("the consensus given is not the one the claim names");
     }
-    let consensus: psibase::JointConsensus = psio::from_pssz(&proof.consensus).map_err(|_| "the consensus given does not unpack")?;
-    if consensus.next.is_some() {
-        return Err("a proof made during a change of producers is not accepted yet");
-    }
 
+    // The headers: each names the one before; the first is the checkpoint
+    // block.
     if proof.headers.is_empty() {
         return Err("the proof has no header");
     }
@@ -338,84 +512,69 @@ pub fn check_checkpoint(claim: &CheckpointClaim, proof: &CheckpointProof) -> Res
             return Err("the proof's headers are not a chain: one does not name the one before");
         }
     }
-    for header in &headers {
-        if header.consensusState != claim.toConsensus {
-            return Err("a header of the proof names another consensus than the one held: a change of producers is not followed yet");
-        }
+    // The confirm, against the id of the last header, under that
+    // consensus: the one the last header itself names.
+    let last = headers.last().unwrap();
+    if last.consensusState != state {
+        return Err("the last header names another consensus than the one given");
     }
-    // FIRST FORM: the range is this one block, so its root is the block's
-    // event root, and there is no range-root leaf to place.
-    if !proof.partitionRoots.is_empty() || proof.path != EventPath::default() {
-        return Err("the first form of the proof has no range-root leaf");
-    }
-    if first.eventMerkleRoot != claim.rangeRoot {
-        return Err("the range root claimed is not the event root of the checkpoint block");
-    }
-    if claim.rangeRoot == [0u8; 32] {
-        return Err("the checkpoint block has no merkle event");
+    checks.extend(check_confirm(&consensus, last, &proof.confirm)?);
+    if checks.len() > MAX_SIGNATURES {
+        return Err("the proof asks for more signatures to be checked than one proof may");
     }
 
-    let last = headers.last().unwrap();
-    match &consensus.current.data {
-        psibase::ConsensusData::CftConsensus(cft) => {
-            // relay.md's CFT row: one producer's signature on a header
-            // whose commitNum is at or past the block.
-            if last.commitNum < claim.checkpoint {
-                return Err("the signed header does not say the checkpoint block is irreversible");
-            }
-            if !proof.confirm.commits.is_empty() {
-                return Err("a crash-tolerant chain's proof is one block signature");
-            }
-            let producer = cft.producers.iter().find(|producer| producer.name == last.producer).ok_or("the signed header's producer is not a producer of the consensus held")?;
-            if !consensus.current.services.iter().any(|service| service.codeNum == producer.auth.service) {
-                return Err("the producer's key names a verify service the consensus does not");
-            }
-            Ok(SignatureCheck { hash: block_signing_hash(&last.id), claim: producer.auth.clone(), signature: proof.confirm.blockSignature.clone() })
-        }
-        psibase::ConsensusData::BftConsensus(_) => Err("a proof for a BFT chain is not accepted yet: the node does not supply the commit signatures for these blocks"),
+    // The range root: the leaf with emitter merkle, key checkpoint and
+    // value rangeRoot is under the event root of the first header.
+    let leaf = range_root_leaf_hash(claim.checkpoint, &claim.rangeRoot);
+    if proof.path.partition != 0 || proof.partitionRoots.len() != 1 {
+        return Err("there is one partition: 0");
     }
+    if partition_root_of(leaf, &proof.path) != Some(proof.partitionRoots[0]) {
+        return Err("the range-root leaf is not under its partition's root by its path");
+    }
+    if event_root(&proof.partitionRoots) != Some(first.eventMerkleRoot) || first.eventMerkleRoot == [0u8; 32] {
+        return Err("the range-root leaf is not under the event root of the checkpoint block");
+    }
+    Ok(checks)
 }
 
-/// CHECKS AN EVENTS PROOF AGAINST ITS CLAIM. Hashes only.
+/// CHECKS AN EVENTS PROOF AGAINST ITS CLAIM (relay.md, the table
+/// "`verify-relay` checks, for an `EventsClaim`"). Hashes only.
 ///
 /// What holds when this returns `Ok`: every hash of `claim.leaves` is a
-/// leaf under `claim.rangeRoot`.
+/// leaf of a block's event tree whose root is a leaf of the range tree
+/// with root `claim.rangeRoot`.
 pub fn check_events(claim: &EventsClaim, proof: &EventsProof) -> Result<(), &'static str> {
-    // FIRST FORM: the events' block is the checkpoint block, and its one
-    // partition's root is the range root.
-    if proof.block != claim.checkpoint || !proof.siblings.is_empty() {
-        return Err("the first form of the proof has the events in the checkpoint block");
-    }
-    if proof.partitionRoots.len() != 1 || proof.partitionRoots[0] != claim.rangeRoot {
-        return Err("the block's one partition root is not the range root claimed");
-    }
     if claim.leaves.is_empty() {
         return Err("the claim names no leaf");
     }
     if claim.leaves.len() != proof.paths.len() {
         return Err("the proof has not one path for each leaf claimed");
     }
+    // Each leaf, by its path, is under its partition's root.
     for (leaf, path) in claim.leaves.iter().zip(&proof.paths) {
-        if path.partition != 0 {
-            return Err("there is one partition: 0");
+        let root = proof.partitionRoots.get(path.partition as usize).ok_or("a path names a partition the block has not")?;
+        if partition_root_of(*leaf, path) != Some(*root) {
+            return Err("a leaf claimed is not under its partition's root by its path");
         }
-        if root_from_path(*leaf, path.event as u64, path.count as u64, &path.siblings) != Some(claim.rangeRoot) {
-            return Err("a leaf claimed is not under the range root by its path");
-        }
+    }
+    // The partitions' roots hash to an event root.
+    let root = event_root(&proof.partitionRoots).ok_or("there is one partition: 0")?;
+    // That event root, by siblings, is the leaf for `block` in the range
+    // tree whose root is rangeRoot; `block` is in the range that ends
+    // before `checkpoint`. A range is 2^siblings blocks.
+    if proof.siblings.is_empty() || proof.siblings.len() > 16 {
+        return Err("a range is 2 to 65536 blocks");
+    }
+    let length = 1u64 << proof.siblings.len();
+    let (block, checkpoint) = (proof.block as u64, claim.checkpoint as u64);
+    if checkpoint % length != 0 || checkpoint < length || block >= checkpoint || block < checkpoint - length {
+        return Err("the events' block is not in the range that ends before the checkpoint");
+    }
+    if range_fold(root, block - (checkpoint - length), &proof.siblings) != Some(claim.rangeRoot) {
+        return Err("the block's event root is not under the range root by its path");
     }
     Ok(())
-}
-
-/// WHAT `relay` MUST BE GIVEN TO REGISTER A CHAIN in the first form: the
-/// pssz bytes of its `JointConsensus`. What it stores is their hash.
-/// Returns the consensusState and whether the chain is one that trusts
-/// any one producer (CFT).
-pub fn read_consensus(bytes: &[u8]) -> Result<(Checksum256, psibase::JointConsensus), &'static str> {
-    let consensus: psibase::JointConsensus = psio::from_pssz(bytes).map_err(|_| "the consensus given does not unpack")?;
-    if consensus.current.data.producers().is_empty() {
-        return Err("the consensus given names no producer");
-    }
-    Ok((psibase::sha256(bytes), consensus))
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -428,6 +587,63 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
 
 pub fn unhex32(text: &str) -> Option<Checksum256> {
     unhex(text)?.try_into().ok()
+}
+
+/// WHAT A RECEIVING SERVICE IMPLEMENTS: an action of this name and these
+/// arguments. There is no trait; `relay` calls it on the service a message
+/// names.
+#[psibase::service(name = "relay-recv", actions = "ReceiverActions", wrapper = "Receiver", structs = "receiver_structs", dispatch = false, pub_constant = false)]
+#[allow(non_snake_case, unused_variables)]
+pub mod receiver {
+    use psibase::AccountNumber;
+    use crate::{ChainId, ChannelId};
+
+    /// A proven message. `channel` is the channel it was proven on;
+    /// `payload` is the bytes as sent, which the receiver validates as its
+    /// own type. The receiver MUST check that its caller (`get_sender()`)
+    /// is `relay`, that `channel` is the one channel of `fromChain` it
+    /// accepts, and that `fromService` is one it accepts. If this fails,
+    /// the delivery is undone and can be made again.
+    #[action]
+    fn onMessage(channel: ChannelId, fromChain: ChainId, fromService: AccountNumber, payload: Vec<u8>) {
+        unimplemented!()
+    }
+}
+
+
+mod change;
+pub use change::{block_signing_hash, check_change, check_first_block, key_services, settled, ChangeFinality, ProducerChange};
+
+/// CHECKS A DESCENT PROOF AGAINST ITS CLAIM, all but the signatures,
+/// which it returns.
+///
+/// What holds when this returns `Ok` and every signature verifies: the
+/// chain whose first block has the id `claim.chain` named its first
+/// producers in that block, and by `claim.changes` changes, each proven
+/// by the set before it, reached the consensus `claim.consensus`.
+pub fn check_descent(claim: &DescentClaim, proof: &DescentProof) -> Result<Vec<SignatureCheck>, &'static str> {
+    let mut checks = Vec::new();
+    if proof.changes.len() != claim.changes as usize {
+        return Err("the proof has not the number of producer changes the claim names");
+    }
+    let mut current = check_first_block(&claim.chain, &proof.first)?;
+    for change in &proof.changes {
+        current = check_change(&current, change, &mut checks)?;
+    }
+    if settled(&current) != claim.consensus {
+        return Err("the producer changes do not lead to the consensus the claim names");
+    }
+    if claim.anyOneProducer != matches!(current.data, psibase::ConsensusData::CftConsensus(_)) {
+        return Err("the claim does not say what kind of consensus the chain has");
+    }
+    let services: Vec<Verifier> = key_services(&current)?.into_iter().map(|(service, codeHash)| Verifier { service, codeHash }).collect();
+    if services != claim.verifiers {
+        return Err("the claim does not name the verify services the producers' keys use");
+    }
+    if checks.len() > MAX_SIGNATURES {
+        return Err("the proof asks for more signatures to be checked than one proof may");
+    }
+    Ok(checks)
 }
 
 #[cfg(test)]

@@ -26,3 +26,4 @@ psibase_service.workspace = true
 psibase_macros.workspace = true
 serde.workspace = true
 psibase-user-workspace-hack.workspace = true
+

@@ -290,6 +290,7 @@ pub fn verify(receipt: &Receipt) -> Result<Proven, Invalid> {
 }
 
 pub mod index;
+pub mod range;
 
 #[cfg(test)]
 mod tests;

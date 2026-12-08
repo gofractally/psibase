@@ -646,7 +646,8 @@ pub fn rust_only_options() -> OptionsDescription {
 }
 
 /// The names of [`thread_options`], in order of name.
-pub const THREAD_OPTIONS: [&str; 7] = [
+pub const THREAD_OPTIONS: [&str; 8] = [
+    "confirm-retention",
     "connection-idle-buffer",
     "connection-recv-buffer",
     "connection-send-buffer",
@@ -669,6 +670,14 @@ pub fn thread_options() -> OptionsDescription {
         o.exact_only = true;
         d.add(o);
     };
+    // Not a thread option: the one other option of psinode-rs only that
+    // the config file has too, and it is read, kept and hidden from the
+    // services the same way (`LIGHT-RECORDS.md`).
+    add(
+        "confirm-retention",
+        with_default(value("seconds", validate_u64), "2592000", "2592000"),
+        "How long the node keeps the BlockConfirm of an irreversible block for services to read (database blockConfirm), by block time. The confirm a change of producers rests on is kept for good. 0: every confirm is kept for good",
+    );
     add(
         "query-threads",
         with_default(value("num", validate_u32), "2", "2"),
@@ -873,6 +882,9 @@ pub struct RustOnly {
     pub artifacts: Option<String>,
     pub reconnect_seconds: u64,
     pub stop_at_block: Option<u32>,
+    /// `confirm-retention`, seconds; 0: for good. Command line and config
+    /// file.
+    pub confirm_retention: u64,
     /// [`thread_options`]
     pub threads: ThreadOptions,
 }
@@ -912,6 +924,7 @@ impl Default for RustOnly {
             artifacts: None,
             reconnect_seconds: 30,
             stop_at_block: None,
+            confirm_retention: 30 * 24 * 60 * 60,
             threads: ThreadOptions::default(),
         }
     }
@@ -1175,6 +1188,7 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             "reconnect-seconds" => out.rust.reconnect_seconds = cast(name, 64),
             "status-interval" => out.rust.status_interval = cast(name, 64),
             "stop-at-block" => out.rust.stop_at_block = Some(cast(name, 32) as u32),
+            "confirm-retention" => out.rust.confirm_retention = cast(name, 64),
             "query-threads" => out.rust.threads.query_threads = cast(name, 32) as u32,
             "query-inline-budget" => out.rust.threads.query_inline_budget_us = cast(name, 64),
             "query-queue-size" => out.rust.threads.query_queue_size = cast(name, 32) as u32,
@@ -1724,6 +1738,16 @@ mod tests {
         assert_eq!(o.rust.threads.query_inline_budget_us, 900);
         assert_eq!(o.rust.threads.connection_recv_buffer, 2048);
         assert_eq!(o.rust.threads.query_queue_size, 64);
+        // confirm-retention: the default, the command line, the config file
+        assert_eq!(read(&["db"]).unwrap().rust.confirm_retention, 2_592_000);
+        assert_eq!(read(&["db", "--confirm-retention", "0"]).unwrap().rust.confirm_retention, 0);
+        std::fs::write(dir.join("dbt").join("config"), "confirm-retention = 86400\n").unwrap();
+        assert_eq!(read(&["dbt"]).unwrap().rust.confirm_retention, 86400);
+        assert_eq!(read(&["dbt", "--confirm-retention=60"]).unwrap().rust.confirm_retention, 60);
+        assert_eq!(
+            read(&["db", "--confirm-retention", "long"]).err().unwrap(),
+            "the argument ('long') for option '--confirm-retention' is invalid"
+        );
         // A key the services never see (x-admin stops a node on a key it
         // does not know): not among the service options
         assert!(o.service.config.keys().all(|name| !THREAD_OPTIONS.iter().any(|t| name == t)));

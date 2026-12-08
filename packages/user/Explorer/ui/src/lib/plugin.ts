@@ -51,12 +51,6 @@ class BlockLog extends PluginInterface {
         return this._call<[blockNum: number], string | undefined>("getBlock");
     }
 
-    get getBlockSummary() {
-        return this._call<[blockNum: number], string | undefined>(
-            "getBlockSummary",
-        );
-    }
-
     get getBlockHeader() {
         return this._call<[blockNum: number], BlockHeader | undefined>(
             "getBlockHeader",
@@ -67,11 +61,29 @@ class BlockLog extends PluginInterface {
         return this._call<[], BlockHeader | undefined>("getHead");
     }
 
-    get findTransaction() {
+    get getConsensusChanges() {
         return this._call<
-            [id: string, maxBlocks: number | undefined],
-            string | undefined
-        >("findTransaction");
+            [before: number | undefined, maxBlocks: number | undefined],
+            string
+        >("getConsensusChanges");
+    }
+
+    get getTimeGaps() {
+        return this._call<
+            [before: number | undefined, maxBlocks: number | undefined],
+            string
+        >("getTimeGaps");
+    }
+
+    get getMerkleEventBlocks() {
+        return this._call<
+            [before: number | undefined, maxBlocks: number | undefined],
+            string
+        >("getMerkleEventBlocks");
+    }
+
+    get merkleServiceInstalled() {
+        return this._call<[], boolean>("merkleServiceInstalled");
     }
 }
 

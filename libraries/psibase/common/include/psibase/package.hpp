@@ -5,6 +5,7 @@
 #include <psibase/AccountNumber.hpp>
 #include <psibase/block.hpp>
 #include <psibase/crypto.hpp>
+#include <psibase/siteFiles.hpp>
 #include <psibase/zip.hpp>
 #include <psio/reflect.hpp>
 #include <services/user/Packages.hpp>
@@ -70,6 +71,17 @@ namespace psibase
       void installCode(std::vector<Action>& actions);
       void setSchema(std::vector<Action>& actions);
       void storeData(std::vector<Action>& actions);
+      // Whether the package keeps a site in Files (`site-store = "files"`):
+      // its pages are under site/<account>/ in the archive.
+      bool hasSite() const;
+      // The package's sites as they will be stored in Files, one for each
+      // account that has one.
+      std::vector<site_files::SitePlan> sitePlans();
+      // The actions that put the package's sites in Files on a chain that
+      // is being booted: everything, in order, sent by the app's account,
+      // ending with setPath("/site", id). The `ipfs` service must be
+      // installed by then.
+      void storeSite(std::vector<Action>& actions);
       void regServer(std::vector<Action>& actions);
       void postinstall(std::vector<Action>& actions, std::span<const PackagedService> packages);
       void commitInstall(std::vector<Action>& actions, AccountNumber sender);
@@ -83,6 +95,7 @@ namespace psibase
       Checksum256                                                          sha256;
       std::vector<std::tuple<AccountNumber, zip::FileHeader, ServiceInfo>> services;
       std::vector<std::pair<AccountNumber, zip::FileHeader>>               data;
+      std::vector<std::pair<AccountNumber, zip::FileHeader>>               site;
       std::optional<zip::FileHeader>                                       postinstallScript;
    };
 

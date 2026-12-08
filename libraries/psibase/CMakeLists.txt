@@ -24,6 +24,7 @@ function(add suffix)
         common/src/jwt.cpp
         common/src/serviceEntry.cpp
         common/src/package.cpp
+        common/src/siteFiles.cpp
         common/src/semver.cpp
         common/src/zip.cpp
         common/src/fileUtil.cpp
