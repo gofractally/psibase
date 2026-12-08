@@ -917,6 +917,7 @@ mod service {
         // Emit the state of the resources every 10 blocks
         if block_num % 10 == 0 {
             let surge_ppm = disk::network_surge_ppm(surge.multiplier);
+            let pool_bytes = DiskPool::get().bytes;
             Wrapper::emit().history().block_summary(
                 block_num,
                 crate::db::current_time_sec(),
@@ -926,8 +927,8 @@ mod service {
                 cpu.price(),
                 net.price(),
                 pricing.used(),
-                // (With the pool of freed bytes: allocated and not stored.)
-                pricing.reserved,
+                pricing.reserved.saturating_sub(pool_bytes),
+                pool_bytes,
                 pricing.unpaid.min(pricing.used()),
                 pricing.max_capacity,
                 spot,
@@ -1143,6 +1144,7 @@ mod service {
         net_price: u64,
         disk_used: u64,
         disk_reserved: u64,
+        disk_pool: u64,
         disk_unpaid: u64,
         disk_capacity: u64,
         spot_price: u64,
