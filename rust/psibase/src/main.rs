@@ -1644,10 +1644,52 @@ async fn publish(args: &PublishArgs) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
+/// For a package that keeps a site in Files: asks the chain which of the
+/// site's chunks, file trees and folders it has, so that only the rest is
+/// uploaded, and says what that comes to.
+async fn ask_stored<T: Read + Seek>(
+    base_url: &reqwest::Url,
+    client: &mut reqwest::Client,
+    package: &mut PackagedService<T>,
+    files_installed: bool,
+) -> Result<(), anyhow::Error> {
+    if !package.has_site() {
+        return Ok(());
+    }
+    if !files_installed {
+        return Err(anyhow!(
+            "The package {} keeps its site in Files (site-store = \"files\"), and Files is not installed on this chain. Install it first: psibase install Ipfs",
+            package.name()
+        ));
+    }
+    let plans = package.site_plans()?;
+    let handles: Vec<_> = plans.iter().flat_map(|plan| plan.handles()).collect();
+    let stored = psibase::files_stored(base_url, client, &handles)
+        .await
+        .with_context(|| "Cannot ask Files (ipfs) what it has stored")?;
+    for plan in &plans {
+        let size = plan.upload_size(&stored);
+        eprintln!(
+            "{}: the site of {} is {} files, {} bytes in {} chunks ({}); to upload: {} chunks, {} bytes",
+            package.name(),
+            plan.account,
+            plan.files,
+            plan.bytes,
+            size.chunks,
+            plan.id,
+            size.chunks_sent,
+            size.chunk_bytes_sent,
+        );
+    }
+    package.set_stored(stored);
+    Ok(())
+}
+
 async fn apply_packages<
     R: PackageRegistry,
     F: Fn(Vec<Action>) -> Result<SignedTransaction, anyhow::Error>,
     G: Fn(Vec<Action>) -> Result<SignedTransaction, anyhow::Error>,
+    H: Fn(Vec<Action>) -> Result<SignedTransaction, anyhow::Error>,
 >(
     base_url: &reqwest::Url,
     client: &mut reqwest::Client,
@@ -1656,10 +1698,12 @@ async fn apply_packages<
     mut uploader: StagedUpload,
     out: &mut TransactionBuilder<SignedTransaction, F>,
     files: &mut TransactionBuilder<SignedTransaction, G>,
+    structure: &mut TransactionBuilder<SignedTransaction, H>,
     sender: AccountNumber,
     compression_level: u32,
     existing: PackageList,
 ) -> Result<SchemaMap, anyhow::Error> {
+    structure.set_label("Making files and folders".to_string());
     let mut schemas = SchemaMap::new();
     let ops = fetch_packages(
         reg,
@@ -1670,6 +1714,9 @@ async fn apply_packages<
         &EssentialServices::empty(),
     )
     .await?;
+    // A site kept in Files is uploaded before the transaction that
+    // installs its package, so the file store must be on the chain now.
+    let files_installed = existing.contains_package("Ipfs");
     let updated_packages = existing.into_updated(&ops, sender);
     for op in ops {
         match op {
@@ -1684,21 +1731,18 @@ async fn apply_packages<
                     package.name(),
                     package.version()
                 ));
-                let mut account_actions = vec![];
-                package.install_accounts(&mut account_actions, Some(&mut uploader), sender)?;
-                out.push_all(account_actions)?;
-                let mut actions = vec![];
-                package.install(
-                    &mut actions,
+                ask_stored(base_url, client, &mut package, files_installed).await?;
+                out.push_all(psibase::package_actions(
+                    &mut package,
+                    None,
                     Some(&mut uploader),
                     sender,
-                    true,
                     compression_level,
-                    &mut schemas,
+                    &schemas,
                     &updated_packages,
-                )?;
-                out.push_all(actions)?;
+                )?)?;
                 files.push_all(std::mem::take(&mut uploader.actions))?;
+                structure.push_all(std::mem::take(&mut uploader.structure))?;
             }
             PackageOpFull::Replace(meta, mut package) => {
                 // TODO: skip unmodified files (?)
@@ -1716,23 +1760,20 @@ async fn apply_packages<
                 ));
                 let old_manifest =
                     get_installed_manifest(base_url, client, &meta.name, sender).await?;
-                old_manifest.upgrade(package.manifest(), &meta.name, out)?;
-                // Install the new package
-                let mut account_actions = vec![];
-                package.install_accounts(&mut account_actions, Some(&mut uploader), sender)?;
-                out.push_all(account_actions)?;
-                let mut actions = vec![];
-                package.install(
-                    &mut actions,
+                ask_stored(base_url, client, &mut package, files_installed).await?;
+                // What the old package had and the new one has not is
+                // removed, and the new package installed
+                out.push_all(psibase::package_actions(
+                    &mut package,
+                    Some((&old_manifest, &meta.name)),
                     Some(&mut uploader),
                     sender,
-                    true,
                     compression_level,
-                    &mut schemas,
+                    &schemas,
                     &updated_packages,
-                )?;
-                out.push_all(actions)?;
+                )?)?;
                 files.push_all(std::mem::take(&mut uploader.actions))?;
+                structure.push_all(std::mem::take(&mut uploader.structure))?;
             }
             PackageOpFull::Remove(meta) => {
                 out.set_label(format!("Removing {}", &meta.name));
@@ -1795,6 +1836,18 @@ async fn do_install<T: Read + Seek>(
             )?)
         },
     );
+    // The file trees and folders of sites kept in Files: they name the
+    // uploaded chunks and each other, so they are sent in order, after
+    // the uploads and before the transactions that install the packages.
+    let mut structure_builder = TransactionBuilder::new(
+        action_limit,
+        |actions: Vec<Action>| -> Result<SignedTransaction, anyhow::Error> {
+            Ok(sign_transaction(
+                with_tapos(&tapos, actions, &None, false),
+                &sig_args.sign,
+            )?)
+        },
+    );
     let schemas = apply_packages(
         &node_args.api,
         &mut client,
@@ -1803,6 +1856,7 @@ async fn do_install<T: Read + Seek>(
         uploader,
         &mut trx_builder,
         &mut upload_builder,
+        &mut structure_builder,
         sender,
         compression_level,
         existing,
@@ -1864,6 +1918,24 @@ async fn do_install<T: Read + Seek>(
             progress.abandon();
         }
         result?;
+    }
+
+    let structure_transactions = structure_builder.finish()?;
+    if structure_transactions.iter().any(|group| !group.1.is_empty()) {
+        let progress = ProgressBar::new(structure_transactions.len() as u64).with_style(
+            ProgressStyle::with_template("{wide_bar} {pos}/{len}\n{msg}")?,
+        );
+        push_transactions(
+            &node_args.api,
+            client.clone(),
+            structure_transactions,
+            tx_args.trace,
+            tx_args.console,
+            &progress,
+            &afmt,
+        )
+        .await?;
+        progress.finish_and_clear();
     }
 
     if trx_builder.num_transactions() == 1 {

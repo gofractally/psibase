@@ -1,0 +1,332 @@
+//! An app's site, kept in the Files app (the `ipfs` service) as the folder
+//! `site` of the app account's files (gofractally/psibase#2443).
+//!
+//! A package whose service says `site-store = "files"` carries its pages
+//! under `site/<account>/` in its archive. Installing it:
+//!
+//! 1. the chunks, file trees and folders of the whole site are computed
+//!    here, exactly as the Files uploader computes them (`ipfs-core`:
+//!    1,048,576-byte chunks, CIDv1, raw leaves, the folder format), so the
+//!    site's id is known before a byte is sent;
+//! 2. the chain is asked which of them it has (`have`), and only the rest
+//!    is uploaded. What is uploaded is inert: nothing names it yet;
+//! 3. one action, `setPath("/site", <the site's id>)` from the app's
+//!    account, makes it the site. That action is in the same transaction
+//!    as the package's `setCode` and postinstall actions, so the pages and
+//!    the code they talk to change in one block or not at all.
+
+use crate::services::ipfs::{self, ChunkIn, EntryIn};
+use crate::{AccountNumber, Action, ServiceWrapper};
+use crate::files_format::{self as ipfs_core, Cid, Digest, FolderSpec, NodeSpec, CHUNK, MAX_CHUNKS_PER_ACTION};
+use std::collections::HashSet;
+
+/// The folder of an app account's files that is its site.
+pub const SITE_PATH: &str = "/site";
+
+/// Where the bytes of an installed site are kept: the replicated tier
+/// (every node has them and serves them; no transaction reads them). The
+/// same for pages, scripts, styles and the client plugin's modules. This
+/// constant is the one place that says so.
+pub const SITE_TIER: u8 = ipfs_core::REPLICATED;
+
+/// The most content ids one `have` query takes (`r-ipfs`: `MAX_HAVE`).
+pub const MAX_HAVE: usize = 1024;
+
+/// A site, as it will be stored: everything it is made of, and its id.
+#[derive(Debug, Clone)]
+pub struct SitePlan {
+    /// The app account whose `site` folder this is.
+    pub account: AccountNumber,
+    /// The site folder's content id: the hash of everything in it.
+    pub id: Cid,
+    /// Every chunk of every file, once.
+    chunks: Vec<(Digest, Vec<u8>)>,
+    /// The nodes of the files of more than one chunk, children first, once.
+    nodes: Vec<NodeSpec>,
+    /// The folders, each after the folders it names; the last is the site.
+    folders: Vec<FolderSpec>,
+    /// The number of files, and their bytes.
+    pub files: usize,
+    pub bytes: u64,
+}
+
+/// What an upload sends, and what it leaves out because the chain has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UploadSize {
+    pub chunks: usize,
+    pub chunk_bytes: u64,
+    pub chunks_sent: usize,
+    pub chunk_bytes_sent: u64,
+    pub nodes_sent: usize,
+    pub folders_sent: usize,
+}
+
+impl SitePlan {
+    /// The site of `files`: (path within the site, bytes). A path is
+    /// `/index.html`, `/assets/app.js`.
+    pub fn new(account: AccountNumber, files: Vec<(String, Vec<u8>)>) -> Result<SitePlan, anyhow::Error> {
+        let mut seen_chunks = HashSet::new();
+        let mut seen_nodes = HashSet::new();
+        let mut chunks = Vec::new();
+        let mut nodes = Vec::new();
+        let mut links = Vec::new();
+        let mut bytes = 0u64;
+        let count = files.len();
+        for (path, data) in files {
+            bytes += data.len() as u64;
+            let parts: Vec<&[u8]> = if data.is_empty() { vec![&data[..]] } else { data.chunks(CHUNK).collect() };
+            let list: Vec<(Digest, u32)> = parts.iter().map(|part| (ipfs_core::sha256(part), part.len() as u32)).collect();
+            let (root, tree) = ipfs_core::build_tree(&list);
+            let tsize = tree.last().map_or(list[0].1 as u64, |node| node.tsize);
+            for ((digest, _), part) in list.iter().zip(&parts) {
+                if seen_chunks.insert(*digest) {
+                    chunks.push((*digest, part.to_vec()));
+                }
+            }
+            for node in tree {
+                if seen_nodes.insert(node.digest) {
+                    nodes.push(node);
+                }
+            }
+            links.push((path, root, tsize));
+        }
+        let folders = ipfs_core::build_folders(&links, &[])
+            .map_err(|fault| anyhow::anyhow!("the site of {account} cannot be stored in Files: {fault}"))?;
+        let id = folders.last().expect("a tree has a top folder").cid;
+        Ok(SitePlan { account, id, chunks, nodes, folders, files: count, bytes })
+    }
+
+    /// Every content id the site is made of: what the chain is asked about.
+    pub fn handles(&self) -> Vec<Cid> {
+        let mut out: Vec<Cid> = self.chunks.iter().map(|(digest, _)| Cid::raw(*digest)).collect();
+        out.extend(self.nodes.iter().map(|node| Cid::node(node.digest)));
+        out.extend(self.folders.iter().map(|folder| folder.cid));
+        out
+    }
+
+    /// The actions that store the chunks the chain does not have (`have`:
+    /// what it has), sent by `uploader`. Each holds at most two chunks.
+    /// They depend on nothing and on no order: they may be sent in any
+    /// number of transactions at once.
+    pub fn chunk_actions(&self, uploader: AccountNumber, have: &HashSet<Cid>) -> Vec<Action> {
+        let missing: Vec<&(Digest, Vec<u8>)> = self.chunks.iter().filter(|(digest, _)| !have.contains(&Cid::raw(*digest))).collect();
+        missing
+            .chunks(MAX_CHUNKS_PER_ACTION)
+            .map(|group| {
+                let chunks = group.iter().map(|(digest, data)| ChunkIn { hash: *digest, data: data.clone() }).collect();
+                ipfs::Wrapper::pack_from(uploader).putChunks(chunks, SITE_TIER)
+            })
+            .collect()
+    }
+
+    /// The actions that make the file trees and folders the chain does
+    /// not have, sent by `uploader`, IN ORDER: each names only what is
+    /// stored by the chunk actions and the actions before it.
+    pub fn structure_actions(&self, uploader: AccountNumber, have: &HashSet<Cid>) -> Vec<Action> {
+        let mut out = Vec::new();
+        for node in &self.nodes {
+            if !have.contains(&Cid::node(node.digest)) {
+                out.push(ipfs::Wrapper::pack_from(uploader).mkNode(
+                    node.digest,
+                    node.depth,
+                    node.children.clone(),
+                ));
+            }
+        }
+        for folder in &self.folders {
+            if !have.contains(&folder.cid) {
+                let entries = folder.entries.iter().map(|entry| EntryIn { name: entry.name.clone(), id: entry.cid.to_string() }).collect();
+                out.push(ipfs::Wrapper::pack_from(uploader).putFolder(entries));
+            }
+        }
+        out
+    }
+
+    /// The switch: the app's `site` becomes this folder, in one action. A
+    /// reader of any block sees the site as it was or as it is. Where the
+    /// uploader is another account than the app, it lets go of the folder
+    /// it uploaded, which the app's files now hold.
+    pub fn switch_actions(&self, uploader: AccountNumber) -> Vec<Action> {
+        let mut out = vec![ipfs::Wrapper::pack_from(self.account).setPath(SITE_PATH.to_string(), self.id.to_string())];
+        if uploader != self.account {
+            out.push(ipfs::Wrapper::pack_from(uploader).unhold(vec![self.id.to_string()]));
+        }
+        out
+    }
+
+    pub fn upload_size(&self, have: &HashSet<Cid>) -> UploadSize {
+        let mut size = UploadSize::default();
+        for (digest, data) in &self.chunks {
+            size.chunks += 1;
+            size.chunk_bytes += data.len() as u64;
+            if !have.contains(&Cid::raw(*digest)) {
+                size.chunks_sent += 1;
+                size.chunk_bytes_sent += data.len() as u64;
+            }
+        }
+        size.nodes_sent = self.nodes.iter().filter(|node| !have.contains(&Cid::node(node.digest))).count();
+        size.folders_sent = self.folders.iter().filter(|folder| !have.contains(&folder.cid)).count();
+        size
+    }
+}
+
+/// The action that takes an app's site out of its files (a package that
+/// kept its site in Files is removed, or no longer has one).
+pub fn remove_site_action(account: AccountNumber) -> Action {
+    ipfs::Wrapper::pack_from(account).unpin(SITE_PATH.to_string())
+}
+
+/// Which of `handles` the chain's file store has.
+#[cfg(not(target_family = "wasm"))]
+pub async fn files_stored(base_url: &reqwest::Url, client: &mut reqwest::Client, handles: &[Cid]) -> Result<HashSet<Cid>, anyhow::Error> {
+    #[derive(serde::Deserialize)]
+    struct Have {
+        have: Vec<bool>,
+    }
+    let mut out = HashSet::new();
+    for group in handles.chunks(MAX_HAVE) {
+        let list: Vec<String> = group.iter().map(|cid| format!("\"{cid}\"")).collect();
+        let answer: Have = crate::gql_query(base_url, client, ipfs::SERVICE, format!("query {{ have(handles: [{}]) }}", list.join(","))).await?;
+        if answer.have.len() != group.len() {
+            return Err(anyhow::anyhow!("the file store answered for {} of {} content ids", answer.have.len(), group.len()));
+        }
+        out.extend(group.iter().zip(answer.have).filter(|(_, stored)| *stored).map(|(cid, _)| *cid));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate as psibase;
+    use crate::account;
+
+    fn site(files: &[(&str, &[u8])]) -> SitePlan {
+        SitePlan::new(account!("app"), files.iter().map(|(path, data)| (path.to_string(), data.to_vec())).collect()).unwrap()
+    }
+
+    fn method(name: &str) -> crate::MethodNumber {
+        crate::MethodNumber::from(name)
+    }
+
+    fn pattern(size: usize, seed: u8) -> Vec<u8> {
+        (0..size).map(|i| ((i as u32).wrapping_mul(2654435761) >> 24) as u8 ^ seed).collect()
+    }
+
+    /// What a chain that took these actions has.
+    fn after(plan: &SitePlan, have: &HashSet<Cid>) -> HashSet<Cid> {
+        let mut have = have.clone();
+        have.extend(plan.handles());
+        have
+    }
+
+    fn chunk_hashes(actions: &[Action]) -> Vec<Digest> {
+        actions
+            .iter()
+            .flat_map(|action| {
+                assert_eq!((action.service, action.method), (ipfs::SERVICE, method("putChunks")));
+                let (chunks, tier): (Vec<ChunkIn>, u8) = psio::from_pssz(&action.rawData).unwrap();
+                assert_eq!(tier, SITE_TIER);
+                assert!(chunks.len() >= 1 && chunks.len() <= MAX_CHUNKS_PER_ACTION, "1 or 2 chunks in one action");
+                chunks.into_iter().map(|chunk| {
+                    assert_eq!(ipfs_core::sha256(&chunk.data), chunk.hash, "a chunk has the hash given for it");
+                    assert!(chunk.data.len() <= CHUNK);
+                    chunk.hash
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_sites_id_is_the_id_the_files_uploader_gives_the_same_tree() {
+        let big = pattern(2 * CHUNK + 77, 0);
+        let plan = site(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", b"go()"), ("/assets/big.wasm", &big), ("/_spa", b"")]);
+        // The same tree, built by the store's own functions from the same files.
+        let file = |data: &[u8]| {
+            let list: Vec<(Digest, u32)> = if data.is_empty() { vec![(ipfs_core::sha256(data), 0)] } else { data.chunks(CHUNK).map(|part| (ipfs_core::sha256(part), part.len() as u32)).collect() };
+            ipfs_core::file_link(&list)
+        };
+        let links: Vec<(String, Cid, u64)> = [("index.html", &b"<p>one</p>"[..]), ("assets/app.js", b"go()"), ("assets/big.wasm", &big), ("_spa", b"")]
+            .iter()
+            .map(|(path, data)| {
+                let (cid, tsize) = file(data);
+                (path.to_string(), cid, tsize)
+            })
+            .collect();
+        let folders = ipfs_core::build_folders(&links, &[]).unwrap();
+        assert_eq!(plan.id, folders.last().unwrap().cid);
+        assert_eq!(ipfs_core::handle_of(&big), links[2].1, "a file of three chunks has the handle of its tree");
+        assert_eq!((plan.files, plan.bytes), (4, 10 + 4 + big.len() as u64));
+        // Three chunks of the big file, three small files (the empty one is the empty chunk); one node; two folders.
+        assert_eq!((plan.chunks.len(), plan.nodes.len(), plan.folders.len()), (6, 1, 2));
+    }
+
+    #[test]
+    fn a_first_install_uploads_everything_and_an_identical_second_one_uploads_nothing() {
+        let big = pattern(CHUNK + 5, 0);
+        let plan = site(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", b"go()"), ("/client-plugin.wasm", &big)]);
+        let uploader = account!("root");
+        let nothing = HashSet::new();
+
+        let chunks = plan.chunk_actions(uploader, &nothing);
+        assert_eq!(chunk_hashes(&chunks).len(), 4, "two small files and a file of two chunks");
+        assert_eq!(chunks.len(), 2, "two chunks in an action");
+        assert!(chunks.iter().all(|action| action.sender == uploader));
+        let structure = plan.structure_actions(uploader, &nothing);
+        assert_eq!(structure.iter().map(|action| action.method).collect::<Vec<_>>(), vec![method("mkNode"), method("putFolder"), method("putFolder")]);
+        assert_eq!(plan.upload_size(&nothing), UploadSize { chunks: 4, chunk_bytes: plan.bytes, chunks_sent: 4, chunk_bytes_sent: plan.bytes, nodes_sent: 1, folders_sent: 2 });
+
+        // The same package again, on the chain that has it: nothing is uploaded. Only the switch is sent.
+        let have = after(&plan, &nothing);
+        let again = site(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", b"go()"), ("/client-plugin.wasm", &big)]);
+        assert_eq!(again.id, plan.id);
+        assert!(again.chunk_actions(uploader, &have).is_empty());
+        assert!(again.structure_actions(uploader, &have).is_empty());
+        assert_eq!(again.upload_size(&have), UploadSize { chunks: 4, chunk_bytes: plan.bytes, ..Default::default() });
+        let switch = again.switch_actions(uploader);
+        assert_eq!(switch.len(), 2);
+        assert_eq!((switch[0].sender, switch[0].service, switch[0].method), (account!("app"), ipfs::SERVICE, method("setPath")));
+        assert_eq!(psio::from_pssz::<(String, String)>(&switch[0].rawData).unwrap(), ("/site".to_string(), plan.id.to_string()));
+        assert_eq!((switch[1].sender, switch[1].method), (uploader, method("unhold")));
+        // The app as its own uploader holds nothing afterwards: no unhold.
+        assert_eq!(again.switch_actions(account!("app")).len(), 1);
+    }
+
+    #[test]
+    fn one_changed_file_uploads_only_its_chunks_and_the_folders_above_it() {
+        let big = pattern(3 * CHUNK, 0);
+        let other = pattern(CHUNK + 1, 9);
+        let before = site(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", b"go()"), ("/assets/big.wasm", &big), ("/media/film.wasm", &other)]);
+        let have = after(&before, &HashSet::new());
+        let uploader = account!("root");
+
+        // A small file changes: its one chunk, its folder and the site folder. Not `media`, nor either big file.
+        let changed = site(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", b"went()"), ("/assets/big.wasm", &big), ("/media/film.wasm", &other)]);
+        assert_ne!(changed.id, before.id);
+        assert_eq!(chunk_hashes(&changed.chunk_actions(uploader, &have)), vec![ipfs_core::sha256(b"went()")]);
+        let structure = changed.structure_actions(uploader, &have);
+        assert_eq!(structure.iter().map(|action| action.method).collect::<Vec<_>>(), vec![method("putFolder"), method("putFolder")]);
+        let size = changed.upload_size(&have);
+        assert_eq!((size.chunks_sent, size.chunk_bytes_sent, size.nodes_sent, size.folders_sent), (1, 6, 0, 2));
+
+        // One megabyte in the middle of a big file changes: that chunk alone, and the file's node.
+        let mut edited = big.clone();
+        edited[CHUNK + 10] ^= 0xff;
+        let changed = site(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", b"go()"), ("/assets/big.wasm", &edited), ("/media/film.wasm", &other)]);
+        assert_eq!(chunk_hashes(&changed.chunk_actions(uploader, &have)), vec![ipfs_core::sha256(&edited[CHUNK..2 * CHUNK])]);
+        let size = changed.upload_size(&have);
+        assert_eq!((size.chunks_sent, size.chunk_bytes_sent, size.nodes_sent, size.folders_sent), (1, CHUNK as u64, 1, 2));
+    }
+
+    #[test]
+    fn the_same_bytes_under_two_names_are_one_chunk() {
+        let plan = site(&[("/a.js", b"same"), ("/b/a.js", b"same"), ("/c.js", b"other")]);
+        assert_eq!(chunk_hashes(&plan.chunk_actions(account!("root"), &HashSet::new())).len(), 2);
+    }
+
+    #[test]
+    fn a_site_the_store_could_not_hold_is_refused_before_anything_is_sent() {
+        let fault = SitePlan::new(account!("app"), vec![("/a/../b.js".to_string(), b"x".to_vec())]).unwrap_err().to_string();
+        assert!(fault.contains("cannot be stored in Files"), "{fault}");
+    }
+}

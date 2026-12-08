@@ -1,9 +1,10 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 use crate::services::{
-    brotli_svc::brotli_impl, dyn_ld, http_server, packages, producers, setcode, sites, transact,
-    x_sites,
+    brotli_svc::brotli_impl, dyn_ld, http_server, ipfs, packages, producers, setcode, sites,
+    transact, x_sites,
 };
+use crate::site_files::{remove_site_action, SitePlan};
 use crate::{
     action_data_from_json, action_handlers_recording, nested_calls, new_account_owned_action,
     preapprove_action, reg_server, set_code_action, solve_dependencies, version_match,
@@ -57,6 +58,7 @@ custom_error! {
     MissingSchema{service: AccountNumber} = "Cannot find schema for {service}",
     InvalidPackageSource = "Invalid package source",
     InvalidVerifyService = "Invalid verify service",
+    LocalSiteInFiles{package: String} = "The package {package} keeps its site in Files (site-store = \"files\"), which a node-local package cannot do",
 }
 
 fn should_compress(content_type: &str) -> bool {
@@ -290,7 +292,11 @@ pub struct PackageDataFile {
 #[derive(Debug, Clone, Default, psio::JsonText, psio::Serde)]
 pub struct PackageManifest {
     pub services: HashMap<AccountNumber, ServiceInfo>,
+    /// The files the package put in `sites`.
     pub data: Vec<PackageDataFile>,
+    /// The files the package put in Files (`ipfs`), in the folder `site`
+    /// of each account's files. Absent: none.
+    pub files: Option<Vec<PackageDataFile>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, psio::JsonText, psio::Serde)]
@@ -311,6 +317,11 @@ pub struct PackagedService<R: Read + Seek> {
     meta: Meta,
     services: Vec<(AccountNumber, usize, ServiceInfo)>,
     data: Vec<(AccountNumber, usize)>,
+    /// The files of `site/<account>/`: an account's site, kept in Files.
+    site: Vec<(AccountNumber, usize)>,
+    /// Which of the site's content ids the chain already has (asked of
+    /// it before an install; empty where nothing was asked).
+    stored: HashSet<crate::files_format::Cid>,
     postinstall: Vec<PrettyAction>,
     postboot: Vec<PrettyAction>,
     hash: Checksum256,
@@ -534,9 +545,11 @@ impl<R: Read + Seek> PackagedService<R> {
         let mut info_files: HashMap<AccountNumber, usize> = HashMap::new();
         let mut service_files: Vec<(AccountNumber, usize)> = vec![];
         let mut data = vec![];
+        let mut site = vec![];
         let mut meta_index = None;
         let service_re = Regex::new(r"^service/([-a-zA-Z0-9]*(?:/\d+)?)\.(wasm|json)$")?;
         let data_re = Regex::new(r"^data/([-a-zA-Z0-9]*)/.*$")?;
+        let site_re = Regex::new(r"^site/([-a-zA-Z0-9]*)/.*$")?;
         for index in 0..archive.len() {
             let raw_file = archive.by_index_raw(index)?;
             let filename = raw_file.name()?;
@@ -556,6 +569,11 @@ impl<R: Read + Seek> PackagedService<R> {
                 if raw_file.is_file() {
                     let (_, [name]) = captures.extract();
                     data.push((AccountNumber::from_str(name)?, index));
+                }
+            } else if let Some(captures) = site_re.captures(&filename) {
+                if raw_file.is_file() {
+                    let (_, [name]) = captures.extract();
+                    site.push((AccountNumber::from_str(name)?, index));
                 }
             }
         }
@@ -579,7 +597,7 @@ impl<R: Read + Seek> PackagedService<R> {
             };
             services.push((account, file, info));
         }
-        for (account, _file) in &data[..] {
+        for (account, _file) in data.iter().chain(&site) {
             if !meta.accounts.contains(&account) {
                 Err(Error::UnknownAccount { name: *account })?
             }
@@ -601,6 +619,8 @@ impl<R: Read + Seek> PackagedService<R> {
             meta: meta,
             services: services,
             data: data,
+            site,
+            stored: HashSet::new(),
             postinstall,
             postboot,
             hash,
@@ -728,6 +748,75 @@ impl<R: Read + Seek> PackagedService<R> {
         }
         Ok(())
     }
+    /// Whether the package keeps a site in Files (`site-store = "files"`).
+    pub fn has_site(&self) -> bool {
+        !self.site.is_empty()
+    }
+    /// The package's sites as they will be stored in Files, one for each
+    /// account that has one: every chunk, file tree and folder, and the
+    /// site folder's id. Nothing is sent.
+    pub fn site_plans(&mut self) -> Result<Vec<SitePlan>, anyhow::Error> {
+        let site_re = Regex::new(r"^site/[-a-zA-Z0-9]*(/.*)$")?;
+        let mut by_account: Vec<(AccountNumber, Vec<(String, Vec<u8>)>)> = Vec::new();
+        for (account, index) in &self.site {
+            let mut file = self.archive.by_index(*index)?;
+            let name = file.name()?.to_string();
+            let path = site_re.captures(&name).unwrap().get(1).unwrap().as_str().to_string();
+            let content = read(&mut file)?;
+            match by_account.iter_mut().find(|(a, _)| a == account) {
+                Some((_, files)) => files.push((path, content)),
+                None => by_account.push((*account, vec![(path, content)])),
+            }
+        }
+        by_account
+            .into_iter()
+            .map(|(account, files)| SitePlan::new(account, files))
+            .collect()
+    }
+    /// What the chain's file store already has of this package's sites
+    /// (`files_stored` of the content ids of `site_plans`). An install
+    /// uploads only the rest. Not told: everything is uploaded.
+    pub fn set_stored(&mut self, stored: HashSet<crate::files_format::Cid>) {
+        self.stored = stored;
+    }
+    /// The actions that put the package's sites in Files.
+    ///
+    /// With an `uploader` (an install on a running chain): the chunks the
+    /// chain lacks go to `uploader.actions` (any order, any number of
+    /// transactions), the file trees and folders it lacks to
+    /// `uploader.structure` (in order, after the chunks), and `actions`
+    /// gets only the switch, `setPath("/site", id)` from the app's
+    /// account: it belongs in the transaction that sets the package's
+    /// code. Without one (a boot, a test chain): everything is appended
+    /// to `actions` in order, sent by the app's account.
+    pub fn store_site(
+        &mut self,
+        actions: &mut Vec<Action>,
+        uploader: Option<&mut StagedUpload>,
+    ) -> Result<(), anyhow::Error> {
+        let plans = self.site_plans()?;
+        match uploader {
+            Some(uploader) => {
+                for plan in &plans {
+                    uploader
+                        .actions
+                        .append(&mut plan.chunk_actions(uploader.sender, &self.stored));
+                    uploader
+                        .structure
+                        .append(&mut plan.structure_actions(uploader.sender, &self.stored));
+                    actions.append(&mut plan.switch_actions(uploader.sender));
+                }
+            }
+            None => {
+                for plan in &plans {
+                    actions.append(&mut plan.chunk_actions(plan.account, &self.stored));
+                    actions.append(&mut plan.structure_actions(plan.account, &self.stored));
+                    actions.append(&mut plan.switch_actions(plan.account));
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn reg_server(&mut self, actions: &mut Vec<Action>) -> Result<(), anyhow::Error> {
         for (account, _, info) in &self.services {
             if let Some(server) = &info.server {
@@ -798,6 +887,23 @@ impl<R: Read + Seek> PackagedService<R> {
         result
     }
 
+    fn manifest_files(&self) -> Option<Vec<PackageDataFile>> {
+        if self.site.is_empty() {
+            return None;
+        }
+        let site_re = Regex::new(r"^site/[-a-zA-Z0-9]*(/.*)$").unwrap();
+        let mut manifest = vec![];
+        for (account, index) in &self.site {
+            let file = self.archive.name_for_index(*index).unwrap().unwrap();
+            let path = site_re.captures(&file).unwrap().get(1).unwrap().as_str();
+            manifest.push(PackageDataFile {
+                account: *account,
+                filename: path.to_string(),
+            });
+        }
+        Some(manifest)
+    }
+
     fn manifest_data(&self) -> Vec<PackageDataFile> {
         let mut manifest = vec![];
         let data_re = Regex::new(r"^data/[-a-zA-Z0-9]*(/.*)$").unwrap();
@@ -815,7 +921,12 @@ impl<R: Read + Seek> PackagedService<R> {
     pub fn manifest(&self) -> PackageManifest {
         let services = self.manifest_services();
         let data = self.manifest_data();
-        PackageManifest { services, data }
+        let files = self.manifest_files();
+        PackageManifest {
+            services,
+            data,
+            files,
+        }
     }
 
     pub fn commit_install(
@@ -926,9 +1037,11 @@ impl<R: Read + Seek> PackagedService<R> {
         schemas: &SchemaMap,
         packages: &PackageList,
     ) -> Result<(), anyhow::Error> {
+        let mut uploader = uploader;
         if install_ui {
             self.reg_server(actions)?;
-            self.store_data(actions, uploader, compression_level)?;
+            self.store_data(actions, uploader.as_deref_mut(), compression_level)?;
+            self.store_site(actions, uploader)?;
         }
 
         self.link(packages, actions)?;
@@ -956,6 +1069,18 @@ impl<R: Read + Seek> PackagedService<R> {
             } else {
                 services.push(x_sites::SERVICE);
             }
+        }
+
+        // A site kept in Files: the package must depend on the package
+        // that defines the file store (`Ipfs`), which also orders it
+        // before this one in a boot.
+        if !self.site.is_empty() {
+            if local {
+                Err(Error::LocalSiteInFiles {
+                    package: self.meta.name.clone(),
+                })?
+            }
+            services.push(ipfs::SERVICE);
         }
 
         for (_, _, info) in &self.services {
@@ -1041,7 +1166,7 @@ impl<R: Read + Seek> PackagedService<R> {
                 services.push(*service)
             }
         }
-        for (service, _) in &self.data {
+        for (service, _) in self.data.iter().chain(&self.site) {
             if visited.insert(*service) {
                 services.push(*service)
             }
@@ -1231,7 +1356,14 @@ impl ActionSink for Vec<Action> {
 pub struct StagedUpload {
     pub id: u64,
     pub sender: AccountNumber,
+    /// Uploads that depend on nothing: they may be sent in any number of
+    /// transactions, in any order, at once.
     pub actions: Vec<Action>,
+    /// Uploads that name what `actions` stored, and each other: the file
+    /// trees and folders of a site kept in Files. Sent IN ORDER, after
+    /// every transaction of `actions` was applied and before the
+    /// transactions that install the packages.
+    pub structure: Vec<Action>,
     file_index: u32,
 }
 
@@ -1241,6 +1373,7 @@ impl StagedUpload {
             id,
             sender,
             actions: Vec::new(),
+            structure: Vec::new(),
             file_index: 0,
         }
     }
@@ -1260,6 +1393,15 @@ impl PackageManifest {
         out: &mut T,
     ) -> Result<(), anyhow::Error> {
         let new_linked_services = other.linked_services_set();
+        // A site kept in Files is replaced whole by the new package's
+        // `setPath`. It is taken out only where the new package has none
+        // for that account.
+        let new_sites = other.site_accounts();
+        for account in self.site_accounts() {
+            if !new_sites.contains(&account) {
+                out.push_action(remove_site_action(account))?;
+            }
+        }
         let new_files: HashSet<_> = other.data.into_iter().collect();
         for file in &self.data {
             if !new_files.contains(file) {
@@ -1293,6 +1435,9 @@ impl PackageManifest {
         for file in &self.data {
             out.push_action(sites::Wrapper::pack_from(file.account).remove(file.filename.clone().into()))?;
         }
+        for account in self.site_accounts() {
+            out.push_action(remove_site_action(account))?;
+        }
         for (service, info) in &self.services {
             if info.server.is_some() {
                 out.push_action(reg_server(*service, sites::SERVICE))?;
@@ -1307,9 +1452,20 @@ impl PackageManifest {
         }
         Ok(())
     }
+    /// The accounts whose site the package keeps in Files, each once, in
+    /// the order of the manifest.
+    pub fn site_accounts(&self) -> Vec<AccountNumber> {
+        let mut out = Vec::new();
+        for file in self.files.iter().flatten() {
+            if !out.contains(&file.account) {
+                out.push(file.account);
+            }
+        }
+        out
+    }
     fn linked_services_set(&self) -> HashSet<AccountNumber> {
         let mut visited = HashSet::new();
-        for file in &self.data {
+        for file in self.data.iter().chain(self.files.iter().flatten()) {
             visited.insert(file.account);
         }
         for (service, _) in &self.services {
@@ -1319,7 +1475,7 @@ impl PackageManifest {
     }
     fn linked_services(&self, mut visited: HashSet<AccountNumber>) -> Vec<AccountNumber> {
         let mut services = Vec::new();
-        for file in &self.data {
+        for file in self.data.iter().chain(self.files.iter().flatten()) {
             if visited.insert(file.account) {
                 services.push(file.account)
             }
@@ -1331,6 +1487,57 @@ impl PackageManifest {
         }
         services
     }
+}
+
+/// The actions that install one package (`old`: the manifest and name of
+/// the version it replaces), in the groups a transaction must not split.
+///
+/// A package that keeps a site in Files is ONE group: the removal of what
+/// the old version had and the new one has not, each service's account,
+/// code, flags and schema, the switch of the site (`setPath`), the
+/// postinstall actions and the record of the install. So its pages and
+/// its code change in one transaction, and a reader of any block sees the
+/// old pages with the old code or the new pages with the new code. What
+/// the site is made of is uploaded before, through `uploader`, and is
+/// inert until that transaction names it.
+///
+/// Any other package is grouped as it always was: an account with its
+/// code is a group, every other action is one of its own.
+pub fn package_actions<R: Read + Seek>(
+    package: &mut PackagedService<R>,
+    old: Option<(&PackageManifest, &str)>,
+    mut uploader: Option<&mut StagedUpload>,
+    sender: AccountNumber,
+    compression_level: u32,
+    schemas: &SchemaMap,
+    packages: &PackageList,
+) -> Result<Vec<Vec<Action>>, anyhow::Error> {
+    // Without an uploader the site's content is among these actions (a
+    // test chain installing in place): megabytes, which are not forced
+    // into one transaction.
+    let one_group = package.has_site() && uploader.is_some();
+    let mut groups: Vec<Vec<Action>> = Vec::new();
+    if let Some((manifest, name)) = old {
+        let mut removed: Vec<Action> = Vec::new();
+        manifest.upgrade(package.manifest(), name, &mut removed)?;
+        groups.extend(removed.into_iter().map(|action| vec![action]));
+    }
+    package.install_accounts(&mut groups, uploader.as_deref_mut(), sender)?;
+    let mut actions = Vec::new();
+    package.install(
+        &mut actions,
+        uploader,
+        sender,
+        true,
+        compression_level,
+        schemas,
+        packages,
+    )?;
+    groups.extend(actions.into_iter().map(|action| vec![action]));
+    if one_group {
+        groups = vec![groups.into_iter().flatten().collect()];
+    }
+    Ok(groups)
 }
 
 #[cfg(not(target_family = "wasm"))]

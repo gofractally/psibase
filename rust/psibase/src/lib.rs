@@ -34,6 +34,14 @@ pub mod semver;
 mod serve_http;
 mod service;
 mod service_entry;
+mod site_files;
+/// The format of the Files app (`ipfs`): content ids, file trees, folders.
+/// THE SAME SOURCE FILE as the crate `ipfs-core` (`packages/user/Ipfs/core`),
+/// taken by path and not as a dependency: a package's site is chunked and
+/// named here exactly as the store does it (`site_files.rs`), and every
+/// workspace that builds this crate keeps its lock file as it is.
+#[path = "../../../packages/user/Ipfs/core/src/lib.rs"]
+pub mod files_format;
 pub mod services;
 mod sha256;
 pub mod snapshot;
@@ -80,6 +88,9 @@ pub use semver::*;
 pub use serve_http::*;
 pub use service::*;
 pub use service_entry::*;
+#[cfg(not(target_family = "wasm"))]
+pub use site_files::files_stored;
+pub use site_files::{remove_site_action, SitePlan, UploadSize, SITE_TIER};
 pub use sha256::*;
 pub use table::*;
 pub use tester::*;

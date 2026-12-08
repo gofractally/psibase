@@ -18,6 +18,7 @@ pub mod dyn_ld;
 pub mod evaluations;
 pub mod events;
 pub mod http_server;
+pub mod ipfs;
 #[allow(non_snake_case)]
 pub mod invite;
 #[allow(non_snake_case)]

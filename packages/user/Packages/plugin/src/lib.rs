@@ -344,10 +344,11 @@ fn apply_packages<
     sender: AccountNumber,
     compression_level: u32,
     installed: PackageList,
-    mut schemas: SchemaMap,
+    schemas: SchemaMap,
 ) -> Result<(), HostTypes::Error> {
     let updated_packages = installed.into_updated(&ops, sender);
     for mut op in ops {
+        let mut old_manifest = None;
         match &op {
             psibase::PackageOpFull::Install(package) => {
                 out.set_label(format!(
@@ -364,10 +365,7 @@ fn apply_packages<
                     package.name(),
                     package.version()
                 ));
-                let old_manifest = get_installed_manifest(&old.name, sender)?;
-                old_manifest
-                    .upgrade(package.manifest(), &old.name, out)
-                    .unwrap();
+                old_manifest = Some((get_installed_manifest(&old.name, sender)?, old.name.clone()));
             }
             psibase::PackageOpFull::Remove(old) => {
                 out.set_label(format!("Removing {}", old.name));
@@ -381,27 +379,27 @@ fn apply_packages<
                 package.name(),
                 package.version()
             ));
-            let mut account_actions = vec![];
-            package
-                .install_accounts(&mut account_actions, Some(&mut uploader), sender)
-                .map_err(|e| ErrorType::PackageFormatError(e.to_string()))?;
-            out.push_all(account_actions).unwrap();
-            let mut actions = vec![];
-            package
-                .install(
-                    &mut actions,
-                    Some(&mut uploader),
-                    sender,
-                    true,
-                    compression_level,
-                    &mut schemas,
-                    &updated_packages,
-                )
-                .map_err(|e| ErrorType::PackageFormatError(e.to_string()))?;
-            out.push_all(actions).unwrap();
+            // The chain is not asked here what Files already has of a
+            // package's site: all of it is uploaded (what is there
+            // already is not stored again).
+            let groups = psibase::package_actions(
+                package,
+                old_manifest.as_ref().map(|(manifest, name)| (manifest, name.as_str())),
+                Some(&mut uploader),
+                sender,
+                compression_level,
+                &schemas,
+                &updated_packages,
+            )
+            .map_err(|e| ErrorType::PackageFormatError(e.to_string()))?;
             files
                 .push_all(std::mem::take(&mut uploader.actions))
                 .unwrap();
+            // The file trees and folders of a site kept in Files name the
+            // uploaded chunks and each other: in order, before the
+            // package's own transaction.
+            out.push_all(std::mem::take(&mut uploader.structure)).unwrap();
+            out.push_all(groups).unwrap();
         }
     }
     Ok(())

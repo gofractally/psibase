@@ -36,11 +36,28 @@ pub struct PsibaseMetadata {
     /// after every package is installed and the system accounts exist.
     postboot: Option<Vec<PrettyAction>>,
     data: Vec<DataFiles>,
+    /// Where this service's `data` (its site) is kept on chain: `"sites"`
+    /// (the `sites` service; what a package gets that says nothing) or
+    /// `"files"` (the Files app, `ipfs`: the folder `site` of the
+    /// service account's files, switched in the transaction that sets the
+    /// package's code). A package that says `"files"` depends on `Ipfs`.
+    #[serde(rename = "site-store")]
+    site_store: Option<String>,
 }
 
 impl PsibaseMetadata {
     pub fn is_package(&self) -> bool {
         self.package_name.is_some()
+    }
+    /// Whether the service's site is kept in Files.
+    fn site_in_files(&self) -> Result<bool, anyhow::Error> {
+        match self.site_store.as_deref() {
+            None | Some("sites") => Ok(false),
+            Some("files") => Ok(true),
+            Some(other) => Err(anyhow!(
+                "site-store is \"sites\" or \"files\", not \"{other}\""
+            )),
+        }
     }
 }
 
@@ -116,6 +133,7 @@ fn should_build_package(
     meta: &Meta,
     services: &[(AccountNumber, ServiceInfo, PathBuf)],
     data: &[(AccountNumber, String, PathBuf)],
+    in_files: &HashSet<AccountNumber>,
     postinstall: &[PrettyAction],
     postboot: &[PrettyAction],
 ) -> Result<bool, anyhow::Error> {
@@ -145,20 +163,23 @@ fn should_build_package(
             return Ok(true);
         }
     }
-    // check data
-    if manifest.data.len() != data.len() {
-        return Ok(true);
-    }
+    // check data: each file, and whether it is for `sites` or for Files
     let mut existing_data = Vec::new();
     for data in &manifest.data {
-        existing_data.push((data.account.value, data.filename.as_str()));
+        existing_data.push((false, data.account.value, data.filename.as_str()));
+    }
+    for data in manifest.files.iter().flatten() {
+        existing_data.push((true, data.account.value, data.filename.as_str()));
+    }
+    if existing_data.len() != data.len() {
+        return Ok(true);
     }
     let mut new_data = Vec::new();
     for (account, dest, src) in data {
         if src.metadata()?.modified()? > timestamp {
             return Ok(true);
         }
-        new_data.push((account.value, dest.as_str()));
+        new_data.push((in_files.contains(account), account.value, dest.as_str()));
     }
     existing_data.sort();
     new_data.sort();
@@ -497,6 +518,19 @@ impl<'a> PackageBuilder<'a> {
         }
         reject_duplicate_data_paths(&data_files)?;
 
+        // The accounts whose site is kept in Files (`site-store = "files"`).
+        let mut in_files = HashSet::new();
+        for p in &service_crates {
+            if get_metadata(p)?.site_in_files()? {
+                in_files.insert(crate_to_account[p.name.as_str()]);
+            }
+        }
+        if !in_files.is_empty() && !depends.iter().any(|dep| dep.name == "Ipfs") {
+            return Err(anyhow!(
+                "{package_name} keeps a site in Files (site-store = \"files\") and must depend on the package Ipfs: add it to [package.metadata.psibase.dependencies]"
+            ));
+        }
+
         let meta = Meta {
             name: package_name.to_string(),
             version: package_version.to_string(),
@@ -516,6 +550,7 @@ impl<'a> PackageBuilder<'a> {
                 &meta,
                 &service_wasms,
                 &data_files,
+                &in_files,
                 &postinstall,
                 &postboot,
             )
@@ -546,7 +581,13 @@ impl<'a> PackageBuilder<'a> {
                     write!(out, "{}", psio::to_ijson(&info))?;
                 }
                 for (service, dest, src) in data_files {
-                    out.start_file(format!("data/{}{}", service, dest), options)?;
+                    // `site/`: an account's site, kept in Files. `data/`: in `sites`.
+                    let store = if in_files.contains(&service) {
+                        "site"
+                    } else {
+                        "data"
+                    };
+                    out.start_file(format!("{}/{}{}", store, service, dest), options)?;
                     std::io::copy(&mut File::open(src)?, &mut out)?;
                 }
                 if !postinstall.is_empty() {
@@ -711,6 +752,19 @@ pub async fn build_packages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_says_where_its_site_is_kept_and_sites_is_what_it_gets_by_saying_nothing() {
+        let meta = |value| serde_json::from_value::<PsibaseMetadata>(value).unwrap();
+        assert!(!meta(json!({})).site_in_files().unwrap());
+        assert!(!meta(json!({"site-store": "sites"})).site_in_files().unwrap());
+        assert!(meta(json!({"site-store": "files"})).site_in_files().unwrap());
+        let err = meta(json!({"site-store": "ipfs"}))
+            .site_in_files()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("\"sites\" or \"files\""), "{err}");
+    }
 
     #[test]
     fn plugin_field_is_rejected() {

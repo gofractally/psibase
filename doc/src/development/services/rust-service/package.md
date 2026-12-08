@@ -17,6 +17,7 @@ In any crate that builds a service:
 - `plugins`: A list of crates to build with `cargo component` and upload onto this service. A plugin whose `[package.metadata.component] package` is `<namespace>:<name>` is served at `/<name>.wasm` (`host:login-prompt` is `/login-prompt.wasm`). Any duplicate data path on a service, including plugin paths and files from `data` directories, is an error. Unknown fields are rejected.
 - `flags`: [Flags](../../../specifications/data-formats/package.md#serviceservicejson) for the service.
 - `data`: An array of `{src, dst}` paths to upload to the service's subdomain. `src` is relative to the location of Cargo.toml. If `src` is a directory, its contents will be included recursively.
+- `site-store`: Where the service's `data` is kept on chain. `"sites"` (what a service gets that says nothing): each file is stored in the `sites` service. `"files"`: the files become the folder `site` of the service account's files in the Files app (`ipfs`), and the service's own server serves them with `serve_site(&request, "site")`. An install uploads only the chunks the chain does not have, and switches the folder in the same transaction that sets the package's code, so the pages and the code change together. Single-page routing and a content policy are the files `_spa` and `_csp` of the folder. The package must depend on `Ipfs`.
 
 In top-level crate or any crate that builds a service:
 

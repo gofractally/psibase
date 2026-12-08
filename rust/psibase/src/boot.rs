@@ -177,6 +177,11 @@ pub fn get_initial_actions<
 
         if install_ui || s.needs_ui() {
             s.store_data(&mut actions, None, compression_level)?;
+            // A site kept in Files: its chunks, file trees, folders and
+            // the `setPath` that names it, from the app's account. The
+            // package depends on the file store's package, so that one's
+            // actions are before these.
+            s.store_site(&mut actions, None)?;
         }
 
         s.link(&installed_packages, &mut actions)?;
