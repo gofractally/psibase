@@ -11,7 +11,7 @@ to. Both can be displayed".
 
 | | |
 |---|---|
-| The network's name | One row of the service `branding` (`packages/user/Branding/service`): `NetworkName { name }`; "psibase" until set. It must be a valid account name, so it is at most 18 bytes of `a-z 0-9 -` |
+| The network's name | One row of the service `branding` (`packages/user/Branding/service`): `NetworkName { name }`; "psibase" until set. It must be a valid account name, so it is at most 10 characters (`MAX_ACCOUNT_NAME_LENGTH`) |
 | Who sets it | `setNetworkName(name)`, and only the account `branding` itself may send it. That account answers to its owner (`root` on a booted chain). The `Www` package's postinstall sets it once |
 | What it emits | A history event, `networkNameChanged`. No merkle event: nothing of it can be proven to another chain today |
 | Is `branding` on every chain | NO. It is in DevDefault, ProdDefault and PrivDefault. It is not in Minimal or TestDefault (the tester's set). So this is a REQUIREMENT TO STATE, as it is for `relay`: a chain that wants a name on other chains runs the Branding service under the account `branding`. A chain without it proves no name and its channels stay unnamed |
@@ -44,7 +44,7 @@ by gas, so "anyone, any time" would let anyone spend a block's budget.
 | | |
 |---|---|
 | `register(chainId, claim)` | Loses its free `name`. A channel begins UNNAMED |
-| `setName(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial, time, name)` | Anyone. relay recomputes the leaf itself: emitter `branding`, key `name`, value the pssz of the three; requires it among the claim's leaves, the claim under a checkpoint of THAT channel (as `accept` does) and its digest a claim of the transaction. Refused if the channel holds a name with the same or a higher serial; a `name` longer than 18 bytes is refused |
+| `setName(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial, time, name)` | Anyone. relay recomputes the leaf itself: emitter `branding`, key `name`, value the pssz of the three; requires it among the claim's leaves, the claim under a checkpoint of THAT channel (as `accept` does) and its digest a claim of the transaction. Refused if the channel holds a name with the same or a higher serial; a `name` longer than an account name (10 bytes) is refused |
 | What the channel row holds | `name`, `nameSerial`, `nameTime`: from the event's value, nothing of the proof |
 | relay+1 `chains` | `name` (or null), `nameTime`, and `sameName`: the other channels here that hold the same name |
 
