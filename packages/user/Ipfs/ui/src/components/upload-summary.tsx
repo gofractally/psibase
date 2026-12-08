@@ -20,6 +20,8 @@ export interface UploadSummaryProps {
     read?: number;
     /** What the plugin estimates; none: not asked yet. */
     cost?: Cost;
+    /** The bytes the files are stored as (fewer than their size where they are stored compressed); none: not known yet. */
+    stored?: number;
     /** Why nothing can be sent as it is (a name, a folder that is full). */
     fault?: string | null;
     /** Why reading or estimating failed. */
@@ -58,6 +60,7 @@ export const UploadSummary = ({
     onReplace,
     read,
     cost,
+    stored,
     fault,
     error,
 }: UploadSummaryProps) => {
@@ -146,6 +149,9 @@ export const UploadSummary = ({
                             // figure is the record of each part, and says
                             // nothing of what the network already has.
                             <Line label="Size of the files:" value={sizeOf(total)} />
+                        )}
+                        {stored !== undefined && stored < total && (
+                            <Line label="Stored compressed as:" value={sizeOf(stored)} />
                         )}
                         <Line label="New storage:" value={sizeOf(fresh)} />
                         {price && <Line label="Estimated cost:" value={price} />}

@@ -77,6 +77,9 @@ export type Begun = {
     inTree?: string;
     /** Its content id, once hashed: what `publish` is given. */
     handle: string;
+    /** Once hashed: "br" if it is stored compressed, and the bytes that are stored. */
+    encoding?: string;
+    stored?: number;
 };
 
 /** The bytes given to `upload_hash` at a time (it takes up to 4 MiB). */
@@ -96,6 +99,8 @@ const read = async (
         path: begun.path,
         size: begun.size,
         tier,
+        // (For a file with no path: its ending says whether it is a kind that is compressed.)
+        name: nameOf(begun.name),
     });
     // Given up while it was being begun: it is not left behind.
     if (stopped()) {
@@ -112,6 +117,8 @@ const read = async (
             bytes: await bytesOf(begun.file, at, to),
         });
         begun.handle = upload.handle;
+        begun.encoding = upload.encoding;
+        begun.stored = num(upload.stored_size);
         at = to;
     } while (at < begun.size);
 };
@@ -196,7 +203,8 @@ export const send = async (
         await plugin.call("upload_send", {
             id,
             offset,
-            bytes: await bytesOf(file, offset, offset + wanted.length),
+            // A file stored compressed: the plugin holds the bytes it asked for.
+            bytes: wanted.held ? "" : await bytesOf(file, offset, offset + wanted.length),
         });
     }
 }
@@ -211,6 +219,7 @@ export const publish = (
         files: files.map((file) => ({
             path: file.inTree ?? file.name,
             handle: file.handle,
+            encoding: file.encoding ?? "",
         })),
         path: tree.path,
     });
@@ -238,7 +247,9 @@ export const download = async (
             );
             parts.push(part);
             got += part.length;
-            progress(got, num(opened.size));
+            // (Of a file stored compressed the parts are the file's own bytes, more than was fetched: by chunks.)
+            if (opened.encoding) progress(index + 1, opened.chunks);
+            else progress(got, num(opened.size));
         }
         return { parts, type: opened.content_type };
     } finally {

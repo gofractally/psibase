@@ -83,7 +83,7 @@ describe("an upload, step by step", () => {
         const plugin = new FakePlugin().folder("alice", "/site");
         const file = fileOf("intro.mp4", (5 << 20) + 17);
         const begun = await prepare(plugin, planOf([{ file, name: file.name }], "/site"), TIER.pages);
-        expect(plugin.made("upload_begin")).toEqual([{ path: "/site/intro.mp4", size: file.size, tier: 1 }]);
+        expect(plugin.made("upload_begin")).toEqual([{ path: "/site/intro.mp4", size: file.size, tier: 1, name: "intro.mp4" }]);
         // In pieces of at most 4 MiB, from the start, all of it.
         const hashed = plugin.made("upload_hash").map((args) => (args.bytes as string).length / 2);
         expect(hashed.every((n) => n <= 4 << 20)).toBe(true);
@@ -102,6 +102,44 @@ describe("an upload, step by step", () => {
             [4 << 20, (1 << 20) + 17],
         ]);
         expect(plugin.names("alice", "/site")).toEqual(["intro.mp4"]);
+    });
+
+    it("a file stored compressed is sent by the plugin from what it holds, and its download is the file", async () => {
+        const plugin = new FakePlugin().folder("alice", "/site");
+        plugin.compresses = /\.js$/;
+        const file = fileOf("app.js", (3 << 20) + 5);
+        const begun = await prepare(plugin, planOf([{ file, name: file.name }], "/site"), TIER.pages);
+        // Known once it is hashed: it is stored compressed, as fewer bytes.
+        expect([begun[0].encoding, begun[0].stored]).toEqual(["br", Math.ceil(file.size / 2)]);
+        expect(await send(plugin, begun[0].id, file)).toBe(true);
+        // The plugin asked for parts of what IT holds: the page gave no bytes, at the offsets asked.
+        expect(plugin.made("upload_send").map((args) => [args.offset, args.bytes])).toEqual([[0, ""]]);
+        expect(plugin.names("alice", "/site")).toEqual(["app.js"]);
+        plugin.calls = [];
+        await plugin.call("open_folder", { account: "alice", path: "/site" });
+        const listed = (await plugin.call("entries", { page: { first: 10, after: null, last: null, before: null } })).edges[0].node;
+        expect(listed.encoding).toBe("br");
+        // A dropped folder: `publish` is told which of its files are stored compressed.
+        const tree = planOf(
+            await pickedOfEntries([dir("v2", [leaf(fileOf("app.js", 100, 3)), leaf(fileOf("logo.png", 60, 4))])]),
+            "/",
+        );
+        const files = await prepare(plugin, tree, TIER.pages);
+        for (const one of files) await send(plugin, one.id, one.file);
+        await publish(plugin, tree.trees[0], files);
+        expect(plugin.made("upload_begin").map((args) => [args.path, args.name])).toEqual([
+            ["", "app.js"],
+            ["", "logo.png"],
+        ]);
+        expect(plugin.made("publish")[0].files).toEqual([
+            { path: "app.js", handle: files[0].handle, encoding: "br" },
+            { path: "logo.png", handle: files[1].handle, encoding: "" },
+        ]);
+        // A download's progress is by parts where what comes is the file's own bytes.
+        const seen: [number, number][] = [];
+        const got = await download(plugin, "alice", "/site/app.js", (have, of) => seen.push([have, of]));
+        expect(got?.parts.reduce((sum, part) => sum + part.length, 0)).toBe(file.size);
+        expect(seen[seen.length - 1]).toEqual([4, 4]);
     });
 
     it("hashes an empty file with one empty piece", async () => {
@@ -163,8 +201,8 @@ describe("a dropped folder becomes one publish", () => {
         expect(plugin.made("publish")).toEqual([
             {
                 files: [
-                    { path: "index.html", handle: begun[0].handle },
-                    { path: "css/main.css", handle: begun[1].handle },
+                    { path: "index.html", handle: begun[0].handle, encoding: "" },
+                    { path: "css/main.css", handle: begun[1].handle, encoding: "" },
                 ],
                 path: "/site",
             },

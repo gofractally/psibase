@@ -7,7 +7,17 @@
 //!   `Entry`). The plugin keeps it current: after each change it makes,
 //!   and when the service says the account's files changed elsewhere.
 //!   `folder_changed` tells the views to list again.
-//! - AN UPLOAD never has the whole file in the plugin. The view gives the
+//! - A FILE IS STORED COMPRESSED WHERE THAT SAVES 5% (gofractally/psibase#2430):
+//!   the plugin compresses it with Brotli while it is hashed, and what is
+//!   stored, named by the content id and paid for is the compressed bytes.
+//!   `Upload.encoding` says so once the file is hashed; the plugin then
+//!   HOLDS the compressed bytes and sends them itself (`Wanted.held`).
+//!   Not compressed: what is compressed already (pictures, sound, video,
+//!   archives, fonts, PDF: `ipfs_core::compress::NOT_COMPRESSED`), a file
+//!   kept where contracts read it (`tier::OBJECTIVE`: a contract cannot
+//!   decompress), and a file of more than 64 MiB. A download of a
+//!   compressed file hands out the FILE's bytes: the plugin decompresses.
+//! - AN UPLOAD that is not compressed never has the whole file in the plugin. The view gives the
 //!   file's bytes twice, in pieces: once to be hashed (`upload_hash`: the
 //!   plugin keeps only each chunk's hash), and then only the parts the
 //!   store does not have yet, as the plugin asks for them (`upload_next`
@@ -45,13 +55,18 @@ pub struct Entry {
     pub name: String,
     /// "file" or "folder"
     pub kind: String,
-    /// A file's size in bytes; a folder's: the bytes of everything in it.
+    /// A file's STORED size in bytes (of a compressed file: the
+    /// compressed bytes; the store does not know the other); a folder's:
+    /// the bytes of everything in it.
     pub size: u64,
     /// A file's type, from the end of its name; empty for a folder.
     pub content_type: String,
     /// The content id: a file's handle, or a folder's id (the hash of
     /// everything in it).
     pub handle: String,
+    /// Empty, or `br`: the file is stored compressed (`size` and `handle`
+    /// are of the stored bytes). Show the size as the STORED size.
+    pub encoding: String,
 }
 
 /// The folder that is open.
@@ -88,11 +103,18 @@ pub struct Upload {
     pub hashed: u64,
     /// Bytes known to be stored (while `sending`): the progress to show.
     pub stored: u64,
-    /// The file's content id, once it is hashed.
+    /// The file's content id, once it is hashed: the id of the bytes
+    /// that are stored.
     pub handle: String,
     /// Why the last step failed; empty: it did not. The upload can be
     /// continued (`upload_next`).
     pub error: String,
+    /// Once it is hashed: empty, the file is stored as it is; `br`, it is
+    /// stored compressed (Brotli).
+    pub encoding: String,
+    /// Once it is hashed: the bytes that are stored (`size`, or fewer for
+    /// a compressed file). `stored` counts towards this.
+    pub stored_size: u64,
 }
 
 /// Where a file's bytes are kept. Its name, size and place in a folder
@@ -124,6 +146,9 @@ pub struct Wanted {
     /// Where in the file, and how many bytes (at most 2 MiB): give exactly these to `upload_send`.
     pub offset: u64,
     pub length: u32,
+    /// True (a file stored compressed): the plugin holds these bytes
+    /// itself; call `upload_send` with the same offset and NO bytes.
+    pub held: bool,
 }
 
 /// What storing or unpinning would cost or return.
@@ -148,10 +173,17 @@ pub struct Download {
     pub id: String,
     pub handle: String,
     pub size: u64,
-    /// How many chunks: ask for 0..chunks, in any order.
+    /// How many chunks: ask for 0..chunks, in any order (IN ORDER if
+    /// `encoding` is not empty).
     pub chunks: u32,
     /// From the end of the file's name; empty when it was opened by its id.
     pub content_type: String,
+    /// Empty: `download_chunk` hands out the stored bytes, 1,048,576 a
+    /// chunk, `size` in all. `br` (a file stored compressed, opened by its
+    /// name): `size` is the STORED size, and `download_chunk` hands out
+    /// the file's own bytes, decompressed, as many as each stored chunk
+    /// yields: ask for the chunks in order and put what comes end to end.
+    pub encoding: String,
 }
 
 /// A file of a tree to publish: where it is in the tree, and the handle
@@ -160,6 +192,8 @@ pub struct Download {
 pub struct TreeFile {
     pub path: String,
     pub handle: String,
+    /// The upload's `encoding`: `br` if the file was stored compressed.
+    pub encoding: String,
 }
 
 interface! {
@@ -205,14 +239,16 @@ interface! {
         // ---- uploading ----
         /// A file of `size` bytes to be put at `path` (empty: stored and
         /// held, for a `publish`), its bytes kept in `tier` (`tier::*`).
-        /// Its id.
-        fn upload_begin(path: String, size: u64, tier: u8) -> String;
+        /// `name`: the file's name where `path` is empty (its ending says
+        /// whether it is a kind that is compressed). Its id.
+        fn upload_begin(path: String, size: u64, tier: u8, name: String) -> String;
         /// The file's bytes, from the start, in pieces of any size up to
         /// 4 MiB. After the last piece the upload is `ready`.
         fn upload_hash(id: String, bytes: Vec<u8>) -> Upload;
         /// Which bytes to send next; or done. Also how a failed upload is continued.
         fn upload_next(id: String) -> Wanted;
-        /// The bytes `upload_next` asked for: one transaction.
+        /// The bytes `upload_next` asked for: one transaction. (`held`:
+        /// no bytes; the plugin sends the ones it holds.)
         fn upload_send(id: String, offset: u64, bytes: Vec<u8>) -> Upload;
         /// Gives an upload up: what it stored and nothing else uses is released.
         fn upload_cancel(id: String);
@@ -226,7 +262,9 @@ interface! {
         fn download_open(account: String, path: String) -> Option<Download>;
         /// Opens a file by its content id. None: the store does not have it.
         fn download_open_id(handle: String) -> Option<Download>;
-        /// One chunk of an opened file, checked against its hash.
+        /// One chunk of an opened file, checked against its hash. Of a
+        /// file stored compressed (`Download.encoding`): the file's bytes
+        /// that chunk yields, decompressed.
         fn download_chunk(id: String, index: u32) -> Vec<u8>;
         fn download_close(id: String);
     }

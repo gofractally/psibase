@@ -173,7 +173,12 @@ changes files.
   names it is about to add.
 - A name is at most 255 bytes; a path at most 16 names.
 - The Type column is read from the end of the name; a file's type cannot
-  be set, and a file is stored as it is (no compressed upload).
+  be set.
+- A file kept "for pages and apps" is stored compressed where that saves
+  5% (not pictures, sound, video, archives, fonts or PDF, which are
+  compressed already). Its row shows its STORED size and says "stored";
+  the summary before an upload has "Stored compressed as:"; a download
+  is the file itself (FORMAT.md, "Compressed files").
 
 ## For the owner to decide
 

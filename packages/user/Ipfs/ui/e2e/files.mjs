@@ -2,8 +2,9 @@
 // store's client plugin, end to end in Chromium with a virtual passkey
 // against a running node (../../live/demo-chain.sh): sign up, make a
 // folder, upload, rename, move, copy, download, a file of more than one
-// part, a site folder, unpin; and a second account that sees the first
-// one's files and can change nothing.
+// part, a file that is stored compressed (more than 1 MiB of it) and
+// comes back as it was, a site folder, unpin; and a second account that
+// sees the first one's files and can change nothing.
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<its CA>/ca.pem \
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
@@ -23,6 +24,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -199,7 +201,9 @@ await step("Upload files: two small files, asked about first, then listed with s
     await listed("a.txt");
     await listed("b.txt");
     const line = (await row("a.txt").innerText()).replace(/\s+/g, " ");
-    check(/a\.txt 960 bytes text/.test(line), `the row reads: ${line}`);
+    // (960 bytes of text, kept for pages and apps: stored compressed, and the row says which size it shows.)
+    check(/a\.txt \d+ bytes stored text/.test(line), `the row reads: ${line}`);
+    check(Number(line.match(/a\.txt (\d+) bytes/)[1]) < NOTES.length, `the stored size is not smaller than the file: ${line}`);
     await page.waitForFunction(() => /Uploaded 2 files/.test(document.querySelector('[data-testid="uploads-strip"]')?.textContent ?? ""), null, { timeout: T });
     await shot("2-uploaded");
     return said.replace(/^.*?(Already stored)/, "$1").slice(0, 200);
@@ -276,6 +280,84 @@ await step("Download of the large file, part by part: the same bytes", async () 
     return `${got.length} bytes, sha256 ${sha(got)}…`;
 });
 
+// 3 MiB of text that compresses to about half: more than one part of it is stored.
+const TEXT = Buffer.from(crypto.randomBytes((3 << 20) / 2).toString("hex").replace(/(.{79})./g, "$1\n"));
+await step("a text file of 3 MiB is stored compressed (more than 1 MiB of it), and the row says the size is the stored one", async () => {
+    await page.setInputFiles('[data-testid="files-input"]', [{ name: "data.txt", mimeType: "text/plain", buffer: TEXT }]);
+    const said = await confirmUpload();
+    check(/Stored compressed as: 1\.\d MB/.test(said), `the dialog does not say what it is stored as: ${said}`);
+    const strip = page.locator('[data-testid="upload-row"][data-name="data.txt"]');
+    await strip.waitFor({ state: "visible", timeout: T });
+    const started = Date.now();
+    let fuelled = false;
+    while (Date.now() - started < 240000 && (await strip.getAttribute("data-state").catch(() => null)) !== "done") {
+        const text = (await strip.innerText().catch(() => "")).replace(/\s+/g, " ");
+        if (/Could not finish: Your account does not have enough fuel to pay for this\./.test(text) && !fuelled) {
+            fuelled = true;
+            execFileSync(path.join(import.meta.dirname, "../../live/fuel.sh"), [process.env.BUILD, process.env.CHAIN_DIR, A], { encoding: "utf8" });
+            await page.waitForTimeout(1500);
+            await strip.locator("button", { hasText: "Continue" }).click();
+        } else check(!/Could not finish/.test(text), text);
+        await page.waitForTimeout(250);
+    }
+    const done = (await strip.innerText()).replace(/\s+/g, " ");
+    check(/Done, 3\.0 MB, stored compressed as 1\.\d MB/.test(done), `the strip reads: ${done}`);
+    await listed("data.txt");
+    const line = (await row("data.txt").innerText()).replace(/\s+/g, " ");
+    check(/data\.txt 1\.\d MB stored text/.test(line), `the row reads: ${line}`);
+    await shot("3b-compressed");
+    return `${done}; ${line}`;
+});
+
+await step("the compressed file, fetched whole by its name in the page: sent as Brotli, and the bytes are the file's", async () => {
+    const url = `${FILES}/@${A}/data.txt`;
+    const got = await page.evaluate(async (url) => {
+        const reply = await fetch(url);
+        const bytes = new Uint8Array(await reply.arrayBuffer());
+        const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
+        return { status: reply.status, length: bytes.length, digest, encoding: reply.headers.get("content-encoding"), type: reply.headers.get("content-type"), vary: reply.headers.get("vary"), tag: reply.headers.get("etag") };
+    }, url);
+    const want = crypto.createHash("sha256").update(TEXT).digest("hex");
+    check(got.status === 200 && got.length === TEXT.length && got.digest === want, `the page was given ${got.length} bytes, sha256 ${got.digest.slice(0, 16)}; the file is ${TEXT.length} bytes, sha256 ${want.slice(0, 16)}`);
+    check(got.encoding === "br" && got.vary === "Accept-Encoding" && got.type === "text/plain; charset=utf-8", `Content-Encoding ${got.encoding}, Vary ${got.vary}, Content-Type ${got.type}`);
+    // By its id (the tag): the stored bytes as they are, more than one part of them, which decompress to the file.
+    const id = got.tag.replace(/"/g, "");
+    const stored = await context.request.get(`${FILES}/ipfs/${id}`);
+    const bytes = await stored.body();
+    check(stored.status() === 200 && !stored.headers()["content-encoding"] && bytes.length > 1 << 20 && bytes.length < TEXT.length, `by id: ${stored.status()}, ${bytes.length} bytes, encoded ${stored.headers()["content-encoding"]}`);
+    check(zlib.brotliDecompressSync(bytes).equals(TEXT), "the stored bytes do not decompress to the file");
+    // A reader that does not take Brotli is told so, in a sentence.
+    const plain = await context.request.get(url, { headers: { "Accept-Encoding": "gzip" } });
+    check(plain.status() === 406 && /stored compressed \(Brotli\)/.test(await plain.text()), `without Brotli: ${plain.status()} ${(await plain.text()).slice(0, 80)}`);
+    // As a command-line client has it, over the node's own socket (curl): the headers of the reply the node
+    // sends from the rows of the stored chunks, with and without taking Brotli, and a range of the stored bytes.
+    let viaCurl = "";
+    if (process.env.CHAIN_DIR) {
+        const curl = (...args) => {
+            const out = `${work}/curl-${Date.now()}`;
+            const head = execFileSync("curl", ["-sS", "--unix-socket", `${process.env.CHAIN_DIR}/socket`, "-H", "x-psibase-local: 1", "-D", "-", "-o", out, ...args, `http://ipfs.${root.split(":")[0]}/@${A}/data.txt`], { encoding: "utf8" });
+            return { head, status: Number(head.split(" ")[1]), of: (name) => head.match(new RegExp(`^${name}: (.*)$`, "im"))?.[1]?.trim(), body: fs.readFileSync(out) };
+        };
+        const whole = curl("-H", "Accept-Encoding: br");
+        check(whole.status === 200 && whole.of("Content-Encoding") === "br" && whole.of("Vary") === "Accept-Encoding", `curl, taking Brotli: ${whole.head.split("\r\n").slice(0, 12).join(" | ")}`);
+        check(Number(whole.of("Content-Length")) === bytes.length && whole.body.equals(bytes), `curl was sent ${whole.body.length} bytes (Content-Length ${whole.of("Content-Length")}); ${bytes.length} are stored`);
+        check(zlib.brotliDecompressSync(whole.body).equals(TEXT), "what curl was sent does not decompress to the file");
+        const none = curl();
+        check(none.status === 406 && none.of("Vary") === "Accept-Encoding" && !none.of("Content-Encoding"), `curl, not taking Brotli: ${none.head.split("\r\n").slice(0, 8).join(" | ")}`);
+        const range = curl("-H", "Accept-Encoding: br", "-H", `Range: bytes=${(1 << 20) - 50}-${(1 << 20) + 49}`);
+        check(range.status === 206 && range.body.equals(bytes.subarray((1 << 20) - 50, (1 << 20) + 50)), `a range of the stored bytes across a part's end: ${range.status}, ${range.body.length} bytes`);
+        viaCurl = `; curl with "Accept-Encoding: br": 200, Content-Encoding: br, Content-Length: ${whole.of("Content-Length")}; without: 406; a range across the end of the first part: 206`;
+    }
+    // And Download, in the row's menu: the file itself.
+    const kept = await downloaded("data.txt");
+    check(kept.equals(TEXT), `Download gave ${kept.length} bytes, sha ${sha(kept)}; the file is ${TEXT.length}, sha ${sha(TEXT)}`);
+    await menu("data.txt", "unpin");
+    await page.waitForFunction(() => !document.querySelector('[data-testid="confirm-unpin"]')?.disabled, null, { timeout: T });
+    await page.click('[data-testid="confirm-unpin"]');
+    await gone("data.txt");
+    return `${TEXT.length} bytes, sha256 ${want.slice(0, 16)}…, from ${bytes.length} stored (${id.slice(0, 12)}…); without Brotli: 406${viaCurl}`;
+});
+
 await step("Copy link: the address by name, of a small file and of a large one; and by content", async () => {
     await menu("notes.txt", "link");
     await page.waitForFunction(() => /Link copied\.$/.test(document.querySelector('[data-name="notes.txt"] [data-testid="row-note"]')?.textContent ?? ""), null, { timeout: T });
@@ -293,8 +375,10 @@ await step("Copy link: the address by name, of a small file and of a large one; 
     await page.waitForTimeout(300);
     const byContent = await page.evaluate(() => navigator.clipboard.readText());
     check(byContent.startsWith(`${FILES}/ipfs/b`), `the link by content is ${byContent}`);
+    // By content: the bytes AS STORED, which is what the id names. This file is stored compressed (Brotli).
     const same = await context.request.get(byContent);
-    check(same.status() === 200 && (await same.body()).equals(NOTES), `the link by content answers ${same.status()}`);
+    check(same.status() === 200 && !same.headers()["content-encoding"], `the link by content answers ${same.status()}, encoded ${same.headers()["content-encoding"]}`);
+    check(zlib.brotliDecompressSync(await same.body()).equals(NOTES), "the stored bytes do not decompress to the file");
     return `small file's link: 200; large file's link: ${big.status()}, ${BIG.length} bytes`;
 });
 

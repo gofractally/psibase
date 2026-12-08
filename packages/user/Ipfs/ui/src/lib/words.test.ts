@@ -21,7 +21,7 @@ import {
 } from "./words";
 
 const entry = (name: string, size: number, content_type = "", kind = "file") => ({
-    name, kind, size, content_type, handle: "bafyexample",
+    name, kind, size, content_type, handle: "bafyexample", encoding: "",
 });
 
 describe("the page's addresses", () => {

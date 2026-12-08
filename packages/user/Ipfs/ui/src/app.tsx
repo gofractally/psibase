@@ -536,6 +536,7 @@ export const App = ({ plugin }: { plugin: FilesPlugin }) => {
                                 onReplace={oneFolder ? (replace) => setPending((was) => (was ? { ...was, replace } : was)) : undefined}
                                 read={prepared?.read}
                                 cost={prepared?.cost}
+                                stored={prepared?.cost ? prepared.begun.reduce((sum, one) => sum + (one.stored ?? one.size), 0) : undefined}
                                 fault={pending.fault}
                                 error={prepared?.error}
                             />

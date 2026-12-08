@@ -291,7 +291,8 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
             let folder = entry.kind == "folder";
             let mark = if i == b.selected && b.strip.is_none() { "▸" } else { " " };
             let name = if folder { format!("▸ {}", entry.name) } else { format!("  {}", entry.name) };
-            let kind = if folder { "folder".to_string() } else { kind_word(&entry.content_type) };
+            // (Of a file stored compressed the size is the stored one, and the row says so.)
+            let kind = if folder { "folder".to_string() } else if entry.encoding == "br" { format!("{}, stored compressed", kind_word(&entry.content_type)) } else { kind_word(&entry.content_type) };
             // The top folder `site` is what the account's website serves.
             let site = if folder && o.path == "/" && entry.name == "site" { format!("   ● live  {}.{}", o.account, b.network) } else { String::new() };
             let text = format!("{mark} {:<w$} {:>10}   {kind}{site}", cut(&name, name_room + 2), human(entry.size), w = name_room + 2);
@@ -325,9 +326,13 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
             } else if upload.state == api::state::HASHING {
                 format!("{mark} {name:<28} reading  {} of {}", human(upload.hashed), human(upload.size))
             } else if upload.state == api::state::READY {
-                format!("{mark} {name:<28} ready  {}", human(upload.size))
+                match upload.encoding.as_str() {
+                    "br" => format!("{mark} {name:<28} ready  {}, compressed to {}", human(upload.size), human(upload.stored_size)),
+                    _ => format!("{mark} {name:<28} ready  {}", human(upload.size)),
+                }
             } else {
-                format!("{mark} {name:<28} {}  {} of {}", bar(upload.stored, upload.size), human(upload.stored), human(upload.size))
+                // (What is sent and stored: of a file stored compressed, its compressed bytes.)
+                format!("{mark} {name:<28} {}  {} of {}", bar(upload.stored, upload.stored_size), human(upload.stored), human(upload.stored_size))
             };
             let style = if !upload.error.is_empty() { Style::new().fg(Color::LightRed) } else { Style::new() };
             term::hit(Rect::new(area.x, area.y + lines.len() as u16, area.width, 1), format!("upload:{i}"));

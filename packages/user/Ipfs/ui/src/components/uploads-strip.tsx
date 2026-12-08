@@ -28,10 +28,12 @@ export interface UploadsStripProps {
 /** How far an upload is, in words. */
 export const progressOf = (upload: Upload): string =>
     upload.state === "done"
-        ? `Done, ${sizeOf(num(upload.size))}`
+        ? upload.encoding === "br"
+            ? `Done, ${sizeOf(num(upload.size))}, stored compressed as ${sizeOf(num(upload.stored_size))}`
+            : `Done, ${sizeOf(num(upload.size))}`
         : upload.state === "hashing" || upload.state === "ready"
           ? "Not started"
-          : `${sizeOf(num(upload.stored))} of ${sizeOf(num(upload.size))}`;
+          : `${sizeOf(num(upload.stored))} of ${sizeOf(num(upload.stored_size))}`;
 
 /** The uploads strip: each upload with its bar, Continue after a failure, Cancel. */
 export const UploadsStrip = ({ rows, waiting, onContinue, onCancel, onHide, onRetry }: UploadsStripProps) => {
@@ -88,8 +90,8 @@ export const UploadsStrip = ({ rows, waiting, onContinue, onCancel, onHide, onRe
                                         value={
                                             upload.state === "done"
                                                 ? 100
-                                                : num(upload.size) > 0
-                                                  ? (100 * num(upload.stored)) / num(upload.size)
+                                                : num(upload.stored_size) > 0
+                                                  ? (100 * num(upload.stored)) / num(upload.stored_size)
                                                   : 0
                                         }
                                     />

@@ -21,10 +21,13 @@ export type Entry = {
     name: string;
     /** "file" or "folder" */
     kind: string;
+    /** A file's STORED size (of a file stored compressed: its compressed bytes). */
     size: number | string;
     content_type: string;
     /** The content id: shown only by "Copy link by content". */
     handle: string;
+    /** "" or "br": the file is stored compressed, and `size` is of what is stored. */
+    encoding: string;
 };
 
 /** The folder that is open. */
@@ -49,9 +52,14 @@ export type Upload = {
     stored: number | string;
     handle: string;
     error: string;
+    /** Once hashed: "" stored as it is, "br" stored compressed. */
+    encoding: string;
+    /** Once hashed: the bytes that are stored; `stored` counts towards this. */
+    stored_size: number | string;
 };
 
-export type Wanted = { done: boolean; offset: number | string; length: number };
+/** `held`: the plugin holds these bytes (a file stored compressed): `upload_send` is given none. */
+export type Wanted = { done: boolean; offset: number | string; length: number; held: boolean };
 
 export type Cost = {
     bytes: number | string;
@@ -67,9 +75,11 @@ export type Download = {
     size: number | string;
     chunks: number;
     content_type: string;
+    /** "br": the chunks are asked for in order, and each answer is the file's own bytes (decompressed). */
+    encoding: string;
 };
 
-export type TreeFile = { path: string; handle: string };
+export type TreeFile = { path: string; handle: string; encoding: string };
 
 /** Where a file's bytes are kept (`tier::*`). */
 export const TIER = {
@@ -95,7 +105,7 @@ export type Methods = {
     estimate_upload: { args: { uploads: string[] }; result: Cost };
     estimate_unpin: { args: { path: string }; result: Cost | null };
     upload_begin: {
-        args: { path: string; size: number; tier: number };
+        args: { path: string; size: number; tier: number; name: string };
         result: string;
     };
     upload_hash: { args: { id: string; bytes: Bytes }; result: Upload };

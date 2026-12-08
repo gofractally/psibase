@@ -112,11 +112,11 @@ fn page<T>(rows: Vec<T>, more: bool) -> Connection<T> {
 }
 
 fn file(name: &str, size: u64, content_type: &str) -> api::Entry {
-    api::Entry { name: name.into(), kind: "file".into(), size, content_type: content_type.into(), handle: format!("bafy{name}") }
+    api::Entry { name: name.into(), kind: "file".into(), size, content_type: content_type.into(), handle: format!("bafy{name}"), encoding: String::new() }
 }
 
 fn folder(name: &str, size: u64) -> api::Entry {
-    api::Entry { name: name.into(), kind: "folder".into(), size, content_type: String::new(), handle: format!("bafyfolder{name}") }
+    api::Entry { name: name.into(), kind: "folder".into(), size, content_type: String::new(), handle: format!("bafyfolder{name}"), encoding: String::new() }
 }
 
 fn opened(account: &str, path: &str) -> api::Opened {
@@ -124,7 +124,7 @@ fn opened(account: &str, path: &str) -> api::Opened {
 }
 
 fn upload(id: &str, path: &str, state: &str, stored: u64, size: u64, error: &str) -> api::Upload {
-    api::Upload { id: id.into(), path: path.into(), size, tier: 1, state: state.into(), hashed: size, stored, handle: String::new(), error: error.into() }
+    api::Upload { id: id.into(), path: path.into(), size, tier: 1, state: state.into(), hashed: size, stored, handle: String::new(), error: error.into(), encoding: String::new(), stored_size: size }
 }
 
 /// The view answers a folder being opened by reading it: `folder`, then its entries.
@@ -188,6 +188,21 @@ fn a_folder_is_listed_folders_first_with_sizes_and_types_and_the_site_is_marked_
         assert!(!screen.contains(word) && !hint().contains(word), "{word}");
     }
     assert!(hint().contains("u upload") && hint().contains("x unpin") && hint().contains("d download") && hint().contains("n new folder"));
+}
+
+#[test]
+fn a_file_stored_compressed_is_listed_with_its_stored_size_and_says_so_and_its_upload_counts_the_stored_bytes() {
+    let mut script = file("app.js", 61_440, "text/javascript");
+    script.encoding = "br".to_string();
+    let mut going = upload("u1", "/main.js", "sending", 524_288, 4_194_304, "");
+    going.encoding = "br".to_string();
+    going.stored_size = 1_048_576;
+    open(vec![script, file("logo.png", 2048, "image/png")], vec![going]);
+    let screen = screen();
+    assert!(screen.contains("app.js 60.0 KB script, stored compressed\n"), "{screen}");
+    assert!(screen.contains("logo.png 2.0 KB picture\n") || screen.contains("logo.png 2.0 KB image\n"), "{screen}");
+    // What is sent and stored is the compressed bytes: the bar and the figures are of those.
+    assert!(screen.contains("main.js ▮▮▮▮▮▮▮▯▯▯▯▯▯▯▯ 512.0 KB of 1.0 MB") || screen.contains("main.js ▮▮▮▮▮▮▮▮▯▯▯▯▯▯▯ 512.0 KB of 1.0 MB"), "{screen}");
 }
 
 #[test]

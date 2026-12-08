@@ -40,7 +40,18 @@ export class FakePlugin implements FilesPlugin {
     private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
     private stateHandlers: ((state: ClientPluginState) => void)[] = [];
     private ids = 0;
+    /** What each upload's file is called: its path, or the name it was begun with. */
+    private named = new Map<string, string>();
     private downloads = new Map<string, Uint8Array>();
+    /** `<account>:<path>` of the files that are stored compressed. */
+    compressed = new Set<string>();
+    /**
+     * As the plugin: a file kept for pages and apps whose name matches this
+     * (a test sets it; none by default) is stored compressed, here as half
+     * its bytes (which the fake holds, as the plugin holds the compressed
+     * bytes: the page sends none).
+     */
+    compresses = /^$/;
 
     constructor(public user = "alice") {}
 
@@ -111,6 +122,7 @@ export class FakePlugin implements FilesPlugin {
                 size: this.sizeOf(account, at),
                 content_type: node.kind === "file" ? (TYPES[name.split(".").pop() ?? ""] ?? "application/octet-stream") : "",
                 handle: node.kind === "file" ? sumOf(node.bytes) : `folder-${at}`,
+                encoding: node.kind === "file" && this.compressed.has(`${account}:${at}`) ? "br" : "",
             });
         }
         return out.sort((a, b) => (a.name < b.name ? -1 : 1));
@@ -201,7 +213,9 @@ export class FakePlugin implements FilesPlugin {
                 this.uploadsById.set(id, {
                     id, path: a.path, size: a.size, tier: a.tier, state: "hashing",
                     hashed: 0, stored: 0, handle: "", error: "", bytes: [],
+                    encoding: "", stored_size: a.size,
                 });
+                this.named.set(id, (a.path as string) || (a.name as string));
                 this.emit("upload_changed", { id });
                 return answer(id);
             }
@@ -219,6 +233,10 @@ export class FakePlugin implements FilesPlugin {
                     }
                     upload.handle = sumOf(upload.data);
                     upload.state = "ready";
+                    if (upload.tier === 1 && length >= 40 && this.compresses.test(this.named.get(upload.id) ?? "")) {
+                        upload.encoding = "br";
+                        upload.stored_size = Math.ceil(length / 2);
+                    }
                 }
                 this.emit("upload_changed", { id: upload.id });
                 return answer({ ...upload, bytes: undefined, data: undefined });
@@ -235,26 +253,37 @@ export class FakePlugin implements FilesPlugin {
             case "upload_next": {
                 const upload = this.uploadsById.get(a.id)!;
                 upload.error = "";
-                if (Number(upload.stored) >= Number(upload.size)) {
+                if (Number(upload.stored) >= Number(upload.stored_size)) {
                     upload.state = "done";
                     if (upload.path) {
                         this.file(this.user, upload.path, upload.data!);
+                        if (upload.encoding) this.compressed.add(`${this.user}:${upload.path}`);
+                        else this.compressed.delete(`${this.user}:${upload.path}`);
                         this.changed();
                     }
                     this.emit("upload_changed", { id: upload.id });
-                    return answer({ done: true, offset: 0, length: 0 });
+                    return answer({ done: true, offset: 0, length: 0, held: false });
                 }
                 upload.state = "sending";
                 this.emit("upload_changed", { id: upload.id });
                 return answer({
                     done: false,
                     offset: Number(upload.stored),
-                    length: Math.min(this.step, Number(upload.size) - Number(upload.stored)),
+                    length: Math.min(this.step, Number(upload.stored_size) - Number(upload.stored)),
+                    held: upload.encoding === "br",
                 });
             }
             case "upload_send": {
                 const upload = this.uploadsById.get(a.id)!;
                 const sent = fromHex(a.bytes);
+                if (upload.encoding === "br") {
+                    // The plugin holds a compressed file's bytes: the page gives none.
+                    if (sent.length !== 0)
+                        throw Object.assign(new Error("these are not bytes the upload asked for (this file is stored compressed: the app sends the bytes it holds)"), { source: "plugin" });
+                    upload.stored = Math.min(Number(a.offset) + this.step, Number(upload.stored_size));
+                    this.emit("upload_changed", { id: upload.id });
+                    return answer({ ...upload, bytes: undefined, data: undefined });
+                }
                 const asked = upload.data!.subarray(a.offset, a.offset + sent.length);
                 if (sent.length !== asked.length || sent.some((byte, i) => byte !== asked[i]))
                     throw Object.assign(new Error("these bytes are not the file that was hashed"), { source: "plugin" });
@@ -280,13 +309,14 @@ export class FakePlugin implements FilesPlugin {
                     block: 0,
                 });
             case "publish": {
-                const files = a.files as { path: string; handle: string }[];
+                const files = a.files as { path: string; handle: string; encoding: string }[];
                 this.remove(a.path);
                 this.folder(this.user, a.path);
                 for (const file of files) {
                     const upload = [...this.uploadsById.values()].find((u) => u.handle === file.handle && u.state === "done");
                     if (!upload) throw Object.assign(new Error(`${file.path} is not a stored file: upload it first`), { source: "plugin" });
                     this.file(this.user, join(a.path, file.path), upload.data!);
+                    if (file.encoding === "br") this.compressed.add(`${this.user}:${join(a.path, file.path)}`);
                 }
                 this.changed();
                 return answer("tx");
@@ -301,6 +331,8 @@ export class FakePlugin implements FilesPlugin {
                     id, handle: sumOf(node.bytes), size: node.bytes.length,
                     chunks: Math.max(1, Math.ceil(node.bytes.length / 1048576)),
                     content_type: TYPES[nameOf(a.path).split(".").pop() ?? ""] ?? "",
+                    // (The fake keeps a compressed file's own bytes and hands them out as they are.)
+                    encoding: this.compressed.has(`${account}:${a.path}`) ? "br" : "",
                 });
             }
             case "download_chunk": {

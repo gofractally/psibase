@@ -158,8 +158,8 @@ describe("your own files", () => {
         expect(dialog.textContent).toContain("replaces the one there");
         expect(dialog.textContent).toContain("New storage:");
         expect(plugin.made("upload_begin")).toEqual([
-            { path: "/site/index.html", size: 5000, tier: 1 },
-            { path: "/site/logo.png", size: 18432, tier: 1 },
+            { path: "/site/index.html", size: 5000, tier: 1, name: "index.html" },
+            { path: "/site/logo.png", size: 18432, tier: 1, name: "logo.png" },
         ]);
         expect(plugin.made("estimate_upload")).toHaveLength(1);
         expect(plugin.made("upload_next")).toEqual([]);
@@ -175,7 +175,7 @@ describe("your own files", () => {
         await show(plugin, "/@alice/");
         await fire(row("photos"), "drop", dragged({ files: [fileOf("cat.png", 100)] }));
         expect(document.querySelector('[data-testid="upload-dialog"]')!.textContent).toContain('Add 1 file to "photos"');
-        expect(plugin.made("upload_begin")).toEqual([{ path: "/photos/cat.png", size: 100, tier: 1 }]);
+        expect(plugin.made("upload_begin")).toEqual([{ path: "/photos/cat.png", size: 100, tier: 1, name: "cat.png" }]);
     });
 
     it("cancels what was read when the dialog is given up", async () => {

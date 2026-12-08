@@ -21,8 +21,8 @@ const words = (markup: string) =>
         .replace(/\s+/g, " ")
         .trim();
 
-const entry = (name: string, kind: string, size: number, content_type = ""): Entry => ({
-    name, kind, size, content_type, handle: `id-${name}`,
+const entry = (name: string, kind: string, size: number, content_type = "", encoding = ""): Entry => ({
+    name, kind, size, content_type, handle: `id-${name}`, encoding,
 });
 const SITE = [
     entry("css", "folder", 900),
@@ -43,6 +43,13 @@ describe("the file list", () => {
         expect(text).toContain("index.html 4.1 KB web page");
         expect(text).toContain("app.js 212 KB script");
         expect(text).toContain("intro.mp4 38.2 MB video");
+    });
+    it("says of a file stored compressed that the size is its stored size", () => {
+        const entries = [entry("app.js", "file", 61440, "text/javascript", "br"), entry("logo.png", "file", 2048, "image/png")];
+        const markup = renderToStaticMarkup(<FileList path="/site" mine entries={entries} />);
+        expect(words(markup)).toContain("app.js 60.0 KB stored script");
+        expect(words(markup)).toContain("logo.png 2.0 KB image");
+        expect(markup).toContain("Stored compressed. This is its stored size; the file itself is larger.");
     });
     it("makes each row reachable by keyboard and labels each menu", () => {
         const markup = renderToStaticMarkup(<FileList path="/site" mine entries={SITE} />);
@@ -195,7 +202,19 @@ describe("the folder tree, the banner and the strip", () => {
     });
     const upload = (over: Partial<Upload>): Upload => ({
         id: "u1", path: "/site/intro-v2.mp4", size: 40055603, tier: 1, state: "sending",
-        hashed: 40055603, stored: 22020096, handle: "x", error: "", ...over,
+        hashed: 40055603, stored: 22020096, handle: "x", error: "", encoding: "", stored_size: 40055603, ...over,
+    });
+    it("counts an upload that is stored compressed in the bytes that are stored, and says so when it is done", () => {
+        const going = upload({ path: "/site/app.js", size: 4194304, encoding: "br", stored_size: 1048576, stored: 524288 });
+        const done = upload({ id: "u2", path: "/site/b.js", size: 4194304, encoding: "br", stored_size: 1048576, stored: 1048576, state: "done" });
+        const rows = [
+            { upload: going, name: "/site/app.js", held: true, error: "", busy: true },
+            { upload: done, name: "/site/b.js", held: true, error: "", busy: false },
+        ];
+        const markup = renderToStaticMarkup(<UploadsStrip rows={rows} waiting={[]} />);
+        expect(words(markup)).toContain("512 KB of 1.0 MB");
+        expect(markup).toMatch(/aria-valuenow="50"|translateX\(-50%\)/);
+        expect(words(markup)).toContain("Done, 4.0 MB, stored compressed as 1.0 MB");
     });
     it("shows each upload's progress, and Continue and Cancel after a failure", () => {
         const rows = [

@@ -252,7 +252,16 @@ export const FileList = ({
                                 )}
                             </td>
                             <td className="text-muted-foreground px-2 py-2 tabular-nums">
-                                {folder ? "folder" : sizeOf(num(entry.size))}
+                                {folder ? (
+                                    "folder"
+                                ) : entry.encoding === "br" ? (
+                                    // The store knows a compressed file's stored size, not the other.
+                                    <span data-testid="stored-size" title="Stored compressed. This is its stored size; the file itself is larger.">
+                                        {sizeOf(num(entry.size))} stored
+                                    </span>
+                                ) : (
+                                    sizeOf(num(entry.size))
+                                )}
                             </td>
                             <td className="text-muted-foreground hidden px-2 py-2 sm:table-cell">
                                 {folder ? "" : kindOf(entry)}

@@ -47,6 +47,9 @@ struct Keeping {
     handle: u64,
     name: String,
     next: u32,
+    /// The bytes written so far: where the next go. (Of a file stored
+    /// compressed these are the file's own bytes, not the stored ones.)
+    written: u64,
 }
 
 /// The command that is running.
@@ -177,7 +180,7 @@ async fn choose(to: &str, as_folder: bool, tier: u8) -> Result<Vec<Chosen>> {
     }
     let mut chosen = Vec::new();
     for (file, (path, tree, replaces)) in picked.into_iter().zip(plan) {
-        let upload = Files.upload_begin(path.clone(), file.size, tier).await?;
+        let upload = Files.upload_begin(path.clone(), file.size, tier, file.name.clone()).await?;
         let shown_path = tree.as_ref().map(|(dest, rest)| join(dest, rest)).unwrap_or(path);
         with(|s| {
             s.files.insert(upload.clone(), File { handle: file.handle, name: file.path.clone(), size: file.size, tree });
@@ -227,7 +230,8 @@ async fn send_piece(upload: &str) -> Result<bool> {
     if wanted.done {
         return Ok(true);
     }
-    let bytes = host::read_file(file.handle, wanted.offset, wanted.length).await?;
+    // (A file stored compressed: the plugin holds what it asked for.)
+    let bytes = if wanted.held { Vec::new() } else { host::read_file(file.handle, wanted.offset, wanted.length).await? };
     Files.upload_send(upload.to_string(), wanted.offset, bytes).await?;
     Ok(false)
 }
@@ -239,7 +243,7 @@ async fn place_tree(dest: &str) -> Result<Option<usize>> {
     let mut files = Vec::new();
     for (id, rest) in &of_it {
         match Table::<UploadRow>::new().get(id).await? {
-            Some(row) if row.upload.state == state::DONE => files.push(TreeFile { path: rest.clone(), handle: row.upload.handle }),
+            Some(row) if row.upload.state == state::DONE => files.push(TreeFile { path: rest.clone(), handle: row.upload.handle, encoding: row.upload.encoding }),
             Some(_) => return Ok(None),
             None => {}
         }
@@ -275,15 +279,31 @@ async fn work_piece() -> (Vec<Line>, bool) {
                 lines.push(Line { text: format!("{name}: {}", error.text()), failed: true, said: false });
             }
         }
-    } else if let Some((id, handle, name, next, chunks, size)) = with(|s| s.keeping.front().map(|k| (k.download.id.clone(), k.handle, k.name.clone(), k.next, k.download.chunks, k.download.size))) {
+    } else if let Some((id, handle, name, next, chunks, size, mut offset)) =
+        with(|s| s.keeping.front().map(|k| (k.download.id.clone(), k.handle, k.name.clone(), k.next, k.download.chunks, k.download.size, k.written)))
+    {
         let mut at = next;
         let mut result = Ok(());
         while at < chunks && at < next + CHUNKS_PER_STEP && result.is_ok() {
+            // (What a chunk yields is the file's own bytes: of a file
+            // stored compressed, not as many as the chunk has.)
             result = async {
                 let bytes = Files.download_chunk(id.clone(), at).await?;
-                host::write_file(handle, at as u64 * CHUNK as u64, bytes).await
+                let length = bytes.len() as u64;
+                // (One write takes at most `MAX_READ`; a chunk of a compressed file may yield more.)
+                if length <= host::MAX_READ as u64 {
+                    host::write_file(handle, offset, bytes).await?;
+                } else {
+                    let mut put = 0u64;
+                    for piece in bytes.chunks(host::MAX_READ as usize) {
+                        host::write_file(handle, offset + put, piece.to_vec()).await?;
+                        put += piece.len() as u64;
+                    }
+                }
+                Ok(length)
             }
-            .await;
+            .await
+            .map(|length| offset += length);
             if result.is_ok() {
                 at += 1;
             }
@@ -291,18 +311,20 @@ async fn work_piece() -> (Vec<Line>, bool) {
         if result.is_ok() && at == chunks {
             result = host::finish_file(handle).await;
         }
+        // How far it is, in the bytes that are fetched (the stored ones).
         let written = (at as u64 * CHUNK as u64).min(size);
         match result {
             Ok(()) if at == chunks => {
                 with(|s| s.keeping.pop_front());
                 let _ = Files.download_close(id).await;
                 emit().download_changed(name.clone(), size, size, String::new());
-                lines.push(Line { text: format!("kept {name}  {}", human(size)), failed: false, said: false });
+                lines.push(Line { text: format!("kept {name}  {}", human(offset)), failed: false, said: false });
             }
             Ok(()) => {
                 with(|s| {
                     if let Some(front) = s.keeping.front_mut() {
                         front.next = at;
+                        front.written = offset;
                     }
                 });
                 emit().download_changed(name, written, size, String::new());
@@ -322,7 +344,11 @@ async fn work_piece() -> (Vec<Line>, bool) {
             Ok(true) => {
                 with(|s| s.sending.retain(|id| *id != upload));
                 let size = file.as_ref().map_or(0, |file| file.size);
-                lines.push(Line { text: format!("stored {name}  {}", human(size)), failed: false, said: false });
+                let as_stored = match crate::upload_row(&upload).await {
+                    Ok(row) if row.upload.encoding == "br" => format!(", compressed to {}", human(row.upload.stored_size)),
+                    _ => String::new(),
+                };
+                lines.push(Line { text: format!("stored {name}  {}{as_stored}", human(size)), failed: false, said: false });
                 match file.and_then(|file| file.tree) {
                     // A file of a chosen folder: the folder, if this was its last.
                     Some((dest, _)) => match place_tree(&dest).await {
@@ -369,7 +395,7 @@ async fn estimate(uploads: &[String]) -> Result<Estimate> {
         let new = crate::new_bytes(&row, &chunks, &rows).await?;
         bytes += new.kept;
         held += new.held;
-        total += row.upload.size;
+        total += row.upload.stored_size;
         // What of the file the store has where this upload would keep it.
         let list = chunks.list();
         for group in list.chunks(node::MAX_HAVE) {
@@ -391,7 +417,9 @@ fn queue_sends(uploads: &[String]) {
     });
 }
 
-async fn keep(account: &str, path: &str) -> Result<Option<(String, u64)>> {
+/// The name it is kept under, its STORED size, and whether it is stored
+/// compressed (what is kept is the file itself, decompressed).
+async fn keep(account: &str, path: &str) -> Result<Option<(String, u64, bool)>> {
     let account = account_of(account)?;
     let path = clean(path)?;
     let Some(download) = Files.download_open(account, path.clone()).await? else { return Ok(None) };
@@ -404,9 +432,10 @@ async fn keep(account: &str, path: &str) -> Result<Option<(String, u64)>> {
         }
     };
     let size = download.size;
+    let compressed = download.encoding == "br";
     emit().download_changed(kept.name.clone(), 0, size, String::new());
-    with(|s| s.keeping.push_back(Keeping { download, handle: kept.handle, name: kept.name.clone(), next: 0 }));
-    Ok(Some((kept.name, size)))
+    with(|s| s.keeping.push_back(Keeping { download, handle: kept.handle, name: kept.name.clone(), next: 0, written: 0 }));
+    Ok(Some((kept.name, size, compressed)))
 }
 
 /// What a cost is, in a line.
@@ -486,7 +515,7 @@ impl LocalHandler for Local {
 
     async fn keep(&self, account: String, path: String) -> Result<Option<String>> {
         own_view()?;
-        Ok(keep(&account, &path).await?.map(|(name, _)| name))
+        Ok(keep(&account, &path).await?.map(|(name, _, _)| name))
     }
 
     async fn work(&self) -> Result<bool> {
@@ -507,7 +536,9 @@ impl LocalHandler for Local {
             let folder = entry.kind == "folder";
             let name = if folder { format!("{}/", entry.name) } else { entry.name.clone() };
             let site = if folder && path == "/" && entry.name == "site" { format!("   the website of {account}") } else { String::new() };
-            lines.push(format!("{name:<width$}  {:>10}  {}{site}", human(entry.size), if folder { "folder" } else { entry.content_type.as_str() }));
+            // (Of a file stored compressed the store knows the stored size, and says which it is.)
+            let stored = if entry.encoding == "br" { "  stored compressed" } else { "" };
+            lines.push(format!("{name:<width$}  {:>10}  {}{stored}{site}", human(entry.size), if folder { "folder" } else { entry.content_type.as_str() }));
         }
         Ok(Progress::done(lines))
     }
@@ -531,11 +562,12 @@ impl LocalHandler for Local {
         if with(|s| s.job.is_some()) {
             return Err(Error::new("another command is running"));
         }
-        let Some((name, size)) = keep(&account, &path).await? else {
+        let Some((name, size, compressed)) = keep(&account, &path).await? else {
             return Err(Error::new(format!("{account} has no file {path} (or nowhere to keep it was said)")));
         };
         with(|s| s.job = Some(Job::Download));
-        Ok(Progress::more(vec![format!("{}  {}: keeping it as {name}", shown(&account, &path), human(size))]))
+        let stored = if compressed { " stored compressed" } else { "" };
+        Ok(Progress::more(vec![format!("{}  {}{stored}: keeping it as {name}", shown(&account, &path), human(size))]))
     }
 
     async fn cmd_help(&self) -> Result<Progress> {

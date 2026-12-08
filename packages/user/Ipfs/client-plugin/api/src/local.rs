@@ -42,7 +42,8 @@ pub struct Chosen {
 /// network has already.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Estimate {
-    /// The bytes of the chosen files together.
+    /// The bytes of the chosen files together, AS THEY WILL BE STORED
+    /// (a file that is stored compressed counts its compressed bytes).
     pub total: u64,
     /// Of those, the bytes the network already has: they are not sent.
     pub present: u64,

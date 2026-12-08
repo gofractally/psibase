@@ -56,7 +56,7 @@ pub struct FolderPage {
 /// One page of a folder, after the name `after`. None: there is no such folder.
 pub async fn folder(account: &str, path: &str, after: &str, at_least: Option<u32>) -> Result<Option<FolderPage>> {
     let query = format!(
-        "query {{ folder(account: {}, path: {}, first: 200, after: {}) {{ id hasNextPage endCursor entries {{ name kind size contentType handle }} }} }}",
+        "query {{ folder(account: {}, path: {}, first: 200, after: {}) {{ id hasNextPage endCursor entries {{ name kind size contentType handle encoding }} }} }}",
         quoted(account),
         quoted(path),
         quoted(after)
@@ -65,7 +65,7 @@ pub async fn folder(account: &str, path: &str, after: &str, at_least: Option<u32
     let Some(page) = data.get("folder").filter(|page| !page.is_null()) else { return Ok(None) };
     let entries = page.get("entries").and_then(Value::as_array).map(|rows| {
         rows.iter()
-            .map(|row| Entry { name: text(row, "name"), kind: text(row, "kind"), size: number(row, "size"), content_type: text(row, "contentType"), handle: text(row, "handle") })
+            .map(|row| Entry { name: text(row, "name"), kind: text(row, "kind"), size: number(row, "size"), content_type: text(row, "contentType"), handle: text(row, "handle"), encoding: text(row, "encoding") })
             .collect()
     });
     Ok(Some(FolderPage {
@@ -118,6 +118,8 @@ pub async fn chunk(cid: &Cid) -> Result<Vec<u8>> {
 pub struct Found {
     pub handle: String,
     pub content_type: String,
+    /// Empty, or `br`: the stored bytes are the Brotli stream of the file.
+    pub encoding: String,
 }
 
 /// What the store has under a content id.
@@ -149,11 +151,11 @@ pub async fn stat(cids: &[Cid]) -> Result<Vec<Stat>> {
 
 /// The file at a path of an account's files. None: there is none (or it is a folder).
 pub async fn resolve(account: &str, path: &str) -> Result<Option<Found>> {
-    let (data, _) = ask(format!("query {{ resolve(account: {}, folder: \"\", path: {}) {{ kind handle contentType }} }}", quoted(account), quoted(path)), None).await?;
+    let (data, _) = ask(format!("query {{ resolve(account: {}, folder: \"\", path: {}) {{ kind handle contentType encoding }} }}", quoted(account), quoted(path)), None).await?;
     Ok(data
         .get("resolve")
         .filter(|found| !found.is_null() && text(found, "kind") == "file")
-        .map(|found| Found { handle: text(found, "handle"), content_type: text(found, "contentType") }))
+        .map(|found| Found { handle: text(found, "handle"), content_type: text(found, "contentType"), encoding: text(found, "encoding") }))
 }
 
 pub struct Price {
