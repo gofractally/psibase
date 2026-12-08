@@ -45,6 +45,7 @@ const IMPORTS: &str = r#"
   (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32)))
   (import "env" "indexEvent" (func $indexEvent (param i64 i32 i64 i32 i32 i32 i32 i32) (result i32)))
   (import "env" "indexSetRoot" (func $indexSetRoot (param i32 i32)))
+  (import "env" "abortMessage" (func $abortMessage (param i32 i32)))
 "#;
 
 /// What a transaction asks of the index services.
@@ -59,6 +60,13 @@ enum Load {
     WithSlow,
     /// A request to `idxa` alone.
     One,
+    /// The standard four, with an `idxfail` that fails by `abortMessage`
+    /// and not by a trap.
+    Aborts,
+    /// The standard four, with an `idxfail` that does not fail.
+    Returns,
+    /// A request to `idxslow` alone, with 1 ms of gas.
+    Slow,
     /// The standard four without the one to `idxfail`: nothing fails.
     Three,
     /// A request to `idxa` alone, with a key of this many bytes.
@@ -85,6 +93,7 @@ fn transact(load: Load) -> Vec<u8> {
     let a = match load {
         Load::Memory => request(second, 2, "idxmem", (32, 2), (40, 5)),
         Load::Forge => request(second, 1, "idxforge", (32, 2), (40, 5)),
+        Load::Slow => request(1_000_000, 2, "idxslow", (32, 2), (40, 5)),
         Load::Key(len) => request(second, 1, "idxa", (1024, len), (40, 5)),
         _ => request(second, 1, "idxa", (32, 2), (40, 5)),
     };
@@ -94,7 +103,7 @@ fn transact(load: Load) -> Vec<u8> {
         rest += &format!("(drop {})\n", request(second, 3, "idxmemf", (48, 1), (40, 5)));
         // (a transaction without actions is far smaller)
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge) {
+    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         if load != Load::Three {
@@ -228,8 +237,9 @@ fn remembered(rows: &Map) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// An index service that stores a row and then fails.
-fn failing(db: DbId) -> Vec<u8> {
+/// An index service that stores a row and then fails by a trap
+/// (`unreachable`), fails by `abortMessage`, or returns.
+fn failing(db: DbId, how: &str) -> Vec<u8> {
     wat::parse_str(format!(
         r#"
 (module
@@ -240,7 +250,7 @@ fn failing(db: DbId) -> Vec<u8> {
   (func (export "called") (param i64 i64)
     (call $kvPut (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3))
       (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))
-    unreachable))
+    {how}))
 "#,
         db = db as u32,
     ))
@@ -327,7 +337,18 @@ fn genesis(load: Load) -> SignedTransaction {
             },
             service("idxa", privileged, store(DbId::Events1, false)),
             service("idxb", privileged, store(DbId::Events2, false)),
-            service("idxfail", privileged, failing(DbId::Events1)),
+            service(
+                "idxfail",
+                privileged,
+                failing(
+                    DbId::Events1,
+                    match load {
+                        Load::Aborts => "(call $abortMessage (i32.const 16) (i32.const 1))",
+                        Load::Returns => "",
+                        _ => "unreachable",
+                    },
+                ),
+            ),
             service("idxroot", privileged | CodeRow::INDEX_CANNOT_FAIL, store(DbId::Events3, true)),
             service("idxslow", privileged, slow(DbId::Events2)),
             service("idxforge", privileged, forging(DbId::Events1)),
@@ -1079,6 +1100,12 @@ fn measure_the_join() {
         ("no index threads, 4 requests a transaction", Mode::None, Load::Standard),
         ("chain thread,     4 requests a transaction", Mode::Inline, Load::Standard),
         ("index threads,    4 requests a transaction", Mode::Threads, Load::Standard),
+        ("chain thread,     4 requests, one aborts     ", Mode::Inline, Load::Aborts),
+        ("index threads,    4 requests, one aborts     ", Mode::Threads, Load::Aborts),
+        ("chain thread,     4 requests, none fails     ", Mode::Inline, Load::Returns),
+        ("index threads,    4 requests, none fails     ", Mode::Threads, Load::Returns),
+        ("chain thread,     1 request, 1 ms and stopped", Mode::Inline, Load::Slow),
+        ("index threads,    1 request, 1 ms and stopped", Mode::Threads, Load::Slow),
         ("no index threads, 3 requests, none fails    ", Mode::None, Load::Three),
         ("chain thread,     3 requests, none fails    ", Mode::Inline, Load::Three),
         ("index threads,    3 requests, none fails    ", Mode::Threads, Load::Three),
@@ -1088,12 +1115,14 @@ fn measure_the_join() {
         // (modules are compiled in the first block)
         node.produce(PER_BLOCK);
         let before = (mode != Mode::None).then(|| node.threads().stats());
+        // (each event of the slow load takes its millisecond)
+        let (blocks, per_block) = if load == Load::Slow { (4, 250) } else { (BLOCKS, PER_BLOCK) };
         let began = std::time::Instant::now();
-        for _ in 0..BLOCKS {
-            node.produce(PER_BLOCK);
+        for _ in 0..blocks {
+            node.produce(per_block);
         }
         let elapsed = began.elapsed();
-        let transactions = f64::from(BLOCKS * PER_BLOCK);
+        let transactions = f64::from(blocks * per_block);
         print!(
             "{name}: {:7.0} transactions/s on the chain thread, {:6.1} us a transaction",
             transactions / elapsed.as_secs_f64(),

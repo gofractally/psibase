@@ -555,12 +555,44 @@ over 20,000 failed events):*
 | The row of the table of failed events | 1.5 / 1.9 us | 1.8 / 1.7 us |
 | A new execution context | 0.4 / 0.6 us | 0.7 / 0.7 us |
 
-- **The trap and its report are the cost: 35 to 85 us of about 50 to 95.**
-  The service here does one `kvOpen` and one `kvPut` (about 1 us) and then
-  `unreachable`. The timers do not separate the trap from the engine's
-  report of it. That is the next thing to look at: what the engine does
-  when wasm traps (unwinding, collecting a backtrace, building the error
-  text) for an error nobody reads beyond a debug log line.
+- **The trap is the cost: 35 to 85 us of about 50 to 95**, and it is how
+  macOS delivers it. Found on 2026-12-08:
+
+| How the event fails (load average 61 to 89) | The call up to the failure being known |
+|---|---|
+| It returns (no failure), the whole event | 3.5 us |
+| `abortMessage` after the same `kvOpen` and `kvPut` | 4.1 us on the chain thread, 5.2 us on an index thread |
+| `unreachable` after the same | 39 us |
+| It never ends and the producer stops it at 1 ms | 1,240 to 1,290 us: 240 to 290 us past its limit |
+| In the engine alone, one process, no node: a call that returns / `unreachable` / a division by zero | 0.10 / 22.0 / 17.6 us |
+| The same with traps delivered as Unix signals (`Config::macos_use_mach_ports(false)`) | 0.11 / 4.4 / 4.2 us |
+
+  - On macOS wasmtime takes a trap as a Mach exception: the kernel sends
+    a message to a thread of wasmtime's that waits on a port, that thread
+    answers, and the trapping thread goes on. That round trip between two
+    threads is 18 of the 22 us in the engine alone, and more in a node
+    whose threads are busy. Linux has no such thread: a trap is a signal
+    on the trapping thread. **No Linux number was taken**; the 4.4 us of
+    the Unix-signal run on this machine is the nearest thing to one.
+  - Nothing is collected that nobody reads: wasm backtraces are off unless
+    service debugging is on (`wasm_backtrace_max_frames(None)`), no core
+    dump on a trap, `RUST_BACKTRACE` is not set, and the text of the error
+    is built once (`engine/error.rs`, `message`).
+  - **A failure through `abortMessage` is already cheap** (4 to 5 us for
+    the whole call): it is a host function that returns an error, no trap.
+    That is how services fail in practice (a Rust service's panic ends in
+    `abortMessage`). So the trap path matters for a service that hits
+    `unreachable`, divides by zero or reads out of bounds.
+  - **Nothing was changed.** The one cut is `macos_use_mach_ports(false)`
+    in `psizam/src/engine/config.rs`. It is the process's setting, so it
+    cannot be the index threads' alone; it changes how a trap reaches the
+    node on macOS for consensus execution too (not what executes, and no
+    result); and the C++ shim would have to do the same. The text of a
+    trap reaches transaction traces, so the report itself stays. For the
+    owner.
+  - The 240 to 290 us past a time limit is the watchdog's thread waking
+    and the engine noticing at its next tick. It is paid on the producer
+    only, for an event that is being failed anyway.
 - The new instance, its drop and the row together are about 10 us.
 
 *Earlier designs, for the record (load average 75 to 290; not comparable

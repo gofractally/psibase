@@ -278,6 +278,70 @@ pub fn build_identity() -> String {
 mod tests {
     use super::*;
 
+    /// What a trap costs, against a call that returns, and how the trap is
+    /// delivered on macOS: by a Mach exception port (wasmtime's default,
+    /// the node's) or by a Unix signal on the trapping thread. One process
+    /// for each, since the choice is the process's:
+    ///
+    /// `cargo test -r -p psizam --features engine --lib measure_a_trap -- --ignored --nocapture`
+    /// and the same with `PSIZAM_TEST_UNIX_SIGNALS=1`.
+    #[test]
+    #[ignore]
+    fn measure_a_trap() {
+        use crate::engine::runtime::{InstanceLimits, Runtime};
+        const ROUNDS: u32 = 20_000;
+        let unix_signals = std::env::var_os("PSIZAM_TEST_UNIX_SIGNALS").is_some();
+        let options = EngineOptions::pooled(FloatProfile::Performance, false, 4);
+        let mut config = engine_config(&options);
+        if unix_signals {
+            config.macos_use_mach_ports(false);
+        }
+        let engine = with_signals_blocked(|| Engine::new(&config)).unwrap();
+        let runtime = Runtime::<()>::with_engine(EngineHandle { engine, options, pool: None }, &[]).unwrap();
+        let wasm = wat::parse_str(
+            r#"(module
+                 (memory (export "memory") 1)
+                 (global $count (mut i32) (i32.const 0))
+                 (func (export "returns") (global.set $count (i32.add (global.get $count) (i32.const 1))))
+                 (func (export "traps") (global.set $count (i32.add (global.get $count) (i32.const 1))) (unreachable))
+                 (func (export "divides") (param i32) (result i32) (i32.div_u (i32.const 1) (local.get 0))))"#,
+        )
+        .unwrap();
+        let costs = crate::admission::admit_with(&wasm, &crate::admission::VmOptions::default(), 0, crate::admission::Scope::Module)
+            .unwrap()
+            .costs;
+        let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+        let limits = InstanceLimits::of(&crate::admission::VmOptions::default());
+        let mut instance = runtime.instantiate(&module, (), limits).unwrap();
+        instance.init_without_start(1 << 20).unwrap();
+        let each = |began: std::time::Instant| began.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS);
+        for _ in 0..1000 {
+            instance.call_void("returns").unwrap();
+            instance.call_void("traps").unwrap_err();
+        }
+        let began = std::time::Instant::now();
+        for _ in 0..ROUNDS {
+            instance.call_void("returns").unwrap();
+        }
+        let returns = each(began);
+        let began = std::time::Instant::now();
+        for _ in 0..ROUNDS {
+            instance.call_void("traps").unwrap_err();
+        }
+        let traps = each(began);
+        let began = std::time::Instant::now();
+        for _ in 0..ROUNDS {
+            instance
+                .call_dynamic("divides", &[crate::engine::Value::I32(0)])
+                .unwrap_err();
+        }
+        let divides = each(began);
+        println!(
+            "{}: a call that returns {returns:6.2} us; a call that reaches `unreachable` {traps:6.2} us; a division by zero {divides:6.2} us",
+            if unix_signals { "a trap is a Unix signal on its thread" } else { "a trap is a Mach exception (the node's setting)" }
+        );
+    }
+
     #[test]
     fn the_locked_engine_is_the_pinned_revision() {
         let lock = include_str!("../../../Cargo.lock");
