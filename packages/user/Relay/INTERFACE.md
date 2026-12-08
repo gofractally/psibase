@@ -256,19 +256,28 @@ the transaction checked by `verify-rly`, a real `checkpoint` and `deliver`.
 [dev-dependencies]
 relay-testing = { path = "../../Relay/testing", version = "0.29.0" }
 relay-pkg = { path = "../../Relay", version = "0.29.0" }
+merkle-pkg = { path = "../../Merkle", version = "0.29.0" }
 ```
+
+The tests must be in a crate that has a `#[psibase::service]`: the
+tester's database functions are linked through it. Name `Merkle` and
+`Relay` among the test's packages, and depend on their package crates as
+above: otherwise the default set's are installed.
 
 ```rust
 use relay_testing::{carry, register, TestChain};
 
-#[psibase::test_case(packages("Relay", "MyPackage"))]
+#[psibase::test_case(packages("Merkle", "Relay", "MyPackage"))]
 fn it_crosses(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let a = TestChain::boot(1, &["MyPackage"]);   // TestDefault, Merkle, Relay and MyPackage; a keyed producer; BFT
     let b = TestChain::boot(2, &["MyPackage"]);   // another key: another chain id
-    a.chain.new_account(ALICE)?; b.chain.new_account(ALICE)?;
+    a.new_account(ALICE)?;
+    b.new_account(ALICE)?;
     let a_on_b = register(&b, &a, ALICE)?;        // b accepts messages from a: the channel
-    // ... on a.chain: an action of yours that calls relay.send(b.id, ...) ...
-    a.produce_to(a.checkpoint_after(a.head()));   // the message's checkpoint: every 4 blocks here
+    // An action of yours that calls relay.send(b.id, ...), pushed as usual:
+    my_service::Wrapper::push_from(&a.chain, ALICE).send_it(b.id).get()?;
+    let block = a.head();                         // a pusher finishes its block: the message's block is the head
+    a.produce_to(a.checkpoint_after(block));      // the message's checkpoint: every 4 blocks here
     let delivered = carry(&a, &b, a_on_b, ALICE)?; // the numbers delivered; your onMessage has run on b
     Ok(())
 }
@@ -278,9 +287,11 @@ fn it_crosses(_chain: psibase::Chain) -> Result<(), psibase::Error> {
 |---|---|
 | `TestChain { chain: psibase::Chain, key, id: ChainId }` | `chain` is an ordinary tester chain: push to it as usual |
 | `TestChain::boot(seed, packages)` | A chain of its own, not the test's `chain` argument. Each takes some seconds to boot |
-| `register(on, of, by) -> ChannelId` | `of` is registered on `on` with its proof of descent. Endorse it with `relay::Wrapper::push_from(&on.chain, producers+3).endorse(channel)` |
+| `a.new_account(name)` | An account that accepts any sender. Use this, not `a.chain.new_account`: see the next row |
+| `a.as_producers(actions)` | A transaction signed with the producer's key. On these chains the producer has a key, so the chain's own accounts answer to it: anything sent by `producers`, `producers+3` (`relay.endorse`), `accounts`, `merkle` or `setcode` goes through this |
+| `register(on, of, by) -> ChannelId` | `of` is registered on `on` with its proof of descent |
 | `carry(from, to, channel, by) -> Vec<u64>` | Everything provable and not delivered. A message whose checkpoint block has not been produced is left: `from.produce_to(from.checkpoint_after(block))` |
-| `a.messages(to, seqs)`, `a.checkpoint(number, held)`, `a.descent()`, `b.post(proofs, actions)` | The pieces, to alter a proof and see it refused (`testing/src/tests.rs`) |
+| `a.messages(to, seqs)`, `a.checkpoint(number, held)`, `a.descent()`, `b.post(proofs, actions)` | The pieces, to alter a proof and see it refused (`test-service/echo/src/tests.rs`) |
 
 A tester chain does not sign. The commits and block signatures a producer
 makes are made by `relay-testing` with the producer's key, over the same
