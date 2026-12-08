@@ -183,6 +183,10 @@ crate::interface! {
         fn tx_add(handle: u64, actions: Vec<Action>);
         fn tx_submit(handle: u64) -> Applied;
         fn tx_drop(handle: u64);
+        /// Attaches evidence to a transaction the caller opened or was
+        /// handed, and no action. Use [`SharedTransaction::evidence`]. A
+        /// host without it answers "no such method".
+        fn tx_prove(handle: u64, evidence: Vec<Evidence>);
         /// `submit`, for a transaction the user approved BEFOREHAND with
         /// this plugin (a standing permission the plugin keeps): signed
         /// and pushed without a question whoever started it. `permission`
@@ -603,6 +607,36 @@ impl SharedTransaction {
     /// Adds an action of this plugin's own service.
     pub async fn add(&self, method: impl Into<String>, data: Vec<u8>) -> Result<()> {
         proxy().tx_add(self.handle, vec![Action { method: method.into(), data }]).await
+    }
+    /// Attaches evidence to the transaction, and NO action: `claim`,
+    /// checked by `verify_service` against `proof` before any action runs.
+    /// For a plugin that was handed another app's transaction: the opener's
+    /// action says what is claimed, and this plugin, whose package has the
+    /// verify service, supplies the claim and its proof ("the bridge asks
+    /// the relay's plugin to add the claim, as an exchange asks the wallet
+    /// for a deposit").
+    ///
+    /// THE RULE every host keeps:
+    /// - who may attach is who may [`SharedTransaction::add`]: the opener,
+    ///   or a plugin serving a request the opener made for this
+    ///   transaction. The handle alone is not enough;
+    /// - each piece is the ATTACHING plugin's: its verify service must be
+    ///   that plugin's app's own account or one its package installed with
+    ///   it (see [`Evidence`]), never a key verifier. A plugin cannot
+    ///   attach another package's verifier, and cannot say whose a piece is;
+    /// - the bounds ([`MAX_EVIDENCE`], [`MAX_PROOFS_TOTAL`], [`MAX_CLAIM`])
+    ///   are the transaction's, over everybody who attaches;
+    /// - a transaction with evidence is signed only when it needs no
+    ///   question: the view that started it is the opener's app's and
+    ///   EVERY action is the opener's app's. Attached evidence adds no
+    ///   action, so it needs no question itself. But a transaction that
+    ///   ALSO holds another app's action (the wallet's `deposit_into`,
+    ///   `accept_into`) has to be confirmed or be under a permission, and
+    ///   with evidence it is then refused: the two cannot share one
+    ///   transaction.
+    pub async fn evidence(&self, verify_service: impl Into<String>, claim: Vec<u8>, proof: Vec<u8>) -> Result<()> {
+        // (No time of the plugin's: the host may first have to read from the chain which verify services are this app's.)
+        api::Proxy(Remote::new(HOST).timeout(0)).tx_prove(self.handle, vec![Evidence { verify_service: verify_service.into(), claim, proof }]).await
     }
     /// The opener only: shown to the user where it crosses apps, signed,
     /// pushed.

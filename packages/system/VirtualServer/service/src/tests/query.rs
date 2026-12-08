@@ -62,6 +62,9 @@ pub(super) struct BilledRecord {
     pub cost: String,
     pub costUnits: String,
     pub creditUnits: String,
+    pub reserved: u64,
+    pub paid: u64,
+    pub costBasisUnits: String,
 }
 
 #[derive(Deserialize)]
@@ -71,8 +74,14 @@ pub(super) struct DiskPricingState {
     pub max_capacity: u64,
     pub max_reserve: Decimal,
     pub curve_d: u64,
-    pub relay_shortfall: Decimal,
-    pub relay_excess: Decimal,
+    /// The billing tokens the curve holds.
+    pub collateral: Decimal,
+    /// Bytes reserved and unused, all accounts.
+    pub reserved: u64,
+    /// Bytes stored that nobody paid for.
+    pub unpaid: u64,
+    /// Per MB.
+    pub spot_price: Decimal,
 }
 
 pub(super) fn get_billing_config(chain: &psibase::Chain) -> Result<BillingConfig, psibase::Error> {
@@ -165,16 +174,16 @@ pub(super) fn get_network_vars(chain: &psibase::Chain) -> NetworkVariables {
 
 const DISK_PRICING_QUERY: &str = r#"query {
     diskPricing {
-        reserve
         remainingCapacity
         maxCapacity
         maxReserve
         curveD
-        feePpm
+        collateral
+        reserved
+        unpaid
         spotPrice
         utilizationPct
-        relayShortfall
-        relayExcess
+        giveBackFeePpm
     }
 }"#;
 
@@ -195,7 +204,7 @@ pub(super) fn get_billed_history(
             &format!(
                 r#"query {{
                     billedHistory(account: "{account}", last: 1000) {{
-                        edges {{ node {{ account reserve netBytes cpuMs diskBytes netCost cpuCost diskCost cost costUnits creditUnits }} }}
+                        edges {{ node {{ account reserve netBytes cpuMs diskBytes netCost cpuCost diskCost cost costUnits creditUnits reserved paid costBasisUnits }} }}
                     }}
                 }}"#
             ),

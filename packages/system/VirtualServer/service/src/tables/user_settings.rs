@@ -2,7 +2,6 @@ use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use async_graphql::ComplexObject;
 use crate::fuel;
-use psibase::services::token_types::Quantity;
 use psibase::*;
 
 pub const DEFAULT_AUTO_FILL_THRESHOLD_PERCENT: u8 = 20;
@@ -13,18 +12,25 @@ struct ResourceRequirement {
     cpu: u64,
 }
 
-// Manually measured - Resources required for a simple token transfer
+// Resources required for a simple token transfer, MEASURED on a live
+// chain (psinode-rs, a transfer signed with one secp256k1 key;
+// gofractally/psibase#2445): 228 bytes of network; 1 billable unit of CPU
+// (it runs well under the unit, a millisecond, and a transaction is billed
+// a whole unit at least); and, in BILLED bytes (gofractally/psibase#2437),
+// the one new row it makes, the least a row is billed: 256. (They were
+// 113, 15 and 144: the network figure was of an unsigned transfer, the
+// CPU figure of a smaller unit, the disk figure the row's key and value.)
 const SIMPLE_ACTION_REQ: ResourceRequirement = ResourceRequirement {
-    disk: 144,
-    net: 113,
-    cpu: 15,
+    disk: 256,
+    net: 228,
+    cpu: 1,
 };
 
 const LARGE_TX_MULTIPLIER: u8 = 10;
 
 fn simple_action_cost() -> u64 {
     let disk = CapacityPricing::get_assert(ResourceType::Disk)
-        .get_cost(SIMPLE_ACTION_REQ.disk)
+        .curve_cost(SIMPLE_ACTION_REQ.disk)
         .value;
     let net = SIMPLE_ACTION_REQ.net * RateLimitPricing::get_assert(ResourceType::Net).price();
     let cpu = SIMPLE_ACTION_REQ.cpu * RateLimitPricing::get_assert(ResourceType::Cpu).price();
@@ -75,10 +81,13 @@ impl UserSettings {
         }
     }
 
-    /// The account's credit, or that of its reserve named `sub_account`:
-    /// what it can spend without the token service being entered.
+    /// The account's fuel, or that of its reserve named `sub_account`:
+    /// the number billing lowers.
     pub fn get_credit(account: AccountNumber, sub_account: &Option<String>) -> u64 {
-        Credit::get(account, sub_account).map_or(0, |row| row.credit)
+        match sub_account {
+            None => crate::tx_cache::account::get(account).fuel,
+            Some(sub) => Credit::get(account, sub).map_or(0, |row| row.credit),
+        }
     }
 
     /// What waits in the account's fuel escrow, or in that of its reserve
@@ -89,17 +98,7 @@ impl UserSettings {
         fuel::balance(token, fuel::fuel(account, sub_account))
     }
 
-    /// What the account has to spend on resources: its credit and what
-    /// waits in its escrow (or those of its reserve named `sub_account`).
-    pub fn get_resource_balance(account: AccountNumber, sub_account: Option<String>) -> Quantity {
-        Quantity::new(
-            Self::get_credit(account, &sub_account)
-                .saturating_add(Self::get_escrow(account, &sub_account)),
-        )
-    }
-
-    /// What a large transaction costs at the prices of now: the default
-    /// of the floor under which a payer's escrow is looked at.
+    /// What a large transaction costs at the prices of now.
     pub fn get_large_tx_cost() -> u64 {
         simple_action_cost() * LARGE_TX_MULTIPLIER as u64
     }

@@ -21,6 +21,9 @@ Tokens = "0.29.0"
 Transact = "0.29.0"
 Producers = "0.29.0"
 HttpServer = "0.29.0"
+# Files: the site is the folder `site` of the `vserver` account's files
+# (service/Cargo.toml, `site-store`).
+Ipfs = "0.29.0"
 Events = "0.29.0"
 DiffAdjust = "0.29.0"
 

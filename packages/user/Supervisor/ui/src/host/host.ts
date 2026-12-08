@@ -680,15 +680,19 @@ export class ClientHost {
                 let evidence: Evidence[] | undefined;
                 if (args.evidence !== undefined && args.evidence !== null) {
                     const bytes = (b: unknown) => (typeof b === "string" ? fromHex(b) : Array.isArray(b) ? Uint8Array.from(b as number[]) : undefined);
-                    const read = Array.isArray(args.evidence)
-                        ? (args.evidence as { verify_service: unknown; claim: unknown; proof: unknown }[]).map((piece) => ({
-                              verifyService: piece?.verify_service,
-                              claim: bytes(piece?.claim),
-                              proof: bytes(piece?.proof),
-                          }))
-                        : undefined;
+                    // Who attached each piece (`Submit.evidence_by`, the broker's word): as long as the evidence.
+                    const by: unknown[] | undefined = Array.isArray(args.evidence_by) ? args.evidence_by : undefined;
+                    const read =
+                        Array.isArray(args.evidence) && (args.evidence.length === 0 || by?.length === args.evidence.length)
+                            ? (args.evidence as { verify_service: unknown; claim: unknown; proof: unknown }[]).map((piece, i) => ({
+                                  verifyService: piece?.verify_service,
+                                  claim: bytes(piece?.claim),
+                                  proof: bytes(piece?.proof),
+                                  by: by![i],
+                              }))
+                            : undefined;
                     // What cannot be read is refused here, not signed without it.
-                    if (!read || read.some((piece) => typeof piece.verifyService !== "string" || !piece.claim || !piece.proof))
+                    if (!read || read.some((piece) => typeof piece.verifyService !== "string" || typeof piece.by !== "string" || !piece.claim || !piece.proof))
                         return this.fail(id, failure("host", "evidence: the broker's evidence cannot be read"));
                     if (read.length > 0) evidence = read as Evidence[];
                 }

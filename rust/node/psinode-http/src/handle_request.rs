@@ -251,7 +251,15 @@ impl HttpConfig {
             let tasks = crate::perf::tasks(chain_thread);
             let events = node.system.ui_events.borrow().as_ref().map(|hub| crate::perf::EventStats::of(hub));
             let waits = node.threads_status().map(|status| crate::perf::QueryWaits::of(&status));
-            crate::perf::json(timestamp, memory.as_ref(), tasks.as_deref(), events.as_ref(), waits.as_ref())
+            let callback_failures = psinode_native::health::counters::callback_failures().totals();
+            crate::perf::json(
+                timestamp,
+                memory.as_ref(),
+                tasks.as_deref(),
+                events.as_ref(),
+                waits.as_ref(),
+                &callback_failures,
+            )
         }));
         // The usage totals per kind (C++ `write_om_usage`); the C++ node's
         // memory, task and event metrics before them are not here.

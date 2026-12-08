@@ -458,7 +458,7 @@ describe("Supervisor.hostSubmit", () => {
 
     describe("EVIDENCE (a plugin's `submit_with`)", () => {
         const BRIDGE = "http://bridge.psibase.localhost:8080";
-        const piece = (verifyService = "bridgev", claim = Uint8Array.of(7, 7), proof = Uint8Array.of(9, 9, 9)): Evidence => ({ verifyService, claim, proof });
+        const piece = (verifyService = "bridgev", claim = Uint8Array.of(7, 7), proof = Uint8Array.of(9, 9, 9), by = "bridge"): Evidence => ({ verifyService, claim, proof, by });
         /**
          * The chain, as the list's requests see it (host/verifiers.ts): `own` owns the app
          * `bridge` and installed a package that lists it with `bridgev`, which `own` still owns

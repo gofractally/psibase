@@ -370,10 +370,13 @@ fn format_transaction_trace(
 /// when it settled the transaction (`virtual_server::finishTx`,
 /// gofractally/psibase#2437): the part of the transaction's own actions,
 /// which its payer is charged or refunded the net of, and the part of the
-/// system's bookkeeping, which nobody is charged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// system's bookkeeping, which nobody is charged. `actions` has what each
+/// root action stored, in order (each is settled for its own net,
+/// gofractally/psibase#2445); `user` is their sum.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageSettled {
     pub user: crate::StorageUsage,
+    pub actions: Vec<crate::StorageUsage>,
     pub system: crate::StorageUsage,
 }
 
@@ -386,7 +389,14 @@ fn storage_settled_in(atrace: &ActionTrace) -> Option<StorageSettled> {
     {
         let args =
             psio::from_pssz::<virtual_server::action_structs::finishTx>(&action.rawData).ok()?;
-        return Some(StorageSettled { user: args.storage, system: args.system });
+        let mut user = crate::StorageUsage::default();
+        for part in &args.storage {
+            user.objectiveAdded += part.objectiveAdded;
+            user.objectiveRemoved += part.objectiveRemoved;
+            user.writeOnlyAdded += part.writeOnlyAdded;
+            user.writeOnlyRemoved += part.writeOnlyRemoved;
+        }
+        return Some(StorageSettled { user, actions: args.storage, system: args.system });
     }
     atrace.inner_traces.iter().find_map(|inner| match &inner.inner {
         InnerTraceEnum::ActionTrace(c) => storage_settled_in(c),

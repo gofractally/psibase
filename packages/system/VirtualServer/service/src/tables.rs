@@ -22,8 +22,18 @@ pub mod tables {
                 .unwrap();
         }
 
+        /// (Asked before every action; read once an execution: a
+        /// service that is initialized stays so.)
         pub fn is_init() -> bool {
-            crate::db::read::<InitTable, _>().get_index_pk().get(&()).is_some()
+            thread_local! {
+                static IS_INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            }
+            if IS_INIT.with(|is| is.get()) {
+                return true;
+            }
+            let is_init = crate::db::read::<InitTable, _>().get_index_pk().get(&()).is_some();
+            IS_INIT.with(|is| is.set(is_init));
+            is_init
         }
 
         pub fn used_bytes() -> u64 {
@@ -51,13 +61,6 @@ pub mod tables {
 
         /// Whether the resource billing system is enabled
         pub enabled: bool,
-
-        /// The credit below which a payer's fuel escrow is looked at before
-        /// its transaction runs, and taken whole into its credit if it
-        /// holds anything: what a large transaction costs, in the billing
-        /// token's smallest unit. A payer whose credit is at or above it
-        /// is billed without a read of the token service's rows.
-        pub floor: u64,
 
         /// What an account that has its billing kept in the history
         /// (`BILLING_HISTORY`) pays for each transaction's record, in the
@@ -91,7 +94,7 @@ pub mod tables {
     }
     pub const MIN_SERVER_SPECS: ServerSpecs = ServerSpecs {
         net_bps: 1_000_000_000,        // 1 Gbps
-        storage_bytes: 40_000_000_000, // 40 GB
+        storage_bytes: 1_000_000_000_000, // 1 TB
     };
     impl Default for ServerSpecs {
         fn default() -> Self {
@@ -122,8 +125,8 @@ pub mod tables {
             NetworkVariables {
                 block_replay_factor: 5,
                 per_block_sys_cpu_ns: 20_000_000,   // 20ms
-                obj_storage_bytes: 20_000_000_000,  // 20 GB
-                subj_storage_bytes: 20_000_000_000, // 20 GB
+                obj_storage_bytes: 500_000_000_000,  // 500 GB
+                subj_storage_bytes: 500_000_000_000, // 500 GB
             }
         }
     }
@@ -226,7 +229,15 @@ pub mod tables {
         pub billable_unit: u64,
     }
 
-    /// Capacity-limited pricing state
+    /// Capacity-limited pricing state: the curve disk is bought from and
+    /// given back to (gofractally/psibase#2445).
+    ///
+    /// THE CURVE'S STATE IS TWO FIGURES: `collateral`, the billing tokens
+    /// it holds (what was paid in for bytes less what was paid out for
+    /// bytes returned), and `remaining_capacity`, the bytes left. A paid
+    /// byte moves both along the curve; a byte nobody paid for moves the
+    /// bytes left alone, and the curve is taken to pass through the new
+    /// point. Nothing is ever owed that is not held.
     #[table(name = "CapacityPricingTable", index = 7)]
     #[derive(
         Debug,
@@ -245,24 +256,38 @@ pub mod tables {
         #[primary_key]
         pub resource_id: u8,
 
-        /// Remaining billable resource capacity
+        /// Bytes left: neither stored nor reserved
         pub remaining_capacity: u64,
-        /// Max reserve tokens that may be sold into the relay (e.g. max issued supply)
+        /// The budget: the most tokens that can ever be paid in (e.g. max issued supply)
         #[graphql(skip)]
         pub max_reserve: u64,
         /// Total resource capacity
         pub max_capacity: u64,
         /// Curve / virtual-offset parameter
         pub curve_d: u64,
-        /// Fee on refunds, parts per million: for disk, the network's
-        /// storage refund fee (`set_storage_refund_fee`)
-        pub fee_ppm: u32,
-        /// The reserve tokens actually held against the curve: what payers have
-        /// been charged for this resource, less what was refunded and what was
-        /// released as fees. The tokens themselves rest in this service's own
-        /// balance; this is how many of them are the relay's.
+        /// The billing tokens the curve holds. The tokens themselves rest
+        /// in this service's own balance; this is how many of them are
+        /// the curve's.
         #[graphql(skip)]
         pub collateral: u64,
+        /// Bytes allocated and not stored: what accounts hold reserved
+        /// and unused, all accounts together, and what the pool of freed
+        /// bytes holds
+        pub reserved: u64,
+        /// Bytes stored that nobody paid for: the first block's rows, the
+        /// system's own writes, anything stored while billing is off
+        pub unpaid: u64,
+        /// The fee on giving reserved bytes back, in parts per million of
+        /// their share of the cost basis
+        pub give_back_fee_ppm: u32,
+        /// THE POOL OF FREED BYTES and THE SURGE FIGURES are kept in this
+        /// same row: a transaction that moves disk writes one row for the
+        /// curve, the pool and the surge together, the row every
+        /// transaction writes anyway (for the system's own bytes).
+        #[graphql(skip)]
+        pub pool: DiskPool,
+        #[graphql(skip)]
+        pub surge: DiskSurge,
     }
 
     /// A producer that accepts payment for resources through a node-local app.
@@ -293,34 +318,20 @@ pub mod tables {
         pub amount: u64,
     }
 
-    /// A payer's prepaid credit (gofractally/psibase#2408): what it can
-    /// still spend on resources without the token service being entered.
-    /// One row for an account's main fuel (`reserve` empty) and one for
-    /// each of its named reserves in use (`reserve` is the reserve's tag,
-    /// `psibase::services::virtual_server::res_sub_tag`).
-    ///
-    /// The tokens are in this service's own balance: they arrived when the
-    /// payer's fuel escrow was last taken whole. A transaction lowers the
-    /// figure by what it cost, in one write of this row at its end; what
-    /// is deposited since waits in the escrow until the credit runs low.
-    /// What the payer has is this figure plus what waits in its escrow.
-    ///
-    /// The row is of one size for as long as it exists (its key decides
-    /// it), so that writing it at the end of a transaction allocates
-    /// nothing. An account's main row is kept at zero; a named reserve's
-    /// row goes when its credit reaches zero.
+    /// THE FUEL OF A NAMED RESERVE of an account ("sub-account"): a number
+    /// of its own beside the account's fuel, which is in the account's
+    /// row (`DiskAccountRow::fuel`). One row for each reserve in use,
+    /// keyed by the reserve's tag
+    /// (`psibase::services::virtual_server::res_sub_tag`); it goes when
+    /// the figure reaches zero.
     #[table(name = "CreditTable", index = 10)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Credit {
         pub account: AccountNumber,
-        /// Empty for the account's main fuel; else the reserve's tag.
+        /// The reserve's tag.
         pub reserve: String,
         /// In the billing token's smallest unit.
         pub credit: u64,
-        /// Which billing events the account is sent (`BILLING_HISTORY`,
-        /// `BILLING_QUIET`): the account's choice, read from its main row
-        /// and nowhere else.
-        pub events: u8,
     }
     impl Credit {
         #[primary_key]
@@ -328,11 +339,151 @@ pub mod tables {
             (self.account, self.reserve.clone())
         }
     }
+
+    /// AN ACCOUNT'S ROW: its fuel and its disk, in one
+    /// (gofractally/psibase#2408, gofractally/psibase#2445). One row per
+    /// account that has ever been given fuel or has used, freed, reserved
+    /// or given back disk. A transaction reads it once, at its start, and
+    /// writes it once, at its settlement. 77 bytes of figures beside the
+    /// account.
+    ///
+    /// FUEL is a number here, not a balance of tokens: a transaction
+    /// lowers it by what it cost and no token moves. The tokens are in
+    /// this service's own balance, where they arrived when the account's
+    /// fuel escrow was last taken whole (a refill). What is paid for the
+    /// account since waits in the escrow until the next refill.
+    #[table(name = "DiskAccountTable", index = 11)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct DiskAccountRow {
+        #[primary_key]
+        pub account: AccountNumber,
+        /// The account's fuel, in the billing token's smallest unit
+        pub fuel: u64,
+        /// Which billing events the account is sent (`BILLING_HISTORY`,
+        /// `BILLING_QUIET`): the account's choice
+        pub events: u8,
+        /// Bytes paid for and not used
+        pub reserved: u64,
+        /// The net bytes of stored rows the account itself paid for
+        pub paid: u64,
+        /// The billing tokens the reservation stands for
+        pub cost_basis: u64,
+        /// COST IN USE: the billing tokens the bytes paid for stand for.
+        /// Cost follows the bytes: from the reservation into use and
+        /// back, at the average each time
+        pub cost_in_use: u64,
+        /// The pool's running figure (`DiskPool::figure`) as it was when
+        /// `accrued` was last brought up to date
+        pub reading: u128,
+        /// Bytes of the pool of freed bytes accrued to the account and not
+        /// yet redeemed, as of `reading`
+        pub accrued: u64,
+        /// The account's own average of bytes taken from the market, as
+        /// of `last_block`
+        pub taken: u64,
+        pub last_block: u32,
+    }
+
+    /// THE POOL OF FREED BYTES (gofractally/psibase#2445): bytes removed
+    /// in a transaction whose payer had not paid for them. They are the
+    /// credits of the accounts whose rows another's transaction removed;
+    /// which accounts cannot be known, so each deposit is divided, when it
+    /// is made, among all accounts in proportion to their bytes paid for.
+    /// The bytes stay allocated: the curve is not touched. Kept in the
+    /// capacity pricing row (`CapacityPricing::pool`).
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct DiskPool {
+        /// Bytes held (B): accrued to accounts and not yet redeemed, or
+        /// not yet divided. Bytes only: an account that redeems is
+        /// credited at its own average cost in use
+        pub bytes: u64,
+        /// The sum of every account's bytes paid for
+        pub sum_paid: u64,
+        /// The running figure: pool bytes per byte paid for, summed over
+        /// the deposits, times 2^64. Rounded down at each deposit, and an
+        /// account's part of it rounded down again: what the rounding
+        /// leaves stays in `bytes`, no account's
+        pub figure: u128,
+    }
+
+    /// The network's rate of taking disk and the fee that follows it, the
+    /// running sum of the index, and the parameters of both
+    /// (gofractally/psibase#2445). Kept in the capacity pricing row
+    /// (`CapacityPricing::surge`), which is written when bytes are taken
+    /// from or returned to the market and once a block.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct DiskSurge {
+        /// The block being built
+        pub block: u32,
+        /// Net bytes taken from the market in this block: reserved and
+        /// used beyond reservations, less given back and returned
+        pub taken: i64,
+        /// The average of that over the last `blocks_avg` blocks
+        pub avg_taken: u64,
+        /// The surge multiplier as the controller had it at the start of
+        /// this block; `SURGE_FLOOR`: no fee
+        pub multiplier: u64,
+        /// The controller's id in `diff-adj`
+        pub diff_adjust_id: u32,
+        /// The sum, over the blocks so far, of the spot price per MB at
+        /// each block's start, modulo 2^64
+        pub cumulative: u64,
+
+        // Parameters (`DiskParams`)
+        pub target_rate: u64,
+        pub blocks_avg: u32,
+        pub idle_ppm: u32,
+        pub congested_ppm: u32,
+        pub doubling_sec: u32,
+        pub halving_sec: u32,
+        pub acct_window_blocks: u32,
+        pub acct_allowance: u64,
+        pub acct_factor_ppm: u32,
+        pub index_window_blocks: u32,
+    }
+
+    /// A point of the index's running sum.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct IndexPoint {
+        pub block: u32,
+        pub cumulative: u64,
+    }
+
+    /// The running sum of the index at points across its window, oldest
+    /// first: one is added every sixteenth of the window, and those older
+    /// than the window go. Written only then.
+    #[table(name = "IndexPointsTable", index = 12)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct IndexPoints {
+        pub points: Vec<IndexPoint>,
+    }
+    impl IndexPoints {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// THE BARS THAT ARE OPEN, one for each resolution
+    /// (`psibase::services::virtual_server::CANDLE_INTERVALS`), in one
+    /// row: prices at each bucket's open, high, low and close and the
+    /// allocation of disk now. Brought up to date once a block, in one
+    /// write; when a bucket closes its bar is emitted as a history event
+    /// and the next one starts. Nothing older is kept in objective state.
+    #[table(name = "CurrentCandleTable", index = 13)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct CurrentCandles {
+        pub candles: Vec<psibase::services::virtual_server::Candle>,
+    }
+    impl CurrentCandles {
+        #[primary_key]
+        fn pk(&self) {}
+    }
 }
 
 mod billing_config;
 pub(crate) mod credit;
+pub(crate) mod candles;
 pub(crate) mod capacity_limit_pricing;
+pub(crate) mod disk;
 mod network_specs;
 mod network_variables;
 mod rate_limit_pricing;

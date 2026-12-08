@@ -103,24 +103,22 @@ another frame) → its one hidden child `/outside.html` (`host/outside-client.ts
 list itself and refuses what is not on it (`outsideIfAllowed`). It answers only its
 parent, only a parent of its own origin.
 
-### What runs in `/outside.html`, and what a compromise would reach
+### The trust, as it now is
 
-It loads three scripts of the supervisor's own origin and nothing else (checked on the
-built package): its own (`src/outside-frame.ts`, about forty lines), the chunk
-`outside-page` (`outside.ts`, `outside-store.ts`, `storage-keys.ts`, `failure.ts`), and
-the build's 6 KB `page-shared` (Vite's preload helper, the guest-session reader, the
-origin rule; it imports nothing). No plugin, no broker, no legacy supervisor, no key
-store, no `wasm`, no worker, no frame, no script of another origin (`script-src
-'self'`, and `default-src 'none'` for the rest).
+`/outside.html` can connect to any `https://` host and to nothing else new, and the
+only code that runs there is the supervisor's own: the check of the user's list and
+the request (its own script of about forty lines, the chunk `outside-page`, and the
+build's 6 KB `page-shared`; no plugin, no broker, no legacy supervisor, no key store,
+no wasm, no worker, no frame, no script of another origin; checked on the built
+package). To every outside host the browser adds `Origin` (the network the user came
+from), `User-Agent`, `Accept-Language` and its `Sec-` headers; nothing of this network
+is added by us.
 
-The trust the policy now places in that page: **if the supervisor's own bundle were
-replaced** (its site's files changed by whoever controls the `supervisor` account),
-a script there could send to any https host whatever a script of the supervisor's
-origin can read: the user's list, the plugins' tables, and, by framing or calling the
-supervisor's other pages, what they hold. That is no more than a compromised
-supervisor could already send to any host OF THIS NETWORK (an account of its own),
-so the new reach adds a direct way out, not new data. Nothing an APP serves runs in
-that page.
+If the supervisor's own files were replaced (by whoever controls the `supervisor`
+account), a script there could send to any https host whatever a script of the
+supervisor's origin can read. That is the data a compromised supervisor could already
+send to a host of this network: the page adds a direct way out, not new data. Nothing
+an app serves runs in it.
 
 ## What `https:` opens and what it does not
 

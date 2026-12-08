@@ -1645,7 +1645,7 @@ impl Driver {
             // the service of the plugin that added each.
             psibase_broker::broker::SUBMIT => {
                 let a: Submit = psio::from_pssz(&call.body).map_err(bad)?;
-                self.submit(call, a.actions, a.evidence.unwrap_or_default())?;
+                self.submit(call, a.actions, a.evidence.unwrap_or_default(), a.evidence_by.unwrap_or_default())?;
             }
             // From the broker: which verify services may this app's plugin
             // name in evidence? The chain says (see `verifiers_of`);
@@ -2091,7 +2091,8 @@ impl Driver {
     // (with the psibase library). In the design this is the work of the
     // `transact` client plugin and of `auth-sig`'s, which are not moved yet.
 
-    fn submit(&mut self, call: HostCall, actions: Vec<TxAction>, evidence: Vec<Evidence>) -> Result<()> {
+    /// `by`: for each piece of evidence, the app whose plugin attached it (the broker's word: `Submit::evidence_by`).
+    fn submit(&mut self, call: HostCall, actions: Vec<TxAction>, evidence: Vec<Evidence>, by: Vec<String>) -> Result<()> {
         // The broker checked the evidence; the host checks once more what
         // it is about to sign: the bounds, never a key verifier, and never
         // on a transaction the user would have to be asked about.
@@ -2105,12 +2106,21 @@ impl Driver {
             if call.confirm {
                 return Err(anyhow!("a transaction with evidence is one app's own"));
             }
+            // Every piece is somebody's: the broker checked its verify
+            // service against THAT app's list. One without is not signed.
+            if by.len() != evidence.len() {
+                return Err(anyhow!("a transaction's evidence says who attached each piece"));
+            }
             let said = format!(
                 "{} carries evidence: {}",
                 call.app,
                 evidence
                     .iter()
-                    .map(|piece| format!("a proof of {} bytes for {}", piece.proof.len(), piece.verify_service))
+                    .zip(&by)
+                    .map(|(piece, by)| {
+                        let whose = if *by == call.app { String::new() } else { format!(", attached by {by}") };
+                        format!("a proof of {} bytes for {}{whose}", piece.proof.len(), piece.verify_service)
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             );
@@ -3007,6 +3017,62 @@ pub(crate) mod tests {
     }
 
     const NOT_CHOSEN: &str = "that is not a file you chose for this app";
+
+    #[tokio::test]
+    async fn evidence_is_attached_to_another_apps_transaction_by_the_plugin_whose_package_has_the_verifier_and_by_no_other() {
+        // Mall's view asked mall's plugin, which opens ITS OWN transaction with its own action and asks shop's
+        // plugin; shop's plugin attaches a claim of shop's own verify service (`SharedTransaction::evidence`).
+        let (mut driver, shop, _one, _two, _home) = two_terminals("tx-prove");
+        let mall = a_mall(&mut driver);
+        driver.broker.set_allowed_verifiers("shop", vec!["shop".into()]);
+        driver.broker.set_allowed_verifiers("mall", vec!["mall".into()]);
+        let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
+        let at_mall = mall.got().iter().rev().find(|e| e.method == "checkout").unwrap().request;
+        let piece = |verify: &str| vec![Evidence { verify_service: verify.to_string(), claim: vec![7; 32], proof: vec![9; 40] }];
+        let action = || vec![host::Action { method: "receive".to_string(), data: vec![] }];
+        let open = |driver: &mut Driver, number: u64| -> u64 {
+            asks_host(driver, &mall, "mall", Some(at_mall), number, "tx_open", &());
+            let handle: u64 = answer_of(&mall, number);
+            asks_host(driver, &mall, "mall", Some(at_mall), number + 1, "tx_add", &(handle, action()));
+            handle
+        };
+
+        // Shop's plugin, handed the transaction, attaches shop's own: taken.
+        let handle = open(&mut driver, 10);
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 20, "tx_prove", &(handle, piece("shop")));
+        assert_eq!(shop.replies(20)[0].0, psibase_client_plugin::envelope::OK);
+        // Mall's plugin attaching shop's verifier ITSELF; shop attaching mall's, or a key verifier: refused.
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 21, "tx_prove", &(handle, piece("shop")));
+        assert!(refusal(&mall, 21).starts_with("shop is not a verify service of mall's"), "{}", refusal(&mall, 21));
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 22, "tx_prove", &(handle, piece("mall")));
+        assert!(refusal(&shop, 22).starts_with("mall is not a verify service of shop's"), "{}", refusal(&shop, 22));
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 23, "tx_prove", &(handle, piece("verify-sig")));
+        assert!(refusal(&shop, 23).contains("checks the signatures of accounts"), "{}", refusal(&shop, 23));
+        // A plugin that was not handed it (of its own accord, with the right number): refused.
+        asks_host(&mut driver, &shop, "shop", None, 24, "tx_prove", &(handle, piece("shop")));
+        assert!(refusal(&shop, 24).contains("its opener did not ask you"), "{}", refusal(&shop, 24));
+        // The opener submits: every action is mall's own and mall's view started it, so NOBODY IS ASKED; it
+        // goes to be signed with its evidence. (This driver has no key: that is where it stops, and what says
+        // it got there.)
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 25, "tx_submit", &(handle,));
+        assert!(driver.question(1).is_none() && driver.question(2).is_none(), "attached evidence needs no question");
+        assert!(refusal(&mall, 25).contains("no key for this account"), "{}", refusal(&mall, 25));
+
+        // THE TWO THAT CANNOT SHARE A TRANSACTION: attached evidence and the joiner's own ACTION. The
+        // transaction then crosses apps and would have to be confirmed: with evidence it is refused, unasked.
+        let handle = open(&mut driver, 30);
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 40, "tx_prove", &(handle, piece("shop")));
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 41, "tx_add", &(handle, vec![host::Action { method: "pay".to_string(), data: vec![] }]));
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 42, "tx_submit", &(handle,));
+        assert!(refusal(&mall, 42).contains("a transaction with evidence is one app's own"), "{}", refusal(&mall, 42));
+        assert!(driver.question(1).is_none());
+        // Without the evidence the same transaction is one the user is asked about, as ever.
+        let handle = open(&mut driver, 50);
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 60, "tx_add", &(handle, vec![host::Action { method: "pay".to_string(), data: vec![] }]));
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 61, "tx_submit", &(handle,));
+        // (Not refused: it waits to be shown to the user, who is asked.)
+        assert!(mall.replies(61).is_empty());
+    }
 
     #[tokio::test]
     async fn an_outside_host_is_contacted_only_from_the_users_list_which_the_terminal_asks_for_once_and_remembers() {
