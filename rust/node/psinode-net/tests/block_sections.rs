@@ -1,0 +1,392 @@
+//! `doc/consensus/vectors/block-sections.json`: a block's three sections,
+//! the two hashes of them its header holds, the block with and without its
+//! proofs section, and the first message of a connection, which says which
+//! of the two a node takes (`doc/consensus/block-sections.md`).
+//!
+//! The file is made here from fixed values:
+//!
+//! ```sh
+//! PSIBASE_WRITE_BLOCK_SECTIONS_VECTORS=1 cargo test --offline --locked --release -p psinode-net --test block_sections
+//! ```
+//!
+//! Without the variable the test reads the file: it builds every block
+//! again from the members that list what is in it, by the definition
+//! written out below (not by the node's functions), and then requires the
+//! node's functions to agree.
+#![allow(non_snake_case)]
+
+use psibase::{
+    block_id, body_matches_header, execution_hash, proof_hash, sha256, trx_hash, AccountNumber, Action, Block,
+    BlockHashes, BlockHeader, BlockTime, Claim, MethodNumber, SignedBlock, SignedTransaction,
+    Tapos, Transaction,
+};
+use psinode_net::{InitMessage, Message};
+use serde_json::{json, Value};
+
+fn path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/block-sections.json")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    assert!(text.len() % 2 == 0, "odd hex length");
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn account(name: &str) -> AccountNumber {
+    AccountNumber::from_exact(name).unwrap()
+}
+
+/// A transaction with `claims` claims; the bytes in it are of no meaning.
+fn transaction(n: u8, claims: usize) -> Vec<u8> {
+    psio::to_pssz(&Transaction {
+        tapos: Tapos {
+            expiration: psibase::TimePointSec::from_ticks(1_800_000_000 + i64::from(n)),
+            refBlockSuffix: 0x0403_0201,
+            flags: 0,
+            refBlockIndex: 4,
+        },
+        actions: vec![Action {
+            sender: account("alice"),
+            service: account("tokens"),
+            method: MethodNumber::from("credit"),
+            rawData: vec![n; usize::from(n)],
+        }],
+        claims: (0..claims)
+            .map(|i| Claim {
+                service: account("verify-sig"),
+                rawData: vec![0xc0 + i as u8; 3],
+            })
+            .collect(),
+    })
+}
+
+/// What a block of the file is made of: for each transaction its packed
+/// bytes, its subjective data and its proofs.
+type Parts = Vec<(Vec<u8>, Vec<Vec<u8>>, Vec<Vec<u8>>)>;
+
+fn cases() -> Vec<(&'static str, Parts)> {
+    vec![
+        ("no transactions", vec![]),
+        (
+            "one transaction",
+            vec![(transaction(1, 1), vec![vec![0x51, 0x52]], vec![vec![0xa1; 5]])],
+        ),
+        (
+            "several transactions",
+            vec![
+                // neither subjective data nor proofs
+                (transaction(2, 0), vec![], vec![]),
+                // two proofs, one of them empty
+                (transaction(3, 2), vec![vec![0x61]], vec![vec![0xb1; 4], vec![]]),
+                // subjective data with an empty item
+                (
+                    transaction(4, 1),
+                    vec![vec![], vec![0x71, 0x72, 0x73]],
+                    vec![vec![0xc1; 2]],
+                ),
+            ],
+        ),
+    ]
+}
+
+// The definition, written out (block-sections.md, section 2).
+fn le32(n: usize) -> [u8; 4] {
+    (n as u32).to_le_bytes()
+}
+fn list(out: &mut Vec<u8>, items: &[Vec<u8>]) {
+    out.extend_from_slice(&le32(items.len()));
+    for item in items {
+        out.extend_from_slice(&le32(item.len()));
+        out.extend_from_slice(item);
+    }
+}
+fn preimages(parts: &Parts) -> (Vec<u8>, Vec<u8>) {
+    let (mut trx, mut proof) = (Vec::new(), Vec::new());
+    for (transaction, subjective, proofs) in parts {
+        trx.extend_from_slice(&le32(transaction.len()));
+        trx.extend_from_slice(transaction);
+        list(&mut trx, subjective);
+        list(&mut proof, proofs);
+    }
+    (trx, proof)
+}
+
+/// `trxHash`: the SHA-256 of the two hashes, 64 bytes.
+fn both(execution: &[u8; 32], proof: &[u8; 32]) -> [u8; 32] {
+    let mut bytes = execution.to_vec();
+    bytes.extend_from_slice(proof);
+    sha256(&bytes)
+}
+
+fn block_of(parts: &Parts) -> SignedBlock {
+    let (trx, proof) = preimages(parts);
+    let header = BlockHeader {
+        previous: {
+            let mut id = sha256(b"psibase block sections vector");
+            id[..4].copy_from_slice(&4u32.to_be_bytes());
+            id
+        },
+        blockNum: 5,
+        time: BlockTime::from_ticks(1_800_000_000_000_000),
+        producer: account("prod"),
+        term: 3,
+        commitNum: 4,
+        consensusState: sha256(b"psibase block sections vector consensus"),
+        trxHash: both(&sha256(&trx), &sha256(&proof)),
+        eventMerkleRoot: [0; 32],
+        newConsensus: None,
+        authCode: None,
+    };
+    SignedBlock {
+        block: Block {
+            header,
+            transactions: parts
+                .iter()
+                .map(|p| psio::pssz::Nested::unchecked(p.0.clone()))
+                .collect(),
+            subjectiveData: parts.iter().map(|p| p.1.clone()).collect(),
+            proofHash: sha256(&proof),
+            proofs: Some(parts.iter().map(|p| p.2.clone()).collect()),
+        },
+        signature: vec![0x5b; 6],
+        auxConsensusData: None,
+    }
+}
+
+fn hexes(items: &[Vec<u8>]) -> Value {
+    Value::Array(items.iter().map(|i| Value::String(hex(i))).collect())
+}
+
+fn made() -> Value {
+    let blocks: Vec<Value> = cases()
+        .into_iter()
+        .map(|(name, parts)| {
+            let signed = block_of(&parts);
+            let (trx, proof) = preimages(&parts);
+            let stripped = SignedBlock {
+                block: signed.block.clone().without_proofs(),
+                ..signed.clone()
+            };
+            let header = &signed.block.header;
+            json!({
+                "name": name,
+                "transactions": parts.iter().map(|(transaction, subjective, proofs)| json!({
+                    "transaction": hex(transaction),
+                    "id": hex(&sha256(transaction)),
+                    "subjectiveData": hexes(subjective),
+                    "proofs": hexes(proofs),
+                })).collect::<Vec<_>>(),
+                "executionPreimage": hex(&trx),
+                "executionHash": hex(&sha256(&trx)),
+                "proofPreimage": hex(&proof),
+                "proofHash": hex(&signed.block.proofHash),
+                "trxHash": hex(&header.trxHash),
+                "previous": hex(&header.previous),
+                "blockNum": header.blockNum,
+                "time": header.time.ticks().to_string(),
+                "producer": header.producer.to_string(),
+                "term": header.term,
+                "commitNum": header.commitNum,
+                "consensusState": hex(&header.consensusState),
+                "header": hex(&psio::to_pssz(header)),
+                "blockId": hex(&block_id(header)),
+                "signature": hex(&signed.signature),
+                "block": hex(&psio::to_pssz(&signed.block)),
+                "blockWithoutProofs": hex(&psio::to_pssz(&stripped.block)),
+                "signedBlock": hex(&psio::to_pssz(&signed)),
+                "signedBlockWithoutProofs": hex(&psio::to_pssz(&stripped)),
+            })
+        })
+        .collect();
+    let init: Vec<Value> = [true, false]
+        .into_iter()
+        .map(|proofs| {
+            let message = Message::Init(InitMessage { version: 1, proofs });
+            json!({
+                "version": 1,
+                "proofs": proofs,
+                "frame": hex(&message.encode()),
+                "log": message.to_log_string(),
+            })
+        })
+        .collect();
+    json!({ "blocks": blocks, "init": init })
+}
+
+#[test]
+fn blocks_and_their_hashes_are_as_the_vectors_say() {
+    if std::env::var_os("PSIBASE_WRITE_BLOCK_SECTIONS_VECTORS").is_some() {
+        let mut text = serde_json::to_string_pretty(&made()).unwrap();
+        text.push('\n');
+        std::fs::write(path(), text).unwrap();
+    }
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap();
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    let bytes = |v: &Value| unhex(v.as_str().unwrap());
+    let list_of = |v: &Value| v.as_array().unwrap().iter().map(&bytes).collect::<Vec<_>>();
+
+    let blocks = file["blocks"].as_array().unwrap();
+    // 0, 1 and several transactions.
+    let counts: Vec<usize> = blocks
+        .iter()
+        .map(|b| b["transactions"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(counts, [0, 1, 3]);
+
+    for case in blocks {
+        let name = text(&case["name"]);
+        let parts: Parts = case["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (bytes(&t["transaction"]), list_of(&t["subjectiveData"]), list_of(&t["proofs"])))
+            .collect();
+
+        // The two hashes, by the definition.
+        let (trx, proof) = preimages(&parts);
+        assert_eq!(hex(&trx), text(&case["executionPreimage"]), "{name}");
+        assert_eq!(hex(&proof), text(&case["proofPreimage"]), "{name}");
+        assert_eq!(hex(&sha256(&trx)), text(&case["executionHash"]), "{name}");
+        assert_eq!(hex(&sha256(&proof)), text(&case["proofHash"]), "{name}");
+        let trx_hash_by_definition = both(&sha256(&trx), &sha256(&proof));
+        assert_eq!(hex(&trx_hash_by_definition), text(&case["trxHash"]), "{name}");
+        if parts.is_empty() {
+            // Nothing is hashed, and that is no special case.
+            let nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+            assert_eq!(text(&case["executionHash"]), nothing);
+            assert_eq!(text(&case["proofHash"]), nothing);
+        }
+
+        // The header and the id from the members.
+        let header = BlockHeader {
+            previous: bytes(&case["previous"]).try_into().unwrap(),
+            blockNum: case["blockNum"].as_u64().unwrap() as u32,
+            time: BlockTime::from_ticks(text(&case["time"]).parse().unwrap()),
+            producer: account(&text(&case["producer"])),
+            term: case["term"].as_u64().unwrap() as u32,
+            commitNum: case["commitNum"].as_u64().unwrap() as u32,
+            consensusState: bytes(&case["consensusState"]).try_into().unwrap(),
+            trxHash: trx_hash_by_definition,
+            eventMerkleRoot: [0; 32],
+            newConsensus: None,
+            authCode: None,
+        };
+        assert_eq!(hex(&psio::to_pssz(&header)), text(&case["header"]), "{name}");
+        let id = block_id(&header);
+        assert_eq!(hex(&id), text(&case["blockId"]), "{name}");
+
+        // The block in both forms: decoded, encoded back, and built.
+        let full: SignedBlock = psio::from_pssz(&bytes(&case["signedBlock"])).unwrap();
+        let stripped: SignedBlock =
+            psio::from_pssz(&bytes(&case["signedBlockWithoutProofs"])).unwrap();
+        assert_eq!(hex(&psio::to_pssz(&full)), text(&case["signedBlock"]), "{name}");
+        assert_eq!(hex(&psio::to_pssz(&stripped)), text(&case["signedBlockWithoutProofs"]), "{name}");
+        assert_eq!(hex(&psio::to_pssz(&full.block)), text(&case["block"]), "{name}");
+        assert_eq!(hex(&psio::to_pssz(&stripped.block)), text(&case["blockWithoutProofs"]), "{name}");
+        assert_eq!(full.block.header, header, "{name}");
+        assert_eq!(full.signature, bytes(&case["signature"]), "{name}");
+        assert_eq!(full.block.transactions.len(), parts.len());
+        for (i, (transaction, subjective, proofs)) in parts.iter().enumerate() {
+            assert_eq!(full.block.transactions[i].bytes(), &transaction[..], "{name}");
+            assert_eq!(&full.block.subjectiveData[i], subjective, "{name}");
+            assert_eq!(&full.block.proofs.as_ref().unwrap()[i], proofs, "{name}");
+            let listed = &case["transactions"][i];
+            assert_eq!(hex(&sha256(transaction)), text(&listed["id"]), "{name}");
+            // Every transaction is one a node can execute the form of.
+            let decoded: Transaction = psio::from_pssz(transaction).unwrap();
+            assert_eq!(decoded.claims.len(), proofs.len(), "{name}");
+        }
+        // Without the section it is the same block: only the section is
+        // gone, the id is the same, and it is shorter.
+        assert_eq!(stripped.block.proofs, None, "{name}");
+        assert_eq!(stripped.block, full.block.clone().without_proofs(), "{name}");
+        assert_eq!(stripped.signature, full.signature, "{name}");
+        assert_eq!(block_id(&stripped.block.header), id, "{name}");
+        assert!(bytes(&case["signedBlockWithoutProofs"]).len() < bytes(&case["signedBlock"]).len());
+
+        // The node's functions agree with the definition.
+        assert_eq!(trx_hash(&full.block), Some(header.trxHash), "{name}");
+        assert_eq!(trx_hash(&stripped.block), Some(header.trxHash), "{name}");
+        assert_eq!(full.block.proofHash, sha256(&proof), "{name}");
+        assert_eq!(stripped.block.proofHash, sha256(&proof), "{name}");
+        assert_eq!(proof_hash(full.block.proofs.as_ref().unwrap()), sha256(&proof), "{name}");
+        assert_eq!(execution_hash(&full.block), Some(sha256(&trx)), "{name}");
+        assert!(body_matches_header(&full.block), "{name}");
+        assert!(body_matches_header(&stripped.block), "{name}");
+        // Fed one transaction at a time, as a producer feeds them, and
+        // taken apart into transactions, as a node executes them.
+        let mut hashes = BlockHashes::default();
+        let mut taken = full.block.clone();
+        let transactions: Vec<SignedTransaction> = taken.take_transactions().collect();
+        assert_eq!(transactions.len(), parts.len());
+        let mut rebuilt = Block {
+            header: header.clone(),
+            proofHash: sha256(&proof),
+            proofs: Some(Vec::new()),
+            ..Default::default()
+        };
+        for trx in transactions {
+            hashes.push(&trx);
+            rebuilt.push(trx);
+        }
+        assert_eq!(hashes.trx_hash(), header.trxHash, "{name}");
+        assert_eq!(hashes.proof_hash(), sha256(&proof), "{name}");
+        assert_eq!(rebuilt, full.block, "{name}");
+
+        // A change anywhere in what a hash covers is seen by that hash
+        // and not by the other.
+        if !parts.is_empty() {
+            let mut changed = full.block.clone();
+            let last = changed.transactions.pop().unwrap();
+            let mut raw = last.into_bytes();
+            *raw.last_mut().unwrap() ^= 1;
+            changed.transactions.push(psio::pssz::Nested::unchecked(raw));
+            assert_ne!(trx_hash(&changed), Some(header.trxHash), "{name}");
+            assert!(!body_matches_header(&changed), "{name}");
+            let mut changed = full.block.clone();
+            changed.subjectiveData.last_mut().unwrap().push(Vec::new());
+            assert_ne!(trx_hash(&changed), Some(header.trxHash), "{name}");
+            // (the proofs section is checked against `proofHash`, and
+            // `proofHash` by `trxHash`)
+            let mut changed = full.block.clone();
+            changed.proofs.as_mut().unwrap().last_mut().unwrap().push(vec![1]);
+            assert_eq!(trx_hash(&changed), Some(header.trxHash), "{name}");
+            assert!(!body_matches_header(&changed), "{name}");
+            let mut changed = stripped.block.clone();
+            changed.proofHash[31] ^= 1;
+            assert_ne!(trx_hash(&changed), Some(header.trxHash), "{name}");
+            assert!(!body_matches_header(&changed), "{name}");
+            // Sections of different lengths are no block.
+            let mut changed = full.block.clone();
+            changed.subjectiveData.pop();
+            assert!(changed.check_sections().is_err() && !body_matches_header(&changed));
+        }
+    }
+
+    // The first message of a connection.
+    let init = file["init"].as_array().unwrap();
+    assert_eq!(init.len(), 2);
+    for case in init {
+        let message = Message::Init(InitMessage {
+            version: case["version"].as_u64().unwrap() as u32,
+            proofs: case["proofs"].as_bool().unwrap(),
+        });
+        assert_eq!(hex(&message.encode()), text(&case["frame"]));
+        assert_eq!(message.to_log_string(), text(&case["log"]));
+        assert_eq!(psinode_net::decode_native(&bytes(&case["frame"])), Ok(Some(message)));
+    }
+    // The message of protocol version 0 (the type byte and four bytes) is
+    // not one of this protocol: it does not decode.
+    assert!(psinode_net::decode_native(&[1, 0, 0, 0, 0]).is_err());
+
+    // The file is what this test would write.
+    assert_eq!(file, made(), "run with PSIBASE_WRITE_BLOCK_SECTIONS_VECTORS=1");
+}

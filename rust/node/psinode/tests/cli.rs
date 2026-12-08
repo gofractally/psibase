@@ -92,7 +92,7 @@ fn help_and_version_are_the_cpp_nodes() {
     let (code, _, stderr) = finish(command, Duration::from_secs(20));
     assert_eq!(code, Some(1));
     let rest = stderr.strip_prefix(cpp.as_str()).expect("the C++ help first");
-    for option in ["--status-interval", "--dump-state", "--dump-dbs", "--artifacts", "--reconnect-seconds", "--stop-at-block"] {
+    for option in ["--status-interval", "--dump-state", "--dump-dbs", "--artifacts", "--reconnect-seconds", "--stop-at-block", "--block-proofs"] {
         assert!(rest.contains(option), "{option}");
     }
     // ... and the thread options of plan T32 (deliberately not in the C++
@@ -100,7 +100,7 @@ fn help_and_version_are_the_cpp_nodes() {
     for option in psinode_options::options::THREAD_OPTIONS {
         assert!(rest.contains(&format!("--{option} ")), "{option}");
     }
-    assert_eq!(rest.lines().filter(|l| l.starts_with("  --")).count(), 6 + 8);
+    assert_eq!(rest.lines().filter(|l| l.starts_with("  --")).count(), 7 + 8);
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs"));
     command.arg("-V");

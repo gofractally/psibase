@@ -15,8 +15,8 @@
 //! | empty | warning "Invalid message"; the peer is disconnected (`error`) |
 //! | a type with no handler | ignored |
 //! | body does not decode | warning with the decoder's text; disconnected (`error`) |
-//! | `InitMessage` with a version other than 0 | disconnected (`error`) |
-//! | `InitMessage{0}` | consumed |
+//! | `InitMessage` with a version other than 1 | disconnected (`error`) |
+//! | `InitMessage{1, proofs}` | handed up (what the peer says of the proofs sections) |
 //! | anything else | handed up |
 //!
 //! Not here: signature verification of signed messages
@@ -49,11 +49,20 @@ pub enum NetEvent {
 pub struct RoutingBase {
     peers: PeerManager,
     events: PeerEvents,
+    /// What this node's `InitMessage` says of the proofs sections.
+    proofs: bool,
 }
 
 impl RoutingBase {
     pub fn new(peers: PeerManager, events: PeerEvents) -> RoutingBase {
-        RoutingBase { peers, events }
+        RoutingBase { peers, events, proofs: true }
+    }
+
+    /// This node takes and has blocks without their proofs sections
+    /// (`InitMessage::proofs = false`). Before the first connection.
+    pub fn without_proofs(mut self) -> RoutingBase {
+        self.proofs = false;
+        self
     }
 
     pub fn peers(&self) -> &PeerManager {
@@ -84,6 +93,7 @@ impl RoutingBase {
             id,
             &Message::Init(InitMessage {
                 version: PROTOCOL_VERSION,
+                proofs: self.proofs,
             }),
         );
     }
@@ -111,8 +121,10 @@ impl RoutingBase {
         if let Message::Init(init) = &message {
             if init.version != PROTOCOL_VERSION {
                 self.peers.disconnect(peer, CloseCode::Error);
+                return None;
             }
-            return None;
+            // Handed up: the consensus layer keeps what the peer said of
+            // the proofs sections.
         }
         Some(message)
     }

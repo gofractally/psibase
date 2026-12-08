@@ -128,9 +128,7 @@ impl Chain {
                 let block: psibase::Block =
                     psio::from_pssz(value).map_err(|e| format!("{name}: block row: {e}"))?;
                 // A snapshot without --blocks keeps headers only.
-                if psibase::trx_merkle_root(&block.transactions).ok()
-                    != Some(block.header.trxMerkleRoot)
-                {
+                if !psibase::body_matches_header(&block) {
                     headers_only += 1;
                     continue;
                 }
@@ -724,9 +722,9 @@ fn recorded_run(trace: &serde_json::Value) -> Option<psibase::Action> {
     })
 }
 
-fn describe(trx: &psibase::SignedTransaction) -> String {
-    let id = psibase::transaction_id(trx);
-    match psio::from_pssz::<psibase::Transaction>(trx.transaction.bytes()) {
+fn describe(trx: &psio::pssz::Nested<psibase::Transaction>) -> String {
+    let id = psibase::packed_transaction_id(trx);
+    match psio::from_pssz::<psibase::Transaction>(trx.bytes()) {
         Ok(t) => format!(
             "{} [{}]",
             &hex(&id)[..16],
@@ -783,7 +781,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
     let in_blocks: std::collections::BTreeSet<Checksum256> = chain
         .blocks
         .values()
-        .flat_map(|b| b.block.transactions.iter().map(psibase::transaction_id))
+        .flat_map(|b| b.block.transactions.iter().map(psibase::packed_transaction_id))
         .collect();
     //
     // **Which head a transaction that was not applied ran on.** The capture
@@ -884,7 +882,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
             report.block_signatures_verified += 1;
         }
         for (trace, trx) in executed.traces.iter().zip(&block.block.transactions) {
-            let id = psibase::transaction_id(trx);
+            let id = psibase::packed_transaction_id(trx);
             let Some(recorded) = applied_by_id.get(&id) else {
                 continue;
             };
@@ -919,7 +917,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                 report.traces.push(ReplayedTransaction {
                     block: num,
                     index,
-                    id: psibase::transaction_id(trx),
+                    id: psibase::packed_transaction_id(trx),
                     trace,
                 });
             }
@@ -1034,7 +1032,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                 Ok(trace) => trace,
                 Err(e) => {
                     tr.skipped
-                        .push(format!("after block {num}, {}: {e}", describe(trx)));
+                        .push(format!("after block {num}, {}: {e}", describe(&trx.transaction)));
                     continue;
                 }
             };
@@ -1049,7 +1047,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                     }
                     Err(difference) => Some(format!(
                         "after block {num}, transaction {} (not applied): {difference}",
-                        describe(trx)
+                        describe(&trx.transaction)
                     )),
                 },
                 None => {
@@ -1062,7 +1060,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                     } else {
                         Some(format!(
                             "after block {num}, transaction {} (refused): C++ answered {cpp:?}; the error here is {error:?}",
-                            describe(trx)
+                            describe(&trx.transaction)
                         ))
                     }
                 }
@@ -1095,7 +1093,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
             } else {
                 report.trace_report.skipped.push(format!(
                     "{}: given to the C++ node at block {head}, which was not replayed",
-                    describe(&pending.trx)
+                    describe(&pending.trx.transaction)
                 ));
             }
         }

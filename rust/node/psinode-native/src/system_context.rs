@@ -117,12 +117,12 @@ impl SystemContext {
 
     /// Gives up the verification of the proofs of the transactions in
     /// received blocks, for as long as this context lives: there is no way
-    /// back. Compiled only with the feature `embedding`, which no crate of
-    /// the node workspace enables: a node does not have this function. One
-    /// caller, before the node starts: `psinode::run::run_embedded`, for a program that links the node and
-    /// asked for it (`run::Embedding`); `psinode` never does
-    /// (`psinode/tests/settings.rs` holds both to that).
-    #[cfg(feature = "embedding")]
+    /// back. Two callers, each before the node starts: `psinode::run` for
+    /// a node that asked for blocks without their proofs sections
+    /// (`--block-proofs none`, doc/consensus/block-sections.md), and
+    /// `run_embedded` for a program that links the node and asked for it
+    /// (`run::Embedding`). Either makes the node a follower that signs
+    /// nothing, and marks its database.
     pub fn trust_producers_for_transaction_proofs(&self) {
         self.verify_transaction_proofs.set(false);
     }

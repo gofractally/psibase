@@ -86,7 +86,46 @@ pub const CATCH_UP_RUN_TIME: std::time::Duration = std::time::Duration::from_sec
 /// How long blocks of the past wait for more of them, at most.
 pub const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The packed block without its proofs section.
+pub fn without_proofs(block: &psibase::SignedBlock) -> Vec<u8> {
+    psio::to_pssz(&psibase::SignedBlock {
+        block: psibase::Block {
+            header: block.block.header.clone(),
+            transactions: block.block.transactions.clone(),
+            subjectiveData: block.block.subjectiveData.clone(),
+            proofHash: block.block.proofHash,
+            proofs: None,
+        },
+        signature: block.signature.clone(),
+        auxConsensusData: block.auxConsensusData.clone(),
+    })
+}
+
 impl Node {
+    /// Whether this node has the proofs sections of blocks
+    /// (`InitMessage::proofs`).
+    pub fn keeps_proofs(&self) -> bool {
+        self.proofs
+    }
+
+    /// Makes this node one that takes blocks without their proofs
+    /// sections, for good: it says so to every peer, takes the producers'
+    /// word for the proofs, and never is a producer (`follow_only`).
+    pub fn without_proofs(&mut self) {
+        self.proofs = false;
+        self.follow_only();
+    }
+
+    /// Whether blocks go to this peer. Not from a node that has no proofs
+    /// sections to a peer that takes blocks with them; and to nobody that
+    /// has not said which it takes.
+    pub(crate) fn sends_blocks_to(&self, peer: PeerId) -> bool {
+        match self.peer_proofs.get(&peer) {
+            Some(wants) => self.proofs || !*wants,
+            None => false,
+        }
+    }
+
     pub(crate) fn peer_index(&self, id: PeerId) -> Option<usize> {
         self.peers.iter().position(|p| p.id == id)
     }
@@ -131,6 +170,9 @@ impl Node {
         self.peers
             .iter()
             .filter(|peer| match &peer.state {
+                // (A node without the proofs sections owes a peer that has
+                // them nothing: it sends it no block.)
+                ConnectionState::Ready { .. } if !self.sends_blocks_to(peer.id) => false,
                 ConnectionState::Ready { last_sent, .. } => {
                     peer.sending
                         || last_sent.num < head
@@ -237,6 +279,12 @@ impl Node {
                 last_sent,
                 last_received,
             } => {
+                if !self.sends_blocks_to(id) {
+                    // This node has blocks without their proofs sections
+                    // and the peer takes blocks with them: it is not a
+                    // source of blocks for that peer.
+                    return Ok(());
+                }
                 if last_sent.num != self.chain.get_head().blockNum {
                     let next_block_id = self.chain.get_block_id(last_sent.num + 1)?;
                     if next_block_id == Checksum256::default() {
@@ -254,8 +302,18 @@ impl Node {
                         .chain
                         .get(&next_block_id)?
                         .ok_or_else(|| other("the next block to send is missing"))?;
+                    // The block as it is kept, or, for a peer that asked
+                    // for blocks without proofs, the same block without
+                    // that section: the header, the id, the signature and
+                    // the other sections are the same bytes.
+                    let packed = if self.peer_proofs.get(&id) == Some(&false) && next_block.block.block.proofs.is_some() {
+                        without_proofs(&next_block.block)
+                    } else {
+                        (*next_block.packed).clone()
+                    };
+                    self.block_bytes_sent += packed.len() as u64;
                     let message = Message::Block(BlockMessage {
-                        block: psio::pssz::Nested::unchecked((*next_block.packed).clone()),
+                        block: psio::pssz::Nested::unchecked(packed),
                     });
                     self.async_send_notify(id, &message);
                     self.stats.blocks_sent += 1;
@@ -524,6 +582,7 @@ impl Node {
 
     pub(crate) fn recv_block(&mut self, origin: PeerId, request: &BlockMessage) -> ForkResult<()> {
         self.stats.blocks_received += 1;
+        self.block_bytes_received += request.block.len() as u64;
         // (Catch-up: a node that only follows takes blocks of the past on
         // their hash links, `ForkDb::verify_path`.)
         self.chain.follows = !matches!(self.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate);

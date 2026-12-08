@@ -360,6 +360,9 @@ async fn event_loop(
     };
     let (peers, events) = PeerManager::new(config);
     let mut net = RoutingBase::new(peers.clone(), events);
+    if settings.without_proofs {
+        net = net.without_proofs();
+    }
     // With node-local services the peers are x-peers': x-admin gives it
     // the `peer` options of the configuration document, it dials them
     // (`socketOpen`) and takes the ones that dial in (`/p2p`), and hands
@@ -867,14 +870,31 @@ pub fn run_embedded(
     run_with(options, startup, settings, config_template, subsystems, embedded)
 }
 
+/// What a node that may sign is told when it is asked to run without the
+/// proofs sections of blocks.
+pub const WITHOUT_PROOFS_MAY_NOT_SIGN: &str = "block-proofs = none is for a node that only follows: a node with a producer's name or a signing key verifies every proof (a producer, or a node that votes for a block's finality, signs for what it has verified)";
+
+/// `Err` for a node that may sign blocks and was asked to take blocks
+/// without their proofs sections (`--block-proofs none`).
+pub fn refuse_signing_without_proofs(options: &Options, settings: &Settings) -> Result<(), String> {
+    if settings.without_proofs && may_sign(options, settings) {
+        return Err(WITHOUT_PROOFS_MAY_NOT_SIGN.to_string());
+    }
+    Ok(())
+}
+
 fn run_with(
     options: &Options,
     startup: &psinode_options::startup::Startup,
     settings: &Settings,
     config_template: &Path,
     subsystems: Vec<Box<dyn Subsystem>>,
-    embedded: Embedded,
+    mut embedded: Embedded,
 ) -> Result<i32, String> {
+    refuse_signing_without_proofs(options, settings)?;
+    // Such a node is a follower in every respect an embedded one is: no
+    // endpoint that adds a key or boots a chain, no producer's name later.
+    embedded.follower |= settings.without_proofs;
     refuse_unverified_database(options, settings)?;
     for option in &settings.not_implemented {
         log::warn!(target: "psinode", "{NOT_IMPLEMENTED}: {option}");
@@ -915,7 +935,10 @@ fn run_node(
     storage_full: &crate::storage_full::Watch,
 ) -> Result<i32, String> {
     #[cfg(feature = "embedding")]
-    if embedded.asked.trust_producers_for_transaction_proofs {
+    let trusts = embedded.asked.trust_producers_for_transaction_proofs || settings.without_proofs;
+    #[cfg(not(feature = "embedding"))]
+    let trusts = settings.without_proofs;
+    if trusts {
         // The mark first: a database that may hold a block whose proofs
         // nobody here checked says so before the first such block.
         let marker = settings.database.join(UNVERIFIED_MARKER);
@@ -1044,9 +1067,11 @@ fn run_node(
     node.chain.set_confirm_retention(settings.confirm_retention);
     node.production.transactions_available = hooks.transactions_available.clone();
     node.storage_full = Some(storage_full.clone());
-    #[cfg(feature = "embedding")]
     if embedded.follower {
         node.follow_only();
+    }
+    if settings.without_proofs {
+        node.without_proofs();
     }
     #[cfg(feature = "embedding")]
     {

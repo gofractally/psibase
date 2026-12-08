@@ -3,20 +3,8 @@
 #![allow(non_snake_case)]
 
 use crate::{
-    sha256, Block, BlockHeader, BlockInfo, BlockNum, Checksum256, Merkle, SignedTransaction,
+    sha256, Block, BlockHeader, BlockInfo, BlockNum, Checksum256, SignedTransaction,
 };
-
-/// A transaction in a block has no `subjectiveData` (C++ `check(...,
-/// "Missing subjective data")` in the `TransactionInfo` constructor).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MissingSubjectiveData;
-
-impl std::fmt::Display for MissingSubjectiveData {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Missing subjective data")
-    }
-}
-impl std::error::Error for MissingSubjectiveData {}
 
 /// The id of a block: the SHA-256 of its header packed without `authCode`,
 /// with the first four bytes replaced by the block number, big-endian.
@@ -37,6 +25,11 @@ pub fn get_block_num(id: &Checksum256) -> BlockNum {
 /// as it is carried. Never of a re-encoding.
 pub fn transaction_id(trx: &SignedTransaction) -> Checksum256 {
     sha256(trx.transaction.bytes())
+}
+
+/// The id of a transaction in a block's `transactions` section.
+pub fn packed_transaction_id(trx: &psio::pssz::Nested<crate::Transaction>) -> Checksum256 {
+    sha256(trx.bytes())
 }
 
 impl BlockInfo {
@@ -65,7 +58,7 @@ impl BlockInfo {
             term: header.term,
             commitNum: header.commitNum,
             consensusState: header.consensusState,
-            trxMerkleRoot: header.trxMerkleRoot,
+            trxHash: header.trxHash,
             eventMerkleRoot: header.eventMerkleRoot,
             newConsensus: header.newConsensus.clone(),
             authCode: None,
@@ -74,35 +67,130 @@ impl BlockInfo {
     }
 }
 
-/// A leaf of a block's transaction Merkle tree (C++ `TransactionInfo`).
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-pub struct TransactionInfo {
-    pub transactionId: Checksum256,
-    pub signatureHash: Checksum256,
-    pub subjectiveDataHash: Checksum256,
+/// The hashes of a block's body, fed one transaction at a time
+/// (doc/consensus/block-sections.md, section 2).
+///
+/// With `le32(n)` the four bytes of `n`, least significant first, and
+/// `list(v) = le32(v.len())` followed, for each item of `v` in order, by
+/// `le32(item.len())` and the item's bytes, each transaction adds
+///
+/// - to the execution hash: `le32(len)` and the bytes of the packed
+///   transaction, then `list(subjectiveData)`;
+/// - to the proof hash: `list(proofs)`.
+///
+/// Each is the SHA-256 of what was added: of nothing, for a block without
+/// transactions. The header's `trxHash` is the SHA-256 of the two, the
+/// execution hash first: 64 bytes. A producer feeds a transaction when it
+/// is applied to the block it builds, so finishing the block hashes those
+/// 64 bytes and nothing else; a node that executes a received block feeds
+/// each transaction as it applies it.
+#[derive(Clone, Default)]
+pub struct BlockHashes {
+    execution: sha2::Sha256,
+    proofs: sha2::Sha256,
 }
 
-impl TransactionInfo {
-    pub fn new(trx: &SignedTransaction) -> Result<Self, MissingSubjectiveData> {
-        let subjective = trx.subjectiveData.as_ref().ok_or(MissingSubjectiveData)?;
-        Ok(TransactionInfo {
-            transactionId: transaction_id(trx),
-            signatureHash: sha256(&psio::to_pssz(&trx.proofs)),
-            subjectiveDataHash: sha256(&psio::to_pssz(subjective)),
-        })
+fn feed(hash: &mut sha2::Sha256, bytes: &[u8]) {
+    use sha2::Digest;
+    hash.update((bytes.len() as u32).to_le_bytes());
+    hash.update(bytes);
+}
+
+fn feed_list(hash: &mut sha2::Sha256, items: &[Vec<u8>]) {
+    use sha2::Digest;
+    hash.update((items.len() as u32).to_le_bytes());
+    for item in items {
+        feed(hash, item);
     }
 }
 
-/// The Merkle root of the transactions of a block, which its header holds
-/// as `trxMerkleRoot` (C++ `BlockContext.cpp:666-674`).
-pub fn trx_merkle_root(
-    transactions: &[SignedTransaction],
-) -> Result<Checksum256, MissingSubjectiveData> {
-    let mut merkle = Merkle::default();
-    for trx in transactions {
-        merkle.push(&TransactionInfo::new(trx)?);
+/// `trxHash` of the two hashes of a block's body.
+pub fn trx_hash_of(execution_hash: &Checksum256, proof_hash: &Checksum256) -> Checksum256 {
+    let mut both = [0u8; 64];
+    both[..32].copy_from_slice(execution_hash);
+    both[32..].copy_from_slice(proof_hash);
+    sha256(&both)
+}
+
+impl BlockHashes {
+    /// What is needed to compute the state: the packed transaction and
+    /// its subjective data.
+    pub fn push_transaction(&mut self, transaction: &[u8], subjective: &[Vec<u8>]) {
+        feed(&mut self.execution, transaction);
+        feed_list(&mut self.execution, subjective);
     }
-    Ok(merkle.root())
+
+    /// The proofs of one transaction.
+    pub fn push_proofs(&mut self, proofs: &[Vec<u8>]) {
+        feed_list(&mut self.proofs, proofs);
+    }
+
+    /// A transaction of a block (its `subjectiveData` absent counts as
+    /// none).
+    pub fn push(&mut self, trx: &SignedTransaction) {
+        self.push_transaction(
+            trx.transaction.bytes(),
+            trx.subjectiveData.as_deref().unwrap_or_default(),
+        );
+        self.push_proofs(&trx.proofs);
+    }
+
+    pub fn execution_hash(&self) -> Checksum256 {
+        use sha2::Digest;
+        self.execution.clone().finalize().into()
+    }
+
+    pub fn proof_hash(&self) -> Checksum256 {
+        use sha2::Digest;
+        self.proofs.clone().finalize().into()
+    }
+
+    /// The header's `trxHash` for a block whose three sections were fed.
+    pub fn trx_hash(&self) -> Checksum256 {
+        trx_hash_of(&self.execution_hash(), &self.proof_hash())
+    }
+}
+
+/// The execution hash of a block's body: of its transactions and their
+/// subjective data. `None` if the two sections differ in length.
+pub fn execution_hash(block: &Block) -> Option<Checksum256> {
+    if block.transactions.len() != block.subjectiveData.len() {
+        return None;
+    }
+    let mut hashes = BlockHashes::default();
+    for (trx, subjective) in block.transactions.iter().zip(&block.subjectiveData) {
+        hashes.push_transaction(trx.bytes(), subjective);
+    }
+    Some(hashes.execution_hash())
+}
+
+/// The hash of a proofs section: what a block's `proofHash` holds.
+pub fn proof_hash(proofs: &[Vec<Vec<u8>>]) -> Checksum256 {
+    let mut hashes = BlockHashes::default();
+    for p in proofs {
+        hashes.push_proofs(p);
+    }
+    hashes.proof_hash()
+}
+
+/// `trxHash` of a block's body: what its header must hold. From the first
+/// two sections and `proofHash`; the proofs section is not read. `None`
+/// if the two sections differ in length.
+pub fn trx_hash(block: &Block) -> Option<Checksum256> {
+    Some(trx_hash_of(&execution_hash(block)?, &block.proofHash))
+}
+
+/// Whether the body of a block is the one its header names: the sections
+/// have one entry for each transaction, `trxHash` is theirs and, where the
+/// proofs section is there, `proofHash` is its. This is all a node can say
+/// of a block's body without executing it, and it needs the header only.
+pub fn body_matches_header(block: &Block) -> bool {
+    block.check_sections().is_ok()
+        && trx_hash(block) == Some(block.header.trxHash)
+        && block
+            .proofs
+            .as_ref()
+            .map_or(true, |p| proof_hash(p) == block.proofHash)
 }
 
 /// What a block producer signs: `00 ce a8 'B'` then the block id (C++
@@ -168,10 +256,104 @@ mod tests {
         assert_eq!(&info.data[4..], &[0x11; 32]);
     }
 
+    /// The header as it was before `trxHash`: what a service compiled
+    /// then reads a header as.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+    struct HeaderBefore {
+        previous: Checksum256,
+        blockNum: BlockNum,
+        time: crate::BlockTime,
+        producer: crate::AccountNumber,
+        term: crate::TermNum,
+        commitNum: BlockNum,
+        consensusState: Checksum256,
+        trxMerkleRoot: Checksum256,
+        eventMerkleRoot: Checksum256,
+        newConsensus: Option<crate::Consensus>,
+        authCode: Option<Vec<crate::BlockHeaderCode>>,
+    }
+
     #[test]
-    fn a_transaction_without_subjective_data_has_no_leaf() {
-        let trx = SignedTransaction::default();
-        assert_eq!(TransactionInfo::new(&trx), Err(MissingSubjectiveData));
-        assert_eq!(trx_merkle_root(&[]), Ok([0u8; 32]));
+    fn a_reader_of_the_header_as_it_was_finds_its_members() {
+        for (consensus, code) in [(false, false), (true, false), (false, true), (true, true)] {
+            let header = BlockHeader {
+                previous: [1; 32],
+                blockNum: 9,
+                time: crate::BlockTime::from_ticks(77),
+                producer: crate::AccountNumber::from(5u64),
+                term: 3,
+                commitNum: 8,
+                consensusState: [2; 32],
+                trxHash: [3; 32],
+                eventMerkleRoot: [4; 32],
+                newConsensus: consensus.then(crate::Consensus::default),
+                authCode: code.then(|| {
+                    vec![crate::BlockHeaderCode { vmType: 0, vmVersion: 1, code: vec![6, 7] }]
+                }),
+            };
+            let bytes = psio::to_pssz(&header);
+            let before: HeaderBefore = psio::from_pssz(&bytes).unwrap();
+            assert_eq!(before.trxMerkleRoot, header.trxHash);
+            assert_eq!(before.eventMerkleRoot, header.eventMerkleRoot);
+            assert_eq!(before.newConsensus, header.newConsensus);
+            assert_eq!(before.authCode, header.authCode);
+            assert_eq!(psio::to_pssz(&before), bytes);
+        }
+    }
+
+    #[test]
+    fn an_empty_body_hashes_nothing() {
+        let empty: Checksum256 = sha256(&[]);
+        let hashes = BlockHashes::default();
+        assert_eq!(hashes.execution_hash(), empty);
+        assert_eq!(hashes.proof_hash(), empty);
+        assert_eq!(execution_hash(&Block::default()), Some(empty));
+        assert_eq!(proof_hash(&[]), empty);
+        let mut both = empty.to_vec();
+        both.extend_from_slice(&empty);
+        assert_eq!(hashes.trx_hash(), sha256(&both));
+    }
+
+    #[test]
+    fn the_hashes_are_of_the_bytes_the_definition_lists() {
+        let trx = SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(vec![1, 2, 3]),
+            proofs: vec![vec![9], vec![]],
+            subjectiveData: Some(vec![vec![7, 7]]),
+        };
+        let mut hashes = BlockHashes::default();
+        hashes.push(&trx);
+        let execution = sha256(&[3, 0, 0, 0, 1, 2, 3, 1, 0, 0, 0, 2, 0, 0, 0, 7, 7]);
+        let proof = sha256(&[2, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 0]);
+        assert_eq!(hashes.execution_hash(), execution);
+        assert_eq!(hashes.proof_hash(), proof);
+        let mut both = execution.to_vec();
+        both.extend_from_slice(&proof);
+        assert_eq!(hashes.trx_hash(), sha256(&both));
+
+        let mut block = Block { proofs: Some(Vec::new()), ..Default::default() };
+        block.push(trx.clone());
+        block.proofHash = proof;
+        block.header.trxHash = hashes.trx_hash();
+        assert_eq!(execution_hash(&block), Some(execution));
+        assert_eq!(proof_hash(block.proofs.as_ref().unwrap()), proof);
+        assert!(body_matches_header(&block));
+        // Without the section the block is still the header's.
+        let mut light = block.clone().without_proofs();
+        assert!(body_matches_header(&light));
+        assert_eq!(block_id(&light.header), block_id(&block.header));
+        // What stands for the section cannot be another hash,
+        light.proofHash[0] ^= 1;
+        assert!(!body_matches_header(&light));
+        light.proofHash[0] ^= 1;
+        // nor the rest of the body another body,
+        light.subjectiveData[0][0][0] ^= 1;
+        assert!(!body_matches_header(&light));
+        // nor the section another section.
+        let mut other = block.clone();
+        other.proofs.as_mut().unwrap()[0][0][0] ^= 1;
+        assert!(!body_matches_header(&other));
+        // And taken apart it is the transactions it was made of.
+        assert_eq!(block.take_transactions().collect::<Vec<_>>(), vec![trx]);
     }
 }

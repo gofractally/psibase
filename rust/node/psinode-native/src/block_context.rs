@@ -179,6 +179,14 @@ pub struct BlockContext {
     ui_stream: RefCell<Option<crate::ui_event_stream::StreamedBlock>>,
     /// How many transactions were applied (the next one's index)
     transactions_applied: Cell<u32>,
+    /// The header's two hashes of the body, fed by each transaction when
+    /// it joins the block ([`Self::append`]) and by nothing else: a
+    /// transaction that failed or was deferred was never in them, and
+    /// finishing the block hashes nothing.
+    hashes: RefCell<psibase::BlockHashes>,
+    /// The block was received (`start_block`): its `proofHash` is the
+    /// sender's and is held to the proofs, where they are there.
+    received: Cell<bool>,
     /// C++ `indexing`: the block's history events are indexed when it is
     /// complete (`begin_indexing`).
     indexing: Cell<bool>,
@@ -267,6 +275,8 @@ impl BlockContext {
             events_streamed: Cell::new(0),
             ui_stream: RefCell::new(None),
             transactions_applied: Cell::new(0),
+            hashes: RefCell::new(psibase::BlockHashes::default()),
+            received: Cell::new(false),
             indexing: Cell::new(false),
             store_revision: Cell::new(true),
             indexer_finished: Cell::new(false),
@@ -319,6 +329,8 @@ impl BlockContext {
         let mut status = self.status()?.unwrap_or_else(default_status);
 
         let mut current = self.current.borrow_mut();
+        // A block made here has all three sections.
+        current.proofs = Some(Vec::new());
         current.header.producer = producer;
         current.header.term = term;
         if let Some(head) = &status.head {
@@ -413,10 +425,25 @@ impl BlockContext {
                 src.header.blockNum == current.header.blockNum,
                 "block num does not match expected",
             )?;
+            src.check_sections().map_err(|e| Error::msg(e.to_string()))?;
+            // The sections wait here, whole, until `exec_all_in_block`
+            // takes them apart: nothing of the body is in the hashes yet.
             current.transactions = src.transactions;
+            current.subjectiveData = src.subjectiveData;
+            current.proofs = src.proofs;
+            // What stands for the proofs section where it is absent. (Of
+            // a block with the section the hash is computed here.)
+            current.proofHash = src.proofHash;
+            self.received.set(true);
             let mut bytes = self.transaction_bytes.get();
             for trx in &current.transactions {
-                bytes += Self::block_bytes(trx);
+                bytes += trx.len() as u64;
+            }
+            // (A block without its proofs section is measured without
+            // them: the node that takes such blocks leaves the limit to
+            // the nodes that have the section.)
+            for proof in current.proofs.iter().flatten().flatten() {
+                bytes += proof.len() as u64;
             }
             self.transaction_bytes.set(bytes);
         }
@@ -576,8 +603,16 @@ impl BlockContext {
     /// not be filled is zero. (Plan R8: a subjective service gates an
     /// objective check. A node without local services has no such row and
     /// verifies everything.)
-    pub fn call_preverify(&self, trx: &SignedTransaction) -> Result<Vec<Checksum256>> {
-        let mut tokens = vec![[0u8; 32]; trx.proofs.len()];
+    ///
+    /// The callback is a service's: it is given a `SignedTransaction`, and
+    /// this is where one is made of the two parts for it (a copy of each,
+    /// and only in a node that has the callback).
+    pub fn call_preverify(
+        &self,
+        transaction: &psio::pssz::Nested<psibase::Transaction>,
+        proofs: &[Vec<u8>],
+    ) -> Result<Vec<Checksum256>> {
+        let mut tokens = vec![[0u8; 32]; proofs.len()];
         let writer = self.writer()?;
         let key = psio::to_key(&nt::notify_key(nt::notify_type::PREVERIFY_TRANSACTION));
         let Some(data) = self.system_context.shared_database.kv_get_subjective(
@@ -594,7 +629,11 @@ impl BlockContext {
         let row: NotifyRow = psio::from_pssz_trusted(&data);
         let old_is_producing = self.is_producing.replace(true);
         let this = self.rc();
-        let raw_data = psio::to_pssz(&(trx.clone(),));
+        let raw_data = psio::to_pssz(&(SignedTransaction {
+            transaction: transaction.clone(),
+            proofs: proofs.to_vec(),
+            subjectiveData: None,
+        },));
         for a in &row.actions {
             if a.sender != AccountNumber::default() || !a.rawData.is_empty() {
                 continue;
@@ -722,11 +761,6 @@ impl BlockContext {
         Ok(found)
     }
 
-    pub fn make_transaction_merkle(&self) -> Result<Checksum256> {
-        psibase::trx_merkle_root(&self.current.borrow().transactions)
-            .map_err(|e| Error::msg(e.to_string()))
-    }
-
     /// Completes the header, writes the status row, the block and its proof,
     /// and stores the state as the revision of the block's id.
     pub fn write_revision(
@@ -821,10 +855,32 @@ impl BlockContext {
         let consensus_state = psibase::sha256(&psio::to_pssz(&status.consensus));
         current.header.consensusState = consensus_state;
         status.current.consensusState = consensus_state;
-        let trx_merkle_root = psibase::trx_merkle_root(&current.transactions)
+        // Nothing of the body is hashed here: the two hashes were fed
+        // as each transaction joined the block. What is hashed is the two
+        // of them, 64 bytes.
+        current
+            .check_sections()
             .map_err(|e| Error::msg(e.to_string()))?;
-        current.header.trxMerkleRoot = trx_merkle_root;
-        status.current.trxMerkleRoot = trx_merkle_root;
+        let trx_hash = {
+            let hashes = self.hashes.borrow();
+            if current.proofs.is_some() {
+                let proof_hash = hashes.proof_hash();
+                // A received block says what the hash of its proofs is:
+                // it goes on to peers as it came, and to those that take
+                // it without the section that member is all they get.
+                check(
+                    !self.received.get() || current.proofHash == proof_hash,
+                    "proofHash is not the hash of the proofs section",
+                )?;
+                current.proofHash = proof_hash;
+            }
+            // (Without the section, `proofHash` is the one the block came
+            // with: if it is not the hash the producer made the header
+            // with, the id below is not the block's.)
+            psibase::trx_hash_of(&hashes.execution_hash(), &current.proofHash)
+        };
+        current.header.trxHash = trx_hash;
+        status.current.trxHash = trx_hash;
         current.header.eventMerkleRoot = status.current.eventMerkleRoot;
 
         // Also calculates blockId
@@ -985,14 +1041,37 @@ impl BlockContext {
         error_context: Option<&BlockContext>,
         token: &Checksum256,
     ) -> (TransactionTrace, Result<()>) {
-        let id = psibase::sha256(trx.transaction.bytes());
+        self.verify_proof_of(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            i,
+            watchdog_limit,
+            error_context,
+            token,
+        )
+    }
+
+    /// The same for a transaction that is in a block's sections: the
+    /// packed transaction and its entry of the proofs section, borrowed.
+    /// The verify service is given the claim and the proof in its action;
+    /// nothing else of the transaction reaches it.
+    pub fn verify_proof_of(
+        &self,
+        transaction: &[u8],
+        proofs: &[Vec<u8>],
+        i: usize,
+        watchdog_limit: Option<std::time::Duration>,
+        error_context: Option<&BlockContext>,
+        token: &Checksum256,
+    ) -> (TransactionTrace, Result<()>) {
+        let id = psibase::sha256(transaction);
         let mut trace = TransactionTrace {
             action_traces: Vec::new(),
             error: None,
         };
         let result = (|| -> Result<()> {
             self.check_active()?;
-            let Some(act) = psibase::make_verify_for(trx, &id, i) else {
+            let Some(act) = psibase::make_verify_of(transaction, proofs, &id, i) else {
                 return Err(Error::msg("proofs and claims must have same size"));
             };
             if *token != [0u8; 32] {
@@ -1008,7 +1087,11 @@ impl BlockContext {
                     return Ok(());
                 }
             }
-            let t = TransactionContext::new(&self.rc(), trx.clone(), DbMode::verify());
+            let t = TransactionContext::new(
+                &self.rc(),
+                Rc::new(SignedTransaction::default()),
+                DbMode::verify(),
+            );
             if let Some(limit) = watchdog_limit {
                 t.set_watchdog(limit);
             }
@@ -1034,10 +1117,24 @@ impl BlockContext {
     /// A producer adds a transaction to the block it is building.
     pub fn push_transaction(
         &self,
-        mut trx: SignedTransaction,
+        trx: SignedTransaction,
         enable_undo: bool,
         commit: bool,
     ) -> (TransactionTrace, Result<()>) {
+        let (trace, result, _) = self.push_shared(Rc::new(trx), enable_undo, commit);
+        (trace, result)
+    }
+
+    /// [`Self::push_transaction`] for a transaction the caller shares with
+    /// the verification of its proofs. Nothing of it is copied: it is
+    /// executed where it is and, applied, taken apart into the block's
+    /// sections. If it did not join the block it comes back.
+    pub fn push_shared(
+        &self,
+        trx: Rc<SignedTransaction>,
+        enable_undo: bool,
+        commit: bool,
+    ) -> (TransactionTrace, Result<()>, Option<Rc<SignedTransaction>>) {
         if trx.subjectiveData.is_some() {
             return (
                 TransactionTrace {
@@ -1047,20 +1144,40 @@ impl BlockContext {
                 Err(Error::msg(
                     "Subjective data should be set by the block producer",
                 )),
+                Some(trx),
             );
         }
-        let shared = Rc::new(trx.clone());
-        let (trace, result) = self.exec(&shared, enable_undo, commit);
+        let (trace, result) = self.exec(&trx, enable_undo, commit);
         match result {
             Ok(subjective_data) => {
+                // The execution has let go of it; a caller that kept a
+                // share pays for a copy.
+                let mut trx = Rc::try_unwrap(trx).unwrap_or_else(|shared| (*shared).clone());
                 trx.subjectiveData = Some(subjective_data);
                 self.transaction_bytes
                     .set(self.transaction_bytes.get() + Self::block_bytes(&trx));
-                self.current.borrow_mut().transactions.push(trx);
-                (trace, Ok(()))
+                self.append(trx);
+                (trace, Ok(()), None)
             }
-            Err(e) => (trace, Err(e)),
+            Err(e) => (trace, Err(e), Some(trx)),
         }
+    }
+
+    /// The one place a transaction joins the block: its three parts are
+    /// moved to the ends of the three sections and fed to the header's
+    /// two hashes. Called when the transaction has been applied, so what
+    /// failed, was deferred or was undone is in neither.
+    fn append(&self, trx: SignedTransaction) {
+        let mut current = self.current.borrow_mut();
+        let mut hashes = self.hashes.borrow_mut();
+        hashes.push_transaction(
+            trx.transaction.bytes(),
+            trx.subjectiveData.as_deref().unwrap_or_default(),
+        );
+        if current.proofs.is_some() {
+            hashes.push_proofs(&trx.proofs);
+        }
+        current.push(trx);
     }
 
     /// What a transaction counts for against maxBlockSize: its packed size
@@ -1104,30 +1221,29 @@ impl BlockContext {
                 Err(Error::msg("Missing subjective data")),
             );
         }
-        let shared = Rc::new(trx.clone());
+        let shared = Rc::new(trx);
         let (trace, result) = self.exec(&shared, false, true);
         if result.is_ok() {
-            self.current.borrow_mut().transactions.push(trx);
+            self.append(Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone()));
         }
         (trace, result.map(|_| ()))
     }
 
+    /// Executes the transactions of a received block (`start_block`). The
+    /// sections are taken apart, each transaction is executed where it is,
+    /// and applied it goes back into the sections and into the hashes:
+    /// the bytes of the body are read once, by SHA-256, and copied nowhere.
     // TODO (C++): call callStartBlock() here? caller's responsibility?
     // TODO (C++): caller needs to verify proofs
     pub fn exec_all_in_block(&self) -> Result<()> {
-        let transactions: Vec<Rc<SignedTransaction>> = self
-            .current
-            .borrow()
-            .transactions
-            .iter()
-            .cloned()
-            .map(Rc::new)
-            .collect();
-        for trx in &transactions {
-            check(trx.subjectiveData.is_some(), "Missing subjective data")?;
-            let (trace, result) = self.exec(trx, false, true);
+        let transactions: Vec<SignedTransaction> =
+            self.current.borrow_mut().take_transactions().collect();
+        for trx in transactions {
+            let shared = Rc::new(trx);
+            let (trace, result) = self.exec(&shared, false, true);
             self.transaction_traces.borrow_mut().push(trace);
             result?;
+            self.append(Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone()));
         }
         Ok(())
     }

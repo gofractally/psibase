@@ -205,7 +205,7 @@ fn script_with(block_log: bool) -> (Script, Checksum256) {
     // that learns its chain from a peer and has no consensus record waits,
     // `consensus_record.rs`.)
     let mut node = Node::new_as(chain, account("b"), |node| node.cft.record.skip_wait = true).unwrap();
-    node.connect(PEER).unwrap();
+    node.connect_peer(PEER, true).unwrap();
     let mut script = Script { _dir: dir, node };
 
     // Block 2: the consensus change, irreversible with itself (as the boot

@@ -594,28 +594,44 @@ pub fn validate_transaction_signatures(
     let verify_bc = BlockContext::new_read_only(system_context, revision.clone())?;
     verify_bc.start(Some(block.header.time), AccountNumber::default(), 0, 0)?;
     let mut traces = Vec::new();
-    for trx in &block.transactions {
+    block
+        .check_sections()
+        .map_err(|e| Error::msg(e.to_string()))?;
+    let Some(proofs) = &block.proofs else {
+        // The block came without its proofs section. A node that verifies
+        // proofs has nothing to verify them with and refuses the block; a
+        // node that takes the producers' word for them
+        // (`SystemContext::verify_transaction_proofs`) has asked for
+        // exactly this.
+        check(
+            !system_context.verifies_transaction_proofs(),
+            "block has no proofs section",
+        )?;
+        return Ok(traces);
+    };
+    for (transaction, proofs) in block.transactions.iter().zip(proofs) {
         let claims = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
-            trx.transaction.bytes(),
+            transaction.bytes(),
         )
         .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
         .claims
         .len();
         check(
-            trx.proofs.len() == claims,
+            proofs.len() == claims,
             "proofs and claims must have same size",
         )?;
         // Rust only: a node that takes the producers' word for the proofs
         // (`SystemContext::verify_transaction_proofs`). The count above is
-        // still checked: execution relies on it.
+        // still checked.
         if !system_context.verifies_transaction_proofs() {
             continue;
         }
-        if !trx.proofs.is_empty() {
-            let verify_tokens = bc.call_preverify(trx)?;
-            let shared: Rc<SignedTransaction> = Rc::new(trx.clone());
-            for (i, token) in verify_tokens.iter().enumerate().take(trx.proofs.len()) {
-                let (trace, result) = verify_bc.verify_proof(&shared, i, None, token);
+        if !proofs.is_empty() {
+            // Both parts are borrowed from the block's sections.
+            let verify_tokens = bc.call_preverify(transaction, proofs)?;
+            for (i, token) in verify_tokens.iter().enumerate().take(proofs.len()) {
+                let (trace, result) =
+                    verify_bc.verify_proof_of(transaction.bytes(), proofs, i, None, None, token);
                 traces.push(trace);
                 result?;
             }
@@ -788,10 +804,12 @@ pub fn execute_block_state(
             prev.get_next_producer_claim(state.info.header.producer)
                 .ok_or_else(|| Error::msg("Invalid producer for block"))?
         };
+        // The one copy of the block's body made here: the context owns
+        // what it executes and writes to the block log, and the block as
+        // it was received stays with the fork database for its peers.
         ctx.start_block(block.block.clone())?;
-        let current = ctx.current.borrow().clone();
         let proof_traces =
-            validate_transaction_signatures(system_context, &ctx, &current, prev_revision)?;
+            validate_transaction_signatures(system_context, &ctx, &block.block, prev_revision)?;
         let executed = ctx.exec_all_in_block();
         traces = std::mem::take(&mut *ctx.transaction_traces.borrow_mut());
         executed?;
@@ -1315,6 +1333,13 @@ impl ForkDb {
             return Ok((None, false));
         };
         if self.test_executor.is_none() {
+            // A block without its proofs section is for a node that asked
+            // for such blocks (doc/consensus/block-sections.md, section 4).
+            // This node verifies proofs: it does not keep, execute or pass
+            // on a block it cannot verify them for.
+            if block.block.proofs.is_none() && self.system_context.verifies_transaction_proofs() {
+                return Err(Error::msg(format!("{text}: block has no proofs section")));
+            }
             // Catch-up: a block of the past whose header changes nothing of
             // the consensus (the producers and their keys) is taken on its
             // hash link for now. Before it is executed, `verify_path`
@@ -3019,7 +3044,10 @@ impl ForkDb {
                     stream.published();
                 }
             }
-            let block = bc.current.borrow().clone();
+            // The context is done with the block (it was taken from
+            // `block_context` above and goes with this call): the block
+            // is moved out of it, not copied.
+            let block = std::mem::take(&mut *bc.current.borrow_mut());
             let info = BlockInfo {
                 header: block.header.clone(),
                 blockId: id,
@@ -3156,12 +3184,14 @@ impl ForkDb {
         let proof_bc = BlockContext::new_read_only(&self.system_context, revision_at_block_start)?;
         let time = bc.current.borrow().header.time;
         proof_bc.start(Some(time), AccountNumber::default(), 0, 0)?;
+        // One transaction, shared by the verification of its proofs and
+        // its execution, and moved into the block when it is applied.
+        let trx = Rc::new(trx);
         if !trx.proofs.is_empty() {
-            let verify_tokens = bc.call_preverify(&trx)?;
-            let shared: Rc<SignedTransaction> = Rc::new(trx.clone());
+            let verify_tokens = bc.call_preverify(&trx.transaction, &trx.proofs)?;
             for (i, token) in verify_tokens.iter().enumerate().take(trx.proofs.len()) {
                 let (_trace, result) = proof_bc.verify_proof_limited(
-                    &shared,
+                    &trx,
                     i,
                     self.proof_watchdog_limit,
                     Some(&bc),
@@ -3175,12 +3205,12 @@ impl ForkDb {
             }
         }
         // A failure is in the trace, and the rejection was notified.
-        match bc.push_transaction(trx.clone(), true, true) {
+        match bc.push_shared(trx, true, true) {
             // Nothing was applied and the transaction is as it was taken.
-            (_trace, Err(Error::Deferred(why))) => {
+            (_trace, Err(Error::Deferred(why)), Some(trx)) => {
                 let id = psibase::sha256(trx.transaction.bytes());
                 log::info!(target: "chain", "Transaction deferred: {why} {}", id_text(&id));
-                Ok(Some(trx))
+                Ok(Some(Rc::try_unwrap(trx).unwrap_or_else(|shared| (*shared).clone())))
             }
             _ => Ok(None),
         }

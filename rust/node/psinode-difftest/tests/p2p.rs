@@ -204,9 +204,8 @@ fn a_tap_receives_the_chain_in_order() {
                     if let Some(previous) = ids.get(&(header.blockNum - 1)) {
                         assert_eq!(header.previous, *previous, "{}: block {}", name, header.blockNum);
                     }
-                    assert_eq!(
-                        trx_merkle_root(&signed.block.transactions).unwrap(),
-                        header.trxMerkleRoot,
+                    assert!(
+                        psibase::body_matches_header(&signed.block),
                         "{}: block {}",
                         name,
                         header.blockNum
@@ -781,7 +780,7 @@ fn framing_rules() {
         decode_frame(&[200]),
         Err(DecodeError::UnknownService(200))
     ));
-    let init = Message::Init(InitMessage { version: 0 });
+    let init = Message::Init(InitMessage { version: 1, proofs: true });
     let frame = init.encode();
     assert_eq!(frame[0], 1);
     assert_eq!(decode_frame(&frame), Ok(Frame::Native(init)));

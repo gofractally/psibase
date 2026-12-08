@@ -50,8 +50,9 @@ pub const IMPLEMENTED: [&str; 20] = [
 ];
 
 /// The options of `psinode-rs` only (`options::rust_only_options`).
-const RUST_ONLY: [&str; 6] = [
+const RUST_ONLY: [&str; 7] = [
     "artifacts",
+    "block-proofs",
     "dump-dbs",
     "dump-state",
     "reconnect-seconds",
@@ -98,6 +99,9 @@ pub struct Settings {
     pub status_interval: u64,
     pub reconnect_seconds: u64,
     pub stop_at_block: Option<u32>,
+    /// `--block-proofs none`: the node asks for blocks without their
+    /// proofs sections and only follows.
+    pub without_proofs: bool,
     /// T23: `producer` (a name that is no account name is no producer, as
     /// in the C++: the null account)
     pub producer: psibase::AccountNumber,
@@ -297,6 +301,7 @@ impl Settings {
             status_interval: options.rust.status_interval,
             reconnect_seconds: options.rust.reconnect_seconds,
             stop_at_block: options.rust.stop_at_block,
+            without_proofs: options.rust.without_proofs,
             producer: startup.config.host.producer,
             proof_timeout_ms: options.proof_timeout_ms,
             confirm_retention: (options.rust.confirm_retention != 0)

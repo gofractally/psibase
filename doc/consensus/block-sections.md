@@ -1,0 +1,363 @@
+# Block sections: what a block's body is and how its header names it
+
+A block's header no longer holds a Merkle root of its transactions. It holds
+`trxHash`, one hash made of two: one over what a node needs to compute the
+state, one over the proofs that the transactions were authorized. The body
+is three parallel sections, and the proofs section can be left off a block
+without changing the block. This file is the definition both nodes
+implement. The vectors are in `vectors/block-sections.json`.
+
+Status: the Rust node implements all of it but section 7. The C++ node has
+the Merkle root (`TransactionInfo`, `BlockContext.cpp`), and no chain made by
+one node is accepted by the other until it implements this too.
+
+## 1. The block
+
+```
+BlockHeader {
+    previous:        Checksum256
+    blockNum:        BlockNum
+    time:            BlockTime
+    producer:        AccountNumber
+    term:            TermNum
+    commitNum:       BlockNum
+    consensusState:  Checksum256
+    trxHash:         Checksum256        // was trxMerkleRoot
+    eventMerkleRoot: Checksum256
+    newConsensus:    optional<Consensus>
+    authCode:        optional<vector<BlockHeaderCode>>
+}
+
+Block {
+    header:         BlockHeader
+    transactions:   vector<nested<Transaction>>      // section 1
+    subjectiveData: vector<vector<bytes>>            // section 2
+    proofHash:      Checksum256
+    proofs:         optional<vector<vector<bytes>>>  // section 3
+}
+
+SignedBlock {
+    block:            Block
+    signature:        bytes
+    auxConsensusData: optional<bytes>
+}
+```
+
+The header has the members it had, in the order and of the sizes they had:
+`trxHash` is where `trxMerkleRoot` was. A program that reads a header as it
+was (a service compiled before this change, which reads the status row)
+reads every member it knows, and the block id is still the SHA-256 of the
+header packed without `authCode`, with the block number over its first four
+bytes.
+
+The three sections have one entry each for each transaction of the block,
+in the order the transactions were applied. Entry `i` of each is what a
+`SignedTransaction` holds for transaction `i`:
+
+| Section | Entry `i` | `SignedTransaction` member |
+|---|---|---|
+| `transactions` | the packed transaction: the PSSZ of a `Transaction`, as it was signed | `transaction` |
+| `subjectiveData` | the results of the transaction's subjective calls, one item for each call, in the order the calls were made | `subjectiveData` |
+| `proofs` | one proof for each claim of the transaction, in the order of the claims | `proofs` |
+
+A block whose `subjectiveData` has another number of entries than its
+`transactions`, or whose `proofs` is there and has another number, is
+refused (`block sections differ in length`).
+
+`proofs` is the last member of `Block` and optional. PSSZ leaves an absent
+last optional member out of the encoding, so a block without its proofs
+section is the block's bytes without the section: 4 bytes less of fixed
+part, and the section. Nothing else in `Block` changes, and nothing in
+`SignedBlock`: the header, the id, the producer's signature and the other
+two sections are the same.
+
+`proofHash` is the hash of the proofs section (section 2), whether or not
+the section is there. It is what stands for the section in a block that
+does not have it.
+
+What a client pushes does not change: a `SignedTransaction` with its
+`proofs` and without `subjectiveData`. Nor does a transaction's id, the
+SHA-256 of its packed bytes, which a node computes where it needs it (for
+duplicates, for the verify services, for traces). No hash of one
+transaction is part of the header's hash.
+
+All of a transaction's subjective data is needed to compute the state. An
+item is the value a subjective call returned to the transaction when the
+producer ran it (`TransactionContext::callSubjective`). Today a signed
+transaction has two: what `transact` asks of `cpu-limit` around it, the
+8 bytes of CPU time it is then billed for (`getCpuTime`) and the empty
+result of `setCpuLimit`. A node that executes the block does not make the
+call: the call returns the recorded item, and a transaction that has not
+read every item, or wants one more, fails. Nothing in the section can be
+left off for a node that executes blocks: an item that holds no bytes still
+says that a call was made there.
+
+A proof is not read by the execution of a transaction. It is given to the
+claim's verify service, in a context of its own, before the transaction
+runs, and nothing a service does in a transaction can see it. So the state
+a block leads to does not depend on the proofs section.
+
+## 2. The hashes
+
+`le32(n)` is the four bytes of the 32-bit number `n`, least significant
+first. For a list of byte strings `v`:
+
+```
+list(v) = le32(number of items of v)
+          then, for each item in order: le32(length of the item), the item
+```
+
+For a block with transactions `0 .. n-1`, with `T[i]` the bytes of entry
+`i` of `transactions`, `S[i]` entry `i` of `subjectiveData` and `P[i]` entry
+`i` of `proofs`:
+
+```
+executionHash = SHA-256( for i in 0 .. n-1:  le32(length of T[i])  T[i]  list(S[i]) )
+proofHash     = SHA-256( for i in 0 .. n-1:  list(P[i]) )
+trxHash       = SHA-256( executionHash  proofHash )          // 64 bytes
+```
+
+- A block without transactions hashes nothing twice: `executionHash` and
+  `proofHash` are both the SHA-256 of the empty string, and `trxHash` is the
+  SHA-256 of those 64 bytes. There is no special case.
+- Each hash is over a sequence of items that each say how long they are, so
+  no two bodies give the same bytes to hash, and no item of one transaction
+  can be read as part of another.
+- Each hash can be fed one transaction at a time, in the order the
+  transactions are applied. A producer feeds a transaction to both hashes
+  at the moment the transaction joins the block it is building; a
+  transaction that failed, was deferred or was undone was never fed.
+  Finishing a block hashes 64 bytes.
+- `executionHash` is not stored anywhere. `proofHash` is a member of
+  `Block`. `trxHash` is in the header and so in the block id.
+
+The hashes do not depend on execution: a node can check them before it
+executes anything.
+
+## 3. What a node checks
+
+A node that has a block with its three sections:
+
+1. computes `proofHash` from the proofs section and refuses the block if it
+   is not the block's `proofHash` (`proofHash is not the hash of the proofs
+   section`);
+2. computes `executionHash` from the other two sections, and `trxHash` from
+   the two hashes;
+3. requires the id of the header it has built, with that `trxHash`, to be
+   the block's id.
+
+A node that has a block without its proofs section does 2 and 3 with the
+block's `proofHash` as it came. If that member is not the hash the producer
+made the header with, the id is not the block's and the block is refused.
+So such a node knows, from the header alone, that it has the transactions
+and the subjective data the producer signed for, and holds the hash that
+any proofs section it is ever given must have.
+
+The Rust node does 1 to 3 while it executes the block (the hashes are fed
+as each transaction is applied; the comparison is the comparison of the id
+that every block gets). `psibase::body_matches_header` does them without
+executing anything.
+
+## 4. Which form a node takes: `InitMessage`
+
+The first message of a peer connection says it:
+
+```
+InitMessage {
+    version: u32      // 1
+    proofs:  bool
+}
+```
+
+Native type 1, as before; the protocol version is 1. Its log text is
+`init: version=V proofs=true|false`. A node that receives an `InitMessage`
+of another version closes the connection with the close code `error`, as
+before. The message of version 0 was one member shorter, so a node of
+version 0 fails to decode this one and a node of version 1 fails to decode
+that one: each closes the connection, and neither sends the other a block.
+
+`proofs = true`: the node has the proofs sections. It is sent blocks with
+the section, and the blocks it sends have it.
+
+`proofs = false`: the node does not have the proofs sections. It is sent
+blocks without the section. It sends blocks, which it has without the
+section, only to a peer that said `false` too.
+
+What a node says is the same on all its connections and for as long as it
+runs. The Rust node says `false` when it is started with
+`--block-proofs none` (the default is `keep`).
+
+### Sending a block
+
+For the `BlockMessage` of a block to a peer, by what the peer said and what
+the sender has:
+
+| The peer said | The sender has the proofs section | What is sent |
+|---|---|---|
+| `true` | yes | the block as the sender has it |
+| `false` | yes | the block without the section: `Block` packed with `proofs` absent, every other member as it is |
+| `false` | no | the block as the sender has it |
+| `true` | no | nothing: the sender is not a source of blocks for this peer |
+
+In the last case the sender sends that peer no `BlockMessage` at all. The
+rest of the protocol goes on as it does: hello messages, routes, and the
+messages of the producers that the sender passes on. A message that waits
+for the peer to have a block the sender would have sent it keeps waiting.
+
+No block is sent before the peer's `InitMessage` has been received (it is
+the first frame, and a block is only sent after a hello message, which
+comes after it).
+
+`BlockHeaderMessage` and the snapshot messages do not change: a header
+message carries a `SignedBlock` whose `Block` has the header and nothing of
+the body (both sections empty, `proofHash` zero, `proofs` absent).
+
+### Receiving a block
+
+A node that said `true` and receives a block without its proofs section
+refuses the block (`block has no proofs section`) before it verifies its
+signature, keeps nothing of it, and closes the connection as for any block
+it refuses.
+
+A node that said `false` takes a block with or without the section. It
+keeps the block as it came and does not verify the proofs.
+
+## 5. A node without the proofs sections
+
+Such a node:
+
+- verifies the producer's signature on every block, as any node does;
+- checks `trxHash` (section 3) and executes every block, so the state it has
+  is the state the block leads to;
+- does not verify the proofs of the transactions in received blocks: it
+  takes the producers' word that each transaction was authorized. (The
+  proofs of a transaction it is given directly, by a client, it verifies as
+  any node does.);
+- does not check a block against `maxBlockSize` beyond what it has: the
+  limit counts the bytes of the packed transactions and of the proofs, and
+  it counts the transactions only. A block the limit forbids is refused by
+  the nodes that have the proofs;
+- follows forks, catches up and loads snapshots as any node does: nothing
+  of fork choice, of the hello exchange or of irreversibility reads the
+  proofs section;
+- stores in its block log what it was given: blocks without the section.
+
+It never signs:
+
+- It is not started with a producer's name or a signing key
+  (`block-proofs = none is for a node that only follows`). The Rust node
+  refuses at the start, before it opens its database.
+- It takes neither later: the admin calls that set a producer's name, add a
+  key or boot a chain are refused or absent.
+- If it would sign a message of the producers (a prepare, a commit, a view
+  change, a vote request, a leave message) or is found in the state of a
+  producer, it does not sign, and it stops.
+
+The reason is the same for a block producer and for a node that votes for a
+block's finality under BFT: either signs for a block, and a signature is
+for what the signer verified.
+
+Its database says that it was followed that way (the Rust node writes the
+file `TRANSACTION-PROOFS-NOT-VERIFIED` in the database directory before the
+first such block), and a node that may sign does not open a database that
+says so.
+
+## 6. What stays checkable as sections are dropped
+
+A node may drop sections of the blocks it stores. Dropping is deletion:
+nothing else of the block is rewritten, and the header chain is as it was.
+
+| A node has, of a block | It can check |
+|---|---|
+| the header and the signature | that the header follows its parent (`previous`), that the producer signed it, and whatever its `auxConsensusData` and later headers prove of its finality. Always. |
+| and `transactions`, `subjectiveData`, `proofHash` | also `trxHash`: that these are the transactions the producer signed for, and that `proofHash` is the hash of their proofs. It can execute the block. |
+| and `proofs` | also `proofHash`: that these are the proofs. It can verify that every transaction was authorized. |
+
+The first row is a header-only block (`Block` with empty sections, as a
+snapshot without blocks keeps them and a `BlockHeaderMessage` carries
+them). A block whose `transactions` is empty and whose `trxHash` is not the
+hash of an empty body (section 2) is a block without its body, not a block
+without transactions.
+
+A node gives no promise to keep any section. A node that is asked for a
+section it does not have says that it does not have it; that is an ordinary
+answer, not a fault, and the connection goes on.
+
+## 7. Asking for a section afterwards (specified, not built)
+
+A node that has a block without a section may ask a peer for it.
+
+```
+SectionRequest {            // native type 47
+    blockId: Checksum256
+    section: u8             // 1 transactions and subjectiveData, 3 proofs
+}
+
+SectionResponse {           // native type 48
+    blockId: Checksum256
+    section: u8
+    data:    optional<bytes>
+}
+```
+
+Neither is signed. `data` absent: the peer does not have the section (or
+the block). Otherwise `data` is the PSSZ of
+
+- section 3: `vector<vector<bytes>>`, the proofs section. The asker computes
+  `proofHash` of it (section 2) and requires the `proofHash` of the block it
+  has.
+- section 1: `struct { transactions; subjectiveData; proofHash }`, the three
+  members as in `Block`. The asker computes `trxHash` (section 2) and
+  requires the `trxHash` of the header it has.
+
+A response that fails its check is dropped and the peer is disconnected,
+as for a block that is refused. A response nobody asked for is ignored. A
+node may ask any peer, whatever either said in its `InitMessage`; a node
+that said `proofs = true` is the one likely to have section 3.
+
+Neither node implements these two messages. A node that does not know a
+message type ignores the frame.
+
+A node that has obtained and checked the proofs sections of blocks has not
+verified the proofs: verifying them needs the state at the start of each
+block. A database that was followed without them stays marked (section 5).
+
+## 8. Vectors
+
+`vectors/block-sections.json` has two members.
+
+`blocks`: three blocks, with 0, 1 and 3 transactions (among them a
+transaction with no subjective data and no proofs, a proof of no bytes, and
+an item of subjective data of no bytes). Bytes and hashes are lower-case
+hex; `time` is decimal text, in microseconds.
+
+| Member | |
+|---|---|
+| `transactions` | for each: `transaction` (the packed bytes), `id`, `subjectiveData` and `proofs` (the items) |
+| `executionPreimage`, `executionHash` | what section 2 hashes for the first two sections, and its SHA-256 |
+| `proofPreimage`, `proofHash` | the same for the proofs section |
+| `trxHash` | the SHA-256 of the two hashes |
+| `previous`, `blockNum`, `time`, `producer`, `term`, `commitNum`, `consensusState` | the header's other members (`eventMerkleRoot` zero, the optional ones absent) |
+| `header` | the PSSZ of the header |
+| `blockId` | the id |
+| `signature` | the `SignedBlock`'s signature (six bytes of no meaning) |
+| `block`, `signedBlock` | the PSSZ of the `Block` and of the `SignedBlock`, with the proofs section |
+| `blockWithoutProofs`, `signedBlockWithoutProofs` | the same without it |
+
+`init`: the two `InitMessage` frames, `proofs` true and false: `version`,
+`proofs`, `frame` (the type byte, then the PSSZ) and `log`.
+
+A reader builds each block from `transactions` and the header's members,
+finds the two preimages, the three hashes, the header, the id and the four
+encodings, decodes each encoding and encodes it back to the same bytes, and
+finds that the block without its proofs section has the same id. It finds
+that the `InitMessage` of version 0 (`01 00 00 00 00`) does not decode.
+
+The Rust reader is `rust/node/psinode-net/tests/block_sections.rs`, which
+also writes the file:
+
+```sh
+cd rust/node
+PSIBASE_WRITE_BLOCK_SECTIONS_VECTORS=1 cargo test --offline --locked --release -p psinode-net --test block_sections
+cargo test --offline --locked --release -p psinode-net --test block_sections
+```

@@ -115,7 +115,9 @@ impl Harness {
     }
 
     pub fn connect(&mut self, peer: PeerId) -> ForkResult<()> {
-        self.node.connect(peer)?;
+        // (The peer's `InitMessage` is the link's: a node that has the
+        // proofs sections of blocks.)
+        self.node.connect_peer(peer, true)?;
         self.drain()
     }
 
