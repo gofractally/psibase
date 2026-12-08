@@ -12,11 +12,14 @@ namespace psibase::http
 {
 
    struct http_config;
+   class QueryParking;
 
    struct server_state
    {
       std::shared_ptr<const http::http_config> http_config = {};
       std::shared_ptr<psibase::SharedState>    sharedState = {};
+      // The queries that wait for a block (gofractally/psibase#2425)
+      std::shared_ptr<QueryParking> parking = {};
 
       using signal_type = boost::signals2::signal<void(bool)>;
       signal_type shutdown_connections;

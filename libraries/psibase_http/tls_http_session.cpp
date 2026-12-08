@@ -15,8 +15,12 @@ namespace psibase::http
          context(server.http_config->tls_context),
          stream(std::move(socket), *context)
    {
+      boost::system::error_code ec;
+      peer = stream.next_layer().socket().remote_endpoint(ec);
+      if (ec)
+         peer = {};
       std::ostringstream ss;
-      ss << stream.next_layer().socket().remote_endpoint();
+      ss << peer;
       logger.add_attribute("RemoteEndpoint",
                            boost::log::attributes::constant<std::string>(ss.str()));
    }
@@ -45,7 +49,7 @@ namespace psibase::http
 
    SocketEndpoint tls_http_session::remote_endpoint() const
    {
-      return toSocketEndpoint(stream.next_layer().socket().remote_endpoint());
+      return toSocketEndpoint(peer);
    }
 
    template class http_session<tls_http_session>;

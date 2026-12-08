@@ -100,6 +100,20 @@ namespace
 
    // ---- reading the file ---------------------------------------------------
 
+   std::vector<json> readVectors(const std::string& path)
+   {
+      std::ifstream in(path);
+      if (!in)
+         throw std::runtime_error("cannot open " + path);
+      std::stringstream text;
+      text << in.rdbuf();
+      auto        all   = psio::from_ijson<json>(text.str());
+      const auto* items = all.as_array();
+      if (!items)
+         throw std::runtime_error(path + " is not a JSON array");
+      return *items;
+   }
+
    const std::vector<json>& vectors()
    {
       static const std::vector<json> result = []
@@ -318,6 +332,13 @@ namespace
                   {"producer", str(m.producer.str())},
                   {"signer", fields(m.signer)}});
    }
+   json fields(const LeaveMessage& m)
+   {
+      return obj({{"term", num(m.term)},
+                  {"producer", str(m.producer.str())},
+                  {"head", str(hex(m.head))},
+                  {"signer", fields(m.signer)}});
+   }
    json fields(const CommitMessage& m)
    {
       return obj({{"block_id", str(hex(m.block_id))},
@@ -421,7 +442,8 @@ namespace
                                    SnapshotPartMessage,
                                    BlockHeaderMessage,
                                    SnapshotVerifyMessage,
-                                   WasmProducerMessage>;
+                                   WasmProducerMessage,
+                                   LeaveMessage>;
    using ServiceMessages =
        TypeList<IdMessage, DuplicateConnectionMessage, HostnamesMessage, CheckDuplicatesMessage>;
 
@@ -446,6 +468,7 @@ namespace
    VECTOR_MESSAGE_NAME(BlockHeaderMessage)
    VECTOR_MESSAGE_NAME(SnapshotVerifyMessage)
    VECTOR_MESSAGE_NAME(WasmProducerMessage)
+   VECTOR_MESSAGE_NAME(LeaveMessage)
    VECTOR_MESSAGE_NAME(IdMessage)
    VECTOR_MESSAGE_NAME(DuplicateConnectionMessage)
    VECTOR_MESSAGE_NAME(HostnamesMessage)
@@ -1262,4 +1285,39 @@ TEST_CASE("consensus record: the file the Rust node wrote", "[vectors][record]")
    CHECK(slurp(copy.string()) == file);
    std::filesystem::remove(copy);
    std::filesystem::remove(dir);
+}
+
+// doc/consensus/leaving.md: the message a leader that stops cleanly sends
+TEST_CASE("leaving vectors: the leave message", "[vectors]")
+{
+   auto all = readVectors(PSIBASE_LEAVING_VECTORS);
+   REQUIRE(!all.empty());
+   for (const auto& v : all)
+   {
+      INFO(text(v, "name"));
+      auto frame = bytes(v, "frame");
+      auto seen  = decode(frame, false);
+      CHECK(seen.message == "LeaveMessage");
+      CHECK(seen.type == 46);
+      CHECK(seen.type == number(v, "type"));
+      CHECK(hex(seen.encoded) == hex(frame));
+      CHECK(seen.log == text(v, "log"));
+      CHECK(seen.members == member(v, "fields"));
+      REQUIRE(seen.isSigned);
+      auto preimage = bytes(v, "preimage");
+      CHECK(hex(seen.carried) == hex(preimage));
+      CHECK(hex(seen.packed) == hex(preimage));
+      CHECK(hex(sha256(preimage.data(), preimage.size())) == text(v, "sha256"));
+      CHECK(seen.signer == claimOf(member(v, "signer")));
+      CHECK(hex(seen.signature) == text(v, "signature"));
+      CHECK(verifyK1(seen.signer, span(preimage), span(seen.signature)));
+      // Inside a routing envelope, as it travels
+      auto envelope = bytes(v, "envelope");
+      REQUIRE(envelope.at(0) == RoutingEnvelope::type);
+      auto outer = psio::from_pssz<RoutingEnvelope>(
+          std::span<const char>{envelope.data() + 1, envelope.size() - 1});
+      CHECK(outer.destination.str() == text(v, "envelopeTo"));
+      CHECK(hex(outer.data) == hex(frame));
+      CHECK(hex(encode(outer)) == hex(envelope));
+   }
 }

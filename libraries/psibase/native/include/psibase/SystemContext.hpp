@@ -71,6 +71,10 @@ namespace psibase
       std::vector<std::span<const char>> linearMemorySpan() const;
 
       bool needGenesis() const;
+      // The number of the published head block, the one a query run now
+      // would read; 0 when the chain has no block. One lock and no read of
+      // the database.
+      BlockNum headBlockNum() const;
 
       std::shared_ptr<Sockets> sockets();
       std::shared_ptr<Mount>   mountpoints();

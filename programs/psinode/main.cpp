@@ -1,4 +1,5 @@
 #include <csignal>
+#include <boost/asio/steady_timer.hpp>
 #include <psibase/ConfigFile.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/Mount.hpp>
@@ -612,8 +613,10 @@ struct Perf
    std::optional<MemStats>                memory;
    std::optional<std::vector<ThreadInfo>> tasks;
    std::optional<EventStats>              events;
+   // Queries that named a block (gofractally/psibase#2425)
+   psibase::http::QueryWaits              queryWaits;
 };
-PSIO_REFLECT(Perf, timestamp, memory, tasks, events)
+PSIO_REFLECT(Perf, timestamp, memory, tasks, events, queryWaits)
 
 // The I-JSON of a reply body. It is written on an HTTP thread, where
 // nothing catches: a value without a JSON text (a string that is not UTF-8,
@@ -1325,6 +1328,7 @@ Perf get_perf(const SharedState& state)
                           std::chrono::steady_clock::now().time_since_epoch())
                           .count();
    result.memory    = getMemStats(state);
+   result.queryWaits = psibase::http::queryWaits();
    if (auto hub = const_cast<SharedState&>(state).uiEvents())
    {
       const auto& c    = hub->counters;
@@ -2279,15 +2283,48 @@ void run(const std::string&              db_path,
 
                  atomic_set_field(http_config->status,
                                   [](auto& status) { status.shutdown = true; });
-                 boost::asio::use_service<http::server_service>(
-                     static_cast<boost::asio::execution_context&>(chainContext))
-                     .async_close(runResult.args->restart.has_value(),
-                                  [&chainContext, &server_work]()
-                                  {
-                                     boost::asio::post(chainContext,
-                                                       [&server_work]() { server_work.reset(); });
-                                  });
+                 // Production stops first: a leader finishes its open block
+                 // here, and the block is with the peers' connections before
+                 // they are told to close (a close sends what is queued).
                  node.consensus().async_shutdown();
+                 auto close = [&chainContext, &server_work,
+                               restart = runResult.args->restart.has_value()]
+                 {
+                    boost::asio::use_service<http::server_service>(
+                        static_cast<boost::asio::execution_context&>(chainContext))
+                        .async_close(restart,
+                                     [&chainContext, &server_work]()
+                                     {
+                                        boost::asio::post(chainContext, [&server_work]()
+                                                          { server_work.reset(); });
+                                     });
+                 };
+                 // The connections stay until every peer has been sent the
+                 // head (the block just finished), for at most two seconds.
+                 struct WaitForPeers : std::enable_shared_from_this<WaitForPeers>
+                 {
+                    boost::asio::steady_timer                          timer;
+                    std::chrono::steady_clock::time_point              deadline;
+                    std::function<bool()>                              sent;
+                    std::function<void()>                              then;
+                    explicit WaitForPeers(boost::asio::io_context& ctx)
+                        : timer(ctx),
+                          deadline(std::chrono::steady_clock::now() + std::chrono::seconds(2))
+                    {
+                    }
+                    void look()
+                    {
+                       if (sent() || std::chrono::steady_clock::now() >= deadline)
+                          return then();
+                       timer.expires_after(std::chrono::milliseconds(5));
+                       timer.async_wait([self = shared_from_this()](const std::error_code&)
+                                        { self->look(); });
+                    }
+                 };
+                 auto wait  = std::make_shared<WaitForPeers>(chainContext);
+                 wait->sent = [&node] { return node.consensus().peers_have_head(); };
+                 wait->then = std::move(close);
+                 wait->look();
                  // No speculative run is worth waiting for any more: the
                  // compiles they started are stopped, so that neither a run
                  // waiting for one nor its compile thread holds up the exit.

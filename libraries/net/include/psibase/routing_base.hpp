@@ -32,6 +32,12 @@ namespace psibase::net
 
    template <typename T>
    concept has_block_id = requires(T& t) { t.block_id; };
+   // A producer's message about a block that it names `head` (LeaveMessage)
+   template <typename T>
+   concept has_head_id = requires(T& t) {
+      t.head;
+      t.producer;
+   };
 
    template <typename Derived>
    struct routing_base : message_serializer<Derived>
@@ -178,6 +184,11 @@ namespace psibase::net
          if constexpr (has_block_id<T>)
          {
             chain().verify(msg.data->block_id(), {raw.data(), raw.size()}, msg.data->producer(),
+                           claim, msg.signature);
+         }
+         else if constexpr (has_head_id<T>)
+         {
+            chain().verify(msg.data->head(), {raw.data(), raw.size()}, msg.data->producer(),
                            claim, msg.signature);
          }
          else

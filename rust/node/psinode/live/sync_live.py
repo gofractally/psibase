@@ -4084,11 +4084,6 @@ class Live(cc.Capture):
                 # another producer is dropped with "Wrong message type".
                 # C++ producers cause it as Rust producers do.
                 dropped = re.findall(r'Received message: to (\S+): wasm prod: producer=(\S+)\s*\n[^\n]*\[warning\][^\n]*Wrong message type', log)
-                # The same for an envelope that carries a leave message
-                # (doc/consensus/leaving.md), until the C++ node knows
-                # type 46: a C++ node on the way drops it, and the others
-                # wait out their timeout as they did.
-                dropped += re.findall(r'Received message: to (\S+): leave: term=\d+ producer=(\S+) head=\S+\s*\n[^\n]*\[warning\][^\n]*Wrong message type', log)
                 wrong = [line for line in p2p if 'Wrong message type' in line]
                 # A peer that was killed with SIGKILL while this node was
                 # writing to it: "Broken pipe", once per kill at most.

@@ -9,6 +9,7 @@ add_library(psibase_http
     http.cpp
     close.cpp
     handle_request.cpp
+    query_parking.cpp
     http_session_base.cpp
     tcp_http_session.cpp
     tls_http_session.cpp

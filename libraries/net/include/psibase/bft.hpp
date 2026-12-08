@@ -1304,6 +1304,17 @@ namespace psibase::net
          }
       }
 
+      // The leader of this view has said that it is going
+      // (doc/consensus/leaving.md): this producer moves to the next view
+      // now, as it would when its timer for the view ends.
+      void on_leave()
+      {
+         if (active_producers[0] && active_producers[0]->algorithm == ConsensusAlgorithm::bft)
+            set_view(skip_advanced_leaders(current_term + 1));
+         else
+            Base::on_leave();
+      }
+
       void set_view(TermNum term)
       {
          if (term > current_term)

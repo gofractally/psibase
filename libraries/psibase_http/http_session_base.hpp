@@ -60,6 +60,15 @@ namespace psibase::http
       void stop_socket_timer();
 
       void on_read(boost::beast::error_code ec, std::size_t bytes_transferred);
+      // Hands a request that has been read to its handler
+      void serve(request_type&& request);
+      // A query that waits for a block (gofractally/psibase#2425): whether
+      // the request was taken to be served later, and for how long the
+      // request being served was held.
+      bool                                     park(request_type& request);
+      std::optional<std::chrono::milliseconds> waited;
+      template <typename Message>
+      void stamp_waited(Message& msg);
 
       void do_close();
       void close_on_error();

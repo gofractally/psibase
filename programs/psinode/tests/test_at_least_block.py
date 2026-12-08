@@ -8,8 +8,8 @@
 # the stamp of every answer (gofractally/psibase#2357) says what it was read
 # at.
 #
-# The Rust node has this; the C++ node's twin follows, and until then this
-# file is run against psinode-rs only (rust/CMakeLists.txt).
+# Both nodes have this, and both run this file (psinode_test_at_least_block,
+# rust-node-at-least-block).
 
 from predicates import *
 from services import Transact

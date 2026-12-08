@@ -103,6 +103,8 @@ namespace psibase
       storage::cache_root cacheRoot() const;
 
       ConstRevisionPtr getHead();
+      // The number of the head block; 0 when the chain has no block
+      BlockNum         headBlockNum();
       ConstRevisionPtr emptyRevision();
       WriterPtr        createWriter();
       // A writer with an engine session of its own, for the thread that

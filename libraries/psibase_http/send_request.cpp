@@ -481,8 +481,18 @@ void psibase::http::send_request(boost::asio::io_context&        context,
       }
       else
       {
-         socket->savedInfo.endpoint =
-             toSocketEndpoint(get_lowest_layer(socket->stream).socket().remote_endpoint());
+         // A peer that closed as soon as it was connected has no address
+         // to ask for; the question must not end the node
+         // (gofractally/psibase#2440).
+         boost::system::error_code endpointError;
+         auto peer = get_lowest_layer(socket->stream).socket().remote_endpoint(endpointError);
+         if (endpointError)
+         {
+            PSIBASE_LOG(socket->logger, warning) << endpointError.message();
+            socket->do_error(endpointError);
+            return;
+         }
+         socket->savedInfo.endpoint = toSocketEndpoint(peer);
          socket->savedInfo.tls = isSecure(socket->stream) ? std::optional<TLSInfo>() : std::nullopt;
          socket->do_write(std::shared_ptr{socket}, std::move(req));
          socket->do_read(std::move(socket));

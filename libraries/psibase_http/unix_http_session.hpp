@@ -19,6 +19,9 @@ namespace psibase::http
                                  boost::asio::any_io_executor,
                                  boost::beast::unlimited_rate_policy>
           stream;
+      // Where the peer is, as it was when the connection was accepted
+      // (see tcp_http_session::peer)
+      boost::asio::local::stream_protocol::endpoint peer;
    };
 
    extern template class http_session<unix_http_session>;
