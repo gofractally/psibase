@@ -1119,10 +1119,9 @@ mod tests {
     }
 
     /// A tree of THREE levels starts at 1,024 x 1,024 + 1 chunks (1 TiB and
-    /// a chunk). Its shape is by the same rule as two levels; whether the
-    /// IPFS tools give the least such file of zeros the id below is in
-    /// `vectors/deep.json` only if that file has a case of 3 levels (FORMAT.md
-    /// says which it is).
+    /// a chunk). The least such file, of zeros, is a case of
+    /// `vectors/deep.json`: both IPFS tools were run on it. Its shape, and
+    /// the id.
     #[test]
     fn a_tree_of_three_levels_starts_above_1024_times_1024_chunks() {
         let of_zeros = sha256(&vec![0u8; CHUNK]);
@@ -1137,11 +1136,11 @@ mod tests {
         assert_eq!(shape(2), vec![MAX_LINKS, 1]);
         assert_eq!(shape(3), vec![2]);
         assert_eq!(nodes.last().unwrap().size, (MAX_LINKS * MAX_LINKS + 1) as u64 * CHUNK as u64);
-        println!("the least file of three levels (1 TiB + 1 MiB of zeros), by construction: {root}");
         let deep: serde_json::Value = serde_json::from_str(include_str!("../../vectors/deep.json")).unwrap();
-        for case in deep["vectors"].as_array().unwrap().iter().filter(|case| case["levels"] == 3 && case["fill"] == "zeros" && case["chunks"] == (MAX_LINKS * MAX_LINKS + 1) as u64) {
-            assert_eq!(root.to_string(), case["cid"].as_str().unwrap());
-        }
+        let cases: Vec<_> = deep["vectors"].as_array().unwrap().iter().filter(|case| case["levels"] == 3).collect();
+        assert_eq!(cases.len(), 1);
+        assert_eq!((cases[0]["fill"].as_str(), cases[0]["chunks"].as_u64()), (Some("zeros"), Some((MAX_LINKS * MAX_LINKS + 1) as u64)));
+        assert_eq!(root.to_string(), cases[0]["cid"].as_str().unwrap());
     }
 
     #[test]

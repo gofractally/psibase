@@ -124,22 +124,28 @@ are one node); the nine sizes up to 174 MiB have the ids they had; the
 three of 1,024 MiB and more are new vectors. Small folders are unchanged;
 see "What was verified (folders)" for the folder bound.
 
-Matched exactly: all of the parameters above, to a tree of TWO levels. A
-tree of three levels starts at 1,024 × 1,024 chunks + 1 (1 TiB and a
-chunk). `vectors/deep.json` (`vectors/generate-deep.mjs`) has three large
-inputs of about 30 GB each (30,277 chunks of zeros, 30,277 and 30,453
-chunks of the pattern: a root over 30 nodes): kubo 0.43.2 and
+Matched exactly: all of the parameters above, to a tree of three levels.
+`vectors/deep.json` (`vectors/generate-deep.mjs`) has three large inputs
+of about 30 GB each (30,277 chunks of zeros, 30,277 and 30,453 chunks of
+the pattern: a root over 30 nodes, two levels): kubo 0.43.2 and
 ipfs-unixfs-importer 17.1.1, with every option given, agree on each, and
 the same three ids are computed by `core`'s `build_tree` (its unit tests).
 
-**Three levels are covered by construction only.** The tools were not run
-on an input of more than 1 TiB here. `core`'s test builds the least such
-tree (1,048,577 chunks of zeros) and holds its shape (1,024 full nodes
-and a node of one, under a node of 1,024 and a node of one, under a root
-of two); the id it computes,
-`bafybeihridvrm2nvexia4tedgnkw5k4bb3k56ee5v4g62s32fec2j3jodi`, is NOT
-confirmed by either tool. (`generate-deep.mjs three` runs it: hours. When
-`deep.json` has that case, the same test compares the id.)
+A tree of THREE levels starts at 1,024 × 1,024 chunks + 1 (1 TiB and a
+chunk), and is verified by the two tools for ONE input: the least such
+file of zeros (1,099,512,676,352 bytes, 1,048,577 chunks), which both
+give `bafybeihridvrm2nvexia4tedgnkw5k4bb3k56ee5v4g62s32fec2j3jodi`. That
+run was made apart from the others (hours; nothing kept) and with the
+options given one by one only, not with the profile by its name: kubo
+0.43.2 `ipfs add -n -Q --cid-version=1 --raw-leaves
+--chunker=size-1048576 --max-file-links=1024` on its standard input, and
+ipfs-unixfs-importer 17.1.1 with `layout: balanced({ maxChildrenPerNode:
+1024 })` and chunks of 1,048,576 bytes; `deep.json` records it in that
+case's `made`. `core`'s test builds the same tree from one chunk's hash,
+holds its shape (1,024 full nodes and a node of one, under a node of
+1,024 and a node of one, under a root of two) and computes that id; so
+does `x-ipfs`'s uploader. No input of three levels that is not zeros was
+run through the tools.
 
 Not checked: the fixtures the IPIP itself lists (its section 5.3) could
 not be fetched from a public gateway when this was written, so the
@@ -157,11 +163,11 @@ was read and its uploader is run on the inputs of `vectors.json` and
   chunks with only the last one short, the dag-pb bytes of a node (link:
   `Hash`, empty `Name`, `Tsize`; UnixFS `File` with the file's size and a
   size for each link), base32 lower case.
-- **The width is `x-ipfs`'s own to follow.** While its uploader builds
-  174 links a node, `XIpfs-ids` says DIFFERENT for every input of more
-  than 174 parts and `same` for the nine up to 174 MiB; when it builds
-  1,024, the check is the statement that one id means one file in every
-  tier at every size (gofractally/psibase#2433).
+- **For every input its uploader computes the id the IPFS tools and this
+  service compute**, from the empty file to the tree of three levels:
+  `x-ipfs` builds 1,024 links a node too and refuses one node over more
+  (gofractally/psibase#2433), so one id means one file in every tier at
+  every size.
 
 ### Only this shape is stored
 

@@ -431,9 +431,6 @@ TEST_CASE("x-ipfs: a tree of three levels, and no more than four")
    std::vector<Under> rootLinks{full2, one2};
    auto               root = fileNode(rootLinks);
    auto               cid  = idOf(codecDagPb, root);
-   // (No IPFS tool has computed this one yet: a file of 1 TiB + 1 MiB. It is the id
-   // tools/upload.py and the ipfs service's builder give; vectors/xipfs-check.py holds
-   // it to the uploader's.)
    CHECK(cidToString(cid) == "bafybeihridvrm2nvexia4tedgnkw5k4bb3k56ee5v4g62s32fec2j3jodi");
 
    CHECK(s.put(full1.cid, full1Bytes) == HttpStatus::created);

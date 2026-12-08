@@ -15,7 +15,10 @@
 // 30 nodes: a quarter of an hour for the three);
 //
 //   node <this file> three     the least three-level input, of zeros
-//                              (1 TiB + 1 MiB through both tools: hours)
+//                              (1 TiB + 1 MiB through both tools: hours).
+//                              deep.json's case of 3 levels is of this input,
+//                              from a run of its own with the same options
+//                              (its `made` field); it was added by hand.
 //   node <this file> check     runs the 1025-chunk input of vectors.json
 //                              through the same code, as a check of it
 import { CHUNK, LINKS, kuboFile, jsFile, KUBO_FILE_FLAGS, JS_FILE_OPTIONS, tools } from './tools.mjs';
