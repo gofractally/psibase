@@ -6,7 +6,7 @@ use std::fmt;
 // browser's, so a token about to expire can fail its first query.
 const EXPIRY_MARGIN_SECS: i64 = 30;
 
-/// Unix seconds, as a JSON integer or (psio's form for 64-bit integers) a decimal string.
+/// Unix seconds as a decimal string, psio's JSON form for a 64-bit integer.
 struct UnixSeconds(i64);
 
 impl<'de> Deserialize<'de> for UnixSeconds {
@@ -16,15 +16,7 @@ impl<'de> Deserialize<'de> for UnixSeconds {
             type Value = UnixSeconds;
 
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("Unix seconds as an integer or a decimal string")
-            }
-
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(UnixSeconds(v))
-            }
-
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                i64::try_from(v).map(UnixSeconds).map_err(E::custom)
+                formatter.write_str("Unix seconds as a decimal string")
             }
 
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
@@ -90,16 +82,8 @@ mod tests {
     }
 
     #[test]
-    fn exp_as_integer_or_decimal_string() {
-        let as_int = token_with_payload(r#"{"sub":"alice","aud":"psibase","exp":1000}"#);
-        let as_str = token_with_payload(r#"{"sub":"alice","aud":"psibase","exp":"1000"}"#);
-        assert_eq!(remaining_lifetime(&as_int, 900), Ok(70));
-        assert_eq!(remaining_lifetime(&as_str, 900), Ok(70));
-    }
-
-    #[test]
     fn expired_from_margin_before_exp() {
-        let token = token_with_payload(r#"{"exp":1000}"#);
+        let token = token_with_payload(r#"{"exp":"1000"}"#);
         assert_eq!(remaining_lifetime(&token, 969), Ok(1));
         assert_eq!(remaining_lifetime(&token, 970), Ok(0));
         assert_eq!(remaining_lifetime(&token, 2000), Ok(-1030));
@@ -110,11 +94,12 @@ mod tests {
         for payload in [
             r#"{"sub":"alice"}"#,
             r#"{"exp":null}"#,
+            r#"{"exp":1000}"#,
+            r#"{"exp":-1}"#,
             r#"{"exp":1000.5}"#,
             r#"{"exp":"1e3"}"#,
             r#"{"exp":"+1000"}"#,
             r#"{"exp":" 1000"}"#,
-            r#"{"exp":18446744073709551615}"#,
             "not json",
         ] {
             assert!(
@@ -126,11 +111,11 @@ mod tests {
 
     #[test]
     fn malformed_token_is_an_error() {
-        let token = token_with_payload(r#"{"exp":1000}"#);
+        let token = token_with_payload(r#"{"exp":"1000"}"#);
         let padded_payload = format!(
             "{}.{}.{}",
             URL_SAFE_NO_PAD.encode("{}"),
-            base64::engine::general_purpose::URL_SAFE.encode(r#"{"exp":10000}"#),
+            base64::engine::general_purpose::URL_SAFE.encode(r#"{"exp":"1000"}"#),
             URL_SAFE_NO_PAD.encode("signature")
         );
         for bad in [
