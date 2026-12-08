@@ -689,9 +689,12 @@ const send = async (p, to, amount, memo, { link } = {}) => {
         await page.fill("#send-amount", amount);
         await page.fill("#send-memo", memo);
     }
+    const pressed = Date.now();
     await main(page).getByRole("button", { name: "Send", exact: true }).click();
     await toast(page, "Sent");
     await main(page).locator('[data-testid="token-balance"]').waitFor({ timeout: T });
+    // From the press to the token's screen with its balance: the push waits for its block (gofractally/psibase#2419).
+    return Date.now() - pressed;
 };
 
 // What the two hold of the first token, in its smallest unit, kept as
@@ -852,9 +855,11 @@ await step("3c.1", "B answers always accept, for THIS token; the switch under th
 });
 
 await step("3c.2a", "A sends 10 again", a, async (page) => {
-    await send(a, B, "10", "second one");
+    const sent = await send(a, B, "10", "second one");
     bal.a -= 100000;
+    const before = Date.now();
     await balanceIs(page, amount(bal.a));
+    return `from the press to "Sent" and the token's screen ${sent} ms; the new balance was shown ${Date.now() - before} ms after that`;
 });
 await liveStep("3c.2", "it lands directly in B's balance, live, on the home screen; nothing waits and nothing asks", b, async (page, { reloaded } = {}) => {
     if (!reloaded) bal.b += 100000;

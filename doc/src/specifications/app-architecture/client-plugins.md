@@ -656,16 +656,12 @@ transpiling in a browser. The typed interface is the psio schema.
   reply whose outcome is not `ok` names no block and gives no receipt, and a block is never
   guessed from the reply's `Psibase-Block`. The receipt's block is the floor of the
   session's next reads.
-- **"In block N" is provisional** (gofractally/psibase#2357, "A write's block"): block N is
-  still being produced when the reply is sent, and may never be finished or may be replaced.
-  A row the client wrote is tagged (N, no id) with a time by which it must have been seen:
-  a read at N or above that has the write confirms it; one at N or above WITHOUT the write
-  replaces it (the write never came to be); `EventsReset` makes it stale at once; and if
-  nothing at N or above is seen within a few block intervals (`stamp::PROVISIONAL_MS`) the
-  row is read again and the answer stands. The rule is one function, `stamp::judge`. Where a plugin can
-  tell whether an answer has its write (Profiles compares the profile it wrote) it does;
-  where it cannot (Resources: fuel is used by every transaction, so the figure read never
-  equals the figure written) an answer at N or above simply replaces what is held.
+- **"In block N" is a published block** (gofractally/psibase#2419): the node answers the
+  push when block N is its head, so a row the client wrote is tagged with N (and the
+  block's id where the host hands it on: clpsi does, the browser host gives the number
+  only) as a row that was read is, and follows the one rule below: a read at N or above replaces it, one
+  below N is dropped, N under another id (where both are known) is a reset, and `EventsReset` makes it stale at
+  once (block N can still be undone until it is final). No row is held on a time limit.
 - **State is tagged, and only moves forward.** What a plugin keeps of the chain carries the
   block it is as of (`psibase_client_plugin::stamp`): what is of a higher block replaces it;
   what is of a lower block is dropped (an answer that was on its way while something newer
@@ -1592,7 +1588,7 @@ tests):
 - The way home and pointing (see "Finding the way"): the client's home key with a way back,
   Esc as the view's "back" with the client leaving a view that ignores it, the bar's own
   regions, and hit regions in a frame (the wallet's tabs, the landing page's cards).
-- A transaction is pushed for "applied" and its outcome told at once (a failure within
+- A transaction is pushed at the level `block` and its outcome told at once (a failure within
   seconds, not when it expires). The node trial-runs a transaction against its last head,
   which can be older than the block whose events the client already has; so clpsi pushes
   ONCE, with `after=N` (gofractally/psibase#2368), N the higher of the session's floor (its

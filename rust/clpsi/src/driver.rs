@@ -1812,8 +1812,8 @@ impl Driver {
     /// asked for (`--at-least-block`), and the block of the session's own
     /// last applied transaction (where the node named none: the block its
     /// reply was of). A client reads its own writes: an answer
-    /// the node gives as of an earlier block (which a read made right
-    /// after "applied" can be) is asked for again, whichever plugin reads.
+    /// the node gives as of an earlier block (another node's, or one that
+    /// was on its way) is asked for again, whichever plugin reads.
     /// `seat`: whose read it is (`--at-least-block` is a terminal's).
     fn floor(&self, seat: Option<SeatId>) -> u32 {
         self.at_least_of(seat).max(self.last_applied.as_ref().map_or(0, |applied| applied.block.number))

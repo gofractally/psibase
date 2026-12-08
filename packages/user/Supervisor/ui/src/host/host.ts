@@ -698,7 +698,7 @@ export class ClientHost {
                             this.pushedIn(from);
                             // (A reply that names no block gave its own stamp: the node's head was there.)
                             if (!number) this.saw(from);
-                            // `Applied { id, block }`: the block has no id yet (it is not finished when the node answers).
+                            // `Applied { id, block }`: the block is published; its number is what `submit` hands on (the reply's block id is not carried here).
                             return { id, block: number ? { number, id: "" } : null };
                         }),
                 );

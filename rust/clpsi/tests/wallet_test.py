@@ -2058,7 +2058,7 @@ def c16_block_tags(alice):
     # One session, one instance of Profiles' plugin: each change is
     # followed AT ONCE by a read. The plugin answers from what it wrote,
     # as of the block the transaction was applied in; a query answered at
-    # an earlier block (which a read right after "applied" can be) is
+    # an earlier block (one that was on its way when the push was answered) is
     # dropped by its tag and does not put the old name back.
     p = alice.session('profiles')
     for name in ('Alice One', 'Alice Two', 'Alice Three', 'Alice Liddell'):
@@ -2170,7 +2170,7 @@ def c11_fuel(alice, bob):
     dry = made('dry' + tail, False)
     asked = time.time()
     refused = dry.clpsi('call', 'profiles', 'set_profile', '{"display_name":"Dry","bio":""}', ok=False)
-    check(time.time() - asked < 8, 'the refusal is told at once (the push waits for "applied", not "final"): %.1f s' % (time.time() - asked))
+    check(time.time() - asked < 8, 'the refusal is told at once (the push waits for `block`, not `final`): %.1f s' % (time.time() - asked))
     check(refused.returncode != 0 and refused.stderr.strip().startswith('clpsi: out-of-fuel: %s is out of fuel' % dry.name),
           'no fuel and no tokens: out-of-fuel, in words: ' + refused.stderr.strip()[:90])
     # bob buys dry a little fuel (anybody may, for anybody) and sends
