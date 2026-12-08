@@ -94,19 +94,23 @@ pub struct Carried {
     /// The service that sent it, on the sending chain; empty where it is
     /// not known. The provider's word.
     pub from_service: String,
-    /// The message's payload; empty where it is not known. The
-    /// provider's word.
-    pub payload: Vec<u8>,
+    /// The SHA-256 of the message's body, 32 bytes; empty where it is
+    /// not known. The provider's word. (The body itself is the sending
+    /// service's to give: relay never has it.)
+    pub body_hash: Vec<u8>,
     /// When it expires, seconds since 1970, by the receiving chain's
     /// clock; 0 where it is not known. The provider's word.
     pub expires: i64,
 }
 
 /// WHAT THE CALLER PUTS IN ITS OWN RECEIVING ACTION ([`Api::prove_into`]):
-/// the four arguments of the one shape every receiving service has,
-/// `receive(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, message: Message)`.
-/// The evidence for the claims is already attached to the caller's
-/// transaction.
+/// the first four arguments of the one shape every receiving service
+/// has,
+/// `receive(channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record, body: Vec<u8>)`.
+/// THE BODY IS NOT HERE: relay has only its hash. The calling app gets
+/// the body from its own side (the service that sent it keeps it), and
+/// its receiving service checks it against the record. The evidence for
+/// the claims is already attached to the caller's transaction.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Proven {
     /// `ready` (it can be received), `expired` (it can only be voided:
@@ -120,13 +124,10 @@ pub struct Proven {
     pub checkpoint: Option<Vec<u8>>,
     /// The pssz of the `EventsClaim`.
     pub events: Vec<u8>,
-    /// The pssz of the `Message`, every member. The provider's word
-    /// until this chain has checked the proof.
-    pub message: Vec<u8>,
-    /// THE ARGUMENTS PACKED, as the action takes them: the pssz of
-    /// (channel, checkpoint, events, message). The same content as the
-    /// four members above, for a caller that passes them on unread.
-    pub args: Vec<u8>,
+    /// The pssz of the message's `Record`: who sent it, for whom, its
+    /// expiry and its body's hash. The provider's word until this chain
+    /// has checked the proof.
+    pub record: Vec<u8>,
 }
 
 interface! {
@@ -146,7 +147,8 @@ interface! {
         /// fetched from the provider of `from_chain`; the evidence is
         /// attached to `tx` by this plugin, in relay's name; and the
         /// claims and the message are answered, for the caller to add
-        /// its own service's `receive` with them and submit. The message
+        /// its own service's `receive` with them and the body, and
+        /// submit. The message
         /// must be for the calling app's service. Nothing is submitted
         /// here. Failures: [`failure`]'s and the host's.
         fn prove_into(tx: u64, from_chain: String, seq: u64) -> Proven;
@@ -158,7 +160,7 @@ interface! {
         fn void(from_chain: String, seq: u64);
         /// Has the chain send the notice of a void again (relay's own
         /// action): for a notice that expired before it was carried
-        /// home. The voided message is fetched from the provider.
+        /// home.
         fn notify(from_chain: String, seq: u64);
         /// The provider the user entered for `chain`, for pages of the
         /// app that asks: its root host. Empty: none.

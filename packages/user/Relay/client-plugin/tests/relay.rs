@@ -13,7 +13,7 @@ use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use relay_client_plugin::__dispatcher as plugin;
 use relay_client_plugin::api::{state, Carried, Proven};
-use relay_core::{hex, message_key, CheckpointClaim, CheckpointProof, ClaimProof, EventsClaim, EventsProof, Message, RelayClaim, RelayProof};
+use relay_core::{hex, message_key, CheckpointClaim, CheckpointProof, ClaimProof, EventsClaim, EventsProof, Record, RelayClaim, RelayProof};
 use std::collections::BTreeMap;
 
 fn id(byte: u8) -> [u8; 32] {
@@ -49,7 +49,7 @@ struct Other {
     id: String,
     /// Messages it sent to this chain: number -> (the message, the
     /// checkpoint block it is proven under, whether it is proven yet).
-    messages: BTreeMap<u64, (Message, u32, bool)>,
+    messages: BTreeMap<u64, (Record, u32, bool)>,
     irreversible: u32,
     /// What it gives as a claim's chain: its own, unless it lies.
     claims_about: [u8; 32],
@@ -86,8 +86,9 @@ struct Host {
     next: u64,
 }
 
-fn message(seq: u64, to: &str, payload: &[u8]) -> Message {
-    Message { fromChain: id(0xbb), toChain: id(0xaa), seq, fromService: "rly-echo".parse().unwrap(), toService: to.parse().unwrap(), expires: NOW + DAY, payload: payload.to_vec() }
+/// The record of a message whose body is `body`.
+fn message(seq: u64, to: &str, body: &[u8]) -> Record {
+    Record { fromChain: id(0xbb), toChain: id(0xaa), seq, fromService: "rly-echo".parse().unwrap(), toService: to.parse().unwrap(), expires: NOW + DAY, bodyHash: psibase::sha256(body) }
 }
 
 fn decoded(path: &str) -> String {
@@ -284,8 +285,8 @@ impl Host {
                             (OK, psio::to_pssz(&OutsideResponse { status: 200, content_type: "application/json".into(), body }))
                         }
                     }
-                    (HOST, "tx_evidence") => {
-                        let a: relay_client_plugin::joined::api::args::tx_evidence = psio::from_pssz(&envelope.body).unwrap();
+                    (HOST, "tx_prove") => {
+                        let a: relay_client_plugin::joined::api::args::tx_prove = psio::from_pssz(&envelope.body).unwrap();
                         self.attached.push((a.handle, a.evidence));
                         (OK, Vec::new())
                     }
@@ -392,7 +393,7 @@ fn on_the_receiving_chain_with_a_provider() {
 
     // Sent; its checkpoint block 128 is not made yet.
     host.other.messages.insert(0, (message(0, "bridge", b"five tokens"), 128, false));
-    let told = |state: &str, block: u32| Carried { state: state.into(), ready_at_block: block, from_service: "rly-echo".into(), payload: b"five tokens".to_vec(), expires: NOW + DAY };
+    let told = |state: &str, block: u32| Carried { state: state.into(), ready_at_block: block, from_service: "rly-echo".into(), body_hash: psibase::sha256(b"five tokens").to_vec(), expires: NOW + DAY };
     assert_eq!(host.carried(&there(), &here(), 0), Ok(told(state::WAITING, 128)));
     assert_eq!(host.carried(&there(), &here(), 1), Ok(said(state::NOT_SENT)));
     // Proven to its checkpoint, which is not final yet.
@@ -411,11 +412,10 @@ fn on_the_receiving_chain_with_a_provider() {
     }
     host.now = NOW;
 
-    // Received here: this chain's word, and the other chain is not asked.
-    let before = host.asked.len();
+    // Received here: this chain's word, read by the record's expiry.
     host.processed.insert((channel(), 0), false);
     assert_eq!(host.carried(&there(), &here(), 0), Ok(said(state::RECEIVED)));
-    assert_eq!(host.asked.len(), before);
+    assert!(host.queries.last().unwrap().contains(&format!("expires: \"{}\"", NOW + DAY)), "{:?}", host.queries.last());
 
     for (at, method, path) in &host.asked {
         assert!(at == RELAY_HOST || at == MERKLE_HOST, "{at}");
@@ -505,13 +505,13 @@ fn prove_into_attaches_the_evidence_and_answers_the_arguments() {
     let proven = host.prove_into("bridge", &there(), 0).unwrap();
     assert_eq!((proven.state.as_str(), hex(&proven.channel)), (state::READY, channel()));
 
-    // WHAT IS ANSWERED: the four arguments of receive(channel,
-    // checkpoint?, events, message), each as its bytes, and packed.
+    // WHAT IS ANSWERED: the first four arguments of receive(channel,
+    // checkpoint?, events, record, body), each as its bytes. No body:
+    // the record has its hash, and the caller has the body.
     let checkpoint: CheckpointClaim = psio::from_pssz(&proven.checkpoint.clone().expect("this chain does not hold the checkpoint: its claim is given")).unwrap();
     let events: EventsClaim = psio::from_pssz(&proven.events).unwrap();
-    assert_eq!((checkpoint.checkpoint, events.checkpoint, psio::from_pssz::<Message>(&proven.message).unwrap()), (128, 128, sent.clone()));
-    let packed: ([u8; 32], Option<CheckpointClaim>, EventsClaim, Message) = psio::from_pssz(&proven.args).unwrap();
-    assert_eq!(packed, (id(0x11), Some(checkpoint.clone()), events.clone(), sent.clone()));
+    assert_eq!((checkpoint.checkpoint, events.checkpoint, psio::from_pssz::<Record>(&proven.record).unwrap()), (128, 128, sent.clone()));
+    assert_eq!(proven.record.len(), 129);
     // The checkpoint's proof was asked for from the changes this chain
     // has followed on that channel (3).
     assert!(host.asked.iter().any(|(at, _, path)| at == MERKLE_HOST && path.contains("checkpoint(number: 128, changesKnown: 3)")));
@@ -561,7 +561,7 @@ fn void_and_notify_are_relays_own_transactions() {
     assert_eq!(host.void("bridge", &there(), 0), Ok(()));
     let (actions, evidence) = host.submitted[0].clone();
     assert_eq!((actions.len(), actions[0].method.as_str(), evidence.len()), (1, "void", 2));
-    let (of, checkpoint, events, voided): ([u8; 32], Option<CheckpointClaim>, EventsClaim, Message) = psio::from_pssz(&actions[0].data).unwrap();
+    let (of, checkpoint, events, voided): ([u8; 32], Option<CheckpointClaim>, EventsClaim, Record) = psio::from_pssz(&actions[0].data).unwrap();
     assert_eq!((of, voided), (id(0x11), sent.clone()));
     assert_eq!(evidence[0].claim, RelayClaim::Checkpoint(checkpoint.unwrap()).digest().to_vec());
     assert_eq!(evidence[1].claim, RelayClaim::Events(events).digest().to_vec());
@@ -579,7 +579,7 @@ fn void_and_notify_are_relays_own_transactions() {
     assert_eq!(host.notify("bridge", &there(), 0), Ok(()));
     let (actions, evidence) = host.submitted[1].clone();
     assert_eq!((actions[0].method.as_str(), evidence.len()), ("notify", 0));
-    assert_eq!(psio::from_pssz::<([u8; 32], Message)>(&actions[0].data).unwrap(), (id(0x11), sent));
+    assert_eq!(psio::from_pssz::<([u8; 32], u64)>(&actions[0].data).unwrap(), (id(0x11), 0));
 
     // ANOTHER APP'S PAGE voids the bridge's message: on the bridge's
     // channel, which is the message's own.
@@ -590,7 +590,7 @@ fn void_and_notify_are_relays_own_transactions() {
     host.other.messages.insert(1, (message(1, "bridge", b"six"), 128, true));
     host.now = NOW + DAY;
     assert_eq!(host.void("wallet", &there(), 1), Ok(()));
-    let (of, _, _, _): ([u8; 32], Option<CheckpointClaim>, EventsClaim, Message) = psio::from_pssz(&host.submitted[2].0[0].data).unwrap();
+    let (of, _, _, _): ([u8; 32], Option<CheckpointClaim>, EventsClaim, Record) = psio::from_pssz(&host.submitted[2].0[0].data).unwrap();
     assert_eq!(of, id(0x11));
     // A message for a service that listens on no channel is not voided.
     host.other.messages.insert(2, (message(2, "shop", b"x"), 128, true));
@@ -647,7 +647,7 @@ fn a_provider_that_lies_gets_nothing_handed_on() {
     // Another message under the key asked for: another number, another
     // chain it is for, another chain it is from.
     let honest = message(0, "bridge", b"x");
-    for lie in [Message { seq: 5, ..honest.clone() }, Message { toChain: id(0xcc), ..honest.clone() }, Message { fromChain: id(0xcc), ..honest.clone() }] {
+    for lie in [Record { seq: 5, ..honest.clone() }, Record { toChain: id(0xcc), ..honest.clone() }, Record { fromChain: id(0xcc), ..honest.clone() }] {
         host.other.messages.insert(0, (lie, 128, true));
         assert!(host.prove_into("bridge", &there(), 0).unwrap_err().contains("gave another message than the one asked for"));
         assert!(host.carried(&there(), &here(), 0).unwrap_err().contains("gave another message than the one asked for"));

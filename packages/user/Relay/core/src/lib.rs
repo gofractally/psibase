@@ -61,7 +61,12 @@ pub const MAX_DAYS: u16 = PROOF_DAYS - ((VOID_WINDOW + CLOCK_MARGIN) / 86_400) a
 /// one needs no keeping: ANYONE REBUILDS IT from the voided message's
 /// number and its body hash, and the service that is told is handed it
 /// like any body. The chain that voided is the notice's `fromChain`.
+///
+/// A CLOSED TYPE: these two members and no more, so its pssz is exactly
+/// their 40 bytes, the number least significant byte first and then the
+/// hash, with no size before them.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
 pub struct Voided {
     /// The voided message's number among those from its chain to the
     /// chain that voided it.
@@ -84,7 +89,10 @@ impl Voided {
 /// service that receives is handed the body by whoever calls it, and
 /// checks it against `bodyHash` itself.
 ///
-/// Fixed size today: 128 bytes. NOT A SETTLED TYPE: whether a record
+/// The same size for every message today: 129 bytes (a byte that says
+/// how many bytes of members follow, 0x80, then the 128). THE LEAF AND
+/// EVERY HASH OF A RECORD ARE OVER THOSE 129 BYTES, the first one
+/// included. NOT A SETTLED TYPE: whether a record
 /// also names the channels it counts on (two more members) is open, and
 /// nothing may depend on these being all its members.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]

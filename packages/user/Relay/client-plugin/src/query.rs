@@ -43,9 +43,11 @@ pub async fn listening(service: &str, chain: &str) -> Result<Option<(String, u32
 }
 
 /// (processed, voided): what this chain holds of message `seq` under a
-/// channel.
-pub async fn processed(channel: &str, seq: u64) -> Result<(bool, bool)> {
-    let data = data(format!(r#"query {{ processed(channel: "{channel}", seq: "{seq}") {{ processed voided }} }}"#)).await?;
+/// channel. `expires`: the message's expiry, where its record is known:
+/// the record is then read directly, instead of looked for.
+pub async fn processed(channel: &str, seq: u64, expires: Option<i64>) -> Result<(bool, bool)> {
+    let given = expires.map(|expires| format!(r#", expires: "{expires}""#)).unwrap_or_default();
+    let data = data(format!(r#"query {{ processed(channel: "{channel}", seq: "{seq}"{given}) {{ processed voided }} }}"#)).await?;
     match (data["processed"]["processed"].as_bool(), data["processed"]["voided"].as_bool()) {
         (Some(processed), Some(voided)) => Ok((processed, voided)),
         _ => Err(left_out("whether the message was processed")),

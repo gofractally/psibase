@@ -22,9 +22,10 @@
 //! // ... a service on a calls relay.send(b.id, ...) ...
 //! // ... the receiving service on b declares the channel: relay.listen(a.id, on_b) ...
 //! a.produce_to(a.checkpoint_after(a.head()));
-//! let got = receivable(&a, &b, on_b, 0).unwrap();   // message 0 and its claims and proofs
+//! let got = receivable(&a, &b, on_b, 0).unwrap();   // message 0's record and its claims and proofs
+//! // (`body`: what your service sent; relay has only its hash.)
 //! // The receiving service's own action, which calls relay.accept:
-//! b.post(&got.proofs, vec![my_service::Wrapper::pack_from(ALICE).receive(on_b, got.checkpoint, got.events, got.message)]).ok()?;
+//! b.post(&got.proofs, vec![my_service::Wrapper::pack_from(ALICE).receive(on_b, got.checkpoint, got.events, got.record, body)]).ok()?;
 //! ```
 #![allow(non_snake_case)]
 
@@ -34,7 +35,7 @@ use psibase::services::{merkle, producers};
 #[allow(unused_imports)]
 use psibase::{Push, ServiceWrapper};
 use psibase::{account, AccountNumber, Action, BftConsensus, BlockHeader, Chain, Checksum256, Claim, Consensus, ConsensusData, DbId, JointConsensus, PendingConsensus, Producer, SignedTransaction, StatusRow, Transaction, TransactionTrace};
-use relay::Message;
+use relay::Record;
 use relay_core::{
     block_signing_hash, channel_id, commit_signing_hash, key_services, message_key, settled, BlockConfirm, ChainId, ChannelId, CheckpointClaim, ClaimProof, CheckpointProof, DescentClaim, DescentProof, EventPath,
     EventsClaim, EventsProof, ProducerChange, ProducerConfirm, RelayClaim, RelayProof, Verifier,
@@ -103,7 +104,7 @@ pub struct Proven {
     pub claim: EventsClaim,
     pub proof: EventsProof,
     /// The messages, in the order of the claim's leaves.
-    pub messages: Vec<Message>,
+    pub messages: Vec<Record>,
 }
 
 fn unhex(value: &serde_json::Value) -> Vec<u8> {
@@ -405,7 +406,7 @@ impl TestChain {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|key| psio::from_pssz::<Message>(&unhex(&found.iter().find(|event| event["key"] == *key).unwrap()["value"])).unwrap())
+                    .map(|key| psio::from_pssz::<Record>(&unhex(&found.iter().find(|event| event["key"] == *key).unwrap()["value"])).unwrap())
                     .collect();
                 Proven { block: proven["block"].as_u64().unwrap() as u32, checkpoint: proven["checkpoint"].as_u64().unwrap() as u32, claim, proof, messages }
             })
@@ -522,8 +523,8 @@ pub fn register(on: &TestChain, of: &TestChain, by: AccountNumber) -> Result<Cha
     Ok(channel)
 }
 
-/// ONE MESSAGE AS A RECEIVING SERVICE'S ACTION TAKES IT, with what the
-/// transaction carries for it.
+/// ONE MESSAGE'S RECORD AS A RECEIVING SERVICE'S ACTION TAKES IT, with
+/// what the transaction carries for it.
 #[derive(Debug, Clone)]
 pub struct Receivable {
     /// The claims with their proofs, for `TestChain::post`: the
@@ -533,7 +534,8 @@ pub struct Receivable {
     /// The checkpoint claim, when it is among `proofs`.
     pub checkpoint: Option<CheckpointClaim>,
     pub events: EventsClaim,
-    pub message: Message,
+    /// The message's record. Its body is the sending service's to give.
+    pub record: Record,
 }
 
 /// MESSAGE `seq` FROM `from` TO `to`, PROVEN for `to`'s `channel`: what a
@@ -542,7 +544,7 @@ pub struct Receivable {
 /// (`from.produce_to(from.checkpoint_after(block))`).
 pub fn receivable(from: &TestChain, to: &TestChain, channel: ChannelId, seq: u64) -> Option<Receivable> {
     let proven = from.messages(&to.id, seq..seq + 1).pop()?;
-    let message = proven.messages.iter().find(|message| message.seq == seq)?.clone();
+    let record = proven.messages.iter().find(|record| record.seq == seq)?.clone();
     let has = to.query(relay::SERVICE, &format!("hasCheckpoint(chain: \"{}\", number: {}, channel: \"{}\")", relay_core::hex(&from.id), proven.checkpoint, relay_core::hex(&channel)))["hasCheckpoint"].as_bool().unwrap();
     let mut proofs = Vec::new();
     let mut checkpoint = None;
@@ -552,5 +554,5 @@ pub fn receivable(from: &TestChain, to: &TestChain, channel: ChannelId, seq: u64
         proofs.push((RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)));
     }
     proofs.push((RelayClaim::Events(proven.claim.clone()), RelayProof::Events(proven.proof)));
-    Some(Receivable { proofs, checkpoint, events: proven.claim, message })
+    Some(Receivable { proofs, checkpoint, events: proven.claim, record })
 }

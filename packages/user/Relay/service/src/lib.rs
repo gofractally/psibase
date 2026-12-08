@@ -128,6 +128,11 @@ pub mod tables {
     /// the message's expiry and nothing else. Dropped once
     /// `expires + VOID_WINDOW` has passed (after which the message can
     /// be neither accepted nor voided), two for each one written.
+    ///
+    /// ONE ROW, AND NO INDEX: its key is (expires, channel, seq). Whoever
+    /// looks one up holds the message's record, which has its expiry; and
+    /// the rows lie in the order they expire, so the ones to drop are the
+    /// first.
     #[table(name = "ProcessedTable", index = 3)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Processed {
@@ -137,12 +142,7 @@ pub mod tables {
     }
     impl Processed {
         #[primary_key]
-        fn pk(&self) -> (ChannelId, u64) {
-            (self.channel, self.seq)
-        }
-
-        #[secondary_key(1)]
-        fn by_expiry(&self) -> (i64, ChannelId, u64) {
+        fn pk(&self) -> (i64, ChannelId, u64) {
             (self.expires, self.channel, self.seq)
         }
     }
@@ -437,9 +437,9 @@ pub mod service {
     /// accepted or voided: found by their expiry, oldest first.
     fn drop_processed(now: i64) {
         let table = ProcessedTable::read_write();
-        let expired: Vec<Processed> = table.get_index_by_expiry().range((i64::MIN, [0u8; 32], 0)..(now - VOID_WINDOW + 1, [0u8; 32], 0)).take(DROPPED_FOR_ONE).collect();
+        let expired: Vec<Processed> = table.get_index_pk().range((i64::MIN, [0u8; 32], 0)..(now - VOID_WINDOW + 1, [0u8; 32], 0)).take(DROPPED_FOR_ONE).collect();
         for row in expired {
-            table.erase(&(row.channel, row.seq));
+            table.erase(&(row.expires, row.channel, row.seq));
         }
     }
 
@@ -581,7 +581,7 @@ pub mod service {
         // NOTHING IS ANSWERED ONLY HERE: every check has passed, and a
         // record is held for this message under this channel, its own.
         let table = ProcessedTable::read_write();
-        if table.get_index_pk().get(&(channel, record.seq)).is_some() {
+        if table.get_index_pk().get(&(record.expires, channel, record.seq)).is_some() {
             return None;
         }
         if now >= record.expires {
@@ -624,7 +624,7 @@ pub mod service {
             abort_message("the time in which the message could be voided has passed");
         }
         let table = ProcessedTable::read_write();
-        if table.get_index_pk().get(&(channel, record.seq)).is_some() {
+        if table.get_index_pk().get(&(record.expires, channel, record.seq)).is_some() {
             abort_message("the message has been processed: it was accepted, or voided already");
         }
         drop_processed(now);
@@ -654,8 +654,8 @@ pub mod service {
     /// from. Its body, which relay does not hold and anyone rebuilds, is
     /// the pssz of `Voided { seq, bodyHash }`: the voided message's
     /// number among those from that chain to this one, and its body
-    /// hash; the notice's own `bodyHash` is the SHA-256 of those 40
-    /// bytes. The chain that voided is the notice's `fromChain`. It is
+    /// hash (40 bytes, no size before them); the notice's own `bodyHash`
+    /// is the SHA-256 of them. The chain that voided is the notice's `fromChain`. It is
     /// accepted like any message, and is never voided itself.
     ///
     /// The same void can be told more than once: THE SERVICE THAT IS
