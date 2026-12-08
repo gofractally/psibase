@@ -192,6 +192,31 @@ pub struct BlockContext {
     this: Weak<BlockContext>,
 }
 
+/// The line logged for a callback that failed (`BlockContext::notify`).
+/// A service reads its argument into its own memory, so an argument as
+/// large as the memory the service may have cannot be read: the service
+/// fails in its allocator, and all the node is told is a trap. That case
+/// is said in words, ahead of the error. `memory_limit`: the bytes of
+/// memory a service of the callback may have (`VMOptions::max_pages` of
+/// the transaction table's row). Only callbacks are worded here; an action of
+/// a transaction keeps the error it has, which is in its trace.
+fn callback_failure(
+    what: &str,
+    service: AccountNumber,
+    argument_bytes: u64,
+    memory_limit: u64,
+    error: &Error,
+) -> String {
+    if memory_limit != 0 && argument_bytes >= memory_limit {
+        format!(
+            "{what} failed: its argument of {argument_bytes} bytes does not fit in the memory \
+             of service {service} (limit {memory_limit} bytes): {error}"
+        )
+    } else {
+        format!("{what} failed: {error}")
+    }
+}
+
 impl BlockContext {
     /// A context that executes a block on top of `revision`.
     pub fn new(
@@ -487,6 +512,8 @@ impl BlockContext {
             let Some(action) = make_action(entry) else {
                 continue;
             };
+            let service = action.service;
+            let argument_bytes = action.rawData.len() as u64;
             let tc = TransactionContext::new(
                 &this,
                 Rc::new(SignedTransaction::default()),
@@ -507,7 +534,12 @@ impl BlockContext {
                     nt::notify_type::ACCEPT_TRANSACTION | nt::notify_type::REJECT_TRANSACTION => "onTransaction",
                     _ => "callback",
                 };
-                log::warn!(target: "transaction", "{what} failed: {e}");
+                let memory_limit = u64::from(tc.vm_options().max_pages) * 65536;
+                log::warn!(
+                    target: "transaction",
+                    "{}",
+                    callback_failure(what, service, argument_bytes, memory_limit, e)
+                );
             }
         }
         self.is_producing.set(old_is_producing);
@@ -1481,4 +1513,37 @@ fn update_auth_services(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_callback_whose_argument_cannot_fit_its_service_is_said_in_words() {
+        let service = "r-transact".parse::<AccountNumber>().unwrap();
+        let trap = Error::msg("wasm trap: unreachable");
+        let limit = 512 * 65536;
+        // An argument that fits: the error as it is.
+        assert_eq!(
+            callback_failure("onTransaction", service, limit - 1, limit, &trap),
+            "onTransaction failed: wasm trap: unreachable"
+        );
+        // One as large as the memory, or larger.
+        assert_eq!(
+            callback_failure("onTransaction", service, limit, limit, &trap),
+            "onTransaction failed: its argument of 33554432 bytes does not fit in the memory of \
+             service r-transact (limit 33554432 bytes): wasm trap: unreachable"
+        );
+        assert_eq!(
+            callback_failure("onBlock", service, 40_000_000, limit, &trap),
+            "onBlock failed: its argument of 40000000 bytes does not fit in the memory of \
+             service r-transact (limit 33554432 bytes): wasm trap: unreachable"
+        );
+        // No limit known.
+        assert_eq!(
+            callback_failure("callback", service, 40_000_000, 0, &trap),
+            "callback failed: wasm trap: unreachable"
+        );
+    }
 }
