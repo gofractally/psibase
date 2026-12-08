@@ -781,8 +781,10 @@ proofs section (`Block.proofs` absent: a node without proofs, section 5; a
 header-only block), and otherwise `01` or `02`.
 
 **S4.** A reader accepts `01` and `02` for every part, whatever wrote
-them. A writer chooses for each part: `02` only makes sense where it is
-shorter, and a part that does not shrink is written `01`. **Two rows of
+them. A writer chooses for each part, and may store any part as it is
+(`01`) for any reason: because it does not shrink, because it does not
+look like it would, because the writer has no time. `02` only makes sense
+where it is shorter. **Two rows of
 one block need not be the same bytes**: the level, the compressor and the
 choice of `01` or `02` are the writer's, and are not recorded. Only the
 inflated parts matter. Nothing may compare, hash or sign rows of the block
@@ -800,7 +802,10 @@ error is `block log row is not a stored block: ` and which of these.
 **S6.** What the Rust node writes: deflate at level 3 (the `flate2` crate
 of its lock file) for the transactions and the subjective data, each
 tried if longer than 64 bytes and kept if at least 5 bytes shorter;
-the proofs always `01` (signatures do not compress: section 10). This is
+the proofs always `01` (signatures do not compress: section 10). A part
+longer than 1 MiB is probed first (three pieces of 16 KiB, from its start,
+middle and end, deflated at level 1) and stored as it is unless they
+shrink by a tenth. This is
 its choice and can change without anything else changing. It is done in
 `psibase::to_stored`, on the thread that executes blocks, when the block
 is written (`BlockContext::write_revision`).
@@ -822,11 +827,21 @@ to read. For the ten blocks of incompressible payloads (1.8 MB each): rows
 100.0 %, and 28 ms a block spent finding that out. In a live run of three
 nodes (the boot blocks and 41 signed transactions, 15 blocks) each node
 spent 34 to 37 ms a block storing blocks, the longest 118 to 126 ms (the
-first boot block, 11 MB), write included. So: for blocks of transfers the
-cost on the block thread is a third of what the hashes cost and need not
-move; for blocks of megabytes it is tens of milliseconds, and it should
-either move off that thread (the row is not needed to go on to the next
-block) or give up early on a part whose first bytes do not shrink.
+first boot block, 11 MB), write included. (Those numbers are from before
+the probe.)
+
+With the probe: the ten incompressible blocks 29 ms to 1.3 ms a block,
+their rows the same; the boot blocks 46 ms to 27 ms a block, their rows
+55.1 % to 55.3 % of the blocks (a part or two of them now stored as it
+is); the transfer blocks unchanged in size and time (their parts are
+under 1 MiB; with the probe from 256 KiB on they paid 80 us a block for
+it). In the live run 22 to 26 ms a block, the longest still 116 to 119 ms
+(the first boot block compresses, so it is compressed). Deflate at level 1
+for parts above 1 MiB was measured and not taken: on the boot blocks 24 ms
+a block against 46, for rows of 63.7 % against 55.1 % (16 % longer), which
+is more than a few percent. So: for blocks of transfers the cost on the
+block thread is a third of what the hashes cost; a block of megabytes that
+compresses still costs tens of milliseconds there.
 
 **S7. Where blocks cross between nodes they are not rows.** Checked in the
 Rust node; each must hold in the C++ node too.

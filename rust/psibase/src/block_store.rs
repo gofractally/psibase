@@ -76,6 +76,33 @@ fn le32(n: usize) -> [u8; 4] {
     u32::try_from(n).expect("a part of a block is shorter than 4 GiB").to_le_bytes()
 }
 
+/// A part longer than this is probed before it is compressed.
+const PROBE_ABOVE: usize = 1024 * 1024;
+/// The probe: pieces of this size from the start, the middle and the end.
+const PROBE_PIECE: usize = 16 * 1024;
+
+/// Whether a long part is worth compressing: three pieces of it are, by
+/// a tenth at least. (Megabytes that do not shrink, a file that is
+/// compressed already, cost tens of milliseconds to find out otherwise.)
+fn worth_compressing(bytes: &[u8]) -> bool {
+    if bytes.len() <= PROBE_ABOVE {
+        return true;
+    }
+    let middle = (bytes.len() - PROBE_PIECE) / 2;
+    let end = bytes.len() - PROBE_PIECE;
+    let compressed: usize = [0, middle, end]
+        .iter()
+        .map(|at| compress(&bytes[*at..*at + PROBE_PIECE], 1).len())
+        .sum();
+    compressed * 10 <= 3 * PROBE_PIECE * 9
+}
+
+fn put_plain(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.push(PART_PLAIN);
+    out.extend_from_slice(&le32(bytes.len()));
+    out.extend_from_slice(bytes);
+}
+
 fn put_part(out: &mut Vec<u8>, bytes: &[u8], level: Option<u32>) {
     if let Some(level) = level {
         // Nothing of so few bytes gets shorter.
@@ -91,32 +118,57 @@ fn put_part(out: &mut Vec<u8>, bytes: &[u8], level: Option<u32>) {
             }
         }
     }
-    out.push(PART_PLAIN);
-    out.extend_from_slice(&le32(bytes.len()));
-    out.extend_from_slice(bytes);
+    put_plain(out, bytes);
 }
 
-/// The block as it is stored, written with [`STORED_BLOCK_LEVEL`].
-pub fn to_stored(block: &Block) -> Vec<u8> {
-    to_stored_with(block, Some(STORED_BLOCK_LEVEL))
+/// The writer's own choice for a part, not in the format: a long part
+/// that does not look like it shrinks is stored as it is. (A faster level
+/// for parts of megabytes was measured and not taken: on the blocks that
+/// boot a chain level 1 took 55 % of the time of level 3 for rows 16 %
+/// longer.)
+fn put_part_as_this_node_does(out: &mut Vec<u8>, bytes: &[u8]) {
+    if !worth_compressing(bytes) {
+        return put_plain(out, bytes);
+    }
+    put_part(out, bytes, Some(STORED_BLOCK_LEVEL));
 }
 
-/// The block as it is stored. `level`: the deflate level (1 to 9);
-/// `None`: every part as it is. Any of them is read by [`from_stored`].
-pub fn to_stored_with(block: &Block, level: Option<u32>) -> Vec<u8> {
+fn put_head(out: &mut Vec<u8>, block: &Block) {
     let header = psio::to_pssz(&block.header);
-    let mut out = Vec::with_capacity(header.len() + 64);
     out.push(STORED_BLOCK_FORM);
     out.extend_from_slice(&le32(header.len()));
     out.extend_from_slice(&header);
     out.extend_from_slice(&block.proofHash);
-    put_part(&mut out, &psio::to_pssz(&block.transactions), level);
-    put_part(&mut out, &psio::to_pssz(&block.subjectiveData), level);
+}
+
+fn put_proofs(out: &mut Vec<u8>, block: &Block) {
     match &block.proofs {
         // Signatures do not compress: the proofs are stored as they are.
-        Some(proofs) => put_part(&mut out, &psio::to_pssz(proofs), None),
+        Some(proofs) => put_plain(out, &psio::to_pssz(proofs)),
         None => out.push(PART_ABSENT),
     }
+}
+
+/// The block as it is stored, as this library chooses to write it:
+/// [`STORED_BLOCK_LEVEL`], and a long part that does not shrink as it is.
+pub fn to_stored(block: &Block) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256);
+    put_head(&mut out, block);
+    put_part_as_this_node_does(&mut out, &psio::to_pssz(&block.transactions));
+    put_part_as_this_node_does(&mut out, &psio::to_pssz(&block.subjectiveData));
+    put_proofs(&mut out, block);
+    out
+}
+
+/// The block as it is stored, every part compressed at `level` (the
+/// deflate level, 1 to 9) where that is shorter; `None`: every part as it
+/// is. Any of them is read by [`from_stored`].
+pub fn to_stored_with(block: &Block, level: Option<u32>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256);
+    put_head(&mut out, block);
+    put_part(&mut out, &psio::to_pssz(&block.transactions), level);
+    put_part(&mut out, &psio::to_pssz(&block.subjectiveData), level);
+    put_proofs(&mut out, block);
     out
 }
 
@@ -305,6 +357,25 @@ mod tests {
         let mixed = block(vec![trx]);
         assert_eq!(kinds(&to_stored(&mixed)), [PART_PLAIN, PART_DEFLATE, PART_PLAIN]);
         assert_eq!(from_stored(&to_stored(&mixed)).unwrap(), mixed);
+    }
+
+    #[test]
+    fn a_long_part_that_does_not_shrink_is_not_compressed_at_all() {
+        // Megabytes of noise: stored as it is, and found out from a probe
+        // (the whole would be stored as it is too, after compressing it).
+        let noisy = block(vec![transaction(noise(2, 1200 * 1024))]);
+        let row = to_stored(&noisy);
+        assert_eq!(kinds(&row), [PART_PLAIN; 3]);
+        assert_eq!(row, to_stored_with(&noisy, None));
+        assert_eq!(from_stored(&row).unwrap(), noisy);
+        // A long part that shrinks is compressed and comes back.
+        for n in [600 * 1024, 1500 * 1024usize] {
+            let long = block(vec![transaction((0..n).map(|i| (i / 7) as u8).collect())]);
+            let row = to_stored(&long);
+            assert_eq!(kinds(&row)[0], PART_DEFLATE, "{n}");
+            assert!(row.len() < n / 4, "{n}");
+            assert_eq!(from_stored(&row).unwrap(), long, "{n}");
+        }
     }
 
     #[test]
