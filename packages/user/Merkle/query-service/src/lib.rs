@@ -9,9 +9,6 @@ use merkle::tables::{BlockTable, ByKeyTable, EventRow, EventTable, HashTable};
 use merkle_core::{leaf_hash, Leaf, Receipt};
 use psibase::{AccountNumber, Block, Checksum256, DbId, KvHandle, KvMode, StatusRow, Table};
 
-/// What a query says of an event whose proof was dropped at its expiry.
-pub const EXPIRED: &str = "this event's proof has expired: it was kept for the days its sender stated, and this node no longer has it";
-
 /// The most events one answer names.
 pub const MAX_LIST: usize = 100;
 
@@ -98,11 +95,7 @@ pub fn events_under(emitter: AccountNumber, key: &[u8]) -> Vec<EventName> {
 pub fn proof_at(emitter: AccountNumber, key: &[u8], block: u32, event: u32) -> Result<String, String> {
     const KEPT: &str = "the block's events are not kept on this node";
     let Some(row) = events().get_index_pk().get(&(block, event)) else {
-        // The leaf's hash outlives the event: it says an event was here.
-        return Err(match HashTable::with_service(merkle::SERVICE).get_index_pk().get(&(block, event)) {
-            Some(hash) if hash.emitter == emitter => EXPIRED.into(),
-            _ => "there is no such event under this emitter and key".into(),
-        });
+        return Err("there is no such event under this emitter and key".into());
     };
     if row.emitter != emitter || row.key != key {
         return Err("there is no such event under this emitter and key".into());

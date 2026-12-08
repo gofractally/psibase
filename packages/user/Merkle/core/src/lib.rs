@@ -289,5 +289,7 @@ pub fn verify(receipt: &Receipt) -> Result<Proven, Invalid> {
     Ok(Proven { leaf, block: header.blockNum, block_id: stated_id, header })
 }
 
+pub mod index;
+
 #[cfg(test)]
 mod tests;

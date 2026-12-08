@@ -7,10 +7,10 @@
 //! whoever called), hands the leaf's hash to the block's tree, which the
 //! `events` service holds and `transact` reads into the block header, and
 //! keeps the event under (emitter, key, block number, event number)
-//! (PB-E20). What it keeps for proofs is in write-only tables: no action,
-//! its own included, reads any of it back. The one thing an action reads
-//! is the queue of expiries, from which each `emit` drops up to two
-//! expired proofs before it keeps the new one. The query service (`r-merkle`) builds
+//! (PB-E20). Everything it keeps is in write-only tables, and no action,
+//! its own included, reads any of it back: nothing here is a shortcut an
+//! index thread could not repeat. It keeps no table of expiries and drops
+//! nothing: that is the merkle index's job (`merkle_core::index`). The query service (`r-merkle`) builds
 //! proofs from it.
 
 pub use merkle_core as core;
@@ -21,8 +21,6 @@ pub use merkle_core::MAX_KEY;
 pub const MIN_DAYS: u16 = 1;
 pub const MAX_DAYS: u16 = 30;
 
-/// How many expired proofs one incoming event drops, at most.
-pub const DROPS_PER_EMIT: usize = 2;
 
 #[psibase::service_tables]
 pub mod tables {
@@ -67,8 +65,8 @@ pub mod tables {
     }
 
     /// The leaf hash of each event, by place in its block: what the paths
-    /// of the block's other events are made from, so it outlives the
-    /// event's own expiry. Its emitter is what anyone may be shown.
+    /// of the block's events are made from. Its emitter is what anyone may
+    /// be shown.
     #[table(name = "HashTable", index = 3, db = "WriteOnly")]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct HashRow {
@@ -81,27 +79,6 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) -> (u32, u32) {
             (self.block, self.event)
-        }
-    }
-
-    /// THE QUEUE OF WHAT TO DROP, by expiry: the one thing kept in
-    /// objective state, because an action must read it. One small row for
-    /// each event whose proof is still kept: when it expires, and the keys
-    /// of its write-only rows, which are then removed by key without being
-    /// read. The row goes with them.
-    #[table(name = "QueueTable", index = 4)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct QueueRow {
-        pub expires: i64,
-        pub block: u32,
-        pub event: u32,
-        pub emitter: AccountNumber,
-        pub key: Vec<u8>,
-    }
-    impl QueueRow {
-        #[primary_key]
-        fn pk(&self) -> (i64, u32, u32) {
-            (self.expires, self.block, self.event)
         }
     }
 
@@ -120,7 +97,7 @@ pub mod tables {
 #[allow(non_snake_case)]
 pub mod service {
     use crate::tables::*;
-    use crate::{DROPS_PER_EMIT, MAX_DAYS, MAX_KEY, MIN_DAYS};
+    use crate::{MAX_DAYS, MAX_KEY, MIN_DAYS};
     use merkle_core::{leaf_hash, Leaf};
     use psibase::services::events;
     use psibase::*;
@@ -136,8 +113,9 @@ pub mod service {
     /// `value`: the event's packed bytes.
     /// `days`: how long the proof is kept, 1 to 30. It stands where the
     /// stated gas will: nothing is charged for it yet. The proof expires
-    /// at this block's time plus the days; it is dropped by a later
-    /// `emit`, each of which first drops up to two expired proofs.
+    /// at this block's time plus the days, which is recorded with the
+    /// event. Nothing is dropped here: dropping is the merkle index's
+    /// (`merkle_core::index`), which does not run yet.
     ///
     /// The leaf is (the caller, `key`, `value`) and nothing else. It is
     /// under the event root of this block's header.
@@ -167,24 +145,12 @@ pub mod service {
         let block = current.blockNum;
         let now = current.time.floor::<psio::time::Seconds>().ticks();
 
-        // EXPIRED PROOFS ARE DROPPED HERE, before the new one is kept: at
-        // most two for each event that comes in, the earliest expiry
-        // first. No sweep, no timer, no action of its own.
-        let queue = QueueTable::new();
-        let due: Vec<QueueRow> = queue.get_index_pk().range(..=(now, u32::MAX, u32::MAX)).take(DROPS_PER_EMIT).collect();
-        for row in due {
-            EventTable::new().erase(&(row.block, row.event));
-            ByKeyTable::new().erase(&(row.emitter, row.key.clone(), row.block, row.event));
-            queue.erase(&(row.expires, row.block, row.event));
-        }
-
         let leaf = Leaf { emitter: get_sender(), key, value };
         // The block's tree: the leaf's place in it comes back.
         let hash = leaf_hash(&leaf);
         let event = events::Wrapper::call().merkleLeaf(hash);
 
         let expires = now + days as i64 * 86_400;
-        queue.put(&QueueRow { expires, block, event, emitter: leaf.emitter, key: leaf.key.clone() }).unwrap();
         BlockTable::new().put(&BlockRow { block, count: event + 1 }).unwrap();
         HashTable::new().put(&HashRow { block, event, emitter: leaf.emitter, hash }).unwrap();
         ByKeyTable::new().put(&KeyRow { emitter: leaf.emitter, key: leaf.key.clone(), block, event }).unwrap();

@@ -6,28 +6,39 @@ written and compared by `merkle-core`'s tests. Hashes are SHA-256. "Packed"
 is PSSZ, as everywhere on the chain.
 
 What is consensus here: the leaf and the tree, since every node computes the
-root that goes into a block header (`BlockHeader::eventMerkleRoot`). Both
-are what the chain computed before this document; nothing was changed. The
-receipt file is not consensus: it is how a proof is carried.
+root that goes into a block header (`BlockHeader::eventMerkleRoot`). The
+tree is what the chain built before this document. **The leaf is new**: it
+was the `events` service's record (number, service, type, data) and is now
+the design book's (emitter, key, value), so a block with merkle events has a
+different root than it had for the same events before. The receipt file is
+not consensus: it is how a proof is carried.
 
 ## The leaf
 
-One merkle event is the record
-
 ```
-Leaf { id: u64, service: AccountNumber, type: MethodNumber, data: bytes }
+Leaf { emitter: AccountNumber, key: bytes, value: bytes }
 ```
 
-- `id`: the number of the event. The chain's merkle events are numbered
-  from 1 in the order they are emitted.
-- `service`: the account that emitted it.
-- `type`: the event's name in the emitter's schema.
-- `data`: the event's packed arguments.
+- `emitter`: the account that emitted the event, set by the merkle service
+  from its caller.
+- `key`: the bytes the sender names the event by, at most 32.
+- `value`: the event's packed bytes.
 
 `leaf hash = sha256(00 || packed(Leaf))`.
 
-(C++: `UserService::EventRecord` and `psibase::Merkle::hash_leaf`. Rust:
-`merkle_core::Leaf`, `merkle_core::leaf_hash`.)
+Worked example: emitter `tokens`, key the six bytes `proven`, value
+`01 02 03`.
+
+```
+packed(Leaf) = 10000000 00342d8afa07a40d 10000000 16000000 70726f76656e 010203
+               (the fixed part's size, 16; the emitter, little-endian; where the
+                key starts and where the value starts, counted from the end of
+                the first word; the key; the value)
+leaf hash    = 85a6f444544431c29ea225a29e1f4534d8a9087d5cfd352a382301c2a32eeebd
+```
+
+(C++: `psibase::Merkle::hash_leaf` of a struct reflected as `emitter, key,
+value`. Rust: `merkle_core::Leaf`, `merkle_core::leaf_hash`.)
 
 ## The tree
 
@@ -56,15 +67,16 @@ many hashes as there are levels; then from the leaf up,
 `h = sha256(01 || sibling || h)` when the sibling is the left one and
 `sha256(01 || h || sibling)` otherwise.
 
-## Position
+## The root in the header, and position
 
-The root does not commit to the number of leaves. The same hashes fold to
-the same root for more than one (index, count): the third of three leaves
-has the path of the second of two, and the third of five folds like the
-third of eight. So `index` and `count` in a receipt say how to fold the
-path and prove nothing else. What names an event is the `id` in its leaf,
-which is unique on a chain. A consumer that must not accept one event twice
-remembers ids (or the leaf hash), not positions.
+The header's `eventMerkleRoot` is the tree's root as it is
+(`merkle_core::partition_root`). It does not commit to the number of
+leaves, so the same hashes fold to the same root for more than one
+(event, count): the third of three leaves has the path of the second of
+two. `event` and `count` in a receipt say how to fold the path; the place
+itself is not proven. Whether the root should commit to the count
+(`sha256(02 || count || tree root)`, events.md PB-E-O30) is not decided;
+a receipt already carries the count.
 
 ## The receipt
 
@@ -79,8 +91,8 @@ JSON, UTF-8. Hex is lower case, two digits a byte, no prefix.
     "id":     hex, 32 bytes,
     "header": hex            packed(BlockHeader) with authCode absent
   },
-  "event":  { "id": u64, "service": account name, "type": event name, "data": hex },
-  "index":  u32,             the event's place among the block's merkle events, from 0
+  "leaf":   { "emitter": account name, "key": hex, "value": hex },
+  "event":  u32,             the leaf's place among the block's merkle events, from 0
   "count":  u32,             how many merkle events the block has
   "path":   [hex, 32 bytes, ...]   at most 32
 }
@@ -88,18 +100,18 @@ JSON, UTF-8. Hex is lower case, two digits a byte, no prefix.
 
 ## Checking one
 
-1. `format` is the text above; every member decodes; `event.type` is written
-   the way its number reads back.
+1. `format` is the text above; every member decodes; the key is at most 32
+   bytes.
 2. `header` unpacks as a `BlockHeader` with no `authCode`, and packing it
    again gives the same bytes.
-3. The leaf hash of `event`, folded up `path` by `index` and `count`, equals
+3. The leaf hash of `leaf`, folded up `path` by `event` and `count`, equals
    the header's `eventMerkleRoot`.
 4. The header's `blockNum` equals `block.number`, and the block id computed
    from the header equals `block.id`: `sha256(header bytes)` with its first
    four bytes replaced by the block number, big-endian.
 
-Then: **event `event.id` of `event.service`, with this type and data, is in
-the block whose id is `block.id`.**
+Then: **`leaf.emitter` emitted `leaf.value` under `leaf.key` in the block
+whose id is `block.id`.**
 
 ## What a receipt does not prove
 
@@ -114,18 +126,20 @@ proof, which is separate and is not defined here:
 
 (Design book: consensus, "Finality proofs and signature systems"; events,
 "Proving the block". Vectors: `doc/consensus/vectors/consensus-finality.json`.)
+relay.md's `CheckpointProof` and `EventsProof` are how a relay carries
+them; this receipt is the `EventPath` part (partition 0) with the header.
 A person checking a receipt against this network asks a node they trust for
 block `block.number` and compares its id.
 
 ## To be added under `doc/consensus` (not done here)
 
 - An entry (for example `doc/consensus/event-merkle.md`) with the sections
-  "The leaf", "The tree" and "Position" above: they define
+  "The leaf", "The tree" and "The root in the header" above: they define
   `eventMerkleRoot`.
 - `vectors/receipts.json` copied or referenced from
   `doc/consensus/vectors/` and read by a C++ test (`psibase::Merkle` over
-  the `trees` leaves' `packed` bytes gives each `root`; `hash_leaf` of an
-  `EventRecord` gives each `hash`) beside the Rust one that writes it.
+  the `trees` leaves' `packed` bytes gives each `root`; `hash_leaf` of a
+  leaf gives each `hash`) beside the Rust one that writes it.
 - In `doc/consensus/paths.txt`: `packages/user/Events/src/EventConfig.cpp`
   (the tree and `saveMerkle`) and `packages/user/Merkle/` (the leaf) are
   consensus that exists once, as services; they are not listed today.

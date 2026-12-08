@@ -2657,6 +2657,7 @@ dependencies = [
  "psibase_macros",
  "psibase_service",
  "psio",
+ "r-merkle",
  "serde",
  "serde_json",
 ]
