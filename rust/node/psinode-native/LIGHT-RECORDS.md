@@ -222,7 +222,12 @@ next: {newConsensus of start, start}}))` as their `consensusState`. Block
   encoding above) whose `blockNum` is `commit`: `commits` by a quorum
   (`2n/3 + 1`) of the outgoing set and `nextCommits` by a quorum of the new
   set, over the id of block `commit`, which is the id `commitHeader` gives.
-  The same bytes are the row `commit` of `blockConfirm`.
+  When the record is written these are the bytes of the row `commit` of
+  `blockConfirm`. That row can later be replaced by a fuller confirm of
+  the same block (one that arrives late with more signatures), so a
+  reader must not expect the two to stay equal; each is a valid confirm
+  of the block. The same holds for `finality.confirm` and the row
+  `finality.blockNum`.
 
 **A header without `authCode`.** `authCode` is the last member of a header
 and optional; absent, it takes no bytes. The SHA-256 of these bytes, with

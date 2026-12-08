@@ -326,6 +326,11 @@ namespace psibase
       }
    };
 
+   // What the run mode lets the running code do with a database: the one
+   // rule, applied when a handle is opened (kvOpen) and at each use of it.
+   // Throws with the reason if the access is refused.
+   void checkDbAccess(const DbMode& dbMode, DbId db, bool isRead, bool isWrite);
+
    struct ExecutionContextImpl;
    struct ExecutionContext
    {
