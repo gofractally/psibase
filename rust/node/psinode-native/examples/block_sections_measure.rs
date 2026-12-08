@@ -14,6 +14,11 @@
 //! ```
 //!
 //! The store is opened read-only; give it a copy all the same.
+//!
+//! With `PSIBASE_DUMP_SECTIONS=<directory>` it also writes, for each block,
+//! the block in sections with and without its proofs and each section alone
+//! (`<block number>.full`, `.stripped`, `.transactions`, `.subjective`,
+//! `.proofs`), for measuring codecs on them.
 #![allow(non_snake_case)]
 
 use psibase::{sha256, Block, BlockHashes, BlockHeader, Checksum256, DbId, Merkle, SignedTransaction, Transaction};
@@ -68,6 +73,7 @@ struct Totals {
     hashes: Duration,
     hash_of_wire: Duration,
     close: Duration,
+    arrival: Duration,
 }
 
 fn main() {
@@ -103,6 +109,20 @@ fn main() {
         block.proofHash = psibase::proof_hash(block.proofs.as_ref().unwrap());
         let full = psio::to_pssz(&block);
         let stripped = psio::to_pssz(&block.clone().without_proofs());
+
+        // For measuring codecs on them (doc/consensus/block-sections.md,
+        // section 10): the block's two forms and each section alone.
+        if let Some(out) = std::env::var_os("PSIBASE_DUMP_SECTIONS") {
+            let out = std::path::PathBuf::from(out);
+            let signed = before.transactions.iter().filter(|t| !t.proofs.is_empty()).count();
+            let name = |part: &str| out.join(format!("{:06}.{part}", before.header.blockNum));
+            std::fs::write(name("full"), &full).unwrap();
+            std::fs::write(name("stripped"), &stripped).unwrap();
+            std::fs::write(name("transactions"), psio::to_pssz(&block.transactions)).unwrap();
+            std::fs::write(name("subjective"), psio::to_pssz(&block.subjectiveData)).unwrap();
+            std::fs::write(name("proofs"), psio::to_pssz(block.proofs.as_ref().unwrap())).unwrap();
+            println!("block {} transactions {} signed {} bytes {}", before.header.blockNum, before.transactions.len(), signed, full.len());
+        }
 
         let mut t = Totals { blocks: 1, ..Default::default() };
         t.transactions = before.transactions.len() as u64;
@@ -153,6 +173,10 @@ fn main() {
         let mut trx_hash = [0u8; 32];
         t.close = fastest(&mut || trx_hash = std::hint::black_box(&hashes).trx_hash());
         assert_eq!(psibase::trx_hash(&block), Some(trx_hash));
+        // What a node does when a block arrives (R7): the body held to
+        // the header, in one pass over the sections.
+        block.header.trxHash = trx_hash;
+        t.arrival = fastest(&mut || assert!(psibase::body_matches_header(std::hint::black_box(&block))));
         // For comparison: SHA-256 once over the block's packed bytes, the
         // least any hash of the body as it travels could cost.
         t.hash_of_wire = fastest(&mut || {
@@ -181,6 +205,7 @@ fn main() {
             total.hashes += t.hashes;
             total.hash_of_wire += t.hash_of_wire;
             total.close += t.close;
+            total.arrival += t.arrival;
         }
     }
 
@@ -206,6 +231,7 @@ fn main() {
         println!("Merkle root as it was          {:>9.2} us per block  {:>7.3} us per transaction", micros(t.merkle, t.blocks), micros(t.merkle, t.transactions));
         println!("the two hashes, fed            {:>9.2} us per block  {:>7.3} us per transaction", micros(t.hashes, t.blocks), micros(t.hashes, t.transactions));
         println!("trxHash of the two, at the end {:>9.2} us per block", micros(t.close, t.blocks));
+        println!("body held to the header (R7)   {:>9.2} us per block  {:>7.3} us per transaction", micros(t.arrival, t.blocks), micros(t.arrival, t.transactions));
         println!("SHA-256 of the packed block    {:>9.2} us per block", micros(t.hash_of_wire, t.blocks));
     }
     println!("most transactions in a block: {largest}");

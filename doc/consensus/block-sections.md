@@ -544,3 +544,188 @@ V: any block of `blocks`, altered in one byte of `transactions`, of
 section one entry short, fails the check with the same header and id; the
 Rust tests alter each (`rust/node/psinode/tests/block_proofs.rs`,
 `rust/node/psinode-net/tests/block_sections.rs`).
+
+## 10. Compression (not consensus; measured)
+
+Nothing here is part of the definition. The hashes of section 2 are over
+the bytes of the sections as they are, so whether a node compresses a
+block where it stores it, or a connection compresses what it carries, is
+that node's or that connection's own choice (as with state deltas:
+compression is per chunk, a node's choice, not consensus). No compression
+is built. These are measurements to decide with.
+
+**What was measured.** The blocks of a bench chain made before this
+change, rewritten into sections by `rust/node/psinode-native/examples/
+block_sections_measure.rs` (`PSIBASE_DUMP_SECTIONS`): blocks 100 to 313,
+214 blocks with 290,957 signed token transfers, about 1,360 a block. Each
+part was written to a file and given to the command-line tools (zstd
+1.5.7 and lz4 1.10.0 in their benchmark mode `-b`, one thread, in memory,
+each file a frame of its own; brotli 1.2.0 by the wall clock of one run of
+the tool over the files, so with its reading and writing). No zstd, lz4
+or brotli crate with a compressor is used by the node today (brotli 7.0.0
+is in the lock files, for package sites), so none was linked. The machine
+is shared and was busy: sizes are exact, speeds moved by a factor of two
+between runs and are for comparing rows, not for quoting. The last two
+columns are for a block of 1,300 transfers; the hashes of section 2 cost
+about 900 us for such a block.
+
+**The bench repeats itself more than a chain would**: its transfers are
+among few accounts with few keys, and a transfer differs from another in a
+few bytes. The ratios of the transactions are an upper bound. What does
+not depend on that is the proofs.
+
+A transfer is 344.0 bytes of block: 251.8 of transaction, 20.0 of
+subjective data, 72.0 of proofs (a signature of 64 bytes and its lengths).
+Without proofs 272.0.
+
+Each block compressed alone, as it would be stored or sent:
+
+| Part | Codec | Bytes a transfer | After | Ratio | Compress MB/s | Decompress MB/s | Compress us a block | Decompress us a block |
+|---|---|---|---|---|---|---|---|---|
+| full | zstd-1 | 344.0 | 91.7 | 3.75 | 468 | 806 | 955 | 554 |
+| full | zstd-3 | 344.0 | 90.2 | 3.82 | 317 | - | 1410 | - |
+| full | zstd-9 | 344.0 | 80.4 | 4.28 | 46 | 3261 | 9807 | 137 |
+| full | lz4-1 | 344.0 | 114.8 | 3.00 | 1383 | 5076 | 323 | 88 |
+| full | brotli-4 (CLI) | 344.0 | 86.5 | 3.98 | 76 | 1384 | 5908 | 323 |
+| stripped | zstd-1 | 272.0 | 21.5 | 12.64 | 857 | 1738 | 413 | 203 |
+| stripped | zstd-3 | 272.0 | 20.9 | 13.02 | 629 | 2166 | 562 | 163 |
+| stripped | zstd-9 | 272.0 | 11.2 | 24.25 | 209 | - | 1692 | - |
+| stripped | lz4-1 | 272.0 | 42.6 | 6.39 | 1955 | 8477 | 181 | 42 |
+| stripped | brotli-4 (CLI) | 272.0 | 16.9 | 16.10 | 177 | 1267 | 1998 | 279 |
+| transactions | zstd-1 | 251.8 | 15.6 | 16.11 | 1402 | 2708 | 233 | 121 |
+| transactions | zstd-3 | 251.8 | 15.3 | 16.48 | 1212 | 2807 | 270 | 117 |
+| transactions | zstd-9 | 251.8 | 5.7 | 44.24 | 300 | 8754 | 1093 | 37 |
+| transactions | lz4-1 | 251.8 | 34.5 | 7.30 | 2467 | 9016 | 133 | 36 |
+| transactions | brotli-4 (CLI) | 251.8 | 11.7 | 21.60 | 110 | 357 | 2968 | 916 |
+| subjective | zstd-1 | 20.0 | 5.2 | 3.87 | 494 | 894 | 53 | 29 |
+| subjective | zstd-3 | 20.0 | 5.1 | 3.91 | 367 | 904 | 71 | 29 |
+| subjective | zstd-9 | 20.0 | 5.1 | 3.91 | 71 | - | 366 | - |
+| subjective | lz4-1 | 20.0 | 8.0 | 2.52 | 1190 | 6279 | 22 | 4 |
+| subjective | brotli-4 (CLI) | 20.0 | 4.8 | 4.16 | 16 | 64 | 1576 | 409 |
+| proofs | zstd-1 | 72.0 | 70.3 | 1.02 | 798 | 1127 | 117 | 83 |
+| proofs | zstd-3 | 72.0 | 70.2 | 1.03 | 617 | 1396 | 152 | 67 |
+| proofs | zstd-9 | 72.0 | 68.9 | 1.05 | 83 | 6500 | 1133 | 14 |
+| proofs | lz4-1 | 72.0 | 72.2 | 1.00 | 3862 | 23103 | 24 | 4 |
+| proofs | brotli-4 (CLI) | 72.0 | 69.0 | 1.04 | 50 | 307 | 1880 | 305 |
+
+Blocks compressed sixteen to a frame:
+
+| Part | Codec | Bytes a transfer | After | Ratio | Compress MB/s | Decompress MB/s | Compress us a block | Decompress us a block |
+|---|---|---|---|---|---|---|---|---|
+| full | zstd-1 | 344.0 | 90.0 | 3.82 | 1584 | - | 282 | - |
+| full | zstd-3 | 344.0 | 80.0 | 4.30 | 688 | - | 650 | - |
+| full | zstd-9 | 344.0 | 76.3 | 4.51 | 113 | - | 3944 | - |
+| full | lz4-1 | 344.0 | 114.8 | 3.00 | 846 | 8162 | 529 | 55 |
+| full | brotli-4 (CLI) | 344.0 | 83.9 | 4.10 | 79 | 2426 | 5682 | 184 |
+| stripped | zstd-1 | 272.0 | 19.1 | 14.21 | 2245 | 2900 | 158 | 122 |
+| stripped | zstd-3 | 272.0 | 13.2 | 20.54 | 1199 | 4069 | 295 | 87 |
+| stripped | zstd-9 | 272.0 | 8.6 | 31.70 | 217 | 6818 | 1630 | 52 |
+| stripped | lz4-1 | 272.0 | 42.5 | 6.40 | 2382 | 9706 | 148 | 36 |
+| stripped | brotli-4 (CLI) | 272.0 | 14.7 | 18.48 | 238 | 1589 | 1489 | 222 |
+| transactions | zstd-1 | 251.8 | 14.1 | 17.88 | 1631 | - | 201 | - |
+| transactions | zstd-3 | 251.8 | 9.0 | 28.13 | 1657 | 4336 | 198 | 76 |
+| transactions | zstd-9 | 251.8 | 5.0 | 50.53 | 183 | 7702 | 1785 | 42 |
+| transactions | lz4-1 | 251.8 | 34.4 | 7.33 | 2187 | 7804 | 150 | 42 |
+| transactions | brotli-4 (CLI) | 251.8 | 10.5 | 23.88 | 232 | 1294 | 1413 | 253 |
+| subjective | zstd-1 | 20.0 | 3.3 | 6.05 | 599 | 1431 | 43 | 18 |
+| subjective | zstd-3 | 20.0 | 3.1 | 6.49 | 474 | 1593 | 55 | 16 |
+| subjective | zstd-9 | 20.0 | 3.3 | 6.12 | 94 | 1396 | 278 | 19 |
+| subjective | lz4-1 | 20.0 | 6.2 | 3.25 | 1140 | 7379 | 23 | 4 |
+| subjective | brotli-4 (CLI) | 20.0 | 3.3 | 6.08 | 47 | 76 | 553 | 342 |
+| proofs | zstd-1 | 72.0 | 70.0 | 1.03 | 730 | 1487 | 128 | 63 |
+| proofs | zstd-3 | 72.0 | 67.5 | 1.07 | 232 | 3824 | 403 | 24 |
+| proofs | zstd-9 | 72.0 | 67.5 | 1.07 | 72 | 5231 | 1307 | 18 |
+| proofs | lz4-1 | 72.0 | 72.2 | 1.00 | 2588 | 24374 | 36 | 4 |
+| proofs | brotli-4 (CLI) | 72.0 | 68.9 | 1.05 | 83 | 418 | 1133 | 224 |
+
+brotli at 11 compresses at about 0.4 MB/s (a second and more for one
+block): not for a block that is being produced. Its ratios, on the first
+32 blocks only (`each block`, `16 blocks`):
+
+| Part | Stored as | Ratio |
+|---|---|---|
+| full | each block | 4.61 |
+| full | 16 blocks | 4.75 |
+| stripped | each block | 32.92 |
+| stripped | 16 blocks | 40.86 |
+| transactions | each block | 52.87 |
+| transactions | 16 blocks | 66.42 |
+| subjective | each block | 6.17 |
+| subjective | 16 blocks | 8.11 |
+| proofs | each block | 1.09 |
+| proofs | 16 blocks | 1.10 |
+
+(zstd at 19 on the same 32 blocks: 4.48, 29.9 and 50.1 for the whole
+block, the block without proofs and the transactions, at 0.5 to 0.8 MB/s.)
+
+What the numbers say:
+
+- **The proofs do not compress**: 72.0 bytes to 70.2 at best for a block
+  alone (signatures are random bytes; what goes is the lengths), and lz4
+  makes them longer. Compressing the proofs section costs time for
+  nothing. It should be stored and sent as it is.
+- **The rest compresses well, and the proofs are then most of the block.**
+  zstd at 3: a whole block 344.0 to 90.2 bytes a transfer, of which the
+  proofs are 70; a block without proofs 272.0 to 20.9. So the two changes
+  multiply: a node that takes blocks without proofs and compresses them
+  has 6 % of the bytes of a whole block as it is today (20.9 of 344.0),
+  where either alone leaves 79 % (no proofs) or 26 % (compressed).
+- **Sections do not need separate streams for the ratio.** The three
+  sections compressed apart at zstd 3 are 15.3 + 5.1 + 70.2 = 90.6 bytes,
+  the whole block in one stream 90.2: zstd finds nothing in the proofs
+  either way. What sections give is that the proofs can be left out of the
+  compressor (and of the stream) entirely, which saves its time on a fifth
+  of the bytes.
+- **Across blocks there is more to find, for small gain at this size.**
+  Sixteen blocks a frame at zstd 3: 20.9 to 13.2 bytes a transfer without
+  proofs. A dictionary trained on the transactions sections of other
+  blocks (zstd `--train`, 1 MiB, even blocks to train and odd blocks to
+  test): 16.2 to 20.8 at level 3, nothing at level 1. A block of 1,300
+  transfers is itself enough history for the compressor. For small blocks
+  it is not: the same sections cut into pieces of 4 KiB (a dozen
+  transfers), each compressed alone, are 7.9 at level 3 and 13.3 with a
+  dictionary of 110 KiB. A dictionary or a frame of several blocks is for
+  a chain of small blocks, and both make a block unreadable without
+  something else (the dictionary, or its neighbours), which a block log
+  read by number and a feed of single blocks do not want. Not recommended
+  first.
+- **Speed.** lz4: 0.2 to 0.3 ms to compress a block, under 0.1 ms to
+  decompress, ratio 3.0 (6.4 without proofs). zstd at 1 and 3: 0.3 to 1.4
+  ms and ratio 3.8 (13 without proofs); 0.1 to 0.5 ms to decompress. zstd
+  at 9: 2 to 10 ms for ratio 4.3 (24 without proofs). So zstd at a low
+  level costs about what the hashes cost, and decompression is a fraction
+  of it.
+- **Blocks of other kinds.** The fifteen blocks that boot the chain (61.6
+  MB, mostly service code and site files, some of them compressed
+  already): zstd 1 1.83, zstd 3 2.09, zstd 9 2.25, lz4 1.53, brotli 4
+  2.21, brotli 11 2.44; zstd 3 at about 400 MB/s. Ten later blocks of the
+  bench carry 150 transactions of 120 KB each that hold bytes that do not
+  compress: 1.00 at every codec. A stored or sent block needs a way to
+  say "as it is" for such a block.
+
+**Where it could sit**, neither touching what is hashed or signed:
+
+- *The block log.* Written in `BlockContext::write_revision`
+  (`rust/node/psinode-native/src/block_context.rs`, the `kv_put` of
+  `DbId::BlockLog`) and by the snapshot loader (`fork_db_snapshot.rs`);
+  read in `fork_db.rs` (`kv_get::<Block, _>(DbId::BlockLog, ..)`, five
+  places) and **by services**, which read the rows with the key-value
+  natives (R5). So the rows cannot simply become compressed bytes: either
+  the natives give the block log's values uncompressed (compression
+  beneath the database's interface, in the storage engine or in the node's
+  `kv_get`/`kv_put` for that database), or R5 changes. The write is on the
+  thread that executes blocks: at zstd 1 to 3 about a millisecond a block
+  of 1,300 transfers if done there, next to 0.9 ms of hashes; it can be
+  moved off that thread only if the block log write is (it is part of the
+  block's commit today). Skip the proofs section in the compressor.
+- *The peer connection.* `Node::async_send_next`
+  (`rust/node/psinode/src/blocknet.rs`) sends a `BlockMessage` with the
+  stored bytes, or the re-encoded block without proofs; `recv_block`
+  takes it. Compression here is per connection and would be said in
+  `InitMessage` (R4) like `proofs` (or be WebSocket's own per-message
+  compression, negotiated in the upgrade). A producer sends the same block
+  to every peer: compress once per form (with and without proofs), not per
+  peer, and on the connection's writer, not on the node's thread. The
+  receiver decompresses before R7, which is over the uncompressed bytes.
+- If both are wanted, one compressed form of a block can serve both: what
+  is stored is what is sent to a peer that takes the same form.
