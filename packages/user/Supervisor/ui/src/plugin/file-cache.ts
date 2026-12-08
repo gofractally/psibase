@@ -24,7 +24,14 @@
 // the app's account, gofractally/psibase#2443) names a file's version by
 // its content id: the ETag is the id, and Files is asked, in one more
 // request for all such files (`/plugin-ids`), what id each path of a
-// `site` folder has now. That one IS content-addressed: the id is the hash of the file. It
+// `site` folder has now. The id is the hash of the file AS IT IS STORED,
+// and a plugin file is stored compressed (Brotli, gofractally/psibase#2430):
+// the node sends the stored bytes with `Content-Encoding: br`, the browser
+// decodes them, and what is kept here is the decoded file under the id of
+// the stored one. So, as with `sites`, a kept file cannot be checked
+// against its version here; the ETag and the body arrived in one answer,
+// and `/plugin-ids` names the same id that answer's ETag did (both are
+// the entry's id in the site folder). It
 // is asked only for the files `sites` does not know. (An app whose server
 // serves another folder than `site` gets no saving: the id asked about is
 // not the one its host names, so the file is asked of the node as before.)

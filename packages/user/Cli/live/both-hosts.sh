@@ -44,7 +44,13 @@ while read -r app package marker; do
     name="data/$app/cli.view.wasm"
     names=$(unzip -Z1 "$psi")
     if grep -qx "site/$app/cli.view.wasm" <<< "$names"; then name="site/$app/cli.view.wasm"; fi
-    site=$(unzip -p "$psi" "$name" | shasum -a 256 | cut -d' ' -f1)
+    # A site kept in Files carries a file that compresses as `<name>.br` (its Brotli stream) and serves it so;
+    # the file clpsi runs, and keeps by its hash, is what that decodes to.
+    if grep -qx "site/$app/cli.view.wasm.br" <<< "$names"; then
+        site=$(unzip -p "$psi" "site/$app/cli.view.wasm.br" | node -e 'const c=[];process.stdin.on("data",d=>c.push(d)).on("end",()=>process.stdout.write(require("zlib").brotliDecompressSync(Buffer.concat(c))))' | shasum -a 256 | cut -d' ' -f1)
+    else
+        site=$(unzip -p "$psi" "$name" | shasum -a 256 | cut -d' ' -f1)
+    fi
     out="$WORK/$NAME.$app.screen"
     if "$CLPSI" "${NODE[@]}" open "$app" --headless --size 110x30 --keys "until:$marker dump" > "$out" 2> "$out.err" && grep -q "$(echo "$marker" | tr _ ' ')" "$out"; then
         # clpsi keeps what it ran by the hash of the file (`cache/<sha256>.cwasm`).

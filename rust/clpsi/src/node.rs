@@ -164,6 +164,28 @@ pub fn login_transaction(user: AccountNumber, host: &str, now: chrono::DateTime<
     })
 }
 
+/// What a request for a file of an app's site says it takes. A site kept
+/// in Files stores a file compressed (Brotli) where that saves space and
+/// sends it only so (`Content-Encoding: br`, gofractally/psibase#2430): a
+/// request that does not take Brotli is refused. `sites` sends Brotli or
+/// gzip as the file was uploaded.
+const SITE_ENCODINGS: &str = "br, gzip";
+/// The most a site's file may be once decompressed: more is refused.
+const SITE_FILE_MOST: usize = 256 << 20;
+
+/// The file a reply carries: its body, decompressed if it was sent as
+/// Brotli. (The tag a site gives a file names what is STORED; what clpsi
+/// runs, keeps by its hash and compares with the web terminal's is the
+/// file itself, as a browser's `fetch` hands it over.)
+async fn site_file(service: &str, path: &str, reply: reqwest::Response) -> Result<Vec<u8>> {
+    let brotli = reply.headers().get("content-encoding").and_then(|value| value.to_str().ok()).is_some_and(|value| value.trim().eq_ignore_ascii_case("br"));
+    let body = reply.bytes().await?.to_vec();
+    if !brotli {
+        return Ok(body);
+    }
+    psibase::files_format::compress::decompress(&body, SITE_FILE_MOST).ok_or_else(|| anyhow::anyhow!("{service}{path}: sent as Brotli, and what arrived is not a Brotli stream of a file of at most {SITE_FILE_MOST} bytes"))
+}
+
 impl Node {
     pub fn new(api: &str, proxy: Option<&str>, cacert: Option<&str>, local: bool) -> Result<Node> {
         let api = Url::parse(api).with_context(|| format!("not a node address: {api}"))?;
@@ -255,20 +277,20 @@ impl Node {
         Ok(psibase_client_plugin::stamp::Stamped { body, block })
     }
 
-    /// A file of an app's site.
+    /// A file of an app's site: the file itself, whatever it was sent as.
     pub async fn fetch(&self, service: &str, path: &str) -> Result<Vec<u8>> {
-        let reply = self.authorized(self.client.get(self.url(service, path)?)).send().await?;
+        let reply = self.authorized(self.client.get(self.url(service, path)?).header("Accept-Encoding", SITE_ENCODINGS)).send().await?;
         if !reply.status().is_success() {
             bail!("{service}{path}: {}", reply.status());
         }
-        Ok(reply.bytes().await?.to_vec())
+        site_file(service, path, reply).await
     }
 
     /// An app's file with the tag its site gives it, unless it is still
     /// what `etag` names (the node's 304): then `None`, and nothing was
     /// sent but headers.
     pub async fn fetch_if_changed(&self, service: &str, path: &str, etag: Option<&str>) -> Result<Option<(Vec<u8>, Option<String>)>> {
-        let mut request = self.client.get(self.url(service, path)?);
+        let mut request = self.client.get(self.url(service, path)?).header("Accept-Encoding", SITE_ENCODINGS);
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
@@ -280,7 +302,7 @@ impl Node {
             bail!("{service}{path}: {}", reply.status());
         }
         let etag = reply.headers().get("etag").and_then(|value| value.to_str().ok()).map(str::to_string);
-        Ok(Some((reply.bytes().await?.to_vec(), etag)))
+        Ok(Some((site_file(service, path, reply).await?, etag)))
     }
 
     /// A service's schema (its actions with their argument types), as the

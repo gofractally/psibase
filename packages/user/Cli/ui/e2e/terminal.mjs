@@ -21,6 +21,7 @@
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 
 process.env.APP = "cli";
 const { S, browser, carryOn, check, done, person, port, rand, root, snap, step } = await import("./signin-lib.mjs");
@@ -69,13 +70,16 @@ const last = async () => (await screen()).split("\n").filter((l) => l.trim()).at
  * (../../live/both-hosts.sh holds clpsi to the same file, by the hash clpsi keeps what it ran under).
  */
 const PACKAGE = { tokens: "Tokens", vserver: "VirtualServer", profiles: "Profiles", ipfs: "Ipfs", www: "Www", symbol: "Symbol", contacts: "Contacts" };
-// (In the package the file is under `site/` for an app whose site is kept in Files, `data/` for one in `sites`.)
+// (In the package the file is under `site/` for an app whose site is kept in Files, `data/` for one in `sites`.
+// A site kept in Files carries a file that compresses as `<name>.br`, its Brotli stream, and serves it so: the
+// FILE is what that decodes to, which is what a browser's fetch hands the terminal and what clpsi decodes and runs.)
 const onSite = (app, file) => {
     const psi = `${process.env.PACKAGES}/${PACKAGE[app]}.psi`;
     const names = execFileSync("unzip", ["-Z1", psi], { encoding: "utf8" }).split("\n");
-    const name = [`site/${app}/${file}`, `data/${app}/${file}`].find((n) => names.includes(n));
+    const name = [`site/${app}/${file}.br`, `site/${app}/${file}`, `data/${app}/${file}`].find((n) => names.includes(n));
     if (!name) throw new Error(`${psi} has no ${file} for ${app}`);
-    return execFileSync("unzip", ["-p", psi, name], { maxBuffer: 64 << 20 });
+    const bytes = execFileSync("unzip", ["-p", psi, name], { maxBuffer: 64 << 20 });
+    return name.endsWith(".br") ? zlib.brotliDecompressSync(bytes) : bytes;
 };
 const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 /** The number of an app's card on the landing page. */
