@@ -925,11 +925,18 @@ impl BlockContext {
         let Some(session) = self.session.borrow_mut().take() else {
             return Err(Error::msg("Session ended; can not create revision"));
         };
+        let revision_started = std::time::Instant::now();
         let revision = if self.store_revision.get() {
             session.write_revision(&block_id)?
         } else {
             session.finish_revision(&block_id)?
         };
+        crate::fork_db::BLOCK_PHASES.with(|phases| {
+            // (a measurement; a received block's close, phase 4, includes it)
+            let mut all = phases.get();
+            all[5] += revision_started.elapsed();
+            phases.set(all);
+        });
         // The block is closed: the delta thread has the last of its
         // writes and is told its id. Nothing is waited for.
         if let Some(delta) = self.pending_delta.borrow_mut().take() {
