@@ -337,7 +337,7 @@ chain's `merkle+1` to say, and a plugin asks only its own service.
 | | |
 |---|---|
 | What it submits | ONE transaction of relay's own actions, shown to the user: `checkpoint` (if this chain lacks the checkpoint) and `deliver` with the one message, each claim and proof as evidence for `verify-rly`. Never an action of the service the message is for: the message then waits in the inbox, and taking it is the caller's to arrange |
-| A chain with no channel here | The same transaction begins with `register`, with the proof that the chain's producers descend from its chain id. THAT IS THE DECISION TO TRUST THAT CHAIN'S PRODUCERS, and the user makes it by approving the transaction |
+| A chain with no channel here | The same transaction begins with `register`, with the proof that the chain's producers descend from its chain id. The user is asked first, in the client's own question: "Receiving this message also adds chain <id> to this chain's list of chains it can hear from. It trusts nobody by that." A no is `declined`, and nothing is sent |
 | Already delivered | Answers; nothing is asked of anybody and nothing is sent |
 | `no-provider: …` | No provider of that chain is entered |
 | `not-ready: …` | Not sent, or its checkpoint block is not final yet (the words say which block) |

@@ -105,7 +105,10 @@ interface! {
         /// fetched from the provider of `from_chain`, and this chain
         /// checks them. A first message from a chain this chain has no
         /// channel for also registers it, with the proof that its
-        /// producers descend from its chain id, in the same transaction.
+        /// producers descend from its chain id, in the same transaction,
+        /// after the user was asked in the client's own question (which
+        /// says that the chain is added and that nobody is trusted by
+        /// it); a no is a failure of the kind `declined`.
         /// A message already delivered: answers, and nothing is sent.
         /// The message then waits in the inbox of the service it is for:
         /// taking it is that service's (and the caller's) to do.

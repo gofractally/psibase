@@ -24,7 +24,7 @@ mod other;
 mod query;
 
 use api::{failure, state, ApiHandler, Carried};
-use psibase_client_plugin::{host, table, Error, Result, Table};
+use psibase_client_plugin::{host, kind, table, Error, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 struct Relay;
@@ -188,6 +188,18 @@ impl ApiHandler for Relay {
         }
         tx.evidence(verify, events_claim, events_proof);
         tx.add("deliver", psio::to_pssz(&(channel_id, proven.checkpoint, vec![carried])));
+        // A CARRY THAT ALSO REGISTERS says so, in the client's own
+        // question, before anything is signed.
+        if new {
+            let question = host::Question {
+                title: "Receive from a chain that is new here".to_string(),
+                text: format!("Receiving this message also adds chain {from} to this chain's list of chains it can hear from. It trusts nobody by that."),
+                choices: vec!["Add the chain and receive".to_string(), "Cancel".to_string()],
+            };
+            if host::ask(question).await? != 0 {
+                return Err(Error::of(kind::DECLINED, "the chain was not added, and nothing was received"));
+            }
+        }
         tx.submit().await?;
 
         // WHAT BECAME OF IT. The host says the transaction was applied,

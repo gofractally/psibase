@@ -89,6 +89,10 @@ struct Host {
     /// A service whose inbox fills between the plugin's look and the
     /// transaction: `deliver` then leaves its message out.
     fills_meanwhile: Option<String>,
+    /// The questions the plugin had the client ask: title, text, choices.
+    questions: Vec<(String, String, Vec<String>)>,
+    /// What the user answers: the index of a choice.
+    answer: u32,
     /// Everything else the plugin asked the host for.
     unplayed: Vec<String>,
     /// The app whose page's call is open.
@@ -141,6 +145,8 @@ impl Host {
             asked: Vec::new(),
             submitted: Vec::new(),
             fills_meanwhile: None,
+            questions: Vec::new(),
+            answer: 0,
             unplayed: Vec::new(),
             page: String::new(),
             next: 10,
@@ -352,6 +358,11 @@ impl Host {
                             let body = self.answer_outside(&a.host, &query).into_bytes();
                             (OK, psio::to_pssz(&OutsideResponse { status: 200, content_type: "application/json".into(), body }))
                         }
+                    }
+                    (HOST, "ask") => {
+                        let a: args::ask = psio::from_pssz(&envelope.body).unwrap();
+                        self.questions.push((a.question.title, a.question.text, a.question.choices));
+                        (OK, psio::to_pssz(&self.answer))
                     }
                     (HOST, "submit_with") => {
                         let a: args::submit_with = psio::from_pssz(&envelope.body).unwrap();
@@ -593,6 +604,7 @@ fn carry_delivers_in_relays_own_transaction() {
     assert_eq!(host.carry(&there(), 1), Ok(()));
     assert_eq!(host.methods()[1], vec!["deliver".to_string()]);
     assert_eq!(host.submitted[1].1.len(), 1);
+    assert_eq!(host.questions.len(), 0, "a chain already registered: no question of the plugin's");
     assert_eq!(host.unplayed, Vec::<String>::new());
 }
 
@@ -606,7 +618,18 @@ fn carry_registers_a_chain_with_its_first_message() {
     host.other.messages.insert(0, (message(0, "bridge", b"first"), 128, true));
     host.other.irreversible = 128;
     assert_eq!(host.carried(&there(), &here(), 0).unwrap().state, state::READY);
+    // THE USER IS ASKED FIRST, in the client's own question, and told
+    // what else the transaction does. A no: nothing is submitted.
+    host.answer = 1;
+    assert_eq!(host.carry(&there(), 0).unwrap_err(), "declined: the chain was not added, and nothing was received");
+    assert_eq!((host.submitted.len(), host.channels.len()), (0, 0));
+    let (title, text, choices) = host.questions[0].clone();
+    assert_eq!(title, "Receive from a chain that is new here");
+    assert_eq!(text, format!("Receiving this message also adds chain {} to this chain's list of chains it can hear from. It trusts nobody by that.", there()));
+    assert_eq!(choices, vec!["Add the chain and receive".to_string(), "Cancel".to_string()]);
+    host.answer = 0;
     assert_eq!(host.carry(&there(), 0), Ok(()));
+    assert_eq!(host.questions.len(), 2);
     assert_eq!(host.methods(), vec![vec!["register".to_string(), "checkpoint".to_string(), "deliver".to_string()]]);
     let (actions, evidence) = host.submitted[0].clone();
     assert_eq!(evidence.iter().map(|piece| piece.proof.clone()).collect::<Vec<_>>(), vec![b"a descent proof".to_vec(), b"a checkpoint proof".to_vec(), b"an events proof".to_vec()]);
