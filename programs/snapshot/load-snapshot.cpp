@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <psibase/KvMerkle.hpp>
+#include <psibase/blockStore.hpp>
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/SnapshotThreshold.hpp>
 #include <psibase/serviceEntry.hpp>
@@ -105,6 +106,16 @@ bool compareProducers(const psibase::Producer& lhs, const psibase::Producer& rhs
           std::tie(rhs.name, rhs.auth.service, rhs.auth.rawData);
 };
 
+// A block of the log: the row is the stored form
+// (doc/consensus/block-sections.md, section 11)
+std::optional<psibase::Block> getBlock(psibase::TestChain& chain, BlockNum num)
+{
+   auto row = chain.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+   if (!row)
+      return std::nullopt;
+   return psibase::fromStored(*row);
+}
+
 int verifyHeaders(psibase::TestChain&          chain,
                   psibase::LightValidator&     validator,
                   const std::vector<BlockNum>& blocks,
@@ -120,7 +131,7 @@ int verifyHeaders(psibase::TestChain&          chain,
       // Only process consensus changes up to but not including head.
       if (num >= maxNum)
          break;
-      auto block = chain.kvGet<psibase::Block>(DbId::blockLog, num);
+      auto block = getBlock(chain, num);
       if (!block)
       {
          std::cerr << "Missing block " << num << std::endl;
@@ -187,7 +198,7 @@ int verifyChainId(psibase::ChainHandle         chain,
       }
    }
 
-   auto block = chain.kvGet<psibase::Block>(DbId::blockLog, blocks.front());
+   auto block = getBlock(chain, blocks.front());
    if (!block)
    {
       std::cerr << "Missing block " << blocks.front() << std::endl;
@@ -330,8 +341,15 @@ int read(std::uint32_t          chain,
          // Only insert entries in the block log if they are missing.
          if (raw::kvGet(chain, static_cast<DbId>(db), key.data(), key.size()) == -1)
          {
-            raw::kvPut(chain, static_cast<DbId>(db), key.data(), key.size(), value.data(),
-                       value.size());
+            // The file has the PSSZ of the block; the log has its stored
+            // form.
+            psibase::check(psio::validate_pssz<psibase::Block>(value).ok(),
+                           "blockLog: not a block");
+            auto block = psio::from_pssz<psibase::Block>(psio::trusted{value});
+            psibase::check(block.header.blockNum == num, "wrong key in blockLog");
+            auto row = psibase::toStored(block);
+            raw::kvPut(chain, static_cast<DbId>(db), key.data(), key.size(), row.data(),
+                       row.size());
          }
       }
       else if (db == static_cast<std::uint32_t>(DbId::blockProof))
