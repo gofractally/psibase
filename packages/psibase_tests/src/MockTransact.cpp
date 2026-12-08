@@ -13,6 +13,9 @@ namespace TestService
    {
       static constexpr auto service = SystemService::Transact::service;
       void setConsensus(psibase::ConsensusData consensus);
+      // Makes `service` a verify service with this code (a test of a
+      // change of the auth services needs no more).
+      void setVerify(psibase::AccountNumber service, std::vector<char> code);
    };
    PSIO_REFLECT(MockTransact)
 
@@ -35,6 +38,19 @@ void MockTransact::setConsensus(ConsensusData consensus)
    table.put(*status);
 }
 
+void MockTransact::setVerify(AccountNumber service, std::vector<char> code)
+{
+   auto native   = Native::tablesDirect();
+   auto codeHash = sha256(code.data(), code.size());
+   native.open<CodeByHashTable>().put(CodeByHashRow{
+       .codeHash = codeHash, .vmType = 0, .vmVersion = 0, .code = {code.begin(), code.end()}});
+   native.open<CodeTable>().put(CodeRow{.codeNum   = service,
+                                        .flags     = CodeRow::isVerify,
+                                        .codeHash  = codeHash,
+                                        .vmType    = 0,
+                                        .vmVersion = 0});
+}
+
 extern "C" [[clang::export_name("processTransaction")]] void processTransaction()
 {
    auto top_act                = getCurrentActionView();
@@ -48,6 +64,13 @@ extern "C" [[clang::export_name("processTransaction")]] void processTransaction(
    {
       if (isStartBlock(act))
          continue;
+      if (act.service() == Transact::service && act.method() == MethodNumber{"setVerify"})
+      {
+         auto [service, code] =
+             psio::from_pssz<std::tuple<AccountNumber, std::vector<char>>>(act.rawData());
+         MockTransact{}.setVerify(service, std::move(code));
+         continue;
+      }
       check(act.service() == Producers::service, "wrong service");
       check(act.method() == MethodNumber{"setConsensus"}, "wrong method");
       auto [consensus] = psio::from_pssz<std::tuple<ConsensusData>>(act.rawData());

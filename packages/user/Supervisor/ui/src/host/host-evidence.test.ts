@@ -27,7 +27,12 @@ const chain = (query: string): unknown => {
     if (query.includes("installed("))
         return {
             installed: {
-                edges: [{ node: { owner: "own", accounts: ["bridge", "bridgev", "movedv", "soldv", "verify-sig"] } }, { node: { owner: "mallory", accounts: ["bridge", "evilv"] } }],
+                edges: [
+                    // (A package that only NAMES accounts, the app and another app's verifier among them: it counts for nothing.)
+                    { node: { owner: "own", accounts: ["bridge", "bridgev", "otherv", "zzz"], services: [] } },
+                    { node: { owner: "own", accounts: ["bridge", "bridgev", "movedv", "soldv", "verify-sig"], services: ["bridge", "bridgev", "movedv", "soldv", "verify-sig"] } },
+                    { node: { owner: "mallory", accounts: ["bridge", "evilv"], services: ["bridge", "evilv"] } },
+                ],
                 pageInfo: { hasNextPage: false, endCursor: "" },
             },
         };

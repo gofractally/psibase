@@ -563,6 +563,7 @@ dependencies = [
  "psibase_client_plugin",
  "psio",
  "relay-client-api",
+ "relay-core",
  "serde",
  "serde_json",
  "tokens-client-api",

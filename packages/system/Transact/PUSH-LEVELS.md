@@ -221,13 +221,16 @@ Both nodes. N-numbers are the Rust node agent's.
 
 Nothing for N4 (forks) and nothing for N6 (no stream).
 
-## On a node without the node half
+## The node half
 
-The service is complete on today's node for `none`, `speculative`,
-`trial_failed`, `failed`, `expired`, `final`, and `block` in everything but
-one promise: without the hold (1), a `block` reply can reach the caller a
-moment before a query can read the block, as fact 2 says of every reply from
-`onBlock` today. The test of that promise ("a query sent on receipt of a
-`block` reply reads that block or later"), of `lost` and of `wait_ended` are
-the node's; the service's tests name them as waiting for (1) and (3).
+Both nodes have it. The Rust node and the C++ node hold what a service
+sends during `onBlock` until that block is published as the head (1), answer
+`lost` when another block is published at that number, and answer
+`wait_ended` to a request a service still holds when the node stops (3).
+Neither sends `Psibase-In-Block` (4). So a query sent on receipt of a
+`block` reply reads that block or later on either node; the tests of that
+promise, of `lost` and of `wait_ended` are the nodes' own
+(`rust-node-block-reply`, `rust-node-wait-ended`, `psinode_test_block_reply`,
+`psinode_test_wait_ended`).
+
 `events` waits for (5).

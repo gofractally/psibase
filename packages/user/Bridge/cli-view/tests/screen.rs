@@ -1,9 +1,10 @@
 //! The bridge view without a client: its screen is delivered a size and
 //! keys by hand, its app's plugin is played here (what it holds, what it
 //! answers, and a record of what it was asked), and the frames it sends
-//! are read back as text.
+//! are read back as text: what a person sees, and in which colour.
 
 use bridge_cli_view::__dispatcher as view;
+use bridge_cli_view::link_parts;
 use bridge_client_api::{self as api, api::args, state};
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::rt::testing as client;
@@ -11,6 +12,11 @@ use psibase_client_plugin::term::{Frame, Key};
 use psibase_client_plugin::{Connection, Edge, PageInfo};
 
 const PLUGIN: &str = "bridge";
+
+/// The frame's colour numbers for what the view draws a refusal and a
+/// success in (`term`'s: light red, green).
+const RED: u32 = 10;
+const GREEN: u32 = 3;
 
 fn text(frame: &Frame) -> String {
     let mut rows = vec![vec![' '; frame.cols as usize]; frame.rows as usize];
@@ -24,11 +30,26 @@ fn text(frame: &Frame) -> String {
     rows.into_iter().map(|r| r.into_iter().collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n")
 }
 
+/// The words of the frame drawn in one colour, in reading order.
+fn in_colour(frame: &Frame, colour: u32) -> String {
+    let mut runs: Vec<_> = frame.runs.iter().filter(|run| run.fg == colour).collect();
+    runs.sort_by_key(|run| (run.y, run.x));
+    words(&runs.iter().map(|run| run.text.as_str()).collect::<Vec<_>>().join(" "))
+}
+
 fn here() -> String {
     "aa".repeat(32)
 }
 fn there() -> String {
     "bb".repeat(32)
+}
+
+/// A transfer's body as a link carries it (any text of the alphabet: the
+/// view passes it on and reads nothing of it).
+const BODY: &str = "AD6qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcAAAACAMqaOwAAAADoAwAAAAAAAAAAAAAAOkA-AFjMNI4AAAAAA";
+
+fn link_of(from: &str, seq: u64) -> String {
+    format!("/receive?from={from}&n={seq}&body={BODY}")
 }
 
 /// The plugin, played.
@@ -40,17 +61,25 @@ struct Played {
     waiting: Vec<api::Waiting>,
     deposits: Vec<api::Deposit>,
     holdings: api::Holdings,
-    /// What `send`, `receive` and `take` answer: a refusal, if any.
+    /// What `send`, `take_back`, `receive`, `void`, `take` and `add_link`
+    /// answer: a refusal, if any.
     refuse: Option<String>,
-    /// What `receive` fails with: relay's sentence. None: delivered already.
-    cannot_carry: Option<String>,
-    /// What `add_link` and `transfer` find.
+    /// What `add_link` and `transfer` find for a link.
     found: Option<api::Waiting>,
+    /// The provider kept for each chain (the relay app's plugin keeps
+    /// them; the bridge's passes them on), and what reading one fails with.
+    providers: std::collections::BTreeMap<String, String>,
+    refuse_provider: Option<String>,
     /// (method, its arguments in words), for everything but the reads of a load.
     asked: Vec<(String, String)>,
+    /// How many times everything was read.
+    loads: usize,
     hint: String,
     quit: bool,
     screen: String,
+    red: String,
+    green: String,
+    cursor: Option<(u16, u16)>,
 }
 
 fn connection<T>(rows: Vec<T>) -> Connection<T> {
@@ -59,6 +88,9 @@ fn connection<T>(rows: Vec<T>) -> Connection<T> {
 }
 
 const NOT_SIGNED_IN: &str = "not-signed-in: sign in first";
+const SENT_TEXT: &str = "10.00 CFE is locked here. bob receives 10.00 wrapped CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with.";
+const RECEIVED_TEXT: &str = "Received: 10.00 wrapped #12 is in your balance.";
+const TAKEN_BACK_TEXT: &str = "Taken back: 10.00 CFE is in your balance again.";
 
 impl Played {
     fn serve(&mut self) {
@@ -71,7 +103,13 @@ impl Played {
                 assert!(envelope.to == HOST || envelope.to == PLUGIN, "a view sends to its own app's plugin and to the screen, nothing else: {envelope:?}");
                 if envelope.to == HOST {
                     match envelope.method.as_str() {
-                        "frame" => self.screen = text(&psio::from_pssz::<(Frame,)>(&envelope.body).unwrap().0),
+                        "frame" => {
+                            let frame = psio::from_pssz::<(Frame,)>(&envelope.body).unwrap().0;
+                            self.screen = text(&frame);
+                            self.red = in_colour(&frame, RED);
+                            self.green = in_colour(&frame, GREEN);
+                            self.cursor = frame.cursor;
+                        }
                         "hint" => self.hint = psio::from_pssz::<(String,)>(&envelope.body).unwrap().0,
                         "quit" => self.quit = true,
                         other => panic!("the view asked the client for {other}"),
@@ -88,7 +126,10 @@ impl Played {
         let refused = |text: &str| (ERROR, psio::to_pssz(&text.to_string()));
         let own = |signed_out: bool, body: Vec<u8>| if signed_out { (ERROR, psio::to_pssz(&NOT_SIGNED_IN.to_string())) } else { (OK, body) };
         let (method, body) = match envelope.method.as_str() {
-            "holdings" => (OK, psio::to_pssz(&self.holdings)),
+            "holdings" => {
+                self.loads += 1;
+                (OK, psio::to_pssz(&self.holdings))
+            }
             "sent" => own(self.signed_out, psio::to_pssz(&connection(self.sent.clone()))),
             "waiting" => own(self.signed_out, psio::to_pssz(&connection(self.waiting.clone()))),
             "deposits" => own(self.signed_out, psio::to_pssz(&self.deposits)),
@@ -99,20 +140,45 @@ impl Played {
                     Some(why) => refused(why),
                     None => {
                         let seq = self.sent.len() as u64;
-                        let link = format!("/receive?from={}&n={seq}", here());
                         self.sent.push(progress(seq, state::SENT));
-                        (OK, psio::to_pssz(&api::SendReceipt { id: "f00d".to_string(), block: 12, seq: Some(seq), link, text: "10.00 CFE is locked here. bob receives 10.00 wrapped CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number 0.".to_string() }))
+                        (OK, psio::to_pssz(&api::SendReceipt { id: "f00d".to_string(), block: 12, seq: Some(seq), link: link_of(&here(), seq), text: SENT_TEXT.to_string() }))
+                    }
+                }
+            }
+            "take_back" => {
+                let a: args::take_back = psio::from_pssz(&envelope.body).unwrap();
+                self.asked.push(("take_back".to_string(), format!("{}|{}", a.to_chain, a.seq)));
+                match &self.refuse {
+                    Some(why) => refused(why),
+                    None => {
+                        for row in self.sent.iter_mut().filter(|row| row.to_chain == a.to_chain && row.seq == a.seq) {
+                            row.state = state::TAKEN_BACK.to_string();
+                        }
+                        (OK, psio::to_pssz(&api::Receipt { id: "cafe".to_string(), block: 14, text: TAKEN_BACK_TEXT.to_string() }))
                     }
                 }
             }
             "receive" => {
                 let a: args::receive = psio::from_pssz(&envelope.body).unwrap();
-                self.asked.push(("receive".to_string(), format!("{}|{}", a.from_chain, a.seq)));
-                match &self.cannot_carry {
+                self.asked.push(("receive".to_string(), format!("{}|{}|{}", a.from_chain, a.seq, a.body)));
+                match &self.refuse {
                     Some(why) => refused(why),
                     None => {
                         self.waiting.retain(|row| !(row.from_chain == a.from_chain && row.seq == a.seq));
-                        (OK, psio::to_pssz(&api::Received { text: "Received here. What arrived for you shows under “Received, not yet in your balance”: take it into your balance there.".to_string() }))
+                        (OK, psio::to_pssz(&api::Received { text: RECEIVED_TEXT.to_string(), taken: true }))
+                    }
+                }
+            }
+            "void" => {
+                let a: args::void = psio::from_pssz(&envelope.body).unwrap();
+                self.asked.push(("void".to_string(), format!("{}|{}", a.from_chain, a.seq)));
+                match &self.refuse {
+                    Some(why) => refused(why),
+                    None => {
+                        for row in self.waiting.iter_mut().filter(|row| row.from_chain == a.from_chain && row.seq == a.seq) {
+                            row.state = state::VOIDED.to_string();
+                        }
+                        (OK, Vec::new())
                     }
                 }
             }
@@ -129,11 +195,12 @@ impl Played {
             }
             "add_link" => {
                 let a: args::add_link = psio::from_pssz(&envelope.body).unwrap();
-                self.asked.push(("add_link".to_string(), format!("{}|{}", a.from_chain, a.seq)));
-                match (self.signed_out, &self.found) {
-                    (true, _) => refused(NOT_SIGNED_IN),
-                    (false, None) => refused("a chain is named by its id: 64 hex digits"),
-                    (false, Some(found)) => {
+                self.asked.push(("add_link".to_string(), format!("{}|{}|{}", a.from_chain, a.seq, a.body)));
+                match (self.signed_out, &self.refuse, &self.found) {
+                    (true, _, _) => refused(NOT_SIGNED_IN),
+                    (false, Some(why), _) => refused(why),
+                    (false, None, None) => refused("a chain is named by its id: 64 hex digits"),
+                    (false, None, Some(found)) => {
                         self.waiting.push(found.clone());
                         (OK, psio::to_pssz(found))
                     }
@@ -141,8 +208,30 @@ impl Played {
             }
             "transfer" => {
                 let a: args::transfer = psio::from_pssz(&envelope.body).unwrap();
-                self.asked.push(("transfer".to_string(), format!("{}|{}", a.from_chain, a.seq)));
+                self.asked.push(("transfer".to_string(), format!("{}|{}|{}", a.from_chain, a.seq, a.body)));
                 (OK, psio::to_pssz(self.found.as_ref().unwrap()))
+            }
+            "provider" => {
+                let a: args::provider = psio::from_pssz(&envelope.body).unwrap();
+                self.asked.push(("provider".to_string(), a.chain.clone()));
+                match &self.refuse_provider {
+                    Some(why) => refused(why),
+                    None => (OK, psio::to_pssz(&self.providers.get(&a.chain).cloned().unwrap_or_default())),
+                }
+            }
+            "set_provider" => {
+                let a: args::set_provider = psio::from_pssz(&envelope.body).unwrap();
+                self.asked.push(("set_provider".to_string(), format!("{}|{}", a.chain, a.root)));
+                match &self.refuse {
+                    Some(why) => refused(why),
+                    None => {
+                        match a.root.trim().is_empty() {
+                            true => self.providers.remove(&a.chain),
+                            false => self.providers.insert(a.chain, a.root.trim().to_string()),
+                        };
+                        (OK, Vec::new())
+                    }
+                }
             }
             "forget_link" => {
                 let a: args::forget_link = psio::from_pssz(&envelope.body).unwrap();
@@ -155,13 +244,25 @@ impl Played {
         client::reply(view, envelope.request, method, body);
     }
 
-    /// Opens the view at 120x30.
-    fn open(mut self) -> Played {
+    /// Opens the view at 120x30. ONCE IN A TEST: the view is one for its
+    /// thread, and reads everything only when it is first given a size.
+    fn open(self) -> Played {
+        self.open_at(120, 30)
+    }
+
+    fn open_at(mut self, cols: u16, rows: u16) -> Played {
         client::reset();
         client::login(view, if self.signed_out { "" } else { "bob" }, PLUGIN, &here());
-        client::request(view, HOST, 0, "resize", psio::to_pssz(&(120u16, 30u16)));
+        client::request(view, HOST, 0, "resize", psio::to_pssz(&(cols, rows)));
         self.serve();
         self
+    }
+
+    /// The client's window changed its size.
+    fn resize(&mut self, cols: u16, rows: u16) -> &str {
+        client::request(view, HOST, 0, "resize", psio::to_pssz(&(cols, rows)));
+        self.serve();
+        &self.screen
     }
 
     fn key(&mut self, code: &str) -> &str {
@@ -181,6 +282,20 @@ impl Played {
     fn asked(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.asked)
     }
+
+    /// The row of the screen that has `what`, with its spaces as one.
+    #[track_caller]
+    fn row_with(&self, what: &str) -> String {
+        words(self.screen.lines().find(|line| line.contains(what)).unwrap_or_else(|| panic!("no row has “{what}”:\n{}", self.screen)))
+    }
+
+    /// The row below the one that has `what`.
+    #[track_caller]
+    fn row_below(&self, what: &str) -> String {
+        let mut lines = self.screen.lines().skip_while(|line| !line.contains(what));
+        lines.next().unwrap_or_else(|| panic!("no row has “{what}”:\n{}", self.screen));
+        words(lines.next().unwrap_or_default())
+    }
 }
 
 fn said(method: &str, words: &str) -> (String, String) {
@@ -199,13 +314,27 @@ fn progress(seq: u64, state: &str) -> api::Progress {
         locked: true,
         state: state.to_string(),
         problem: String::new(),
-        link: format!("/receive?from={}&n={seq}", here()),
+        link: link_of(&here(), seq),
+        has_body: true,
     }
 }
 
-/// A transfer the person was given: what they entered, and whether it is here.
+/// A transfer the person was given a link to, with its body: what the
+/// link says, and how far the relay app says it is.
 fn waiting(seq: u64, state: &str) -> api::Waiting {
-    api::Waiting { from_chain: there(), seq, state: state.to_string(), problem: String::new(), kept: true }
+    api::Waiting {
+        from_chain: there(),
+        seq,
+        state: state.to_string(),
+        kept: true,
+        has_body: true,
+        token: 12,
+        token_name: "wrapped #12".to_string(),
+        amount: "10.00".to_string(),
+        units: 1000,
+        receiver: "bob".to_string(),
+        ..Default::default()
+    }
 }
 
 fn deposit() -> api::Deposit {
@@ -222,9 +351,6 @@ fn holdings() -> api::Holdings {
     }
 }
 
-/// Relay's sentence, as its plugin gives it.
-const CANNOT_CARRY: &str = "This page cannot carry a message yet: its proof is on the other chain, which a page cannot ask. The carrier program can: carry https://node.chain-b.example <the address of this network> --as bob --channel c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0 --once";
-
 /// The screen's words with every run of spaces and line breaks as one space.
 fn words(screen: &str) -> String {
     screen.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -234,9 +360,11 @@ fn steps(screen: &str) -> Vec<String> {
     screen.lines().filter(|line| line.trim_start().starts_with('(')).map(words).collect()
 }
 
+// ---- the menu ----
+
 #[test]
 fn it_opens_on_the_menu_when_nothing_arrived_with_received_first() {
-    let mut played = Played { sent: vec![progress(0, state::SENT)], waiting: vec![waiting(0, state::NOT_RECEIVED)], holdings: holdings(), ..Default::default() }.open();
+    let mut played = Played { sent: vec![progress(0, state::SENT)], waiting: vec![waiting(0, state::READY)], holdings: holdings(), ..Default::default() }.open();
     let screen = played.screen.clone();
     let entries: Vec<String> = screen.lines().filter(|line| line.starts_with("  ") && line.chars().nth(3) == Some(' ') && line.chars().nth(2).is_some_and(|c| c.is_ascii_lowercase())).map(words).collect();
     assert_eq!(
@@ -249,44 +377,53 @@ fn it_opens_on_the_menu_when_nothing_arrived_with_received_first() {
         ],
         "{screen}"
     );
-    assert!(played.hint.starts_with("w received and waiting"), "{}", played.hint);
+    assert_eq!(played.hint, "w received and waiting   s send   o on its way   h wrapped and locked   Esc leave");
+    assert!(played.asked().is_empty(), "opening asks only to read");
     played.key("Esc");
     assert!(played.quit);
 }
 
 #[test]
 fn it_opens_on_what_was_received_when_something_is_in_a_deposit() {
-    let mut played = Played { deposits: vec![deposit()], waiting: vec![waiting(3, state::NOT_RECEIVED)], holdings: holdings(), ..Default::default() }.open();
-    let screen = played.screen.clone();
-    assert!(screen.starts_with("Received, not yet in your balance\n▸ 10.00 wrapped #12   Enter take into balance"), "{screen}");
-    assert!(screen.contains("Waiting for you\n  from chain bbbbbbbb…   number 3   Not received here yet."), "the transfers given are below it: {screen}");
-    assert!(played.hint.starts_with("↑↓ a row   Enter take into balance"), "{}", played.hint);
-    // One press takes it: one call of the plugin's `take`.
-    let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), vec![said("take", "12")]);
-    assert!(screen.contains("10.00 wrapped #12 is in your balance."), "{screen}");
-    assert!(screen.contains("Received, not yet in your balance\n  Nothing."), "{screen}");
-    // Esc goes to the menu, where it is the first entry.
-    let screen = played.key("Esc").to_string();
-    assert!(screen.contains("w   Received, not yet in your balance   1 you were given"), "{screen}");
+    let played = Played { deposits: vec![deposit()], waiting: vec![waiting(4, state::READY)], ..Default::default() }.open();
+    assert!(played.screen.starts_with("Received, not yet in your balance"), "{}", played.screen);
+    assert_eq!(played.row_with("Enter take into balance"), "▸ 10.00 wrapped #12 Enter take into balance");
+    assert_eq!(played.hint, "↑↓ a row   Enter take into balance, or receive   v void one that expired   l open a link   p the other chain's provider   f forget   r read again   Esc back");
 }
 
 #[test]
 fn nobody_signed_in_sees_what_is_here_and_is_told_to_sign_in() {
     let mut played = Played { signed_out: true, holdings: holdings(), ..Default::default() }.open();
-    assert!(played.screen.contains("Sign in to send, and to receive what waits for you."), "{}", played.screen);
+    assert!(played.screen.contains("  Sign in to send, and to receive what waits for you."), "{}", played.screen);
+    assert_eq!(played.row_with("  h   "), "h Wrapped tokens here, and what is locked here 2 wrapped tokens");
+    // The wrapped tokens are shown to anybody.
     let screen = played.key("h").to_string();
-    assert!(screen.contains("wrapped #12") && screen.contains("home: chain bbbbbbbb…, token 3"), "{screen}");
+    assert!(screen.contains("wrapped #12") && screen.contains("wrapped TEA"), "{screen}");
 }
 
+// ---- send ----
+
 #[test]
-fn send_is_a_form_and_one_press_and_then_shows_the_transfer_on_its_way() {
+fn send_is_a_form_with_the_days_and_one_press_and_then_shows_the_transfer_on_its_way() {
     let mut played = Played::default().open();
     let screen = played.key("s").to_string();
-    assert!(screen.contains("Send to another chain"), "{screen}");
-    assert!(screen.contains("Proof kept for (days)   7"), "the days are offered, with a number already there: {screen}");
-    assert!(screen.contains("The amount is locked here. The receiver gets the same amount wrapped on the other chain"), "{screen}");
-    assert!(played.hint.starts_with("Tab the next field"), "{}", played.hint);
+    assert_eq!(played.hint, "Tab the next field   Enter send   Esc back");
+    let labels: Vec<&str> = screen.lines().skip(2).take(5).map(str::trim).collect();
+    assert!(labels[0].starts_with("Token") && labels[1].starts_with("Amount") && labels[2].starts_with("To chain") && labels[3].starts_with("To account"), "{screen}");
+    // The days: seven, unless the person says otherwise.
+    assert!(labels[4].starts_with("Can be received for (days)") && labels[4].ends_with('7'), "{screen}");
+    // What the form says of the days, of the link, and of what cannot be checked.
+    let said_below = words(&screen);
+    for sentence in [
+        "Token: its number or its symbol. To chain: that chain's id (64 hex digits).",
+        "The amount is locked here. The receiver gets the same amount wrapped on the other chain, which can be sent back at any time. A wrapped token is sent only to its home chain.",
+        "Check the account on the other chain: this chain cannot see whether it exists there.",
+        "It can be received there for the days you give it (1 to 22). Not received in that time, it can be voided there, and you take it back here.",
+        "Enter sends: one transaction. You get a link: the transfer is received with it. Keep it.",
+    ] {
+        assert!(said_below.contains(sentence), "the form does not say: {sentence}\n{screen}");
+    }
+
     played.keys("cfe");
     played.key("Tab");
     played.keys("10");
@@ -294,197 +431,582 @@ fn send_is_a_form_and_one_press_and_then_shows_the_transfer_on_its_way() {
     played.keys(&there());
     played.key("Tab");
     played.keys("bob");
+    // The days: 7 is there; the person makes it 3.
+    played.key("Tab");
+    played.key("Backspace");
+    played.keys("3");
+    assert!(played.asked().is_empty(), "typing asks nothing");
     let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), vec![said("send", &format!("cfe|10|{}|bob|7", there()))]);
-    // On its way, with the transfer selected: two honest lines, and that it waits for a carrier.
-    assert!(screen.contains("On its way"), "{screen}");
-    assert!(screen.contains("▸ 10.00 CFE to bob on chain bbbbbbbb…   number 0"), "{screen}");
-    assert_eq!(steps(&screen), ["(1) Locked here done", "(2) Received on chain bbbbbbbb… not known here"]);
-    assert!(screen.contains("Sent. It arrives when somebody carries it."), "{screen}");
-    assert!(screen.contains(&format!("/receive?from={}&n=0", here())), "the link is shown from the start: {screen}");
-    assert!(screen.contains("10.00 CFE is locked here. bob receives 10.00 wrapped CFE on chain bbbbbbbb…"), "{screen}");
-    for never in ["ready", "final", "Waiting for the block"] {
-        assert!(!screen.contains(never), "nothing of the other chain is guessed ({never}): {screen}");
-    }
+    assert_eq!(played.asked(), [said("send", &format!("cfe|10|{}|bob|3", there()))]);
+    // It is ON ITS WAY: that screen, the transfer selected, the plugin's words in green.
+    assert!(screen.starts_with("On its way"), "{screen}");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 CFE to bob on chain bbbbbbbb… number 0");
+    assert_eq!(played.green, SENT_TEXT);
+    assert_eq!(played.red, "");
+    assert!(played.hint.starts_with("↑↓ a transfer   t take back one that was not received"), "{}", played.hint);
 }
 
 #[test]
-fn a_refused_send_is_shown_in_the_plugins_words_and_the_form_stays() {
-    let mut played = Played { refuse: Some("a wrapped token can be sent only to its home chain".to_string()), ..Default::default() }.open();
+fn the_days_left_empty_are_seven_and_days_that_are_no_number_are_refused_by_the_form() {
+    let mut played = Played::default().open();
     played.key("s");
-    played.keys("12");
-    let screen = played.key("Enter").to_string();
-    assert!(screen.contains("a wrapped token can be sent only to its home chain"), "{screen}");
-    assert!(screen.contains("Send to another chain") && screen.contains("Token                   12"), "what was typed is still there: {screen}");
-    // The days must be a number: said before the plugin is asked.
-    played.asked();
+    played.keys("cfe");
+    for _ in 0..4 {
+        played.key("Tab");
+    }
+    played.key("Backspace");
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("send", "cfe||||7")], "empty: the seven days");
+    // Not a number: said in red, and the plugin is not asked.
+    played.key("Esc");
+    played.key("s");
     for _ in 0..4 {
         played.key("Tab");
     }
     played.keys("x");
     let screen = played.key("Enter").to_string();
-    assert!(screen.contains("a proof is kept 1 to 30 days"), "{screen}");
+    assert_eq!(played.red, "a transfer is given 1 to 22 days to be received");
     assert!(played.asked().is_empty());
-    // A refusal of the chain, as the plugin hands it on.
+    assert!(screen.starts_with("Send to another chain"), "the form stays: {screen}");
+    // A number the plugin refuses (23) is the plugin's to refuse: it is asked.
     played.key("Backspace");
-    played.refuse = Some("chain: insufficient balance".to_string());
-    assert!(played.key("Enter").contains("  insufficient balance"), "{}", played.screen);
+    played.key("Backspace");
+    played.keys("23");
+    played.refuse = Some("a transfer is given 1 to 22 days to be received".to_string());
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("send", "||||23")]);
+    assert_eq!(played.red, "a transfer is given 1 to 22 days to be received");
 }
 
 #[test]
-fn on_its_way_says_what_this_chain_knows_of_each_transfer() {
-    let mut unknown = progress(2, state::UNKNOWN);
-    unknown.problem = "no such app: relay".to_string();
-    let mut home = progress(3, state::SENT);
-    home.locked = false;
-    home.token_name = "wrapped #12".to_string();
-    let sent = vec![progress(0, state::SENT), progress(1, state::NOT_SENT), unknown, home];
-    let mut played = Played { sent, ..Default::default() }.open();
+fn a_refused_send_is_shown_in_red_in_the_plugins_words_and_the_form_stays() {
+    let mut played = Played { refuse: Some("chain: insufficient balance".to_string()), ..Default::default() }.open();
+    played.key("s");
+    played.keys("cfe");
+    played.key("Tab");
+    played.keys("999999");
+    let screen = played.key("Enter").to_string();
+    assert_eq!(played.asked(), [said("send", "cfe|999999|||7")]);
+    // The service's words, without the kind of failure before them.
+    assert_eq!(played.red, "insufficient balance");
+    assert_eq!(played.green, "");
+    assert!(screen.starts_with("Send to another chain") && screen.contains("999999"), "what was typed is still there: {screen}");
+    // Not signed in (a session that ended): said as what to do.
+    played.refuse = Some(NOT_SIGNED_IN.to_string());
+    played.key("Enter");
+    assert_eq!(played.red, "Sign in to send, and to receive what waits for you.");
+    // A long refusal is shown whole, over as many rows as it needs.
+    let long = "This chain does not accept transfers from that chain: its producers have endorsed no channel for it. And one more sentence so that it is longer than the screen is wide, which it now is.";
+    played.refuse = Some(long.to_string());
+    played.key("Enter");
+    assert_eq!(played.red, long);
+}
+
+// ---- on its way ----
+
+#[test]
+fn on_its_way_says_of_each_transfer_what_this_chain_knows_and_what_can_be_done() {
+    let mut no_link = progress(2, state::CAN_TAKE_BACK);
+    no_link.has_body = false;
+    let mut unknown = progress(5, state::UNKNOWN);
+    unknown.problem = "no provider of that chain is entered".to_string();
+    let mut home = progress(6, state::SENT);
+    (home.locked, home.token_name) = (false, "wrapped #12".to_string());
+    let rows = vec![progress(0, state::SENT), progress(1, state::CAN_TAKE_BACK), no_link, progress(3, state::TAKEN_BACK), progress(4, state::NOT_SENT), unknown, home];
+    let mut played = Played { sent: rows, ..Default::default() }.open();
     let screen = played.key("o").to_string();
-    assert_eq!(steps(&screen), ["(1) Locked here done", "(2) Received on chain bbbbbbbb… not known here"]);
-    assert!(screen.contains("Sent. It arrives when somebody carries it."), "{screen}");
-    let screen = played.key("Down").to_string();
-    assert_eq!(steps(&screen), ["(1) Locked here not known", "(2) Received on chain bbbbbbbb… not known here"]);
-    assert!(screen.contains("The relay app does not know this transfer yet."), "{screen}");
-    let screen = played.key("Down").to_string();
-    assert!(screen.contains("Whether it was sent is asked of the relay app, which could not say: no such app: relay"), "{screen}");
-    assert!(screen.contains(&format!("/receive?from={}&n=2", here())), "the link is shown all the same: {screen}");
-    let screen = played.key("Down").to_string();
-    assert_eq!(steps(&screen)[0], "(1) Wrapped token on its way home from here done");
-    assert!(played.asked().is_empty(), "looking asks nothing but the reads");
-    played.key("Esc");
-    assert!(played.screen.contains("s   Send to another chain"));
-}
-
-#[test]
-fn a_transfer_not_received_shows_only_what_was_entered_and_enter_shows_relays_sentence_and_command() {
-    let mut played = Played { waiting: vec![waiting(0, state::NOT_RECEIVED), waiting(1, state::RECEIVED)], cannot_carry: Some(CANNOT_CARRY.to_string()), ..Default::default() }.open();
-    let screen = played.key("w").to_string();
-    assert!(screen.starts_with("Received, not yet in your balance\n  Nothing."), "{screen}");
-    // The chain and the number the person entered, and whether it is here: no amount, token or receiver.
-    assert!(screen.contains("Waiting for you\n▸ from chain bbbbbbbb…   number 0   Not received here yet.\n  from chain bbbbbbbb…   number 1   Received."), "{screen}");
-    assert!(screen.contains("A page does not carry a transfer yet: its proof is on the other chain, which a page cannot ask."), "{screen}");
-    for never in ["ready", "final", "wrapped", "for bob", "10.00"] {
-        assert!(!screen.contains(never), "nothing of the other chain is shown ({never}): {screen}");
+    assert!(screen.starts_with("On its way"), "{screen}");
+    assert_eq!(screen.lines().filter(|line| line.contains(" to bob on chain bbbbbbbb…   number ")).count(), 7, "a row for each: {screen}");
+    // (the two steps, the sentence, whether the link is shown)
+    let expected: [(&[&str; 2], &str, bool); 7] = [
+        (&["(1) Locked here done", "(2) Received on chain bbbbbbbb… this chain is not told"], "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.", true),
+        (&["(1) Locked here done", "(2) Received on chain bbbbbbbb… not received in time"], "It was not received in time and was voided there. t takes it back into your balance.", false),
+        (&["(1) Locked here done", "(2) Received on chain bbbbbbbb… not received in time"], "It was not received in time and was voided there. To take it back this device needs the transfer's link, which it does not have: the device it was sent from has it.", false),
+        (&["(1) Locked here done", "(2) Received on chain bbbbbbbb… not received in time"], "It was not received in time, and you took it back.", false),
+        (&["(1) Locked here not known", "(2) Received on chain bbbbbbbb… this chain is not told"], "This chain does not show this transfer as sent yet. r reads again.", false),
+        (&["(1) Locked here not known", "(2) Received on chain bbbbbbbb… this chain is not told"], "Whether it was sent could not be read: no provider of that chain is entered", false),
+        (&["(1) Wrapped token on its way home from here done", "(2) Received on chain bbbbbbbb… this chain is not told"], "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.", true),
+    ];
+    for (at, (two, sentence, link)) in expected.into_iter().enumerate() {
+        let screen = played.screen.clone();
+        assert_eq!(played.row_with("▸"), format!("▸ 10.00 {} to bob on chain bbbbbbbb… number {at}", if at == 6 { "wrapped #12" } else { "CFE" }));
+        assert_eq!(steps(&screen), two, "transfer {at}:\n{screen}");
+        // (A sentence is laid out by the screen's width: it may take two rows.)
+        assert!(words(&screen).contains(sentence), "transfer {at}:\n{screen}");
+        // THE LINK is printed only while it can still be received with it.
+        assert_eq!(screen.contains("/receive?from="), link, "transfer {at}:\n{screen}");
+        assert_eq!(words(&screen).contains("Anyone can receive it on that chain with this link, until it expires. Without the link it can be neither received nor taken back: keep it."), link);
+        played.key("Down");
     }
-    // Enter: relay's sentence, word for word, with its command to copy.
-    let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), vec![said("receive", &format!("{}|0", there()))]);
-    let (sentence, command) = CANNOT_CARRY.split_once("The carrier program can: ").unwrap();
-    assert!(words(&screen).contains(&format!("{sentence}The carrier program can:")), "{screen}");
-    // THE COMMAND BY ITSELF, from the first column, with nothing of the
-    // view's in it: where the screen is narrower than the command, the
-    // next row continues at the letter where the row ended.
-    let rows: Vec<&str> = screen.lines().collect();
-    let first = rows.iter().position(|row| row.starts_with("carry https://")).unwrap_or_else(|| panic!("the command starts a row: {screen}"));
-    let shown: String = rows[first..].iter().take_while(|row| !row.is_empty()).copied().collect();
-    assert_eq!(shown.replace(' ', ""), command.replace(' ', ""), "{screen}");
-    assert!(rows[first..].iter().take_while(|row| !row.is_empty()).all(|row| !row.starts_with(' ') || command.contains(row.trim_end())), "no indent of the view's: {screen}");
-    assert!(screen.contains("number 0   Not received here yet."), "it still waits: {screen}");
+    assert!(played.asked().is_empty(), "looking asks nothing but to read");
+    // Nothing sent: said.
+    played.sent.clear();
+    assert!(played.key("r").contains("  Nothing you sent from this device is on its way."));
 }
 
 #[test]
-fn a_transfer_delivered_already_leaves_the_list_and_what_arrived_is_taken_in_one_press() {
-    let mut played = Played { waiting: vec![waiting(1, state::RECEIVED)], ..Default::default() }.open();
-    played.key("w");
-    // Somebody carried it: its amount is in the deposit.
-    played.deposits.push(deposit());
-    let screen = played.key("r").to_string();
-    assert!(screen.contains("▸ 10.00 wrapped #12   Enter take into balance"), "{screen}");
-    // Enter on the transfer: it is here.
+fn the_link_under_on_its_way_can_be_copied_whole_on_a_narrow_screen() {
+    let mut played = Played { sent: vec![progress(0, state::SENT)], ..Default::default() }.open_at(120, 40);
+    played.key("o");
+    for cols in [40u16, 57, 80, 120] {
+        let screen = played.resize(cols, 40).to_string();
+        let link = link_of(&here(), 0);
+        // FROM THE FIRST COLUMN, in rows as wide as the screen, nothing
+        // before and nothing between: the rows joined are the link.
+        let rows: Vec<&str> = screen.lines().skip_while(|line| !line.starts_with("/receive?")).take_while(|line| !line.is_empty()).collect();
+        assert_eq!(rows.concat(), link, "{cols} columns:\n{screen}");
+        assert_eq!(rows.len(), link.len().div_ceil(cols as usize));
+        assert!(rows[..rows.len() - 1].iter().all(|row| row.chars().count() == cols as usize), "every row but the last is as wide as the screen");
+        // And it reads back as what it is.
+        assert_eq!(link_parts(&rows.concat()), Some((here(), 0, BODY.to_string())));
+    }
+}
+
+#[test]
+fn t_takes_back_the_selected_transfer_and_a_refusal_is_shown_in_red() {
+    let mut played = Played { sent: vec![progress(0, state::SENT), progress(1, state::CAN_TAKE_BACK)], ..Default::default() }.open();
+    played.key("o");
     played.key("Down");
-    let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), vec![said("receive", &format!("{}|1", there()))]);
-    assert!(words(&screen).contains("Received here. What arrived for you shows under “Received, not yet in your balance”: take it into your balance there."), "{screen}");
-    assert!(!screen.contains("number 1"), "it no longer waits: {screen}");
-    // The take.
-    let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), vec![said("take", "12")]);
-    assert!(screen.contains("10.00 wrapped #12 is in your balance."), "{screen}");
-    // A take the chain refuses, in its words.
-    played.deposits.push(deposit());
-    played.key("r");
-    played.refuse = Some("chain: the receiver rejects this token".to_string());
-    let screen = played.key("Enter").to_string();
-    assert!(screen.contains("  the receiver rejects this token"), "{screen}");
-    assert!(screen.contains("▸ 10.00 wrapped #12   Enter take into balance"), "it is still in the deposit: {screen}");
+    let screen = played.key("t").to_string();
+    assert_eq!(played.asked(), [said("take_back", &format!("{}|1", there()))]);
+    assert_eq!(played.green, TAKEN_BACK_TEXT);
+    // Read again: it is shown as taken back.
+    assert_eq!(played.row_below("(2) "), "It was not received in time, and you took it back.", "{screen}");
+    // One that cannot be taken back: the plugin's words, in red; it is asked all the same.
+    played.key("Up");
+    let not_yet = "That transfer cannot be taken back yet: it has not been voided on the other chain, or this chain has not been told. Until it expires it can still be received there.";
+    played.refuse = Some(not_yet.to_string());
+    played.key("t");
+    assert_eq!(played.asked(), [said("take_back", &format!("{}|0", there()))]);
+    assert_eq!((played.red.as_str(), played.green.as_str()), (not_yet, ""));
+    // The chain's refusal.
+    played.refuse = Some("chain: the token's issuer has frozen it".to_string());
+    played.key("t");
+    assert_eq!(played.red, "the token's issuer has frozen it");
+}
+
+// ---- received and waiting ----
+
+#[test]
+fn a_waiting_transfer_shows_what_its_link_says_and_how_far_it_is_on_the_row_below() {
+    let state_of = |said: &str| waiting(0, said);
+    let mut unknown = state_of(state::UNKNOWN);
+    unknown.problem = "no provider of that chain is entered: enter one in the Relay app".to_string();
+    let cases: Vec<(api::Waiting, &str)> = vec![
+        (state_of(state::RECEIVED), "Received."),
+        (state_of(state::READY), "Ready: Enter receives it."),
+        (state_of(state::WAITING), "Sent only a moment ago: it can be received shortly."),
+        (state_of(state::EXPIRED), "Expired, not received. v voids it; its sender then takes it back."),
+        (state_of(state::VOIDED), "Voided: it was not received in time. Its sender takes it back."),
+        (state_of(state::LOST), "Expired, and the time to void it has passed."),
+        (state_of(state::NOT_SENT), "That chain knows no such transfer."),
+        (state_of(state::NOT_RECEIVED), "Not received here yet. p enters where that chain is reached, to see more and to receive it."),
+        (unknown, "Not known: no provider of that chain is entered: enter one in the Relay app"),
+    ];
+    let mut played = Played::default().open();
+    played.key("w");
+    for (row, sentence) in cases {
+        played.waiting = vec![row.clone()];
+        let screen = played.key("r").to_string();
+        assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob from chain bbbbbbbb… number 0", "{screen}");
+        assert_eq!(played.row_below("▸"), sentence, "{}:\n{screen}", row.state);
+    }
+    // WHAT THE BRIDGE WOULD REFUSE takes the place of the state.
+    let mut refused = waiting(1, state::READY);
+    refused.refused = "its receiver is not an account here".to_string();
+    // A LINK WITHOUT A BODY says so; a NOTICE is named as one.
+    let bare = api::Waiting { from_chain: there(), seq: 2, state: state::READY.to_string(), kept: true, ..Default::default() };
+    let notice = api::Waiting { from_chain: there(), seq: 3, state: state::READY.to_string(), kept: true, has_body: true, ..Default::default() };
+    played.waiting = vec![refused, bare, notice];
+    let screen = played.key("r").to_string();
+    assert_eq!(played.row_below("number 1"), "The bridge would refuse it: its receiver is not an account here.", "{screen}");
+    assert_eq!(played.row_with("number 2"), "from chain bbbbbbbb… number 2");
+    assert_eq!(played.row_below("number 2"), "This link is incomplete: it does not say what the transfer is, so it cannot be received from here.");
+    assert_eq!(played.row_with("number 3"), "from chain bbbbbbbb… number 3");
+    assert_eq!(played.row_below("number 3"), "Not a transfer: that chain's word that a transfer sent from here was not received in time.");
+    assert!(words(&screen).contains("Enter receives one, in two steps: it is received here, then taken into your balance."), "{screen}");
+    // Nothing: said, with how one is opened.
+    played.waiting.clear();
+    let screen = played.key("r").to_string();
+    assert!(screen.contains("  Nothing.") && screen.contains("  No transfer you were given is waiting. l opens one by its link."), "{screen}");
 }
 
 #[test]
-fn a_transfer_is_opened_by_its_link_and_forgotten() {
-    let mut played = Played { found: Some(waiting(5, state::NOT_RECEIVED)), ..Default::default() }.open();
+fn enter_takes_what_arrived_or_receives_with_the_kept_link_and_v_voids_and_f_forgets() {
+    let mut played = Played { deposits: vec![deposit()], waiting: vec![waiting(4, state::READY), waiting(5, state::EXPIRED), waiting(6, state::READY)], ..Default::default() }.open();
+    // (It opened here: something arrived.) The deposit first: Enter takes it.
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", "12")]);
+    assert_eq!(played.green, "10.00 wrapped #12 is in your balance.");
+    assert!(played.screen.contains("  Nothing."), "{}", played.screen);
+    // THE TRANSFER: Enter receives it, by its chain and number, WITH NO
+    // BODY: the plugin has the link's.
+    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob from chain bbbbbbbb… number 4");
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("receive", &format!("{}|4|", there()))]);
+    assert_eq!((played.green.as_str(), played.red.as_str()), (RECEIVED_TEXT, ""));
+    assert!(!played.screen.contains("…   number 4"), "it is off the list: {}", played.screen);
+    // v VOIDS the expired one: the plugin is asked, with the chain and the number.
+    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob from chain bbbbbbbb… number 5");
+    played.key("v");
+    assert_eq!(played.asked(), [said("void", &format!("{}|5", there()))]);
+    assert_eq!(played.green, "Voided. Chain bbbbbbbb… is sent a notice, and the sender takes the transfer back there once the notice is received.");
+    assert_eq!(played.row_below("number 5"), "Voided: it was not received in time. Its sender takes it back.");
+    // f FORGETS the next.
+    played.key("Down");
+    played.key("f");
+    assert_eq!(played.asked(), [said("forget_link", &format!("{}|6", there()))]);
+    assert_eq!(played.green, "Transfer number 6 from chain bbbbbbbb… is no longer shown here. It can still be received by its link.");
+    assert!(!played.screen.contains("…   number 6"), "its row is gone: {}", played.screen);
+}
+
+#[test]
+fn a_refusal_of_a_receive_a_void_or_a_take_is_shown_in_red_in_its_own_words() {
+    let mut played = Played { deposits: vec![deposit()], waiting: vec![waiting(4, state::READY)], ..Default::default() }.open();
+    played.refuse = Some("chain: the receiver rejects this token".to_string());
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("take", "12")]);
+    assert_eq!(played.red, "the receiver rejects this token");
+    played.key("Down");
+    for (sentence, shown) in [
+        ("This link is not that transfer's: it may be the link of another transfer.", "This link is not that transfer's: it may be the link of another transfer."),
+        ("no-provider: no provider of chain bbbbbbbb is entered: enter the host of a network that runs it", "no-provider: no provider of chain bbbbbbbb is entered: enter the host of a network that runs it"),
+        ("The bridge would refuse it: the token's issuer has frozen it.", "The bridge would refuse it: the token's issuer has frozen it."),
+        ("declined: you did not approve the transaction", "you did not approve the transaction"),
+    ] {
+        played.refuse = Some(sentence.to_string());
+        played.key("Enter");
+        assert_eq!(played.asked(), [said("receive", &format!("{}|4|", there()))]);
+        assert_eq!((played.red.as_str(), played.green.as_str()), (shown, ""));
+        assert!(played.screen.contains("number 4"), "it still waits");
+    }
+    played.refuse = Some("the message has not expired: the service it is for can still accept it".to_string());
+    played.key("v");
+    assert_eq!(played.asked(), [said("void", &format!("{}|4", there()))]);
+    assert_eq!(played.red, "the message has not expired: the service it is for can still accept it");
+}
+
+// ---- a link ----
+
+#[test]
+fn a_link_gives_the_chain_the_number_and_the_body() {
+    let parts = Some((here(), 7, BODY.to_string()));
+    // A full URL, as the sender's page shows it; the bare path; the query alone.
+    assert_eq!(link_parts(&format!("https://bridge.chain-b.example/receive?from={}&n=7&body={BODY}", here())), parts);
+    assert_eq!(link_parts(&format!("/receive?from={}&n=7&body={BODY}", here())), parts);
+    assert_eq!(link_parts(&format!("from={}&n=7&body={BODY}", here())), parts);
+    // Copied with a space or a line end around it; its parts in another order.
+    assert_eq!(link_parts(&format!("  /receive?from={}&n=7&body={BODY}\n", here())), parts);
+    assert_eq!(link_parts(&format!("/receive?body={BODY}&n=7&from={}", here())), parts);
+    // WITHOUT A BODY: the chain and the number, and no body.
+    assert_eq!(link_parts(&format!("/receive?from={}&n=7", here())), Some((here(), 7, String::new())));
+    assert_eq!(link_parts(&format!("/receive?from={}&n=7&body=", here())), Some((here(), 7, String::new())));
+    // NOT A LINK: no number; a number that is none; no chain; nothing of it.
+    assert_eq!(link_parts(&format!("/receive?from={}&body={BODY}", here())), None);
+    assert_eq!(link_parts(&format!("/receive?from={}&n=seven&body={BODY}", here())), None);
+    assert_eq!(link_parts(&format!("/receive?n=7&body={BODY}")), None);
+    assert_eq!(link_parts("the link bob sent me"), None);
+    assert_eq!(link_parts(""), None);
+    // (What the chain's id must be is the plugin's to say: the view passes on what is there.)
+    assert_eq!(link_parts("/receive?from=bbbb&n=1"), Some(("bbbb".to_string(), 1, String::new())));
+}
+
+#[test]
+fn l_opens_one_field_for_a_pasted_link_and_the_transfer_is_kept_and_selected() {
+    let mut played = Played { waiting: vec![waiting(0, state::READY)], found: Some(waiting(9, state::READY)), ..Default::default() }.open();
     played.key("w");
     let screen = played.key("l").to_string();
-    assert!(screen.contains("Open a transfer by its link") && screen.contains("From chain") && screen.contains("Number"), "{screen}");
-    played.keys(&there());
-    played.key("Tab");
-    played.keys("x");
-    assert!(played.key("Enter").contains("a transfer's number is digits"), "{}", played.screen);
-    played.key("Backspace");
-    played.keys("5");
-    let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), vec![said("add_link", &format!("{}|5", there()))]);
-    assert!(screen.contains("▸ from chain bbbbbbbb…   number 5   Not received here yet."), "{screen}");
-    let screen = played.key("f").to_string();
-    assert_eq!(played.asked(), vec![said("forget_link", &format!("{}|5", there()))]);
-    assert!(screen.contains("Transfer number 5 from chain bbbbbbbb… is no longer shown here. It can still be received by its link."), "{screen}");
-
-    // What is not a chain's id: the plugin's words.
-    played.found = None;
-    played.key("l");
-    played.keys("bbbb");
-    played.key("Tab");
-    played.keys("9");
-    assert!(played.key("Enter").contains("a chain is named by its id: 64 hex digits"), "{}", played.screen);
+    assert_eq!(played.hint, "paste the link the sender gave you   Enter open   Esc cancel");
+    // ONE FIELD.
+    assert!(screen.contains("Open a transfer by its link"), "{screen}");
+    assert_eq!(screen.lines().filter(|line| line.starts_with("  Link   ")).count() + screen.lines().filter(|line| *line == "  Link").count(), 1, "{screen}");
+    let link = format!("https://bridge.chain-b.example/receive?from={}&n=9&body={BODY}", there());
+    let screen = played.keys(&link).to_string();
+    assert!(words(&screen).contains(&format!("Link {}", &link[..60])), "what is pasted is shown: {screen}");
+    assert!(played.asked().is_empty());
+    played.key("Enter");
+    // KEPT: the plugin is given the three parts, the body as the link has it.
+    assert_eq!(played.asked(), [said("add_link", &format!("{}|9|{BODY}", there()))]);
+    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob from chain bbbbbbbb… number 9", "the new one is selected:\n{}", played.screen);
+    assert!(!played.screen.contains("Open a transfer by its link"));
+    assert_eq!((played.red.as_str(), played.green.as_str()), ("", ""));
+    assert!(played.hint.starts_with("↑↓ a row"), "{}", played.hint);
+    // Enter now receives it.
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("receive", &format!("{}|9|", there()))]);
 }
 
 #[test]
-fn a_link_is_shown_to_somebody_who_is_not_signed_in() {
-    let mut found = waiting(5, state::RECEIVED);
-    found.kept = false;
-    let mut played = Played { signed_out: true, found: Some(found), ..Default::default() }.open();
+fn a_paste_arrives_a_key_a_character_and_its_line_end_opens_the_link() {
+    // HOW A PASTE REACHES A VIEW: clpsi reads the terminal a key at a time
+    // (it asks for no bracketed paste), and the web terminal turns pasted
+    // text into one key a character, a line's end into Enter
+    // (packages/user/Cli/ui/src/keys.ts, `keysOfText`). So a pasted link
+    // is typed into the field, and one copied with its line end opens.
+    let mut played = Played { found: Some(waiting(9, state::READY)), ..Default::default() }.open();
     played.key("w");
     played.key("l");
-    played.keys(&there());
-    played.key("Tab");
-    played.keys("5");
-    let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), vec![said("add_link", &format!("{}|5", there())), said("transfer", &format!("{}|5", there()))]);
-    assert!(screen.contains("from chain bbbbbbbb…   number 5   Received."), "{screen}");
-    assert!(screen.contains("Sign in to keep it in this list."), "{screen}");
+    let link = format!("  https://bridge.chain-b.example/receive?from={}&n=9&body={BODY}", there());
+    played.keys(&link);
+    assert!(played.asked().is_empty());
+    // (The line end of the paste.)
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("add_link", &format!("{}|9|{BODY}", there()))]);
+    assert!(!played.screen.contains("Open a transfer by its link"));
+    assert_eq!(played.red, "");
 }
+
+#[test]
+fn what_is_not_a_link_or_names_no_chain_is_said_in_red_and_the_field_stays() {
+    let mut played = Played { ..Default::default() }.open();
+    played.key("w");
+    played.key("l");
+    played.keys("the link bob sent me");
+    let screen = played.key("Enter").to_string();
+    assert_eq!(played.red, "that is not a transfer's link: it has the sending chain (from=), the number (n=) and the body (body=)");
+    assert!(played.asked().is_empty(), "the plugin is not asked");
+    assert!(screen.contains("  Link   the link bob sent me"), "what was typed is still there: {screen}");
+    // A link whose chain is no chain's id: the plugin's refusal, in its words.
+    for _ in 0.."the link bob sent me".len() {
+        played.key("Backspace");
+    }
+    played.keys("/receive?from=bbbb&n=1");
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("add_link", "bbbb|1|")]);
+    assert_eq!(played.red, "a chain is named by its id: 64 hex digits");
+    // The most that are kept.
+    played.refuse = Some("100 transfers are kept here, and that is the most: receive or forget one first".to_string());
+    played.key("Enter");
+    assert_eq!(played.red, "100 transfers are kept here, and that is the most: receive or forget one first");
+    // Esc: back to the list, and nothing was kept.
+    let screen = played.key("Esc").to_string();
+    assert!(!screen.contains("Open a transfer by its link") && screen.contains("No transfer you were given is waiting."), "{screen}");
+}
+
+#[test]
+fn a_link_opened_with_nobody_signed_in_is_shown_and_not_kept() {
+    let mut played = Played { signed_out: true, found: Some(api::Waiting { kept: false, ..waiting(9, state::READY) }), ..Default::default() }.open();
+    played.key("w");
+    played.key("l");
+    played.keys(&link_of(&there(), 9));
+    let screen = played.key("Enter").to_string();
+    // The plugin refuses to keep it for nobody, and is asked to show it.
+    assert_eq!(played.asked(), [said("add_link", &format!("{}|9|{BODY}", there())), said("transfer", &format!("{}|9|{BODY}", there()))]);
+    assert_eq!(played.row_with("number 9"), "▸ 10.00 wrapped #12 for bob from chain bbbbbbbb… number 9", "{screen}");
+    assert_eq!(played.row_below("number 9"), "Ready: Enter receives it.");
+    assert_eq!(played.green, "Sign in to keep it in this list, and to receive it.");
+    // f takes it off the screen: nothing was kept, so the plugin is not asked.
+    played.key("f");
+    assert!(played.asked().is_empty());
+    assert!(!played.screen.contains("number 9"), "{}", played.screen);
+}
+
+// ---- the provider of the other chain ----
+
+/// The rows a person would find cut at 80 columns: as wide as the
+/// screen, with words in them (the link's rows have none).
+fn cut_at_eighty(screen: &str) -> Vec<&str> {
+    screen.lines().filter(|line| line.trim_end().chars().count() >= 80 && line.trim_end().contains(' ')).collect()
+}
+
+#[test]
+fn p_opens_one_field_with_the_provider_kept_and_enter_keeps_what_is_typed() {
+    let mut played = Played { deposits: vec![deposit()], waiting: vec![waiting(4, state::NOT_RECEIVED)], ..Default::default() }.open_at(80, 40);
+    played.providers.insert(there(), "old.example".to_string());
+    // NO LINK ROW IS SELECTED (the deposit is): p does nothing.
+    let before = played.screen.clone();
+    played.key("p");
+    assert!(played.asked().is_empty());
+    assert_eq!(played.screen, before);
+
+    // ON A TRANSFER'S ROW: the plugin is asked what is kept for ITS chain,
+    // and one field opens with it, to be changed.
+    played.key("Down");
+    let screen = played.key("p").to_string();
+    assert_eq!(played.asked(), [said("provider", &there())]);
+    assert_eq!(played.hint, "type the root host of a network that runs that chain (example.org:8443)   Enter keep   Esc cancel");
+    assert!(screen.contains("\nThe provider of chain bbbbbbbb…\n"), "{screen}");
+    assert!(words(&screen).contains("To receive a transfer, this chain is shown that the other chain really sent it. That is fetched from a network that runs the other chain: type its address, as in example.org:8443. Before it is first used, two of its hosts (relay. and merkle. before that address) must be on your list of outside hosts for the bridge."), "{screen}");
+    assert_eq!(screen.lines().filter(|line| line.starts_with("  Root host")).collect::<Vec<_>>(), ["  Root host   old.example"]);
+    // The cursor is after what is kept, and nothing is cut at 80 columns.
+    let row = screen.lines().position(|line| line.starts_with("  Root host")).unwrap();
+    assert_eq!(played.cursor, Some(("  Root host   old.example".len() as u16, row as u16)));
+    assert_eq!(cut_at_eighty(&screen), Vec::<&str>::new(), "{screen}");
+    // The list is still above it.
+    assert!(screen.contains("Waiting for you") && screen.contains("number 4"), "{screen}");
+
+    // TYPED OVER, AND ENTER: the plugin is given the chain and the root.
+    for _ in 0.."old.example".len() {
+        played.key("Backspace");
+    }
+    played.keys("chain-b.example:8443");
+    assert!(played.screen.contains("  Root host   chain-b.example:8443"));
+    assert!(played.asked().is_empty(), "typing asks nothing");
+    let screen = played.key("Enter").to_string();
+    assert_eq!(played.asked(), [said("set_provider", &format!("{}|chain-b.example:8443", there()))]);
+    assert_eq!((played.green.as_str(), played.red.as_str()), ("Kept: chain bbbbbbbb… is reached through chain-b.example:8443.", ""));
+    assert!(!screen.contains("Root host") && !screen.contains("The provider of chain"), "the field is closed: {screen}");
+    assert!(played.hint.starts_with("↑↓ a row"), "{}", played.hint);
+    assert_eq!(played.loads, 2, "and everything is read again: what could not be said of the transfer may be known now");
+
+    // AGAIN: what was kept is there. EMPTIED, AND ENTER: none is kept.
+    played.key("Down");
+    assert!(played.key("p").contains("  Root host   chain-b.example:8443"));
+    for _ in 0.."chain-b.example:8443".len() {
+        played.key("Backspace");
+    }
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("provider", &there()), said("set_provider", &format!("{}|", there()))]);
+    assert_eq!(played.green, "No provider is kept for chain bbbbbbbb… now.");
+    assert!(played.providers.is_empty());
+}
+
+#[test]
+fn esc_leaves_the_provider_as_it_was_and_a_refusal_is_shown_in_red_with_the_field_open() {
+    let mut played = Played { waiting: vec![waiting(4, state::NOT_RECEIVED)], ..Default::default() }.open_at(80, 40);
+    played.key("w");
+    // Nothing is kept: the field opens empty.
+    let screen = played.key("p").to_string();
+    assert_eq!(screen.lines().filter(|line| line.starts_with("  Root host")).collect::<Vec<_>>(), ["  Root host"]);
+    // ESC: nothing is kept, and only the read was asked.
+    played.keys("chain-b.example");
+    let screen = played.key("Esc").to_string();
+    assert_eq!(played.asked(), [said("provider", &there())]);
+    assert!(!screen.contains("Root host") && played.providers.is_empty(), "{screen}");
+    assert!(played.hint.starts_with("↑↓ a row"), "{}", played.hint);
+
+    // A REFUSAL OF WHAT WAS TYPED: in red, in its own words; the field
+    // stays open with what was typed.
+    played.key("p");
+    played.keys("not a host");
+    played.refuse = Some("that is not a host: give the root host of a network that runs that chain".to_string());
+    let screen = played.key("Enter").to_string();
+    assert_eq!(played.asked(), [said("provider", &there()), said("set_provider", &format!("{}|not a host", there()))]);
+    assert_eq!((played.red.as_str(), played.green.as_str()), ("that is not a host: give the root host of a network that runs that chain", ""));
+    assert!(screen.contains("  Root host   not a host") && screen.contains("The provider of chain bbbbbbbb…"), "{screen}");
+    assert_eq!(cut_at_eighty(&screen), Vec::<&str>::new(), "{screen}");
+    assert_eq!(played.hint, "type the root host of a network that runs that chain (example.org:8443)   Enter keep   Esc cancel");
+    // Not signed in (a session that ended): said as what to do.
+    played.refuse = Some(NOT_SIGNED_IN.to_string());
+    played.key("Enter");
+    assert_eq!(played.red, "Sign in to send, and to receive what waits for you.");
+    // Corrected: kept. (Spaces around what was typed are not part of it.)
+    played.refuse = None;
+    for _ in 0.."not a host".len() {
+        played.key("Backspace");
+    }
+    played.keys(" chain-b.example ");
+    played.key("Enter");
+    assert_eq!(played.asked().last(), Some(&said("set_provider", &format!("{}| chain-b.example ", there()))));
+    assert_eq!(played.green, "Kept: chain bbbbbbbb… is reached through chain-b.example.");
+
+    // WHAT IS KEPT CANNOT BE READ (the relay app is not there): said in
+    // red, and no field opens.
+    played.refuse_provider = Some("no such app: relay".to_string());
+    let screen = played.key("p").to_string();
+    assert_eq!(played.red, "no such app: relay");
+    assert!(!screen.contains("Root host"), "{screen}");
+    // And with no transfer in the list, p does nothing at all.
+    played.waiting.clear();
+    played.key("r");
+    played.asked();
+    played.key("p");
+    assert!(played.asked().is_empty());
+}
+
+// ---- wrapped and locked ----
 
 #[test]
 fn wrapped_tokens_and_what_is_locked_are_shown_and_a_wrapped_token_is_sent_back_from_there() {
     let mut played = Played { holdings: holdings(), ..Default::default() }.open();
     let screen = played.key("h").to_string();
-    assert!(screen.contains("Wrapped tokens here"), "{screen}");
-    let lines: Vec<String> = screen.lines().map(words).collect();
-    assert!(lines.contains(&"▸ wrapped #12 home: chain bbbbbbbb…, token 3 b send back".to_string()), "{screen}");
-    assert!(lines.contains(&"wrapped TEA home: chain cccccccc…, token 1 b send back".to_string()), "{screen}");
-    assert!(screen.contains("Locked here for other chains"), "{screen}");
-    assert!(lines.contains(&"CFE chain bbbbbbbb… 1240.00".to_string()), "{screen}");
-    // Send back: the form, with the token and its home chain filled in.
+    assert!(screen.starts_with("Wrapped tokens here"), "{screen}");
+    assert_eq!(played.row_with("▸"), "▸ wrapped #12 home: chain bbbbbbbb…, token 3 b send back");
+    assert_eq!(played.row_with("wrapped TEA"), "wrapped TEA home: chain cccccccc…, token 1 b send back");
+    assert_eq!(played.row_below("Locked here for other chains"), "CFE chain bbbbbbbb… 1240.00");
+    assert_eq!(played.hint, "↑↓ a wrapped token   b send it back   r read again   Esc back");
+    // b: the send form, with the token and its home chain filled in, the amount to type.
     played.key("Down");
     let screen = played.key("b").to_string();
-    assert!(screen.contains("Send to another chain"), "{screen}");
-    assert!(screen.contains("Token                   8"), "{screen}");
-    assert!(screen.contains(&format!("To chain                {}", "cc".repeat(32))), "{screen}");
-    played.keys("2");
-    played.key("Tab");
-    played.key("Tab");
-    played.keys("carol");
-    played.key("Enter");
-    assert_eq!(played.asked(), vec![said("send", &format!("8|2|{}|carol|7", "cc".repeat(32)))]);
+    assert!(screen.starts_with("Send to another chain"), "{screen}");
+    assert_eq!(played.row_with("  Token"), "Token 8");
+    assert_eq!(played.row_with("  To chain"), format!("To chain {}", "cc".repeat(32)));
+    played.keys("4");
+    assert_eq!(played.row_with("  Amount"), "Amount 4");
+    assert!(played.asked().is_empty());
+    // Nothing here: said.
+    played.holdings = api::Holdings::default();
+    played.key("Esc");
+    played.key("h");
+    let screen = played.key("r").to_string();
+    assert!(screen.contains("  None: no token of another chain has arrived here.") && screen.contains("  Nothing you sent from this device is locked here."), "{screen}");
 }
 
+// ---- reading again ----
+
 #[test]
-fn the_view_reads_again_when_the_plugin_says_something_changed() {
+fn the_view_reads_again_when_the_plugin_says_something_changed_and_on_r() {
     let mut played = Played::default().open();
     played.key("w");
-    assert!(played.screen.contains("No transfer you were given is waiting."), "{}", played.screen);
+    assert_eq!(played.loads, 1);
     played.deposits.push(deposit());
     client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
     played.serve();
-    assert!(played.screen.contains("▸ 10.00 wrapped #12   Enter take into balance"), "{}", played.screen);
+    assert_eq!(played.loads, 2);
+    assert!(played.screen.contains("10.00 wrapped #12   Enter take into balance"), "{}", played.screen);
+    played.waiting.push(waiting(3, state::READY));
+    played.key("r");
+    assert_eq!(played.loads, 3);
+    assert!(played.screen.contains("number 3"), "{}", played.screen);
+}
+
+// ---- what a person can read ----
+
+#[test]
+fn the_days_field_is_set_apart_from_its_label_and_the_cursor_is_in_it() {
+    let mut played = Played::default().open();
+    let screen = played.key("s").to_string();
+    let row = screen.lines().position(|line| line.contains("Can be received for (days)")).expect("the days' row");
+    let line = screen.lines().nth(row).unwrap();
+    // A space between the label and what is typed, as every other field has.
+    assert!(line.contains("Can be received for (days) "), "the label runs into the field: “{line}”");
+    // In the days' field, the cursor is after what is typed.
+    for _ in 0..4 {
+        played.key("Tab");
+    }
+    assert_eq!(played.cursor, Some((line.chars().count() as u16, row as u16)), "“{line}”");
+}
+
+#[test]
+fn no_line_of_any_screen_is_cut_off_at_eighty_columns() {
+    // An ordinary terminal, 80 wide. A line that fills all 80 columns may
+    // have been cut: none does but the link's rows (no space in them), which are meant to
+    // (the link is laid out to the screen's width, to be copied whole).
+    // A row of data (an amount, a token, a chain, a number) is short of 80
+    // with the data here; the view's own sentences are laid out by width.
+    let mut too_long = Vec::new();
+    let mut played = Played { sent: vec![progress(1, state::CAN_TAKE_BACK), progress(0, state::SENT)], waiting: vec![waiting(0, state::EXPIRED)], deposits: vec![deposit()], holdings: holdings(), ..Default::default() }.open_at(80, 60);
+    // (It opened on what was received: back to the menu first.)
+    played.key("Esc");
+    for key in ["", "s", "o", "w", "h"] {
+        if !key.is_empty() {
+            played.key(key);
+        }
+        for selected in 0..2 {
+            for line in played.screen.lines().filter(|line| line.trim_end().chars().count() >= 80 && line.trim_end().contains(' ')) {
+                too_long.push(format!("[{key}] {} columns: {line}", line.chars().count()));
+            }
+            // The next row of the screen, where it has rows (the form has fields).
+            if selected == 0 && key != "" {
+                played.key("Down");
+            }
+        }
+        if !key.is_empty() {
+            played.key("Esc");
+        }
+    }
+    assert!(!played.quit);
+    too_long.sort();
+    too_long.dedup();
+    assert!(too_long.is_empty(), "cut off at 80 columns:\n{}", too_long.join("\n"));
 }

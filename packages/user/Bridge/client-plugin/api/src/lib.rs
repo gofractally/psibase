@@ -4,29 +4,35 @@
 //!
 //! A token lives on its home chain. Sent to another chain it is LOCKED
 //! here and the receiver gets a WRAPPED token there. A transfer is then ON
-//! ITS WAY until somebody, anybody, carries it to the other chain, where
-//! it arrives in what the bridge holds for its receiver: RECEIVED, NOT YET
-//! IN THE BALANCE, until the receiver takes it.
+//! ITS WAY until somebody, anybody, receives it on the other chain, where
+//! it arrives in what the bridge holds for its receiver. Not received in
+//! the days its sender gave it, it EXPIRES; anybody can then have it
+//! VOIDED there, and its sender TAKES IT BACK here.
 //!
-//! - `send`: one transaction on this chain.
-//! - `sent`, `status`: the transfers the user sent from this device, and
-//!   whether this chain has sent them.
-//! - `deposits`, `take`: what arrived and is not yet in the balance, and
-//!   taking it: one transaction.
+//! THE BODY. A transfer is a record the chains prove and a BODY: the
+//! token, the amount, the receiver, the sender. The chains prove only the
+//! body's hash. Whoever receives a transfer, or takes one back, brings
+//! its body. The sender's device keeps it, the link the sender hands on
+//! carries it, and the sending chain's history has it until a node
+//! prunes it.
+//!
+//! - `send`: one transaction on this chain. Answers the link.
+//! - `sent`, `status`: the transfers the user sent from this device, how
+//!   far each is, and whether it can be taken back.
+//! - `take_back`: a voided transfer, back into the balance: one
+//!   transaction.
 //! - `transfer`, `add_link`, `waiting`: a transfer from another chain,
-//!   named by that chain and its number (what a link carries), and the
-//!   ones the user was given: whether it was received here, and no more.
-//! - `receive`: asks the relay app to carry one here.
+//!   named by that chain, its number and its body (what a link carries).
+//! - `receive`: ONE PRESS, TWO TRANSACTIONS: the bridge's `receive` with
+//!   the proof the relay app's plugin attaches; then, for one's own, out
+//!   of the deposit into the balance.
+//! - `void`: asks the relay app to void an expired transfer here.
+//! - `deposits`, `take`: what arrived and is not yet in the balance.
 //! - `holdings`: the wrapped tokens here, and what is locked here.
 //!
-//! WHAT A PAGE CANNOT KNOW is anything of the other chain: a plugin asks
-//! its own chain only. So of a transfer from another chain it knows the
-//! chain and the number the person entered, and whether it was received
-//! here; not its amount, its token or its receiver, which are in a
-//! message on the other chain. And a page does not carry a transfer: its
-//! proof is on the other chain. The carrier program does; what it
-//! delivered shows in `deposits`. All of this is asked of the relay app's
-//! plugin (`relay-client-api`, the interface `relay.carrier`).
+//! The proof of a transfer is on the sending chain. The relay app's
+//! plugin (`relay-client-api`, the interface `relay.carrier`) fetches it
+//! through a provider of that chain the user entered there.
 //!
 //! A chain is named by its id: 64 hex digits.
 
@@ -39,23 +45,24 @@ pub const SERVICE: &str = "bridge";
 /// (`{bridge, account, 16}`).
 pub const KIND_DEPOSIT: u8 = 16;
 
-/// How long the sending chain keeps a transfer's proof, where the user
-/// says nothing: days.
+/// How long a transfer can be received, where the user says nothing:
+/// days. And the most.
 pub const DEFAULT_DAYS: u16 = 7;
+pub const MAX_DAYS: u16 = 22;
 /// The most links one account keeps on a device.
 pub const MAX_LINKS: usize = 100;
 
 /// How far a transfer is ([`Progress::state`], [`Waiting::state`]): the
-/// relay app's words for what one chain can tell, and one of this app's.
+/// relay app's words for what a chain can tell, and this app's own.
 pub mod state {
-    /// The sending chain, asked, knows no such transfer / has sent it
-    /// (whether it was received is not known there).
-    pub use relay_client_api::state::{NOT_SENT, SENT};
-    /// The receiving chain, asked, has not been given it (it may not have
-    /// been sent, or not carried yet) / has received it.
-    pub use relay_client_api::state::{NOT_RECEIVED, RECEIVED};
+    pub use relay_client_api::state::{EXPIRED, LOST, NOT_RECEIVED, NOT_SENT, READY, RECEIVED, SENT, VOIDED, WAITING};
+    /// A transfer sent from here was voided where it was for, and this
+    /// chain has been told: its sender can take it back.
+    pub const CAN_TAKE_BACK: &str = "can-take-back";
+    /// It was taken back.
+    pub const TAKEN_BACK: &str = "taken-back";
     /// The relay app could not be asked, or could not say (`problem`
-    /// says why: no channel for that chain here, say).
+    /// says why: no provider of that chain entered, say).
     pub const UNKNOWN: &str = "unknown";
 }
 
@@ -70,7 +77,8 @@ pub struct SendReceipt {
     /// yet (`sent` shows it once it can).
     pub seq: Option<u64>,
     /// What the receiving chain's bridge is opened with:
-    /// `/receive?from=<this chain>&n=<seq>`. Empty without a number.
+    /// `/receive?from=<this chain>&n=<seq>&body=<the body>`. Empty
+    /// without a number.
     pub link: String,
     /// What happened, for the user.
     pub text: String,
@@ -92,42 +100,62 @@ pub struct Progress {
     /// A token of this chain was locked here; false: a wrapped token is
     /// on its way home.
     pub locked: bool,
-    /// `state::SENT` or `NOT_SENT`, or `UNKNOWN`. Whether it was received
-    /// on the other chain is not known here.
+    /// `state::CAN_TAKE_BACK` or `TAKEN_BACK` (this chain was told it
+    /// was voided there); else `SENT` or `NOT_SENT`, or `UNKNOWN`.
+    /// Whether it was received on the other chain is not known here.
     pub state: String,
     /// With `state::UNKNOWN`: why the relay app could not say.
     pub problem: String,
-    /// `/receive?from=<this chain>&n=<seq>`: anyone can complete the
-    /// transfer with it, at any time.
+    /// `/receive?from=<this chain>&n=<seq>&body=<the body>`: anyone can
+    /// complete the transfer with it, until it expires.
     pub link: String,
+    /// This device has the transfer's body: it can be taken back from
+    /// here if it is voided.
+    pub has_body: bool,
 }
 
-/// A transfer from another chain to this one, AS FAR AS THIS CHAIN KNOWS
-/// IT: the chain and the number the person entered, and whether it was
-/// received here. Its amount, its token and its receiver are in a message
-/// on the other chain, which a page cannot ask: they are not here.
+/// A transfer from another chain to this one: the chain and the number
+/// the person entered, how far it is, and, WHERE ITS BODY IS KNOWN, what
+/// it says.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Waiting {
     /// What was entered.
     pub from_chain: String,
     pub seq: u64,
-    /// `state::RECEIVED` or `NOT_RECEIVED`, or `UNKNOWN`.
+    /// The relay app's word: `RECEIVED`, `VOIDED`, `READY`, `WAITING`,
+    /// `EXPIRED`, `LOST`, `NOT_SENT`, `NOT_RECEIVED`; or `UNKNOWN`.
     pub state: String,
     /// With `state::UNKNOWN`: why the relay app could not say.
     pub problem: String,
     /// The user was given this transfer (`add_link`): it is in `waiting`.
     pub kept: bool,
+    /// Its body is known here (the link carried it). Without it the
+    /// transfer cannot be received from this page.
+    pub has_body: bool,
+    /// WHAT THE BODY SAYS, where it is known and is a transfer: the token
+    /// here (0 and "wrapped token" before its first arrival), the amount,
+    /// the receiver. The body's word: this chain checks it against the
+    /// proven record when the transfer is received.
+    pub token: u32,
+    pub token_name: String,
+    pub amount: String,
+    pub units: u64,
+    pub receiver: String,
+    /// The bridge would refuse it now: why, in the service's words.
+    /// Empty: nothing the bridge knows stands against it.
+    pub refused: String,
 }
 
-/// What became of `receive`, where the relay app did not refuse: the
-/// transfer is delivered on this chain.
+/// What became of `receive`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Received {
-    /// What that means for the user.
+    /// What happened, for the user: one or two sentences.
     pub text: String,
+    /// It is in the signed-in account's balance.
+    pub taken: bool,
 }
 
-/// What became of `take`.
+/// What became of `take` or of `take_back`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Receipt {
     pub id: String,
@@ -184,8 +212,8 @@ interface! {
         // ---- sending chain ----
         /// Sends `amount` (as a person writes it) of `token` (its number,
         /// "#3", or its symbol, as the wallet takes them) to `receiver` on
-        /// the chain `to_chain` (its id, hex). `days`: how long this chain
-        /// keeps the proof (1 to 30). ONE transaction: the bridge's
+        /// the chain `to_chain` (its id, hex). `days`: how long it can be
+        /// received there (1 to 22). ONE transaction: the bridge's
         /// `open` first if the token was never sent before, the user's
         /// transfer into their deposit (added by the wallet's plugin),
         /// and the bridge's `send`. Refused before anything is signed
@@ -195,33 +223,71 @@ interface! {
         /// they are for and their number, each with how far it is.
         fn sent(page: Page) -> Connection<Progress>;
         /// One transfer the user sent from this device, by the chain it
-        /// is for and its number: whether this chain has sent it.
+        /// is for and its number.
         fn status(to_chain: String, seq: u64) -> Progress;
+        /// TAKES BACK a transfer the user sent from this device that was
+        /// voided where it was for (`state::CAN_TAKE_BACK`). ONE
+        /// transaction: the bridge's `refund` with the transfer's body,
+        /// and out of the deposit into the balance (the wallet's plugin
+        /// adds that).
+        fn take_back(to_chain: String, seq: u64) -> Receipt;
 
         // ---- receiving chain ----
-        /// A transfer from another chain, by that chain's id and its
-        /// number (what a link carries), whoever is signed in: whether it
-        /// was received here.
-        fn transfer(from_chain: String, seq: u64) -> Waiting;
-        /// The user was given a transfer: it is kept on this device and
-        /// shown in `waiting` until it was received or forgotten.
-        fn add_link(from_chain: String, seq: u64) -> Waiting;
+        /// A transfer from another chain, by that chain's id, its number
+        /// and its body (what a link carries; `body` empty: not known),
+        /// whoever is signed in.
+        fn transfer(from_chain: String, seq: u64, body: String) -> Waiting;
+        /// The user was given a transfer: it is kept on this device, with
+        /// its body, and shown in `waiting` until it was received or
+        /// forgotten.
+        fn add_link(from_chain: String, seq: u64, body: String) -> Waiting;
         fn forget_link(from_chain: String, seq: u64);
-        /// The transfers the user was given, each as `transfer` answers
-        /// it. (Which transfers wait for an account is not something this
-        /// chain knows: bridge.md BR-O4.)
+        /// The transfers the user was given. (Which transfers wait for an
+        /// account is not something this chain knows: bridge.md BR-O4.)
         fn waiting(page: Page) -> Connection<Waiting>;
-        /// Asks the relay app to carry a transfer here (`carry`). This
-        /// plugin submits NOTHING. Where the transfer is delivered here
-        /// already (the carrier program, or anybody, carried it) the
-        /// answer says so: what arrived for the user is in `deposits`,
-        /// and `take` moves it into the balance. Otherwise this fails
-        /// with the relay app's own sentence, unchanged: today, that a
-        /// page cannot carry yet, with the carrier program's command.
-        fn receive(from_chain: String, seq: u64) -> Received;
-        /// RECEIVED, NOT YET IN THE BALANCE: what the bridge holds for
-        /// the user, of every wrapped token here and of every token the
-        /// user sent from this device.
+        /// RECEIVES a transfer, by its sending chain, its number and its
+        /// body (`body` empty: the one kept with the link).
+        ///
+        /// ONE PRESS, TWO TRANSACTIONS. The first is the bridge's
+        /// `receive` alone, with the proof the relay app's plugin fetched
+        /// from the sending chain and attached. The second, when the
+        /// signed-in account is the receiver: out of its deposit into its
+        /// balance (the wallet's plugin adds that). A proof goes only in a
+        /// transaction whose actions are all this app's own, so they are
+        /// never one. If the second is not applied the amount is in the
+        /// deposit, and `take` finishes it.
+        ///
+        /// One the relay app says was received here already is answered
+        /// so, and nothing is signed.
+        ///
+        /// Refused before anything is signed where the body is missing,
+        /// is not the one the proven record names, or says what the
+        /// bridge would refuse; and with the relay app's own sentence
+        /// where it cannot prove the transfer (no provider entered, not
+        /// ready yet, expired).
+        ///
+        /// A NOTICE (the other chain's word that a transfer sent from
+        /// here was voided there) is received the same way, by its own
+        /// number: its body is rebuilt from the transfers this device
+        /// sent. Then `take_back`.
+        fn receive(from_chain: String, seq: u64, body: String) -> Received;
+        /// Asks the relay app to VOID a transfer from `from_chain` that
+        /// expired here unreceived: the relay app's own transaction. The
+        /// chain then sends its sender a notice.
+        fn void(from_chain: String, seq: u64);
+        /// THE PROVIDER OF ANOTHER CHAIN: the root host of a network that
+        /// runs it (`example.org`, `example.org:8443`), which the relay
+        /// app asks for a transfer's proof. The relay app's plugin keeps
+        /// it, for this app's pages and the signed-in user; empty: none
+        /// (and `set_provider` with an empty root removes it). The two
+        /// hosts it asks, `relay.<root>` and `merkle.<root>`, must be on
+        /// the user's list of outside hosts for the bridge through the
+        /// relay app: the host asks the user, or refuses with
+        /// `not-allowed` and names the host.
+        fn provider(chain: String) -> String;
+        fn set_provider(chain: String, root: String);
+        /// RECEIVED, NOT YET IN THE BALANCE: everything the bridge holds
+        /// for the user.
         fn deposits() -> Vec<Deposit>;
         /// All that is in the user's deposit of a token, into the user's
         /// balance: one transaction.

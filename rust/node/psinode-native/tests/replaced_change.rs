@@ -3,8 +3,10 @@
 //! the producer puts in `authCode`, and what `BlockHeaderState::next` then
 //! requires of it.
 //!
-//! This test shows what the node does today. It fixes nothing, and it
-//! passes while the fault is there: the assertions are the fault.
+//! The header state judges such a block against the pending consensus,
+//! which is what the producer compared with. (It used to judge it against
+//! the current producers', and the block was refused, "Missing required
+//! code", by the producer itself and by a node that followed.)
 //!
 //! The chain: a genesis block with a `transact` that does nothing and the
 //! conformance service (`psinode-replay/conformance`), privileged, which
@@ -306,10 +308,10 @@ fn code_hashes(header: &BlockHeader) -> Option<Vec<psibase::Checksum256>> {
 /// `verify-x`, in one block: one announcement, with the code of x. Block 4,
 /// while the change is pending, installs `verify-y`: the consensus is
 /// announced again and the header carries the code of y alone. The
-/// producer's own fork database refuses the block it has just made and
-/// stored; so does a node that is sent the header.
+/// producer takes the block it has made, and so does a node that is sent
+/// the header.
 #[test]
-fn the_producer_refuses_the_block_that_replaces_a_change_which_added_a_verify_service() {
+fn a_block_that_replaces_a_change_which_added_a_verify_service_is_taken() {
     let x = verify_code(1);
     let y = verify_code(2);
     let mut node = Producing::new("replaced-xy");
@@ -342,21 +344,20 @@ fn the_producer_refuses_the_block_that_replaces_a_change_which_added_a_verify_se
     assert_eq!(code_hashes(&header4), Some(vec![psibase::sha256(&y)]));
     assert!(matches!(&header4.newConsensus.as_ref().unwrap().data, ConsensusData::CftConsensus(c) if c.producers.len() == 3));
 
-    // The producer: `finish_block` gives no block...
-    assert!(state4.is_none(), "the producer took its own block 4");
-    // ... its fork database is still at block 3 ...
-    assert_eq!(node.chain.get_head_state().block_num(), 3);
-    // ... and the block is already the head of the stored chain.
+    // The producer takes its own block: the fork database and the stored
+    // chain are both at block 4, and the change starts again there.
+    let state4 = state4.expect("the producer refused its own block 4");
+    assert_eq!(state4.next_producers_block_num, 4);
+    assert_eq!(node.chain.get_head_state().block_num(), 4);
     assert_eq!(node.stored_head(), 4);
 
-    // A node that is sent the header: the same check, the same end.
-    let error = node.follow(&state3, &header4).expect_err("a follower took block 4");
-    assert_eq!(error, "Missing required code");
+    // A node that is sent the header takes it too.
+    node.follow(&state3, &header4).unwrap();
 
-    // What the check wants: the code of every service the *current*
-    // producers do not have. With the code of x added the header is
-    // taken. (`authCode` is no part of a block's id: it is the same
-    // block.)
+    // A header that also carries the code of x, which the pending
+    // consensus already had, is taken as well: the check wants every code
+    // that is new and allows any code of the announced services.
+    // (`authCode` is no part of a block's id: it is the same block.)
     let mut with_both = header4.clone();
     let mut code = with_both.authCode.clone().unwrap();
     code.push(psibase::BlockHeaderCode {
@@ -370,11 +371,10 @@ fn the_producer_refuses_the_block_that_replaces_a_change_which_added_a_verify_se
 }
 
 /// The same with the producers set first and the services after: block 3
-/// sets the producers, block 4 installs x (the first replacement: taken,
-/// because nothing but x is new against the current producers either),
-/// block 5 installs y (the second: refused).
+/// sets the producers, block 4 installs x (the first replacement), block 5
+/// installs y (the second). Both are taken.
 #[test]
-fn the_second_replacement_is_the_one_that_is_refused() {
+fn a_second_replacement_is_taken() {
     let x = verify_code(1);
     let y = verify_code(2);
     let mut node = Producing::new("replaced-p-x-y");
@@ -401,10 +401,11 @@ fn the_second_replacement_is_the_one_that_is_refused() {
     let (header5, state5) = node.finish(bc);
     assert_eq!(services(&header5), [account("verify-x"), account("verify-y")]);
     assert_eq!(code_hashes(&header5), Some(vec![psibase::sha256(&y)]));
-    assert!(state5.is_none(), "the producer took its own block 5");
-    assert_eq!(node.chain.get_head_state().block_num(), 4);
+    let state5 = state5.expect("the producer refused its own block 5");
+    assert_eq!(state5.next_producers_block_num, 5);
+    assert_eq!(node.chain.get_head_state().block_num(), 5);
     assert_eq!(node.stored_head(), 5);
-    assert_eq!(node.follow(&state4, &header5).unwrap_err(), "Missing required code");
+    node.follow(&state4, &header5).unwrap();
 }
 
 /// No producer change at all, on a chain of one producer: `verify-x` is
@@ -412,7 +413,7 @@ fn the_second_replacement_is_the_one_that_is_refused() {
 /// producer has block 3 as irreversible when it starts block 4, but the
 /// change block 3 announced is still pending in block 4 (a pending
 /// consensus takes over in the block after the one whose `commitNum`
-/// reaches it). The outcome is the same.
+/// reaches it). Block 4 is taken.
 #[test]
 fn two_verify_services_in_two_consecutive_blocks_of_a_single_producer() {
     let x = verify_code(1);
@@ -432,9 +433,10 @@ fn two_verify_services_in_two_consecutive_blocks_of_a_single_producer() {
     assert_eq!(header4.commitNum, 3);
     assert_eq!(services(&header4), [account("verify-x"), account("verify-y")]);
     assert_eq!(code_hashes(&header4), Some(vec![psibase::sha256(&y)]));
-    assert!(state4.is_none(), "the producer took its own block 4");
+    assert!(state4.is_some(), "the producer refused its own block 4");
+    assert_eq!(node.chain.get_head_state().block_num(), 4);
     assert_eq!(node.stored_head(), 4);
-    assert_eq!(node.follow(&state3, &header4).unwrap_err(), "Missing required code");
+    node.follow(&state3, &header4).unwrap();
 }
 
 /// The control: with a block in between, in which the first change takes

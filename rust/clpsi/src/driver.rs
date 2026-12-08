@@ -163,38 +163,65 @@ pub enum Msg {
     Verifiers { app: String, list: Result<Vec<String>> },
 }
 
-/// The most accounts of an app's package(s) whose owners are read for
-/// [`allowed_verifiers`]: a package's list is small; what is beyond this
-/// many (in the order of their names) is not read and not allowed.
-pub const MAX_PACKAGE_ACCOUNTS: usize = 32;
+/// An installed package, as the chain's `packages` service records it
+/// (`InstalledPackage`): who installed it (the sender of `postinstall`,
+/// which lists only accounts that sender controls), every account it
+/// NAMES, and the accounts it installs AS SERVICES.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    pub owner: String,
+    pub accounts: Vec<String>,
+    pub services: Vec<String>,
+}
+
+/// The most services of an app's package(s) whose owners are read for
+/// [`allowed_verifiers`]. A package installs a handful. More than this is
+/// NOT cut down: the list is then not made at all, and every evidence of
+/// that app is refused with the reason ([`too_many_services`]).
+pub const MAX_PACKAGE_SERVICES: usize = 64;
 
 /// The accounts that could be `app`'s verify services, before their own
-/// owners are looked at: every account of an installed package that lists
-/// `app` AND whose recorded owner is `app`'s owner (`packages`: each
-/// installed package's owner and accounts). Without `app` itself and
-/// without the chain's key verifiers; sorted; at most
-/// [`MAX_PACKAGE_ACCOUNTS`] (the second value says whether some were left
-/// out).
-pub fn package_accounts(app: &str, owner: Option<&str>, packages: &[(String, Vec<String>)]) -> (Vec<String>, bool) {
-    let mut accounts = Vec::new();
+/// owners are looked at: THE SERVICES OF A PACKAGE THAT INSTALLS `app`'S
+/// OWN SERVICE. That is every account an installed package lists among
+/// its `services` (and its `accounts`), where the same package lists `app`
+/// among its `services` and its recorded owner is `app`'s owner. Without
+/// `app` itself and the chain's key verifiers; sorted.
+///
+/// A PACKAGE THAT ONLY NAMES ACCOUNTS NEVER COUNTS (gofractally/psibase#2461).
+/// `ReservedNames` lists a thousand accounts, the app and every other
+/// app's verifier among them, and installs none of them as a service: read
+/// as "the package that installed the app", it would make every account in
+/// it one package with every other, and the rule would mean nothing.
+pub fn package_services(app: &str, owner: Option<&str>, packages: &[Installed]) -> Vec<String> {
+    let mut services = Vec::new();
     if let Some(owner) = owner {
-        for (package_owner, listed) in packages {
-            if package_owner == owner && listed.iter().any(|account| account == app) {
-                accounts.extend(listed.iter().filter(|account| *account != app).cloned());
+        for package in packages {
+            let lists = |account: &str| package.services.iter().any(|s| s == account) && package.accounts.iter().any(|a| a == account);
+            if package.owner == owner && lists(app) {
+                services.extend(package.services.iter().filter(|service| *service != app && lists(service)).cloned());
             }
         }
     }
-    accounts.retain(|account| !host::KEY_VERIFIERS.contains(&account.as_str()));
-    accounts.sort();
-    accounts.dedup();
-    let more = accounts.len() > MAX_PACKAGE_ACCOUNTS;
-    accounts.truncate(MAX_PACKAGE_ACCOUNTS);
-    (accounts, more)
+    services.retain(|service| !host::KEY_VERIFIERS.contains(&service.as_str()));
+    services.sort();
+    services.dedup();
+    services
+}
+
+/// Why no list is made for `app`, if its package(s) install more services
+/// than a host reads the owners of: nothing is dropped silently.
+pub fn too_many_services(app: &str, services: &[String]) -> Option<String> {
+    (services.len() > MAX_PACKAGE_SERVICES).then(|| {
+        format!(
+            "the package of {app} installs {} services beside it, more than the {MAX_PACKAGE_SERVICES} a client reads: no verify service is taken to be {app}'s",
+            services.len()
+        )
+    })
 }
 
 /// The verify services `app`'s plugin may name in evidence. The rule:
-/// `app` itself; and an account that an installed package lists together
-/// with `app` under `app`'s owner ([`package_accounts`]) AND whose owner
+/// `app` itself; and a service that an installed package installs together
+/// with `app`'s own service under `app`'s owner ([`package_services`]) AND whose owner
 /// NOW, as the chain's `auth-delg` says (`owners`: account and owner, for
 /// the accounts that have one AND whose auth service is `auth-delg` now:
 /// [`owners_in_control`]), is `app`'s owner. `app`'s own owner is one in
@@ -206,11 +233,11 @@ pub fn package_accounts(app: &str, owner: Option<&str>, packages: &[(String, Vec
 /// the time it was installed, and an account can change owner later. An
 /// account with no owner on `auth-delg` is not allowed (except `app`
 /// itself). The chain's key verifiers are never among them.
-pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[(String, Vec<String>)], owners: &[(String, String)]) -> Vec<String> {
+pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[Installed], owners: &[(String, String)]) -> Vec<String> {
     let mut allowed = vec![app.to_string()];
     if let Some(owner) = owner {
-        let (accounts, _) = package_accounts(app, Some(owner), packages);
-        allowed.extend(accounts.into_iter().filter(|account| owners.iter().any(|(a, o)| a == account && o == owner)));
+        let services = package_services(app, Some(owner), packages);
+        allowed.extend(services.into_iter().filter(|service| owners.iter().any(|(a, o)| a == service && o == owner)));
     }
     allowed.retain(|account| !host::KEY_VERIFIERS.contains(&account.as_str()));
     allowed.sort();
@@ -237,9 +264,10 @@ pub fn owners_in_control(owners: &[(String, String)], auth: &[(String, String)])
 /// Reads what [`allowed_verifiers`] needs from the chain: the app's owner
 /// (`auth-delg`'s `owner(account)`), the installed packages (`packages`'
 /// `installed`, page by page; the table is keyed by name and owner, not by
-/// account, so the pages are read until the app is found in a package of
-/// its owner's, within a bound), and then the owner, now, of each account
-/// of that package (one request, at most [`MAX_PACKAGE_ACCOUNTS`] reads).
+/// account, so the pages are read until a package of its owner's is found
+/// that installs the app's own service, within a bound), and then the
+/// owner, now, of each service of that package (one request; more than
+/// [`MAX_PACKAGE_SERVICES`] of them is a refusal, not a cut).
 async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     let ask = |service: &'static str, query: String| {
         let node = node.clone();
@@ -265,7 +293,7 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
         }
         None => None,
     };
-    let mut packages: Vec<(String, Vec<String>)> = Vec::new();
+    let mut packages: Vec<Installed> = Vec::new();
     let mut after = String::new();
     // At most this many pages of a hundred: a chain with more installed
     // packages than that lists an app's package among the first, or the
@@ -275,17 +303,18 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             break;
         }
         let query = format!(
-            r#"query {{ installed(first: 100{}) {{ edges {{ node {{ owner accounts }} }} pageInfo {{ hasNextPage endCursor }} }} }}"#,
+            r#"query {{ installed(first: 100{}) {{ edges {{ node {{ owner accounts services }} }} pageInfo {{ hasNextPage endCursor }} }} }}"#,
             if after.is_empty() { String::new() } else { format!(r#", after: "{after}""#) }
         );
         let page = ask("packages", query).await?;
         let installed = &page["installed"];
         for edge in installed["edges"].as_array().into_iter().flatten() {
             let node = &edge["node"];
-            let accounts = node["accounts"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
-            packages.push((node["owner"].as_str().unwrap_or_default().to_string(), accounts));
+            let names = |field: &str| node[field].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect::<Vec<String>>();
+            packages.push(Installed { owner: node["owner"].as_str().unwrap_or_default().to_string(), accounts: names("accounts"), services: names("services") });
         }
-        let found = owner.as_deref().map_or(false, |owner| packages.iter().any(|(o, accounts)| o == owner && accounts.iter().any(|a| a == app)));
+        // (Found: a package of its owner's that INSTALLS the app's service. One that only names the app is read past.)
+        let found = owner.as_deref().map_or(false, |owner| packages.iter().any(|p| p.owner == owner && p.services.iter().any(|s| s == app) && p.accounts.iter().any(|a| a == app)));
         if found || !installed["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false) {
             break;
         }
@@ -295,9 +324,10 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
         }
     }
     // Who owns each of those accounts NOW: one request, a field for each.
-    let (accounts, more) = package_accounts(app, owner.as_deref(), &packages);
-    if more {
-        crate::dev_log(&format!("{app}: its package lists more than {MAX_PACKAGE_ACCOUNTS} accounts: the rest are not read and not allowed in evidence"));
+    let accounts = package_services(app, owner.as_deref(), &packages);
+    // More than a client reads: no list, and the words say why. Nothing is cut.
+    if let Some(why) = too_many_services(app, &accounts) {
+        return Err(anyhow!("{why}"));
     }
     let mut owners = Vec::new();
     // (A name is put into the query's text only if it is an account's: the chain wrote it, and it is checked all the same.)
@@ -1239,7 +1269,10 @@ impl Driver {
                 Err(error) => {
                     // Not known: what waited is refused (an empty list),
                     // and the chain is asked again the next time.
-                    crate::dev_log(&format!("{app}: which verify services are its own could not be read ({error:#}): evidence is refused"));
+                    let said = format!("{app}: which verify services are its own could not be read ({error:#}): evidence is refused");
+                    crate::dev_log(&said);
+                    // (Said where a person sees it: the plugin is told only that the verify service is not the app's.)
+                    eprintln!("clpsi: {said}");
                     self.broker.set_allowed_verifiers(&app, Vec::new());
                     self.broker.forget_allowed_verifiers(&app);
                 }
@@ -2356,8 +2389,15 @@ pub(crate) mod tests {
         assert!(kept.of("alice").is_empty() && kept.fresh().unwrap().is_none() && !kept.asks("bob"), "nothing is known, lent or asked for after it");
     }
 
-    fn package(owner: &str, accounts: &[&str]) -> (String, Vec<String>) {
-        (owner.to_string(), accounts.iter().map(|a| a.to_string()).collect())
+    /// A package that installs every account it lists as a service.
+    fn package(owner: &str, accounts: &[&str]) -> Installed {
+        let accounts: Vec<String> = accounts.iter().map(|a| a.to_string()).collect();
+        Installed { owner: owner.to_string(), services: accounts.clone(), accounts }
+    }
+
+    /// A package that only NAMES accounts (as `ReservedNames` does): it installs no service.
+    fn reserving(owner: &str, accounts: &[&str]) -> Installed {
+        Installed { owner: owner.to_string(), accounts: accounts.iter().map(|a| a.to_string()).collect(), services: Vec::new() }
     }
 
     fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -2415,22 +2455,63 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_accounts_whose_owners_are_read_are_bounded() {
-        let names: Vec<String> = (0..40).map(|n| format!("acct{n:02}")).collect();
+    fn a_package_that_only_reserves_names_is_not_the_package_that_installed_the_app() {
+        // The chain as DevDefault makes it (gofractally/psibase#2461): one owner, the real packages, and a
+        // package that NAMES a thousand accounts, every app and every verifier among them, and installs none.
+        let filler: Vec<String> = (0..1000).map(|n| format!("a{n:04}")).collect();
+        let mut reserved: Vec<&str> = filler.iter().map(String::as_str).collect();
+        reserved.extend(["relay", "verify-rly", "relay+1", "bridge", "r-bridge", "tokens", "zz-last", "verify-zz", "verify-sig"]);
+        let installed = [
+            reserving("root", &reserved),
+            package("root", &["relay", "verify-rly", "relay+1"]),
+            package("root", &["bridge", "r-bridge"]),
+            // A verifier whose name sorts after everything else.
+            package("root", &["zz-last", "verify-zz"]),
+        ];
+        let mut now: Vec<(String, String)> = reserved.iter().map(|name| (name.to_string(), "root".to_string())).collect();
+        now.sort();
+        // Relay may name verify-rly: its own package installs it. Nothing of the reserving package comes with it.
+        assert_eq!(allowed_verifiers("relay", Some("root"), &installed, &now), ["relay", "relay+1", "verify-rly"]);
+        // Bridge may NOT name verify-rly, though one package of its owner names both.
+        assert_eq!(allowed_verifiers("bridge", Some("root"), &installed, &now), ["bridge", "r-bridge"]);
+        // A name that sorts last is found: nothing is cut.
+        assert_eq!(allowed_verifiers("zz-last", Some("root"), &installed, &now), ["verify-zz", "zz-last"]);
+        // An account only the reserving package names has no package: itself.
+        assert_eq!(allowed_verifiers("tokens", Some("root"), &installed, &now), ["tokens"]);
+        // The reserving package ALONE gives nothing, in whichever order the chain lists it.
+        assert_eq!(allowed_verifiers("relay", Some("root"), &installed[..1], &now), ["relay"]);
+        let mut reversed = installed.to_vec();
+        reversed.reverse();
+        assert_eq!(allowed_verifiers("relay", Some("root"), &reversed, &now), ["relay", "relay+1", "verify-rly"]);
+        // A key verifier is refused though a real package installs it beside the app.
+        let with_key = [package("root", &["relay", "verify-rly", "verify-sig", "verify-k1"])];
+        assert_eq!(allowed_verifiers("relay", Some("root"), &with_key, &now), ["relay", "verify-rly"]);
+        // A service the package says it installs but does not list among its accounts (which is what
+        // `postinstall` checks the ownership of) is not taken.
+        let unlisted = [Installed { owner: "root".into(), accounts: vec!["relay".into()], services: vec!["relay".into(), "verify-rly".into()] }];
+        assert_eq!(allowed_verifiers("relay", Some("root"), &unlisted, &now), ["relay"]);
+        // And the app itself must be INSTALLED by the package, not only named by it.
+        let named = [Installed { owner: "root".into(), accounts: vec!["relay".into(), "verify-rly".into()], services: vec!["verify-rly".into()] }];
+        assert_eq!(allowed_verifiers("relay", Some("root"), &named, &now), ["relay"]);
+    }
+
+    #[test]
+    fn more_services_than_a_client_reads_is_a_refusal_with_words_and_nothing_is_cut() {
+        let names: Vec<String> = (0..MAX_PACKAGE_SERVICES + 1).map(|n| format!("svc{n:03}")).collect();
         let mut listed: Vec<&str> = names.iter().map(String::as_str).collect();
         listed.push("big");
         let installed = [package("owner", &listed)];
-        let (accounts, more) = package_accounts("big", Some("owner"), &installed);
-        assert!(more);
-        assert_eq!(accounts.len(), MAX_PACKAGE_ACCOUNTS);
-        assert_eq!(accounts.last().unwrap(), "acct31", "the first of them by name; the app itself is not counted");
-        // Beyond the bound: not allowed, whoever owns them.
+        let services = package_services("big", Some("owner"), &installed);
+        // All of them, in order: the app itself is not counted.
+        assert_eq!(services.len(), MAX_PACKAGE_SERVICES + 1);
+        assert_eq!((services.first().unwrap().as_str(), services.last().unwrap().as_str()), ("svc000", "svc064"));
+        let why = too_many_services("big", &services).expect("refused");
+        assert_eq!(why, "the package of big installs 65 services beside it, more than the 64 a client reads: no verify service is taken to be big's");
+        // At the bound: a list, whole.
+        assert_eq!(too_many_services("big", &services[..MAX_PACKAGE_SERVICES]), None);
         let now: Vec<(String, String)> = names.iter().map(|name| (name.clone(), "owner".to_string())).collect();
-        let allowed = allowed_verifiers("big", Some("owner"), &installed, &now);
-        assert_eq!(allowed.len(), MAX_PACKAGE_ACCOUNTS + 1);
-        assert!(allowed.contains(&"acct31".to_string()) && !allowed.contains(&"acct32".to_string()));
-        let (accounts, more) = package_accounts("ethbridge", Some("bridgeco"), &[package("bridgeco", &["ethbridge", "verify-eth"])]);
-        assert_eq!((accounts, more), (vec!["verify-eth".to_string()], false));
+        assert_eq!(allowed_verifiers("big", Some("owner"), &[package("owner", &listed[1..])], &now).len(), MAX_PACKAGE_SERVICES + 1);
+        assert_eq!(package_services("ethbridge", Some("bridgeco"), &[package("bridgeco", &["ethbridge", "verify-eth"])]), ["verify-eth"]);
     }
 
     /// The chain's key verifiers, as the `psibase` crate lists them for

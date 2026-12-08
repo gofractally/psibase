@@ -160,17 +160,23 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
 (`Transaction::evidence(verify_service, claim, proof)`), and these rules hold on every host:
 
 1. **Which verify service is the host's to say, from the chain.** A plugin of app `a` may
-   name `a`'s own account, or an account that ONE installed package lists together with `a`
-   where that package's owner is the account that owns `a` (the `packages` service's
-   installed packages; the owner by `auth-delg`). The second half matters:
+   name `a`'s own account, or an account that ONE installed package INSTALLS AS A SERVICE
+   together with `a`'s own service (both are among that package's `services` and its
+   `accounts`) where that package's owner is the account that owns `a` (the `packages`
+   service's installed packages; the owner by `auth-delg`). **A package that only NAMES
+   accounts never counts** (gofractally/psibase#2461): `ReservedNames` lists a thousand
+   accounts, every app and every verifier among them, and installs none as a service; read
+   as an app's package it would make every account in it one package with every other. The
+   ownership half matters:
    `packages.postinstall` records what its sender says under the sender's own name, so only
    the owner of an app speaks for it. And a package's row is of the day it was installed:
    such an account is allowed only if its owner NOW, read from `auth-delg`, is still `a`'s
    owner AND its auth service NOW, read from `accounts` (`getAccount(accountName) {
    authService }`), is `auth-delg`: that service answers an owner row whether or not the
    account still uses it, so a row alone does not prove control, and the same holds for
-   `a`'s own owner (an account with no owner there is not allowed; at most 32 accounts of a package
-   are read, the rest are not allowed). The broker has no I/O: the host reads the list
+   `a`'s own owner (an account with no owner there is not allowed). Nothing is cut: a package that
+   installs more than 64 services beside the app gets no list at all, every evidence of
+   that app is refused, and the client says why. The broker has no I/O: the host reads the list
    (`Broker::set_allowed_verifiers`; the broker asks for it with the host call `verifiers`
    and the transaction waits) and the broker refuses anything else. With no list, every
    evidence is refused. The chain's key verifiers (`verify-sig`, `verify-k1`, `verify-r1`,

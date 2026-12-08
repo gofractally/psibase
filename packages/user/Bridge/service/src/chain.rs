@@ -1,13 +1,34 @@
-//! `bridge_core::Chain` on the chain: the bridge's table, `relay`, and
-//! the token service asked as the bridge.
+//! `bridge_core::Chain` on the chain: the bridge's tables, `relay`, the
+//! accounts service, and the token service asked as the bridge.
+//!
+//! The bridge's account is named (`crate::SERVICE`) and its rows are read
+//! by that name, so that the bridge's query service (`bridge+1`) can run
+//! the rules' READS (`bridge_core::judge`) over this same binding.
 
 use crate::tables::*;
-use bridge_core::{Account, Addr, Amount, Chain, ChainId, ChannelId, Event, Result, Tid, TokenInfo, Wrapped};
+use bridge_core::{Account, Addr, Amount, Chain, ChainId, ChannelId, Event, Look, Received, Result, Tid, TokenInfo, Wrapped};
+use relay::core::{CheckpointClaim, EventsClaim};
+use relay::Record;
 use psibase::services::token_types::Precision;
 use psibase::services::tokens::{Address, Wrapper as Tokens};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
-pub struct OnChain;
+/// The chain, and THE RECORD THE RUNNING ACTION WAS CALLED WITH, with
+/// its claims: what `relay.accept` is asked about, once. No other action
+/// has one.
+#[derive(Default)]
+pub struct OnChain {
+    offered: Option<(Option<CheckpointClaim>, EventsClaim, Record)>,
+}
+
+impl OnChain {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn with(checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record) -> Self {
+        Self { offered: Some((checkpoint, events, record)) }
+    }
+}
 
 fn n(a: Account) -> AccountNumber {
     AccountNumber::new(a)
@@ -23,31 +44,40 @@ fn memo(text: &str) -> psibase::Memo {
 
 impl Chain for OnChain {
     fn bridge(&self) -> Account {
-        psibase::get_service().value
+        crate::SERVICE.value
     }
     fn relay(&self) -> Account {
         relay::SERVICE.value
     }
+    fn hash(&self, bytes: &[u8]) -> [u8; 32] {
+        psibase::sha256(bytes)
+    }
     fn wrapped(&self, home_chain: &ChainId, home_token: Tid) -> Option<Tid> {
-        WrappedTable::read().get_index_by_home().get(&(*home_chain, home_token)).map(|row| row.token)
+        WrappedTable::with_service(crate::SERVICE).get_index_by_home().get(&(*home_chain, home_token)).map(|row| row.token)
     }
     fn home(&self, local: Tid) -> Option<Wrapped> {
-        WrappedTable::read().get_index_pk().get(&local).map(|row| Wrapped { home_chain: row.homeChain, home_token: row.homeToken, local })
+        WrappedTable::with_service(crate::SERVICE).get_index_pk().get(&local).map(|row| Wrapped { home_chain: row.homeChain, home_token: row.homeToken, local })
     }
     fn put_wrapped(&mut self, w: &Wrapped) {
         WrappedTable::read_write().put(&WrappedRow { token: w.local, homeChain: w.home_chain, homeToken: w.home_token }).unwrap();
     }
     fn vault_chain(&self, tag: u128) -> Option<ChainId> {
-        VaultTable::read().get_index_pk().get(&((tag >> 64) as u64, tag as u64)).map(|row| row.chain)
+        VaultTable::with_service(crate::SERVICE).get_index_pk().get(&((tag >> 64) as u64, tag as u64)).map(|row| row.chain)
     }
     fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
         VaultTable::read_write().put(&VaultRow { tagHi: (tag >> 64) as u64, tagLo: tag as u64, chain: *chain }).unwrap();
     }
+    fn voided(&self, channel: &ChannelId, seq: u64) -> Option<bridge_core::VoidedRow> {
+        VoidedTable::with_service(crate::SERVICE).get_index_pk().get(&(*channel, seq)).map(|row| bridge_core::VoidedRow { chain: row.chain, hash: row.bodyHash, paid: row.paid })
+    }
+    fn put_voided(&mut self, channel: &ChannelId, seq: u64, row: &bridge_core::VoidedRow) {
+        VoidedTable::read_write().put(&VoidedRow { channel: *channel, seq, chain: row.chain, bodyHash: row.hash, paid: row.paid }).unwrap();
+    }
     fn emit(&mut self, event: Event) {
         let history = crate::Wrapper::emit().history();
         match event {
-            Event::Sent { seq, to_chain, token, amount, sender, receiver, locked } => {
-                history.sent(seq, to_chain, token, amount, n(sender), n(receiver), locked);
+            Event::Sent { seq, to_chain, token, amount, sender, receiver, locked, body } => {
+                history.sent(seq, to_chain, token, amount, n(sender), n(receiver), locked, body);
             }
             Event::Arrived { from_chain, token, amount, receiver, minted } => {
                 history.arrived(from_chain, token, amount, n(receiver), minted);
@@ -55,26 +85,45 @@ impl Chain for OnChain {
             Event::WrappedCreated { wrapped } => {
                 history.wrappedCreated(wrapped.home_chain, wrapped.home_token, wrapped.local);
             }
+            Event::Voided { channel, seq, to_chain } => {
+                history.voided(channel, seq, to_chain);
+            }
+            Event::Refunded { channel, seq, to_chain, token, amount, sender } => {
+                history.refunded(channel, seq, to_chain, token, amount, n(sender));
+            }
         }
     }
 
-    // `relay`. It allows these calls while it delivers.
+    // `relay`.
     fn chain_id(&mut self) -> ChainId {
         relay::Wrapper::call().chainId()
     }
     fn endorsed(&mut self, chain: &ChainId) -> Option<ChannelId> {
         relay::Wrapper::call().endorsed(*chain)
     }
-    fn relay_send(&mut self, to_chain: &ChainId, payload: &[u8], days: u16) -> Result<u64> {
-        // (relay is given the hash of a body now, never the body: this line only
-        // keeps the package compiling until the bridge's own rebuild replaces it.)
-        Ok(relay::Wrapper::call().send(*to_chain, psibase::get_service(), psibase::sha256(payload), days))
+    fn listen(&mut self, chain: &ChainId, channel: &ChannelId) -> Result<()> {
+        relay::Wrapper::call().listen(*chain, *channel);
+        Ok(())
+    }
+    fn relay_accept(&mut self, channel: &ChannelId) -> Option<Received> {
+        // (Relay requires that its caller, the bridge, is the service the
+        // record is for; and refuses, failing the transaction, what is
+        // not proven on `channel` or has expired.)
+        let (checkpoint, events, record) = self.offered.take().expect("only `receive` accepts, and once");
+        relay::Wrapper::call().accept(*channel, checkpoint, events, record).map(|r| Received { from_chain: r.fromChain, from_service: r.fromService.value, body_hash: r.bodyHash })
+    }
+    fn relay_send(&mut self, to_chain: &ChainId, body_hash: &[u8; 32], days: u16) -> Result<u64> {
+        Ok(relay::Wrapper::call().send(*to_chain, crate::SERVICE, *body_hash, days))
+    }
+
+    fn account_exists(&mut self, account: Account) -> bool {
+        psibase::services::accounts::Wrapper::call().exists(n(account))
     }
 
     // The token service, as the bridge. A refusal there aborts the
     // transaction with the token service's own message.
     fn token(&mut self, token: Tid) -> Option<TokenInfo> {
-        Tokens::call().getToken(token).map(|t| TokenInfo { precision: t.precision, flags: t.flags, max_issued: t.max_issued, cancelled: t.cancelled != 0 })
+        Tokens::call().getToken(token).map(|t| TokenInfo { precision: t.precision, flags: t.flags, max_issued: t.max_issued, issued: t.issued, cancelled: t.cancelled != 0 })
     }
     fn accept(&mut self, token: Tid) -> Result<()> {
         Tokens::call().accept(token);
@@ -92,12 +141,9 @@ impl Chain for OnChain {
         Tokens::call().mint(token, amount.into(), memo(text));
         Ok(())
     }
-    fn burn(&mut self, token: Tid, amount: Amount, text: &str) -> Result<()> {
-        Tokens::call().burn(token, amount.into(), memo(text));
-        Ok(())
-    }
-    fn held(&mut self, token: Tid, addr: &Addr) -> Result<Amount> {
-        Ok(Tokens::call().getEscrow(token, address(addr)).amount.value)
+    fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look> {
+        let row = Tokens::call().getEscrow(token, address(addr));
+        Ok(Look { amount: row.amount.value, frozen: row.orders & psibase::services::tokens::FROZEN != 0 })
     }
     fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, text: &str, terms: u8) -> Result<()> {
         Tokens::call().transfer(token, address(from), address(to), amount.into(), memo(text), vec![], 0, terms);

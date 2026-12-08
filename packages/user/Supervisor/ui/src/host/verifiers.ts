@@ -11,10 +11,19 @@
 //
 // THE RULE. A plugin of app `a` may name
 //   - `a`'s own account; and
-//   - an account that ONE installed package lists together with `a`, where
-//     that package's recorded owner is the account that owns `a` (the
-//     `packages` service's installed packages), AND which is OWNED NOW by
-//     the account that owns `a` now.
+//   - an account that ONE installed package INSTALLS AS A SERVICE together
+//     with `a`'s own service (the `packages` service's installed packages:
+//     the account is among that package's `services` and its `accounts`,
+//     and so is `a`), where that package's recorded owner is the account
+//     that owns `a`, AND which is OWNED NOW by the account that owns `a`
+//     now.
+// A PACKAGE THAT ONLY NAMES ACCOUNTS NEVER COUNTS (gofractally/psibase#2461).
+// `ReservedNames` lists a thousand accounts, every app and every app's
+// verifier among them, and installs none of them as a service. Read as
+// "the package that installed the app" it made every account in it one
+// package with every other: the rule meant nothing (and only a cut at 32
+// names, in the order of their names, hid it, while dropping the app's
+// real verifier where its name sorted late).
 // OWNED NOW: an account is owned by `o` when its AUTH SERVICE, as
 // `accounts` says now, IS `auth-delg`, and `auth-delg`'s row for it names
 // `o`. The row alone proves nothing: `auth-delg.setOwner` writes a row for
@@ -22,42 +31,51 @@
 // a key of its own) keeps its old row; only while the account's auth
 // service is `auth-delg` does the row say who controls it. This holds for
 // `a` itself (an app whose auth service is not `auth-delg` has no owner
-// here: it may name itself and nothing else) and for every account of its
+// here: it may name itself and nothing else) and for every service of its
 // package.
 // Why both halves: `packages.postinstall` records what its sender says
 // under the sender's own name, so only the owner of an app speaks for it;
 // but a package's row is of the day it was installed, and an account can
 // change owner later. An account with no owner is not allowed (except `a`
-// itself). At most `MAX_PACKAGE_ACCOUNTS` accounts of a package are read
-// (in the order of their names); the rest are not allowed. The chain's KEY
-// VERIFIERS are never among them, whatever a package lists.
+// itself). NOTHING IS CUT: a package that installs more than
+// `MAX_PACKAGE_SERVICES` services beside the app gets NO list (every
+// evidence of that app is refused, and the reason is said), never a
+// shortened one. The chain's KEY VERIFIERS are never among them, whatever a
+// package lists.
 import { KEY_VERIFIERS } from "./consent";
 
-/** The most accounts of an app's package(s) whose owners are read. */
-export const MAX_PACKAGE_ACCOUNTS = 32;
+/** The most services of an app's package(s) whose owners are read: more is a refusal with words, never a cut. */
+export const MAX_PACKAGE_SERVICES = 64;
 /** The most pages (of a hundred) of installed packages that are read to find the app's. */
 export const MAX_PACKAGE_PAGES = 20;
 
-/** An installed package as `packages` records it: who installed it, and the accounts it lists. */
-export type Installed = { owner: string; accounts: string[] };
+/** An installed package as `packages` records it: who installed it, the accounts it NAMES, and those it installs AS SERVICES. */
+export type Installed = { owner: string; accounts: string[]; services: string[] };
 
 const keyVerifier = (account: string) => (KEY_VERIFIERS as readonly string[]).includes(account);
 
+/** Whether `p` installs `account` as a service (and lists it among its accounts, which is what `postinstall` checks the ownership of). */
+const installs = (p: Installed, account: string) => p.services.includes(account) && p.accounts.includes(account);
+
 /**
  * The accounts that could be `app`'s verify services before their own
- * owners are looked at: every account of an installed package that lists
- * `app` AND whose recorded owner is `app`'s owner. Without `app` itself and
- * the key verifiers; sorted; at most `MAX_PACKAGE_ACCOUNTS` (`more`: some
- * were left out).
+ * owners are looked at: the SERVICES of an installed package that installs
+ * `app`'s own service and whose recorded owner is `app`'s owner. Without
+ * `app` itself and the key verifiers; sorted; ALL of them.
  */
-export const packageAccounts = (app: string, owner: string | undefined, packages: Installed[]): { accounts: string[]; more: boolean } => {
+export const packageServices = (app: string, owner: string | undefined, packages: Installed[]): string[] => {
     const found = new Set<string>();
     if (owner !== undefined)
-        for (const p of packages) if (p.owner === owner && p.accounts.includes(app)) for (const account of p.accounts) if (account !== app) found.add(account);
-    // (Sorted by code unit, as Rust's `sort` of strings: both hosts cut the same 32.)
-    const accounts = [...found].filter((account) => !keyVerifier(account)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    return { accounts: accounts.slice(0, MAX_PACKAGE_ACCOUNTS), more: accounts.length > MAX_PACKAGE_ACCOUNTS };
+        for (const p of packages) if (p.owner === owner && installs(p, app)) for (const service of p.services) if (service !== app && installs(p, service)) found.add(service);
+    // (Sorted by code unit, as Rust's `sort` of strings: both hosts read the same list.)
+    return [...found].filter((account) => !keyVerifier(account)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 };
+
+/** Why no list is made for `app`, if its package(s) install more services than a host reads the owners of (clpsi: `too_many_services`, the same words). */
+export const tooManyServices = (app: string, services: string[]): string | undefined =>
+    services.length > MAX_PACKAGE_SERVICES
+        ? `the package of ${app} installs ${services.length} services beside it, more than the ${MAX_PACKAGE_SERVICES} a client reads: no verify service is taken to be ${app}'s`
+        : undefined;
 
 /**
  * The verify services `app`'s plugin may name in evidence: see THE RULE.
@@ -67,7 +85,7 @@ export const packageAccounts = (app: string, owner: string | undefined, packages
  */
 export const allowedVerifiers = (app: string, owner: string | undefined, packages: Installed[], owners: Map<string, string>): string[] => {
     const allowed = new Set<string>([app]);
-    if (owner !== undefined) for (const account of packageAccounts(app, owner, packages).accounts) if (owners.get(account) === owner) allowed.add(account);
+    if (owner !== undefined) for (const account of packageServices(app, owner, packages)) if (owners.get(account) === owner) allowed.add(account);
     return [...allowed].filter((account) => !keyVerifier(account)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 };
 
@@ -84,8 +102,8 @@ const plain = (name: unknown): name is string => typeof name === "string" && /^[
  * The requests, in order: the app's auth service (`accounts`
  * `getAccount(accountName) { authService }`) and, when that is
  * `auth-delg`, its owner (`auth-delg` `owner(account) { owner }`); the
- * installed packages page by page until the app is found in a package of
- * its owner's (within `MAX_PACKAGE_PAGES`); then, in ONE request each, the
+ * installed packages page by page until a package of its owner's is found
+ * that installs the app's own service (within `MAX_PACKAGE_PAGES`); then, in ONE request each, the
  * auth service now and the owner now of every account of that package. An
  * app with no owner asks nothing more: it may name itself. (At most 2 + 20
  * + 2 requests.)
@@ -112,23 +130,29 @@ export const readVerifiers = async (app: string, ask: (service: string, query: s
         let after = "";
         for (let page = 0; page < MAX_PACKAGE_PAGES; ++page) {
             const installed = (
-                await data("packages", `query { installed(first: 100${after ? `, after: ${JSON.stringify(after)}` : ""}) { edges { node { owner accounts } } pageInfo { hasNextPage endCursor } } }`)
+                await data("packages", `query { installed(first: 100${after ? `, after: ${JSON.stringify(after)}` : ""}) { edges { node { owner accounts services } } pageInfo { hasNextPage endCursor } } }`)
             ).installed;
             if (!installed || !Array.isArray(installed.edges)) throw new Error("packages did not list what is installed");
             for (const edge of installed.edges) {
                 const node = edge?.node;
-                packages.push({
-                    owner: typeof node?.owner === "string" ? node.owner : "",
-                    accounts: Array.isArray(node?.accounts) ? node.accounts.filter((a: unknown) => typeof a === "string") : [],
-                });
+                const names = (list: unknown): string[] => (Array.isArray(list) ? list.filter((a: unknown) => typeof a === "string") : []);
+                packages.push({ owner: typeof node?.owner === "string" ? node.owner : "", accounts: names(node?.accounts), services: names(node?.services) });
             }
-            if (packages.some((p) => p.owner === owner && p.accounts.includes(app)) || installed.pageInfo?.hasNextPage !== true) break;
+            // (Found: a package of its owner's that INSTALLS the app's service. One that only names the app is read past.)
+            if (packages.some((p) => p.owner === owner && installs(p, app)) || installed.pageInfo?.hasNextPage !== true) break;
             after = typeof installed.pageInfo?.endCursor === "string" ? installed.pageInfo.endCursor : "";
             if (!after) break;
         }
 
         // Who owns each of those accounts NOW: its auth service, then the row; one request each, a field for each account.
-        const asked = packageAccounts(app, owner, packages).accounts.filter(plain);
+        const services = packageServices(app, owner, packages);
+        // More than a client reads: NO list (every evidence of this app is refused), and the words say why. Nothing is cut.
+        const tooMany = tooManyServices(app, services);
+        if (tooMany) {
+            console.warn(`client host: ${tooMany}`);
+            return undefined;
+        }
+        const asked = services.filter(plain);
         const owners = new Map<string, string>();
         if (asked.length > 0) {
             const auth = await data("accounts", `query { ${asked.map((account, n) => `a${n}: getAccount(accountName: "${account}") { authService }`).join(" ")} }`);
