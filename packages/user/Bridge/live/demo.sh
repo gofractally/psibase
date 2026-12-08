@@ -227,6 +227,27 @@ show() {
     fi
 }
 
+# EVERY TOKEN OF CHAIN A THAT SOMETHING IS LOCKED OF FOR B, OR THAT HAS A
+# WRAPPED TOKEN ON B: this run's and those earlier runs left. Of an
+# earlier run's token the script does not know the messages, so what is on
+# its way is what the two chains' numbers leave: locked less the wrapped
+# supply, which is never less than nothing.
+show_all() {
+    local n v w s
+    say "every token of chain A locked for chain B, or wrapped there:"
+    for ((n = 1; n <= T; n++)); do
+        v=$(vault "$A" "$n" "$ID_B"); v=${v:-0}
+        w=$(wrapped "$B" "$ID_A" "$n")
+        s=0; [ -n "$w" ] && s=$(supply "$B" "$w")
+        [ "$v" -gt 0 ] || [ -n "$w" ] || continue
+        if [ "$v" -ge "$s" ]; then
+            say "  token #$n: locked $v = wrapped supply $s (wrapped token #${w:-none yet}) + on its way $((v - s))"
+        else
+            failed "token #$n of chain A: locked $v is less than the wrapped supply $s on chain B"
+        fi
+    done
+}
+
 # ---- the run (amounts in hundredths: the token has 2 decimal places) ----
 step "1. On chain A, $ALICE creates a token its issuer can neither take back nor cancel, and mints 1000.00"
 LAST=1; while [ "$(token_exists "$A" $((LAST + 1)))" = yes ]; do LAST=$((LAST + 1)); done
@@ -293,5 +314,7 @@ push "$A" "[{\"sender\":\"$ALICE\",\"service\":\"tokens\",\"method\":\"create\",
 push "$A" "[{\"sender\":\"$ALICE\",\"service\":\"bridge\",\"method\":\"open\",\"data\":{\"token\":$R}}]" | grep -i -E "issuer|refus|abort|error" | tail -1
 say "a Return for more than the vault holds cannot be shown between two honest chains: bridge on B burns before it sends, so it never asks for more than was locked. It is refused in the tests, where a faulty chain's forged Return is played (rule_a_return_from_b_is_paid_from_the_vault_for_b_and_no_other)."
 show
+say ""
+show_all
 say ""
 say "DONE: 10.00 went to chain B, 4.00 came back, 6.00 stays locked on A behind 6.00 wrapped on B."
