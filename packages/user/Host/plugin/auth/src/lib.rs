@@ -116,7 +116,8 @@ impl Api for HostAuth {
             "get-active-query-token@host:auth/api",
         );
         let token = get_query_token(&user, &app)?;
-        if remaining_lifetime_now(&token) <= 0 {
+
+        if !query_token::remaining_lifetime(&token, Utc::now().timestamp()).is_ok_and(|r| r > 0) {
             query_tokens_table(&user).delete(&app);
             return None;
         }
