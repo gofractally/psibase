@@ -424,3 +424,48 @@ TEST_CASE("confirms are dropped after the retention, except those a change rests
    CHECK(timeOf(whole, all.front().first) < limit);
    CHECK(pruned.lightRecordErrors() == 0);
 }
+
+// A change that is pending is replaced when a later block changes the auth
+// services again. The producer lists in authCode the code that is new
+// against the pending change; a node that follows the chain must judge the
+// header against the same.
+TEST_CASE("a pending change replaced by a change of the verify services", "[combined]")
+{
+   TEST_START(logger);
+   // true: the second verify service is installed in the block after the
+   // first, while that change is pending. false (the control): after the
+   // first change has ended.
+   bool replaced = GENERATE(true, false);
+   INFO("replaced: " << replaced);
+
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+   nodes.add(makeAccounts({"a"}));
+   nodes.add(AccountNumber{"client"});
+   nodes.connect_all();
+   boot<CftConsensus>(nodes[0], makeAccounts({"a"}));
+   runFor(ctx, 3s);
+
+   setVerify(nodes.getBlockContext(), "verify-x", "VerifyK1.wasm");
+   auto first = nodes[0].chain().get_head_state()->blockNum() + 1;
+   runFor(ctx, replaced ? 1s : 4s);
+   setVerify(nodes.getBlockContext(), "verify-y", "VerifyR1.wasm");
+   auto second = nodes[0].chain().get_head_state()->blockNum() + 1;
+   if (replaced)
+      CHECK(second == first + 1);
+   runFor(ctx, 6s);
+
+   auto final_state = nodes[0].chain().get_head_state();
+   // the producer went on from its own block
+   CHECK(final_state->blockNum() >= second + 3);
+   // and the node that follows it has the same chain
+   for (const auto& node : nodes.nodes)
+      CHECK(final_state->blockId() == node->chain().get_head_state()->blockId());
+   CHECK(!final_state->nextProducers);
+   // both services are the chain's verify services
+   REQUIRE(!!final_state->producers->authState);
+   std::vector<AccountNumber> names;
+   for (const auto& service : final_state->producers->authState->services)
+      names.push_back(service.codeNum);
+   CHECK(names == std::vector{AccountNumber{"verify-x"}, AccountNumber{"verify-y"}});
+}
