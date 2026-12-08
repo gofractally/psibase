@@ -508,12 +508,68 @@ namespace psibase
       PSIO_REFLECT(TransactionInfo, transactionId, signatureHash, subjectiveDataHash)
    };
 
-   // TODO: switch fields to shared_view_ptr?
+   // The hashes of a block's body (doc/consensus/block-sections.md,
+   // section 2), fed one transaction at a time in the order the
+   // transactions are applied:
+   //
+   //   executionHash = SHA-256(for each: le32(length of T) T list(S))
+   //   proofHash     = SHA-256(for each: list(P))
+   //   trxHash       = SHA-256(executionHash proofHash)
+   //
+   // where list(v) is le32(number of items) and then, for each item,
+   // le32(its length) and the item. The twin of BlockHashes in
+   // rust/psibase/src/block_id.rs.
+   struct BlockHashes
+   {
+      void pushTransaction(std::span<const char>                 transaction,
+                           const std::vector<std::vector<char>>& subjectiveData);
+      void pushProofs(const std::vector<std::vector<char>>& proofs);
+      // Both, of a transaction that has its subjective data (absent
+      // counts as none)
+      void        push(const SignedTransaction& trx);
+      Checksum256 executionHash() const { return execution.digest(); }
+      Checksum256 proofHash() const { return proofs.digest(); }
+      Checksum256 trxHash() const { return trxHashOf(executionHash(), proofHash()); }
+      static Checksum256 trxHashOf(const Checksum256& executionHash, const Checksum256& proofHash);
+
+     private:
+      Sha256Stream execution;
+      Sha256Stream proofs;
+   };
+
+   // doc/consensus/block-sections.md, section 1. The three sections have
+   // one entry for each transaction of the block, in the order the
+   // transactions were applied: entry i of each is what a
+   // SignedTransaction holds for transaction i.
    struct Block
    {
-      BlockHeader                    header;
-      std::vector<SignedTransaction> transactions;
-      PSIO_REFLECT(Block, header, transactions)
+      BlockHeader header;
+      // The packed transactions, as they were signed
+      std::vector<psio::shared_pssz<Transaction>> transactions;
+      // What each transaction's subjective calls returned, one item a
+      // call. Every transaction has an entry: one that made no call has
+      // the empty list.
+      std::vector<std::vector<std::vector<char>>> subjectiveData;
+      // The hash of the proofs section, whether or not it is there
+      Checksum256 proofHash = {};
+      // One proof for each claim of each transaction. Last and optional:
+      // a block without its proofs section is the block's bytes without
+      // it.
+      std::optional<std::vector<std::vector<std::vector<char>>>> proofs;
+      PSIO_REFLECT(Block, header, transactions, subjectiveData, proofHash, proofs)
+
+      // Transaction i as a SignedTransaction (with its subjective data;
+      // with its proofs if the block has the section)
+      SignedTransaction signedTransaction(std::size_t i) const;
+      // The execution hash of the two sections that are always there
+      Checksum256 executionHash() const;
+      // The hash of a proofs section
+      static Checksum256 proofHashOf(const std::vector<std::vector<std::vector<char>>>& proofs);
+      // The body check (block-sections.md, section 3 and R7): the three
+      // sections have one length, proofHash is the hash of the proofs
+      // section if it is there, and the header's trxHash is the hash of
+      // the two. Needs nothing but the block.
+      bool bodyMatchesHeader() const;
    };
 
    /// TODO: you have signed block headers, not signed blocks
