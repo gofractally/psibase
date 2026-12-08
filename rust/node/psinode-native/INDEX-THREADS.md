@@ -300,6 +300,25 @@ left, and `start` runs. If the reset must keep the very same instance
 object, the engine needs a new entry point that puts back the globals a
 module does not export and the size of its memory; wasmtime has none.
 
+**What the reset costs today** (`cargo test -r -p psizam --features
+engine --test engine measure_a_new_instance -- --ignored --nocapture`;
+two runs with the machine's load average at 265 and 772, so **not clean
+numbers**):
+
+| | A new instance from the pool, after the old one was used | Copying as much memory as was touched |
+|---|---|---|
+| A module that touched a few bytes | 2.8 to 3.9 us | nothing |
+| A module that touched 1 MiB | 126 to 143 us (it writes the 1 MiB again into pages the pool gave back) | 18 to 27 us |
+
+So for a small indexer the pool's reset is about 3 us, and the 65 us of a
+failed event is mostly not the new instance (the failure itself, its
+report, a new execution context). For an indexer with a megabyte of live
+memory a reset that puts a saved copy back would be about five times
+cheaper than the pool's. An entry point that resets a live instance is
+approved by the owner and **not built**: it has to be made in the
+wasmtime fork (`gofractally/wasmtime`), not in psizam, and that needs
+his word (see the report of 2026-12-08).
+
 **What is not kept.** The handles a service opened with `kvOpen` are kept
 with its instance. A handle another service exported to it is good for the
 event it was given in.
@@ -606,9 +625,9 @@ the same. This is the only live run of `x-index` on thread 0.
    the block if the event fails.** PB-E-O12 proposes the stated gas plus
    an ample bound, to stop a runaway, and that a difference is "logged
    loudly and nothing more". The bound is not built (without counted gas
-   it would be a clock). The refusal is the owner's word through the
-   coordinator and differs from the page: the page should be changed or
-   the code.
+   it would be a clock). **The refusal is settled: the owner confirmed
+   it on 2026-12-08.** The page's PB-E-O12 ("logged loudly and nothing
+   more") is what is to change, not the code.
 7. **The record is in the first transaction's subjective data**
    (exactly: the last entry of `block.transactions[0].subjectiveData`,
    after the entries that transaction itself recorded; two bytes of count,
