@@ -235,6 +235,14 @@ in `/native/admin/perf` as `queryWaits` (`parked`, `atBlock`, `waitEnded`,
 A request whose head was at N already, and one whose header is not a block
 number, are counted in none.
 
+`/native/admin/perf` also has `callbackFailures` (`onTransaction`, `onBlock`,
+`callback`): the callbacks of the chain's notify rows that failed since the
+node started, one for each "<kind> failed: ..." line of the log
+(`psinode_native::health::counters::CallbackFailures`, added to in
+`BlockContext::notify`). These are the node's, not a thread's, and are not
+part of `queryWaits`. A failed callback changes nothing else: the block goes
+on.
+
 **Time.** The log's response time of a parked request has its wait in it
 (it is how long the client waited); the health record's request time
 (`ThreadStats::answer_us`) has not: a wait the client asked for is not the

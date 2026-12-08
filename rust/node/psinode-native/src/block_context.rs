@@ -31,6 +31,7 @@
 use crate::db::{ConstRevisionPtr, Database, OwnedSession, WriterPtr};
 use crate::db_mode::DbMode;
 use crate::error::{check, Error, Result};
+use crate::health::counters::CallbackKind;
 use crate::native_functions::NUM_EVENT_KINDS;
 use crate::prover::Prover;
 use crate::system_context::SystemContext;
@@ -190,6 +191,17 @@ pub struct BlockContext {
     /// indexer's service runs in, once it has been given every event.
     pub indexer_finished: Cell<bool>,
     this: Weak<BlockContext>,
+}
+
+/// What the log calls the callbacks of a notify row.
+fn callback_kind(notify_type: u32) -> CallbackKind {
+    match notify_type {
+        nt::notify_type::ACCEPT_BLOCK => CallbackKind::OnBlock,
+        nt::notify_type::ACCEPT_TRANSACTION | nt::notify_type::REJECT_TRANSACTION => {
+            CallbackKind::OnTransaction
+        }
+        _ => CallbackKind::Other,
+    }
 }
 
 /// The line logged for a callback that failed (`BlockContext::notify`).
@@ -529,11 +541,9 @@ impl BlockContext {
                 tc.set_failed();
                 // Nothing else sees the outcome (C++ `PSIBASE_LOG(trxLogger,
                 // warning) << "onBlock failed: "` and the like).
-                let what = match notify_type {
-                    nt::notify_type::ACCEPT_BLOCK => "onBlock",
-                    nt::notify_type::ACCEPT_TRANSACTION | nt::notify_type::REJECT_TRANSACTION => "onTransaction",
-                    _ => "callback",
-                };
+                let kind = callback_kind(notify_type);
+                crate::health::counters::callback_failures().failed(kind);
+                let what = kind.name();
                 let memory_limit = u64::from(tc.vm_options().max_pages) * 65536;
                 log::warn!(
                     target: "transaction",
@@ -1518,6 +1528,15 @@ fn update_auth_services(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_notify_row_has_its_kind_of_callback() {
+        use nt::notify_type::*;
+        assert_eq!(callback_kind(ACCEPT_BLOCK), CallbackKind::OnBlock);
+        assert_eq!(callback_kind(ACCEPT_TRANSACTION), CallbackKind::OnTransaction);
+        assert_eq!(callback_kind(REJECT_TRANSACTION), CallbackKind::OnTransaction);
+        assert_eq!(callback_kind(NEXT_TRANSACTION), CallbackKind::Other);
+    }
 
     #[test]
     fn a_callback_whose_argument_cannot_fit_its_service_is_said_in_words() {
