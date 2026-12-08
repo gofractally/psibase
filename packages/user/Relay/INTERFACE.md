@@ -164,14 +164,23 @@ proof to the verify service `verify-rly` before the transaction runs.
 | A producer with no key (its claim names no service) | Refused wherever a signature is checked: the node accepts any bytes as such a producer's signature |
 
 What `verify-rly` checks is relay.md's two tables, in `relay_core::check_checkpoint`
-and `check_events`, and for a registration `check_descent`. A change of
-producers out of a BFT set is accepted on the commits of both sets for the
-change's LAST block (the first block whose `commitNum` is at or past the
-block that started the change): a confirm on an earlier block of the
-change does not show that the change ended with those producers. A change
-out of a crash-tolerant set is accepted on that block's signature by a
-producer of the set. It rests on the sending chain's BFT safety: see the
-consensus documentation.
+and `check_events`, and for a registration `check_descent`. It rests on
+the sending chain's BFT safety: see the consensus documentation.
+
+**A change of producers** (`relay_core::check_change`). Out of a BFT set
+it is accepted on what every node of the sending chain holds and itself
+accepts the change on: the confirm the change's last block E carried, of a
+block C of the change (from E's `commitNum` to E), with the commits of a
+deciding share of the outgoing set and of the incoming set over C's id.
+C's header names the change as pending, so those commits vouch for
+exactly these new producers taking office from the block that started the
+change. Out of a crash-tolerant set it is accepted on E's signature by a
+producer of that set.
+
+| The check assumes | |
+|---|---|
+| A pending change of producers is never replaced | Nothing signed covers E when C is below it, so the proof does not show that E became final or that the change ended as C names it. Today the sending chain can replace a pending change (when a verify service's code changes during one). A confirm of a block before the replacement then proves a change that did not end that way, and a channel that took it can follow the chain no further. No message can be forged by it. Which remedy the chain takes is open on relay.md |
+| `ProducerChange` can gain an optional last member | A proof that E is final (a later confirm and the headers to it) can be added to the proof without changing a claim |
 
 ### What a channel's proof of descent shows
 
@@ -193,27 +202,28 @@ producer has no key signs nothing and cannot be registered.
 | Query | Gives | State |
 |---|---|---|
 | `identity { chain first consensus consensusState head irreversible range }` | The chain id, the first block's header, the consensus now in force, the head, the irreversible block, the range length | Built |
-| `proofs(relay, keys, changesKnown, checkpointsHeld) { found proven waiting checkpoints checkpointsWaiting }` | For the keys asked: the events, each block's `EventsClaim` and proof with its checkpoint, and each checkpoint's claim and proof | The events part is built. The checkpoints wait on the node (below) |
-| `checkpoint(number, changesKnown) { claim proof }` | One checkpoint's claim and proof | Waits on the node |
-| `producerChanges(from)`, and `descent { claim proof }` (the registration's claim and proof, put together) | What registering the chain needs | Waits on the node |
+| `proofs(relay, keys, changesKnown, checkpointsHeld) { found proven waiting checkpoints checkpointsWaiting }` | For the keys asked: the events, each block's `EventsClaim` and proof with its checkpoint, and each checkpoint's claim and proof | Built |
+| `checkpoint(number, changesKnown) { claim proof }` | One checkpoint's claim and proof | Built on the node's records |
+| `producerChanges(from)`, and `descent { claim proof }` (the registration's claim and proof, put together) | What registering the chain needs | Built on the node's records |
 
 ### What the node must make readable
 
 `merkle+1` builds a checkpoint's proof and a registration's proof from the
 node's own records. It holds the range-root leaf's path (the merkle
-account's rows) and reads headers from the block log. What no query can
-read today:
+account's rows) and reads headers with `db.blockHeader`. What it reads of
+the node's records:
 
 | What | Keyed by | Value | Kept |
 |---|---|---|---|
 | Confirms | The number of the block confirmed; read in order (the first at or after a checkpoint) | The bytes the node holds: `pssz(BlockConfirm{blockNum, commits, nextCommits?, aggregate?, nextAggregate?})` | For a block at or just after every checkpoint block: about 30 days |
-| Producer changes | The block that started the change; read in order | The numbers, or better the bytes, of the headers that started and ended it, and the confirm of the block that ENDED it with both sets' commits; or, out of a crash-tolerant set, that block's signature | For good |
+| Producer changes | The block that started the change; read in order | The headers that started it, that its proof is of, and that ended it; and the proof: the confirm the last block carried, or out of a crash-tolerant set that block's signature | For good |
 | The first block's header | | Its bytes, packed without `authCode` | For good. A node that joined from a snapshot has no block log that old |
 
-The producer's own block signature is not needed for a BFT checkpoint.
-Until these are readable, a checkpoint's proof is put together by whoever
-holds the signatures: in tests, the test (`relay-testing`), which holds
-the producer's key.
+The Rust node keeps these (`rust/node/psinode-native/LIGHT-RECORDS.md`:
+`blockConfirm` 96, `producerChange` 97, `firstBlock` 98), and the `db`
+service lets `merkle+1` read them. A tester chain does not: in tests a
+checkpoint's proof is put together by the test (`relay-testing`), which
+holds the producer's key.
 
 ## Queries
 
