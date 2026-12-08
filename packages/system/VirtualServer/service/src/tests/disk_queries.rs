@@ -51,7 +51,7 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     run(&chain, vec![remove(BOB, 2)]);
 
     // --- diskAccount, before the redemption
-    let query = r#"query { diskAccount(account: "alice") { reserved paid accrued redeemable costBasis costBasisUnits avgCost taken allowance surgePpm giveBackValue giveBackValueUnits } }"#;
+    let query = r#"query { diskAccount(account: "alice") { reserved paid accrued redeemable costBasis costBasisUnits costInUse costInUseUnits avgCost taken allowance surgePpm giveBackValue giveBackValueUnits } }"#;
     let account = gql(&chain, query, &alice)["diskAccount"].clone();
     let held = disk_of(&chain, ALICE);
     assert_eq!(num(&account["reserved"]), held.reserved);
@@ -59,6 +59,11 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     assert_eq!(num(&account["accrued"]), row(20_000), "all of what bob removed accrues to her");
     assert_eq!(num(&account["redeemable"]), row(20_000));
     assert_eq!(num(&account["costBasisUnits"]), held.cost_basis);
+    // What her disk in use cost: the large row, of which the first part
+    // came from her reservation at its basis and the rest from the market.
+    assert_eq!(num(&account["costInUseUnits"]), held.cost_in_use);
+    assert_eq!(units(&account["costInUse"]) as u64, held.cost_in_use);
+    assert!(held.cost_in_use > big.disk() as u64);
     assert_eq!(units(&account["costBasis"]) as u64, held.cost_basis);
     assert_eq!(units(&account["avgCost"]) as u64, (held.cost_basis as u128 * DISK_PRICE_BYTES as u128 / held.reserved as u128) as u64);
     assert_eq!(num(&account["allowance"]), 4 * 1024 * 1024);
@@ -71,7 +76,7 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     // --- diskState
     let state = gql(
         &chain,
-        "query { diskState { capacity used reserved poolBytes poolBasisUnits poolUndivided paid unpaid left collateralUnits spotPrice spotPriceUnits surgeFeeUnits surgePpm index indexUnits indexWindowBlocks cumulative takenThisBlock avgTaken targetRate block } }",
+        "query { diskState { capacity used reserved poolBytes paid unpaid left collateralUnits spotPrice spotPriceUnits surgeFeeUnits surgePpm index indexUnits indexWindowBlocks cumulative takenThisBlock avgTaken targetRate block } }",
         "",
     )["diskState"]
         .clone();
@@ -79,8 +84,8 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     assert_eq!(num(&state["capacity"]), p.max_capacity);
     assert_eq!(num(&state["used"]), p.used());
     assert_eq!(num(&state["poolBytes"]), row(20_000));
-    assert_eq!(num(&state["poolBasisUnits"]), the_pool.basis);
-    assert_eq!(num(&state["reserved"]), held.reserved, "the accounts' alone");
+    assert_eq!(num(&state["reserved"]), p.reserved - the_pool.bytes, "the accounts' alone");
+    assert!(num(&state["reserved"]) >= held.reserved);
     assert_eq!(num(&state["paid"]), the_pool.sum_paid);
     assert_eq!(num(&state["left"]), p.remaining_capacity);
     assert_eq!(
@@ -137,8 +142,8 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     assert!(refused(&chain, "query { diskQuote(bytes: 99000000000) { bytes } }", ""));
 
     // --- diskParams
-    let params = gql(&chain, "query { diskParams { giveBackFeePpm freedValuePpm surgeTargetRate surgeBlocksAvg surgeIdlePpm surgeCongestedPpm surgeDoublingSec surgeHalvingSec acctWindowBlocks acctAllowance acctFactorPpm indexWindowBlocks } }", "")["diskParams"].clone();
-    assert_eq!((num(&params["giveBackFeePpm"]), num(&params["freedValuePpm"])), (100_000, 500_000));
+    let params = gql(&chain, "query { diskParams { giveBackFeePpm surgeTargetRate surgeBlocksAvg surgeIdlePpm surgeCongestedPpm surgeDoublingSec surgeHalvingSec acctWindowBlocks acctAllowance acctFactorPpm indexWindowBlocks } }", "")["diskParams"].clone();
+    assert_eq!((num(&params["giveBackFeePpm"]), num(&params["surgeTargetRate"])), (100_000, 1024));
 
     // --- diskHistory: every movement, in order, each with its block and
     // its time. Her next transaction redeems what the pool accrued.
@@ -160,7 +165,9 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
         // (The tester's clock starts at the epoch and steps a second a block.)
         assert!(num(&node["time"]) > 0 && num(&node["time"]) < 100_000, "{node}");
     }
-    assert!(nodes.windows(2).all(|w| num(&w[0]["block"]) < num(&w[1]["block"]) && num(&w[0]["time"]) < num(&w[1]["time"])));
+    // (The two parts of one use are in one block.)
+    assert!(nodes.windows(2).all(|w| num(&w[0]["block"]) <= num(&w[1]["block"]) && num(&w[0]["time"]) <= num(&w[1]["time"])));
+    assert!(num(&nodes[0]["block"]) < num(&nodes[6]["block"]) && num(&nodes[0]["time"]) < num(&nodes[6]["time"]));
     // The reserve: bytes, what it cost, the reservation after.
     assert_eq!((num(&nodes[0]["bytes"]), num(&nodes[0]["reserved"])), (10_000, 10_000));
     assert_eq!(num(&nodes[0]["tokensUnits"]) as i64, reserved.disk());
@@ -226,7 +233,7 @@ fn the_days(chain: Chain) -> Result<(), psibase::Error> {
             chain.start_block();
             chain.finish_block();
         }
-        run(&chain, vec![buy(ALICE, 30_000 * (day + 1))]);
+        run(&chain, vec![buy(ALICE, 8_000 * (day + 1))]);
         if day == 1 {
             run(&chain, vec![put(ALICE, 1, 5000)]);
         }
@@ -235,7 +242,10 @@ fn the_days(chain: Chain) -> Result<(), psibase::Error> {
             chain.finish_block();
         }
         let held = disk_of(&chain, ALICE);
-        closes.push((pricing(&chain).spot(), held.reserved, held.paid, held.cost_basis));
+        // (All accounts' reserved bytes: setting up left the producer and
+        // the issuer some.)
+        let all = pricing(&chain).reserved - pool(&chain).bytes;
+        closes.push((pricing(&chain).spot(), held.reserved, held.paid, held.cost_basis, all));
     }
     billing_events(&chain);
 
@@ -252,17 +262,21 @@ fn the_days(chain: Chain) -> Result<(), psibase::Error> {
         assert_eq!(num(&day["day"]), num(&days[0]["day"]) + i as u64, "consecutive UTC days");
         let (open, high, low, close) = (units(&day["spotOpen"]), units(&day["spotHigh"]), units(&day["spotLow"]), units(&day["spotClose"]));
         assert!(low <= open && open <= high && low <= close && close <= high, "{day}");
-        assert!(close > open, "alice reserved during the day: {day}");
+        // (Day 0 opens before billing is set up, at the price of a budget
+        // without bound.)
+        assert!(i == 0 || close > open, "alice reserved during the day: {day}");
         // (The close is the last summary's price; the blocks after it
         // moved the curve by the few hundred bytes of the system's.)
         assert!((close as u64).abs_diff(closes[i].0) <= closes[i].0 / 100_000, "day {i}: {close} against {}", closes[i].0);
         assert_eq!((units(&day["surgeHigh"]), units(&day["surgeClose"])), (0, 0));
-        assert_eq!(num(&day["reserved"]), closes[i].1);
+        assert_eq!(num(&day["reserved"]), closes[i].4);
         assert_eq!(num(&day["pool"]), 0);
         assert_eq!(num(&day["capacity"]), pricing(&chain).max_capacity);
         assert!(num(&day["used"]) > 0 && num(&day["unpaid"]) > 0 && units(&day["index"]) > 0);
         if i > 0 {
-            assert!(open >= units(&days[i - 1]["spotClose"]) - 10, "a day opens where the last closed");
+            // (To the system's few hundred bytes between the two summaries.)
+            let last = units(&days[i - 1]["spotClose"]);
+            assert!((open - last).abs() <= last / 100_000, "a day opens where the last closed: {open} after {last}");
         }
     }
     // The last two days only.
@@ -315,7 +329,7 @@ fn the_days(chain: Chain) -> Result<(), psibase::Error> {
     let last = &summaries.as_array().unwrap().last().unwrap()["node"];
     println!("SUMMARY {last}");
     assert_eq!(num(&last["blockNum"]) % 10, 0);
-    assert_eq!(num(&last["diskReserved"]), closes[3].1);
+    assert_eq!(num(&last["diskReserved"]), closes[3].4);
     assert_eq!(num(&last["diskCapacity"]), pricing(&chain).max_capacity);
     assert!((units(&last["spotPrice"]) as u64).abs_diff(closes[3].0) <= closes[3].0 / 100_000);
     assert!(units(&last["cpuPrice"]) >= 1 && units(&last["netPrice"]) >= 1);

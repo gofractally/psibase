@@ -181,7 +181,6 @@ const DISK_PRICING_QUERY: &str = r#"query {
         spotPrice
         utilizationPct
         giveBackFeePpm
-        freedValuePpm
     }
 }"#;
 

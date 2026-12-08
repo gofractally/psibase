@@ -389,11 +389,10 @@ pub mod tables {
         /// The sum of every account's bytes paid for
         pub sum_paid: u64,
         /// The running figure: pool bytes per byte paid for, summed over
-        /// the deposits, times 2^64
+        /// the deposits, times 2^64. Rounded down at each deposit, and an
+        /// account's part of it rounded down again: what the rounding
+        /// leaves stays in `bytes`, no account's
         pub figure: u128,
-        /// Bytes deposited and not yet divided: what a division left over
-        /// (under a byte per deposit), carried into the next
-        pub undivided: u64,
     }
     impl DiskPool {
         #[primary_key]
