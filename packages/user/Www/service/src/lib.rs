@@ -6,7 +6,7 @@
 //! query only its own service, and the landing page's plugin must know
 //! which of the network's apps are installed before it shows them. So this
 //! service answers that, by asking `sites` whether an account's site has a
-//! front page. There is no registry: an app that can be opened at
+//! front page, and Files (`r-ipfs`) for a site that is kept there. There is no registry: an app that can be opened at
 //! `<app>.<network>/` is one that is installed.
 //!
 //! Every other request to `www.<network>` is not answered here and goes on
@@ -26,7 +26,28 @@ pub mod service {
         /// Whether `account` is an app that can be opened on this network:
         /// its site has a front page.
         async fn installed(&self, account: AccountNumber) -> bool {
-            Sites::call().getProps(account, psio::pssz::RawString(b"/index.html".to_vec())).is_some()
+            if Sites::call().getProps(account, psio::pssz::RawString(b"/index.html".to_vec())).is_some() {
+                return true;
+            }
+            // A site kept in Files (a package with `site-store = "files"`:
+            // the wallet, the exchange, the resource service): the folder
+            // `site` of the account's files, asked of `r-ipfs` where that
+            // is installed, as the app's own server asks it.
+            psibase::services::accounts::Wrapper::call().exists(psibase::services::r_ipfs::SERVICE)
+                && psibase::services::r_ipfs::Wrapper::call()
+                    .serveSite(
+                        account,
+                        "site".to_string(),
+                        HttpRequest {
+                            host: format!("{account}.x"),
+                            method: "GET".to_string(),
+                            target: psio::pssz::RawString(b"/index.html".to_vec()),
+                            contentType: String::new(),
+                            headers: Vec::new(),
+                            body: Vec::new(),
+                        },
+                    )
+                    .is_some()
         }
     }
 
