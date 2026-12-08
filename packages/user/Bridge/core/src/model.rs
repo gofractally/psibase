@@ -1,8 +1,10 @@
 //! Several chains in memory, each with THE REAL TOKEN RULE
 //! (`tokens-core`'s ledger), the bridge's rows, and a relay reduced to
 //! what the bridge asks of it: numbered messages, channels of which the
-//! producers endorse at most one a chain, once, and a mark for each
-//! message delivered ON EACH CHANNEL.
+//! producers endorse at most one a chain, once, a mark for each message
+//! delivered ON EACH CHANNEL, and THE INBOX: a delivered message waits
+//! there, at most `limit` of them on a channel, until the bridge takes it.
+//! Relay calls nobody.
 
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,7 +12,6 @@ use tokens_core::actions::Action as T;
 use tokens_core::model::MemLedger;
 
 pub const BRIDGE: Account = 50;
-pub const RELAY: Account = 51;
 pub const ISSUER: Account = 20;
 pub const USERS: [Account; 4] = [10, 11, 12, 13];
 /// An account no chain has.
@@ -27,17 +28,24 @@ pub struct Msg {
     pub payload: Vec<u8>,
 }
 
-/// What became of a delivery.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
+/// What relay made of a delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// Marked, and waiting in the inbox for the bridge.
     Delivered,
-    /// Already delivered: skipped, not an error.
-    Skipped,
-    /// The relay refused it (not for this chain, no such channel).
+    /// Already delivered on that channel: skipped, not an error.
+    Already,
+    /// The inbox of that channel is at its limit: left out, NOT marked.
+    /// It can be delivered again.
+    Full,
+    /// Relay refused it (not for this chain, or the channel is not of
+    /// the sending chain).
     Refused,
-    /// The bridge refused it: nothing is kept, the mark included.
-    Failed(Error),
 }
+
+/// The token's maximum in this model: exactly what its issuer minted, so
+/// that an issuance used up (gofractally/psibase#2457) shows at once.
+pub const SUPPLY: Amount = 400_000;
 
 #[derive(Debug, Clone)]
 pub struct Node {
@@ -52,10 +60,20 @@ pub struct Node {
     pub channels: BTreeMap<ChannelId, (ChainId, bool)>,
     pub next_seq: BTreeMap<ChainId, u64>,
     pub outbox: Vec<Msg>,
-    /// A DELIVERY IS MARKED PER CHANNEL, as the relay does: a message
-    /// proven on two channels of one chain id reaches `onMessage` once
-    /// on each.
+    /// A DELIVERY IS MARKED PER CHANNEL, as relay does: a message proven
+    /// on two channels of one chain id waits for the bridge once on each.
     pub delivered: BTreeSet<(ChannelId, u64)>,
+    /// THE INBOX of the bridge: what was delivered and not taken yet.
+    pub inbox: BTreeMap<(ChannelId, u64), Received>,
+    /// The most that wait on one channel.
+    pub limit: usize,
+    // The bridge's own.
+    /// What the bridge took and holds.
+    pub held: BTreeMap<(ChannelId, u64), Held>,
+    /// WHAT BECAME OF EACH MESSAGE the bridge took (the model's own
+    /// record, for the invariant): the last outcome of `receive` or
+    /// `apply` for it.
+    pub fates: BTreeMap<(ChannelId, u64), Outcome>,
 }
 
 fn token_err<V>(r: tokens_core::Result<V>) -> Result<V> {
@@ -65,9 +83,6 @@ fn token_err<V>(r: tokens_core::Result<V>) -> Result<V> {
 impl Chain for Node {
     fn bridge(&self) -> Account {
         BRIDGE
-    }
-    fn relay(&self) -> Account {
-        RELAY
     }
     fn wrapped(&self, home_chain: &ChainId, home_token: Tid) -> Option<Tid> {
         self.wrapped.get(&(*home_chain, home_token)).copied()
@@ -85,6 +100,16 @@ impl Chain for Node {
     fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
         assert!(self.vaults.insert(tag, *chain).is_none(), "a vault's chain is recorded once");
     }
+    fn held(&self, channel: &ChannelId, seq: u64) -> Option<Held> {
+        self.held.get(&(*channel, seq)).cloned()
+    }
+    fn put_held(&mut self, channel: &ChannelId, seq: u64, held: &Held) {
+        assert!(held.reason >= reason::HELD_FIRST, "held for a reason that is one for dropping");
+        assert_ne!(self.held.insert((*channel, seq), held.clone()).map(|before| before.reason), Some(held.reason), "a held row is written only when it is new or its reason changed");
+    }
+    fn remove_held(&mut self, channel: &ChannelId, seq: u64) {
+        assert!(self.held.remove(&(*channel, seq)).is_some(), "only a row that is held is removed");
+    }
     fn emit(&mut self, event: Event) {
         self.events.push(event);
     }
@@ -93,6 +118,16 @@ impl Chain for Node {
     }
     fn endorsed(&mut self, chain: &ChainId) -> Option<ChannelId> {
         self.endorsed_for(chain)
+    }
+    fn channel_chain(&mut self, channel: &ChannelId) -> Option<ChainId> {
+        self.channels.get(channel).map(|c| c.0)
+    }
+    fn take(&mut self, channel: &ChannelId, seq: u64) -> Option<Received> {
+        self.inbox.remove(&(*channel, seq))
+    }
+    fn account_exists(&mut self, account: Account) -> bool {
+        // The very set the token rule asks (`MemLedger::account_exists`).
+        self.l.accounts.contains(&account)
     }
     fn relay_send(&mut self, to_chain: &ChainId, payload: &[u8], _days: u16) -> Result<u64> {
         let next = self.next_seq.entry(*to_chain).or_insert(0);
@@ -108,6 +143,7 @@ impl Chain for Node {
             precision: t.precision,
             flags: t.flags,
             max_issued: t.max_issued,
+            issued: self.l.state.totals.get(&token).map_or(0, |totals| totals.issued),
             cancelled: t.cancelled != 0,
         })
     }
@@ -123,11 +159,9 @@ impl Chain for Node {
     fn mint(&mut self, token: Tid, amount: Amount, memo: &str) -> Result<()> {
         token_err(self.l.push(BRIDGE, &T::Mint { token, amount, memo: memo.into() })).map(drop)
     }
-    fn burn(&mut self, token: Tid, amount: Amount, memo: &str) -> Result<()> {
-        token_err(self.l.push(BRIDGE, &T::Burn { token, amount, memo: memo.into() })).map(drop)
-    }
-    fn held(&mut self, token: Tid, addr: &Addr) -> Result<Amount> {
-        token_err(self.l.read(BRIDGE, token, addr))
+    fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look> {
+        let row = token_err(self.l.read_row(BRIDGE, token, addr))?;
+        Ok(row.map_or(Look::default(), |row| Look { amount: row.amount, frozen: row.orders & tokens_core::orders::FROZEN != 0 }))
     }
     fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, terms: u8) -> Result<()> {
         let action = T::Transfer { token, from: *from, to: *to, amount, memo: memo.into(), data: vec![], flags: 0, terms };
@@ -138,7 +172,7 @@ impl Chain for Node {
 impl Node {
     pub fn new(id: ChainId) -> Node {
         let mut l = MemLedger::default();
-        for account in USERS.into_iter().chain([ISSUER, BRIDGE, RELAY]) {
+        for account in USERS.into_iter().chain([ISSUER, BRIDGE]) {
             l.accounts.insert(account);
         }
         Node {
@@ -152,6 +186,10 @@ impl Node {
             next_seq: BTreeMap::new(),
             outbox: Vec::new(),
             delivered: BTreeSet::new(),
+            inbox: BTreeMap::new(),
+            limit: 256,
+            held: BTreeMap::new(),
+            fates: BTreeMap::new(),
         }
     }
 
@@ -166,16 +204,22 @@ impl Node {
     }
 
     /// A token of this chain, created by `ISSUER` with `flags`, 1000.00
-    /// to each user (who accepts it and lets it land).
+    /// to each user (who accepts it and lets it land). ALL OF IT IS
+    /// ISSUED: its maximum is what is in use.
     pub fn new_token(&mut self, flags: u8) -> Tid {
-        let token = self.l.push(ISSUER, &T::Create { precision: 2, max_issued: 1_000_000_000, flags, may_proxy: 0 }).unwrap().unwrap();
-        self.l.push(ISSUER, &T::Mint { token, amount: 400_000, memo: String::new() }).unwrap();
+        let token = self.l.push(ISSUER, &T::Create { precision: 2, max_issued: SUPPLY, flags, may_proxy: 0 }).unwrap().unwrap();
+        self.l.push(ISSUER, &T::Mint { token, amount: SUPPLY, memo: String::new() }).unwrap();
         for user in USERS {
             self.l.push(user, &T::Accept { token }).unwrap();
             self.l.push(user, &T::SetState { token, state: tokens_core::State::Accept }).unwrap();
-            self.pay(ISSUER, token, Addr::own(ISSUER), Addr::own(user), 100_000).unwrap();
+            self.pay(ISSUER, token, Addr::own(ISSUER), Addr::own(user), SUPPLY / 4).unwrap();
         }
         token
+    }
+
+    /// The token's issuer freezes or unfreezes an address of it.
+    pub fn freeze(&mut self, token: Tid, addr: &Addr, frozen: bool) -> Result<()> {
+        token_err(self.l.push(ISSUER, &T::Freeze { token, addr: *addr, frozen })).map(drop)
     }
 
     pub fn pay(&mut self, by: Account, token: Tid, from: Addr, to: Addr, amount: Amount) -> Result<()> {
@@ -200,30 +244,55 @@ impl Node {
         })
     }
 
-    /// THE RELAY'S `deliver` of one message, proven over `channel`: for
-    /// this chain, not delivered before, marked, then handed to its
-    /// service; if the service fails, the mark is undone with the rest.
-    pub fn deliver(&mut self, msg: &Msg, channel: &ChannelId) -> Outcome {
+    /// RELAY'S `deliver` of one message, proven over `channel`: for this
+    /// chain, on a channel of the chain it is from, not delivered before,
+    /// and the inbox not full: marked, and put in the inbox. NOBODY IS
+    /// CALLED.
+    pub fn deliver(&mut self, msg: &Msg, channel: &ChannelId) -> Delivery {
         if msg.to_chain != self.id || self.channels.get(channel).map(|c| c.0) != Some(msg.from_chain) {
-            return Outcome::Refused;
+            return Delivery::Refused;
         }
         if self.delivered.contains(&(*channel, msg.seq)) {
-            return Outcome::Skipped;
+            return Delivery::Already;
         }
-        let done = self.tx(|n| {
-            n.delivered.insert((*channel, msg.seq));
-            // (Only `bridge` is installed in the model.)
-            assert_eq!(msg.to_service, BRIDGE);
-            on_message(n, RELAY, channel, &msg.from_chain, msg.from_service, &msg.payload)
-        });
-        match done {
-            Ok(()) => Outcome::Delivered,
-            Err(e) => Outcome::Failed(e),
+        // (Only `bridge` is installed in the model: one inbox a channel.)
+        assert_eq!(msg.to_service, BRIDGE);
+        if self.waiting(channel) >= self.limit {
+            return Delivery::Full;
         }
+        self.delivered.insert((*channel, msg.seq));
+        self.inbox.insert((*channel, msg.seq), Received { from_chain: msg.from_chain, from_service: msg.from_service, payload: msg.payload.clone() });
+        Delivery::Delivered
     }
 
+    /// How many messages wait for the bridge on a channel.
+    pub fn waiting(&self, channel: &ChannelId) -> usize {
+        self.inbox.range((*channel, 0)..=(*channel, u64::MAX)).count()
+    }
+
+    /// THE BRIDGE'S `receive`, as one transaction, by anyone. What became
+    /// of the message is remembered (`fates`).
+    pub fn receive(&mut self, channel: &ChannelId, seq: u64) -> Result<Outcome> {
+        let outcome = self.tx(|n| receive(n, channel, seq))?;
+        if outcome != Outcome::Nothing {
+            self.fates.insert((*channel, seq), outcome);
+        }
+        Ok(outcome)
+    }
+
+    /// THE BRIDGE'S `apply`, as one transaction, by anyone.
+    pub fn apply(&mut self, channel: &ChannelId, seq: u64) -> Result<Outcome> {
+        let outcome = self.tx(|n| apply(n, channel, seq))?;
+        if outcome != Outcome::Nothing {
+            self.fates.insert((*channel, seq), outcome);
+        }
+        Ok(outcome)
+    }
+
+    /// A wrapped token's supply as the invariant means it: issued, less
+    /// retired, less what the bridge took back into its pool.
     pub fn supply(&self, token: Tid) -> Amount {
-        self.l.state.totals.get(&token).map_or(0, |t| t.issued - t.retired)
+        self.l.state.totals.get(&token).map_or(0, |t| wrapped_supply(t.issued, t.retired, self.l.at(token, &pool(BRIDGE))))
     }
 
     /// What is locked of a token of this chain for `chain`.
@@ -310,29 +379,57 @@ impl World {
         self.nodes.iter().position(|n| n.id == *chain).unwrap()
     }
 
-    /// Carries message `index` of chain `from`'s log to chain `to`,
-    /// proven on `to`'s channel 0 for `from`.
-    pub fn carry(&mut self, from: usize, index: usize, to: usize) -> Outcome {
-        self.carry_over(from, index, to, &channel_id(to, from, 0))
+    /// DELIVERS message `index` of chain `from`'s log to chain `to`,
+    /// proven on `to`'s channel 0 for `from`: it waits in the inbox.
+    pub fn deliver(&mut self, from: usize, index: usize, to: usize) -> Delivery {
+        self.deliver_over(from, index, to, &channel_id(to, from, 0))
     }
 
     /// The same, proven on a channel of the carrier's choosing.
-    pub fn carry_over(&mut self, from: usize, index: usize, to: usize, channel: &ChannelId) -> Outcome {
+    pub fn deliver_over(&mut self, from: usize, index: usize, to: usize, channel: &ChannelId) -> Delivery {
         let msg = self.nodes[from].outbox[index].clone();
         self.nodes[to].deliver(&msg, channel)
     }
 
-    /// Whether a message was delivered where it is for, on that chain's
-    /// endorsed channel (the bridge acts on no other).
-    pub fn arrived(&self, msg: &Msg) -> bool {
-        let to = &self.nodes[self.index_of(&msg.to_chain)];
-        to.endorsed_for(&msg.from_chain).is_some_and(|channel| to.delivered.contains(&(channel, msg.seq)))
+    /// The bridge of chain `to` RECEIVES message `seq` on its channel 0
+    /// for chain `from`. (It never fails: a failure here is a fault.)
+    pub fn receive(&mut self, to: usize, from: usize, seq: u64) -> Outcome {
+        self.nodes[to].receive(&channel_id(to, from, 0), seq).expect("receive ends without failing")
     }
 
-    /// Carries every message of `from` for `to` not yet delivered; what became of each.
+    /// CARRIES message `index`: delivered on channel 0, then received.
+    pub fn carry(&mut self, from: usize, index: usize, to: usize) -> Outcome {
+        self.carry_over(from, index, to, &channel_id(to, from, 0)).1
+    }
+
+    /// The same on a channel of the carrier's choosing: what relay made
+    /// of the delivery, and what the bridge made of the message.
+    pub fn carry_over(&mut self, from: usize, index: usize, to: usize, channel: &ChannelId) -> (Delivery, Outcome) {
+        let seq = self.nodes[from].outbox[index].seq;
+        let delivery = self.deliver_over(from, index, to, channel);
+        (delivery, self.nodes[to].receive(channel, seq).expect("receive ends without failing"))
+    }
+
+    /// WHAT BECAME OF A MESSAGE where it is for: the bridge's last
+    /// outcome for it on that chain's endorsed channel (it acts on no
+    /// other); none while it was not taken there.
+    pub fn fate(&self, msg: &Msg) -> Option<Outcome> {
+        let to = &self.nodes[self.index_of(&msg.to_chain)];
+        to.endorsed_for(&msg.from_chain).and_then(|channel| to.fates.get(&(channel, msg.seq)).copied())
+    }
+
+    /// Whether a message is still ON ITS WAY: from when it is sent until
+    /// it is applied, sent back or dropped. One that waits in the inbox,
+    /// and one that is held, are on their way.
+    pub fn on_its_way(&self, msg: &Msg) -> bool {
+        !matches!(self.fate(msg), Some(Outcome::Applied | Outcome::SentBack | Outcome::Dropped))
+    }
+
+    /// Carries every message of `from` for `to` that the bridge there has
+    /// not taken yet; what became of each.
     pub fn carry_all(&mut self, from: usize, to: usize) -> Vec<Outcome> {
         let id = self.nodes[to].id;
-        let pending: Vec<usize> = self.nodes[from].outbox.iter().enumerate().filter(|(_, m)| m.to_chain == id && !self.arrived(m)).map(|(i, _)| i).collect();
+        let pending: Vec<usize> = self.nodes[from].outbox.iter().enumerate().filter(|(_, m)| m.to_chain == id && self.fate(m).is_none()).map(|(i, _)| i).collect();
         pending.into_iter().map(|i| self.carry(from, i, to)).collect()
     }
 
@@ -349,7 +446,7 @@ impl World {
         let vault = h.locked(token, &f.id);
         let supply = self.wrapped_on(b, home, token).map_or(0, |w| f.supply(w));
         let mut to_b = 0;
-        for m in h.outbox.iter().filter(|m| m.to_chain == f.id && !self.arrived(m)) {
+        for m in h.outbox.iter().filter(|m| m.to_chain == f.id && self.on_its_way(m)) {
             if let Some(BridgePayload::Lock(lock)) = payload::unpack(&m.payload) {
                 if lock.token.token == token {
                     to_b += lock.amount;
@@ -357,7 +454,7 @@ impl World {
             }
         }
         let mut from_b = 0;
-        for m in f.outbox.iter().filter(|m| m.to_chain == h.id && !self.arrived(m)) {
+        for m in f.outbox.iter().filter(|m| m.to_chain == h.id && self.on_its_way(m)) {
             if let Some(BridgePayload::Return(ret)) = payload::unpack(&m.payload) {
                 if ret.token.home == h.id && ret.token.token == token {
                     from_b += ret.amount;

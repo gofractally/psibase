@@ -24,6 +24,11 @@ pub struct Lock {
     pub amount: u64,
     /// An account's number (`AccountNumber` on the wire).
     pub receiver: u64,
+    /// WHO SENT IT, on the chain it came from: where the amount goes back
+    /// to if the receiver is not an account (bridge.md BR-O8). Set on
+    /// every message a person sends; absent on an answer, which is
+    /// therefore never answered in turn.
+    pub sender: Option<u64>,
 }
 
 /// A wrapped token is on its way home.
@@ -33,6 +38,8 @@ pub struct Return {
     pub token: TokenRef,
     pub amount: u64,
     pub receiver: u64,
+    /// As in `Lock`.
+    pub sender: Option<u64>,
 }
 
 /// A new message is a new alternative appended at the end. A bridge that
@@ -43,6 +50,10 @@ pub enum BridgePayload {
     Lock(Lock),
     Return(Return),
 }
+
+/// How many alternatives this version knows: the first byte of a payload
+/// is its alternative's number.
+pub const ALTERNATIVES: u8 = 2;
 
 /// The relay's limit for a payload.
 pub const MAX_PAYLOAD: usize = 1024;
