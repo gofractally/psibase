@@ -354,6 +354,9 @@ mod service {
 
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.reduce_reserve_budget(pricing.max_reserve - max_supply);
+        // (The price of disk has just fallen by the ratio of the two
+        // budgets: the index does not average across that.)
+        DiskSurge::restart_index();
 
         // The floor: what a large transaction costs at the prices of now
         // (with disk priced for this token's supply, set just above). A

@@ -31,8 +31,8 @@ fn market(chain: &Chain, who: &[AccountNumber]) -> TID {
     all.push(WHALE);
     let token = setup_with(chain, &all, 100_000_0000);
     no_surge(chain);
-    // The whale: two billion tokens of fuel.
-    buy_fuel(chain, token, ISSUER, WHALE, 2_000_000_000_0000).get().unwrap();
+    // The whale: ten billion tokens of fuel.
+    buy_fuel(chain, token, ISSUER, WHALE, 10_000_000_000_0000).get().unwrap();
     billing_events(chain);
     token
 }
@@ -65,56 +65,61 @@ fn transfer(token: TID, from: AccountNumber, to: AccountNumber, amount: u64) -> 
 // WHAT A SPECULATOR GETS, per token in. p0 is the price paid, p1 later.
 //
 // | Reserve, wait, give back                  | 0.9 at most, whatever p1 is |
-// | Write rows, wait, remove them, give back  | 0.45 x p1 / p0              |
+// | Write rows, wait, remove them, give back  | 0.9 at most, whatever p1 is |
+//
+// Four accounts buy at p0: two reserve, two write rows. One of each sells
+// after the price has risen 1.5 times, the other after 3 times.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn what_a_speculator_gets(chain: Chain) -> Result<(), psibase::Error> {
-    let token = market(&chain, &[ALICE, BOB]);
+    let (carol, dave) = (account!("carol"), account!("dave"));
+    let token = market(&chain, &[ALICE, BOB, carol, dave]);
     let n = 50_000u64;
+    let value = (n - 148) as u32;
 
-    // Both strategies, bought at p0.
-    let reserved = run(&chain, vec![buy(ALICE, n)]);
-    let wrote = run(&chain, vec![put(BOB, 1, (n - 148) as u32)]);
-    let (reserve_in, write_in) = (reserved.disk() as u64, wrote.disk() as u64);
-
-    for times in [1.5f64, 2.0] {
-        let (p0, p1) = raise(&chain, times);
-        println!("price per MB: {p0} -> {p1} (x{:.3})", p1 as f64 / p0 as f64);
+    let p0 = pricing(&chain).spot();
+    let mut reserve_in = Vec::new();
+    let mut write_in = Vec::new();
+    for (reserver, writer, id) in [(ALICE, BOB, 1u8), (carol, dave, 2)] {
+        reserve_in.push(run(&chain, vec![buy(reserver, n)]).disk() as u64);
+        write_in.push(run(&chain, vec![put(writer, id, value)]).disk() as u64);
     }
-    let p0 = reserved.before.0.spot();
-    let p1 = pricing(&chain).spot();
-    let rise = p1 as f64 / p0 as f64;
-    assert!(rise > 2.9 && rise < 3.1, "the price rose {rise} times");
 
-    // RESERVE, WAIT, GIVE BACK: nine tenths of what was paid, never more,
-    // whatever the price is now.
-    let gave = run(&chain, vec![sell(ALICE, n)]);
-    let reserve_out = (-gave.disk()) as u64;
-    let released = curve(&gave.before.0).release_of(n);
-    println!(
-        "SPECULATOR reserve, wait, give back: in {reserve_in}, out {reserve_out}: {:.4} per token in, at a price {rise:.3} times higher (the curve released {released}; {} went to the fee receiver)",
-        reserve_out as f64 / reserve_in as f64,
-        released - reserve_out
-    );
-    assert_eq!(reserve_out, reserve_in - reserve_in.div_ceil(10));
-    assert!(reserve_out * 10 <= reserve_in * 9);
-    assert!(released > 2 * reserve_in, "the rise went to the fee receiver, not to the holder");
+    for (i, (reserver, writer, id, times)) in [(ALICE, BOB, 1u8, 1.5f64), (carol, dave, 2, 2.0)].into_iter().enumerate() {
+        raise(&chain, times);
+        let rise = pricing(&chain).spot() as f64 / p0 as f64;
+        println!("--- the price of disk is {rise:.3} times what it was ---");
+        assert!((rise - [1.5, 3.0][i]).abs() < 0.05, "{rise}");
 
-    // WRITE ROWS, WAIT, REMOVE THEM, GIVE BACK: the rows come back at half
-    // of the price NOW, and sell for nine tenths of that: 0.45 x p1 / p0.
-    let freed = run(&chain, vec![remove(BOB, 1)]);
-    let basis = freed.after.1.cost_basis;
-    assert_eq!(basis, curve(&freed.before.0).value_at_spot(n, 500_000));
-    let gave = run(&chain, vec![sell(BOB, n)]);
-    let write_out = (-gave.disk()) as u64;
-    let ratio = write_out as f64 / write_in as f64;
-    let rise = freed.before.0.spot() as f64 / p0 as f64;
-    println!(
-        "SPECULATOR write rows, wait, remove, give back: in {write_in}, out {write_out}: {ratio:.4} per token in; 0.45 x p1 / p0 = {:.4}",
-        0.45 * rise
-    );
-    assert_eq!(write_out, basis - basis.div_ceil(10));
-    assert!((ratio - 0.45 * rise).abs() < 0.01, "{ratio} against {}", 0.45 * rise);
-    assert!(ratio > 1.0, "above 1 once the price has risen more than 2.2 times (VS-O22, open)");
+        // RESERVE, WAIT, GIVE BACK: nine tenths of what was paid, never
+        // more, whatever the price is now.
+        let gave = run(&chain, vec![sell(reserver, n)]);
+        let out = (-gave.disk()) as u64;
+        let released = curve(&gave.before.0).release_of(n);
+        println!(
+            "SPECULATOR reserve, wait, give back: in {}, out {out}: {:.4} per token in (the curve released {released}; {} went to the fee receiver)",
+            reserve_in[i],
+            out as f64 / reserve_in[i] as f64,
+            released - out
+        );
+        assert_eq!(out, reserve_in[i] - reserve_in[i].div_ceil(10));
+        assert!(released as f64 > rise * 0.95 * reserve_in[i] as f64, "the rise went to the fee receiver, not to the holder");
+
+        // WRITE ROWS, WAIT, REMOVE THEM, GIVE BACK: the rows come back at
+        // what they cost, not at the price now, and sell for nine tenths
+        // of that. No more than reserving gives.
+        let freed = run(&chain, vec![remove(writer, id)]);
+        let basis = freed.after.1.cost_basis;
+        assert_eq!(basis, write_in[i], "freed bytes return at the account's own cost");
+        let gave = run(&chain, vec![sell(writer, n)]);
+        let out = (-gave.disk()) as u64;
+        println!(
+            "SPECULATOR write rows, wait, remove, give back: in {}, out {out}: {:.4} per token in",
+            write_in[i],
+            out as f64 / write_in[i] as f64
+        );
+        assert_eq!(out, basis - basis.div_ceil(10));
+        assert!(out * 10 <= write_in[i] * 9);
+    }
 
     // And when the price FALLS the holder bears the fall: the whale gives
     // everything back; an account that reserved at the top gets what the
@@ -202,8 +207,8 @@ fn hoarder(chain: &Chain, times: f64) {
     // What the hoarder got for the two lots, and what its rows' removal
     // left it: its bytes paid for stand, the pool has accrued the first
     // lot to it (in its proportion), and the next transaction it pays for
-    // makes that reserved disk at half of the price now, worth nine
-    // tenths of that given back.
+    // makes that reserved disk at what the bytes cost the hoarder, worth
+    // nine tenths of that given back.
     let paid_to_hoarder = balance(hoarder) - hoarder_before;
     transacts(chain, hoarder);
     let held = disk_of(chain, hoarder);
@@ -265,37 +270,65 @@ fn vs_o35_a_row_replaced_in_place_is_disk_outside_the_market(chain: Chain) -> Re
     Ok(())
 }
 
-// VS-R29 AND THE POOL'S BOOKS AFTER EVERY STEP OF A LONG RANDOM SEQUENCE:
-// rows written, replaced and removed by whoever happens to pay (so rows
-// are often removed by an account that did not pay for them), reserves
-// and give-backs, several root actions to a transaction, the surge fee
-// on, blocks passing. After each step `sound`: the service holds exactly
-// its credits, the curve's collateral and the fees owed; no payment
-// exceeded the collateral; reserved bytes and the pool add up; the sum of
-// bytes paid for is exact; the pool is never over-divided; every byte
-// stored is counted.
-#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
-fn the_books_balance_after_every_step_of_a_long_random_sequence(chain: Chain) -> Result<(), psibase::Error> {
+/// A long random sequence: rows written, replaced and removed by whoever
+/// happens to pay (so rows are often removed by an account that did not
+/// pay for them), reserves and give-backs, several root actions to a
+/// transaction, blocks passing. After each step:
+///
+/// * `sound` (VS-R29 and the pool's books): the service holds exactly its
+///   credits, the curve's collateral and the fees owed; no payment
+///   exceeded the collateral; reserved bytes and the pool add up; the sum
+///   of bytes paid for is exact; the pool is never over-divided; every
+///   byte stored is counted;
+/// * VS-R21, with no condition on the price: NO ACCOUNT HAS TAKEN MORE
+///   TOKENS OUT OF DISK THAN IT PUT IN.
+///
+/// With `moving`, the surge fee is off and a rich account reserves and
+/// gives back gigabytes in between, so that the price of disk moves up
+/// and down several times over; without it the surge fee is on.
+fn random_sequence(chain: &Chain, moving: bool, steps: usize, seed: u64) {
     let who = [ALICE, BOB, account!("carol"), account!("dave")];
-    let token = setup_with(&chain, &who, 2_000_000_0000);
-    set_params(
-        &chain,
-        DiskParams {
-            surge_target_rate: 2000,
-            surge_blocks_avg: 3,
-            surge_doubling_sec: 60,
-            surge_halving_sec: 30,
-            acct_window_blocks: 20,
-            acct_allowance: 30_000,
-            ..DiskParams::default()
-        },
-    );
-    let mut rng = StdRng::seed_from_u64(2445);
+    let token = if moving {
+        market(chain, &who)
+    } else {
+        let token = setup_with(chain, &who, 2_000_000_0000);
+        set_params(
+            chain,
+            DiskParams {
+                surge_target_rate: 2000,
+                surge_blocks_avg: 3,
+                surge_doubling_sec: 60,
+                surge_halving_sec: 30,
+                acct_window_blocks: 20,
+                acct_allowance: 30_000,
+                ..DiskParams::default()
+            },
+        );
+        token
+    };
+    let mut rng = StdRng::seed_from_u64(seed);
     let (mut deposited, mut redeemed) = (0u64, 0u64);
     let mut kinds = [0u32; 8];
-    let steps = 240;
+    // What each account has paid for disk less what disk has paid it.
+    let mut net_in = [0i64; 4];
+    let mut least = [i64::MAX; 4];
+    let (mut low, mut high) = (u64::MAX, 0u64);
     for step in 0..steps {
-        let payer = who[rng.random_range(0..who.len())];
+        if moving && step % 6 == 3 {
+            // The whale moves the price: up by a half or more, or back down.
+            let held = disk_of(chain, WHALE).reserved;
+            if held > 0 && rng.random_range(0..3) == 0 {
+                run(chain, vec![sell(WHALE, rng.random_range(held / 2..=held))]);
+            } else if pricing(chain).remaining_capacity > pricing(chain).max_capacity / 2 {
+                raise(chain, [1.3, 1.6, 2.2][rng.random_range(0..3)]);
+            } else if held > 0 {
+                run(chain, vec![sell(WHALE, held)]);
+            }
+        }
+        let spot = pricing(chain).spot();
+        (low, high) = (low.min(spot), high.max(spot));
+        let index = rng.random_range(0..who.len());
+        let payer = who[index];
         let mut actions = Vec::new();
         for _ in 0..rng.random_range(1..4) {
             let id = rng.random_range(0..10u8);
@@ -309,14 +342,14 @@ fn the_books_balance_after_every_step_of_a_long_random_sequence(chain: Chain) ->
                 5 => Storage::pack_from(payer).flash(id + 20, 20, value),
                 6 => buy(payer, rng.random_range(1..20_000u64)),
                 _ => {
-                    let held = disk_of(&chain, payer).reserved;
+                    let held = disk_of(chain, payer).reserved;
                     if held == 0 { remove(payer, id) } else { sell(payer, rng.random_range(1..=held)) }
                 }
             });
         }
-        let before_pool = pool(&chain);
-        let collateral = pricing(&chain).collateral;
-        let ran = try_run(&chain, actions);
+        let before_pool = pool(chain);
+        let collateral = pricing(chain).collateral;
+        let ran = try_run(chain, actions);
         if let Some(error) = ran.trace.error_text() {
             // (A give-back of more than is reserved after an earlier
             // action of the same transaction used it: refused whole.)
@@ -327,14 +360,21 @@ fn the_books_balance_after_every_step_of_a_long_random_sequence(chain: Chain) ->
         } else {
             // No payment exceeded what the curve held.
             assert!(ran.disk() >= 0 || (-ran.disk()) as u64 <= collateral, "step {step}");
+            net_in[index] += ran.disk();
+            least[index] = least[index].min(net_in[index]);
+            assert!(
+                net_in[index] >= 0,
+                "step {step}: {payer} has taken {} more tokens out of disk than it put in",
+                -net_in[index]
+            );
         }
-        let after_pool = pool(&chain);
+        let after_pool = pool(chain);
         if after_pool.bytes > before_pool.bytes {
             deposited += after_pool.bytes - before_pool.bytes;
         } else {
             redeemed += before_pool.bytes - after_pool.bytes;
         }
-        sound(&format!("step {step}"), &chain, token);
+        sound(&format!("step {step}"), chain, token);
         if step % 7 == 0 {
             for _ in 0..rng.random_range(0..6) {
                 chain.start_block();
@@ -342,30 +382,67 @@ fn the_books_balance_after_every_step_of_a_long_random_sequence(chain: Chain) ->
             }
         }
     }
-    // Everybody transacts: all that can be redeemed is.
-    for account in who {
-        transacts(&chain, account);
+    // Everybody transacts and gives back all it has reserved: the most
+    // tokens any of them can take out.
+    for (index, account) in who.iter().enumerate() {
+        transacts(chain, *account);
+        let held = disk_of(chain, *account).reserved;
+        if held > 0 {
+            net_in[index] += run(chain, vec![sell(*account, held)]).disk();
+        }
+        assert!(net_in[index] >= 0, "{account} has taken {} more out than it put in", -net_in[index]);
     }
-    sound("the end", &chain, token);
-    let the_pool = pool(&chain);
-    let p = pricing(&chain);
-    let accrued: u64 = who.iter().map(|a| per(&chain, *a).1).sum();
+    sound("the end", chain, token);
+    let the_pool = pool(chain);
+    let p = pricing(chain);
+    // (All accounts: the producer, who set the parameters with a proposal
+    // and has not transacted since, has bytes paid for too, and what
+    // accrues to it sits in the pool until it transacts: VS-O38.)
+    let everyone: Vec<crate::tables::tables::DiskAccountRow> =
+        (&chain.open::<_, DiskAccountTable>().get_index_pk()).into_iter().collect();
+    let accrued: u64 = everyone.iter().map(|a| a.accrued_at(&the_pool)).sum();
+    let idle: u64 = everyone.iter().filter(|a| !who.contains(&a.account)).map(|a| a.accrued_at(&the_pool)).sum();
+    println!("  accrued to accounts that did not transact again (VS-O38): {idle} bytes");
     println!(
-        "RANDOM SEQUENCE of {steps} transactions (actions by kind {kinds:?}): pool net deposited {deposited}, net redeemed {redeemed}; at the end the pool holds {} bytes (basis {}): {accrued} accrued to accounts, {} undivided, {} dust (rounding, no account's); sum of bytes paid for {}; collateral {}; reserved by accounts {}; stored {}, of them unpaid {}",
+        "RANDOM SEQUENCE of {steps} transactions (seed {seed}; actions by kind {kinds:?}); the spot price ranged from {low} to {high} per MB ({:.2} times): pool net deposited {deposited}, net redeemed {redeemed}; at the end the pool holds {} bytes: {accrued} accrued to accounts, {} dust (rounding, no account's); sum of bytes paid for {}; collateral {}; reserved by accounts {}; stored {}, of them unpaid {}",
+        high as f64 / low as f64,
         the_pool.bytes,
-        the_pool.basis,
-        the_pool.undivided,
-        the_pool.bytes - accrued - the_pool.undivided,
+        the_pool.bytes - accrued,
         the_pool.sum_paid,
         p.collateral,
         p.reserved - the_pool.bytes,
         p.used(),
         p.unpaid,
     );
-    for account in who {
-        println!("  {account}: (P, E, R) = {:?}, basis {}", per(&chain, account), disk_of(&chain, account).cost_basis);
+    for (index, account) in who.iter().enumerate() {
+        println!(
+            "  {account}: (P, E, R) = {:?}, cost in use {}; tokens put into disk less tokens taken out: {} at the end, never under {}",
+            per(chain, *account),
+            disk_of(chain, *account).cost_in_use,
+            net_in[index],
+            least[index]
+        );
     }
     assert!(deposited > 0 && redeemed > 0, "the sequence exercised the pool");
+    if moving {
+        assert!(high as f64 / low as f64 > 3.0, "the price moved");
+    }
+}
+
+// VS-R29 AND THE POOL'S BOOKS after every step, with the surge fee on.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn the_books_balance_after_every_step_of_a_long_random_sequence(chain: Chain) -> Result<(), psibase::Error> {
+    random_sequence(&chain, false, 200, 2445);
+    Ok(())
+}
+
+// VS-R21, WITHOUT A CONDITION ON THE PRICE: over a long random sequence
+// of reserves, uses, frees and give-backs by several accounts, with the
+// price moving several times over, no account ever takes more tokens out
+// of disk than it put in. (And the books balance at every step.)
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn no_account_takes_more_out_of_disk_than_it_put_in(chain: Chain) -> Result<(), psibase::Error> {
+    random_sequence(&chain, true, 200, 21);
     Ok(())
 }
 
@@ -415,9 +492,11 @@ fn measure(chain: &Chain, times: usize, mut make: impl FnMut(usize) -> Vec<Actio
     let mut measured = Measured { written: vec![], cpu_ns: vec![], disk_cost: 0 };
     for i in 0..times {
         let actions = make(i);
+        // (After the block's start, which writes the surge row itself.)
         chain.start_block();
         let before = own_rows(chain);
-        let ran = run(chain, actions);
+        let ran = super::disk::try_run_in_block(chain, actions);
+        assert!(ran.trace.error.is_none(), "{:?}", ran.trace.error_text());
         if i == 0 {
             // (Read after the transaction and before the block ends.)
             measured.disk_cost = ran.disk();

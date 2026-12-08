@@ -3,7 +3,7 @@
 
 use crate::tables::capacity_limit_pricing::{mul_div, validate_curve_params, Curve};
 use crate::tables::disk::{
-    account_surge, account_surge_ppm, basis_share, decay, give_back_split, network_surge,
+    account_surge, account_surge_ppm, basis_share, decay, give_back_split, in_use_share, network_surge,
 };
 
 /// (budget, capacity, D)
@@ -128,18 +128,28 @@ fn zero_bytes_cost_and_release_nothing() {
         let c = empty(max_reserve, max_capacity, d);
         assert_eq!(c.cost_of(0), 0);
         assert_eq!(c.release_of(0), 0);
-        assert_eq!(c.value_at_spot(0, 500_000), 0);
     }
 }
 
+// A FREED BYTE TAKES ITS SHARE OF THE COST IN USE, rounded down, and all
+// of it when all the bytes go.
 #[test]
-fn freed_bytes_are_valued_at_a_share_of_spot() {
+fn a_freed_byte_takes_its_share_of_the_cost_in_use() {
+    assert_eq!(in_use_share(10, 10, 999), 999);
+    assert_eq!(in_use_share(20, 10, 999), 999);
+    assert_eq!(in_use_share(1, 3, 10), 3);
+    assert_eq!(in_use_share(2, 3, 10), 6);
+    assert_eq!(in_use_share(0, 3, 10), 0);
+    assert_eq!(in_use_share(5, 10, 0), 0);
+    // In parts no more than in one: nothing is created.
+    assert!(in_use_share(1, 3, 10) + in_use_share(2, 2, 10 - 3) <= 10);
+}
+
+#[test]
+fn the_spot_price_is_the_marginal_price() {
     let (max_reserve, max_capacity, d) = (210_000_000_000_0000u64, 19_000_000_000u64, 15u64);
     let c = empty(max_reserve, max_capacity, d);
-    // A megabyte at the spot price is the spot price per MB.
-    assert_eq!(c.value_at_spot(1_000_000, 1_000_000), c.spot_price());
-    assert_eq!(c.value_at_spot(1_000_000, 500_000), c.spot_price() / 2);
-    // And a marginal megabyte from the curve costs a hair more than spot.
+    // A marginal megabyte from the curve costs a hair more than spot.
     let cost = c.cost_of(1_000_000);
     assert!(cost >= c.spot_price() && cost - c.spot_price() <= c.spot_price() / 1000 + 1);
 }

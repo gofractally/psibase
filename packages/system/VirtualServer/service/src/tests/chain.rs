@@ -371,7 +371,8 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
     );
     assert_eq!(disk_before.unpaid - disk_after.unpaid, 256, "such a byte freed again moves the count the other way");
     assert_eq!(disk_after.collateral.quantity.value, disk_before.collateral.quantity.value);
-    assert!(disk_after.spot_price.quantity.value < disk_before.spot_price.quantity.value);
+    // (256 bytes of 499 GB: under a unit of the price per MB.)
+    assert!(disk_after.spot_price.quantity.value <= disk_before.spot_price.quantity.value);
 
     chain.finish_block();
     assert!(
@@ -1311,7 +1312,7 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chai
     assert!((fee_first - fee_nothing).abs() < 100 && (fee_second - fee_nothing).abs() < 100, "{fee_nothing}, {fee_first}, {fee_second}");
     use crate::tables::tables::DiskPoolTable;
     let pool = chain.open::<_, DiskPoolTable>().get_index_pk().get(&()).unwrap();
-    println!("sweeper: the pool holds {} bytes at a basis of {}", pool.bytes, pool.basis);
+    println!("sweeper: the pool holds {} bytes", pool.bytes);
     assert_eq!(pool.bytes, 4096);
     Ok(())
 }

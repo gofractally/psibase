@@ -91,7 +91,7 @@ pub mod tables {
     }
     pub const MIN_SERVER_SPECS: ServerSpecs = ServerSpecs {
         net_bps: 1_000_000_000,        // 1 Gbps
-        storage_bytes: 40_000_000_000, // 40 GB
+        storage_bytes: 1_000_000_000_000, // 1 TB
     };
     impl Default for ServerSpecs {
         fn default() -> Self {
@@ -122,8 +122,8 @@ pub mod tables {
             NetworkVariables {
                 block_replay_factor: 5,
                 per_block_sys_cpu_ns: 20_000_000,   // 20ms
-                obj_storage_bytes: 20_000_000_000,  // 20 GB
-                subj_storage_bytes: 20_000_000_000, // 20 GB
+                obj_storage_bytes: 500_000_000_000,  // 500 GB
+                subj_storage_bytes: 500_000_000_000, // 500 GB
             }
         }
     }
@@ -389,11 +389,10 @@ pub mod tables {
         /// The sum of every account's bytes paid for
         pub sum_paid: u64,
         /// The running figure: pool bytes per byte paid for, summed over
-        /// the deposits, times 2^64
+        /// the deposits, times 2^64. Rounded down at each deposit, and an
+        /// account's part of it rounded down again: what the rounding
+        /// leaves stays in `bytes`, no account's
         pub figure: u128,
-        /// Bytes deposited and not yet divided: what a division left over
-        /// (under a byte per deposit), carried into the next
-        pub undivided: u64,
     }
     impl DiskPool {
         #[primary_key]

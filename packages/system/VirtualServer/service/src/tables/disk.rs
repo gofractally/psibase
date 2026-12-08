@@ -153,18 +153,19 @@ pub fn give_back_split(share: u64, released: u64, fee_ppm: u32) -> (u64, u64) {
 /// times 2^64.
 pub const FIGURE_ONE: u128 = 1 << 64;
 
-/// What a deposit of `bytes` (with what earlier divisions left over) adds
-/// to the pool's running figure when the accounts have `sum_paid` bytes
-/// paid for between them: `(the rise of the figure, bytes left
-/// undivided)`. Rounded down: what is divided is never more than was
-/// deposited.
-pub fn divide(bytes: u64, sum_paid: u64) -> (u128, u64) {
+/// What a deposit of `bytes` adds to the pool's running figure when the
+/// accounts have `sum_paid` bytes paid for between them. ROUNDED DOWN, and
+/// each account's part is rounded down again (`accrues`): what accrues to
+/// all accounts together is never more than was deposited, and the
+/// difference (under a byte for each account each time its accrued bytes
+/// are brought up to date) stays in the pool, no account's. Nothing is
+/// carried from one deposit to the next: a remainder carried would be
+/// divided twice, once in the figure and once more as a deposit.
+pub fn divide(bytes: u64, sum_paid: u64) -> u128 {
     if sum_paid == 0 {
-        return (0, bytes);
+        return 0;
     }
-    let rise = mul_div(bytes as u128, FIGURE_ONE, sum_paid as u128);
-    let divided = mul_div(rise, sum_paid as u128, FIGURE_ONE).min(bytes as u128) as u64;
-    (rise, bytes - divided)
+    mul_div(bytes as u128, FIGURE_ONE, sum_paid as u128)
 }
 
 /// The pool bytes that accrue to an account with `paid` bytes paid for
@@ -246,12 +247,10 @@ impl DiskPool {
         crate::db::write::<DiskPoolTable, _>().put(self).unwrap();
     }
 
-    /// Divides `bytes` (already among the pool's) and what was left
-    /// undivided among accounts whose bytes paid for sum to `among`.
+    /// Divides `bytes` (already among the pool's) among accounts whose
+    /// bytes paid for sum to `among`.
     fn divide(&mut self, bytes: u64, among: u64) {
-        let (rise, left) = divide(bytes.saturating_add(self.undivided), among);
-        self.figure = self.figure.wrapping_add(rise);
-        self.undivided = left;
+        self.figure = self.figure.wrapping_add(divide(bytes, among));
     }
 
     /// Takes `bytes` out.
@@ -303,6 +302,21 @@ impl DiskSurge {
         row.put();
         crate::db::write::<IndexPointsTable, _>()
             .put(&IndexPoints { points: vec![IndexPoint { block, cumulative: 0 }] })
+            .unwrap();
+    }
+
+    /// THE INDEX STARTS AGAIN HERE: the points of its running sum are
+    /// dropped and one is set at this block. For a change that moves the
+    /// whole scale of the price at a stroke: the budget is the largest
+    /// 64-bit amount until `init_billing` names the token, and the price
+    /// before that is some tens of thousands of times the price after;
+    /// averaged in, it would be the index for a whole window.
+    pub fn restart_index() {
+        let Some(row) = Self::get() else {
+            return;
+        };
+        crate::db::write::<IndexPointsTable, _>()
+            .put(&IndexPoints { points: vec![IndexPoint { block: row.block, cumulative: row.cumulative }] })
             .unwrap();
     }
 
@@ -366,7 +380,9 @@ impl DiskSurge {
     }
 
     /// The index: the spot price averaged over the trailing window, from
-    /// the oldest point kept that the window still holds.
+    /// the oldest point kept that the window still holds (on a chain, or
+    /// an index, younger than the window: from its first point, over the
+    /// blocks there are; with no block yet: the spot price).
     pub fn index(&self, spot: u64) -> DiskIndex {
         let points = crate::db::read::<IndexPointsTable, _>().get_index_pk().get(&()).unwrap_or_default();
         let far = self.block.saturating_sub(self.index_window_blocks);

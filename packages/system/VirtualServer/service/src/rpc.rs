@@ -442,8 +442,6 @@ pub struct DiskState {
     /// payers had not paid for them, accrued to the accounts that have
     /// paid for disk and not yet redeemed.
     pool_bytes: u64,
-    /// Of the pool's bytes, those not yet divided among accounts.
-    pool_undivided: u64,
     /// The sum of every account's bytes paid for.
     paid: u64,
     /// Bytes stored that nobody paid for.
@@ -1012,7 +1010,6 @@ impl Query {
             used: pricing.used(),
             reserved: pricing.reserved.saturating_sub(pool.bytes),
             pool_bytes: pool.bytes,
-            pool_undivided: pool.undivided,
             paid: pool.sum_paid,
             unpaid: pricing.unpaid.min(pricing.used()),
             left: pricing.remaining_capacity,

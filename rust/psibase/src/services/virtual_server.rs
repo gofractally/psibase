@@ -993,7 +993,7 @@ pub struct DiskParams {
     pub acct_allowance: u64,
     /// The account surge factor, in parts per million: at twice the
     /// allowance, a byte costs the account this share of the curve's
-    /// price more.
+    /// price more. (Half by default: 500000.)
     pub acct_factor_ppm: u32,
     /// The window of the disk price index, in blocks.
     pub index_window_blocks: u32,
@@ -1003,15 +1003,15 @@ impl Default for DiskParams {
     fn default() -> Self {
         DiskParams {
             give_back_fee_ppm: 100_000,
-            surge_target_rate: 1_024,
+            surge_target_rate: 32_768,
             surge_blocks_avg: 60,
             surge_idle_ppm: 500_000,
             surge_congested_ppm: 1_000_000,
             surge_doubling_sec: 14_400,
             surge_halving_sec: 3_600,
             acct_window_blocks: 3_600,
-            acct_allowance: 4 * 1024 * 1024,
-            acct_factor_ppm: 1_000_000,
+            acct_allowance: 1024 * 1024 * 1024,
+            acct_factor_ppm: 500_000,
             index_window_blocks: 86_400,
         }
     }
