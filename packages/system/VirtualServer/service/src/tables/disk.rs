@@ -4,18 +4,21 @@
 //! "Disk reservations and surge pricing" and the Index of "A market in the
 //! future price of disk". The curve itself is in `capacity_limit_pricing`.
 //!
-//! An account's disk is three figures: bytes RESERVED (paid for, not
-//! used), the COST BASIS they stand for, and bytes PAID FOR (the net bytes
-//! of stored rows the account itself paid for). The movements:
+//! An account's disk is four figures: bytes RESERVED (R: paid for, not
+//! used), the COST BASIS they stand for (C), bytes PAID FOR (P: the net
+//! bytes of stored rows the account itself paid for) and the COST IN USE
+//! they stand for (U). COST FOLLOWS THE BYTES, from the reservation into
+//! use and back, at the average each time; the price of the moment enters
+//! only where bytes are bought from the curve. The movements:
 //!
-//! | Movement | R | P | C | Curve | Tokens |
-//! |---|---|---|---|---|---|
-//! | Reserve n (`buy_disk`) | +n | | + curve price | n taken | payer pays curve price + surge |
-//! | Use n, r of it from R, m beyond | -r | +n | - ceil(r C / R) | m taken | payer pays curve price of m + surge on m |
-//! | Free n (n <= P) | +n | -n | + n x spot x freed value | | none |
-//! | Pool n (removed beyond P) | | | | none | none: the bytes and their value at spot x freed value go to the pool |
-//! | Redeem x = min(E, P), at the start of a transaction | +x | -x | + x T / B | | none |
-//! | Give back n (`sell_disk`) | -n | | - ceil(n C / R) | n returned | payer gets min(share less fee, released); the rest of released is the fee receiver's |
+//! | Movement | R | P | C | U | Curve | Tokens |
+//! |---|---|---|---|---|---|---|
+//! | Reserve n (`buy_disk`) | +n | | + curve price | | n taken | payer pays curve price + surge |
+//! | Use n, r of it from R, m beyond | -r | +n | - ceil(r C / R) | + that, + curve price of m | m taken | payer pays curve price of m + surge on m |
+//! | Free c (c <= P) | +c | -c | + floor(c U / P) | - that | | none |
+//! | Pool n (removed beyond P) | | | | | none | none: the bytes go to the pool |
+//! | Redeem x = min(E, P), at the start of a transaction | +x | -x | + floor(x U / P) | - that | | none |
+//! | Give back n (`sell_disk`) | -n | | - ceil(n C / R) | | n returned | payer gets min(share less fee, released); the rest of released is the fee receiver's |
 //!
 //! The first part of this file is arithmetic alone, with no state, so that
 //! it is tested as it is; the second is the rows.
@@ -74,6 +77,16 @@ pub fn basis_share(bytes: u64, reserved: u64, cost_basis: u64) -> u64 {
         return cost_basis;
     }
     (bytes as u128 * cost_basis as u128).div_ceil(reserved as u128) as u64
+}
+
+/// The share of an account's cost in use that `bytes` of its `paid` bytes
+/// paid for stand for, rounded down (all of it for all of them): what a
+/// free or a redemption moves from the cost in use to the cost basis.
+pub fn in_use_share(bytes: u64, paid: u64, cost_in_use: u64) -> u64 {
+    if bytes >= paid {
+        return cost_in_use;
+    }
+    (bytes as u128 * cost_in_use as u128 / paid as u128) as u64
 }
 
 /// The network surge fee on bytes whose curve price is `curve`:
@@ -215,6 +228,7 @@ impl DiskAccountRow {
             reserved: self.reserved,
             paid: self.paid,
             cost_basis: self.cost_basis,
+            cost_in_use: self.cost_in_use,
             accrued: self.accrued_at(pool),
             taken: self.taken,
             last_block: self.last_block,
@@ -240,17 +254,9 @@ impl DiskPool {
         self.undivided = left;
     }
 
-    /// Takes `bytes` out with their share of the basis, rounded down.
-    fn take(&mut self, bytes: u64) -> u64 {
-        let bytes = bytes.min(self.bytes);
-        let share = if bytes == self.bytes {
-            self.basis
-        } else {
-            (bytes as u128 * self.basis as u128 / self.bytes as u128) as u64
-        };
-        self.bytes -= bytes;
-        self.basis -= share;
-        share
+    /// Takes `bytes` out.
+    fn take(&mut self, bytes: u64) {
+        self.bytes -= bytes.min(self.bytes);
     }
 }
 
@@ -392,7 +398,6 @@ pub fn params() -> DiskParams {
     let surge = DiskSurge::get_assert();
     DiskParams {
         give_back_fee_ppm: pricing.give_back_fee_ppm,
-        freed_value_ppm: pricing.freed_value_ppm,
         surge_target_rate: surge.target_rate,
         surge_blocks_avg: surge.blocks_avg,
         surge_idle_ppm: surge.idle_ppm,
@@ -414,7 +419,6 @@ pub fn check_params(params: &DiskParams) {
         }
     };
     check(params.give_back_fee_ppm <= ppm, "give_back_fee_ppm is in parts per million: 0 to 1000000");
-    check(params.freed_value_ppm <= ppm, "freed_value_ppm is in parts per million: 0 to 1000000");
     check(params.surge_blocks_avg > 0, "surge_blocks_avg must be greater than 0");
     check(
         params.surge_idle_ppm < params.surge_congested_ppm,
@@ -430,7 +434,6 @@ pub fn set_params(params: &DiskParams) {
     check_params(params);
     let mut pricing = CapacityPricing::get_assert(ResourceType::Disk);
     pricing.give_back_fee_ppm = params.give_back_fee_ppm;
-    pricing.freed_value_ppm = params.freed_value_ppm;
     pricing.put();
     let mut surge = DiskSurge::get_assert();
     surge.set_params(params);
@@ -541,7 +544,6 @@ impl Disk {
         let excess = row.accrued - row.paid;
         let others = self.pool().sum_paid.saturating_sub(row.paid);
         if others == 0 {
-            // (Their basis goes with them: nobody is credited it.)
             self.pool().take(excess);
             self.pricing.reserved = self.pricing.reserved.saturating_sub(excess);
             self.account(account).accrued = row.paid;
@@ -558,9 +560,10 @@ impl Disk {
     }
 
     /// REDEEM, at the start of a transaction, for its payer: x = min(E,
-    /// P) bytes of the pool become the account's reserved bytes, with
-    /// their share of the pool's basis, and come off its bytes paid for.
-    /// No tokens move and the curve is not touched. Returns x.
+    /// P) bytes of the pool become the account's reserved bytes and come
+    /// off its bytes paid for, AS A FREE OF x OF ITS OWN BYTES IS, the
+    /// bytes coming from the pool: at the account's own average cost in
+    /// use. No tokens move and the curve is not touched. Returns x.
     pub fn redeem(&mut self, account: AccountNumber) -> u64 {
         let pool = self.pool().clone();
         let row = self.account(account);
@@ -573,13 +576,8 @@ impl Disk {
         }
         row.accrue(&pool);
         row.accrued -= x;
-        let share = self.pool().take(x);
-        // (What is still accrued beyond the bytes paid for that remain is
-        // deposited again.)
-        self.paid_changes(account, -(x as i128));
-        let row = self.account(account);
-        row.reserved = row.reserved.saturating_add(x);
-        row.cost_basis = row.cost_basis.saturating_add(share);
+        self.pool().take(x);
+        let share = self.credit(account, x);
         // (The pool's bytes are counted with the reserved ones in the
         // pricing row: allocated and not stored. Nothing changes there.)
         self.told(account, DISK_REDEEMED, x, 0, Price::default(), Self::signed(share));
@@ -717,8 +715,7 @@ impl Disk {
     /// `removed` bytes. Returns what the payer is charged.
     ///
     /// 1. Of the bytes removed, `c = min(removed, P)` are the payer's own.
-    /// 2. The other `removed - c` go to THE POOL, valued at the freed
-    ///    value of the spot price, and are divided among all accounts in
+    /// 2. The other `removed - c` go to THE POOL and are divided among all accounts in
     ///    proportion to their bytes paid for. (Cancelling them against
     ///    what the action adds would let rows another account paid for
     ///    cover what the payer stores: disk taken outside the market.)
@@ -747,7 +744,7 @@ impl Disk {
     }
 
     /// DEPOSIT: bytes removed beyond what their payer had paid for go to
-    /// the pool with their value, and are divided at once. The curve is
+    /// the pool and are divided at once. The curve is
     /// not touched, no tokens move, nothing enters the surge measure.
     /// With no account that has paid for a byte, they return to the curve.
     fn to_pool(&mut self, payer: AccountNumber, bytes: u64) {
@@ -762,15 +759,13 @@ impl Disk {
             self.return_to_market(payer, bytes);
             return;
         }
-        let value = self.pricing.curve().value_at_spot(bytes, self.pricing.freed_value_ppm);
         // Allocated and not stored: counted with the reserved bytes.
         self.pricing.reserved = self.pricing.reserved.saturating_add(bytes);
         let pool = self.pool();
         pool.bytes = pool.bytes.saturating_add(bytes);
-        pool.basis = pool.basis.saturating_add(value);
         let among = pool.sum_paid;
         pool.divide(bytes, among);
-        self.told(payer, DISK_POOLED, bytes, 0, Price::default(), Self::signed(value));
+        self.told(payer, DISK_POOLED, bytes, 0, Price::default(), 0);
     }
 
     /// Bytes that are no account's, with no account to divide them among.
@@ -799,6 +794,8 @@ impl Disk {
             let row = self.account(payer);
             row.reserved -= from_reservation;
             row.cost_basis -= share;
+            // Cost follows the bytes into use.
+            row.cost_in_use = row.cost_in_use.saturating_add(share);
             self.told(payer, DISK_USE_RESERVED, from_reservation, 0, Price::default(), -Self::signed(share));
         }
         let from_market = bytes - from_reservation;
@@ -807,17 +804,34 @@ impl Disk {
         }
         let price = self.take(payer, from_market);
         self.paid_changes(payer, from_market as i128);
+        // (The curve's price, never the surge fee.)
+        let row = self.account(payer);
+        row.cost_in_use = row.cost_in_use.saturating_add(price.curve);
         self.told(payer, DISK_USE_MARKET, from_market, Self::signed(price.total()), price, 0);
         price.total()
     }
 
-    fn free(&mut self, account: AccountNumber, bytes: u64) {
-        let value = self.pricing.curve().value_at_spot(bytes, self.pricing.freed_value_ppm);
-        self.pricing.reserved = self.pricing.reserved.saturating_add(bytes);
+    /// `bytes` of the account's bytes paid for become its reserved bytes,
+    /// with their share of its cost in use: THE ONE PLACE A FREED BYTE IS
+    /// VALUED, for a free and for a redemption alike. At the account's
+    /// own average cost: the price of the moment does not enter. Returns
+    /// the cost moved.
+    fn credit(&mut self, account: AccountNumber, bytes: u64) -> u64 {
+        let row = self.account(account).clone();
+        let share = in_use_share(bytes, row.paid, row.cost_in_use);
+        // (What is accrued beyond the bytes paid for that remain is
+        // deposited again.)
         self.paid_changes(account, -(bytes as i128));
         let row = self.account(account);
         row.reserved = row.reserved.saturating_add(bytes);
-        row.cost_basis = row.cost_basis.saturating_add(value);
+        row.cost_in_use -= share;
+        row.cost_basis = row.cost_basis.saturating_add(share);
+        share
+    }
+
+    fn free(&mut self, account: AccountNumber, bytes: u64) {
+        self.pricing.reserved = self.pricing.reserved.saturating_add(bytes);
+        let value = self.credit(account, bytes);
         self.told(account, DISK_FREE, bytes, 0, Price::default(), Self::signed(value));
     }
 
@@ -866,7 +880,6 @@ impl PartialEq for CapacityPricing {
             && self.reserved == other.reserved
             && self.unpaid == other.unpaid
             && self.give_back_fee_ppm == other.give_back_fee_ppm
-            && self.freed_value_ppm == other.freed_value_ppm
     }
 }
 

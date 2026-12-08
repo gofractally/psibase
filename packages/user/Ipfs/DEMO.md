@@ -67,9 +67,10 @@ PSIBASE_HOST=files.lvh.me /Users/dlarimer/agents/app/ipfs/packages/user/Ipfs/liv
 
 ## What does not work yet
 
-- **Prices**: the plugin gives an estimated cost and an estimated refund
-  (the billing service's quotes when asked; a transaction is settled at
-  the price when it is applied) as a raw number of the billing token's
+- **Prices**: the plugin gives an estimated cost (the billing service's
+  quote when asked; a transaction is settled at the price when it is
+  applied; storage released returns to the account's reserved disk and
+  pays no tokens) as a raw number of the billing token's
   smallest unit, with neither its name nor its decimals. The page shows
   "Estimated cost: not available yet" and the storage; the terminal view
   shows "about" and the raw number.

@@ -119,7 +119,7 @@ namespace SystemService
    /// use, with a cost basis. `buy_disk` reserves; a root action that stores more
    /// than it removes uses disk, from the payer's reservation first and then from
    /// the curve; one that removes more than it stores frees disk into the payer's
-   /// reservation, at half the spot price, for no tokens; `sell_disk` gives
+   /// reservation, at the payer's own average cost, for no tokens; `sell_disk` gives
    /// reserved bytes back for the lesser of their cost basis less a tenth and
    /// what the curve releases. A byte nobody paid for moves the bytes left alone.
    /// A surge fee, a network part and an account part, is paid on bytes taken
@@ -368,7 +368,8 @@ namespace SystemService
       /// are still stored (`paid`: a free credits the reservation up to it),
       /// the bytes of the pool of freed bytes accrued to it and not yet
       /// redeemed (`accrued`),
-      /// the billing tokens the reservation stands for, and the account's own
+      /// the billing tokens the reservation stands for (`cost_basis`) and those
+      /// its bytes paid for stand for (`cost_in_use`), and the account's own
       /// average of bytes taken from the market, decayed to the block
       /// `last_block`.
       struct DiskAccount
@@ -377,9 +378,10 @@ namespace SystemService
          uint64_t paid;
          uint64_t accrued;
          uint64_t cost_basis;
+         uint64_t cost_in_use;
          uint64_t taken;
          uint32_t last_block;
-         PSIO_REFLECT(DiskAccount, reserved, paid, accrued, cost_basis, taken, last_block)
+         PSIO_REFLECT(DiskAccount, reserved, paid, accrued, cost_basis, cost_in_use, taken, last_block)
       };
 
       /// The disk price index. Prices are the billing token's smallest unit
@@ -401,7 +403,6 @@ namespace SystemService
       struct DiskParams
       {
          uint32_t give_back_fee_ppm    = 100'000;
-         uint32_t freed_value_ppm      = 500'000;
          uint64_t surge_target_rate    = 1'024;
          uint32_t surge_blocks_avg     = 60;
          uint32_t surge_idle_ppm       = 500'000;
@@ -414,7 +415,6 @@ namespace SystemService
          uint32_t index_window_blocks  = 86'400;
          PSIO_REFLECT(DiskParams,
                       give_back_fee_ppm,
-                      freed_value_ppm,
                       surge_target_rate,
                       surge_blocks_avg,
                       surge_idle_ppm,

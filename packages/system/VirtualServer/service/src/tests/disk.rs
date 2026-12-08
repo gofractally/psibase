@@ -98,6 +98,9 @@ pub(super) fn setup_with(chain: &Chain, who: &[AccountNumber], fuel: u64) -> TID
             accept(chain, token, *account);
         }
     }
+    // A large row nobody pays for (billing is not on yet): see below.
+    const SPARE: (u8, u32) = (250, 400_000);
+    Storage::push_from(chain, ALICE).put(SPARE.0, 20, SPARE.1).get().unwrap();
     enable_billing(chain, token).unwrap();
     // The issuer, who holds the supply, pays for everybody's fuel (and
     // first is given some of its own by the producer).
@@ -106,6 +109,24 @@ pub(super) fn setup_with(chain: &Chain, who: &[AccountNumber], fuel: u64) -> TID
         buy_fuel(chain, token, ISSUER, *account, fuel).get().unwrap();
         Wrapper::push_from(chain, *account).conf_buffer(None).get().unwrap();
     }
+    // THE ACCOUNTS OF A TEST ARE THE ONLY ONES WITH BYTES PAID FOR. Setting
+    // up made the producer and the issuer pay for rows (fuel escrows), and
+    // the pool is divided among ALL accounts that have paid for bytes. So
+    // each of the two frees exactly as many bytes as it has paid for, by
+    // shrinking the spare row in place by that much: its bytes paid for
+    // go to nothing (and become its reserved bytes), and nothing is pooled.
+    let mut spare = SPARE.1;
+    for account in [PRODUCER_ACCOUNT, ISSUER] {
+        let paid = disk_of(chain, account).paid as u32;
+        if paid > 0 {
+            spare -= paid;
+            let trace = push_actions(chain, vec![put(account, SPARE.0, spare)]);
+            assert!(trace.error.is_none(), "{:?}", trace.error_text());
+        }
+        assert_eq!(disk_of(chain, account).paid, 0);
+    }
+    let held = pool(chain);
+    assert_eq!((held.sum_paid, held.bytes), (0, 0));
     billing_events(chain);
     token
 }

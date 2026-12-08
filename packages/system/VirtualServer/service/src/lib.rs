@@ -105,8 +105,8 @@ mod tx_cache;
 /// * `a - c > 0` is a USE of disk: from the payer's reserved disk first, at no
 ///   cost, then from the market, at the curve's price and the surge fee
 ///   (`get_disk_cost`, query `diskQuote`);
-/// * `a - c < 0` is a FREE: the bytes join the payer's reserved disk, valued at
-///   half the spot price. No tokens are paid;
+/// * `a - c < 0` is a FREE: the bytes join the payer's reserved disk, at the
+///   payer's own average cost of its bytes in use. No tokens are paid;
 /// * `a - c = 0`: nothing.
 /// * `writeOnlyAdded` (events and the like) is recorded in the payer's billing
 ///   event and not charged: the write-only database has no price yet.
@@ -268,9 +268,7 @@ mod service {
             billable_obj_storage,
             DISK_CURVE_D,
             disk_params.give_back_fee_ppm,
-            disk_params.freed_value_ppm,
         );
-        DiskSurge::initialize(&disk_params, crate::db::current_block());
 
         Transact::call().resMonitoring(true);
 
@@ -285,7 +283,10 @@ mod service {
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.account(prealloc as i128);
         pricing.put();
+        // (Made here, where `Transact` counts what this transaction
+        // stores: the rows are on the count like any other.)
         DiskPool::default().put();
+        DiskSurge::initialize(&disk_params, crate::db::current_block());
     }
 
     #[pre_action(exclude(init))]

@@ -400,8 +400,8 @@ impl DiskMovedEvent {
         amount(self.acct_surge)
     }
 
-    /// The change of the reservation's cost basis; for a free, the value
-    /// the freed bytes were given.
+    /// The change of the reservation's cost basis: for a free and a
+    /// redemption, the bytes' share of the account's cost in use.
     pub async fn basis_delta(&self) -> String {
         signed_amount(self.basis_delta)
     }
@@ -442,9 +442,6 @@ pub struct DiskState {
     /// payers had not paid for them, accrued to the accounts that have
     /// paid for disk and not yet redeemed.
     pool_bytes: u64,
-    /// What the pool's bytes were valued at when they entered it.
-    pool_basis: Decimal,
-    pool_basis_units: String,
     /// Of the pool's bytes, those not yet divided among accounts.
     pool_undivided: u64,
     /// The sum of every account's bytes paid for.
@@ -497,6 +494,11 @@ pub struct DiskAccountView {
     /// The billing tokens the reservation stands for.
     cost_basis: Decimal,
     cost_basis_units: String,
+    /// What the account's disk in use cost: the billing tokens its bytes
+    /// paid for stand for. A byte freed returns to the reservation with
+    /// its share of this.
+    cost_in_use: Decimal,
+    cost_in_use_units: String,
     /// The cost basis per MB reserved.
     avg_cost: Decimal,
     avg_cost_units: String,
@@ -1010,8 +1012,6 @@ impl Query {
             used: pricing.used(),
             reserved: pricing.reserved.saturating_sub(pool.bytes),
             pool_bytes: pool.bytes,
-            pool_basis: amount(pool.basis),
-            pool_basis_units: units(pool.basis),
             pool_undivided: pool.undivided,
             paid: pool.sum_paid,
             unpaid: pricing.unpaid.min(pricing.used()),
@@ -1068,6 +1068,8 @@ impl Query {
             redeemable: accrued.min(row.paid),
             cost_basis: amount(row.cost_basis),
             cost_basis_units: units(row.cost_basis),
+            cost_in_use: amount(row.cost_in_use),
+            cost_in_use_units: units(row.cost_in_use),
             avg_cost: amount(avg_cost),
             avg_cost_units: units(avg_cost),
             taken,

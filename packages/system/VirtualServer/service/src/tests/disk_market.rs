@@ -1,0 +1,545 @@
+//! WHAT HOLDING DISK PAYS, WHAT A TRANSACTION PAYS IN OVERHEAD, AND THE
+//! BOOKS OVER A LONG RANDOM SEQUENCE (gofractally/psibase#2445).
+//!
+//! The tests here move the price of disk by having a rich account reserve
+//! gigabytes, with the surge fee off (it would dwarf everything else, as
+//! it is meant to), and print the tokens in and out of each strategy.
+
+use super::disk::{
+    ask, buy, curve, disk_of, no_surge, per, pool, pricing, put, quote_cost, remove, row, run, sell,
+    set_params, setup_with, sound, surge, transacts, try_run, ALICE, BOB,
+};
+use super::helpers::{billing_events, buy_fuel, push_actions, send, ISSUER};
+use crate::tables::disk::give_back_split;
+use crate::tables::tables::{
+    CapacityPricingTable, CreditTable, DiskAccountTable, DiskPoolTable, DiskSurgeTable, FeesOwedTable,
+    IndexPointsTable,
+};
+use crate::Wrapper;
+use psibase::services::token_types::TID;
+use psibase::services::tokens::{self, Address};
+use psibase::services::virtual_server::DiskParams;
+use psibase::{account, AccountNumber, Action, Chain, DbId, ServiceWrapper, Table};
+use rand::{rngs::StdRng, Rng, SeedableRng};
+
+type Storage = t_storage::Wrapper;
+const WHALE: AccountNumber = account!("whale");
+
+/// Billing on, the surge fee off, `who` and a whale with fuel.
+fn market(chain: &Chain, who: &[AccountNumber]) -> TID {
+    let mut all = who.to_vec();
+    all.push(WHALE);
+    let token = setup_with(chain, &all, 100_000_0000);
+    no_surge(chain);
+    // The whale: two billion tokens of fuel.
+    buy_fuel(chain, token, ISSUER, WHALE, 2_000_000_000_0000).get().unwrap();
+    billing_events(chain);
+    token
+}
+
+/// The whale reserves disk until the spot price is `times` what it is.
+/// Returns (price before, price after), per MB.
+fn raise(chain: &Chain, times: f64) -> (u64, u64) {
+    let p = pricing(chain);
+    let before = p.spot();
+    // The price is k / Y^2: Y falls to Y / sqrt(times).
+    let y = (p.remaining_capacity + p.max_capacity / p.curve_d) as f64;
+    let take = (y - y / times.sqrt()) as u64;
+    run(chain, vec![buy(WHALE, take)]);
+    (before, pricing(chain).spot())
+}
+
+fn transfer(token: TID, from: AccountNumber, to: AccountNumber, amount: u64) -> Action {
+    tokens::Wrapper::pack_from(from).transfer(
+        token,
+        Address::own(from),
+        Address::own(to),
+        amount.into(),
+        "".into(),
+        vec![],
+        0,
+        0,
+    )
+}
+
+// WHAT A SPECULATOR GETS, per token in. p0 is the price paid, p1 later.
+//
+// | Reserve, wait, give back                  | 0.9 at most, whatever p1 is |
+// | Write rows, wait, remove them, give back  | 0.45 x p1 / p0              |
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn what_a_speculator_gets(chain: Chain) -> Result<(), psibase::Error> {
+    let token = market(&chain, &[ALICE, BOB]);
+    let n = 50_000u64;
+
+    // Both strategies, bought at p0.
+    let reserved = run(&chain, vec![buy(ALICE, n)]);
+    let wrote = run(&chain, vec![put(BOB, 1, (n - 148) as u32)]);
+    let (reserve_in, write_in) = (reserved.disk() as u64, wrote.disk() as u64);
+
+    for times in [1.5f64, 2.0] {
+        let (p0, p1) = raise(&chain, times);
+        println!("price per MB: {p0} -> {p1} (x{:.3})", p1 as f64 / p0 as f64);
+    }
+    let p0 = reserved.before.0.spot();
+    let p1 = pricing(&chain).spot();
+    let rise = p1 as f64 / p0 as f64;
+    assert!(rise > 2.9 && rise < 3.1, "the price rose {rise} times");
+
+    // RESERVE, WAIT, GIVE BACK: nine tenths of what was paid, never more,
+    // whatever the price is now.
+    let gave = run(&chain, vec![sell(ALICE, n)]);
+    let reserve_out = (-gave.disk()) as u64;
+    let released = curve(&gave.before.0).release_of(n);
+    println!(
+        "SPECULATOR reserve, wait, give back: in {reserve_in}, out {reserve_out}: {:.4} per token in, at a price {rise:.3} times higher (the curve released {released}; {} went to the fee receiver)",
+        reserve_out as f64 / reserve_in as f64,
+        released - reserve_out
+    );
+    assert_eq!(reserve_out, reserve_in - reserve_in.div_ceil(10));
+    assert!(reserve_out * 10 <= reserve_in * 9);
+    assert!(released > 2 * reserve_in, "the rise went to the fee receiver, not to the holder");
+
+    // WRITE ROWS, WAIT, REMOVE THEM, GIVE BACK: the rows come back at half
+    // of the price NOW, and sell for nine tenths of that: 0.45 x p1 / p0.
+    let freed = run(&chain, vec![remove(BOB, 1)]);
+    let basis = freed.after.1.cost_basis;
+    assert_eq!(basis, curve(&freed.before.0).value_at_spot(n, 500_000));
+    let gave = run(&chain, vec![sell(BOB, n)]);
+    let write_out = (-gave.disk()) as u64;
+    let ratio = write_out as f64 / write_in as f64;
+    let rise = freed.before.0.spot() as f64 / p0 as f64;
+    println!(
+        "SPECULATOR write rows, wait, remove, give back: in {write_in}, out {write_out}: {ratio:.4} per token in; 0.45 x p1 / p0 = {:.4}",
+        0.45 * rise
+    );
+    assert_eq!(write_out, basis - basis.div_ceil(10));
+    assert!((ratio - 0.45 * rise).abs() < 0.01, "{ratio} against {}", 0.45 * rise);
+    assert!(ratio > 1.0, "above 1 once the price has risen more than 2.2 times (VS-O22, open)");
+
+    // And when the price FALLS the holder bears the fall: the whale gives
+    // everything back; an account that reserved at the top gets what the
+    // curve releases, which is less than nine tenths of what it paid.
+    let top = run(&chain, vec![buy(ALICE, n)]);
+    let whale = disk_of(&chain, WHALE).reserved;
+    run(&chain, vec![sell(WHALE, whale)]);
+    let gave = run(&chain, vec![sell(ALICE, n)]);
+    let (paid, got) = (top.disk() as u64, (-gave.disk()) as u64);
+    println!("SPECULATOR reserve at the top, give back after the fall: in {paid}, out {got}: {:.4} per token in", got as f64 / paid as f64);
+    assert_eq!(got, curve(&gave.before.0).release_of(n));
+    assert!(got * 10 < paid * 9);
+    assert_eq!(gave.fees, gave.billed.net_cost + gave.billed.cpu_cost, "nothing was left over for the fee receiver");
+    sound("speculator", &chain, token);
+    Ok(())
+}
+
+/// The hoarder's trade at one price rise. A hoarder stores two lots of
+/// dummy rows while disk is cheap. After the rise, a buyer's transaction
+/// has root action 1 = the hoarder's rows removed, root action 2 = a
+/// payment to the hoarder, root action 3 = the buyer stores as much.
+/// Once with a buyer that has paid for no disk, once with one that has
+/// paid for as much as it buys.
+fn hoarder(chain: &Chain, times: f64) {
+    let (hoarder, fresh, settled) = (account!("hoarder"), account!("fresh"), account!("settled"));
+    let token = market(chain, &[hoarder, fresh, settled]);
+    for buyer in [fresh, settled] {
+        // (Tokens to pay the hoarder with.)
+        push_actions(chain, vec![transfer(token, ISSUER, buyer, 10_000_000_0000)]);
+    }
+    billing_events(chain);
+    let n = row(40_000);
+    let value = 40_000u32;
+
+    // Cheap: the hoarder stores two lots; the settled buyer stores its
+    // own data, as much as it will later buy.
+    let lots = run(chain, vec![put(hoarder, 1, value), put(hoarder, 2, value)]);
+    let lot_cost = lots.disk() as u64 / 2;
+    run(chain, vec![put(settled, 3, value)]);
+
+    let (p0, p1) = raise(chain, times);
+    let rise = p1 as f64 / p0 as f64;
+    // The payment the two agree: 80% of what the market asks for the lot now.
+    let market_price = quote_cost(chain, fresh, n);
+    let payment = market_price * 8 / 10;
+    println!("--- HOARDER at a price rise of x{rise:.3}: a lot of {n} bytes cost the hoarder {lot_cost}; the market now asks {market_price}; the buyer pays the hoarder {payment} ---");
+
+    let balance = |who: AccountNumber| super::helpers::own_balance(chain, token, who);
+    let hoarder_before = balance(hoarder);
+    for (buyer, lot, id) in [(fresh, 1u8, 11u8), (settled, 2, 12)] {
+        let had = per(chain, buyer);
+        let hoarder_had = per(chain, hoarder);
+        let ran = run(chain, vec![remove(buyer, lot), transfer(token, buyer, hoarder, payment), put(buyer, id, value)]);
+        let disk = ran.disk() as u64;
+        let saving = market_price as i64 - disk as i64 - payment as i64;
+        println!(
+            "  buyer with {} bytes paid for: paid the market {disk} and the hoarder {payment}: against the market's {market_price} it {} {} tokens (smallest unit); its bytes paid for {} -> {}, reserved {}, accrued {}",
+            had.0,
+            if saving >= 0 { "saved" } else { "lost" },
+            saving.abs(),
+            had.0,
+            per(chain, buyer).0,
+            per(chain, buyer).2,
+            per(chain, buyer).1,
+        );
+        let hoarder_now = per(chain, hoarder);
+        println!(
+            "    the hoarder: bytes paid for {} -> {}, accrued from the pool {} -> {}; pool {} bytes",
+            hoarder_had.0, hoarder_now.0, hoarder_had.1, hoarder_now.1, pool(chain).bytes
+        );
+        if buyer == fresh {
+            // P = 0: the hoarder's rows went to the pool, the buyer bought
+            // from the market at the market's price. It gained nothing.
+            assert_eq!(had.0, 0);
+            assert!(disk.abs_diff(market_price) <= 100, "{disk} paid to the market, which asked {market_price}");
+            assert_eq!(saving, -(payment as i64) + (market_price as i64 - disk as i64));
+        } else {
+            // P >= N: the removal was credited to the buyer and its own
+            // write drew on that: nothing from the market.
+            assert!(had.0 >= n);
+            assert_eq!(disk, 0);
+            assert_eq!(per(chain, buyer).0, had.0, "N off its bytes paid for, N on again");
+        }
+    }
+    // What the hoarder got for the two lots, and what its rows' removal
+    // left it: its bytes paid for stand, the pool has accrued the first
+    // lot to it (in its proportion), and the next transaction it pays for
+    // makes that reserved disk at half of the price now, worth nine
+    // tenths of that given back.
+    let paid_to_hoarder = balance(hoarder) - hoarder_before;
+    transacts(chain, hoarder);
+    let held = disk_of(chain, hoarder);
+    let give_back = if held.reserved > 0 { super::disk::quote_give_back(chain, hoarder, held.reserved) } else { 0 };
+    println!(
+        "  HOARDER tokens in: {} (two lots); tokens out: {paid_to_hoarder} from the buyers, and {} reserved bytes from the pool that give back {give_back}: {:.3} per token in from the buyers alone, {:.3} with the give-back; it still has {} bytes paid for and no row",
+        2 * lot_cost,
+        held.reserved,
+        paid_to_hoarder as f64 / (2 * lot_cost) as f64,
+        (paid_to_hoarder + give_back) as f64 / (2 * lot_cost) as f64,
+        held.paid,
+    );
+    assert_eq!(paid_to_hoarder, 2 * payment);
+    sound("hoarder", chain, token);
+}
+
+// THE HOARDER AND THE BUYER, at a price rise of 1.5 and of 3: what
+// remains of "holding disk paid" under VS-R36 and the pool. Printed for
+// the record; the residual is VS-O37 (open).
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn the_hoarder_and_the_buyer_at_one_and_a_half_times(chain: Chain) -> Result<(), psibase::Error> {
+    hoarder(&chain, 1.5);
+    Ok(())
+}
+
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn the_hoarder_and_the_buyer_at_three_times(chain: Chain) -> Result<(), psibase::Error> {
+    hoarder(&chain, 3.0);
+    Ok(())
+}
+
+// VS-O35, OPEN, DEMONSTRATED AND NOT FIXED: a service that holds rows can
+// let another's data replace them in place, which is no net change and
+// costs nothing. The hoarder's service keeps a row; after the price has
+// risen the buyer's data is written over it, the same size.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn vs_o35_a_row_replaced_in_place_is_disk_outside_the_market(chain: Chain) -> Result<(), psibase::Error> {
+    let (hoarder, buyer) = (account!("hoarder"), account!("fresh"));
+    let token = market(&chain, &[hoarder, buyer]);
+    let n = row(40_000);
+    let stored = run(&chain, vec![put(hoarder, 1, 40_000)]);
+    let cost = stored.disk() as u64;
+    for times in [1.5f64, 3.0] {
+        let (p0, p1) = raise(&chain, times / if times > 2.0 { 1.5 } else { 1.0 });
+        let _ = (p0, p1);
+        let rise = pricing(&chain).spot() as f64 / stored.before.0.spot() as f64;
+        let market_price = quote_cost(&chain, buyer, n);
+        // The buyer writes its data over the hoarder's row: in place.
+        let ran = run(&chain, vec![put(buyer, 1, 40_000)]);
+        println!(
+            "VS-O35 at x{rise:.3}: the row cost the hoarder {cost}; the market asks {market_price} for {n} bytes; the buyer's data replaces the row in place: bytes added {}, removed {}, disk cost {}. Whatever the buyer pays the hoarder up to {market_price} is a gain to both; no rule on reservations sees it",
+            ran.billed.disk_added, ran.billed.disk_removed, ran.disk()
+        );
+        assert_eq!((ran.billed.disk_added, ran.billed.disk_removed, ran.disk()), (0, 0, 0));
+        assert_eq!(per(&chain, buyer), (0, 0, 0));
+        assert_eq!(per(&chain, hoarder).0, n);
+    }
+    sound("VS-O35", &chain, token);
+    Ok(())
+}
+
+// VS-R29 AND THE POOL'S BOOKS AFTER EVERY STEP OF A LONG RANDOM SEQUENCE:
+// rows written, replaced and removed by whoever happens to pay (so rows
+// are often removed by an account that did not pay for them), reserves
+// and give-backs, several root actions to a transaction, the surge fee
+// on, blocks passing. After each step `sound`: the service holds exactly
+// its credits, the curve's collateral and the fees owed; no payment
+// exceeded the collateral; reserved bytes and the pool add up; the sum of
+// bytes paid for is exact; the pool is never over-divided; every byte
+// stored is counted.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn the_books_balance_after_every_step_of_a_long_random_sequence(chain: Chain) -> Result<(), psibase::Error> {
+    let who = [ALICE, BOB, account!("carol"), account!("dave")];
+    let token = setup_with(&chain, &who, 2_000_000_0000);
+    set_params(
+        &chain,
+        DiskParams {
+            surge_target_rate: 2000,
+            surge_blocks_avg: 3,
+            surge_doubling_sec: 60,
+            surge_halving_sec: 30,
+            acct_window_blocks: 20,
+            acct_allowance: 30_000,
+            ..DiskParams::default()
+        },
+    );
+    let mut rng = StdRng::seed_from_u64(2445);
+    let (mut deposited, mut redeemed) = (0u64, 0u64);
+    let mut kinds = [0u32; 8];
+    let steps = 240;
+    for step in 0..steps {
+        let payer = who[rng.random_range(0..who.len())];
+        let mut actions = Vec::new();
+        for _ in 0..rng.random_range(1..4) {
+            let id = rng.random_range(0..10u8);
+            let value = [0u32, 300, 2000, 9000, 30_000][rng.random_range(0..5)];
+            let kind = rng.random_range(0..8);
+            kinds[kind] += 1;
+            actions.push(match kind {
+                0 | 1 => put(payer, id, value),
+                2 | 3 => remove(payer, id),
+                4 => Storage::pack_from(payer).swap(id, rng.random_range(0..10u8), 20, value),
+                5 => Storage::pack_from(payer).flash(id + 20, 20, value),
+                6 => buy(payer, rng.random_range(1..20_000u64)),
+                _ => {
+                    let held = disk_of(&chain, payer).reserved;
+                    if held == 0 { remove(payer, id) } else { sell(payer, rng.random_range(1..=held)) }
+                }
+            });
+        }
+        let before_pool = pool(&chain);
+        let collateral = pricing(&chain).collateral;
+        let ran = try_run(&chain, actions);
+        if let Some(error) = ran.trace.error_text() {
+            // (A give-back of more than is reserved after an earlier
+            // action of the same transaction used it: refused whole.)
+            assert!(
+                error.contains("more than the account has reserved") || error.contains("insufficient resource balance"),
+                "step {step}: {error}"
+            );
+        } else {
+            // No payment exceeded what the curve held.
+            assert!(ran.disk() >= 0 || (-ran.disk()) as u64 <= collateral, "step {step}");
+        }
+        let after_pool = pool(&chain);
+        if after_pool.bytes > before_pool.bytes {
+            deposited += after_pool.bytes - before_pool.bytes;
+        } else {
+            redeemed += before_pool.bytes - after_pool.bytes;
+        }
+        sound(&format!("step {step}"), &chain, token);
+        if step % 7 == 0 {
+            for _ in 0..rng.random_range(0..6) {
+                chain.start_block();
+                chain.finish_block();
+            }
+        }
+    }
+    // Everybody transacts: all that can be redeemed is.
+    for account in who {
+        transacts(&chain, account);
+    }
+    sound("the end", &chain, token);
+    let the_pool = pool(&chain);
+    let p = pricing(&chain);
+    let accrued: u64 = who.iter().map(|a| per(&chain, *a).1).sum();
+    println!(
+        "RANDOM SEQUENCE of {steps} transactions (actions by kind {kinds:?}): pool net deposited {deposited}, net redeemed {redeemed}; at the end the pool holds {} bytes (basis {}): {accrued} accrued to accounts, {} undivided, {} dust (rounding, no account's); sum of bytes paid for {}; collateral {}; reserved by accounts {}; stored {}, of them unpaid {}",
+        the_pool.bytes,
+        the_pool.basis,
+        the_pool.undivided,
+        the_pool.bytes - accrued - the_pool.undivided,
+        the_pool.sum_paid,
+        p.collateral,
+        p.reserved - the_pool.bytes,
+        p.used(),
+        p.unpaid,
+    );
+    for account in who {
+        println!("  {account}: (P, E, R) = {:?}, basis {}", per(&chain, account), disk_of(&chain, account).cost_basis);
+    }
+    assert!(deposited > 0 && redeemed > 0, "the sequence exercised the pool");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// What a transaction pays in overhead
+// ---------------------------------------------------------------------
+
+/// The rows of this service's tables, by table: for counting which were
+/// written by a transaction.
+fn own_rows(chain: &Chain) -> Vec<(&'static str, Vec<u8>, Vec<u8>)> {
+    fn prefix<T: Table<R>, R: psibase::TableRecord>() -> Vec<u8> {
+        psio::to_key(&(T::SERVICE, T::TABLE_INDEX))
+    }
+    let tables: Vec<(&'static str, Vec<u8>)> = vec![
+        ("capacity pricing", prefix::<CapacityPricingTable, _>()),
+        ("credit", prefix::<CreditTable, _>()),
+        ("fees owed", prefix::<FeesOwedTable, _>()),
+        ("disk account", prefix::<DiskAccountTable, _>()),
+        ("disk surge", prefix::<DiskSurgeTable, _>()),
+        ("index points", prefix::<IndexPointsTable, _>()),
+        ("pool", prefix::<DiskPoolTable, _>()),
+    ];
+    chain.select_chain();
+    let handle = psibase::KvHandle::new(DbId::Service, &[], psibase::KvMode::Read);
+    let mut out = Vec::new();
+    for (name, prefix) in tables {
+        let mut key = prefix.clone();
+        while let Some(value) = psibase::kv_greater_equal_bytes(&handle, &key, prefix.len() as u32) {
+            key = psibase::get_key_bytes();
+            out.push((name, key.clone(), value));
+            key.push(0);
+        }
+    }
+    out
+}
+
+struct Measured {
+    written: Vec<&'static str>,
+    cpu_ns: Vec<u64>,
+    disk_cost: i64,
+}
+
+/// Runs `make()` `times` times (each a transaction of one payer), and
+/// says which of this service's rows the first one wrote and how long
+/// each ran.
+fn measure(chain: &Chain, times: usize, mut make: impl FnMut(usize) -> Vec<Action>) -> Measured {
+    let mut measured = Measured { written: vec![], cpu_ns: vec![], disk_cost: 0 };
+    for i in 0..times {
+        let actions = make(i);
+        chain.start_block();
+        let before = own_rows(chain);
+        let ran = run(chain, actions);
+        if i == 0 {
+            // (Read after the transaction and before the block ends.)
+            measured.disk_cost = ran.disk();
+        }
+        let after = own_rows(chain);
+        if i == 0 {
+            for (name, key, value) in &after {
+                if before.iter().find(|(_, k, _)| k == key).map(|(_, _, v)| v) != Some(value) {
+                    measured.written.push(*name);
+                }
+            }
+        }
+        measured.cpu_ns.push(ran.billed.cpu_ns);
+    }
+    measured
+}
+
+fn median(values: &[u64]) -> u64 {
+    let mut sorted = values.to_vec();
+    sorted.sort();
+    sorted[sorted.len() / 2]
+}
+
+// THE OVERHEAD TABLE, MEASURED. Rows written are found by comparing this
+// service's rows before and after (the credit and fees-owed rows are
+// written by every billed transaction, for CPU and network; the block's
+// start writes the surge row). Rows read are by construction, said in the
+// table printed. The time is the whole transaction's as it was billed,
+// on this machine, in the tester: the median of the runs; what disk adds
+// is the difference from the plain transfer.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn what_a_transaction_pays_in_overhead(chain: Chain) -> Result<(), psibase::Error> {
+    let (plain, holder, reserver, market_user, freer, other, accruer) = (
+        account!("plain"),
+        account!("holder"),
+        account!("reserver"),
+        account!("marketer"),
+        account!("freer"),
+        account!("other"),
+        account!("accruer"),
+    );
+    let all = [ALICE, BOB, plain, holder, reserver, market_user, freer, other, accruer];
+    let token = setup_with(&chain, &all, 200_000_0000);
+    for who in [plain, holder, accruer] {
+        push_actions(&chain, vec![transfer(token, ISSUER, who, 1000_0000)]);
+    }
+    billing_events(&chain);
+    const RUNS: usize = 25;
+
+    // 0. A transfer between two existing balances, by a payer with no
+    //    disk account row: no net storage.
+    send(&chain, token, plain, BOB, 1).get()?;
+    let t_plain = measure(&chain, RUNS, |_| vec![transfer(token, plain, BOB, 1)]);
+    // 0b. The same by a payer that has bytes paid for and nothing accrued.
+    run(&chain, vec![put(holder, 1, 600)]);
+    send(&chain, token, holder, BOB, 1).get()?;
+    let t_holder = measure(&chain, RUNS, |_| vec![transfer(token, holder, BOB, 1)]);
+    // (For comparison: writing a row in place, no net.)
+    let t_in_place = measure(&chain, RUNS, |_| vec![put(holder, 1, 600)]);
+    // 0c. The same by a payer with bytes accrued from the pool: redeemed
+    //     at its start. (Each run: another account removes a row it paid for.)
+    send(&chain, token, accruer, BOB, 1).get()?;
+    let t_accrued = measure(&chain, 8, |i| {
+        run(&chain, vec![put(accruer, 100 + i as u8, 600)]);
+        run(&chain, vec![remove(other, 100 + i as u8)]);
+        vec![transfer(token, accruer, BOB, 1)]
+    });
+    // 1. A new row, covered by the payer's reservation.
+    run(&chain, vec![buy(reserver, 100_000)]);
+    let t_reserved = measure(&chain, RUNS, |i| vec![put(reserver, 30 + i as u8, 600)]);
+    // 2. The same, with no reservation: from the market.
+    run(&chain, vec![put(market_user, 60, 600)]);
+    let t_market = measure(&chain, RUNS, |i| vec![put(market_user, 61 + i as u8, 600)]);
+    // 3. A transaction that frees a row its payer paid for.
+    for i in 0..RUNS {
+        run(&chain, vec![put(freer, 130 + i as u8, 600)]);
+    }
+    let t_free = measure(&chain, RUNS, |i| vec![remove(freer, 130 + i as u8)]);
+    // 4. A transaction that frees a row its payer did not pay for.
+    for i in 0..RUNS {
+        run(&chain, vec![put(freer, 170 + i as u8, 600)]);
+    }
+    let t_other = measure(&chain, RUNS, |i| vec![remove(other, 170 + i as u8)]);
+    let base = median(&t_plain.cpu_ns) as i64;
+    println!("OVERHEAD, measured (psitest on this machine; {RUNS} runs each, the median; a transaction's whole time as billed)");
+    println!("| Transaction | Disk rows read (by construction) | Rows of the service written | Disk cost | Time, ns | Against the plain transfer |");
+    println!("|---|---|---|---|---|---|");
+    let line = |name: &str, reads: &str, m: &Measured| {
+        println!(
+            "| {name} | {reads} | {} | {} | {} | {:+} |",
+            m.written.join(", "),
+            m.disk_cost,
+            median(&m.cpu_ns),
+            median(&m.cpu_ns) as i64 - base
+        );
+    };
+    line("A transfer between two existing balances; the payer has no disk account row", "start: disk account (absent). Settlement: capacity pricing", &t_plain);
+    line("The same; the payer has bytes paid for, nothing accrued", "start: disk account, pool. Settlement: capacity pricing", &t_holder);
+    line("The same; the payer has bytes accrued: redeemed at its start", "start: disk account, pool, capacity pricing. Settlement: capacity pricing", &t_accrued);
+    line("A row replaced in place: no net", "start: disk account, pool. Settlement: capacity pricing", &t_in_place);
+    line("A new row, covered by the payer's reservation", "start: disk account, pool. Settlement: capacity pricing, disk account, pool", &t_reserved);
+    line("A new row, from the market", "start: disk account, pool. Settlement: capacity pricing, disk account, pool, disk surge", &t_market);
+    line("Frees a row its payer paid for", "start: disk account, pool. Settlement: capacity pricing, disk account, pool", &t_free);
+    line("Frees a row its payer did not pay for", "start: disk account (absent). Settlement: capacity pricing, disk account (absent), pool", &t_other);
+
+    // What must hold whatever the machine: which rows are written.
+    let disk_rows = |m: &Measured| -> Vec<&'static str> {
+        m.written.iter().copied().filter(|name| !["credit", "fees owed"].contains(name)).collect()
+    };
+    // No net: nothing of disk but the pricing row, which every
+    // transaction moves by the system's own bytes (its record).
+    assert_eq!(disk_rows(&t_plain), ["capacity pricing"]);
+    assert_eq!(disk_rows(&t_holder), ["capacity pricing"], "nothing accrued: nothing written at the start");
+    assert_eq!(disk_rows(&t_in_place), ["capacity pricing"]);
+    assert_eq!(disk_rows(&t_accrued), ["capacity pricing", "disk account", "pool"]);
+    assert_eq!(disk_rows(&t_reserved), ["capacity pricing", "disk account", "pool"]);
+    assert_eq!(disk_rows(&t_market), ["capacity pricing", "disk account", "disk surge", "pool"]);
+    assert_eq!(disk_rows(&t_free), ["capacity pricing", "disk account", "pool"]);
+    assert_eq!(disk_rows(&t_other), ["capacity pricing", "pool"]);
+    assert_eq!((t_plain.disk_cost, t_holder.disk_cost, t_reserved.disk_cost, t_free.disk_cost, t_other.disk_cost), (0, 0, 0, 0, 0));
+    assert!(t_market.disk_cost > 0);
+    let _ = (surge(&chain), ask::<DiskParams>(&chain, Wrapper::pack_from(ALICE).get_disk_params()), give_back_split(0, 0, 0));
+    sound("overhead", &chain, token);
+    Ok(())
+}
