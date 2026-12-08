@@ -842,14 +842,10 @@ impl BlockContext {
         // The record of failed events (PB-E9). It is subjective data of
         // the block: the last entry of its first transaction's, so the
         // header's transaction root commits to it. Present exactly when
-        // the block has index requests.
+        // an index request of the block failed. (Where nothing indexes,
+        // a tool, no event is marked.)
         if self.is_producing.get() {
-            if index_count != 0 {
-                let record = match joined.as_ref().and_then(|joined| joined.record.clone()) {
-                    Some(record) => record,
-                    // (nothing indexes here: a tool. No event is marked.)
-                    None => crate::index_threads::pack_record(index_count, &Default::default()),
-                };
+            if let Some(record) = joined.as_ref().and_then(|joined| joined.record.clone()) {
                 let Some(first) = current.transactions.first_mut() else {
                     return Err(Error::msg("index requests in a block without transactions"));
                 };
@@ -857,7 +853,7 @@ impl BlockContext {
             }
         } else {
             check(
-                self.index_record_count.get().unwrap_or(0) == index_count,
+                self.index_record_count.get().is_none_or(|count| count == index_count),
                 "the block's record of failed events does not match its index requests",
             )?;
         }

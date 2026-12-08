@@ -394,38 +394,72 @@ pub fn unpack_words(mut data: &[u8], count: usize) -> Option<Vec<u64>> {
     data.is_empty().then_some(words)
 }
 
-/// The record of failed events as a block holds it: the count of the
-/// block's index requests in 16 bits, little-endian, then one bit an
-/// event, zero-compressed. A block without index requests has no record.
-pub fn pack_record(count: u32, bits: &FailedBits) -> Vec<u8> {
-    debug_assert!(count > 0 && count <= MAX_BLOCK_INDEX_EVENTS);
-    let words: Vec<u64> = (0..count.div_ceil(64) as usize).map(|i| bits.word(i)).collect();
-    let mut out = (count as u16).to_le_bytes().to_vec();
-    out.extend(pack_words(&words));
+/// What a set bit of a record means: its first byte.
+pub const RECORD_BITS_ARE_FAILED: u8 = 0;
+pub const RECORD_BITS_ARE_INDEXED: u8 = 1;
+
+/// The words of `count` bits, each bit turned over.
+fn turned(words: &[u64], count: u32) -> Vec<u64> {
+    let mut out: Vec<u64> = words.iter().map(|word| !word).collect();
+    if count % 64 != 0 {
+        *out.last_mut().expect("a count that is not zero") &= (1u64 << (count % 64)) - 1;
+    }
     out
 }
 
-/// A record read from a block: its count and the words of its bits.
-/// Refused unless it is the one valid form of what it says: a count that
-/// is not zero, exactly the words for that many events, no bit set past
-/// the count, and the bytes [`pack_record`] would write.
+/// The block's record of failed events (events.md PB-E11; the form is the
+/// owner's of 2026-12-08, INDEX-THREADS.md): `None` when no event failed.
+/// Otherwise one byte that says what a set bit means, the count of the
+/// block's index requests in 16 bits little-endian, and one bit an event
+/// for exactly that many, as 64-bit words packed by [`pack_words`].
+///
+/// The meaning is the one that sets fewer bits: a set bit is a failed
+/// event ([`RECORD_BITS_ARE_FAILED`]) unless more than half of the events
+/// failed, and then a set bit is an indexed event
+/// ([`RECORD_BITS_ARE_INDEXED`]). So a set of failures has one record.
+pub fn pack_record(count: u32, bits: &FailedBits) -> Option<Vec<u8>> {
+    debug_assert!(count > 0 && count <= MAX_BLOCK_INDEX_EVENTS);
+    let words: Vec<u64> = (0..count.div_ceil(64) as usize).map(|i| bits.word(i)).collect();
+    let failed: u32 = words.iter().map(|word| word.count_ones()).sum();
+    if failed == 0 {
+        return None;
+    }
+    let indexed = failed > count - failed;
+    let mut out = vec![if indexed { RECORD_BITS_ARE_INDEXED } else { RECORD_BITS_ARE_FAILED }];
+    out.extend((count as u16).to_le_bytes());
+    out.extend(pack_words(&if indexed { turned(&words, count) } else { words }));
+    Some(out)
+}
+
+/// A record read from a block: its count and the words of its failed
+/// events (a set bit is a failed event, whatever the record's first byte).
+/// Refused unless it is the one record of what it says: a first byte of 0
+/// or 1, a count that is not zero, exactly the words for that many events,
+/// no bit set past the count, the bytes [`pack_words`] would write, at
+/// least one failed event, and the meaning [`pack_record`] would choose.
 pub fn unpack_record(record: &[u8]) -> Result<(u32, Vec<u64>)> {
     let refuse = || Error::msg("the block's record of failed events is not valid");
-    if record.len() < 2 {
+    if record.len() < 3 || record[0] > RECORD_BITS_ARE_INDEXED {
         return Err(refuse());
     }
-    let count = u32::from(u16::from_le_bytes([record[0], record[1]]));
+    let count = u32::from(u16::from_le_bytes([record[1], record[2]]));
     if count == 0 {
         return Err(refuse());
     }
-    let words = unpack_words(&record[2..], count.div_ceil(64) as usize).ok_or_else(refuse)?;
+    let words = unpack_words(&record[3..], count.div_ceil(64) as usize).ok_or_else(refuse)?;
     if count % 64 != 0 && words[words.len() - 1] >> (count % 64) != 0 {
         return Err(refuse());
     }
-    if pack_words(&words) != record[2..] {
+    if pack_words(&words) != record[3..] {
         return Err(refuse());
     }
-    Ok((count, words))
+    let set: u32 = words.iter().map(|word| word.count_ones()).sum();
+    let indexed = record[0] == RECORD_BITS_ARE_INDEXED;
+    let failed = if indexed { count - set } else { set };
+    if failed == 0 || indexed != (failed > count - failed) {
+        return Err(refuse());
+    }
+    Ok((count, if indexed { turned(&words, count) } else { words }))
 }
 
 // ── What goes to an index thread ────────────────────────────────────────────
@@ -1059,9 +1093,6 @@ pub struct BlockIndex {
     /// Whether history events go to thread 0 (else the block's own
     /// buffer and `SystemContext::event_indexer`, as before).
     pub history_threaded: bool,
-    /// A node that follows knows the block's record (it must before the
-    /// first index request is published).
-    record_known: bool,
 }
 
 impl BlockIndex {
@@ -1085,7 +1116,6 @@ impl BlockIndex {
             requests: std::array::from_fn(|_| None),
             history: None,
             history_threaded: false,
-            record_known: producing,
         }
     }
 
@@ -1124,10 +1154,10 @@ impl BlockIndex {
         let _ = stream.writer.push((service, event.to_vec()));
     }
 
-    /// The block's record of failed events, on a node that follows.
+    /// The block's record of failed events, on a node that follows. A
+    /// block without one says that no event failed.
     pub fn follow(&mut self, words: &[u64]) {
         self.shared.failed.load(words);
-        self.record_known = true;
     }
 
     /// The transaction was applied: its events are the index threads'.
@@ -1140,10 +1170,6 @@ impl BlockIndex {
             if stream.writer.len() == stream.writer.published() {
                 continue;
             }
-            check(
-                self.record_known,
-                "the block has index requests and no record of failed events",
-            )?;
             stream.writer.publish();
             if threaded && stream.result.is_none() {
                 let (done, result) = mpsc::channel();
@@ -1259,7 +1285,7 @@ impl BlockIndex {
         if count != 0 && self.shared.producing {
             // Every thread's mark is at the block's last event: the bits
             // are final.
-            joined.record = Some(pack_record(count, &self.shared.failed));
+            joined.record = pack_record(count, &self.shared.failed);
         }
         Ok(joined)
     }
@@ -1334,29 +1360,43 @@ mod tests {
         bits
     }
 
-    /// The sizes events.md gives ("In the block: a count, then the bits"),
-    /// without the two bytes of the count.
+    /// The sizes of a record: its first byte, the two of the count, the
+    /// packed bits.
     #[test]
-    fn the_record_has_the_sizes_the_page_gives() {
-        assert_eq!(pack_record(800, &bits(&[])).len() - 2, 2);
-        // 1,024 words: four runs of 256 zero words
-        assert_eq!(pack_record(65_535, &bits(&[])).len() - 2, 8);
+    fn the_record_has_these_sizes() {
+        let size = |count: u32, set: &[u32]| pack_record(count, &bits(set)).map(|record| record.len());
+        // No failure: no record
+        assert_eq!(size(800, &[]), None);
+        assert_eq!(size(65_535, &[]), None);
         // One isolated failure: the word with the bit (2 bytes) and the
-        // run it splits (2 bytes)
-        assert_eq!(pack_record(800, &bits(&[400])).len() - 2, 2 + 4);
+        // run it splits (2 bytes each side)
+        assert_eq!(size(800, &[400]), Some(3 + 2 + 4));
+        assert_eq!(size(500, &[250]), Some(9));
+        assert_eq!(size(65_535, &[40_000]), Some(15));
         // Up to 8 failures in one byte cost the same
-        assert_eq!(pack_record(800, &bits(&[400, 401, 402, 407])).len() - 2, 2 + 4);
-        // Every other event: about 8.2 KB
+        assert_eq!(size(800, &[400, 401, 402, 407]), Some(3 + 2 + 4));
+        // All but one failed: the bits say which were indexed, and cost
+        // what one failure costs
+        let all_but = |count: u32, one: u32| (0..count).filter(|n| *n != one).collect::<Vec<u32>>();
+        assert_eq!(size(500, &all_but(500, 250)), Some(9));
+        assert_eq!(size(65_535, &all_but(65_535, 40_000)), Some(15));
+        // All failed
+        assert_eq!(pack_record(500, &bits(&all_but(500, 500))).unwrap(), [1, 0xf4, 0x01, 0, 7]);
+        // Every other event: about 8.2 KB, the most a record can be
         let every_other: Vec<u32> = (0..65_535).step_by(2).collect();
-        let worst = pack_record(65_535, &bits(&every_other)).len();
+        let worst = size(65_535, &every_other).unwrap();
         assert!((8192..8192 + 64).contains(&worst), "{worst}");
     }
 
     #[test]
     fn a_record_expands_to_what_was_packed() {
         for (count, set) in [
-            (1u32, vec![]),
-            (1, vec![0]),
+            (1u32, vec![0]),
+            (2, vec![0]),
+            (2, vec![1]),
+            (2, vec![0, 1]),
+            (128, (0..64).collect()),
+            (128, (0..65).collect()),
             (64, vec![63]),
             (65, vec![0, 64]),
             (800, vec![1, 2, 3, 500, 799]),
@@ -1365,7 +1405,8 @@ mod tests {
             (1000, (0..1000).step_by(3).collect()),
         ] {
             let failed = bits(&set);
-            let record = pack_record(count, &failed);
+            let record = pack_record(count, &failed).unwrap();
+            assert_eq!(record[0] == RECORD_BITS_ARE_INDEXED, 2 * set.len() > count as usize, "{count}");
             let (got, words) = unpack_record(&record).unwrap();
             assert_eq!(got, count);
             let expanded = FailedBits::default();
@@ -1378,31 +1419,41 @@ mod tests {
 
     #[test]
     fn a_record_in_any_other_form_is_refused() {
-        // No count, a count of zero
+        // Nothing, no count, a count of zero, a first byte that means
+        // nothing
         assert!(unpack_record(&[]).is_err());
-        assert!(unpack_record(&[0, 0, 0, 0]).is_err());
-        // 800 events, no failure: `00 0c`. A zero run cut in two is not
-        // the one form.
-        assert!(unpack_record(&[0x20, 0x03, 0x00, 12]).is_ok());
-        assert!(unpack_record(&[0x20, 0x03, 0x00, 5, 0x00, 6]).is_err());
+        assert!(unpack_record(&[0, 3]).is_err());
+        assert!(unpack_record(&[0, 0, 0, 0, 0]).is_err());
+        assert!(unpack_record(&[2, 3, 0, 0x01, 0b0100]).is_err());
+        // 3 events, event 2 failed
+        assert!(unpack_record(&[0, 3, 0, 0x01, 0b0100]).is_ok());
+        // A bit past the count (bit 3)
+        assert!(unpack_record(&[0, 3, 0, 0x01, 0b1000]).is_err());
+        // No event failed: such a block has no record
+        assert!(unpack_record(&[0, 3, 0, 0, 0]).is_err());
+        assert!(unpack_record(&[1, 3, 0, 0x01, 0b0111]).is_err());
+        // The other meaning than the one with fewer bits: 2 of 3 failed
+        // is written as the one that was indexed
+        assert!(unpack_record(&[0, 3, 0, 0x01, 0b0110]).is_err());
+        assert_eq!(unpack_record(&[1, 3, 0, 0x01, 0b0001]).unwrap(), (3, vec![0b0110]));
+        assert!(unpack_record(&[1, 3, 0, 0x01, 0b0110]).is_err());
+        // As many failed as not: a set bit is a failed event
+        assert!(unpack_record(&[0, 2, 0, 0x01, 0b01]).is_ok());
+        assert!(unpack_record(&[1, 2, 0, 0x01, 0b10]).is_err());
+        // 800 events, event 0 failed: the word, then `00 0b`. A zero run
+        // cut in two is not the one form.
+        assert!(unpack_record(&[0, 0x20, 0x03, 0x01, 1, 0x00, 11]).is_ok());
+        assert!(unpack_record(&[0, 0x20, 0x03, 0x01, 1, 0x00, 5, 0x00, 5]).is_err());
         // Too few words, too many, bytes left over
-        assert!(unpack_record(&[0x20, 0x03, 0x00, 11]).is_err());
-        assert!(unpack_record(&[0x20, 0x03, 0x00, 13]).is_err());
-        assert!(unpack_record(&[0x20, 0x03, 0x00, 12, 0x00]).is_err());
-        // A bit past the count (3 events, bit 3)
-        assert!(unpack_record(&[3, 0, 0x01, 0b0100]).is_ok());
-        assert!(unpack_record(&[3, 0, 0x01, 0b1000]).is_err());
+        assert!(unpack_record(&[0, 0x20, 0x03, 0x01, 1, 0x00, 10]).is_err());
+        assert!(unpack_record(&[0, 0x20, 0x03, 0x01, 1, 0x00, 12]).is_err());
+        assert!(unpack_record(&[0, 0x20, 0x03, 0x01, 1, 0x00, 11, 0x00]).is_err());
         // A full word followed by a full word must be counted with it
-        let two_full = [128u8, 0]
-            .into_iter()
-            .chain([0xff].into_iter().chain([0xff; 8]).chain([1]).chain([0xff; 8]))
-            .collect::<Vec<u8>>();
+        // (256 events, the first 128 failed)
+        let full = |more: u8| [0xff].into_iter().chain([0xff; 8]).chain([more]);
+        let two_full: Vec<u8> = [0u8, 0, 1].into_iter().chain(full(1)).chain([0xff; 8]).chain([0, 1]).collect();
         assert!(unpack_record(&two_full).is_ok());
-        let split = [128u8, 0]
-            .into_iter()
-            .chain([0xff].into_iter().chain([0xff; 8]).chain([0]))
-            .chain([0xff].into_iter().chain([0xff; 8]).chain([0]))
-            .collect::<Vec<u8>>();
+        let split: Vec<u8> = [0u8, 0, 1].into_iter().chain(full(0)).chain(full(0)).chain([0, 1]).collect();
         assert!(unpack_record(&split).is_err());
     }
 

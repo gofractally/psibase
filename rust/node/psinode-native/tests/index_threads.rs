@@ -787,33 +787,37 @@ fn a_block_whose_record_is_not_valid_is_refused() {
         data.extend(record);
         changed
     };
-    // 12 requests, events 2, 6 and 10 failed: `0c 00`, the word, no more
+    // 12 requests, events 2, 6 and 10 failed: a set bit is a failed
+    // event (`00`), `0c 00`, the word, no more
     let good = block.transactions[0].subjectiveData.as_ref().unwrap().last().unwrap().clone();
-    assert_eq!(good, [12, 0, 0b11, 0b0100_0100, 0b0100]);
+    assert_eq!(good, [0, 12, 0, 0b11, 0b0100_0100, 0b0100]);
 
-    // No record
+    // No record: it says that no event failed
     let error = follower("record-none").apply(&with_record(None)).unwrap_err();
-    assert!(error.contains("no record of failed events"), "{error}");
+    assert!(error.contains("event 2 of the block is not in its record of failed events"), "{error}");
+    // The other meaning of the bits than the one with fewer set
+    let error = follower("record-turned").apply(&with_record(Some(vec![1, 12, 0, 0b11, 0b1011_1011, 0b1011]))).unwrap_err();
+    assert!(error.contains("is not valid"), "{error}");
     // Another count
-    let error = follower("record-count").apply(&with_record(Some(vec![11, 0, 0b11, 0b0100_0100, 0b0100]))).unwrap_err();
+    let error = follower("record-count").apply(&with_record(Some(vec![0, 11, 0, 0b11, 0b0100_0100, 0b0100]))).unwrap_err();
     assert!(error.contains("does not match its index requests"), "{error}");
     // Not the one form (a zero byte written out)
-    let error = follower("record-form").apply(&with_record(Some(vec![12, 0, 0b111, 0b0100_0100, 0b0100, 0]))).unwrap_err();
+    let error = follower("record-form").apply(&with_record(Some(vec![0, 12, 0, 0b111, 0b0100_0100, 0b0100, 0]))).unwrap_err();
     assert!(error.contains("is not valid"), "{error}");
     // An event of the service that cannot fail (event 3) marked
-    let error = follower("record-cannot-fail").apply(&with_record(Some(vec![12, 0, 0b11, 0b0100_1100, 0b0100]))).unwrap_err();
+    let error = follower("record-cannot-fail").apply(&with_record(Some(vec![0, 12, 0, 0b11, 0b0100_1100, 0b0100]))).unwrap_err();
     assert!(error.contains("cannot fail"), "{error}");
     // An event that fails here and that the record does not mark (event
     // 2, `idxfail`'s): the node cannot have the index the block's producer
     // says it has
-    let error = follower("record-unmarked").apply(&with_record(Some(vec![12, 0, 0b11, 0b0100_0000, 0b0100]))).unwrap_err();
+    let error = follower("record-unmarked").apply(&with_record(Some(vec![0, 12, 0, 0b11, 0b0100_0000, 0b0100]))).unwrap_err();
     assert!(
         error.contains("event 2 of the block is not in its record of failed events and failed in index service idxfail here"),
         "{error}"
     );
     // An event marked that does not fail (event 0): a producer cannot
     // fail an event by its own word
-    let error = follower("record-marked").apply(&with_record(Some(vec![12, 0, 0b11, 0b0100_0101, 0b0100]))).unwrap_err();
+    let error = follower("record-marked").apply(&with_record(Some(vec![0, 12, 0, 0b11, 0b0100_0101, 0b0100]))).unwrap_err();
     assert!(
         error.contains("the block's record of failed events marks event 0 and index service idxa indexed it here"),
         "{error}"
@@ -825,7 +829,7 @@ fn a_block_whose_record_is_not_valid_is_refused() {
         node.produce_genesis(Load::Standard)
     };
     let mut changed = genesis_one.clone();
-    changed.transactions[0].subjectiveData.get_or_insert_with(Vec::new).push(vec![1, 0, 0, 0]);
+    changed.transactions[0].subjectiveData.get_or_insert_with(Vec::new).push(vec![1, 1, 0, 0, 0]);
     let error = Node::new("record-empty", Mode::Threads).apply(&changed).unwrap_err();
     assert!(error.contains("does not match its index requests"), "{error}");
 }
@@ -926,7 +930,7 @@ fn an_index_service_cannot_call_another_service() {
     // Why it failed, as a node says it that is given the block without
     // the mark
     let mut unmarked = block.clone();
-    *unmarked.transactions[0].subjectiveData.as_mut().unwrap().last_mut().unwrap() = vec![1, 0, 0, 0];
+    unmarked.transactions[0].subjectiveData.as_mut().unwrap().pop();
     let mut other = Node::new("calls-unmarked", Mode::Threads);
     other.apply(&genesis_block).unwrap();
     let error = other.apply(&unmarked).unwrap_err();
@@ -1204,7 +1208,9 @@ fn a_key_is_at_most_64_bytes() {
     let mut node = Node::new("key-64", Mode::Threads);
     node.produce_genesis(Load::Key(64));
     let (block, _) = node.produce(1);
-    assert_eq!(record_of(&block).unwrap(), (1, vec![]));
+    // (indexed: no event failed, so the block has no record)
+    assert!(record_of(&block).is_none());
+    assert_eq!(node.threads().stats().requests, 1);
     let stored = node.rows(DbId::Events1);
     assert!(stored.values().any(|row| row.windows(64).any(|w| w == [0u8; 64])));
 
