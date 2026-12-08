@@ -1008,7 +1008,9 @@ namespace psibase
 
       db.kvPut(StatusRow::db, status->key(), *status);
 
-      db.putBlock(current);
+      if (!storedRow)
+         storedRow = std::make_shared<const std::vector<char>>(toStored(current));
+      db.kvPutRaw(DbId::blockLog, psio::encode(psio::key{}, current.header.blockNum), *storedRow);
       db.kvPut(DbId::blockProof, current.header.blockNum,
                prover.prove(BlockSignatureInfo(*status->head), claim));
 
