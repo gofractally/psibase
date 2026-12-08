@@ -454,7 +454,7 @@ impl TestChain {
 /// its chain id.
 pub fn register(on: &TestChain, of: &TestChain, by: AccountNumber) -> Result<ChannelId, anyhow::Error> {
     let (claim, proof) = of.descent();
-    let action = relay::Wrapper::pack_from(by).register(of.id, "test".into(), claim.consensus, claim.changes, Vec::new());
+    let action = relay::Wrapper::pack_from(by).register(of.id, "test".into(), claim.consensus, claim.changes);
     let channel = channel_id(&of.id, &claim.consensus);
     on.post(&[(RelayClaim::Descent(claim), RelayProof::Descent(proof))], vec![action]).ok()?;
     Ok(channel)

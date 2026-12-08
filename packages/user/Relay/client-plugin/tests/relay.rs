@@ -22,8 +22,8 @@ fn third() -> String {
     chain(0xcc)
 }
 
-/// A channel this chain holds: (channel, chain, endorsed, endpoints).
-type Row = (String, String, bool, Vec<&'static str>);
+/// A channel this chain holds: (channel, chain, endorsed).
+type Row = (String, String, bool);
 
 struct Host {
     channels: Vec<Row>,
@@ -40,7 +40,7 @@ struct Host {
 impl Host {
     fn start(user: &str) -> Host {
         broker::reset();
-        let mut host = Host { channels: vec![(chain(0x01), there(), false, vec!["https://there.example/"])], delivered: Vec::new(), sent: Vec::new(), queries: Vec::new(), other: Vec::new(), next: 10 };
+        let mut host = Host { channels: vec![(chain(0x01), there(), false)], delivered: Vec::new(), sent: Vec::new(), queries: Vec::new(), other: Vec::new(), next: 10 };
         broker::login(plugin, user, "relay", &here());
         host.serve(None);
         host
@@ -58,9 +58,7 @@ impl Host {
             let rows: Vec<String> = self
                 .channels
                 .iter()
-                .map(|(channel, chain, endorsed, endpoints)| {
-                    format!(r#"{{"channel":"{channel}","chain":"{chain}","endorsed":{endorsed},"endpoints":[{}]}}"#, endpoints.iter().map(|e| format!("\"{e}\"")).collect::<Vec<_>>().join(","))
-                })
+                .map(|(channel, chain, endorsed)| format!(r#"{{"channel":"{channel}","chain":"{chain}","endorsed":{endorsed}}}"#))
                 .collect();
             fields.push(format!(r#""chains":[{}]"#, rows.join(",")));
         }
@@ -152,7 +150,7 @@ fn on_the_receiving_chain_it_says_received_or_not() {
     assert_eq!(host.carried(&there().to_uppercase(), &here(), 0), Ok(said(state::RECEIVED)));
 
     // A second channel of that chain, endorsed: it is the one asked of.
-    host.channels.push((chain(0x02), there(), true, vec![]));
+    host.channels.push((chain(0x02), there(), true));
     assert_eq!(host.carried(&there(), &here(), 0), Ok(said(state::NOT_RECEIVED)), "delivered on the other channel only");
     host.delivered.push((chain(0x02), 0));
     assert_eq!(host.carried(&there(), &here(), 0), Ok(said(state::RECEIVED)));
@@ -187,19 +185,16 @@ fn on_the_sending_chain_it_says_sent_or_not() {
 /// `carry` DOES NOT CARRY: it submits nothing and asks nothing but its
 /// own service. A message already delivered is not an error. Otherwise
 /// it says so in words, with the carrier program's command for the
-/// channel: a node of the sending chain as registered, the account, the
-/// channel.
+/// channel: the account and the channel (relay keeps no address of the
+/// other chain).
 #[test]
 fn carry_says_what_carries() {
     let mut host = Host::start("alice");
     let why = host.carry(&there(), 3).unwrap_err();
     assert!(why.contains("This page cannot carry a message yet"), "{why}");
-    assert!(why.contains(&format!("carry https://there.example/ <the address of this network> --as alice --channel {} --once", chain(0x01))), "{why}");
+    assert!(why.contains(&format!("carry <the address of a node of the sending chain> <the address of this network> --as alice --channel {} --once", chain(0x01))), "{why}");
     host.delivered.push((chain(0x01), 3));
     assert_eq!(host.carry(&there(), 3), Ok(()));
-    // A channel with no address stored: the command says what is missing.
-    host.channels[0].3.clear();
-    assert!(host.carry(&there(), 4).unwrap_err().contains("carry <the address of a node of the sending chain> "));
     assert!(host.carry(&third(), 0).unwrap_err().contains("no channel for that chain"));
     assert_eq!(host.other, Vec::<String>::new(), "no transaction, no other plugin");
     assert!(host.queries.iter().all(|query| query.starts_with("query {")));

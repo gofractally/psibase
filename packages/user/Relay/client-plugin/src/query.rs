@@ -27,7 +27,6 @@ pub struct Channel {
     /// Hex.
     pub channel: String,
     pub endorsed: bool,
-    pub endpoints: Vec<String>,
 }
 
 /// This chain's id, in hex.
@@ -39,7 +38,7 @@ pub async fn chain_id() -> Result<String> {
 /// one, else its only one. A chain with several and none endorsed has
 /// none a page can choose.
 pub async fn channel_of(chain: &str) -> Result<Channel> {
-    let data = data("query { chains { channel chain endorsed endpoints } }".to_string()).await?;
+    let data = data("query { chains { channel chain endorsed } }".to_string()).await?;
     let rows = data["chains"].as_array().ok_or_else(|| left_out("the channels"))?;
     let mut of_chain = Vec::new();
     for row in rows {
@@ -49,7 +48,6 @@ pub async fn channel_of(chain: &str) -> Result<Channel> {
         of_chain.push(Channel {
             channel: row["channel"].as_str().ok_or_else(|| left_out("a channel's id"))?.to_lowercase(),
             endorsed: row["endorsed"].as_bool().ok_or_else(|| left_out("whether a channel is endorsed"))?,
-            endpoints: row["endpoints"].as_array().map(|list| list.iter().filter_map(|e| e.as_str().map(str::to_string)).collect()).unwrap_or_default(),
         });
     }
     if let Some(endorsed) = of_chain.iter().find(|channel| channel.endorsed) {

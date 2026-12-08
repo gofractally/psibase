@@ -4,11 +4,12 @@
 //! `relay` carries a message from a service on one chain to a service on
 //! another. On the sending chain it numbers the message and emits it as
 //! one merkle event. On the receiving chain it accepts the message on a
-//! proof, records the delivery, and calls the receiving service.
+//! proof, records the delivery and puts the message in an inbox, from
+//! which the receiving service takes it. `relay` calls no service.
 //!
 //! WHAT `relay` READS OF A PROOF: THE CLAIMS OF THE TRANSACTION, AND
 //! NOTHING ELSE. A header, a signature and a path are claim proofs: the
-//! node gives them to the verify service `verify-relay` with the claim,
+//! node gives them to the verify service `verify-rly` with the claim,
 //! before the transaction runs, and `relay` never sees them. `relay`
 //! compares each claim with what it holds, and computes every leaf hash
 //! itself from the message it is given.
@@ -17,10 +18,14 @@
 pub use relay_core as core;
 pub use relay_core::{ChainId, ChannelId, Message, MAX_PAYLOAD};
 
-/// How far past the first number not delivered a message may be delivered:
-/// the delivery record of a channel is one bit for each number above that
-/// mark, and this bounds its row.
-pub const MAX_AHEAD: u64 = 65_536;
+/// How many messages may wait in one service's inbox on one channel,
+/// unless the service has set its own limit: at 1,088 bytes a row at
+/// most, 256 rows are at most 279 kB a channel.
+pub const INBOX_LIMIT: u32 = 256;
+
+/// How many messages one row of the delivery record covers: a bit each
+/// (relay.md "What relay keeps": 4,096, a row of 512 bytes).
+pub const DELIVERED_ROW: u64 = 4096;
 
 #[psibase::service_tables]
 pub mod tables {
@@ -56,9 +61,6 @@ pub mod tables {
         /// its first block, by each change of producers since. Every
         /// channel is.
         pub descentProven: bool,
-        /// Advisory addresses of nodes of the chain.
-        pub endpoints: Vec<String>,
-        pub registrant: AccountNumber,
         pub verifiers: Vec<Verifier>,
     }
     impl Channel {
@@ -98,62 +100,98 @@ pub mod tables {
         }
     }
 
-    /// What has been delivered on a channel (relay.md "Delivered"): every
-    /// `seq` below `mark`, and each `seq` above it whose bit is set (bit
-    /// `i` of `bits`, least significant first, is `mark + i`).
-    ///
-    /// DIFFERS FROM relay.md, which keys the record by chain id: two
-    /// channels of one chain id are two sets of producers, and a false
-    /// one must not be able to mark a number delivered for the true one.
+    /// WHAT HAS BEEN DELIVERED ON A CHANNEL (relay.md "Delivered"): one
+    /// bit a message, in rows of 4,096 numbers. Bit `seq % 4096` of row
+    /// `seq / 4096` (least significant bit of each byte first) is set
+    /// when the message is proven here, and is never cleared: in the
+    /// inbox or taken, it is not delivered again. A row is made when the
+    /// first of its numbers is delivered. Any number at any time: there
+    /// is no window and no order.
     #[table(name = "DeliveredTable", index = 3)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Delivered {
-        #[primary_key]
         pub channel: ChannelId,
-        pub mark: u64,
+        /// `seq / 4096`.
+        pub row: u64,
+        /// 512 bytes.
         pub bits: Vec<u8>,
     }
-
     impl Delivered {
-        pub fn has(&self, seq: u64) -> bool {
-            if seq < self.mark {
-                return true;
-            }
-            let at = seq - self.mark;
+        #[primary_key]
+        fn pk(&self) -> (ChannelId, u64) {
+            (self.channel, self.row)
+        }
+
+        pub fn has(&self, at: u64) -> bool {
             self.bits.get((at / 8) as usize).is_some_and(|byte| byte >> (at % 8) & 1 == 1)
         }
 
-        /// Records `seq`. The caller has checked it is not recorded and is
-        /// less than `MAX_AHEAD` past the mark.
-        pub fn set(&mut self, seq: u64) {
-            let at = (seq - self.mark) as usize;
-            if self.bits.len() <= at / 8 {
-                self.bits.resize(at / 8 + 1, 0);
-            }
-            self.bits[at / 8] |= 1 << (at % 8);
-            // Move the mark past every number delivered in a row.
-            let mut run = 0usize;
-            while self.bits.get(run / 8).is_some_and(|byte| byte >> (run % 8) & 1 == 1) {
-                run += 1;
-            }
-            if run > 0 {
-                let total = self.bits.len() * 8;
-                let mut moved = vec![0u8; self.bits.len()];
-                for from in run..total {
-                    if self.bits[from / 8] >> (from % 8) & 1 == 1 {
-                        let to = from - run;
-                        moved[to / 8] |= 1 << (to % 8);
-                    }
-                }
-                while moved.last() == Some(&0) {
-                    moved.pop();
-                }
-                self.bits = moved;
-                self.mark += run as u64;
+        pub fn set(&mut self, at: u64) {
+            if let Some(byte) = self.bits.get_mut((at / 8) as usize) {
+                *byte |= 1 << (at % 8);
             }
         }
     }
 
+    /// THE INBOX (relay.md): a delivered message, until the service it is
+    /// for takes it: the sending service and the payload. `relay` calls
+    /// no service: the receiving service takes its message with `take`,
+    /// in an action of its own, and the row goes.
+    #[table(name = "InboxTable", index = 4)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Inbox {
+        pub channel: ChannelId,
+        pub toService: AccountNumber,
+        pub seq: u64,
+        pub fromService: AccountNumber,
+        pub payload: Vec<u8>,
+    }
+    impl Inbox {
+        #[primary_key]
+        fn pk(&self) -> (ChannelId, AccountNumber, u64) {
+            (self.channel, self.toService, self.seq)
+        }
+    }
+
+    /// HOW MANY MESSAGES WAIT in a service's inbox on a channel. Kept by
+    /// `deliver` and `take`. For one channel and one service: a count
+    /// across channels would let a channel of anyone's making fill a
+    /// service's inbox for the true one.
+    #[table(name = "WaitingTable", index = 5)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Waiting {
+        pub channel: ChannelId,
+        pub toService: AccountNumber,
+        pub count: u32,
+    }
+    impl Waiting {
+        #[primary_key]
+        fn pk(&self) -> (ChannelId, AccountNumber) {
+            (self.channel, self.toService)
+        }
+    }
+
+    /// THE LIMIT A SERVICE SET for its own inbox on each channel. No row:
+    /// `INBOX_LIMIT`. Zero: it accepts nothing.
+    #[table(name = "InboxLimitTable", index = 6)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct InboxLimit {
+        #[primary_key]
+        pub service: AccountNumber,
+        pub limit: u32,
+    }
+}
+
+/// What became of one message given to `deliver`: the action returns one
+/// of these for each message, in the order given.
+pub mod outcome {
+    /// Delivered by this call: marked, and in the inbox.
+    pub const DELIVERED: u8 = 0;
+    /// It was delivered before: nothing was done.
+    pub const ALREADY: u8 = 1;
+    /// LEFT OUT: the inbox of the service it is for, on this channel, is
+    /// full. Not marked, not kept: the same proof delivers it later.
+    pub const INBOX_FULL: u8 = 2;
 }
 
 /// One message as a carrier hands it to `deliver`: the key of its merkle
@@ -164,13 +202,22 @@ pub struct Carried {
     pub message: Vec<u8>,
 }
 
-pub use relay_core::receiver::{self, Receiver};
+/// A message as the service it is for takes it out of the inbox.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct Received {
+    /// The chain it was sent on: the channel's chain.
+    pub fromChain: ChainId,
+    /// The service that sent it there.
+    pub fromService: psibase::AccountNumber,
+    /// The bytes as sent. The receiver validates them as its own type.
+    pub payload: Vec<u8>,
+}
 
-#[psibase::service(name = "relay", tables = "tables", recursive = true)]
+#[psibase::service(name = "relay", tables = "tables")]
 #[allow(non_snake_case)]
 pub mod service {
     use crate::tables::*;
-    use crate::{Carried, MAX_AHEAD};
+    use crate::{Carried, Received, DELIVERED_ROW, INBOX_LIMIT};
     use psibase::services::{merkle, producers, transact};
     use psibase::*;
     use relay_core::{channel_id, message_key, message_leaf, ChainId, ChannelId, EventsClaim, Message, RelayClaim, MAX_PAYLOAD};
@@ -230,7 +277,8 @@ pub mod service {
     /// `chainId`: the id of the other chain's first block. `name`: a
     /// label. `consensus`: the consensusState now in force on that chain.
     /// `changes`: how many changes of producers it has had since its
-    /// first block. `endpoints`: advisory addresses of its nodes.
+    /// first block. `relay` keeps no address of the other chain: where
+    /// its nodes are is each user's own to know.
     ///
     /// The transaction carries a `DescentClaim` for that chain id,
     /// consensus and count, which `verify-rly` has checked against its
@@ -244,12 +292,12 @@ pub mod service {
     /// long retired. A channel for a crash-tolerant consensus is marked
     /// `anyOneProducer`.
     #[action]
-    fn register(chainId: ChainId, name: String, consensus: Checksum256, changes: u32, endpoints: Vec<String>) -> ChannelId {
+    fn register(chainId: ChainId, name: String, consensus: Checksum256, changes: u32) -> ChannelId {
         if chainId == own_chain() {
             abort_message("a chain does not register itself");
         }
-        if name.len() > 64 || endpoints.len() > 8 || endpoints.iter().any(|endpoint| endpoint.len() > 256) {
-            abort_message("a name is at most 64 bytes; at most 8 addresses of at most 256 bytes");
+        if name.len() > 64 {
+            abort_message("a name is at most 64 bytes");
         }
         let proven = claims().into_iter().find_map(|claim| match claim {
             RelayClaim::Descent(claim) if claim.chain == chainId && claim.consensus == consensus && claim.changes == changes => Some(claim),
@@ -275,8 +323,6 @@ pub mod service {
                 endorsed: false,
                 anyOneProducer: proven.anyOneProducer,
                 descentProven: true,
-                endpoints,
-                registrant: get_sender(),
                 verifiers: proven.verifiers,
             })
             .unwrap();
@@ -398,18 +444,36 @@ pub mod service {
         abort_message("the transaction carries no events claim that names the range root held for that checkpoint")
     }
 
-    /// DELIVERS MESSAGES proven on a channel. Anyone may call. The
-    /// transaction carries an `EventsClaim` for the channel's chain and
-    /// the checkpoint, which `verify-rly` has checked against its proof.
-    /// `relay` requires that the claim names the range root it saved,
-    /// computes each message's leaf itself (emitter `relay`, the key of
-    /// its `toChain` and `seq`, its bytes) and requires it among the
-    /// claim's leaves. A message for another chain is refused. One
-    /// already delivered on the channel is skipped. The delivery is
-    /// recorded, then the receiving service is called; if that fails the
-    /// transaction fails and the record is undone with it.
+    /// DELIVERS MESSAGES proven on a channel: marks each delivered and
+    /// puts it in the inbox of the service it is for. Anyone may call.
+    /// The transaction carries an `EventsClaim` for the channel's chain
+    /// and the checkpoint, which `verify-rly` has checked against its
+    /// proof. `relay` requires that the claim names the range root it
+    /// saved, computes each message's leaf itself (emitter `relay`, the
+    /// key of its `toChain` and `seq`, its bytes) and requires it among
+    /// the claim's leaves. A message for another chain is refused.
+    ///
+    /// NO SERVICE IS CALLED (relay.md RL-R26): a delivery cannot be made
+    /// to fail by the service the message is for. That service takes its
+    /// message with `take`, in an action of its own. A message already
+    /// delivered on the channel is skipped, not an error. Any number at
+    /// any time (RL-R25): a message that is never delivered, or never
+    /// taken, holds back no other.
+    ///
+    /// A FULL INBOX: a service's inbox on a channel holds a limited
+    /// number of messages (256, or the limit the service set for
+    /// itself). A message for a service whose inbox on this channel is
+    /// full is NOT delivered: it is not marked and not kept, the rest of
+    /// the messages given go on, and the same proof delivers it later,
+    /// once that service has taken something.
+    ///
+    /// RETURNS, for each message in the order given, what became of it
+    /// (`relay::outcome`): 0 delivered now, 1 already delivered, 2 left
+    /// out because the inbox is full. A carrier is not done with a
+    /// message that was left out.
     #[action]
-    fn deliver(channel: ChannelId, checkpoint: u32, messages: Vec<Carried>) {
+    fn deliver(channel: ChannelId, checkpoint: u32, messages: Vec<Carried>) -> Vec<u8> {
+        let mut outcomes = Vec::with_capacity(messages.len());
         let Some(row) = ChainTable::read().get_index_pk().get(&channel) else {
             abort_message("there is no such channel");
         };
@@ -440,39 +504,65 @@ pub mod service {
             }
 
             let table = DeliveredTable::read_write();
-            let mut record = table.get_index_pk().get(&channel).unwrap_or(Delivered { channel, mark: 0, bits: Vec::new() });
-            if record.has(message.seq) {
+            let (at_row, at) = (message.seq / DELIVERED_ROW, message.seq % DELIVERED_ROW);
+            let mut record = table.get_index_pk().get(&(channel, at_row)).unwrap_or(Delivered { channel, row: at_row, bits: vec![0u8; (DELIVERED_ROW / 8) as usize] });
+            if record.has(at) {
+                outcomes.push(crate::outcome::ALREADY);
                 continue;
             }
-            if message.seq - record.mark >= MAX_AHEAD {
-                abort_message("a message is too far past the first one not delivered: deliver the earlier ones first");
+            // The inbox of the service it is for, on this channel: full,
+            // and the message waits for another day, unmarked.
+            let waiting = WaitingTable::read_write();
+            let count = waiting.get_index_pk().get(&(channel, message.toService)).map_or(0, |row| row.count);
+            if count >= limit_of(message.toService) {
+                outcomes.push(crate::outcome::INBOX_FULL);
+                continue;
             }
-            // Mark, then call.
-            record.set(message.seq);
+            waiting.put(&Waiting { channel, toService: message.toService, count: count + 1 }).unwrap();
+            record.set(at);
             table.put(&record).unwrap();
-            crate::Receiver::call_to(message.toService).onMessage(channel, row.chain, message.fromService, message.payload);
+            InboxTable::read_write().put(&Inbox { channel, toService: message.toService, seq: message.seq, fromService: message.fromService, payload: message.payload }).unwrap();
+            outcomes.push(crate::outcome::DELIVERED);
         }
+        outcomes
     }
 
-    /// Changes the advisory addresses of the channels of `chainId` that
-    /// the caller registered.
+    fn limit_of(service: AccountNumber) -> u32 {
+        InboxLimitTable::read().get_index_pk().get(&service).map_or(INBOX_LIMIT, |row| row.limit)
+    }
+
+    /// SETS THE CALLER'S OWN INBOX LIMIT: how many messages may wait for
+    /// it on each channel. Only a service sets its own: only it knows how
+    /// fast it takes. Zero: nothing is delivered for it. Messages already
+    /// waiting stay; a lower limit only stops more from arriving.
     #[action]
-    fn setEndpoints(chainId: ChainId, endpoints: Vec<String>) {
-        if endpoints.len() > 8 || endpoints.iter().any(|endpoint| endpoint.len() > 256) {
-            abort_message("at most 8 addresses of at most 256 bytes");
+    fn setInboxLimit(limit: u32) {
+        InboxLimitTable::read_write().put(&InboxLimit { service: get_sender(), limit }).unwrap();
+    }
+
+    /// TAKES A MESSAGE OUT OF THE INBOX: message `seq` of the channel, if
+    /// it is there AND IS FOR THE CALLER. A receiving service calls this
+    /// from an action of its own. The message is given once and its row
+    /// is removed; it stays marked delivered, so its proof cannot put it
+    /// back. Nothing: it has not been delivered, it was taken already, or
+    /// it is for another service.
+    ///
+    /// If the caller's action fails after this, its whole transaction
+    /// fails and the message is in the inbox as before: the proof need
+    /// not be posted again, and a receiver that always fails holds back
+    /// nobody else's message.
+    #[action]
+    fn take(channel: ChannelId, seq: u64) -> Option<Received> {
+        let inbox = InboxTable::read_write();
+        let message = inbox.get_index_pk().get(&(channel, get_sender(), seq))?;
+        let fromChain = ChainTable::read().get_index_pk().get(&channel)?.chain;
+        inbox.erase(&(channel, get_sender(), seq));
+        let waiting = WaitingTable::read_write();
+        if let Some(mut row) = waiting.get_index_pk().get(&(channel, get_sender())) {
+            row.count = row.count.saturating_sub(1);
+            waiting.put(&row).unwrap();
         }
-        let table = ChainTable::read_write();
-        let mut any = false;
-        for mut channel in channels_of(&chainId) {
-            if channel.registrant == get_sender() {
-                channel.endpoints = endpoints.clone();
-                table.put(&channel).unwrap();
-                any = true;
-            }
-        }
-        if !any {
-            abort_message("the caller registered no channel of that chain");
-        }
+        Some(Received { fromChain, fromService: message.fromService, payload: message.payload })
     }
 
     /// The channel this chain's producers endorsed for `chain`, if any.

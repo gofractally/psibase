@@ -8,7 +8,8 @@ this package differs from it, the difference is listed under
 `relay` carries a message from a service on one chain to a service on
 another. On the sending chain a service calls `relay.send`. On the
 receiving chain `relay` accepts the message on a proof, records the
-delivery once, and calls `onMessage` on the service the message names.
+delivery once, and puts the message in an inbox, from which the service
+the message names takes it. `relay` calls no service.
 
 ## Types
 
@@ -50,7 +51,7 @@ uint64_t send(ChainId toChain, psibase::AccountNumber toService, std::vector<cha
 | | |
 |---|---|
 | `toChain` | The chain the message is for. It is refused on any other |
-| `toService` | The service whose `onMessage` is called there |
+| `toService` | The service that takes the message there |
 | `payload` | At most 1024 bytes. `relay` does not read it |
 | `days` | How long the sending chain keeps the proof, 1 to 30 |
 | Returns | `seq`: the message's number among those from this chain to `toChain`, from 0 |
@@ -60,40 +61,79 @@ uint64_t send(ChainId toChain, psibase::AccountNumber toService, std::vector<cha
 and keeps one counter per chain id. A message is tied to a channel only
 where a receiving chain proves it on one. So for a service that both sends
 and receives, the choice of channel matters where it receives (inside
-`onMessage`) and where it decides what a chain id means to it (which
+its own receiving action) and where it decides what a chain id means to it (which
 vault): not in `send`.
 
 ## Receiving
 
-A receiving service has an action of this name and these arguments. There
-is no trait. `relay` calls it; nothing else should be able to.
+`relay` calls no service. A message proven on this chain is put in an
+INBOX, and the service it is for takes it, in an action of its own:
 
 ```rust
-// Rust: declared in the `relay` crate as relay::receiver (wrapper relay::Receiver)
-#[action]
-fn onMessage(channel: ChannelId, fromChain: ChainId, fromService: AccountNumber, payload: Vec<u8>)
+// Rust: relay::Wrapper::call().take(channel, seq)
+fn take(channel: ChannelId, seq: u64) -> Option<Received>
+
+pub struct Received {           // relay::Received
+    pub fromChain: ChainId,     // the channel's chain
+    pub fromService: AccountNumber,
+    pub payload: Vec<u8>,       // the bytes as sent
+}
 ```
 
 ```cpp
-void onMessage(ChannelId channel, ChainId fromChain, psibase::AccountNumber fromService, std::vector<char> payload);
+// service `relay`, method `take`
+struct Received { ChainId fromChain; psibase::AccountNumber fromService; std::vector<char> payload; };
+std::optional<Received> take(ChannelId channel, uint64_t seq);
 ```
 
-**A receiving service accepts messages from a chain on exactly one
-channel of it: the endorsed one, unless it has a reason of its own.**
-`relay` records a delivery per channel, so a message proven on two
-channels of one chain id reaches `onMessage` once on each. A service that
-accepts two channels of one chain acts twice.
+| | |
+|---|---|
+| Who gets a message | The service it is for, and no other: `relay` looks it up under (channel, THE CALLER, `seq`). Any other caller is answered nothing |
+| Once | The message is returned and its inbox row removed. It stays marked delivered: its proof cannot put it back |
+| Nothing (`None`) | It has not been delivered on that channel, it was taken already, or it is not for the caller |
+| If the caller's action fails after `take` | Its whole transaction fails, and the message is in the inbox as before. The proof need not be posted again. A receiver cannot lose a message, and a receiver that always fails holds back nobody else's |
+| A channel is part of who a message is from | An inbox row is keyed by its channel. A message delivered on channel X is never returned by `take(Y, seq)`: there is no row under Y |
+| Deliver and take in one transaction | `relay.checkpoint` (if needed), `relay.deliver`, then the receiving service's action, the proofs as claims. If the service's action fails, the delivery is undone with it and is made again |
+
+**What a receiving service's action looks like.** For example
+`receive(channel, seq) -> bool`, callable by ANYONE, any number of times:
+
+```rust
+#[action]
+fn receive(channel: ChannelId, seq: u64) -> bool {
+    let Some(message) = relay::Wrapper::call().take(channel, seq) else { return false };
+    // 1. `channel` is the one channel this service accepts for message.fromChain;
+    // 2. message.fromService is one it accepts;
+    // 3. message.payload validates as its own type.
+    // Refuse by failing: the message then stays in the inbox.
+    true
+}
+```
+
+**A receiving service accepts messages from a chain on exactly one channel
+of it.** A delivery is recorded per channel, so a message proven on two
+channels of one chain id is in the inbox once for each.
 
 | The receiver must | Why |
 |---|---|
-| Check `get_sender() == relay` (the account `relay`) | Anyone can call an action |
-| Check `channel` is the one channel of `fromChain` it accepts: `relay.endorsed(fromChain) == Some(channel)`, or one it was explicitly told to accept | `fromChain` alone does not say whose producers proved the message |
-| Check `fromService` is one it accepts | Any service on the sending chain can send |
+| Decide from `channel` and `fromService`, and from nothing its caller says | Anyone can call its action. What it does must depend only on what `take` returned |
 | Validate `payload` as its own type before reading it | It comes from another chain |
 
-If `onMessage` fails, the whole transaction fails, the delivery record is
-undone with it, and the same proof can be posted again. A message is
-delivered at most once on a channel.
+**An inbox has a limit.** At most 256 messages wait for one service on one
+channel, or the number that service set for itself with
+`relay.setInboxLimit(limit)` (its own to call; zero: nothing is delivered
+for it). A message for a service whose inbox on that channel is full is
+left out of the delivery: not marked, not kept; the same proof delivers it
+later, once the service has taken something. Nobody else's message waits
+for it, and another channel's inbox for the same service is its own count.
+
+So A SERVICE THAT LEAVES ROWS IT WILL NEVER TAKE BLOCKS ITSELF. A
+receiver must be able to take every row, including one it has no use for:
+a message from a service it does not accept, or bytes it cannot read. Take
+it and drop it (return without failing): that is the service's choice
+inside its own action. An action that FAILS on such a message leaves it in
+the inbox for good. A service's inbox is its own to empty and its own to
+pay for: `relay` has no way to discard for it.
 
 ## Calls a service can make
 
@@ -102,9 +142,6 @@ delivered at most once on a channel.
 | `chainId()` | `ChainId` | This chain's id |
 | `endorsed(chain: ChainId)` | `Option<ChannelId>` | The channel this chain's producers endorsed for that chain id, if any |
 | `channel(id: ChannelId)` | `Option<Channel>` | The channel, if there is one |
-
-`relay` allows calls back into it while it delivers (`channel`,
-`endorsed`, `chainId`, `send`).
 
 ```rust
 pub struct Channel {            // relay::tables::Channel
@@ -117,8 +154,6 @@ pub struct Channel {            // relay::tables::Channel
     pub endorsed: bool,
     pub anyOneProducer: bool,   // the sending chain is crash-tolerant (CFT): any ONE of its producers can forge
     pub descentProven: bool,    // the producers were proven to descend from the chain id
-    pub endpoints: Vec<String>,
-    pub registrant: AccountNumber,
     pub verifiers: Vec<Verifier>,   // { service: AccountNumber, codeHash: Checksum256 }
 }
 ```
@@ -136,11 +171,26 @@ endorsed.
 
 | Action | Who | |
 |---|---|---|
-| `register(chainId, name, consensus, changes, endpoints) -> ChannelId` | Anyone | Adds a channel. The transaction carries a `DescentClaim` for that chain id, `consensus` (the consensusState now in force there) and `changes` (its count of producer changes since its first block) |
+| `register(chainId, name, consensus, changes) -> ChannelId` | Anyone | Adds a channel. The transaction carries a `DescentClaim` for that chain id, `consensus` (the consensusState now in force there) and `changes` (its count of producer changes since its first block). `relay` keeps no address of the other chain: where its nodes are is each user's own to know |
 | `endorse(channel)` | This chain's producers (`producers+3`) | Marks the channel services use by default for its chain id. Once per chain id |
 | `checkpoint(channel)` | Anyone | The transaction carries a `CheckpointClaim` for the channel's chain. Saves its range root, and takes its `toConsensus` and count of changes as held. One already held is skipped |
-| `deliver(channel, checkpoint, messages)` | Anyone | The transaction carries an `EventsClaim` for the channel's chain and the checkpoint. `messages`: each `{ key, message }`, the event's key and bytes on the sending chain. One already delivered is skipped |
-| `setEndpoints(chainId, endpoints)` | The channel's registrant | Changes the advisory addresses |
+| `deliver(channel, checkpoint, messages) -> Vec<u8>` | Anyone | The transaction carries an `EventsClaim` for the channel's chain and the checkpoint. `messages`: each `{ key, message }`, the event's key and bytes on the sending chain. Marks each message delivered and puts it in the inbox of the service it is for. Calls no service. One already delivered is skipped. Any number at any time: there is no order and no window. Returns, for each message in the order given, what became of it: 0 delivered now, 1 already delivered, 2 left out because the inbox of its service on the channel is full (`relay::outcome`). A carrier is not done with a message that was left out |
+| `setInboxLimit(n)` | A service, for itself | The most messages that wait for it on one channel. Zero: nothing is delivered for it |
+
+### What relay keeps of deliveries
+
+| Table | Key | Value | |
+|---|---|---|---|
+| Delivered | channel, `seq` ÷ 4,096 | 512 bytes: a bit a message | A bit is set when the message is proven here, and never cleared. A row is made when the first of its 4,096 numbers is delivered. One bit a message, for good |
+| Inbox | channel, receiving service, `seq` | The sending service and the payload | One row a message delivered and not yet taken |
+| Waiting | channel, receiving service | How many rows of the inbox | Read and rewritten by each delivery and each take: with the limit's row, two more rows read and one more written a delivery |
+| InboxLimit | service | The limit it set | Only for a service that set one |
+
+| Who pays | |
+|---|---|
+| The inbox row | Whoever delivers writes it: its key (48 bytes) and the sending service and payload: 16 bytes and the payload, at most 1,040. Whoever takes frees it |
+| The delivery bit | Whoever delivers rewrites the 512-byte row; the first delivery of each 4,096 numbers makes it |
+| Filling a service's inbox with real messages | Costs, on the sending chain, a transaction that calls `relay.send` for each message, and on this chain the write of each row. It delays and blocks nobody else's message. The rows are that service's own to empty |
 
 ## Proofs
 
@@ -285,7 +335,6 @@ FACTS.
 | The supervisor's pages | `connect-src 'self' blob: {{root}} *.{{root}} ws://x-events.{{root}} wss://x-events.{{root}}` (`packages/user/Supervisor/postinstall.json`): the browser blocks a fetch to another network's host. The policy is a fixed text given at install: it cannot follow relay's stored endpoints |
 | The other chain's node | Answers `relay+1` and `merkle+1` to any origin (`Access-Control-Allow-Origin: *`), with no session |
 | The node | Can make outward requests for a node-local service (`x-http.sendRequest`; `packages/local/XProxy` uses it for origin servers its admin names) |
-| `setEndpoints` | Changes the addresses of every channel of a chain id that the caller registered, endorsed or not, at any time |
 
 PROPOSED, not built, the owner's to decide.
 
@@ -294,7 +343,6 @@ PROPOSED, not built, the owner's to decide.
 | The user's own node fetches | A node-local service with one route: a GraphQL POST for `relay` or `merkle` of a chain id, sent to a stored address of that chain's ENDORSED channel, with the content type and body and nothing else (no cookie, no token, no session, no redirect followed), the answer capped at 1 MiB. Refused to a visitor with no session, and rate-limited. The supervisor's policy does not change |
 | The host call on it | `other_chain_query(chain, service, request) -> bytes`, for the relay app's plugin alone, and only inside a call a page started |
 | What comes back | Untrusted bytes. The plugin takes claims and proofs out of them and submits them in relay's own transaction (`submit_with`); `verify-rly` and `relay` check them on chain. A lying address can make a delivery fail or wait. It cannot deliver, alter or repeat a message |
-| Who sets an endorsed channel's addresses | This chain's producers: `endorse` would take the addresses they approve, and `setEndpoints` on an endorsed channel would be theirs alone. Otherwise a registrant, who may be anyone, steers every user's fetch |
 | Not proposed | Widening the supervisor's `connect-src`; a general fetch in the host |
 
 Until then the carrier program (`carrier/`) carries, from a person's
@@ -308,16 +356,22 @@ Hashes and chain ids are hex; a `seq` is decimal text.
 | Query | Gives |
 |---|---|
 | `chainId` | This chain's id |
-| `chains { channel chain start name consensus changes endorsed anyOneProducer descentProven endpoints registrant nextSeq }` | The registered channels |
+| `chains { channel chain start name consensus changes endorsed anyOneProducer descentProven nextSeq }` | The registered channels. `nextSeq`: the lowest number not delivered |
 | `knownSet(chain, channel) { channel consensus changes }` | The consensus held for a chain, and the changes followed |
 | `hasCheckpoint(chain, number, channel)` | Whether that checkpoint's range root is held |
-| `delivered(channel, seq)` | Whether the message has been delivered on the channel |
+| `delivered(channel, seq)` | Whether the message has been delivered on the channel: proven here once, in the inbox or taken |
+| `message(channel, service, seq) { state fromService payload }` | One message, for the service it is for: `not-delivered`; `waiting` (in the inbox, with who sent it and its bytes); `taken` |
+| `taken(channel, service, seq)` | Delivered, and no longer in that service's inbox |
+| `inbox(channel, service, first) { waiting limit full messages { seq fromService payload } }` | A service's inbox on a channel: how many wait, the limit, and the waiting messages from number `first` on, lowest first, 50 at a time (ask again from the last number plus one). A carrier asks before it pays for a delivery that would be left out; a page says the receiver's inbox is full |
+| `notDelivered(channel, first, below)` | The numbers from `first` on and below `below` that are not delivered, lowest first, at most 100: what a carrier carries, `below` being how many the other chain has sent |
 | `endorsed(chain)` | The endorsed channel of a chain, if any |
-| `nextSeq(fromChain, channel)` | The first number not delivered: what a carrier fetches next |
+| `nextSeq(fromChain, channel)` | The lowest number not delivered |
 | `sent(toChain)` | How many messages this chain has sent to that chain |
 
-`channel` is optional: without it, the endorsed channel of the chain, else
-its only channel.
+`channel` is optional where a chain is named: without it, the endorsed
+channel of the chain, else its only channel. Once a message is taken,
+`relay` keeps nothing of it but that it was delivered: `message` and
+`taken` cannot say who sent it or what it held.
 
 ## Testing a service that uses relay
 
@@ -376,8 +430,10 @@ bytes, for the chain's real headers.
 
 | | relay.md | Here | Why |
 |---|---|---|---|
-| Registration | `register(chainId, name, producers, changes, endpoints)` checks the chain of changes | `register(chainId, name, consensus, changes, endpoints)`, and the chain of changes is a claim proof: `DescentClaim` / `DescentProof` | `relay` reads claims only |
-| `endorsed`, `channel`, `chainId` | Queries | Also actions | A service cannot read `relay`'s tables |
-| A channel's row | Name, consensus, changes, endorsed, addresses | And `anyOneProducer`, `descentProven`, `registrant`, `verifiers` | The marks relay.md asks for, who may change the addresses, and the verify services the producers' keys name |
+| Registration | `register(chainId, name, consensus, changes)` | The same; the chain of changes is the claim proof `DescentClaim` / `DescentProof` | `relay` reads claims only |
+| `endorse`, `endorsed` | Deleted on the page, with lanes and a channel's line proposed (RL-O38) | Still here, unchanged | Waits for the owner's decision. Nothing in the inbox, `take` or the delivery record depends on endorsement |
+| `lines(chain)` | A query | Not built | The same |
+| `channel`, `chainId` | Queries | Also actions | A service cannot read `relay`'s tables |
+| A channel's row | Name, consensus, changes | And `endorsed`, `anyOneProducer`, `descentProven`, `verifiers` | The marks, and the verify services the producers' keys name |
+| `message`, `taken`, `notDelivered`, `nextSeq` | Not there | Queries | A page tells a waiting message from a taken one; a carrier asks what is missing |
 | Verify services across a change of producers | Checked by the local service of the same name and code | A change after which the producers' keys use a service, or a version of one, the set before did not is refused | A claim does not carry the list. Open on the page (RL-O33) |
-| How far ahead a message may be delivered | No bound | Less than 65,536 past the first number not delivered | It bounds the delivery record's row |

@@ -1,6 +1,7 @@
 //! A test service for relay (gofractally/psibase#2448): it sends a
-//! message, and keeps every message it is given. A payload that begins
-//! with `fail` is refused, to show a delivery undone.
+//! message, and keeps every message it takes out of relay's inbox. A
+//! payload that begins with `fail` is refused, to show a receiver that
+//! fails.
 #![allow(non_snake_case)]
 
 #[psibase::service_tables]
@@ -40,19 +41,35 @@ pub mod service {
         merkle::Wrapper::call().emit(0, key, value, 1)
     }
 
-    /// A proven message from relay. Kept, unless its payload begins with
-    /// `fail`.
+    /// RECEIVES message `seq` of a channel: takes it out of relay's
+    /// inbox and keeps it. Anyone may call. False: there is nothing to
+    /// take (not delivered, taken already, or not for this service). A
+    /// payload that begins with `fail` is refused: the action fails, and
+    /// the message is in the inbox as before.
     #[action]
-    fn onMessage(channel: Checksum256, fromChain: Checksum256, fromService: AccountNumber, payload: Vec<u8>) {
-        if get_sender() != relay::SERVICE {
-            abort_message("only relay delivers a message");
-        }
-        if payload.starts_with(b"fail") {
+    fn receive(channel: Checksum256, seq: u64) -> bool {
+        let Some(message) = relay::Wrapper::call().take(channel, seq) else {
+            return false;
+        };
+        if message.payload.starts_with(b"fail") {
             abort_message("this message is refused by its receiver");
         }
         let table = ReceivedTable::read_write();
         let number = table.get_index_pk().iter().count() as u32;
-        table.put(&Received { number, channel, fromChain, fromService, payload }).unwrap();
+        table.put(&Received { number, channel, fromChain: message.fromChain, fromService: message.fromService, payload: message.payload }).unwrap();
+        true
+    }
+
+    /// Asks relay for a message as ANOTHER caller would: what `take`
+    /// gives this service for a channel and number, without keeping it.
+    /// For tests of who may take what.
+    #[action]
+    fn peekTake(channel: Checksum256, seq: u64) -> bool {
+        let taken = relay::Wrapper::call().take(channel, seq).is_some();
+        if taken {
+            abort_message("taken: undone by this failure");
+        }
+        false
     }
 
     /// How many messages were received.

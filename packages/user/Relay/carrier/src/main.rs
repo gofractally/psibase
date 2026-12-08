@@ -185,8 +185,7 @@ impl Carrier {
         let Ok(RelayClaim::Descent(DescentClaim { chain, consensus, changes, .. })) = psio::from_pssz::<RelayClaim>(&claim) else {
             bail!("the sending chain's node gave something that is not a descent claim");
         };
-        let endpoint = self.from.root.to_string();
-        let action = relay::Wrapper::pack_from(self.account).register(chain, name.into(), consensus, changes, vec![endpoint]);
+        let action = relay::Wrapper::pack_from(self.account).register(chain, name.into(), consensus, changes);
         self.post(vec![(claim, proof)], vec![action]).await?;
         println!("registered chain {} as channel {}", hex(&chain), hex(&relay_core::channel_id(&chain, &consensus)));
         Ok(())

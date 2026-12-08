@@ -589,28 +589,6 @@ pub fn unhex32(text: &str) -> Option<Checksum256> {
     unhex(text)?.try_into().ok()
 }
 
-/// WHAT A RECEIVING SERVICE IMPLEMENTS: an action of this name and these
-/// arguments. There is no trait; `relay` calls it on the service a message
-/// names.
-#[psibase::service(name = "relay-recv", actions = "ReceiverActions", wrapper = "Receiver", structs = "receiver_structs", dispatch = false, pub_constant = false)]
-#[allow(non_snake_case, unused_variables)]
-pub mod receiver {
-    use psibase::AccountNumber;
-    use crate::{ChainId, ChannelId};
-
-    /// A proven message. `channel` is the channel it was proven on;
-    /// `payload` is the bytes as sent, which the receiver validates as its
-    /// own type. The receiver MUST check that its caller (`get_sender()`)
-    /// is `relay`, that `channel` is the one channel of `fromChain` it
-    /// accepts, and that `fromService` is one it accepts. If this fails,
-    /// the delivery is undone and can be made again.
-    #[action]
-    fn onMessage(channel: ChannelId, fromChain: ChainId, fromService: AccountNumber, payload: Vec<u8>) {
-        unimplemented!()
-    }
-}
-
-
 mod change;
 pub use change::{block_signing_hash, check_change, check_first_block, key_services, settled, ChangeFinality, ProducerChange};
 

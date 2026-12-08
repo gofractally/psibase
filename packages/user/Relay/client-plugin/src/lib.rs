@@ -28,11 +28,10 @@ fn chain_of(text: &str) -> Result<String> {
 
 /// The words `carry` fails with: this page cannot carry, and what does.
 pub fn cannot_carry(channel: &query::Channel, user: &str) -> String {
-    let from = channel.endpoints.first().cloned().unwrap_or_else(|| "<the address of a node of the sending chain>".to_string());
     let account = if user.is_empty() { "<your account>" } else { user };
     format!(
         "This page cannot carry a message yet: its proof is on the other chain, which a page cannot ask. \
-         The carrier program can: carry {from} <the address of this network> --as {account} --channel {} --once",
+         The carrier program can: carry <the address of a node of the sending chain> <the address of this network> --as {account} --channel {} --once",
         channel.channel
     )
 }
