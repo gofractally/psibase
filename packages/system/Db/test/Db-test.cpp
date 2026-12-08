@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/blockStore.hpp>
 #include <psio/to_hex.hpp>
 #include <services/user/Nop.hpp>
 
@@ -21,11 +22,18 @@ using namespace SystemService;
 
 namespace
 {
+   // A row of the block log is a stored block (psibase/blockStore.hpp),
+   // not a block's PSSZ.
+   bool hasBlock(TestChain& t, BlockNum num)
+   {
+      return !!t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+   }
+
    Block storedBlock(TestChain& t, BlockNum num)
    {
-      auto block = t.kvGet<Block>(DbId::blockLog, num);
-      REQUIRE(!!block);
-      return *block;
+      auto row = t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+      REQUIRE(!!row);
+      return fromStored(*row);
    }
 
    BlockNum headNum(TestChain& t)
@@ -104,17 +112,25 @@ TEST_CASE("the header of a row is read without its body")
       REQUIRE((garbage != *row));
       CHECK(blockLogHeaderBytes(garbage) == header);
    }
-   // ... and with nothing behind it at all
+   // ... and with the least a stored block has behind its header: the
+   // proof hash and three absent parts
    {
       auto cut = *row;
       cut.resize(body);
+      cut.resize(body + 32 + 3, '\0');
       CHECK(blockLogHeaderBytes(cut) == header);
+   }
+   // With nothing behind it at all it is not a stored block
+   {
+      auto cut = *row;
+      cut.resize(body);
+      CHECK(!blockLogHeaderSlice(std::span<const char>{cut}.first(blockLogHeaderPrefix), cut.size())
+                 .has_value());
    }
 }
 
 // The stored block (doc/consensus/block-sections.md section 11): what the one
-// function's body becomes. Not called by the service yet; checked here
-// against that document's vectors.
+// function reads. Checked here against that document's vectors.
 namespace
 {
    std::vector<char> unhex(std::string_view text)
@@ -226,7 +242,7 @@ TEST_CASE("the header of every block of a chain")
 
    auto     last  = headNum(t);
    BlockNum first = last;
-   while (t.kvGet<Block>(DbId::blockLog, first - 1))
+   while (hasBlock(t, first - 1))
       --first;
    REQUIRE(first < last);
 

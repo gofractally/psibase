@@ -17,7 +17,7 @@ fn header_with(root: Checksum256, number: u32) -> BlockHeader {
 fn receipt_of(n: u64, index: usize, block: u32) -> Receipt {
     let all = hashes(n);
     let header = header_with(root(&all), block);
-    Receipt::new(&[9; 32], &header, &leaf(index as u64 + 1), index as u32, n as u32, &path(&all, index).unwrap())
+    Receipt::new(&[9; 32], &psio::to_pssz(&header), &leaf(index as u64 + 1), index as u32, n as u32, &path(&all, index).unwrap()).unwrap()
 }
 
 /// The tree is the one both nodes already build for a block's
@@ -131,7 +131,7 @@ fn a_tampered_receipt_does_not_verify() {
     assert_eq!(change(&|r| r.block.number = 13), Some(Invalid::Block));
     assert_eq!(change(&|r| r.block.id = other.block.id.clone()), Some(Invalid::Block));
     // A header edited to carry the root of this path has another id.
-    let forged = Receipt::new(&[9; 32], &header_with(root(&hashes(5)), 13), &leaf(3), 2, 5, &path(&hashes(5), 2).unwrap());
+    let forged = Receipt::new(&[9; 32], &psio::to_pssz(&header_with(root(&hashes(5)), 13)), &leaf(3), 2, 5, &path(&hashes(5), 2).unwrap()).unwrap();
     assert!(verify(&forged).is_ok(), "a different block that really has this root");
     assert_eq!(change(&|r| r.block.header = forged.block.header.clone()), Some(Invalid::Block));
     // Not a receipt.
@@ -201,4 +201,36 @@ fn the_published_vectors_are_these() {
         let receipt: Receipt = serde_json::from_value(case["receipt"].clone()).unwrap();
         assert_eq!(verify(&receipt).is_ok(), case["verifies"].as_bool().unwrap());
     }
+}
+
+/// EVERY CASE OF THE HEADER'S VECTORS (doc/consensus/vectors/
+/// block-header-v2.json) through a receipt: made from the header's bytes
+/// as a block log has them (with `authCode` where the block had it), a
+/// receipt holds `hashed` and the block's id; and a receipt whose header
+/// is not those bytes is refused.
+#[test]
+fn a_receipt_holds_the_bytes_a_block_id_is_the_hash_of() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!("../../../../../doc/consensus/vectors/block-header-v2.json")).unwrap();
+    let cases = vectors["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 7);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let header = unhex(case["header"].as_str().unwrap()).unwrap();
+        let receipt = Receipt::new(&[9; 32], &header, &leaf(1), 0, 1, &[]).unwrap();
+        assert_eq!(receipt.block.header, case["hashed"].as_str().unwrap(), "{name}");
+        assert_eq!(receipt.block.id, case["id"].as_str().unwrap(), "{name}");
+        assert_eq!(receipt.block.number as u64, case["blockNum"].as_u64().unwrap(), "{name}");
+        // Its header is `hashed`: the form a verifier takes. (The path is
+        // not this header's, so the root is what fails, after the header
+        // was taken.)
+        assert!(matches!(verify(&receipt), Err(Invalid::Root) | Ok(_)), "{name}");
+        // With the header as the block log has it, where that differs:
+        // refused as not the one encoding.
+        if case["hasAuthCode"].as_bool().unwrap() {
+            let mut other = receipt.clone();
+            other.block.header = case["header"].as_str().unwrap().to_string();
+            assert!(matches!(verify(&other), Err(Invalid::Malformed(_))), "{name}");
+        }
+    }
+    assert!(Receipt::new(&[9; 32], &[1, 2, 3], &leaf(1), 0, 1, &[]).is_err(), "bytes that are not a header");
 }

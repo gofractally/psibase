@@ -538,7 +538,8 @@ pub struct HeaderRead {
 // Where the members read lie in a packed header: a four-byte size of the
 // fixed part, then the fixed-size members in order: previous 32, blockNum
 // 4, time 8, producer 8, term 4, commitNum 4, consensusState 32,
-// trxMerkleRoot 32, eventMerkleRoot 32. (`tests::the_header_is_read_where_the_node_puts_it`
+// trxHash 32, eventMerkleRoot 32 (156 bytes; the places of the optional
+// members follow, `previousDelta` the last, and are not read here). (`tests::the_header_is_read_where_the_node_puts_it`
 // pins this against the node's own type.)
 const HEADER_FIXED: usize = 156;
 
