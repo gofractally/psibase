@@ -360,9 +360,15 @@ case there, every refusal too.
 refused merge has no output.
 
 1. **Inputs.** Each input is a delta as section 2 defines one; an input
-   that is not (another magic or version, databases or keys out of order,
-   a length not in its shortest form, runs that are not well formed,
-   bytes after the end) refuses the merge. There are two inputs or more;
+   that is not refuses the merge: another magic or version, a range that
+   ends before it begins, a database whose number is not 0 or 2,
+   databases or keys out of order, a database record with no row record
+   after it (before the next database record or the end), a row before
+   any database record, a length not in its shortest form, runs that are
+   not well formed (section 3, rules 3 and 4, and runs that pass the end
+   of the value or stop short of it), an unknown tag, bytes that end
+   inside a record, bytes after the end. (The same reader reads a
+   block's delta: all of these refuse it too.) There are two inputs or more;
    with `toBase`, one or more. Fewer refuses.
 2. **Adjoining.** The first block of each input is the last block of the
    input before it, plus one. Otherwise the merge is refused.
@@ -413,3 +419,104 @@ after it.
 Not as the design has it: an input is read whole into memory (or mapped),
 and a value with parts over it is held whole while it is joined. The
 output is produced a step at a time.
+
+## 11. Which deltas are merged, and the delta set
+
+The design is `doc/src/psibase/state-deltas.md`, "Which ranges are
+merged", "The delta set" and "Order of work on the thread"; this is what
+is built (`rust/node/psinode-native/src/state_delta_set.rs`,
+`Schedule`). Everything here is a function of the block deltas of the
+chain and three parameters.
+
+**Parameters.** F, the fan-out (default 16); L, the lowest merged level
+(default 2); R, bytes a block (default 100,000,000: PROVISIONAL, not
+approved). F ≥ 2, L ≥ 1, R ≥ 1, and 3 ≤ F^L ≤ 2^30. They are given to a
+node when it starts (section 12); the design has them in chain state.
+
+**Terms.** The chain's first block is 2. A *checkpoint* is a block C
+with (C + 1) a multiple of F^L and C ≥ 2, once it is irreversible. A
+*standing* delta is one in the set. A delta is *reserved* when it is an
+input of a merge that is decided and has not taken its place. The
+*size* of a delta is the length of its canonical bytes. Each standing
+delta has a kind: the base, or a level k ≥ L. There is at most one
+base, and it is first.
+
+At each checkpoint C, in order of C, these steps in this order:
+
+0. **Place.** Every decided merge whose place is ≤ C takes its place: its
+   inputs leave the set and its result stands in their stead, not
+   reserved, with the merge's kind (level k, or the base). In order of
+   place, then of first block.
+1. **Level L.** The block deltas of blocks max(2, C − F^L + 1) to C are
+   merged (section 10, not `toBase`), and the result stands, level L. If
+   that range is one block (only the chain's first range can be, when
+   F^L = 3), the result is that block's delta unchanged: the same bytes
+   and id.
+2. **Upward.** For k = L + 1, L + 2, … while F^k ≤ 2^32, scanning the set
+   in range order: wherever F deltas stand one after another that are
+   all of level k − 1, none reserved, and the first of them begins at a
+   multiple of F^k (the chain's first block counts as 0), their merge is
+   decided, of level k, not `toBase`. A result decided here does not
+   stand, so nothing cascades within one checkpoint.
+3. **The base.** If no merge into the base is decided and not yet
+   placed: let RUN be the standing deltas after the base (from the
+   first standing delta if there is no base), one after another, up to
+   and not including the first that is reserved. If RUN is not empty and
+   2 × (the sum of the sizes of RUN) ≥ the size of the base (0 if there
+   is none), the merge of the base (if any) and RUN is decided, `toBase`.
+4. **The set at C** is every standing delta, in range order (reserved
+   ones too; decided results that have not taken their place are not in
+   it).
+
+**Deciding** a merge reserves its inputs and fixes its place: with
+B the sum of the sizes of its inputs (the base included) and
+d = max(1, ceil(B ÷ R)), the place is the first checkpoint whose block
+number is ≥ C + d. It is never C. The bytes of the result are not needed
+before its place.
+
+Consequences: at the first checkpoint the one level-L delta is reserved
+for the first base (2 × its size ≥ 0), which takes its place at the next
+checkpoint at the earliest; until then the set names that delta. The
+level-k range that holds the chain's first block, and any that lost a
+member to the base, never completes.
+
+**The delta set** at a checkpoint is one IPFS directory block: dag-pb,
+a UnixFS directory, as the `ipfs` service writes a folder
+(`packages/user/Ipfs/FORMAT.md`; `files_format::folder_node`). One link
+a standing delta, in range order:
+
+| Member of the link | Is |
+|---|---|
+| `Hash` | The content id of the delta's file (section 4): CIDv1, sha2-256, codec raw (`0x55`) when the delta is at most 1,048,576 bytes, dag-pb (`0x70`) otherwise |
+| `Name` | The first and last block of the delta's range as it is in the delta's header, each as eight lower-case hexadecimal digits, joined by `-` (`00000002-000000ff`) |
+| `Tsize` | The bytes of every block of the delta's file: its size if it is one chunk, otherwise its size plus the bytes of every node of its tree |
+
+Byte for byte: for each link `12`, the varint length of the link's
+body, and the body `0a 24` + the 36 bytes of the content id
+(`01 55 12 20` or `01 70 12 20`, then the 32 bytes of the delta id),
+`12 11` + the 17 bytes of the name, `18` + `Tsize` as a varint; after
+the last link `0a 02 08 01`.
+
+The **set id** is the sha2-256 of that block.
+
+**The tool both nodes are compared with.**
+`psinode-rs-delta-merge DIR --fan-out F --lowest-level L --rate R --out OUT`
+reads every file of `DIR` whose name ends in `.delta` as one block's
+delta (its block is in its bytes), needs every block from 2 to the last
+with none twice, and for each checkpoint up to the last block prints one
+line:
+
+```
+checkpoint <C> set <set id> : <name> <delta id> <size> <name> <delta id> <size> ...
+```
+
+C and the sizes in decimal, the ids as lower-case hex, the names as in
+the set, single spaces, the entries of the set at C in order. It writes
+each merged delta to `OUT/<delta id>.delta` and each set's block to
+`OUT/<C as 8 hex digits>.set`.
+
+## 12. The merge thread, the files, joining from a set (not consensus)
+
+The schedule with its files is `state_delta_set.rs`, `Merger`; the
+thread is `state_delta_merger.rs`. The node's part is written here when
+it is in the node.

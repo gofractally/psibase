@@ -471,6 +471,84 @@
       "id": null
     },
     {
+      "name": "refused: an input with a database record and no row after it (at the end)",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000000",
+        "50535344010b0000000b00000000"
+      ],
+      "refused": true,
+      "reason": "input 0 is not a state delta: a database record with no row after it",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: an input with a database record and no row after it (before another database)",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a00000000",
+        "50535344010b0000000b000000010000000001020000000201610000"
+      ],
+      "refused": true,
+      "reason": "input 1 is not a state delta: a database record with no row after it",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: an input with a database that is not covered (1)",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a00000001010000000201610000",
+        "50535344010b0000000b00000000"
+      ],
+      "refused": true,
+      "reason": "input 0 is not a state delta: a database that is not a covered database",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: an input with a database that is not covered (3), after one that is",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a00000001020000000201610001030000000201610000",
+        "50535344010b0000000b00000000"
+      ],
+      "refused": true,
+      "reason": "input 0 is not a state delta: a database that is not a covered database",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: an input that ends inside a record",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a00000001000000000201610500",
+        "50535344010b0000000b00000000"
+      ],
+      "refused": true,
+      "reason": "input 0 is not a state delta: the bytes end inside a record",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: an input with bytes after the end",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a00000000",
+        "50535344010b0000000b0000000000"
+      ],
+      "refused": true,
+      "reason": "input 1 is not a state delta: bytes after the end",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
       "name": "refused: an input of another version",
       "toBase": false,
       "inputs": [
