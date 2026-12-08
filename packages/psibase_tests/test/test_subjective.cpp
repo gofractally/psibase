@@ -1,3 +1,4 @@
+#include <psibase/blockStore.hpp>
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <services/local/XHttp.hpp>
@@ -142,8 +143,10 @@ TEST_CASE("replay subjective")
           u.kvGet<StatusRow>(StatusRow::db, statusKey()).value().head.value().header.blockNum;
       for (auto i = uHeadNum + 1; i <= tHeadNum; ++i)
       {
-         auto block = t.kvGet<Block>(DbId::blockLog, i);
-         u.pushBlock(SignedBlock{std::move(block.value())});
+         // A row of the block log is the stored form
+         // (doc/consensus/block-sections.md, section 11)
+         auto row = t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, i));
+         u.pushBlock(SignedBlock{fromStored(row.value())});
       }
    };
 
