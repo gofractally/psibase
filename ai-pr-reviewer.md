@@ -45,6 +45,8 @@ Severity per category is derived from how often reviewers' comments in that cate
 
 A ranked list of findings, one row per finding, each with its category and a confidence score. Nothing is posted to GitHub automatically.
 
+Confidence thresholds and calibration are left to the implementer's judgment. They are set after an initial sweep catalogs roughly 30 to 50 review comments and a human verifier checks the category tags on that seed set.
+
 ## TUI
 
 The tool ships with a terminal UI from the start.
