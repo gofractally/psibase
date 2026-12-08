@@ -88,7 +88,10 @@ pub fn billed(closed: &Closed) {
             b.disk_added,
             b.disk_removed,
             b.write_only_bytes,
-            (closed.moved != Default::default()) as u8,
+            // (Any billed byte written or removed, though as many were
+            // removed as written and nothing moved; or a reserve, a
+            // give-back or a redemption, which write no byte.)
+            (closed.moved != Default::default() || b.disk_added != 0 || b.disk_removed != 0) as u8,
             psibase::services::virtual_server::DiskRecord {
                 from_reserve: b.disk_from_reserve,
                 from_market: b.disk_from_market,

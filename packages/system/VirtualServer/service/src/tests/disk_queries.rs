@@ -383,3 +383,52 @@ fn what_a_page_of_bars_costs_to_read(chain: Chain) -> Result<(), psibase::Error>
     }
     Ok(())
 }
+
+// A TRANSACTION THAT WRITES AS MUCH AS IT REMOVES HAS A ROW IN THE HISTORY
+// (seen by hand: the first account of a fresh chain unpinned a one-row
+// file; the unpin wrote the empty folder's rows again, as many bytes as it
+// removed, and the history had no row for it). Nothing moves between her
+// reserved disk, the market and the pool, and the record still says the
+// bytes written and removed. An account that has not asked for its history
+// gets no history event for it.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn a_transaction_that_writes_as_much_as_it_removes_has_a_row(chain: Chain) -> Result<(), psibase::Error> {
+    setup(&chain);
+    let alice = chain.login(ALICE, Wrapper::SERVICE)?;
+    let swap = |who, from: u8, to: u8| t_storage::Wrapper::pack_from(who).swap(from, to, 20, 1000);
+    run(&chain, vec![Wrapper::pack_from(ALICE).set_billing_events(BILLING_HISTORY)]);
+    run(&chain, vec![put(ALICE, 1, 1000)]);
+    let before = disk_of(&chain, ALICE);
+    billing_events(&chain);
+    let swapped = run(&chain, vec![swap(ALICE, 1, 2)]);
+    // Applied, and settled for what it wrote and removed; her disk is as it was.
+    assert_eq!((swapped.billed.disk_added, swapped.billed.disk_removed), (row(1000), row(1000)));
+    assert_eq!((swapped.billed.disk_from_market, swapped.billed.disk_freed, swapped.billed.disk_pooled, swapped.billed.disk_cost), (0, 0, 0, 0));
+    assert_eq!(disk_of(&chain, ALICE), before);
+    let history = gql(
+        &chain,
+        r#"query { diskHistory(account: "alice", first: 10) { edges { node { diskMoved diskAdded diskRemoved diskFromMarket diskFreed diskPooled diskCostUnits reserved paid } } } }"#,
+        &alice,
+    )["diskHistory"]["edges"]
+        .clone();
+    let nodes: Vec<&Value> = history.as_array().unwrap().iter().map(|e| &e["node"]).collect();
+    println!("HISTORY {}", serde_json::to_string(&nodes).unwrap());
+    assert_eq!(nodes.len(), 2, "the row she stored, and the transaction that wrote as much as it removed");
+    let last = nodes[1];
+    assert_eq!(last["diskMoved"], true);
+    assert_eq!((num(&last["diskAdded"]), num(&last["diskRemoved"])), (row(1000), row(1000)));
+    assert_eq!((num(&last["diskFromMarket"]), num(&last["diskFreed"]), num(&last["diskPooled"])), (0, 0, 0));
+    assert_eq!((num(&last["reserved"]), num(&last["paid"])), (before.reserved, before.paid));
+    // A transaction that stores nothing has no row.
+    run(&chain, vec![Wrapper::pack_from(ALICE).conf_buffer(None)]);
+    let count = gql(&chain, r#"query { diskHistory(account: "alice", first: 10) { edges { cursor } } }"#, &alice)["diskHistory"]["edges"].as_array().unwrap().len();
+    assert_eq!(count, 2);
+    // Bob has not asked: the same transaction of his emits no history event.
+    run(&chain, vec![put(BOB, 3, 1000)]);
+    billing_events(&chain);
+    let his = super::helpers::push_actions(&chain, vec![swap(BOB, 3, 4)]);
+    assert!(his.error.is_none(), "{:?}", his.error_text());
+    let events = billing_events(&chain);
+    assert_eq!((events.ui.len(), events.history), (1, 0), "one UI event to him and nothing kept");
+    Ok(())
+}

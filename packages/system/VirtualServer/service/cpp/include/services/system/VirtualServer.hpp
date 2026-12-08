@@ -639,7 +639,8 @@ namespace SystemService
             // What one transaction cost `account` and did to its disk, kept
             // for an account that asked for it (`set_billing_events`).
             // Negative `cost`: paid more than charged. `disk_moved` is 1
-            // when it did anything to the account's disk, and `disk` says
+            // when it wrote or removed any billed byte, or reserved, gave
+            // back or redeemed, and `disk` says
             // what. Nothing else is emitted for disk in a transaction.
             void billed(psibase::AccountNumber account,
                         uint8_t                reserve,
