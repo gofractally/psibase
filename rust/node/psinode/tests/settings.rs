@@ -354,6 +354,22 @@ fn block_proofs_is_keep_unless_none_is_given() {
     assert!(!settings(&["db", "--block-proofs", "keep"]).without_proofs);
     assert!(settings(&["db", "--block-proofs", "none"]).without_proofs);
     assert!(settings(&["db", "--block-proofs=none"]).without_proofs);
+    // In the config file, as the node's other options; the command line wins.
+    std::fs::create_dir_all(scratch.0.join("dbc")).unwrap();
+    std::fs::write(scratch.0.join("dbc").join("config"), "block-proofs = none\n").unwrap();
+    assert!(settings(&["dbc"]).without_proofs);
+    assert!(!settings(&["dbc", "--block-proofs", "keep"]).without_proofs);
+    std::fs::write(scratch.0.join("dbc").join("config"), "block-proofs = keep\n").unwrap();
+    assert!(!settings(&["dbc"]).without_proofs);
+    assert!(settings(&["dbc", "--block-proofs", "none"]).without_proofs);
+    std::fs::write(scratch.0.join("dbc").join("config"), "block-proofs = some\n").unwrap();
+    let argv = vec!["dbc".to_string()];
+    let env = Environment {
+        current_dir: scratch.0.clone(),
+        prefix: scratch.0.join("no-installation"),
+        passphrase: None,
+    };
+    assert!(!matches!(options::parse(&argv, &env), Outcome::Run(_)), "some is no value in the file either");
     let env = Environment {
         current_dir: scratch.0.clone(),
         prefix: scratch.0.join("no-installation"),
@@ -382,6 +398,24 @@ fn a_node_that_may_sign_is_not_run_without_the_proofs_of_blocks() {
         refuse_signing_without_proofs(&producer.0, &settings(&producer)),
         Err(WITHOUT_PROOFS_MAY_NOT_SIGN.to_string())
     );
+    // whichever way it was said: in the config file with the name on the
+    // command line, or both in the file,
+    std::fs::create_dir_all(scratch.0.join("dbc")).unwrap();
+    std::fs::write(scratch.0.join("dbc").join("config"), "block-proofs = none\n").unwrap();
+    let in_file = read(&scratch, &["dbc", "--producer", "prod"]);
+    assert_eq!(
+        refuse_signing_without_proofs(&in_file.0, &settings(&in_file)),
+        Err(WITHOUT_PROOFS_MAY_NOT_SIGN.to_string())
+    );
+    std::fs::write(scratch.0.join("dbc").join("config"), "producer = prod\nblock-proofs = none\n").unwrap();
+    let in_file = read(&scratch, &["dbc"]);
+    assert_eq!(
+        refuse_signing_without_proofs(&in_file.0, &settings(&in_file)),
+        Err(WITHOUT_PROOFS_MAY_NOT_SIGN.to_string())
+    );
+    // (and the command line can take it back)
+    let in_file = read(&scratch, &["dbc", "--block-proofs", "keep"]);
+    assert!(refuse_signing_without_proofs(&in_file.0, &settings(&in_file)).is_ok());
     // and `run` says so before it opens anything.
     let run = psinode::run::run(&producer.0, &producer.1, &settings(&producer), &scratch.0.join("no-template"), Vec::new());
     assert_eq!(run, Err(WITHOUT_PROOFS_MAY_NOT_SIGN.to_string()));

@@ -39,12 +39,23 @@ def dump(node, path):
     with open(path, 'rb') as f:
         return hashlib.sha256(f.read()).hexdigest()
 
+def without_proofs_in_config(node):
+    # Before the first section of the file: the key is the node's own
+    path = os.path.join(node.dir, 'config')
+    with open(path) as f:
+        rest = f.read()
+    with open(path, 'w') as f:
+        f.write('block-proofs = none\n' + rest)
+
 class TestBlockProofs(unittest.TestCase):
     @testutil.psinode_test
     def test_follower_without_proofs(self, cluster):
         a = cluster.make_node('a')
         full = cluster.make_node()
-        bare = cluster.make_node(extra_args=['--block-proofs', 'none'])
+        # (said in its config file, not on its command line)
+        bare = cluster.make_node(start=False)
+        without_proofs_in_config(bare)
+        bare.start()
         a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
         full.connect(a)
         bare.connect(a)
@@ -112,6 +123,19 @@ class TestBlockProofs(unittest.TestCase):
                                 timeout=60, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('block-proofs = none is for a node that only follows', result.stderr + result.stdout)
+
+    @testutil.psinode_test
+    def test_producer_without_proofs_in_the_config_file_is_refused(self, cluster):
+        a = cluster.make_node('a', start=False)
+        without_proofs_in_config(a)
+        result = subprocess.run([a.executable, a.dir, '-l', a.socketpath, '-p', 'a'],
+                                timeout=60, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('block-proofs = none is for a node that only follows', result.stderr + result.stdout)
+        # The command line wins: with keep there the node is not refused for it
+        result = subprocess.run([a.executable, a.dir, '-l', a.socketpath, '-p', 'a', '--block-proofs', 'keep', '--stop-at-block', '0', '--help'],
+                                timeout=60, capture_output=True, text=True)
+        self.assertNotIn('block-proofs = none is for a node that only follows', result.stderr + result.stdout)
 
 if __name__ == '__main__':
     testutil.main()

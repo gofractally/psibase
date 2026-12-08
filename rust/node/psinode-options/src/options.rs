@@ -642,15 +642,30 @@ pub fn rust_only_options() -> OptionsDescription {
         "Base and step of the delay before a lost peer is tried again (30 in the C++ x-peers)",
     );
     add(
-        "block-proofs",
-        with_default(value("keep|none", validate_block_proofs), "keep", "keep"),
-        "keep: this node is sent every block with the proofs of its transactions, verifies them and passes them on. none: it asks its peers for blocks without them and takes the producers' word that the transactions were signed; it still verifies each block's signature and executes each block. A node with a producer's name or a signing key is not run with none",
-    );
-    add(
         "stop-at-block",
         value("n", validate_u32),
         "For tests: stop cleanly when the head reaches this block",
     );
+    d
+}
+
+/// `block-proofs`: whether the node takes blocks with the proofs of their
+/// transactions (doc/consensus/block-sections.md, section 4). Of
+/// `psinode-rs` only, and, as [`thread_options`], read from the config file
+/// too and kept when the node rewrites the file; the command line wins.
+/// Not in the host configuration document the services read.
+pub const BLOCK_PROOFS: &str = "block-proofs";
+
+pub fn block_proofs_options() -> OptionsDescription {
+    let mut d = OptionsDescription::new("psinode-rs only: blocks");
+    let mut o = option(
+        BLOCK_PROOFS,
+        "",
+        with_default(value("keep|none", validate_block_proofs), "keep", "keep"),
+        "keep: this node is sent every block with the proofs of its transactions, verifies them and passes them on. none: it asks its peers for blocks without them and takes the producers' word that the transactions were signed; it still verifies each block's signature and executes each block. A node with a producer's name or a signing key is not run with none",
+    );
+    o.exact_only = true;
+    d.add(o);
     d
 }
 
@@ -730,7 +745,8 @@ pub fn thread_options() -> OptionsDescription {
 /// `PSINODE_RS_HELP=1`.
 pub fn rust_only_help() -> String {
     format!("{}
-{}", rust_only_options().print(), thread_options().print())
+{}
+{}", rust_only_options().print(), block_proofs_options().print(), thread_options().print())
 }
 
 /// Everything the command line knows (C++ `desc`), and the options of
@@ -744,6 +760,7 @@ pub fn command_line_options() -> OptionsDescription {
     d.add_all(&engine_options());
     d.options.extend(legacy_options());
     d.add_all(&rust_only_options());
+    d.add_all(&block_proofs_options());
     d.add_all(&thread_options());
     d
 }
@@ -755,6 +772,7 @@ pub fn config_file_options() -> OptionsDescription {
     d.options.extend(health_options());
     d.add(option("logger.*", "", value("arg", any), "Log configuration"));
     d.options.extend(legacy_options());
+    d.options.extend(block_proofs_options().options);
     d.options.extend(thread_options().options);
     d
 }
@@ -1691,7 +1709,7 @@ mod tests {
         assert!(config_file_options()
             .options
             .iter()
-            .all(|o| !o.exact_only || THREAD_OPTIONS.iter().any(|name| o.long_name == *name)));
+            .all(|o| !o.exact_only || o.long_name == BLOCK_PROOFS || THREAD_OPTIONS.iter().any(|name| o.long_name == *name)));
     }
 
     #[test]

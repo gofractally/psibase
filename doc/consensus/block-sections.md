@@ -195,8 +195,13 @@ blocks without the section. It sends blocks, which it has without the
 section, only to a peer that said `false` too.
 
 What a node says is the same on all its connections and for as long as it
-runs. The Rust node says `false` when it is started with
-`--block-proofs none` (the default is `keep`).
+runs. The Rust node says `false` when it is run with
+`block-proofs = none` (the default is `keep`): `--block-proofs none` on the
+command line or `block-proofs = none` in its config file, the command line
+first, as for its other options. The key is the operator's: the node keeps
+it when it rewrites the file, and it is not in the configuration the
+services read or set. A node that may sign is refused with `none` wherever
+it was said (section 5).
 
 ### Sending a block
 
