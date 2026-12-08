@@ -660,6 +660,7 @@ mod tests {
         usage-window = 1800\n\
         ui-events = off\n\
         query-threads = 3\n\
+        block-proofs = keep\n\
         no-such-option = kept # with its comment\n\
         service-threads = 4\n\
         http-timeout = 4s\n\
@@ -711,6 +712,7 @@ mod tests {
              usage-window = 1800\n\
              ui-events = off\n\
              query-threads = 3\n\
+             block-proofs = keep\n\
              no-such-option = kept # with its comment\n\
              service-threads = 6\n\
              http-timeout = 9 s\n\

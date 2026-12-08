@@ -280,6 +280,7 @@ impl PsinodeConfig {
         ];
         OPTS.contains(&name)
             || crate::options::THREAD_OPTIONS.contains(&name)
+            || name == crate::options::BLOCK_PROOFS
             || name.starts_with("logger.")
             || name.starts_with("service.")
     }
@@ -365,6 +366,8 @@ impl PsinodeConfig {
         for key in crate::options::THREAD_OPTIONS {
             file.keep("", key);
         }
+        // Whether the node takes blocks with their proofs: the operator's too.
+        file.keep("", crate::options::BLOCK_PROOFS);
         self.loggers.to_config(file).map_err(e)
     }
 }
