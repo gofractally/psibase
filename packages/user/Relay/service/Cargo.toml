@@ -13,7 +13,12 @@ server = "r-relay"
 # answers visitors with no session. The query service answers only: which
 # chains are registered, the consensus held for one, whether a checkpoint is
 # held, whether a message is delivered and the next number not delivered,
-# and this chain's id. It serves no page and nothing else.
+# and this chain's id. Besides them the host serves the app's client plugin.
+# The site: the client plugin (`/client-plugin.wasm`), which the build
+# puts in ../client-plugin/dist.
+data = [
+    { src = "../client-plugin/dist", dst = "/" },
+]
 postinstall = [
     { sender = "relay", service = "http", method = "setPublic", data = { isPublic = true } },
 ]

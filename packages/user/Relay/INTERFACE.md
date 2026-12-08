@@ -246,26 +246,59 @@ service lets `merkle+1` read them. A tester chain does not: in tests a
 checkpoint's proof is put together by the test (`relay-testing`), which
 holds the producer's key.
 
-## How a page's carrier reaches the other chain
+## The relay app's client plugin
 
-NOT BUILT. A client plugin for the relay app (`relay.carrier`: `carried`,
-`carry`) needs four public queries of the OTHER chain: `relay+1`'s
-`sent`, and `merkle+1`'s `proofs`, `checkpoint` and `identity` (and
-`descent` for a first registration). The client host gives a plugin
-queries of its own service on its own network and nothing else: it has no
-call that reaches another network. What is proposed, and waits on the
-host's owner:
+`relay`'s `/client-plugin.wasm` (`client-plugin/`, interface crate
+`relay-client-api`): the carrying interface `relay.carrier`, which another
+app's plugin asks through the broker.
+
+```rust
+fn carried(from_chain: String, to_chain: String, seq: u64) -> Carried;  // { state, ready_at_block, from_service, payload }
+fn carry(from_chain: String, seq: u64);
+```
+
+**It is a partial.** A client plugin asks its own service on its own
+chain and nothing else. A message's proof, its payload and whether its
+block is final are on the sending chain; whether it was delivered is on
+the receiving chain. So the plugin says only what the chain it is on
+knows, and does not guess the rest:
+
+| Asked on | `state` it answers | It cannot say |
+|---|---|---|
+| The receiving chain | `received`, or `not-received` (the message may not have been sent, may be waiting, or may be ready) | Whether it was sent, waiting or ready; who sent it; its payload |
+| The sending chain | `not-sent`, or `sent` | Whether it was received, waiting or ready; its payload |
 
 | | |
 |---|---|
-| The call | `foreign_query(endpoint, service, request) -> bytes`, for the relay app's plugin alone |
-| Where it may go | `https://<relay or merkle>.<host of endpoint>/graphql`, and only if `endpoint` is one of the `endpoints` of a channel this chain's relay holds: what a person registered with `register(..., endpoints)` or set with `setEndpoints`. The host reads that list itself |
-| What it sends | The query. No cookie, no token, no session of either network: these queries are answered to anyone |
-| What comes back | Untrusted bytes. The plugin takes claims and proofs out of them and submits them in relay's own transaction (`submit_with`); `verify-rly` and `relay` check them on chain. A lying endpoint can make a delivery fail or wait. It cannot deliver, alter or repeat a message |
-| What the person must have set up | A channel for the other chain here, whose `endpoints` name a node of that chain |
+| `waiting`, `ready` | Never answered. A caller's view must handle `not-received` and `sent` |
+| `ready_at_block`, `from_service`, `payload` | Always 0 and empty |
+| Which channel | The endorsed channel of the chain, else its only one. Several and none endorsed: refused in words |
+| `carry` | Submits nothing. A message already delivered here: answers. Otherwise it fails with words that say this page cannot carry yet and give the carrier program's command for the channel: `carry <a stored address of the sending chain> <the address of this network> --as <the account> --channel <hex> --once` |
 
-The unattended carrier (`carrier/`) does the same from a person's machine
-with an ordinary HTTP client.
+### How a page's carrier would reach the other chain
+
+FACTS.
+
+| | |
+|---|---|
+| The client host | Gives a plugin queries of its own service on its own network, transactions of its own service, tables, files. No call takes a host name: it has no reach to another network (`rust/psibase_client_plugin/src/host.rs`) |
+| The supervisor's pages | `connect-src 'self' blob: {{root}} *.{{root}} ws://x-events.{{root}} wss://x-events.{{root}}` (`packages/user/Supervisor/postinstall.json`): the browser blocks a fetch to another network's host. The policy is a fixed text given at install: it cannot follow relay's stored endpoints |
+| The other chain's node | Answers `relay+1` and `merkle+1` to any origin (`Access-Control-Allow-Origin: *`), with no session |
+| The node | Can make outward requests for a node-local service (`x-http.sendRequest`; `packages/local/XProxy` uses it for origin servers its admin names) |
+| `setEndpoints` | Changes the addresses of every channel of a chain id that the caller registered, endorsed or not, at any time |
+
+PROPOSED, not built, the owner's to decide.
+
+| | |
+|---|---|
+| The user's own node fetches | A node-local service with one route: a GraphQL POST for `relay` or `merkle` of a chain id, sent to a stored address of that chain's ENDORSED channel, with the content type and body and nothing else (no cookie, no token, no session, no redirect followed), the answer capped at 1 MiB. Refused to a visitor with no session, and rate-limited. The supervisor's policy does not change |
+| The host call on it | `other_chain_query(chain, service, request) -> bytes`, for the relay app's plugin alone, and only inside a call a page started |
+| What comes back | Untrusted bytes. The plugin takes claims and proofs out of them and submits them in relay's own transaction (`submit_with`); `verify-rly` and `relay` check them on chain. A lying address can make a delivery fail or wait. It cannot deliver, alter or repeat a message |
+| Who sets an endorsed channel's addresses | This chain's producers: `endorse` would take the addresses they approve, and `setEndpoints` on an endorsed channel would be theirs alone. Otherwise a registrant, who may be anyone, steers every user's fetch |
+| Not proposed | Widening the supervisor's `connect-src`; a general fetch in the host |
+
+Until then the carrier program (`carrier/`) carries, from a person's
+machine, on any channel.
 
 ## Queries
 
