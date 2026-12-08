@@ -1,15 +1,7 @@
 package transact:plugin;
 
 interface types {
-    /// A list of `claim` objects is added to every submitted transaction.
-    /// A claim is something the submitter of a transaction claims to know (e.g. a public key)
-    record claim {
-        /// The name of the service used to verify the claim is valid
-        verify-service: string,
-        /// The raw claim data (typically the DER-encoded public key
-        /// whose matching private key produces the proof)
-        raw-data: list<u8>,
-    }
+    use host:types/types.{claim};
 
     /// The verify-service specified in the claim is the service that knows how to verify that
     /// a proof actually proves the claim.
@@ -131,8 +123,8 @@ world imports {
 // All user auth service plugins must include this world.
 world hook-user-auth {
     export transact-hook-user-auth: interface {
-        use host:types/types.{error};
-        use types.{claim, proof, action};
+        use host:types/types.{error, claim};
+        use types.{proof};
 
         /// Gets the claim needed to satisfy the authorization of the logged-in user
         on-user-auth-claim: func(account-name: string) -> result<option<claim>, error>;
