@@ -102,7 +102,7 @@ Checked against phase 1's rules:
 Merkle events are **public**. No audience, no parties, no unguessable keys.
 A proof is fetched **without signing in**, because its reader is another
 chain or a relayer, which cannot do a browser sign-in. So the `merkle`
-account makes its host public at install (`http-server.setPublic`), and the
+account makes its host public at install (`http.setPublic`), and the
 query service serves nothing but those queries: no page, no file. Asking for
 a receipt therefore makes that transfer's facts public and provable to
 anyone; the wallet must say so where a person asks for one and where an

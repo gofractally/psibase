@@ -16,7 +16,7 @@ server = "r-merkle"
 # page and nothing else. (The account, not the visitor, answers for these
 # requests.)
 postinstall = [
-    { sender = "merkle", service = "http-server", method = "setPublic", data = { isPublic = true } },
+    { sender = "merkle", service = "http", method = "setPublic", data = { isPublic = true } },
 ]
 
 [dependencies]
