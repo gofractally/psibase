@@ -536,6 +536,9 @@ pub struct Merger {
     ready: HashMap<(u32, u32), Made>,
     jobs: HashMap<(u32, u32), Job>,
     pub times: Times,
+    /// For the tests of a stop in the middle of a merge: every merge
+    /// waits this long with its file written and not yet named.
+    pub pause: Option<Duration>,
 }
 
 impl Merger {
@@ -553,6 +556,7 @@ impl Merger {
             ready: HashMap::new(),
             jobs: HashMap::new(),
             times: Times::default(),
+            pause: None,
         };
         // What a merge that was under way left.
         if let Ok(files) = std::fs::read_dir(merged) {
@@ -659,6 +663,9 @@ impl Merger {
             Ok(false) => Ok(false),
             Ok(true) => {
                 let job = self.jobs.remove(&range).expect("there");
+                if let Some(pause) = self.pause {
+                    std::thread::sleep(pause);
+                }
                 let mut times = self.times;
                 let made = job.output.finish(&mut times).map_err(|e| e.to_string())?;
                 self.times = times;
@@ -727,7 +734,12 @@ impl Merger {
             let mut times = self.times;
             let result = loop {
                 match job.step(8 * CHUNK, &mut times) {
-                    Ok(true) => break job.output.finish(&mut times).map_err(|e| e.to_string()),
+                    Ok(true) => {
+                        if let Some(pause) = self.pause {
+                            std::thread::sleep(pause);
+                        }
+                        break job.output.finish(&mut times).map_err(|e| e.to_string());
+                    }
                     Ok(false) => {}
                     Err(e) => {
                         let _ = std::fs::remove_file(&job.output.partial);

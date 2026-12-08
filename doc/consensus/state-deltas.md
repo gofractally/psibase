@@ -517,6 +517,106 @@ each merged delta to `OUT/<delta id>.delta` and each set's block to
 
 ## 12. The merge thread, the files, joining from a set (not consensus)
 
-The schedule with its files is `state_delta_set.rs`, `Merger`; the
-thread is `state_delta_merger.rs`. The node's part is written here when
-it is in the node.
+**The thread.** A node has one merge thread
+(`rust/node/psinode-native/src/state_delta_merger.rs`; the schedule with
+its files is `state_delta_set.rs`, `Merger`). It has a read session of
+its own on the database and owns every file below. No other thread of
+the node waits for it or is called by it: the thread that makes blocks
+shares nothing with it, and whoever serves reads the files.
+
+| Step of its loop | |
+|---|---|
+| 1 | It reads the head's status row. Blocks up to the head header's `commitNum` are irreversible |
+| 2 | If the next checkpoint is irreversible: the merges that take their place there are finished, the level-L merge is made, steps 0 to 4 of section 11 are done, the set's block and the state file are written. Then step 1 again |
+| 3 | Otherwise a step (4 MiB of output) of the decided merge whose place comes first and that is not done. Then step 1 again: a long merge gives way to a checkpoint |
+| 4 | Otherwise it sleeps 100 ms |
+
+A block's delta is found by the block's id: the `previous` of the next
+block's header in the block log, or the head's id. A node that joined by
+deltas has files of blocks that are not in its block log; those are
+found by their names (a block's id begins with its number).
+
+**The parameters** F, L and R are the node's, not the chain's: the
+defaults (16, 2, 100,000,000), or `PSINODE_RS_STATE_DELTA_MERGE=F,L,R`
+in the node's environment. PROVISIONAL: the design reads them from
+chain state, and R is not approved. A node started with other
+parameters than its files were made with refuses to start.
+
+**The files**, under `state-deltas/` beside the database:
+
+| File | Is |
+|---|---|
+| `<block id, upper-case hex>.delta` | A block's delta (section 5) |
+| `merged/<delta id, lower-case hex>.delta` | A merged delta or a base: its canonical bytes. Written as `merged/<first>-<last>.partial` and renamed when whole |
+| `sets/<checkpoint, 8 hex digits>.set` | The directory block of the set at that checkpoint |
+| `merge-state.txt` | The schedule after the last finished checkpoint, as text: the parameters, the checkpoint, each standing delta (range, kind, id, size, `Tsize`, reserved), each decided merge (range, kind, place, bytes), and each decided merge whose result is already made. Replaced whole, after the files it names are there |
+
+Nothing is removed yet: not a replaced delta, not a block's delta (the
+design removes them after the set that no longer names them is
+attested). Nothing is compressed.
+
+**Through a stop at any point.** A node that starts again reads
+`merge-state.txt`, removes `*.partial`, and goes on: a merge that was
+under way is made again from its inputs, which are still named.
+
+**What a node shows.** `GET /native/admin/rs/state-delta-set`: the last
+finished checkpoint, its set id, the parameters, the standing deltas and
+the decided merges, as JSON, read from `merge-state.txt`.
+
+**Joining from a set.** The stream of section 5 has two more messages.
+A joiner with no state sends `{"after": 1, "set": true}`. If the node
+has finished a checkpoint it answers with:
+
+| First byte | Then |
+|---|---|
+| `03`, once | 4 bytes: the checkpoint. 32: the set id. 4 and that many bytes: the set's directory block. The rest: the schedule at that checkpoint as text (as in `merge-state.txt`, without the results made ahead) |
+| `04`, for each delta of the set in order, for each 1 MiB of its file in order | 4 bytes: the delta's place in the set. 4: the chunk's place in the file. The rest: the chunk |
+| `01`, as before | From the delta of the checkpoint's own block on |
+
+and if it has no set, with the block deltas from block 2 as before.
+
+The joiner (`psinode-rs-delta-sync`, which asks for a set unless
+`--block-deltas` is given):
+
+1. checks that the directory block hashes to the set id, and that the
+   schedule's standing deltas give that block byte for byte: every
+   delta's id, size and `Tsize` are then the ones the set id names;
+2. hashes each chunk as it comes, writes it to the delta's file, and
+   when a file is whole builds its tree and compares the id, the size
+   and `Tsize` with the set's link;
+3. applies the deltas in range order in one transaction of the store
+   (`state_deltas::apply_set`), which must begin with no state: each
+   begins after the one before, the first at block 2, the last ends at
+   the checkpoint; the state after them must say its head is the
+   checkpoint, with the id of its own header; it is refused if the
+   checkpoint is within a change of consensus (the light tree's record
+   of the outgoing producers' auth services is not in a delta: not
+   built);
+4. keeps the schedule as its own `merge-state.txt`, so the node that
+   starts on the database goes on merging from there;
+5. takes the delta of the checkpoint's own block, checks it against the
+   header after it and that header against its head, and keeps it
+   without applying it (the node must name it when it runs the next
+   block);
+6. goes on with the block deltas after the checkpoint as in section 5.
+
+UNATTESTED: the set id is the word of the node the joiner syncs from.
+`DeltaCommit` and `deltaSet` in a header are not built. What ties the
+state to the chain is what tied it before: the headers of the tail link
+to each other and, with `--trusted-head`, to a block the operator names.
+
+Not as the design has it: one peer, in order, over one WebSocket (not
+by hash from any peer); the base is applied in one transaction, so a
+joiner stopped inside it begins again; a joiner that stops after the
+set is applied and before the checkpoint block's own delta is kept has
+a head whose delta it cannot name if no block follows.
+
+**Tests.**
+
+| Test | Holds |
+|---|---|
+| `state_delta_merge.rs`, `tests` | Section 10: the vectors; the worked examples by their bytes; every grouping gives the same bytes; the merged delta is the range's; into the base it is the state as puts |
+| `state_delta_set.rs`, `tests` | Section 11 with made-up sizes: the sets at the first thirteen checkpoints with F = 4, L = 1; places under a small rate; the directory block byte for byte |
+| `rust/node/psinode/live/state_delta_merge_live.py` | On real nodes with F = 4, L = 1 and a small rate, under load: a producer's sets come to hold a base that moved and two levels; a peer that ran every block has the same set at every checkpoint; a node joined from the set has the producer's state, and goes on to the same sets; the producer killed while a merge's file is half written starts again and still agrees at every checkpoint; a node joins from a set made after that |
+| `psinode-rs-delta-merge` | Not a test: section 11's tool |
+| `psinode-rs-delta-bench --mode set` | Not a test: the time to join from a set and the tail |

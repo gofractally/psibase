@@ -56,6 +56,20 @@ pub const FRAME_DELTA: u8 = 1;
 /// The first byte of the message that ends a stream that failed; the rest
 /// is the reason, as text.
 pub const FRAME_ERROR: u8 = 2;
+/// The first byte of the message that begins a stream from a delta set
+/// (the joiner asked with `"set": true` and the node has a set). Then 4
+/// bytes: the checkpoint; 32: the set id; 4 and that many: the set's
+/// directory block; the rest: the state of the node's merge at that
+/// checkpoint as text (`state_delta_set::Schedule::to_text`: the kinds of
+/// the set's deltas and the merges that are decided, which the joiner
+/// needs to go on merging). Unattested: the joiner takes the id on the
+/// node's word.
+pub const FRAME_SET: u8 = 3;
+/// The first byte of a message with a piece of a delta of the set. Then
+/// 4 bytes: the entry's place in the set; 4: the chunk's place in the
+/// delta's file; the rest: the chunk, 1 MiB or less (only an entry's last
+/// is less). Entries in order, chunks in order.
+pub const FRAME_CHUNK: u8 = 4;
 
 /// Messages a reader's thread has read ahead of its connection.
 pub const QUEUE: usize = 4;
@@ -151,6 +165,10 @@ pub fn http_delta_stream(database: SharedDatabaseRef, directory: PathBuf) -> Arc
                 ),
                 None => None,
             };
+            let from_set = json.find("set").and_then(JsonValue::as_bool).unwrap_or(false);
+            if from_set && after != 1 {
+                return Err("set: only a joiner with no state is given a set".to_string());
+            }
             let mut readers = locked(&configure);
             let Some(reader) = readers.get_mut(&id) else {
                 return Err("no such reader".to_string());
@@ -163,7 +181,7 @@ pub fn http_delta_stream(database: SharedDatabaseRef, directory: PathBuf) -> Arc
             let (database, directory, wake) = (database.clone(), directory.clone(), reader.wake.clone());
             std::thread::Builder::new()
                 .name("state-delta-stream".to_string())
-                .spawn(move || source(database, directory, after, block_id, sender, wake))
+                .spawn(move || source(database, directory, after, block_id, from_set, sender, wake))
                 .map_err(|e| e.to_string())?;
             Ok(())
         }),
@@ -211,6 +229,7 @@ fn source(
     directory: PathBuf,
     after: u32,
     id: Option<Checksum256>,
+    from_set: bool,
     frames: SyncSender<Vec<u8>>,
     wake: Wake,
 ) {
@@ -222,7 +241,7 @@ fn source(
     }
     THREADS.fetch_add(1, Ordering::Relaxed);
     let _counted = Counted;
-    read_for(database, directory, after, id, frames, wake)
+    read_for(database, directory, after, id, from_set, frames, wake)
 }
 
 fn read_for(
@@ -230,6 +249,7 @@ fn read_for(
     directory: PathBuf,
     after: u32,
     id: Option<Checksum256>,
+    from_set: bool,
     frames: SyncSender<Vec<u8>>,
     wake: Wake,
 ) {
@@ -253,6 +273,28 @@ fn read_for(
         _ => return fail("after: not a block number".to_string()),
     };
     let mut first = true;
+    // The set first, if it is asked for and there is one: its block, then
+    // every delta it names, a chunk a message, read from the files. The
+    // stream of block deltas then begins at the checkpoint's own (which
+    // the joiner keeps and does not apply).
+    // The delta of the set's last block must follow the set: the joiner
+    // has to name it when it runs the next block. If that block is the
+    // node's head, no header names its delta yet: the stream waits for
+    // the next block (30 s at most).
+    let mut keep: Option<u32> = None;
+    let mut waited = 0;
+    if from_set {
+        match send_set(&directory, &put) {
+            Ok(Some(checkpoint)) => {
+                number = checkpoint;
+                first = false;
+                keep = Some(checkpoint);
+            }
+            Ok(None) => {}
+            Err(Some(reason)) => return fail(reason),
+            Err(None) => return,
+        }
+    }
     loop {
         // A run of blocks with one read of the head: the blocks made since
         // the run before are seen.
@@ -299,6 +341,11 @@ fn read_for(
             sent += 1;
         }
         drop(session);
+        if sent == 0 && keep == Some(number) && waited < 300 {
+            waited += 1;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        }
         if sent == 0 {
             let mut frame = vec![FRAME_END];
             frame.extend_from_slice(&(number - 1).to_le_bytes());
@@ -306,4 +353,58 @@ fn read_for(
             return;
         }
     }
+}
+
+/// The set of the node's last finished checkpoint, from the merge
+/// thread's files (they are whole when they are named, and nothing here
+/// waits for that thread). `Ok(None)`: the node has no set yet.
+/// `Err(None)`: the reader is gone.
+fn send_set(directory: &std::path::Path, put: &dyn Fn(Vec<u8>) -> bool) -> Result<Option<u32>, Option<String>> {
+    use psinode_native::state_delta_merger::{merged_directory, state_file};
+    use psinode_native::state_delta_set::{file_of, set_directory, set_id, Schedule};
+    use std::io::Read;
+    let Ok(text) = std::fs::read_to_string(state_file(directory)) else {
+        return Ok(None);
+    };
+    // (the lines about merges that are done before their place are the node's own)
+    let schedule = Schedule::from_text(&text, |_| Some(())).map_err(Some)?;
+    let Some(checkpoint) = schedule.checkpoint else {
+        return Ok(None);
+    };
+    let block = set_directory(&schedule.entries);
+    let mut frame = vec![FRAME_SET];
+    frame.extend_from_slice(&checkpoint.to_le_bytes());
+    frame.extend_from_slice(&set_id(&block));
+    frame.extend_from_slice(&(block.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&block);
+    frame.extend_from_slice(schedule.to_text().as_bytes());
+    if !put(frame) {
+        return Err(None);
+    }
+    let merged = merged_directory(directory);
+    for (index, entry) in schedule.entries.iter().enumerate() {
+        let path = file_of(&merged, &entry.made.reference.id);
+        let fault = |e: std::io::Error| Some(format!("the delta of blocks {} to {}: {e}", entry.first, entry.last));
+        let mut file = std::fs::File::open(&path).map_err(fault)?;
+        let mut left = entry.made.reference.size;
+        let mut chunk = 0u32;
+        loop {
+            let take = left.min(psinode_native::state_delta::CHUNK as u64) as usize;
+            let mut frame = Vec::with_capacity(9 + take);
+            frame.push(FRAME_CHUNK);
+            frame.extend_from_slice(&(index as u32).to_le_bytes());
+            frame.extend_from_slice(&chunk.to_le_bytes());
+            frame.resize(9 + take, 0);
+            file.read_exact(&mut frame[9..]).map_err(fault)?;
+            if !put(frame) {
+                return Err(None);
+            }
+            left -= take as u64;
+            chunk += 1;
+            if left == 0 {
+                break;
+            }
+        }
+    }
+    Ok(Some(checkpoint))
 }

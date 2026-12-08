@@ -125,9 +125,9 @@ fn run(database: SharedDatabaseRef, deltas: &Path, params: Params, slot: &Slot, 
     let shared = database.attach().map_err(|e| e.to_string())?;
     let mut merger = Merger::open(params, &merged_directory(deltas), Some(&sets_directory(deltas)), Some(&state_file(deltas)))?;
     publish(slot, &merger);
-    // For the tests of a stop in the middle of a merge: the thread is
-    // this late with every step.
-    let late = std::env::var("PSINODE_RS_TEST_STATE_DELTA_MERGE_LATE_MS")
+    // For the tests of a stop in the middle of a merge: every merge
+    // waits this long with its file written and not yet named.
+    merger.pause = std::env::var("PSINODE_RS_TEST_STATE_DELTA_MERGE_LATE_MS")
         .ok()
         .and_then(|ms| ms.parse().ok())
         .map(Duration::from_millis);
@@ -188,10 +188,8 @@ fn run(database: SharedDatabaseRef, deltas: &Path, params: Params, slot: &Slot, 
                 publish(slot, &merger);
             }
         }
-        match (done, late) {
-            (true, Some(late)) => std::thread::sleep(late),
-            (true, None) => {}
-            (false, _) => std::thread::sleep(Duration::from_millis(100)),
+        if !done {
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
     Ok(())

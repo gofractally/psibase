@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 const USAGE: &str =
-    "Usage: psinode-rs-delta-sync [--host NAME] [--trusted-head BLOCK-ID] [--batch DELTAS] [--fetch-each] DATABASE ADDRESS";
+    "Usage: psinode-rs-delta-sync [--host NAME] [--trusted-head BLOCK-ID] [--batch DELTAS] [--fetch-each] [--block-deltas] DATABASE ADDRESS";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -25,6 +25,9 @@ fn main() {
     // For measuring against the stream: one request for each header and
     // each delta (`/native/admin/rs/state-delta/`).
     let mut fetch_each = false;
+    // Every block's delta from the first block, even where the node has
+    // a delta set: what joining was before there were sets.
+    let mut block_deltas = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -38,6 +41,7 @@ fn main() {
                 batch.deltas = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0).unwrap_or_else(|| usage());
             }
             "--fetch-each" => fetch_each = true,
+            "--block-deltas" => block_deltas = true,
             "-h" | "--help" => usage(),
             _ => positional.push(arg),
         }
@@ -57,6 +61,7 @@ fn main() {
             &PathBuf::from(database),
             address,
             &host,
+            !block_deltas,
             trusted,
             batch,
             &mut notes,
@@ -75,6 +80,20 @@ fn main() {
     }
     match result {
         Ok(synced) => {
+            if let Some(set) = &synced.set {
+                println!(
+                    "Delta set at block {} {}: {} deltas, {} bytes ({} put, {} remove, {} part records); checking {:?}, applying {:?}",
+                    set.checkpoint,
+                    psio::hex::to_hex(&set.id).to_lowercase(),
+                    set.deltas,
+                    set.bytes,
+                    set.records[0],
+                    set.records[1],
+                    set.records[2],
+                    set.checking,
+                    set.applying
+                );
+            }
             println!(
                 "Applied {} state deltas, {} bytes ({} put, {} remove, {} part records); fetching {:?}, applying {:?}",
                 synced.deltas,

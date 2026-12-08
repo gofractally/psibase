@@ -71,7 +71,9 @@ pub fn read_stored(directory: &Path, block_id: &Checksum256) -> Result<Option<Ve
     }
 }
 
-fn write_stored(directory: &Path, block_id: &Checksum256, bytes: &[u8]) -> std::io::Result<()> {
+/// Keeps the delta of block `block_id`: written under another name and
+/// renamed when it is whole.
+pub fn write_stored(directory: &Path, block_id: &Checksum256, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(directory)?;
     let path = file_of(directory, block_id);
     let partial = path.with_extension("partial");
@@ -673,6 +675,77 @@ pub fn apply_block_deltas(
     let Some(head) = result_head else {
         return Err(Error::msg("state delta: no delta to apply"));
     };
+    Ok(Joined { head, applied: total, times })
+}
+
+/// Joining from a delta set (`doc/consensus/state-deltas.md`, section
+/// 12): a store with no state becomes the state of the set's checkpoint
+/// by applying the base, then each merged delta after it, in native
+/// code. No service runs.
+///
+/// `deltas`: the canonical bytes of the set's deltas in the order of
+/// their ranges; the caller has checked each against the link of the set
+/// that names it. Checked here: the store has no state; the first delta
+/// begins at the chain's first block (it is the base, or at a chain's
+/// first checkpoints the level-L delta that will be: a remove in it
+/// removes nothing, and a part in it refuses the set, since no row is
+/// there); each begins after the one before; the last ends at
+/// `checkpoint`; the state after them says its head is that block, and
+/// the head's id is the id of its header.
+///
+/// All of it is one transaction of the store with the move of the head:
+/// a node that stops part way has no state and begins again. (The design
+/// applies the base in steps that record the last key written. Not
+/// built.)
+pub fn apply_set(
+    system_context: &crate::system_context::SystemContext,
+    writer: &crate::db::WriterPtr,
+    deltas: &[&[u8]],
+    checkpoint: u32,
+) -> Result<Joined> {
+    use psibase::{status_key, StatusRow};
+    let shared = &system_context.shared_database;
+    let mut times = [Duration::ZERO; 5];
+    let started = Instant::now();
+    let database = Rc::new(Database::new(shared.clone(), shared.get_head()));
+    let session = database.start_write_owned(writer.clone())?;
+    let status: Option<StatusRow> = database.kv_get(StatusRow::DB, &status_key())?;
+    check(status.is_none(), "delta set: this store has a state already")?;
+    check(!deltas.is_empty(), "delta set: no delta")?;
+    let mut total = Applied { first_block: 2, ..Default::default() };
+    let mut next = 2u32;
+    for bytes in deltas {
+        let applied = apply(&database, bytes)?;
+        check(applied.first_block == next, "delta set: a delta does not begin after the one before it")?;
+        next = applied.last_block.checked_add(1).ok_or_else(|| Error::msg("delta set: a range that ends at the last block number"))?;
+        total.last_block = applied.last_block;
+        for (sum, n) in total.records.iter_mut().zip(applied.records) {
+            *sum += n;
+        }
+    }
+    check(total.last_block == checkpoint, "delta set: the deltas do not end at the checkpoint")?;
+    let after: Option<StatusRow> = database.kv_get(StatusRow::DB, &status_key())?;
+    let Some(head) = after.as_ref().and_then(|status| status.head.clone()) else {
+        return Err(Error::msg("delta set: the state has no head block"));
+    };
+    check(head.header.blockNum == checkpoint, "delta set: the state is not the state of the checkpoint")?;
+    check(psibase::block_id(&head.header) == head.blockId, "delta set: the state's head has another id than its header")?;
+    // The light tree of a block within a change of consensus holds the
+    // auth services of the outgoing producers as they were when the
+    // change began: a set does not carry them.
+    check(
+        after.expect("checked").consensus.next.is_none(),
+        "delta set: the checkpoint is within a change of consensus; joining from such a set is not built",
+    )?;
+    database.set_prev_auth_services(None)?;
+    times[1] = started.elapsed();
+    let at = Instant::now();
+    let revision = session.finish_revision(&head.blockId)?;
+    times[3] = at.elapsed();
+    let at = Instant::now();
+    shared.set_head(writer, revision)?;
+    shared.remove_revisions(writer, &head.blockId)?;
+    times[4] = at.elapsed();
     Ok(Joined { head, applied: total, times })
 }
 
