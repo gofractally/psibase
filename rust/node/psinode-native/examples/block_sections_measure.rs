@@ -78,6 +78,7 @@ struct Totals {
     stored_stripped: u64,
     store: Duration,
     load: Duration,
+    by_level: [(u64, Duration); 2],
 }
 
 fn main() {
@@ -187,6 +188,12 @@ fn main() {
         t.store = fastest(&mut || row = psibase::to_stored(std::hint::black_box(&block)));
         t.load = fastest(&mut || assert!(psibase::from_stored(std::hint::black_box(&row)).is_ok()));
         t.stored_full = row.len() as u64;
+        // Every part at one level, without the writer's own choices.
+        for (i, level) in [1, 3].into_iter().enumerate() {
+            let mut at_level = Vec::new();
+            let took = fastest(&mut || at_level = psibase::to_stored_with(std::hint::black_box(&block), Some(level)));
+            t.by_level[i] = (at_level.len() as u64, took);
+        }
         t.stored_stripped = psibase::to_stored(&block.clone().without_proofs()).len() as u64;
         // For comparison: SHA-256 once over the block's packed bytes, the
         // least any hash of the body as it travels could cost.
@@ -221,6 +228,10 @@ fn main() {
             total.stored_stripped += t.stored_stripped;
             total.store += t.store;
             total.load += t.load;
+            for i in 0..2 {
+                total.by_level[i].0 += t.by_level[i].0;
+                total.by_level[i].1 += t.by_level[i].1;
+            }
         }
     }
 
@@ -250,6 +261,9 @@ fn main() {
         println!("trxHash of the two, at the end {:>9.2} us per block", micros(t.close, t.blocks));
         println!("body held to the header (R7)   {:>9.2} us per block  {:>7.3} us per transaction", micros(t.arrival, t.blocks), micros(t.arrival, t.transactions));
         println!("block to its row (deflate)     {:>9.2} us per block  {:>7.3} us per transaction", micros(t.store, t.blocks), micros(t.store, t.transactions));
+        for (i, level) in [1, 3].into_iter().enumerate() {
+            println!("  every part at deflate {level}      {:>9.2} us per block  {:>12} bytes ({:.1} % of the block)", micros(t.by_level[i].1, t.blocks), t.by_level[i].0, 100.0 * t.by_level[i].0 as f64 / t.full as f64);
+        }
         println!("row to its block (inflate)     {:>9.2} us per block  {:>7.3} us per transaction", micros(t.load, t.blocks), micros(t.load, t.transactions));
         println!("SHA-256 of the packed block    {:>9.2} us per block", micros(t.hash_of_wire, t.blocks));
     }
