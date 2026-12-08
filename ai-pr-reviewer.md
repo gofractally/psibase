@@ -68,8 +68,6 @@ The learned rules, including the positively stated AI-common-mistakes rules, are
 
 ## Distribution
 
-The reviewer may ship as part of a developer-experience plugin for Visual Studio Code and Cursor, added to Michael's existing Cursor extension. Whether it becomes part of that standard extension is not settled.
+The TUI and the classifier are built together as a standalone tool, not as part of the standard Cursor extension. The tool is designed so it can later be integrated into a Cursor or Visual Studio Code extension, such as Michael's existing Cursor extension.
 
-The classifier and the TUI live in the same repository as that Cursor extension, believed to be `psibase-dev-tools` (name not yet confirmed), rather than in a standalone project.
-
-The TUI and the classifier are coupled and ship together as one unit.
+The tool's code lives in the same repository as that Cursor extension, believed to be `psibase-dev-tools` (name not yet confirmed), as its own standalone tool within that repository.
