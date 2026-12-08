@@ -1386,10 +1386,30 @@ impl Socket for HttpSocket {
             }
         }));
     }
+    /// The node is stopping and this request was not answered: it is told
+    /// so (`packages/system/Transact/PUSH-LEVELS.md`, N5), not cut. What
+    /// it waited for may still happen.
     fn abandon(&self) {
         self.reply.borrow_mut().take();
     }
+    fn end_wait(&self) {
+        if self.reply_sent() {
+            return;
+        }
+        self.send_outcome(Outcome::Response(self.builder.service_reply(
+            HttpReply {
+                status: 503,
+                contentType: "application/json".into(),
+                body: WAIT_ENDED.as_bytes().to_vec(),
+                headers: Vec::new(),
+            },
+            None,
+        )));
+    }
 }
+
+/// What a request the node held is answered when the node stops.
+pub const WAIT_ENDED: &str = r#"{"outcome":"wait_ended","error":"the node is stopping and ends this request with its outcome unknown; what it waited for may still happen. Ask again, or push the same transaction again, to learn what became of it."}"#;
 
 /// `close.cpp`: a socket has closed. If the service asked to be told,
 /// `x-http::close(socket)` runs; then the socket leaves the set.
