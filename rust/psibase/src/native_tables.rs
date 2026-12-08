@@ -422,6 +422,74 @@ impl ConsensusChangeRow {
     }
 }
 
+/// One change of the producers, with what proves it to someone who knows
+/// the producers before it: a row of [`DbId::ProducerChange`], under the
+/// key `start` (a `u32` key, as a block number in `BlockLog`).
+///
+/// * `start`: the block whose header carries `newConsensus`, the set that
+///   takes over. If a change was replaced before it ended (the header of a
+///   later block carried `newConsensus` again), this is the later block.
+/// * `end`: the first block whose `commitNum` is at least `start`. The
+///   block after it is made under the new set alone.
+/// * `commit`: the block the proof says is irreversible, `start <= commit
+///   <= end`.
+/// * the three headers, each `pssz(BlockHeader)` with `authCode` absent:
+///   the bytes whose SHA-256, with the block number written over its first
+///   four bytes, is the block's id.
+/// * `proofKind` [`ProducerChangeRecord::END_SIGNATURE`]: the outgoing
+///   set is CFT; `proof` is the signature of the `end` block by its
+///   producer, a producer of the outgoing set (empty for the chain's first
+///   block, whose outgoing set has no producers, and for a producer whose
+///   key names no service).
+/// * `proofKind` [`ProducerChangeRecord::BLOCK_CONFIRM`]: the outgoing
+///   set is BFT; `proof` is the `BlockConfirm` of block `commit`, with
+///   `commits` by a quorum of the outgoing set and `nextCommits` by a
+///   quorum of the new set.
+/// * `finality`: optional, may be absent. See [`ProducerChangeFinality`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct ProducerChangeRecord {
+    pub start: BlockNum,
+    pub commit: BlockNum,
+    pub end: BlockNum,
+    pub startHeader: Vec<u8>,
+    pub commitHeader: Vec<u8>,
+    pub endHeader: Vec<u8>,
+    pub proofKind: u8,
+    pub proof: Vec<u8>,
+    pub finality: Option<ProducerChangeFinality>,
+}
+
+/// The optional last part of a [`ProducerChangeRecord`]: what shows that
+/// the `end` block of the change, or a block after it, is irreversible.
+/// Added to the record when the node first holds a `BlockConfirm` of a
+/// block at or after `end`; absent until then, and for good on a node that
+/// never holds one (the new set is CFT; the node joined from a snapshot).
+///
+/// * `blockNum`: the block the confirm is of, `end` or later.
+/// * `headers`: the headers of the blocks `end + 1 ..= blockNum`, in
+///   order, each as the record's other headers (without `authCode`): each
+///   names the id of the one before it as `previous`, the first the id of
+///   `endHeader`. Empty when `blockNum` is `end`.
+/// * `confirm`: the `BlockConfirm` of block `blockNum`. Of `end` itself:
+///   `commits` by a quorum of the outgoing set and `nextCommits` by a
+///   quorum of the new set. Of a later block: `commits` by a quorum of the
+///   new set alone (with `nextCommits` by a quorum of the set a further
+///   change announced in `headers`, if there is one).
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct ProducerChangeFinality {
+    pub blockNum: BlockNum,
+    pub headers: Vec<Vec<u8>>,
+    pub confirm: Vec<u8>,
+}
+
+impl ProducerChangeRecord {
+    pub const DB: DbId = DbId::ProducerChange;
+    /// `proof` is the `end` block's signature.
+    pub const END_SIGNATURE: u8 = 0;
+    /// `proof` is the `BlockConfirm` of block `commit`.
+    pub const BLOCK_CONFIRM: u8 = 1;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct StateChecksum {
     pub serviceRoot: Checksum256,

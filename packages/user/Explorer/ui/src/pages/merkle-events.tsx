@@ -31,7 +31,12 @@ export const MerkleEventsPage = () => {
         enabled: probe !== undefined,
         staleTime: 60_000,
     });
-    const reason = typeof list.data === "string" ? list.data : undefined;
+    const reason =
+        typeof list.data === "string"
+            ? list.data
+            : list.data
+              ? ("listed" as const)
+              : undefined;
 
     return (
         <div className="flex flex-col gap-4">

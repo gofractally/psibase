@@ -59,6 +59,17 @@ namespace
    }
 }  // namespace
 
+namespace
+{
+   // What proves this chain's blocks to another chain: a block's signature
+   // (blockProof) and the node's records (blockConfirm, producerChange,
+   // firstBlock).
+   bool provesBlocks(DbId db)
+   {
+      return db == DbId::blockProof || psibase::isNodeRecord(db);
+   }
+}  // namespace
+
 UniqueKvHandle Db::open(DbId db, psio::pssz_view<std::vector<char>> prefixView, KvMode mode)
 {
    auto prefix = std::span<const char>(prefixView);
@@ -98,6 +109,28 @@ UniqueKvHandle Db::open(DbId db, psio::pssz_view<std::vector<char>> prefixView, 
       // service is given them: headers are read with blockHeader and
       // blockHeaders (gofractally/psibase#2446).
       if (isPrivileged(sender))
+      {
+         if (isWrite(mode))
+         {
+            dbError(sender, db, "write");
+         }
+      }
+      else
+      {
+         dbError(sender, db, "open");
+      }
+   }
+   else if (provesBlocks(db))
+   {
+      // THE NODE'S RECORDS FOR A LIGHT CLIENT (gofractally/psibase#2448):
+      // a block's signature, the producers' commits for a block, each
+      // change of the producers with what proves it, and the first
+      // block's header. They are public as a header is: they are what
+      // proves this chain's blocks to another chain. `merkle+1`, the
+      // merkle service's query service, a trusted system utility, puts
+      // them in the proofs a carrier fetches. Read only; the node refuses
+      // them outside a query.
+      if (sender == AccountNumber{"merkle+1"} || isPrivileged(sender))
       {
          if (isWrite(mode))
          {

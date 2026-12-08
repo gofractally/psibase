@@ -10,6 +10,13 @@ using namespace psibase;
 using namespace UserService;
 using namespace SystemService;
 
+// What `events` calls on the merkle service at the start of a block.
+struct MerkleBlockStart
+{
+   std::optional<psibase::Checksum256> blockStart();
+};
+PSIO_REFLECT(MerkleBlockStart, method(blockStart))
+
 namespace
 {
    bool    merkleSaved = false;
@@ -240,18 +247,25 @@ void Events::addGroupIndex(psibase::EventDb                       db,
 
 EventNumber Events::event(EventDb db, psibase::MethodNumber type, std::vector<char> rawData)
 {
+   // A merkle event's leaf names its emitter, is numbered and is kept for
+   // its receipt by the merkle service (gofractally/psibase#2447).
+   check(db == EventDb::historyEvent, "a merkle event is emitted with merkle.emit");
    auto table = open<EventNumberTable>();
    auto row   = table.get(db).value_or(EventNumberRecord{db, 1});
    auto id    = row.nextEventNumber++;
    table.put(row);
    auto events = openEvents(db, KvMode::write);
-   auto value  = EventRecord{id, getSender(), type, std::move(rawData)};
-   events.put(value);
-   if (db == EventDb::merkleEvent)
-   {
-      getMerkle().push(value);
-   }
+   events.put(EventRecord{id, getSender(), type, std::move(rawData)});
    return id;
+}
+
+std::uint32_t Events::merkleLeaf(Checksum256 leaf)
+{
+   check(getSender() == AccountNumber{"merkle"}, "wrong sender");
+   auto& m     = getMerkle();
+   auto  index = static_cast<std::uint32_t>(m.i);
+   m.push_impl(leaf);
+   return index;
 }
 
 void Events::deliver(std::uint32_t blockNum, std::uint32_t first, std::vector<IndexedEvent> batch)
@@ -287,6 +301,33 @@ void Events::startBlock()
 {
    check(getSender() == Transact::service, "wrong sender");
    open<EventMerkleTable>().put({});
+   // THE RANGE ROOT (the design book's services/relay.md, "One proof of
+   // finality for a range of blocks"; gofractally/psibase#2448). The
+   // merkle service takes the event root of the block before into its
+   // range tree, and in a checkpoint block whose range held a merkle event
+   // gives the leaf that commits to the range's root: the first leaf of
+   // this block's tree.
+   //
+   // ONLY A SERVICE THAT ASKED IS CALLED (callAtBlockStart). A block cannot
+   // start if this call fails, so it is not made on the strength of an
+   // account having code: a merkle service without the action never asks,
+   // and a chain without the merkle service starts its blocks as before.
+   if (auto asked = open<BlockStartTable>().get({}))
+   {
+      if (auto leaf = to<MerkleBlockStart>(asked->service).blockStart())
+         getMerkle().push_impl(*leaf);
+   }
+}
+
+void Events::callAtBlockStart(bool enable)
+{
+   static constexpr AccountNumber merkle{"merkle"};
+   check(getSender() == merkle, "wrong sender");
+   auto table = open<BlockStartTable>();
+   if (enable)
+      table.put({merkle});
+   else if (auto row = table.get({}))
+      table.remove(*row);
 }
 
 void Events::sync()

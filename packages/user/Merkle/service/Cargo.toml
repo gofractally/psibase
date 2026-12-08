@@ -1,0 +1,38 @@
+[package]
+name = "merkle"
+description = "Takes merkle events and keeps what a receipt is built from"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-merkle"
+# A MERKLE EVENT IS PUBLIC BY DECLARATION, AND ITS PROOF IS FETCHED BY OTHER
+# CHAINS AND RELAYERS, WHICH CANNOT SIGN IN. So this account's host answers
+# visitors with no session, even on a node that otherwise sends them to
+# sign in. Everything the query service answers is such a query (a block's
+# merkle events, an event's proof, the events under a key): it serves no
+# page and nothing else. (The account, not the visitor, answers for these
+# requests.)
+postinstall = [
+    { sender = "merkle", service = "http", method = "setPublic", data = { isPublic = true } },
+    # The range tree grows by one leaf a block: this service asks the
+    # events service, which the chain calls at the start of every block, to
+    # call its blockStart. It asks because it has that action.
+    { sender = "merkle", service = "events", method = "callAtBlockStart", data = { enable = true } },
+]
+
+[dependencies]
+merkle-core = { path = "../core", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+serde.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+merkle-pkg = { path = "..", version = "0.29.0" }
+r-merkle = { path = "../query-service", version = "0.29.0" }
+serde_json.workspace = true

@@ -1,0 +1,606 @@
+{
+  "description": "Merkle receipts (packages/user/Merkle/RECEIPT-FORMAT.md). trees: for each count, the leaves in order (packed: the pssz bytes of the leaf record; hash: sha256(00 || packed)), the root, and each leaf's path from the leaf up. receipts: files and whether they verify.",
+  "trees": [
+    {
+      "count": 0,
+      "leaves": [],
+      "root": "0000000000000000000000000000000000000000000000000000000000000000",
+      "paths": []
+    },
+    {
+      "count": 1,
+      "leaves": [
+        {
+          "emitter": "tokens",
+          "key": "01",
+          "value": "01",
+          "packed": "1000000000342d8afa07a40d10000000110000000101",
+          "hash": "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6"
+        }
+      ],
+      "root": "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6",
+      "paths": [
+        []
+      ]
+    },
+    {
+      "count": 2,
+      "leaves": [
+        {
+          "emitter": "tokens",
+          "key": "01",
+          "value": "01",
+          "packed": "1000000000342d8afa07a40d10000000110000000101",
+          "hash": "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0200",
+          "value": "0202",
+          "packed": "1000000000342d8afa07a40d100000001200000002000202",
+          "hash": "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9"
+        }
+      ],
+      "root": "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+      "paths": [
+        [
+          "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9"
+        ],
+        [
+          "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6"
+        ]
+      ]
+    },
+    {
+      "count": 3,
+      "leaves": [
+        {
+          "emitter": "tokens",
+          "key": "01",
+          "value": "01",
+          "packed": "1000000000342d8afa07a40d10000000110000000101",
+          "hash": "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0200",
+          "value": "0202",
+          "packed": "1000000000342d8afa07a40d100000001200000002000202",
+          "hash": "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9"
+        },
+        {
+          "emitter": "tokens",
+          "key": "030000",
+          "value": "030303",
+          "packed": "1000000000342d8afa07a40d1000000013000000030000030303",
+          "hash": "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87"
+        }
+      ],
+      "root": "19449a151e6d08352c3270650555ad6a422c64f160ab9d35ef7d7c4237c05cbb",
+      "paths": [
+        [
+          "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9",
+          "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87"
+        ],
+        [
+          "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6",
+          "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87"
+        ],
+        [
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127"
+        ]
+      ]
+    },
+    {
+      "count": 4,
+      "leaves": [
+        {
+          "emitter": "tokens",
+          "key": "01",
+          "value": "01",
+          "packed": "1000000000342d8afa07a40d10000000110000000101",
+          "hash": "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0200",
+          "value": "0202",
+          "packed": "1000000000342d8afa07a40d100000001200000002000202",
+          "hash": "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9"
+        },
+        {
+          "emitter": "tokens",
+          "key": "030000",
+          "value": "030303",
+          "packed": "1000000000342d8afa07a40d1000000013000000030000030303",
+          "hash": "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87"
+        },
+        {
+          "emitter": "tokens",
+          "key": "04000000",
+          "value": "04040404",
+          "packed": "1000000000342d8afa07a40d10000000140000000400000004040404",
+          "hash": "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c"
+        }
+      ],
+      "root": "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18",
+      "paths": [
+        [
+          "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9",
+          "92e3975e3f1242e716b01751b27a6ad5d0408caa86bef68301759d5c44302e67"
+        ],
+        [
+          "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6",
+          "92e3975e3f1242e716b01751b27a6ad5d0408caa86bef68301759d5c44302e67"
+        ],
+        [
+          "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127"
+        ],
+        [
+          "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127"
+        ]
+      ]
+    },
+    {
+      "count": 5,
+      "leaves": [
+        {
+          "emitter": "tokens",
+          "key": "01",
+          "value": "01",
+          "packed": "1000000000342d8afa07a40d10000000110000000101",
+          "hash": "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0200",
+          "value": "0202",
+          "packed": "1000000000342d8afa07a40d100000001200000002000202",
+          "hash": "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9"
+        },
+        {
+          "emitter": "tokens",
+          "key": "030000",
+          "value": "030303",
+          "packed": "1000000000342d8afa07a40d1000000013000000030000030303",
+          "hash": "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87"
+        },
+        {
+          "emitter": "tokens",
+          "key": "04000000",
+          "value": "04040404",
+          "packed": "1000000000342d8afa07a40d10000000140000000400000004040404",
+          "hash": "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0500000000",
+          "value": "",
+          "packed": "1000000000342d8afa07a40d10000000150000000500000000",
+          "hash": "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        }
+      ],
+      "root": "1e1dd703ae4101a8b5d94f13685e475f3038f5ef609ffa5b2c5ac9a3a03b7980",
+      "paths": [
+        [
+          "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9",
+          "92e3975e3f1242e716b01751b27a6ad5d0408caa86bef68301759d5c44302e67",
+          "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        ],
+        [
+          "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6",
+          "92e3975e3f1242e716b01751b27a6ad5d0408caa86bef68301759d5c44302e67",
+          "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        ],
+        [
+          "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        ],
+        [
+          "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        ],
+        [
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18"
+        ]
+      ]
+    },
+    {
+      "count": 7,
+      "leaves": [
+        {
+          "emitter": "tokens",
+          "key": "01",
+          "value": "01",
+          "packed": "1000000000342d8afa07a40d10000000110000000101",
+          "hash": "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0200",
+          "value": "0202",
+          "packed": "1000000000342d8afa07a40d100000001200000002000202",
+          "hash": "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9"
+        },
+        {
+          "emitter": "tokens",
+          "key": "030000",
+          "value": "030303",
+          "packed": "1000000000342d8afa07a40d1000000013000000030000030303",
+          "hash": "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87"
+        },
+        {
+          "emitter": "tokens",
+          "key": "04000000",
+          "value": "04040404",
+          "packed": "1000000000342d8afa07a40d10000000140000000400000004040404",
+          "hash": "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0500000000",
+          "value": "",
+          "packed": "1000000000342d8afa07a40d10000000150000000500000000",
+          "hash": "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        },
+        {
+          "emitter": "tokens",
+          "key": "060000000000",
+          "value": "06",
+          "packed": "1000000000342d8afa07a40d100000001600000006000000000006",
+          "hash": "717a498429d6bd55a2b96f289b8d8526dce47027360f55ece23050ef11fb9e64"
+        },
+        {
+          "emitter": "tokens",
+          "key": "07000000000000",
+          "value": "0707",
+          "packed": "1000000000342d8afa07a40d1000000017000000070000000000000707",
+          "hash": "39b8d62e170bca3fb79a44069c61642abcc966b79df18dbf36a89fb1d4cd335b"
+        }
+      ],
+      "root": "4a7ea60d768676bc1eb928bac53a3f89fa3b219870ee62144007fe3e7ae75603",
+      "paths": [
+        [
+          "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9",
+          "92e3975e3f1242e716b01751b27a6ad5d0408caa86bef68301759d5c44302e67",
+          "2bec2824217107863e133eef4c1212a85798c005954cb200df7988e1d447e142"
+        ],
+        [
+          "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6",
+          "92e3975e3f1242e716b01751b27a6ad5d0408caa86bef68301759d5c44302e67",
+          "2bec2824217107863e133eef4c1212a85798c005954cb200df7988e1d447e142"
+        ],
+        [
+          "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "2bec2824217107863e133eef4c1212a85798c005954cb200df7988e1d447e142"
+        ],
+        [
+          "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "2bec2824217107863e133eef4c1212a85798c005954cb200df7988e1d447e142"
+        ],
+        [
+          "717a498429d6bd55a2b96f289b8d8526dce47027360f55ece23050ef11fb9e64",
+          "39b8d62e170bca3fb79a44069c61642abcc966b79df18dbf36a89fb1d4cd335b",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18"
+        ],
+        [
+          "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c",
+          "39b8d62e170bca3fb79a44069c61642abcc966b79df18dbf36a89fb1d4cd335b",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18"
+        ],
+        [
+          "c8a6f59b42330a5fd9a5895da4ba86a8783f16e81ff5673db1ec5b85dfc6b461",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18"
+        ]
+      ]
+    },
+    {
+      "count": 8,
+      "leaves": [
+        {
+          "emitter": "tokens",
+          "key": "01",
+          "value": "01",
+          "packed": "1000000000342d8afa07a40d10000000110000000101",
+          "hash": "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0200",
+          "value": "0202",
+          "packed": "1000000000342d8afa07a40d100000001200000002000202",
+          "hash": "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9"
+        },
+        {
+          "emitter": "tokens",
+          "key": "030000",
+          "value": "030303",
+          "packed": "1000000000342d8afa07a40d1000000013000000030000030303",
+          "hash": "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87"
+        },
+        {
+          "emitter": "tokens",
+          "key": "04000000",
+          "value": "04040404",
+          "packed": "1000000000342d8afa07a40d10000000140000000400000004040404",
+          "hash": "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0500000000",
+          "value": "",
+          "packed": "1000000000342d8afa07a40d10000000150000000500000000",
+          "hash": "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        },
+        {
+          "emitter": "tokens",
+          "key": "060000000000",
+          "value": "06",
+          "packed": "1000000000342d8afa07a40d100000001600000006000000000006",
+          "hash": "717a498429d6bd55a2b96f289b8d8526dce47027360f55ece23050ef11fb9e64"
+        },
+        {
+          "emitter": "tokens",
+          "key": "07000000000000",
+          "value": "0707",
+          "packed": "1000000000342d8afa07a40d1000000017000000070000000000000707",
+          "hash": "39b8d62e170bca3fb79a44069c61642abcc966b79df18dbf36a89fb1d4cd335b"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0800000000000000",
+          "value": "080808",
+          "packed": "1000000000342d8afa07a40d10000000180000000800000000000000080808",
+          "hash": "df744675731a9b171709a4ba36c317efa357c9aa63677be5260910b60cf7d738"
+        }
+      ],
+      "root": "88fc713636a8cbc145d292f60d4e96b435259d1f2b2026df9222feccea0a6519",
+      "paths": [
+        [
+          "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9",
+          "92e3975e3f1242e716b01751b27a6ad5d0408caa86bef68301759d5c44302e67",
+          "beafe439285d4fbf42d6d4d5a0f3a2972c7dcdcedacb5f806242f932fb56fa2b"
+        ],
+        [
+          "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6",
+          "92e3975e3f1242e716b01751b27a6ad5d0408caa86bef68301759d5c44302e67",
+          "beafe439285d4fbf42d6d4d5a0f3a2972c7dcdcedacb5f806242f932fb56fa2b"
+        ],
+        [
+          "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "beafe439285d4fbf42d6d4d5a0f3a2972c7dcdcedacb5f806242f932fb56fa2b"
+        ],
+        [
+          "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "beafe439285d4fbf42d6d4d5a0f3a2972c7dcdcedacb5f806242f932fb56fa2b"
+        ],
+        [
+          "717a498429d6bd55a2b96f289b8d8526dce47027360f55ece23050ef11fb9e64",
+          "6de75792a73f6c094ed849a04cd4e21589a045f3c960e63d7ca32c5954365226",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18"
+        ],
+        [
+          "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c",
+          "6de75792a73f6c094ed849a04cd4e21589a045f3c960e63d7ca32c5954365226",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18"
+        ],
+        [
+          "df744675731a9b171709a4ba36c317efa357c9aa63677be5260910b60cf7d738",
+          "c8a6f59b42330a5fd9a5895da4ba86a8783f16e81ff5673db1ec5b85dfc6b461",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18"
+        ],
+        [
+          "39b8d62e170bca3fb79a44069c61642abcc966b79df18dbf36a89fb1d4cd335b",
+          "c8a6f59b42330a5fd9a5895da4ba86a8783f16e81ff5673db1ec5b85dfc6b461",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18"
+        ]
+      ]
+    },
+    {
+      "count": 9,
+      "leaves": [
+        {
+          "emitter": "tokens",
+          "key": "01",
+          "value": "01",
+          "packed": "1000000000342d8afa07a40d10000000110000000101",
+          "hash": "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0200",
+          "value": "0202",
+          "packed": "1000000000342d8afa07a40d100000001200000002000202",
+          "hash": "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9"
+        },
+        {
+          "emitter": "tokens",
+          "key": "030000",
+          "value": "030303",
+          "packed": "1000000000342d8afa07a40d1000000013000000030000030303",
+          "hash": "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87"
+        },
+        {
+          "emitter": "tokens",
+          "key": "04000000",
+          "value": "04040404",
+          "packed": "1000000000342d8afa07a40d10000000140000000400000004040404",
+          "hash": "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0500000000",
+          "value": "",
+          "packed": "1000000000342d8afa07a40d10000000150000000500000000",
+          "hash": "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        },
+        {
+          "emitter": "tokens",
+          "key": "060000000000",
+          "value": "06",
+          "packed": "1000000000342d8afa07a40d100000001600000006000000000006",
+          "hash": "717a498429d6bd55a2b96f289b8d8526dce47027360f55ece23050ef11fb9e64"
+        },
+        {
+          "emitter": "tokens",
+          "key": "07000000000000",
+          "value": "0707",
+          "packed": "1000000000342d8afa07a40d1000000017000000070000000000000707",
+          "hash": "39b8d62e170bca3fb79a44069c61642abcc966b79df18dbf36a89fb1d4cd335b"
+        },
+        {
+          "emitter": "tokens",
+          "key": "0800000000000000",
+          "value": "080808",
+          "packed": "1000000000342d8afa07a40d10000000180000000800000000000000080808",
+          "hash": "df744675731a9b171709a4ba36c317efa357c9aa63677be5260910b60cf7d738"
+        },
+        {
+          "emitter": "tokens",
+          "key": "",
+          "value": "09090909",
+          "packed": "1000000000342d8afa07a40d100000001000000009090909",
+          "hash": "51e6e9f9c2b1592f5e7ffaa644b6d33cbf1eb4c4cdcf87a0e5b9f2f2f964e923"
+        }
+      ],
+      "root": "51aed1631e7fb7e6b80a1bae4fa84b8307fd4c0af845956209c6f71050919e4f",
+      "paths": [
+        [
+          "01d2a159fef671dcbfc52c9143716496bd6c0d94a61dbd8c82126430a4d6a3b9",
+          "92e3975e3f1242e716b01751b27a6ad5d0408caa86bef68301759d5c44302e67",
+          "beafe439285d4fbf42d6d4d5a0f3a2972c7dcdcedacb5f806242f932fb56fa2b",
+          "51e6e9f9c2b1592f5e7ffaa644b6d33cbf1eb4c4cdcf87a0e5b9f2f2f964e923"
+        ],
+        [
+          "d6b6fffd25a6ae398a7316d3a10e3b4345bb69700b3893cc27bc2bb8b577edc6",
+          "92e3975e3f1242e716b01751b27a6ad5d0408caa86bef68301759d5c44302e67",
+          "beafe439285d4fbf42d6d4d5a0f3a2972c7dcdcedacb5f806242f932fb56fa2b",
+          "51e6e9f9c2b1592f5e7ffaa644b6d33cbf1eb4c4cdcf87a0e5b9f2f2f964e923"
+        ],
+        [
+          "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "beafe439285d4fbf42d6d4d5a0f3a2972c7dcdcedacb5f806242f932fb56fa2b",
+          "51e6e9f9c2b1592f5e7ffaa644b6d33cbf1eb4c4cdcf87a0e5b9f2f2f964e923"
+        ],
+        [
+          "5bd0608cf7d50a0eaceb104fad0a5b28971969ef2e47d7e8e81148e1a38f5a87",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "beafe439285d4fbf42d6d4d5a0f3a2972c7dcdcedacb5f806242f932fb56fa2b",
+          "51e6e9f9c2b1592f5e7ffaa644b6d33cbf1eb4c4cdcf87a0e5b9f2f2f964e923"
+        ],
+        [
+          "717a498429d6bd55a2b96f289b8d8526dce47027360f55ece23050ef11fb9e64",
+          "6de75792a73f6c094ed849a04cd4e21589a045f3c960e63d7ca32c5954365226",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18",
+          "51e6e9f9c2b1592f5e7ffaa644b6d33cbf1eb4c4cdcf87a0e5b9f2f2f964e923"
+        ],
+        [
+          "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c",
+          "6de75792a73f6c094ed849a04cd4e21589a045f3c960e63d7ca32c5954365226",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18",
+          "51e6e9f9c2b1592f5e7ffaa644b6d33cbf1eb4c4cdcf87a0e5b9f2f2f964e923"
+        ],
+        [
+          "df744675731a9b171709a4ba36c317efa357c9aa63677be5260910b60cf7d738",
+          "c8a6f59b42330a5fd9a5895da4ba86a8783f16e81ff5673db1ec5b85dfc6b461",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18",
+          "51e6e9f9c2b1592f5e7ffaa644b6d33cbf1eb4c4cdcf87a0e5b9f2f2f964e923"
+        ],
+        [
+          "39b8d62e170bca3fb79a44069c61642abcc966b79df18dbf36a89fb1d4cd335b",
+          "c8a6f59b42330a5fd9a5895da4ba86a8783f16e81ff5673db1ec5b85dfc6b461",
+          "d781b27f4da4b1eaeeeb8fe72fbda639698d3f6588b43b42bf6570a3b479db18",
+          "51e6e9f9c2b1592f5e7ffaa644b6d33cbf1eb4c4cdcf87a0e5b9f2f2f964e923"
+        ],
+        [
+          "88fc713636a8cbc145d292f60d4e96b435259d1f2b2026df9222feccea0a6519"
+        ]
+      ]
+    }
+  ],
+  "receipts": [
+    {
+      "verifies": true,
+      "receipt": {
+        "format": "psibase-merkle-receipt/1",
+        "chain": "0909090909090909090909090909090909090909090909090909090909090909",
+        "block": {
+          "number": 12,
+          "id": "0000000c9695c3160837ebab1b326ed0790735c951c53edf61548c741fd5a112",
+          "header": "9c00000007070707070707070707070707070707070707070707070707070707070707070c0000000000000000000000007185b64f77d70b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e1dd703ae4101a8b5d94f13685e475f3038f5ef609ffa5b2c5ac9a3a03b7980"
+        },
+        "leaf": {
+          "emitter": "tokens",
+          "key": "030000",
+          "value": "030303"
+        },
+        "event": 2,
+        "count": 5,
+        "path": [
+          "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        ]
+      }
+    },
+    {
+      "verifies": false,
+      "why": "the leaf's value was changed",
+      "receipt": {
+        "format": "psibase-merkle-receipt/1",
+        "chain": "0909090909090909090909090909090909090909090909090909090909090909",
+        "block": {
+          "number": 12,
+          "id": "0000000c9695c3160837ebab1b326ed0790735c951c53edf61548c741fd5a112",
+          "header": "9c00000007070707070707070707070707070707070707070707070707070707070707070c0000000000000000000000007185b64f77d70b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e1dd703ae4101a8b5d94f13685e475f3038f5ef609ffa5b2c5ac9a3a03b7980"
+        },
+        "leaf": {
+          "emitter": "tokens",
+          "key": "030000",
+          "value": "00"
+        },
+        "event": 2,
+        "count": 5,
+        "path": [
+          "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        ]
+      }
+    },
+    {
+      "verifies": false,
+      "why": "the event number was changed",
+      "receipt": {
+        "format": "psibase-merkle-receipt/1",
+        "chain": "0909090909090909090909090909090909090909090909090909090909090909",
+        "block": {
+          "number": 12,
+          "id": "0000000c9695c3160837ebab1b326ed0790735c951c53edf61548c741fd5a112",
+          "header": "9c00000007070707070707070707070707070707070707070707070707070707070707070c0000000000000000000000007185b64f77d70b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e1dd703ae4101a8b5d94f13685e475f3038f5ef609ffa5b2c5ac9a3a03b7980"
+        },
+        "leaf": {
+          "emitter": "tokens",
+          "key": "030000",
+          "value": "030303"
+        },
+        "event": 3,
+        "count": 5,
+        "path": [
+          "e876122282f4b635d1c41b5888392be8e0ad0023bd5bed3b90dcb1f0af68ed9c",
+          "512f9a9d9b1c3ac00ef6d1ba19f6da33cfb2adc811d102e241fc6d141858b127",
+          "9b823001df6221c8d9cac5b19288c465e65bb61c75aa6e9d3bdb5251722b3d5c"
+        ]
+      }
+    }
+  ]
+}

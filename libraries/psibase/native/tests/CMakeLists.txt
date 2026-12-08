@@ -24,6 +24,11 @@ target_link_directories(StorageLayoutTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(StorageLayoutTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME StorageLayoutTests COMMAND StorageLayoutTests)
 
+add_executable(LightRecordsTests LightRecordsTests.cpp)
+target_link_directories(LightRecordsTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(LightRecordsTests PRIVATE psibase Catch2::Catch2WithMain)
+add_test(NAME LightRecordsTests COMMAND LightRecordsTests)
+
 add_executable(MountTests MountTests.cpp)
 target_compile_definitions(MountTests PUBLIC -DCATCH_CONFIG_ENABLE_ALL_STRINGMAKERS=1)
 # The paths both nodes are tested against; the Rust node reads the same file

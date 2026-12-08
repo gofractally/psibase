@@ -94,6 +94,38 @@ namespace psibase
       /// Subjective tables that are local to the transaction/query/callback
       /// context
       temporary = endIndependent,
+
+      /// [[doc(hidden)]]
+      beginNodeRecords = 96,
+
+      /// Node records: proofs that blocks are irreversible
+      ///
+      /// Written by the node when a block becomes irreversible on it; never
+      /// by a service. Not part of consensus and not part of the chain's
+      /// state. Readable by privileged services in RPC and callback modes.
+      ///
+      /// Key: the number of the block a proof is of, as in `blockLog`.
+      /// Value: the node's `BlockConfirm` of that block, as it holds it.
+      /// A node has a row only for a block it holds a proof of, and drops
+      /// rows after a time, except a proof that a producer change rests on.
+      blockConfirm = beginNodeRecords,
+
+      /// Node records: one row for each change of the producers
+      ///
+      /// Key: the number of the block that started the change. Value:
+      /// `ProducerChangeRecord`. Kept for good. Written and read as
+      /// `blockConfirm` is.
+      producerChange,
+
+      /// Node records: the header of the chain's first block (block 2)
+      ///
+      /// One row; its key is the block's number. Value: the header packed
+      /// without `authCode`; its id is the chain id. Written and read as
+      /// `blockConfirm` is.
+      firstBlock,
+
+      /// [[doc(hidden)]]
+      endNodeRecords,
    };
    // The named databases. In text (JSON) a `DbId` is its name; in PSSZ and
    // in a key it is its number. `numChainDatabases` and the range markers
@@ -109,7 +141,17 @@ namespace psibase
                      nativeSubjective,
                      session,
                      nativeSession,
-                     temporary)
+                     temporary,
+                     blockConfirm,
+                     producerChange,
+                     firstBlock)
+
+   /// Whether the database is one of the node's records: written by the
+   /// node alone, read by privileged services outside blocks.
+   constexpr bool isNodeRecord(DbId db)
+   {
+      return db >= DbId::beginNodeRecords && db < DbId::endNodeRecords;
+   }
 
    inline constexpr uint32_t numChainDatabases = ((uint32_t)DbId::numChainDatabases);
    inline constexpr uint32_t numIndependentDatabases =

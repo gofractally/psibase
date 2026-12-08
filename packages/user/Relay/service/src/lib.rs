@@ -1,0 +1,490 @@
+//! The relay service (gofractally/psibase#2448; the design book's
+//! `services/relay.md`; a calling service's view: `../INTERFACE.md`).
+//!
+//! `relay` carries a message from a service on one chain to a service on
+//! another. On the sending chain it numbers the message and emits it as
+//! one merkle event. On the receiving chain it accepts the message on a
+//! proof, records the delivery, and calls the receiving service.
+//!
+//! WHAT `relay` READS OF A PROOF: THE CLAIMS OF THE TRANSACTION, AND
+//! NOTHING ELSE. A header, a signature and a path are claim proofs: the
+//! node gives them to the verify service `verify-relay` with the claim,
+//! before the transaction runs, and `relay` never sees them. `relay`
+//! compares each claim with what it holds, and computes every leaf hash
+//! itself from the message it is given.
+#![allow(non_snake_case)]
+
+pub use relay_core as core;
+pub use relay_core::{ChainId, ChannelId, Message, MAX_PAYLOAD};
+
+/// How far past the first number not delivered a message may be delivered:
+/// the delivery record of a channel is one bit for each number above that
+/// mark, and this bounds its row.
+pub const MAX_AHEAD: u64 = 65_536;
+
+#[psibase::service_tables]
+pub mod tables {
+    use psibase::{AccountNumber, Checksum256};
+    pub use relay_core::Verifier;
+    use relay_core::{ChainId, ChannelId};
+
+    /// ONE CHANNEL (relay.md "Chains"): a registration of a sending chain,
+    /// named by the chain id and the consensus it was registered with.
+    #[table(name = "ChainTable", index = 0)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Channel {
+        /// `sha256(pssz((chain, start)))`.
+        pub channel: ChannelId,
+        pub chain: ChainId,
+        /// The consensusState the channel was registered with.
+        pub start: Checksum256,
+        pub name: String,
+        /// The consensusState now in force: what a checkpoint's claim must
+        /// start from.
+        pub consensus: Checksum256,
+        /// Changes of producers followed since `start`.
+        pub changes: u32,
+        /// The channel this chain's producers chose for `chain`. At most
+        /// one a chain.
+        pub endorsed: bool,
+        /// THE CONSENSUS HELD IS CRASH-TOLERANT (CFT): a proof from it is
+        /// the word of any one of its producers (relay.md RL-O14). Such a
+        /// channel is never endorsed, and no checkpoint can be taken on
+        /// it until a change to BFT has been followed.
+        pub anyOneProducer: bool,
+        /// The producers were proven to descend from the chain id: from
+        /// its first block, by each change of producers since. Every
+        /// channel is.
+        pub descentProven: bool,
+        /// Advisory addresses of nodes of the chain.
+        pub endpoints: Vec<String>,
+        pub registrant: AccountNumber,
+        pub verifiers: Vec<Verifier>,
+    }
+    impl Channel {
+        #[primary_key]
+        fn pk(&self) -> ChannelId {
+            self.channel
+        }
+
+        #[secondary_key(1)]
+        fn by_chain(&self) -> (ChainId, ChannelId) {
+            (self.chain, self.channel)
+        }
+    }
+
+    /// The next `seq` for a chain (relay.md "Sent"): all `relay` keeps of
+    /// what it has sent.
+    #[table(name = "SentTable", index = 1)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Sent {
+        #[primary_key]
+        pub chain: ChainId,
+        pub next: u64,
+    }
+
+    /// A checkpoint held (relay.md "Checkpoints").
+    #[table(name = "CheckpointTable", index = 2)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Checkpoint {
+        pub channel: ChannelId,
+        pub checkpoint: u32,
+        pub rangeRoot: Checksum256,
+    }
+    impl Checkpoint {
+        #[primary_key]
+        fn pk(&self) -> (ChannelId, u32) {
+            (self.channel, self.checkpoint)
+        }
+    }
+
+    /// What has been delivered on a channel (relay.md "Delivered"): every
+    /// `seq` below `mark`, and each `seq` above it whose bit is set (bit
+    /// `i` of `bits`, least significant first, is `mark + i`).
+    ///
+    /// DIFFERS FROM relay.md, which keys the record by chain id: two
+    /// channels of one chain id are two sets of producers, and a false
+    /// one must not be able to mark a number delivered for the true one.
+    #[table(name = "DeliveredTable", index = 3)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Delivered {
+        #[primary_key]
+        pub channel: ChannelId,
+        pub mark: u64,
+        pub bits: Vec<u8>,
+    }
+
+    impl Delivered {
+        pub fn has(&self, seq: u64) -> bool {
+            if seq < self.mark {
+                return true;
+            }
+            let at = seq - self.mark;
+            self.bits.get((at / 8) as usize).is_some_and(|byte| byte >> (at % 8) & 1 == 1)
+        }
+
+        /// Records `seq`. The caller has checked it is not recorded and is
+        /// less than `MAX_AHEAD` past the mark.
+        pub fn set(&mut self, seq: u64) {
+            let at = (seq - self.mark) as usize;
+            if self.bits.len() <= at / 8 {
+                self.bits.resize(at / 8 + 1, 0);
+            }
+            self.bits[at / 8] |= 1 << (at % 8);
+            // Move the mark past every number delivered in a row.
+            let mut run = 0usize;
+            while self.bits.get(run / 8).is_some_and(|byte| byte >> (run % 8) & 1 == 1) {
+                run += 1;
+            }
+            if run > 0 {
+                let total = self.bits.len() * 8;
+                let mut moved = vec![0u8; self.bits.len()];
+                for from in run..total {
+                    if self.bits[from / 8] >> (from % 8) & 1 == 1 {
+                        let to = from - run;
+                        moved[to / 8] |= 1 << (to % 8);
+                    }
+                }
+                while moved.last() == Some(&0) {
+                    moved.pop();
+                }
+                self.bits = moved;
+                self.mark += run as u64;
+            }
+        }
+    }
+
+}
+
+/// One message as a carrier hands it to `deliver`: the key of its merkle
+/// event on the sending chain, and its bytes as emitted there.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct Carried {
+    pub key: Vec<u8>,
+    pub message: Vec<u8>,
+}
+
+pub use relay_core::receiver::{self, Receiver};
+
+#[psibase::service(name = "relay", tables = "tables", recursive = true)]
+#[allow(non_snake_case)]
+pub mod service {
+    use crate::tables::*;
+    use crate::{Carried, MAX_AHEAD};
+    use psibase::services::{merkle, producers, transact};
+    use psibase::*;
+    use relay_core::{channel_id, message_key, message_leaf, ChainId, ChannelId, EventsClaim, Message, RelayClaim, MAX_PAYLOAD};
+
+    fn own_chain() -> ChainId {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap().chainId
+    }
+
+    fn channels_of(chain: &ChainId) -> Vec<Channel> {
+        ChainTable::read().get_index_by_chain().range((*chain, [0u8; 32])..=(*chain, [0xffu8; 32])).collect()
+    }
+
+    /// A signature of the sending chain is checked by the local verify
+    /// service of the same name, and only while that service has the code
+    /// the sending chain's consensus names.
+    ///
+    /// WHICH CODE THIS CHAIN'S VERIFY SERVICE HAS is read from the status
+    /// row's consensus, not from the code table: a claim proof is checked
+    /// against the chain as it was at the start of the block, and the
+    /// consensus in the status row is the verify code as of then. Code
+    /// set earlier in this same block did not check this transaction's
+    /// proofs.
+    fn require_verifiers(verifiers: &[Verifier]) {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let consensus = kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap().consensus;
+        let services = match &consensus.next {
+            Some(next) => &next.consensus.services,
+            None => &consensus.current.services,
+        };
+        for verifier in verifiers {
+            let same = services.iter().any(|code| code.codeNum == verifier.service && code.codeHash == verifier.codeHash);
+            if !same {
+                abort_message(&format!(
+                    "this chain does not have the verify service {} with the code that chain's consensus names: its signatures cannot be checked here",
+                    verifier.service
+                ));
+            }
+        }
+    }
+
+    /// The claims of the transaction now running that are relay's.
+    fn claims() -> Vec<RelayClaim> {
+        transact::Wrapper::call().getTransaction().claims.iter().filter_map(RelayClaim::from_claim).collect()
+    }
+
+    /// THIS CHAIN'S ID: the id of its first block, which the node keeps in
+    /// its status row. What another chain's `send` names as `toChain`.
+    #[action]
+    fn chainId() -> ChainId {
+        own_chain()
+    }
+
+    /// REGISTERS A CHAIN: adds a channel on which this chain accepts
+    /// messages proven from it. Anyone may (relay.md RL-O1).
+    ///
+    /// `chainId`: the id of the other chain's first block. `name`: a
+    /// label. `consensus`: the consensusState now in force on that chain.
+    /// `changes`: how many changes of producers it has had since its
+    /// first block. `endpoints`: advisory addresses of its nodes.
+    ///
+    /// The transaction carries a `DescentClaim` for that chain id,
+    /// consensus and count, which `verify-rly` has checked against its
+    /// proof: the first block's header, whose id is the chain id and
+    /// which names the first producers, and every change of producers
+    /// since, each proven by the set before it. A registration is not an
+    /// assertion.
+    ///
+    /// THIS IS THE TRUST DECISION (RL-R17): what the proof does not
+    /// cover is a false line of descent signed with keys of producers
+    /// long retired. A channel for a crash-tolerant consensus is marked
+    /// `anyOneProducer`.
+    #[action]
+    fn register(chainId: ChainId, name: String, consensus: Checksum256, changes: u32, endpoints: Vec<String>) -> ChannelId {
+        if chainId == own_chain() {
+            abort_message("a chain does not register itself");
+        }
+        if name.len() > 64 || endpoints.len() > 8 || endpoints.iter().any(|endpoint| endpoint.len() > 256) {
+            abort_message("a name is at most 64 bytes; at most 8 addresses of at most 256 bytes");
+        }
+        let proven = claims().into_iter().find_map(|claim| match claim {
+            RelayClaim::Descent(claim) if claim.chain == chainId && claim.consensus == consensus && claim.changes == changes => Some(claim),
+            _ => None,
+        });
+        let Some(proven) = proven else {
+            abort_message("the transaction carries no claim that these producers descend from that chain id");
+        };
+        require_verifiers(&proven.verifiers);
+        let channel = channel_id(&chainId, &consensus);
+        let table = ChainTable::read_write();
+        if table.get_index_pk().get(&channel).is_some() {
+            abort_message("that chain is already registered with these producers");
+        }
+        table
+            .put(&Channel {
+                channel,
+                chain: chainId,
+                start: consensus,
+                name,
+                consensus,
+                changes,
+                endorsed: false,
+                anyOneProducer: proven.anyOneProducer,
+                descentProven: true,
+                endpoints,
+                registrant: get_sender(),
+                verifiers: proven.verifiers,
+            })
+            .unwrap();
+        channel
+    }
+
+    /// MARKS THE CHANNEL SERVICES USE BY DEFAULT for its chain id. Only
+    /// this chain's producers may. Once for a chain id: a second is
+    /// refused, and an endorsement is not withdrawn (a move would let
+    /// every message delivered on the first channel be delivered again on
+    /// the second to every service that follows the endorsement). A
+    /// channel that trusts any one producer is never endorsed (RL-O14).
+    #[action]
+    fn endorse(channel: ChannelId) {
+        if get_sender() != producers::PRODUCER_ACCOUNT_STRONG {
+            abort_message("only this chain's producers endorse a channel");
+        }
+        let table = ChainTable::read_write();
+        let Some(mut row) = table.get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        if row.anyOneProducer {
+            abort_message("a channel that trusts any one producer of the other chain is never endorsed");
+        }
+        if channels_of(&row.chain).iter().any(|other| other.endorsed) {
+            abort_message("a channel of that chain is already endorsed");
+        }
+        row.endorsed = true;
+        table.put(&row).unwrap();
+    }
+
+    /// SENDS A MESSAGE to `toService` on the chain `toChain`. Any service
+    /// may call. `fromService` is the caller. `payload`: at most 1024
+    /// bytes. `days`: how long the sending chain keeps the proof, 1 to 30.
+    /// Returns the message's number among those from this chain to
+    /// `toChain`, from 0.
+    ///
+    /// Sending needs no channel and no registration: a message is tied to
+    /// a channel only where a receiving chain proves it on one.
+    #[action]
+    fn send(toChain: ChainId, toService: AccountNumber, payload: Vec<u8>, days: u16) -> u64 {
+        let fromChain = own_chain();
+        if toChain == fromChain {
+            abort_message("a message is for another chain");
+        }
+        if payload.len() > MAX_PAYLOAD {
+            abort_message("a payload is at most 1024 bytes");
+        }
+        let table = SentTable::read_write();
+        let seq = table.get_index_pk().get(&toChain).map_or(0, |row| row.next);
+        table.put(&Sent { chain: toChain, next: seq + 1 }).unwrap();
+        let message = Message { fromChain, toChain, seq, fromService: get_sender(), toService, payload };
+        merkle::Wrapper::call().emit(0, message_key(&toChain, seq), psio::to_pssz(&message), days);
+        seq
+    }
+
+    /// TAKES A CHECKPOINT on a channel. Anyone may call. The transaction
+    /// carries a `CheckpointClaim` for the channel's chain, which
+    /// `verify-rly` has checked against its proof. `relay` requires that
+    /// the claim starts from the consensus the channel holds, saves the
+    /// range root, and takes the claim's `toConsensus` and count of
+    /// changes as held. One already held is skipped.
+    #[action]
+    fn checkpoint(channel: ChannelId) {
+        let table = ChainTable::read_write();
+        let Some(mut row) = table.get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        let mut found = false;
+        for claim in claims() {
+            let RelayClaim::Checkpoint(claim) = claim else { continue };
+            if claim.chain != row.chain {
+                continue;
+            }
+            found = true;
+            let held = CheckpointTable::read_write();
+            if let Some(saved) = held.get_index_pk().get(&(channel, claim.checkpoint)) {
+                if saved.rangeRoot != claim.rangeRoot {
+                    abort_message("another range root is held for that checkpoint");
+                }
+                continue;
+            }
+            // The claim starts from the consensus held; or it followed no
+            // change and names the consensus held.
+            if claim.fromConsensus != row.consensus {
+                abort_message("the checkpoint does not start from the consensus held for that channel");
+            }
+            require_verifiers(&row.verifiers);
+            if claim.changes != 0 {
+                row.consensus = claim.toConsensus;
+                row.changes = row.changes.saturating_add(claim.changes);
+                // A checkpoint is proven only by a BFT set.
+                row.anyOneProducer = false;
+                table.put(&row).unwrap();
+            } else if claim.toConsensus != row.consensus {
+                abort_message("a checkpoint that followed no change of producers must end at the consensus it starts from");
+            }
+            held.put(&Checkpoint { channel, checkpoint: claim.checkpoint, rangeRoot: claim.rangeRoot }).unwrap();
+        }
+        if !found {
+            abort_message("the transaction carries no checkpoint claim for that channel's chain");
+        }
+    }
+
+    /// The claim a delivery stands on: an `EventsClaim` of this
+    /// transaction for the channel's chain and the checkpoint, naming the
+    /// range root the channel holds for it.
+    fn proven(channel: &Channel, checkpoint: u32) -> EventsClaim {
+        let Some(saved) = CheckpointTable::read().get_index_pk().get(&(channel.channel, checkpoint)) else {
+            abort_message("that checkpoint is not held on the channel: post the checkpoint first");
+        };
+        for claim in claims() {
+            if let RelayClaim::Events(claim) = claim {
+                if claim.chain == channel.chain && claim.checkpoint == checkpoint && claim.rangeRoot == saved.rangeRoot {
+                    return claim;
+                }
+            }
+        }
+        abort_message("the transaction carries no events claim that names the range root held for that checkpoint")
+    }
+
+    /// DELIVERS MESSAGES proven on a channel. Anyone may call. The
+    /// transaction carries an `EventsClaim` for the channel's chain and
+    /// the checkpoint, which `verify-rly` has checked against its proof.
+    /// `relay` requires that the claim names the range root it saved,
+    /// computes each message's leaf itself (emitter `relay`, the key of
+    /// its `toChain` and `seq`, its bytes) and requires it among the
+    /// claim's leaves. A message for another chain is refused. One
+    /// already delivered on the channel is skipped. The delivery is
+    /// recorded, then the receiving service is called; if that fails the
+    /// transaction fails and the record is undone with it.
+    #[action]
+    fn deliver(channel: ChannelId, checkpoint: u32, messages: Vec<Carried>) {
+        let Some(row) = ChainTable::read().get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        let claim = proven(&row, checkpoint);
+        let here = own_chain();
+        for carried in messages {
+            // Validated before any member is read: the bytes come from
+            // another chain.
+            let Ok(message) = psio::from_pssz::<Message>(&carried.message) else {
+                abort_message("a message's bytes are not a message");
+            };
+            if message.payload.len() > MAX_PAYLOAD {
+                abort_message("a message's bytes are not a message");
+            }
+            if message.fromChain != row.chain {
+                abort_message("a message is not from the channel's chain");
+            }
+            if message.toChain != here {
+                abort_message("a message is for another chain");
+            }
+            if carried.key != message_key(&message.toChain, message.seq) {
+                abort_message("a message's key is not the key of its chain and number");
+            }
+            // The leaf is computed here, never taken from the carrier.
+            let leaf = message_leaf(&message.toChain, message.seq, &carried.message);
+            if !claim.leaves.contains(&leaf) {
+                abort_message("a message is not among the leaves proven");
+            }
+
+            let table = DeliveredTable::read_write();
+            let mut record = table.get_index_pk().get(&channel).unwrap_or(Delivered { channel, mark: 0, bits: Vec::new() });
+            if record.has(message.seq) {
+                continue;
+            }
+            if message.seq - record.mark >= MAX_AHEAD {
+                abort_message("a message is too far past the first one not delivered: deliver the earlier ones first");
+            }
+            // Mark, then call.
+            record.set(message.seq);
+            table.put(&record).unwrap();
+            crate::Receiver::call_to(message.toService).onMessage(channel, row.chain, message.fromService, message.payload);
+        }
+    }
+
+    /// Changes the advisory addresses of the channels of `chainId` that
+    /// the caller registered.
+    #[action]
+    fn setEndpoints(chainId: ChainId, endpoints: Vec<String>) {
+        if endpoints.len() > 8 || endpoints.iter().any(|endpoint| endpoint.len() > 256) {
+            abort_message("at most 8 addresses of at most 256 bytes");
+        }
+        let table = ChainTable::read_write();
+        let mut any = false;
+        for mut channel in channels_of(&chainId) {
+            if channel.registrant == get_sender() {
+                channel.endpoints = endpoints.clone();
+                table.put(&channel).unwrap();
+                any = true;
+            }
+        }
+        if !any {
+            abort_message("the caller registered no channel of that chain");
+        }
+    }
+
+    /// The channel this chain's producers endorsed for `chain`, if any.
+    #[action]
+    fn endorsed(chain: ChainId) -> Option<ChannelId> {
+        channels_of(&chain).into_iter().find(|channel| channel.endorsed).map(|channel| channel.channel)
+    }
+
+    /// A channel, if there is one of that id.
+    #[action]
+    fn channel(id: ChannelId) -> Option<Channel> {
+        ChainTable::read().get_index_pk().get(&id)
+    }
+}
+

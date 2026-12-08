@@ -359,6 +359,8 @@ fn rust_and_cpp_declare_the_same_types() {
     same_schema_and_bytes::<VMOptions>(&mut f, "VMOptions");
     same_schema_and_bytes::<WasmConfigRow>(&mut f, "WasmConfigRow");
     same_schema_and_bytes::<ConsensusChangeRow>(&mut f, "ConsensusChangeRow");
+    same_schema_and_bytes::<ProducerChangeFinality>(&mut f, "ProducerChangeFinality");
+    same_schema_and_bytes::<ProducerChangeRecord>(&mut f, "ProducerChangeRecord");
     same_schema_and_bytes::<ScheduledSnapshotRow>(&mut f, "ScheduledSnapshotRow");
     same_schema_and_bytes::<LogTruncateRow>(&mut f, "LogTruncateRow");
     same_schema_and_bytes::<IPV4Address>(&mut f, "IPV4Address");

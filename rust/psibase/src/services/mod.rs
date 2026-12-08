@@ -21,6 +21,7 @@ pub mod http_server;
 pub mod ipfs;
 #[allow(non_snake_case)]
 pub mod invite;
+pub mod merkle;
 #[allow(non_snake_case)]
 pub mod nft;
 pub mod packages;

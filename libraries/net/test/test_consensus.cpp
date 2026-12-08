@@ -176,6 +176,88 @@ TEST_CASE("joint consensus", "[combined]")
    CHECK(final_state->info.header.commitNum >= final_state->info.header.blockNum - 2);
    CHECK(!final_state->nextProducers);
    CHECK(removeServices(*final_state->producers) == ProducerSet(change));
+
+   // The node's records for a light client (LIGHT-RECORDS.md of the Rust
+   // node): the first block, and one record for each change of the
+   // producers, the first block's and this one, with this chain's own
+   // headers and a proof of the kind the outgoing set gives.
+   {
+      auto& chain   = nodes[0].chain();
+      auto  idOf    = [](const std::vector<char>& header)
+      { return BlockInfo{psio::from_pssz<BlockHeader>(header)}.blockId; };
+      auto first = chain.lightRecord(DbId::firstBlock, 2);
+      REQUIRE(!!first);
+      CHECK(idOf(*first) == chain.get_block_id(2));
+      CHECK(chain.lightRecords(DbId::firstBlock).size() == 1);
+      CHECK(chain.lightRecordErrors() == 0);
+
+      auto changes = chain.lightRecords(DbId::producerChange);
+      REQUIRE(changes.size() == 2);
+      {
+         auto record = psio::from_pssz<ProducerChangeRecord>(changes[0].second);
+         CHECK(changes[0].first == 2);
+         CHECK(record.start == 2);
+         CHECK(record.commit == 2);
+         CHECK(record.end == 2);
+         CHECK(record.startHeader == *first);
+         CHECK(record.commitHeader == *first);
+         CHECK(record.endHeader == *first);
+         CHECK(record.proofKind == ProducerChangeRecord::endSignature);
+      }
+      {
+         auto record = psio::from_pssz<ProducerChangeRecord>(changes[1].second);
+         CHECK(changes[1].first == record.start);
+         CHECK(record.start > 2);
+         CHECK(record.start <= record.commit);
+         CHECK(record.commit <= record.end);
+         CHECK(idOf(record.startHeader) == chain.get_block_id(record.start));
+         CHECK(idOf(record.commitHeader) == chain.get_block_id(record.commit));
+         CHECK(idOf(record.endHeader) == chain.get_block_id(record.end));
+         auto startHeader = psio::from_pssz<BlockHeader>(record.startHeader);
+         auto endHeader   = psio::from_pssz<BlockHeader>(record.endHeader);
+         CHECK(!!startHeader.newConsensus);
+         CHECK(!startHeader.authCode);
+         CHECK(endHeader.commitNum >= record.start);
+         if (ProducerSet(start).algorithm == ConsensusAlgorithm::bft)
+         {
+            CHECK(record.proofKind == ProducerChangeRecord::blockConfirm);
+            CHECK(ForkDb::confirmBlockNum(record.proof) == record.commit);
+            // the same bytes are the row of blockConfirm
+            CHECK(chain.lightRecord(DbId::blockConfirm, record.commit) == record.proof);
+         }
+         else
+         {
+            CHECK(record.proofKind == ProducerChangeRecord::endSignature);
+         }
+         // The finality part: there if the new set is BFT (this node then
+         // holds a confirm of a block at or after the end).
+         INFO("finality: " << (record.finality ? "present" : "absent"));
+         if (ProducerSet(change).algorithm == ConsensusAlgorithm::bft)
+            CHECK(!!record.finality);
+         if (record.finality)
+         {
+            const auto& finality = *record.finality;
+            CHECK(finality.blockNum >= record.end);
+            REQUIRE(finality.headers.size() == finality.blockNum - record.end);
+            auto previous = idOf(record.endHeader);
+            for (const auto& header : finality.headers)
+            {
+               CHECK(psio::from_pssz<BlockHeader>(header).previous == previous);
+               previous = idOf(header);
+            }
+            CHECK(previous == chain.get_block_id(finality.blockNum));
+            CHECK(ForkDb::confirmBlockNum(finality.confirm) == finality.blockNum);
+            // The row of that block is kept. (Its bytes may be a later
+            // confirm of the same block with more signatures.)
+            auto row = chain.lightRecord(DbId::blockConfirm, finality.blockNum);
+            REQUIRE(!!row);
+            CHECK(ForkDb::confirmBlockNum(*row) == finality.blockNum);
+         }
+      }
+      // a confirm is only of the block it is the row of
+      for (const auto& [num, confirm] : chain.lightRecords(DbId::blockConfirm))
+         CHECK(ForkDb::confirmBlockNum(confirm) == num);
+   }
 }
 
 TEST_CASE("joint consensus crash", "[combined]")
@@ -260,4 +342,85 @@ TEST_CASE("fork at commit consensus change", "[combined]")
    send(block2.block);
    send(block3.block);
    CHECK(nodes[0].chain().get_head_state()->blockId() == block3.id());
+}
+
+// confirm-retention: a row of blockConfirm is dropped once its block's time
+// is more than the retention behind the newest irreversible block, except
+// the confirms a producer change record names. A pruning mistake would
+// delete proofs for good.
+TEST_CASE("confirms are dropped after the retention, except those a change rests on",
+          "[combined]")
+{
+   TEST_START(logger);
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+   auto                    start  = bft("a", "b", "c", "d");
+   auto                    change = bft("a", "b", "c", "e");
+   add_producers(nodes, start);
+   nodes.connect_all();
+   boot(nodes[0], start);
+   const std::chrono::seconds retention{5};
+   nodes[0].chain().setConfirmRetention(retention);
+   nodes[1].chain().setConfirmRetention(std::nullopt);
+   runFor(ctx, 15s);
+   add_producers(nodes, change);
+   setProducers(nodes.getBlockContext(), change);
+   nodes.connect_all();
+   runFor(ctx, 60s);
+
+   auto& pruned = nodes[0].chain();
+   auto& whole  = nodes[1].chain();
+   auto  timeOf = [](auto& chain, BlockNum num)
+   {
+      auto block = chain.get_block_by_num(num);
+      REQUIRE(!!block);
+      return (*block)->block().header().time().unpack();
+   };
+
+   auto changes = pruned.lightRecords(DbId::producerChange);
+   REQUIRE(changes.size() == 2);
+   auto record = psio::from_pssz<ProducerChangeRecord>(changes[1].second);
+   REQUIRE(record.proofKind == ProducerChangeRecord::blockConfirm);
+   // What is never dropped: the confirm each record names as its proof
+   // and the one of its finality part (the first block's record has one
+   // too: the first confirm the node held).
+   std::set<BlockNum> kept;
+   for (const auto& [start, bytes] : changes)
+   {
+      auto r = psio::from_pssz<ProducerChangeRecord>(bytes);
+      if (r.proofKind == ProducerChangeRecord::blockConfirm)
+         kept.insert(r.commit);
+      if (r.finality)
+         kept.insert(r.finality->blockNum);
+   }
+   CHECK(kept.contains(record.commit));
+
+   auto limit = timeOf(pruned, pruned.commit_index()) - retention;
+   // the change is older than the retention, so sparing its confirm matters
+   CHECK(timeOf(pruned, record.commit) < limit);
+   for (auto num : kept)
+   {
+      INFO("kept: " << num);
+      auto row = pruned.lightRecord(DbId::blockConfirm, num);
+      REQUIRE(!!row);
+      CHECK(ForkDb::confirmBlockNum(*row) == num);
+   }
+   auto        rows = pruned.lightRecords(DbId::blockConfirm);
+   std::size_t recent = 0;
+   for (const auto& [num, confirm] : rows)
+   {
+      INFO("row: " << num);
+      if (kept.contains(num))
+         continue;
+      CHECK(timeOf(pruned, num) >= limit);
+      ++recent;
+   }
+   // something newer than the retention is there
+   CHECK(recent > 0);
+   // A node that keeps everything has the old ones too
+   auto all = whole.lightRecords(DbId::blockConfirm);
+   CHECK(all.size() > rows.size());
+   REQUIRE(!all.empty());
+   CHECK(timeOf(whole, all.front().first) < limit);
+   CHECK(pruned.lightRecordErrors() == 0);
 }

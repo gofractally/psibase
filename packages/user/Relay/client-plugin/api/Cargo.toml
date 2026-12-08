@@ -1,0 +1,11 @@
+[package]
+name = "relay-client-api"
+description = "The interface of the relay app's client plugin: how far a message between chains is, as this chain can tell, and its carrying"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

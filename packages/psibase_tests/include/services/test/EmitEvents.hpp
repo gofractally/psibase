@@ -36,7 +36,8 @@ namespace TestService
 
       void                 foo(std::string s, int i);
       void                 foo2(std::string s, int i);
-      psibase::EventNumber emitMerkle(std::string s);
+      // The leaf's place in the block's tree of merkle events, from 0
+      std::uint32_t emitMerkle(std::string s);
       void                 emitFail(std::string s, int i);
       void                 emitExample(ExampleRecord r);
       /// Hands these bytes to the node as a history event, as they are: not
