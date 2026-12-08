@@ -422,28 +422,55 @@ struct EventRootsRoot
    PSIO_REFLECT(EventRootsRoot, data)
 };
 
+// The merkle service, as a caller sees it: a service emits a merkle event
+// with `emit` (thread 0; a key of its own; the event's bytes; the days its
+// proof is kept).
+struct MerkleService
+{
+   static constexpr auto service = AccountNumber{"merkle"};
+   std::uint32_t         emit(std::uint8_t      thread,
+                              std::vector<char> key,
+                              std::vector<char> value,
+                              std::uint16_t     days);
+};
+PSIO_REFLECT(MerkleService, method(emit, thread, key, value, days))
+
+// What a merkle event is under its block's event root: who emitted it, its
+// key and its bytes.
+struct MerkleLeaf
+{
+   AccountNumber     emitter;
+   std::vector<char> key;
+   std::vector<char> value;
+   PSIO_REFLECT(MerkleLeaf, emitter, key, value)
+};
+
 TEST_CASE("the event root of a block with merkle events")
 {
-   DefaultTestChain t;
+   // A chain with the merkle service: an event is emitted through it.
+   // (The default set has it already where a package of the set depends
+   // on it; naming it makes this test's need plain.)
+   auto packages = DefaultTestChain::defaultPackages();
+   packages.push_back("Merkle");
+   DefaultTestChain t{packages};
 
    auto alice = t.addAccount("alice");
    t.finishBlock();
    auto before = headNum(t);
 
-   // Two merkle events in one block. (A service emits one with
-   // `emit().merkle()`, which is this call to the events service.)
+   // Two merkle events in one block.
    t.setAutoBlockStart(false);
    t.startBlock();
+   const std::vector<char> key{'r', 'e', 'l', 'a', 'y'};
    const std::vector<char> first{'o', 'n', 'e'};
    const std::vector<char> second{'t', 'w', 'o'};
-   auto id1 = t.from(alice)
-                  .to<Events>()
-                  .event(EventDb::merkleEvent, MethodNumber{"relay"}, first)
-                  .returnVal();
-   auto id2 = t.from(alice)
-                  .to<Events>()
-                  .event(EventDb::merkleEvent, MethodNumber{"relay"}, second)
-                  .returnVal();
+   CHECK(t.from(alice).to<MerkleService>().emit(0, key, first, 1).returnVal() == 0);
+   CHECK(t.from(alice).to<MerkleService>().emit(0, key, second, 1).returnVal() == 1);
+   // The events service itself takes none from an ordinary account.
+   CHECK(t.from(alice)
+             .to<Events>()
+             .event(EventDb::merkleEvent, MethodNumber{"relay"}, first)
+             .failed("a merkle event is emitted with merkle.emit"));
    t.finishBlock();
    auto blockNum = headNum(t);
    REQUIRE(blockNum == before + 1);
@@ -451,10 +478,11 @@ TEST_CASE("the event root of a block with merkle events")
    t.startBlock();
    t.finishBlock();
 
-   // The root is over the block's merkle events, in order
+   // The root is over the block's merkle events, in order: each a leaf
+   // of (who emitted it, its key, its bytes)
    Merkle merkle;
-   merkle.push(EventRecord{id1, alice, MethodNumber{"relay"}, first});
-   merkle.push(EventRecord{id2, alice, MethodNumber{"relay"}, second});
+   merkle.push(MerkleLeaf{alice, key, first});
+   merkle.push(MerkleLeaf{alice, key, second});
    auto expected = merkle.root();
    REQUIRE(expected != Checksum256{});
 
@@ -467,9 +495,9 @@ TEST_CASE("the event root of a block with merkle events")
 
    REQUIRE(reply.data.block.has_value());
    CHECK(reply.data.block->header.eventMerkleRoot == expected);
-   // This chain has no `merkle` service: the events themselves and their
-   // proofs have nobody to answer for them, and Explorer says so
-   CHECK(!reply.data.merkleServiceInstalled);
+   // This chain has the `merkle` service, which answers for the events
+   // and their proofs, and Explorer says so
+   CHECK(reply.data.merkleServiceInstalled);
 
    const auto& found = reply.data.merkleEventBlocks;
    CHECK(found.scanned.last == blockNum + 1);
