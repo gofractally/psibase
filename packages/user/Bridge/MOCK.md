@@ -77,10 +77,9 @@ Words used: **locked**, **wrapped**, **on its way**, **waiting for you**,
 
 - Opened with the link, the page shows that one transfer whoever is
   signed in; "Receive" then delivers it for its receiver.
-- "Receive" is one press: `relay.deliver`, and out of the deposit into the
-  balance when the signed-in account is the receiver. It is one
-  transaction, except the first time a token arrives on the chain, when
-  the press sends two (the wrapped token gets its number in the first).
+- "Receive" is one press and two transactions on every arrival: the relay
+  app's delivery (`relay.deliver`, with its proof), then out of the
+  deposit into the balance when the signed-in account is the receiver.
   If the second does not go through, the amount is shown under
   "Received, not yet in your balance".
 - The list of transfers waiting for an account is asked of the sending
@@ -105,3 +104,10 @@ Words used: **locked**, **wrapped**, **on its way**, **waiting for you**,
 - Whether the page offers the days, or always uses one number.
 - The terminal view has the same four steps as four screens: `send`,
   `sent`, `waiting`, `receive`.
+
+## Not built
+
+- The check that the receiver exists on the other chain ("found on
+  Chain B"): this chain cannot see the other's accounts.
+- What is locked here beyond the chains this device sent to: the bridge
+  lists no vaults.

@@ -88,45 +88,11 @@ pub fn send_actions(user: AccountNumber, token: u32, units: u64, to_chain: &[u8;
 }
 
 /// TAKE: out of the deposit into the balance, which takes a token only
-/// once its account accepted it (accepting again changes nothing).
+/// once its account accepted it (accepting again changes nothing). Also
+/// the second transaction of every receive of one's own: the first is the
+/// relay app's delivery, which is not this app's to build.
 pub fn take_actions(user: AccountNumber, token: u32, units: u64) -> Vec<Act> {
     vec![accept(token), out_of_deposit(user, token, units)]
-}
-
-/// How a transfer that is ready is received.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Receiving {
-    /// Somebody else's: the delivery alone. It waits in its receiver's deposit.
-    ForAnother,
-    /// The signed-in account's, of a token that is here: ONE transaction,
-    /// the delivery and into the balance.
-    One { token: u32 },
-    /// The signed-in account's, and the first arrival of its token: the
-    /// wrapped token has no number until the delivery made it, and a
-    /// balance takes a token only by its number. TWO transactions: the
-    /// delivery alone, then into the balance.
-    FirstArrival,
-}
-
-/// `mine`: the signed-in account is the receiver. `token`: the token
-/// here, if there is one yet.
-pub fn receiving(mine: bool, token: Option<u32>) -> Receiving {
-    match (mine, token) {
-        (false, _) => Receiving::ForAnother,
-        (true, Some(token)) => Receiving::One { token },
-        (true, None) => Receiving::FirstArrival,
-    }
-}
-
-/// The first (or only) transaction of a receive: what the carrier
-/// answered as ready, then, with `take`, into `(user, token, units)`'s
-/// balance.
-pub fn receive_actions(carried: &[Act], take: Option<(AccountNumber, u32, u64)>) -> Vec<Act> {
-    let mut actions = carried.to_vec();
-    if let Some((user, token, units)) = take {
-        actions.extend(take_actions(user, token, units));
-    }
-    actions
 }
 
 /// What is known of a send before it is signed.

@@ -342,7 +342,7 @@ fn on_its_way_says_how_far_each_transfer_is() {
 #[test]
 fn waiting_for_you_lists_what_can_be_received_and_receive_is_one_press() {
     let rows = vec![waiting(0, state::READY, "10.00", "bob"), waiting(1, state::WAITING, "3.50", "bob"), waiting(2, state::READY, "7.00", "carol")];
-    let received = api::Received { transactions: 1, delivered: true, taken: true, text: "Received: 10.00 wrapped #12 is in your balance.".to_string(), ..Default::default() };
+    let received = api::Received { transactions: 2, delivered: true, taken: true, text: "Received: 10.00 wrapped #12 is in your balance.".to_string(), ..Default::default() };
     let mut played = Played { waiting: rows, received, ..Default::default() }.open();
     let screen = played.key("w").to_string();
     assert!(screen.contains("Waiting for you"), "{screen}");
@@ -371,18 +371,16 @@ fn a_refused_receive_is_shown_in_the_plugins_words() {
 }
 
 #[test]
-fn a_first_arrival_is_one_press_and_what_its_second_step_left_is_taken_into_the_balance() {
-    // The first arrival of a token: the same row, the same key, and
-    // nothing said of steps.
+fn receive_is_one_press_and_what_a_failed_second_transaction_left_is_taken_into_the_balance() {
+    // A token that has no wrapped form here yet: the same row, the same
+    // key, and nothing said of transactions.
     let mut first = waiting(0, state::READY, "10.00", "bob");
-    first.first_arrival = true;
     first.token = 0;
     first.token_name = "wrapped token".to_string();
     let received = api::Received {
         transactions: 1,
         delivered: true,
         taken: false,
-        first_arrival: true,
         problem: "the receiver rejects this token".to_string(),
         text: "Received, not yet in your balance: 10.00 wrapped token. Taking it into your balance was refused: the receiver rejects this token.".to_string(),
         ..Default::default()
@@ -390,7 +388,7 @@ fn a_first_arrival_is_one_press_and_what_its_second_step_left_is_taken_into_the_
     let mut played = Played { waiting: vec![first], received, leaves: Some(deposit()), ..Default::default() }.open();
     let screen = played.key("w").to_string();
     assert!(screen.contains("▸ 10.00 wrapped token from chain bbbbbbbb…   number 0   ready   Enter receive"), "{screen}");
-    assert!(!screen.to_lowercase().contains("first time") && !screen.contains("step"), "a first arrival is not described as anything: {screen}");
+    assert!(!screen.to_lowercase().contains("first") && !screen.contains("step") && !screen.contains("transaction"), "how many transactions a press is is not the person's business: {screen}");
     // One press. Its second transaction was refused: the amount is in the deposit.
     let screen = played.key("Enter").to_string();
     assert_eq!(played.asked(), vec![said("receive", &format!("{}|0", there()))]);

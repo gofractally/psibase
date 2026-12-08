@@ -13,8 +13,8 @@
 //!   transaction this plugin opened. A plugin adds only its own service's
 //!   actions: `open` and `send` are this one's.
 //! - The relay app's plugin, through the broker, by the one carrying
-//!   interface (`api::carrier`): how far a message is, and its delivery
-//!   added to a transaction this plugin opened.
+//!   interface (`api::carrier`): how far a message is, and its delivery,
+//!   which is a transaction of relay's own that relay's plugin submits.
 //!
 //! WHAT IT KEEPS, on this device, for the signed-in account: the
 //! transfers it sent from here (`Sent`), and the transfers it was given a
@@ -30,7 +30,6 @@ pub mod logic;
 mod query;
 
 use api::{carrier, events, state, ApiHandler, Deposit, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, WrappedToken};
-use logic::Receiving;
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, envelope, host, interface, kind, table, Connection, Edge, Error, Notify, Page, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -67,8 +66,7 @@ const NEWEST_SENT: u32 = 10;
 const MAX_ASKED: usize = 32;
 
 // The wallet's plugin's methods this one calls, declared here so that
-// this crate needs only their shapes (tokens-client-api has them, all but
-// the last).
+// this crate needs only their shapes (tokens-client-api has them).
 interface! {
     pub trait Wallet = "tokens" {
         /// By what a person types: "3", "#3" or "psi".
@@ -83,9 +81,8 @@ interface! {
         /// the user's own balance.
         fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
         /// Adds the user's `tokens.accept(token)` to a transaction the
-        /// caller opened. NOT IN THE WALLET'S PLUGIN TODAY: it is what
-        /// this plugin needs of it to take an arrived token into the
-        /// balance of an account that never held it.
+        /// caller opened: what lets an arrived token into the balance of
+        /// an account that never held it.
         fn accept_into(tx: u64, token: u32);
     }
 }
@@ -269,7 +266,6 @@ async fn waiting_of(from_chain: &str, seq: u64) -> Result<(Waiting, Option<carri
             // Not here yet: the message says how the amount is written.
             waiting.token_name = "wrapped token".to_string();
             waiting.amount = decimal(arriving.units, arriving.precision.unwrap_or(0));
-            waiting.first_arrival = carried.state != state::RECEIVED;
         }
     }
     Ok((waiting, Some(carried)))
@@ -477,17 +473,10 @@ impl ApiHandler for Bridge {
         if !waiting.problem.is_empty() {
             return Err(Error::new(waiting.problem));
         }
-        let local = (waiting.token != 0).then_some(waiting.token);
-        let how = logic::receiving(waiting.mine, local);
-        // The first (or only) transaction: the carrier's delivery, which
-        // the carrier adds, and with it, where the token is here already
-        // and the transfer is the user's, into the balance.
-        let tx = host::open_transaction().await?;
-        the_carrier().carry(tx.handle(), waiting.from_chain.clone(), seq).await?;
-        if let Receiving::One { token } = how {
-            into_balance(&tx, token, waiting.units).await?;
-        }
-        tx.submit().await.map_err(plain)?;
+        // 1: the delivery. It is relay's own transaction, with its
+        // proof, and relay's plugin submits it.
+        // (It is signed by the user, who takes the time they take.)
+        carrier::api::Proxy(Remote::new(carrier::SERVICE).timeout(0)).carry(waiting.from_chain.clone(), seq).await.map_err(plain)?;
         Table::<Given>::new().erase(&given).await?;
         emit().transfers_changed();
         let mut received = Received {
@@ -499,39 +488,34 @@ impl ApiHandler for Bridge {
             ..Received::default()
         };
         let (amount, name, receiver) = (&waiting.amount, &waiting.token_name, &waiting.receiver);
-        match how {
-            Receiving::ForAnother => {
-                received.text = format!("Delivered: {amount} {name} is waiting for {receiver}, who takes it into their balance.");
-            }
-            Receiving::One { .. } => {
+        if !waiting.mine {
+            received.text = format!("Delivered: {amount} {name} is waiting for {receiver}, who takes it into their balance.");
+            return Ok(received);
+        }
+        // 2: out of the deposit into the balance. A wrapped token that
+        // was not here has its number now: the delivery made it.
+        let second = async {
+            let token = match waiting.token {
+                0 => query::wrapped(&waiting.home_chain, waiting.home_token).await?.ok_or_else(|| Error::new("the wrapped token the delivery made is not shown yet"))?,
+                token => token,
+            };
+            let tx = host::open_transaction().await?;
+            into_balance(&tx, token, waiting.units).await?;
+            tx.submit().await.map_err(plain)?;
+            Ok::<u32, Error>(token)
+        };
+        match second.await {
+            Ok(token) => {
+                received.transactions = 2;
                 received.taken = true;
+                received.token = token;
                 received.text = format!("Received: {amount} {name} is in your balance.");
             }
-            Receiving::FirstArrival => {
-                // The delivery made the wrapped token: now it has a
-                // number, and the second transaction names it.
-                received.first_arrival = true;
-                let second = async {
-                    let Some(token) = query::wrapped(&waiting.home_chain, waiting.home_token).await? else {
-                        return Err(Error::new("the wrapped token the delivery made is not shown yet"));
-                    };
-                    let tx = host::open_transaction().await?;
-                    into_balance(&tx, token, waiting.units).await?;
-                    tx.submit().await.map_err(plain)?;
-                    Ok(token)
-                };
-                match second.await {
-                    Ok(token) => {
-                        received.transactions = 2;
-                        received.taken = true;
-                        received.token = token;
-                        received.text = format!("Received: {amount} {name} is in your balance.");
-                    }
-                    Err(error) => {
-                        received.problem = error.text().to_string();
-                        received.text = format!("Received, not yet in your balance: {amount} {name}. Taking it into your balance was refused: {}.", error.text());
-                    }
-                }
+            Err(error) => {
+                received.problem = error.text().to_string();
+                received.text = format!("Received, not yet in your balance: {amount} {name}. Taking it into your balance was refused: {}.", error.text());
+                // The views read again: it is in the deposit now.
+                emit().transfers_changed();
             }
         }
         Ok(received)

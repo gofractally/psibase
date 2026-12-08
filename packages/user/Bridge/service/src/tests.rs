@@ -745,9 +745,10 @@ fn push(chain: &Chain, user: AccountNumber, actions: &[plugin::Act]) -> Result<(
 }
 
 impl Net {
-    /// THE CARRIER'S "READY" ANSWER for message `seq` from `from` to
-    /// `to`, as `carrier` would carry it: the stand-in relay's `deliver`
-    /// in place of `relay.deliver` with its proof.
+    /// RELAY'S OWN TRANSACTION for message `seq` from `from` to `to`,
+    /// which the relay app's plugin submits when the bridge's plugin asks
+    /// it to carry (`carrier.carry`), signed by `carrier`: the stand-in
+    /// relay's `deliver` in place of `relay.deliver` with its proof.
     fn ready(&self, from: usize, seq: u64, to: usize, carrier: AccountNumber) -> Vec<plugin::Act> {
         let msg = &self.sent(from, to)[seq as usize];
         let action = Relay::pack_from(carrier).deliver(ch(to, from, 0), msg.from, msg.to, msg.seq, msg.from_service, BRIDGE, msg.payload.clone());
@@ -856,7 +857,7 @@ fn plugin_sends_a_never_opened_home_token_in_one_transaction(chain: psibase::Cha
 }
 
 #[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
-fn plugin_receives_a_first_arrival_in_two_transactions_and_a_later_one_in_one(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn plugin_receives_every_arrival_in_two_transactions_the_delivery_and_the_take(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let mut net = Net::new(chain, 2, true)?;
     let t = net.new_token(A, bridge_core::WRAPPED_FLAGS);
     net.tokens[A].push(t);
@@ -868,41 +869,41 @@ fn plugin_receives_a_first_arrival_in_two_transactions_and_a_later_one_in_one(ch
     let arriving = plugin::arriving(&msg.from_service.to_string(), &msg.payload, &id(A), &id(B)).unwrap();
     assert_eq!((arriving.wrapped, arriving.home_chain, arriving.home_token, arriving.units, arriving.receiver, arriving.precision), (true, id(A), t, 1000, bob().value, Some(2)));
 
-    // THE FIRST ARRIVAL: the wrapped token is not here, so bob's receive is two transactions.
+    // THE TOKEN IS NOT HERE YET: its number is read after the delivery.
     assert_eq!(net.wrapped(B, A, t), None);
-    assert_eq!(plugin::receiving(true, net.wrapped(B, A, t)), plugin::Receiving::FirstArrival);
-    // 1: the delivery alone.
-    push(&net.chains[B], bob(), &plugin::receive_actions(&net.ready(A, 0, B, bob()), None)).unwrap();
+    // 1: relay's own transaction, the delivery alone.
+    push(&net.chains[B], bob(), &net.ready(A, 0, B, bob())).unwrap();
     net.check();
     let wt = net.wrapped(B, A, t).expect("the delivery made the wrapped token");
     assert_eq!((net.in_deposit(B, bob(), wt), net.balance(B, bob(), wt)), (1000, 0));
     assert_eq!(net.deposit_query(B, bob(), wt), 1000);
     assert_eq!(net.quantities(A, t, B), (1000, 1000, 0, 0));
-    // 2: accept the token, now that it has a number, and into the balance.
+    // 2: the take. Accept the token, now that it has a number, and into the balance.
     push(&net.chains[B], bob(), &plugin::take_actions(bob(), wt, arriving.units)).unwrap();
     net.check();
     assert_eq!((net.in_deposit(B, bob(), wt), net.balance(B, bob(), wt)), (0, 1000));
 
-    // A LATER ARRIVAL: one transaction, the delivery and into the balance.
+    // A LATER ARRIVAL: the same two transactions.
     net.plugin_send(A, alice(), t, 50, B, bob()).unwrap();
     net.check();
-    assert_eq!(plugin::receiving(true, net.wrapped(B, A, t)), plugin::Receiving::One { token: wt });
-    let one = plugin::receive_actions(&net.ready(A, 1, B, bob()), Some((bob(), wt, 50)));
-    assert_eq!(one.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>(), ["relay.deliver", "tokens.accept", "tokens.transfer"]);
-    push(&net.chains[B], bob(), &one).unwrap();
+    assert_eq!(net.wrapped(B, A, t), Some(wt));
+    push(&net.chains[B], bob(), &net.ready(A, 1, B, bob())).unwrap();
+    net.check();
+    assert_eq!((net.in_deposit(B, bob(), wt), net.balance(B, bob(), wt)), (50, 1000));
+    push(&net.chains[B], bob(), &plugin::take_actions(bob(), wt, 50)).unwrap();
     net.check();
     assert_eq!((net.in_deposit(B, bob(), wt), net.balance(B, bob(), wt)), (0, 1050));
     assert_eq!(net.quantities(A, t, B), (1050, 1050, 0, 0));
 
-    // Had the first arrival been tried as ONE transaction, naming a token
-    // that is not there yet, all of it would have failed, the delivery too.
-    let u = net.new_token(A, bridge_core::WRAPPED_FLAGS);
-    net.tokens[A].push(u);
-    net.plugin_send(A, alice(), u, 70, B, bob()).unwrap();
-    let guess = wt + 1000;
-    assert!(push(&net.chains[B], bob(), &plugin::receive_actions(&net.ready(A, 2, B, bob()), Some((bob(), guess, 70)))).is_err());
-    assert_eq!(net.wrapped(B, A, u), None, "nothing was delivered");
+    // A delivery made twice (the plugin's, after somebody else's) is skipped, and the take is the same.
+    net.plugin_send(A, alice(), t, 7, B, bob()).unwrap();
+    push(&net.chains[B], mallory(), &net.ready(A, 2, B, mallory())).unwrap();
+    push(&net.chains[B], bob(), &net.ready(A, 2, B, bob())).unwrap();
     net.check();
+    assert_eq!(net.in_deposit(B, bob(), wt), 7);
+    push(&net.chains[B], bob(), &plugin::take_actions(bob(), wt, 7)).unwrap();
+    net.check();
+    assert_eq!(net.balance(B, bob(), wt), 1057);
     Ok(())
 }
 
@@ -912,7 +913,7 @@ fn plugin_sends_a_wrapped_token_back_and_its_owner_receives_it_at_home(chain: ps
     let t = net.new_token(A, bridge_core::WRAPPED_FLAGS);
     net.tokens[A].push(t);
     net.plugin_send(A, alice(), t, 1000, B, bob()).unwrap();
-    push(&net.chains[B], bob(), &plugin::receive_actions(&net.ready(A, 0, B, bob()), None)).unwrap();
+    push(&net.chains[B], bob(), &net.ready(A, 0, B, bob())).unwrap();
     let wt = net.wrapped(B, A, t).unwrap();
     push(&net.chains[B], bob(), &plugin::take_actions(bob(), wt, 1000)).unwrap();
     net.check();
@@ -929,12 +930,15 @@ fn plugin_sends_a_wrapped_token_back_and_its_owner_receives_it_at_home(chain: ps
     assert_eq!(net.balance(B, bob(), wt), 600);
     assert_eq!(net.quantities(A, t, B), (1000, 600, 0, 400));
 
-    // At home the token is alice's own chain's: one transaction, whenever.
+    // At home the token is alice's own chain's.
     let msg = net.sent(B, A)[0].clone();
     let arriving = plugin::arriving(&msg.from_service.to_string(), &msg.payload, &id(B), &id(A)).unwrap();
     assert_eq!((arriving.wrapped, arriving.home_token, arriving.units, arriving.receiver), (false, t, 400, alice().value));
-    assert_eq!(plugin::receiving(true, Some(arriving.home_token)), plugin::Receiving::One { token: t });
-    push(&net.chains[A], alice(), &plugin::receive_actions(&net.ready(B, 0, A, alice()), Some((alice(), t, 400)))).unwrap();
+    // Two transactions here too: relay's delivery, then the take of the home token.
+    push(&net.chains[A], alice(), &net.ready(B, 0, A, alice())).unwrap();
+    net.check();
+    assert_eq!((net.in_deposit(A, alice(), t), net.quantities(A, t, B)), (400, (600, 600, 0, 0)));
+    push(&net.chains[A], alice(), &plugin::take_actions(alice(), arriving.home_token, arriving.units)).unwrap();
     net.check();
     assert_eq!(net.balance(A, alice(), t), 99_400);
     assert_eq!(net.quantities(A, t, B), (600, 600, 0, 0));
@@ -950,9 +954,8 @@ fn plugin_takes_what_somebody_else_delivered_into_the_balance(chain: psibase::Ch
     net.plugin_send(A, alice(), t, 25, B, bob()).unwrap();
     net.check();
     // Mallory carries both: she is not the receiver, so the delivery alone.
-    assert_eq!(plugin::receiving(false, None), plugin::Receiving::ForAnother);
     for seq in [0, 1] {
-        push(&net.chains[B], mallory(), &plugin::receive_actions(&net.ready(A, seq, B, mallory()), None)).unwrap();
+        push(&net.chains[B], mallory(), &net.ready(A, seq, B, mallory())).unwrap();
         net.check();
     }
     let wt = net.wrapped(B, A, t).unwrap();
@@ -968,7 +971,7 @@ fn plugin_takes_what_somebody_else_delivered_into_the_balance(chain: psibase::Ch
     assert!(push(&net.chains[B], bob(), &plugin::take_actions(bob(), wt, 1)).is_err());
     // Nobody takes out of somebody else's deposit with these actions.
     net.plugin_send(A, alice(), t, 10, B, bob()).unwrap();
-    push(&net.chains[B], mallory(), &plugin::receive_actions(&net.ready(A, 2, B, mallory()), None)).unwrap();
+    push(&net.chains[B], mallory(), &net.ready(A, 2, B, mallory())).unwrap();
     assert!(push(&net.chains[B], mallory(), &plugin::take_actions(mallory(), wt, 10)).is_err());
     assert_eq!(net.in_deposit(B, bob(), wt), 10);
     net.check();

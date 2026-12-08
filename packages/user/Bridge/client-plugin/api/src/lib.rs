@@ -67,25 +67,6 @@ pub mod carrier {
     /// The app whose plugin answers.
     pub const SERVICE: &str = "relay";
 
-    /// An action of the receiving transaction: the carrier's own
-    /// (`relay.checkpoint`, `relay.deliver`).
-    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-    pub struct CarriedAction {
-        pub service: String,
-        pub method: String,
-        /// The packed arguments.
-        pub data: Vec<u8>,
-    }
-
-    /// A claim the receiving transaction carries, with its proof: checked
-    /// by `verify_service` before any action runs.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-    pub struct CarriedEvidence {
-        pub verify_service: String,
-        pub claim: Vec<u8>,
-        pub proof: Vec<u8>,
-    }
-
     /// The carrier's answer about one message.
     #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
     pub struct Carried {
@@ -100,10 +81,6 @@ pub mod carrier {
         /// The message's payload, as the sending chain has it. Empty with
         /// `NOT_SENT`.
         pub payload: Vec<u8>,
-        /// `READY`: what the receiving transaction begins with, in order.
-        pub actions: Vec<CarriedAction>,
-        /// `READY`: the claims those actions need, with their proofs.
-        pub evidence: Vec<CarriedEvidence>,
     }
 
     interface! {
@@ -111,18 +88,17 @@ pub mod carrier {
             /// Message number `seq` from `from_chain` to `to_chain`
             /// (chain ids in hex; one of the two is the chain the caller
             /// is on): not sent, waiting for its block to be final, ready
-            /// to be received (with the actions and the evidence of the
-            /// receiving transaction), or received already.
+            /// to be received, or received already.
             fn carried(from_chain: String, to_chain: String, seq: u64) -> Carried;
-            /// Adds, to the transaction `tx` the calling plugin opened ON
-            /// THE RECEIVING CHAIN, what `carried` answered as `READY`
-            /// for message `seq` from `from_chain`: the carrier's own
-            /// actions, in order, before anything the caller adds after.
-            /// (A plugin adds only its own service's actions to a
-            /// transaction, so the caller cannot add them itself.) It
-            /// submits nothing. Fails, in words, if the message is not
-            /// ready.
-            fn carry(tx: u64, from_chain: String, seq: u64);
+            /// Relay's plugin submits ITS OWN transaction on the receiving
+            /// chain (the chain the caller is on) that delivers message
+            /// `seq` from `from_chain`, with its claims and proofs, for
+            /// the signed-in account, and answers when it is applied.
+            /// (Evidence rides only in a transaction of one plugin's own
+            /// service alone: the delivery cannot share one with anything
+            /// of another app's.) Fails, in words, if the message is not
+            /// ready. A message already delivered is not an error.
+            fn carry(from_chain: String, seq: u64);
         }
     }
 }
@@ -184,7 +160,8 @@ pub struct Waiting {
     /// it cannot (a message that is not the bridge's). Empty otherwise.
     pub problem: String,
     /// The token here: a wrapped token, or a token of this chain coming
-    /// home. 0: its wrapped token does not exist here yet.
+    /// home. 0: its wrapped token does not exist here yet (the delivery
+    /// makes it).
     pub token: u32,
     pub token_name: String,
     /// The token where it was created.
@@ -198,9 +175,6 @@ pub struct Waiting {
     pub receiver: String,
     /// The signed-in account is the receiver.
     pub mine: bool,
-    /// Its token has never arrived here: `receive` sends two
-    /// transactions for it (bridge.md BR-O9). Nothing a person is told.
-    pub first_arrival: bool,
     /// The user was given this transfer (`add_link`): it is in `waiting`.
     pub kept: bool,
 }
@@ -208,14 +182,14 @@ pub struct Waiting {
 /// What became of `receive`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Received {
-    /// How many transactions were applied: 0 (it was received already),
-    /// 1, or 2 (the first arrival of a token).
+    /// How many transactions were applied: 0 (it was received already);
+    /// 1 (delivered for somebody else, or delivered and not taken into
+    /// the balance: `problem`); 2 (delivered and taken).
     pub transactions: u32,
     /// The transfer is delivered on this chain (now, or before).
     pub delivered: bool,
     /// It was taken into the signed-in account's balance.
     pub taken: bool,
-    pub first_arrival: bool,
     pub token: u32,
     pub amount: String,
     pub receiver: String,
@@ -309,14 +283,14 @@ interface! {
         /// it. (Which transfers wait for an account is not something this
         /// chain knows: bridge.md BR-O4.)
         fn waiting(page: Page) -> Connection<Waiting>;
-        /// Receives a transfer that is ready: the carrier's delivery and,
-        /// when the signed-in account is the receiver, out of its deposit
-        /// into its balance, in ONE transaction. THE FIRST ARRIVAL of a
-        /// token here takes two: the delivery, which makes the wrapped
-        /// token, and then into the balance: both on this one call,
-        /// with no further question of the plugin's. If the second is
-        /// refused after the first was applied, the amount is in the
-        /// deposit: the answer says so (`problem`), and `take` finishes it.
+        /// Receives a transfer that is ready. ONE press, two
+        /// transactions: the relay app's delivery, which its own plugin
+        /// submits, and then, when the signed-in account is the receiver,
+        /// out of its deposit into its balance. Both on this one call,
+        /// with no further question of the plugin's. If the second is not
+        /// applied after the first was, the amount is in the deposit: the
+        /// answer says so (`problem`), and `take` finishes it. For
+        /// somebody else's transfer: the delivery alone.
         fn receive(from_chain: String, seq: u64) -> Received;
         /// What the bridge holds for the user: of every wrapped token
         /// here and of every token the user sent from this device.

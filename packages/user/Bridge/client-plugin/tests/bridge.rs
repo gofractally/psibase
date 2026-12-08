@@ -6,7 +6,7 @@
 //! records every transaction the plugin had signed.
 
 use bridge_client_plugin::__dispatcher as plugin;
-use bridge_client_plugin::api::carrier::{Carried, CarriedAction};
+use bridge_client_plugin::api::carrier::Carried;
 use bridge_client_plugin::api::{state, Deposit, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting};
 use bridge_client_plugin::logic::{self, Act};
 use bridge_core::payload::{self, BridgePayload, Lock, Return, TokenRef};
@@ -56,25 +56,14 @@ fn ret(home: u8, home_token: u32, amount: u64, receiver: &str) -> Vec<u8> {
     payload::pack(&BridgePayload::Return(Return { token: TokenRef { home: [home; 32], token: home_token }, amount, receiver: account(receiver).value })).unwrap()
 }
 
-/// What a carrier answers as ready: one action of the relay's, standing
-/// for `relay.deliver` with its proof (nothing here reads its bytes).
-fn deliver(seq: u64) -> CarriedAction {
-    CarriedAction { service: "relay".to_string(), method: "deliver".to_string(), data: vec![0xde, seq as u8] }
+/// Relay's own transaction, as the played carrier submits it: one action
+/// standing for `relay.deliver` with its proof (nothing reads its bytes).
+fn deliver(seq: u64) -> Vec<Act> {
+    vec![Act { service: "relay".to_string(), method: "deliver".to_string(), data: vec![0xde, seq as u8] }]
 }
 
-fn carried(state: &str, bytes: Vec<u8>, seq: u64) -> Carried {
-    Carried {
-        state: state.to_string(),
-        ready_at_block: if state == state::WAITING { 4242 } else { 0 },
-        from_service: "bridge".to_string(),
-        payload: bytes,
-        actions: if state == state::READY { vec![deliver(seq)] } else { Vec::new() },
-        evidence: Vec::new(),
-    }
-}
-
-fn act(action: &CarriedAction) -> Act {
-    Act { service: action.service.clone(), method: action.method.clone(), data: action.data.clone() }
+fn carried(state: &str, bytes: Vec<u8>) -> Carried {
+    Carried { state: state.to_string(), ready_at_block: if state == state::WAITING { 4242 } else { 0 }, from_service: "bridge".to_string(), payload: bytes }
 }
 
 struct Host {
@@ -82,8 +71,6 @@ struct Host {
     user: String,
     // ---- the wallet ----
     tokens: Vec<TokenInfo>,
-    /// Whether the wallet's plugin has `accept_into`.
-    wallet_accepts: bool,
     // ---- the bridge's query service ----
     /// (home chain, home token, the wrapped token here).
     wrapped: Vec<(String, u32, u32)>,
@@ -98,6 +85,8 @@ struct Host {
     /// What a delivery puts into the user's deposit when it is applied.
     delivery_deposits: Option<(u32, u64)>,
     // ---- the carrier ----
+    /// What `carry` fails with, whatever `carried` said.
+    carry_refuses: Option<String>,
     /// (from chain, to chain, seq) -> its answer, or why it cannot be asked.
     carrier: BTreeMap<(String, String, u64), Result<Carried, String>>,
     // ---- transactions ----
@@ -122,7 +111,6 @@ impl Host {
             store: Store::default(),
             user: user.to_string(),
             tokens: vec![token(7, "cfe", true, true), token(8, "tea", true, true), token(9, "", false, true), token(10, "cnc", true, false), token(12, "", true, true)],
-            wallet_accepts: true,
             wrapped: Vec::new(),
             opened: Vec::new(),
             endorsed: vec![there(), third()],
@@ -132,6 +120,7 @@ impl Host {
             delivery_wraps: None,
             delivery_deposits: None,
             carrier: BTreeMap::new(),
+            carry_refuses: None,
             open: BTreeMap::new(),
             applied: Vec::new(),
             refusals: Vec::new(),
@@ -243,7 +232,7 @@ impl Host {
                 self.open.get_mut(&a.tx).expect("an open transaction").push(Act { service: "tokens".to_string(), method: action.method.to_string(), data: action.rawData });
                 (OK, Vec::new())
             }
-            "accept_into" if self.wallet_accepts => {
+            "accept_into" => {
                 let a: w::accept_into = psio::from_pssz(&envelope.body).unwrap();
                 let action = Tokens::pack().accept(a.token);
                 self.open.get_mut(&a.tx).expect("an open transaction").push(Act { service: "tokens".to_string(), method: action.method.to_string(), data: action.rawData });
@@ -266,14 +255,23 @@ impl Host {
                 }
             }
             "carry" => {
+                // RELAY'S OWN TRANSACTION, which its plugin submits itself.
                 let a: c::carry = psio::from_pssz(&envelope.body).unwrap();
+                if let Some(why) = &self.carry_refuses {
+                    return (ERROR, psio::to_pssz(why));
+                }
                 match self.carrier.get(&(a.from_chain, here(), a.seq)) {
                     Some(Ok(answer)) if answer.state == state::READY => {
-                        let actions: Vec<Act> = answer.actions.iter().map(act).collect();
-                        self.open.get_mut(&a.tx).expect("an open transaction").extend(actions);
-                        (OK, Vec::new())
+                        self.next += 1;
+                        self.open.insert(self.next, deliver(a.seq));
+                        match self.submit(self.next) {
+                            (OK, _) => (OK, Vec::new()),
+                            refused => refused,
+                        }
                     }
-                    _ => (ERROR, psio::to_pssz(&"that message is not ready".to_string())),
+                    // A message already delivered is not an error.
+                    Some(Ok(answer)) if answer.state == state::RECEIVED => (OK, Vec::new()),
+                    _ => (ERROR, psio::to_pssz(&"that message cannot be proven yet: its block is not final".to_string())),
                 }
             }
             other => panic!("the plugin asked the carrier for {other}"),
@@ -456,7 +454,7 @@ fn a_token_never_sent_before_is_opened_deposited_and_sent_in_one_transaction() {
     assert_eq!(host.events, ["transfers_changed"]);
 
     // It is kept on this device, and shown with what the carrier says.
-    host.says(&here(), &there(), 0, carried(state::WAITING, lock(0xaa, 7, 1000, "bob"), 0));
+    host.says(&here(), &there(), 0, carried(state::WAITING, lock(0xaa, 7, 1000, "bob")));
     let sent = host.sent();
     assert_eq!(sent.len(), 1);
     let row = &sent[0];
@@ -560,7 +558,7 @@ fn commands_are_the_apps_own_views_and_need_somebody_signed_in() {
     assert_eq!(host.view("send", body), Err("not-signed-in: sign in first".to_string()));
     assert_eq!(host.view("receive", psio::to_pssz(&(there(), 0u64))), Err("not-signed-in: sign in first".to_string()));
     // A transfer named by a link is shown whoever is signed in, or nobody.
-    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob"), 0));
+    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob")));
     let shown = host.transfer(&there(), 0);
     assert_eq!((shown.state.as_str(), shown.receiver.as_str(), shown.mine), (state::READY, "bob", false));
 }
@@ -575,12 +573,12 @@ fn status_says_each_of_the_carriers_answers() {
 
     // Nothing known of it there yet: the carrier answers "not sent".
     assert_eq!(host.status(&there(), 0).unwrap().state, state::NOT_SENT);
-    host.carrier.insert(key.clone(), Ok(carried(state::WAITING, lock(0xaa, 7, 1000, "bob"), 0)));
+    host.carrier.insert(key.clone(), Ok(carried(state::WAITING, lock(0xaa, 7, 1000, "bob"))));
     let waiting = host.status(&there(), 0).unwrap();
     assert_eq!((waiting.state.as_str(), waiting.ready_at_block), (state::WAITING, 4242));
-    host.carrier.insert(key.clone(), Ok(carried(state::READY, lock(0xaa, 7, 1000, "bob"), 0)));
+    host.carrier.insert(key.clone(), Ok(carried(state::READY, lock(0xaa, 7, 1000, "bob"))));
     assert_eq!(host.status(&there(), 0).unwrap().state, state::READY);
-    host.carrier.insert(key.clone(), Ok(carried(state::RECEIVED, lock(0xaa, 7, 1000, "bob"), 0)));
+    host.carrier.insert(key.clone(), Ok(carried(state::RECEIVED, lock(0xaa, 7, 1000, "bob"))));
     assert_eq!(host.status(&there(), 0).unwrap().state, state::RECEIVED);
     // The relay app cannot be asked: the transfer is still shown, with its link.
     host.carrier.insert(key, Err("no such app: relay".to_string()));
@@ -599,23 +597,23 @@ fn a_transfer_named_by_a_link_is_shown_as_far_as_the_carrier_knows_it() {
     // Not sent.
     let none = host.transfer(&there(), 9);
     assert_eq!((none.state.as_str(), none.amount.as_str(), none.receiver.as_str()), (state::NOT_SENT, "", ""));
-    // Waiting for its block to be final: the first arrival of that token here.
-    host.says(&there(), &here(), 0, carried(state::WAITING, lock(0xbb, 3, 1000, "bob"), 0));
+    // Waiting for its block to be final: of a token that has no wrapped form here yet.
+    host.says(&there(), &here(), 0, carried(state::WAITING, lock(0xbb, 3, 1000, "bob")));
     let waiting = host.transfer(&there(), 0);
     assert_eq!((waiting.state.as_str(), waiting.ready_at_block), (state::WAITING, 4242));
     assert_eq!((waiting.token, waiting.token_name.as_str(), waiting.amount.as_str(), waiting.units), (0, "wrapped token", "10.00", 1000));
-    assert_eq!((waiting.home_chain.clone(), waiting.home_token, waiting.wrapped, waiting.mine, waiting.first_arrival), (there(), 3, true, true, true));
+    assert_eq!((waiting.home_chain.clone(), waiting.home_token, waiting.wrapped, waiting.mine), (there(), 3, true, true));
     // Ready, of a token that is here already.
     host.wrapped.push((there(), 3, 12));
-    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob"), 0));
+    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob")));
     let ready = host.transfer(&there(), 0);
-    assert_eq!((ready.state.as_str(), ready.token, ready.token_name.as_str(), ready.first_arrival), (state::READY, 12, "wrapped #12", false));
+    assert_eq!((ready.state.as_str(), ready.token, ready.token_name.as_str()), (state::READY, 12, "wrapped #12"));
     // A token of this chain coming home, for somebody else.
-    host.says(&there(), &here(), 1, carried(state::READY, ret(0xaa, 7, 400, "alice"), 1));
+    host.says(&there(), &here(), 1, carried(state::READY, ret(0xaa, 7, 400, "alice")));
     let home = host.transfer(&there(), 1);
     assert_eq!((home.token, home.token_name.as_str(), home.amount.as_str(), home.wrapped, home.receiver.as_str(), home.mine), (7, "CFE", "4.00", false, "alice", false));
     // Received already.
-    host.says(&there(), &here(), 0, carried(state::RECEIVED, lock(0xbb, 3, 1000, "bob"), 0));
+    host.says(&there(), &here(), 0, carried(state::RECEIVED, lock(0xbb, 3, 1000, "bob")));
     assert_eq!(host.transfer(&there(), 0).state, state::RECEIVED);
     // The relay app cannot be asked.
     host.carrier.insert((there(), here(), 2), Err("no such app: relay".to_string()));
@@ -627,15 +625,15 @@ fn a_transfer_named_by_a_link_is_shown_as_far_as_the_carrier_knows_it() {
 #[test]
 fn a_message_the_bridge_would_refuse_is_shown_with_why_and_is_not_received() {
     let mut host = Host::start_as("bob");
-    let mut other = carried(state::READY, lock(0xbb, 3, 1000, "bob"), 0);
+    let mut other = carried(state::READY, lock(0xbb, 3, 1000, "bob"));
     other.from_service = "mallory".to_string();
     let cases = [
         (other, "a message is accepted only from the bridge of the sending chain"),
-        (carried(state::READY, vec![7, 7, 7], 0), "this is not a bridge message"),
+        (carried(state::READY, vec![7, 7, 7]), "this is not a bridge message"),
         // A token of a third chain, said to arrive from `there`.
-        (carried(state::READY, lock(0xcc, 3, 1000, "bob"), 0), "a token arrives only from its home chain"),
+        (carried(state::READY, lock(0xcc, 3, 1000, "bob")), "a token arrives only from its home chain"),
         // A token of a third chain, said to come home here.
-        (carried(state::READY, ret(0xcc, 3, 1000, "bob"), 0), "a wrapped token returns only to its home chain, and this is not it"),
+        (carried(state::READY, ret(0xcc, 3, 1000, "bob")), "a wrapped token returns only to its home chain, and this is not it"),
     ];
     for (answer, words) in cases {
         host.says(&there(), &here(), 0, answer);
@@ -649,8 +647,8 @@ fn a_message_the_bridge_would_refuse_is_shown_with_why_and_is_not_received() {
 fn the_transfers_a_user_was_given_are_kept_until_received_or_forgotten() {
     let mut host = Host::start_as("bob");
     host.wrapped.push((there(), 3, 12));
-    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob"), 0));
-    host.says(&there(), &here(), 1, carried(state::WAITING, lock(0xbb, 3, 350, "bob"), 1));
+    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob")));
+    host.says(&there(), &here(), 1, carried(state::WAITING, lock(0xbb, 3, 350, "bob")));
     assert!(host.waiting().is_empty());
     assert!(host.add_link(&there(), 0).unwrap().kept);
     host.add_link(&there(), 1).unwrap();
@@ -673,9 +671,9 @@ fn the_transfers_a_user_was_given_are_kept_until_received_or_forgotten() {
 fn receive_refuses_what_is_not_ready_in_plain_words() {
     let mut host = Host::start_as("bob");
     assert_eq!(host.receive(&there(), 0), Err("chain bbbbbbbb… has sent no transfer number 0 to this chain".to_string()));
-    host.says(&there(), &here(), 0, carried(state::WAITING, lock(0xbb, 3, 1000, "bob"), 0));
+    host.says(&there(), &here(), 0, carried(state::WAITING, lock(0xbb, 3, 1000, "bob")));
     assert_eq!(host.receive(&there(), 0), Err("this transfer is waiting for its block to be final on chain bbbbbbbb…: it can be received from block 4242 there".to_string()));
-    let mut unknown_block = carried(state::WAITING, lock(0xbb, 3, 1000, "bob"), 0);
+    let mut unknown_block = carried(state::WAITING, lock(0xbb, 3, 1000, "bob"));
     unknown_block.ready_at_block = 0;
     host.says(&there(), &here(), 0, unknown_block);
     assert_eq!(host.receive(&there(), 0), Err("this transfer is waiting for its block to be final on chain bbbbbbbb…: it cannot be received yet".to_string()));
@@ -683,89 +681,88 @@ fn receive_refuses_what_is_not_ready_in_plain_words() {
     assert_eq!(host.receive(&there(), 0), Err("whether this transfer can be received is asked of the relay app, which could not be asked: no such app: relay".to_string()));
     assert_eq!(host.receive(&here(), 0), Err("that is this chain: a transfer arrives from another chain".to_string()));
     assert!(host.applied.is_empty() && host.open.is_empty());
-
-    // Received already: nothing is signed, and it is said.
-    host.says(&there(), &here(), 0, carried(state::RECEIVED, lock(0xbb, 3, 1000, "bob"), 0));
-    let done = host.receive(&there(), 0).unwrap();
-    assert_eq!((done.transactions, done.delivered, done.taken), (0, true, false));
-    assert_eq!(done.text, "This transfer was received already. What arrived for you and is not yet in your balance can be taken into it.");
-    assert!(host.applied.is_empty());
 }
 
 #[test]
-fn a_later_arrival_is_one_transaction_the_delivery_and_into_the_balance() {
+fn a_transfer_received_already_is_said_and_nothing_is_signed() {
     let mut host = Host::start_as("bob");
     host.wrapped.push((there(), 3, 12));
-    host.says(&there(), &here(), 4, carried(state::READY, lock(0xbb, 3, 1000, "bob"), 4));
+    host.says(&there(), &here(), 0, carried(state::RECEIVED, lock(0xbb, 3, 1000, "bob")));
+    host.says(&there(), &here(), 1, carried(state::RECEIVED, lock(0xbb, 3, 1000, "carol")));
+    let done = host.receive(&there(), 0).unwrap();
+    assert_eq!((done.transactions, done.delivered, done.taken), (0, true, false));
+    assert_eq!(done.text, "This transfer was received already. What arrived for you and is not yet in your balance can be taken into it.");
+    assert_eq!(host.receive(&there(), 1).unwrap().text, "This transfer was received already.");
+    assert!(host.applied.is_empty() && host.open.is_empty());
+}
+
+#[test]
+fn receiving_ones_own_is_two_transactions_the_relays_delivery_and_into_the_balance() {
+    let mut host = Host::start_as("bob");
+    host.wrapped.push((there(), 3, 12));
+    host.says(&there(), &here(), 4, carried(state::READY, lock(0xbb, 3, 1000, "bob")));
     let received = host.receive(&there(), 4).unwrap();
-    let expected = logic::receive_actions(&[act(&deliver(4))], Some((account("bob"), 12, 1000)));
-    assert_eq!(expected.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>(), ["relay.deliver", "tokens.accept", "tokens.transfer"]);
-    assert_eq!(host.applied, vec![expected]);
-    assert_eq!((received.transactions, received.delivered, received.taken, received.first_arrival, received.token), (1, true, true, false, 12));
+    let take = logic::take_actions(account("bob"), 12, 1000);
+    assert_eq!(take.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>(), ["tokens.accept", "tokens.transfer"]);
+    // Relay's own transaction, alone; then the take, exactly the list the chain tests push.
+    assert_eq!(host.applied, vec![deliver(4), take]);
+    assert_eq!((received.transactions, received.delivered, received.taken, received.token), (2, true, true, 12));
     assert_eq!(received.text, "Received: 10.00 wrapped #12 is in your balance.");
     assert!(received.problem.is_empty());
 }
 
 #[test]
-fn a_token_of_this_chain_coming_home_is_one_transaction() {
+fn a_token_of_this_chain_coming_home_is_the_same_two_transactions() {
     let mut host = Host::start();
-    host.says(&there(), &here(), 0, carried(state::READY, ret(0xaa, 7, 400, "alice"), 0));
+    host.says(&there(), &here(), 0, carried(state::READY, ret(0xaa, 7, 400, "alice")));
     let received = host.receive(&there(), 0).unwrap();
-    assert_eq!(host.applied, vec![logic::receive_actions(&[act(&deliver(0))], Some((account("alice"), 7, 400)))]);
+    assert_eq!(host.applied, vec![deliver(0), logic::take_actions(account("alice"), 7, 400)]);
+    assert_eq!((received.transactions, received.token), (2, 7));
     assert_eq!(received.text, "Received: 4.00 CFE is in your balance.");
+}
+
+#[test]
+fn a_wrapped_token_that_is_not_here_yet_gets_its_number_from_the_delivery() {
+    let mut host = Host::start_as("bob");
+    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob")));
+    assert_eq!(host.transfer(&there(), 0).token, 0, "no wrapped token stands for it here yet");
+    // The delivery makes the wrapped token: number 12 here.
+    host.delivery_wraps = Some((there(), 3, 12));
+    let received = host.receive(&there(), 0).unwrap();
+    // The same two transactions: the second names the number read after the first.
+    assert_eq!(host.applied, vec![deliver(0), logic::take_actions(account("bob"), 12, 1000)]);
+    assert_eq!((received.transactions, received.delivered, received.taken, received.token), (2, true, true, 12));
+    assert!(received.problem.is_empty());
+    assert_eq!(received.text, "Received: 10.00 wrapped token is in your balance.");
 }
 
 #[test]
 fn somebody_elses_transfer_is_delivered_alone_and_waits_for_its_receiver() {
     let mut host = Host::start_as("carol");
     host.wrapped.push((there(), 3, 12));
-    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob"), 0));
+    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob")));
     let received = host.receive(&there(), 0).unwrap();
-    assert_eq!(host.applied, vec![logic::receive_actions(&[act(&deliver(0))], None)]);
-    assert_eq!(host.applied[0].len(), 1, "the delivery, and nothing of carol's");
+    assert_eq!(host.applied, vec![deliver(0)], "relay's delivery, and nothing of carol's");
     assert_eq!((received.transactions, received.delivered, received.taken), (1, true, false));
     assert_eq!(received.text, "Delivered: 10.00 wrapped #12 is waiting for bob, who takes it into their balance.");
 }
 
 #[test]
-fn the_first_arrival_of_a_token_is_two_transactions_on_one_call() {
+fn a_receive_whose_second_transaction_fails_is_in_the_deposit_and_take_finishes_it() {
     let mut host = Host::start_as("bob");
-    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob"), 0));
-    assert!(host.transfer(&there(), 0).first_arrival);
-    // The delivery makes the wrapped token: number 12 here.
-    host.delivery_wraps = Some((there(), 3, 12));
-    let received = host.receive(&there(), 0).unwrap();
-    assert_eq!(
-        host.applied,
-        vec![
-            // First the delivery alone: the wrapped token has no number before it.
-            logic::receive_actions(&[act(&deliver(0))], None),
-            // Then, with its number, into the balance.
-            logic::take_actions(account("bob"), 12, 1000),
-        ]
-    );
-    assert_eq!((received.transactions, received.delivered, received.taken, received.first_arrival, received.token), (2, true, true, true, 12));
-    assert!(received.problem.is_empty());
-    // The person is told what a later arrival tells them, and nothing more.
-    assert_eq!(received.text, "Received: 10.00 wrapped token is in your balance.");
-}
-
-#[test]
-fn a_first_arrival_whose_second_transaction_fails_is_in_the_deposit_and_take_finishes_it() {
-    let mut host = Host::start_as("bob");
-    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob"), 0));
+    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob")));
     host.delivery_wraps = Some((there(), 3, 12));
     host.delivery_deposits = Some((12, 1000));
     // The delivery is applied; the second transaction is refused.
     host.refusals = vec![None, Some("chain: service 'tokens' aborted with message: the receiver rejects this token".to_string())];
     let received = host.receive(&there(), 0).unwrap();
-    assert_eq!(host.applied, vec![logic::receive_actions(&[act(&deliver(0))], None)]);
-    assert_eq!((received.transactions, received.delivered, received.taken, received.first_arrival), (1, true, false, true));
+    assert_eq!(host.applied, vec![deliver(0)]);
+    assert_eq!((received.transactions, received.delivered, received.taken), (1, true, false));
     assert_eq!(received.problem, "the receiver rejects this token");
     assert_eq!(received.text, "Received, not yet in your balance: 10.00 wrapped token. Taking it into your balance was refused: the receiver rejects this token.");
 
     // It is shown under what arrived and is not yet in the balance ...
-    host.says(&there(), &here(), 0, carried(state::RECEIVED, lock(0xbb, 3, 1000, "bob"), 0));
+    host.says(&there(), &here(), 0, carried(state::RECEIVED, lock(0xbb, 3, 1000, "bob")));
     assert_eq!(host.deposits(), vec![Deposit { token: 12, token_name: "wrapped #12".to_string(), amount: "10.00".to_string(), units: 1000 }]);
     // ... and `take` finishes it: one transaction.
     let taken = host.take(12).unwrap();
@@ -773,35 +770,37 @@ fn a_first_arrival_whose_second_transaction_fails_is_in_the_deposit_and_take_fin
     assert_eq!(host.applied.len(), 2);
     assert_eq!(host.applied[1], logic::take_actions(account("bob"), 12, 1000));
     assert!(host.deposits().is_empty());
+
+    // The same when the user says no to the second transaction, of a token that was here.
+    host.says(&there(), &here(), 1, carried(state::READY, lock(0xbb, 3, 250, "bob")));
+    host.refusals = vec![None, Some("declined: you did not approve the transaction".to_string())];
+    let received = host.receive(&there(), 1).unwrap();
+    assert_eq!((received.transactions, received.delivered, received.taken, received.problem.as_str()), (1, true, false, "you did not approve the transaction"));
 }
 
 #[test]
-fn a_delivery_the_chain_refuses_is_said_in_the_services_words_and_nothing_is_taken() {
+fn a_delivery_that_is_refused_is_said_in_the_refusers_words_and_nothing_is_taken() {
     let mut host = Host::start_as("bob");
     host.wrapped.push((there(), 3, 12));
-    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob"), 0));
+    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob")));
     host.add_link(&there(), 0).unwrap();
+    // The chain refuses relay's transaction.
     host.refusals = vec![Some("chain: service 'bridge' aborted with message: bridge accepts a message only on the channel this chain's producers endorsed for the chain it is from".to_string())];
     assert_eq!(
         host.receive(&there(), 0),
         Err("chain: bridge accepts a message only on the channel this chain's producers endorsed for the chain it is from".to_string())
     );
-    assert!(host.applied.is_empty());
+    assert!(host.applied.is_empty() && host.open.is_empty(), "no take was opened");
     assert_eq!(host.waiting().len(), 1, "it still waits");
-}
 
-#[test]
-fn a_wallet_that_cannot_add_the_acceptance_is_said_and_nothing_is_signed() {
-    // The wallet's plugin has no `accept_into` today: until it has, a
-    // receive for oneself and `take` end here.
+    // The carrier itself refuses: between the plugin's look and the
+    // carrying, the message is no longer what it was said to be.
     let mut host = Host::start_as("bob");
-    host.wallet_accepts = false;
     host.wrapped.push((there(), 3, 12));
-    host.deposits.insert(12, 5);
-    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob"), 0));
-    assert_eq!(host.receive(&there(), 0), Err("no such method: accept_into".to_string()));
-    assert_eq!(host.take(12), Err("no such method: accept_into".to_string()));
-    assert!(host.applied.is_empty());
+    host.says(&there(), &here(), 0, carried(state::READY, lock(0xbb, 3, 1000, "bob")));
+    host.carry_refuses = Some("that message cannot be proven yet: its block is not final".to_string());
+    assert_eq!(host.receive(&there(), 0), Err("that message cannot be proven yet: its block is not final".to_string()));
+    assert!(host.applied.is_empty() && host.open.is_empty());
 }
 
 // ---- take, and what is held ----
