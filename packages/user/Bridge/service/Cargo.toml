@@ -39,3 +39,10 @@ bridge-test-pkg = { path = "../test", version = "0.29.0" }
 bridge-test-relay = { path = "../test/relay", version = "0.29.0" }
 tokens-pkg = { path = "../../Tokens", version = "0.29.0" }
 tokens = { path = "../../Tokens/service", version = "0.29.0" }
+# The real relay between tester chains (src/real_tests.rs): its packages,
+# so that the tests install this tree's Merkle and Relay, and the crate
+# that carries real messages.
+relay-testing = { path = "../../Relay/testing", version = "0.29.0" }
+relay-core = { path = "../../Relay/core", version = "0.29.0" }
+relay-pkg = { path = "../../Relay", version = "0.29.0" }
+merkle-pkg = { path = "../../Merkle", version = "0.29.0" }

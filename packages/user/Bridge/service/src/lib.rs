@@ -6,6 +6,8 @@
 
 pub mod chain;
 #[cfg(test)]
+mod real_tests;
+#[cfg(test)]
 mod tests;
 
 pub use bridge_core as core;

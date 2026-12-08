@@ -20,6 +20,8 @@ Accounts = "0.29.0"
 # (the query `sentBy`).
 Events = "0.29.0"
 HttpServer = "0.29.0"
+# The site: the client plugin and the terminal view are its files.
+Sites = "0.29.0"
 Tokens = "0.29.0"
 Transact = "0.29.0"
 
