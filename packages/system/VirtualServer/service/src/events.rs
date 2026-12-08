@@ -88,24 +88,38 @@ pub fn billed(closed: &Closed) {
             b.disk_added,
             b.disk_removed,
             b.write_only_bytes,
-            b.disk_from_reserve,
-            b.disk_from_market,
-            b.disk_bought,
-            b.disk_sold,
-            b.disk_freed,
-            b.disk_pooled,
-            b.disk_redeemed,
-            b.disk_curve,
-            b.disk_surge,
-            b.reserved,
-            b.paid,
-            b.cost_basis,
-            b.cost_in_use,
-            block_num,
-            time_sec,
+            (closed.moved != Default::default()) as u8,
+            psibase::services::virtual_server::DiskRecord {
+                from_reserve: b.disk_from_reserve,
+                from_market: b.disk_from_market,
+                bought: b.disk_bought,
+                sold: b.disk_sold,
+                freed: b.disk_freed,
+                pooled: b.disk_pooled,
+                redeemed: b.disk_redeemed,
+                curve: b.disk_curve,
+                surge: b.disk_surge,
+                reserved: b.reserved,
+                paid: b.paid,
+                cost_basis: b.cost_basis,
+                cost_in_use: b.cost_in_use,
+                block_num,
+                time_sec,
+            },
         );
     }
 }
+
+/// WHETHER THE BLOCK'S UI EVENT IS EMITTED. NOT YET: with a UI event
+/// emitted at a block's start, the C++ node (psinode) does not deliver UI
+/// events of the transactions that follow (measured:
+/// `rust-node-live-ui-events`, the phase "for comparison, a C++ producer",
+/// fails with "2 of 3 events did not arrive" with this on and passes with
+/// it off; the Rust node delivers all of them either way). The event, its
+/// layout and its test are in place; this is turned on when that node is
+/// fixed (gofractally/psibase#2451). Until then a page reads `diskState`
+/// again on its block floor.
+pub const EMIT_BLOCK_SUMMARY: bool = false;
 
 /// THE NETWORK'S RESOURCES NOW, to everybody, once a block: a UI event,
 /// stored nowhere. Nothing on chain depends on its having been emitted.

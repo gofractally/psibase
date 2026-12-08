@@ -178,7 +178,7 @@ mod service {
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
         virtual_server::{
-            Candle, DiskAccount, DiskIndex, DiskParams, Fuel, StorageCost, Summary, BILLING_HISTORY, BILLING_QUIET,
+            Candle, DiskAccount, DiskIndex, DiskParams, DiskRecord, Fuel, StorageCost, Summary, BILLING_HISTORY, BILLING_QUIET,
         },
     };
     use psibase::{abort_message, *};
@@ -281,9 +281,6 @@ mod service {
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.account(prealloc as i128);
         pricing.put();
-        // (Made here, where `Transact` counts what this transaction
-        // stores: the rows are on the count like any other.)
-        DiskPool::default().put();
         DiskSurge::initialize(&disk_params, crate::db::current_block());
     }
 
@@ -353,8 +350,10 @@ mod service {
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.reduce_reserve_budget(pricing.max_reserve - max_supply);
         // (The price of disk has just fallen by the ratio of the two
-        // budgets: the index does not average across that.)
+        // budgets: the index does not average across that, and no bar
+        // spans it.)
         DiskSurge::restart_index();
+        crate::tables::candles::restart();
     }
 
     /// Get the account that receives all resource billing fees
@@ -904,19 +903,22 @@ mod service {
         let (net_usage, net_price) = net.new_block();
         let mut cpu = RateLimitPricing::get_assert(Cpu);
         let (cpu_usage, cpu_price) = cpu.new_block();
-        let Some(pricing) = CapacityPricing::get(Disk) else {
+        let Some(mut pricing) = CapacityPricing::get(Disk) else {
             return;
         };
         // Disk: the block before enters the network's rate of taking
-        // disk, and the spot price joins the index's running sum.
+        // disk, and the spot price joins the index's running sum. (The
+        // surge figures and the pool are in the pricing row: one write.)
         let spot = pricing.spot();
-        let (surge, index) = DiskSurge::new_block(block_num, spot);
+        let index = DiskSurge::new_block(&mut pricing, block_num, spot);
+        pricing.put();
+        let surge = &pricing.surge;
 
         // THE FIGURES OF THIS BLOCK'S START, once: for the open bars, for
         // everybody who is looking (a UI event, stored nowhere), and
         // every 10 blocks for the history. `cpu_price` and `net_price`
         // are what the block before was charged at.
-        let pool_bytes = DiskPool::get().bytes;
+        let pool_bytes = pricing.pool.bytes;
         let summary = Summary {
             block_num,
             time_sec: crate::db::current_time_sec(),
@@ -945,7 +947,9 @@ mod service {
             capacity: summary.disk_capacity,
             index: summary.disk_index,
         });
-        crate::events::summary(&summary);
+        if crate::events::EMIT_BLOCK_SUMMARY {
+            crate::events::summary(&summary);
+        }
 
         if block_num % 10 == 0 {
             Wrapper::emit().history().block_summary(
@@ -1007,9 +1011,8 @@ mod service {
         let Some(config) = BillingConfig::get_enabled() else {
             return;
         };
-        let _ = config;
         balance_cache::used(user, sub.clone(), resource, amount);
-        accrual::rate_limited::consume(resource, user, sub, raw_cost);
+        accrual::rate_limited::consume(config.token, resource, user, sub, raw_cost);
     }
 
     /// The CPU limit while billing is enabled: what the payer's fuel
@@ -1156,21 +1159,8 @@ mod service {
         disk_added: u64,
         disk_removed: u64,
         write_only_bytes: u64,
-        disk_from_reserve: u64,
-        disk_from_market: u64,
-        disk_bought: u64,
-        disk_sold: u64,
-        disk_freed: u64,
-        disk_pooled: u64,
-        disk_redeemed: u64,
-        disk_curve: u64,
-        disk_surge: u64,
-        reserved: u64,
-        paid: u64,
-        cost_basis: u64,
-        cost_in_use: u64,
-        block_num: u32,
-        time_sec: u32,
+        disk_moved: u8,
+        disk: DiskRecord,
     ) {
     }
 

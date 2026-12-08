@@ -180,7 +180,7 @@ pub struct BufferConfig {
 #[allow(non_snake_case, unused_variables)]
 mod service {
     use super::{
-        BufferConfig, Candle, DiskAccount, DiskIndex, DiskParams, Fuel, NetworkVariables, ServerSpecs, StorageCost,
+        BufferConfig, Candle, DiskAccount, DiskRecord, DiskIndex, DiskParams, Fuel, NetworkVariables, ServerSpecs, StorageCost,
     };
     use crate::services::token_types::Quantity;
     use crate::*;
@@ -645,7 +645,9 @@ mod service {
 
     /// What one transaction cost `account`, kept for an account that asked
     /// for it ([`super::BILLING_HISTORY`]): the same figures as the UI
-    /// event ([`super::Billed`]). Of one size.
+    /// event ([`super::Billed`]). `disk_moved` is 1 when the transaction
+    /// did anything to the account's disk; `disk` says what
+    /// ([`super::DiskRecord`]). Of one size.
     #[event(history)]
     fn billed(
         account: AccountNumber,
@@ -661,21 +663,8 @@ mod service {
         disk_added: u64,
         disk_removed: u64,
         write_only_bytes: u64,
-        disk_from_reserve: u64,
-        disk_from_market: u64,
-        disk_bought: u64,
-        disk_sold: u64,
-        disk_freed: u64,
-        disk_pooled: u64,
-        disk_redeemed: u64,
-        disk_curve: u64,
-        disk_surge: u64,
-        reserved: u64,
-        paid: u64,
-        cost_basis: u64,
-        cost_in_use: u64,
-        block_num: u32,
-        time_sec: u32,
+        disk_moved: u8,
+        disk: DiskRecord,
     ) {
     }
 
@@ -1295,6 +1284,45 @@ fn a_summary_event_is_these_bytes() {
     );
     assert_eq!(Summary::unpack(&data), Some(event));
     assert_eq!(Summary::unpack(&data[..95]), None);
+}
+
+/// What a transaction did to its payer's disk, the account's disk after
+/// it, and when: the `disk` of the history event `billed`. The figures are
+/// those of [`Billed`] (`disk_from_reserve` and the rest), without the
+/// prefix.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    SimpleObject,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct DiskRecord {
+    pub from_reserve: u64,
+    pub from_market: u64,
+    pub bought: u64,
+    pub sold: u64,
+    pub freed: u64,
+    pub pooled: u64,
+    pub redeemed: u64,
+    pub curve: u64,
+    pub surge: u64,
+    pub reserved: u64,
+    pub paid: u64,
+    pub cost_basis: u64,
+    pub cost_in_use: u64,
+    /// The block the transaction was in, and that block's time in seconds
+    /// since 1970.
+    pub block_num: u32,
+    pub time_sec: u32,
 }
 
 /// What `get_resources` answers: the account's fuel, and what waits in its

@@ -280,6 +280,14 @@ pub mod tables {
         /// The fee on giving reserved bytes back, in parts per million of
         /// their share of the cost basis
         pub give_back_fee_ppm: u32,
+        /// THE POOL OF FREED BYTES and THE SURGE FIGURES are kept in this
+        /// same row: a transaction that moves disk writes one row for the
+        /// curve, the pool and the surge together, the row every
+        /// transaction writes anyway (for the system's own bytes).
+        #[graphql(skip)]
+        pub pool: DiskPool,
+        #[graphql(skip)]
+        pub surge: DiskSurge,
     }
 
     /// A producer that accepts payment for resources through a node-local app.
@@ -381,8 +389,8 @@ pub mod tables {
     /// credits of the accounts whose rows another's transaction removed;
     /// which accounts cannot be known, so each deposit is divided, when it
     /// is made, among all accounts in proportion to their bytes paid for.
-    /// The bytes stay allocated: the curve is not touched.
-    #[table(name = "DiskPoolTable", index = 14)]
+    /// The bytes stay allocated: the curve is not touched. Kept in the
+    /// capacity pricing row (`CapacityPricing::pool`).
     #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct DiskPool {
         /// Bytes held (B): accrued to accounts and not yet redeemed, or
@@ -397,16 +405,12 @@ pub mod tables {
         /// leaves stays in `bytes`, no account's
         pub figure: u128,
     }
-    impl DiskPool {
-        #[primary_key]
-        fn pk(&self) {}
-    }
 
     /// The network's rate of taking disk and the fee that follows it, the
     /// running sum of the index, and the parameters of both
-    /// (gofractally/psibase#2445). One row: read when bytes are taken
-    /// from or returned to the market, written then and once a block.
-    #[table(name = "DiskSurgeTable", index = 12)]
+    /// (gofractally/psibase#2445). Kept in the capacity pricing row
+    /// (`CapacityPricing::surge`), which is written when bytes are taken
+    /// from or returned to the market and once a block.
     #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct DiskSurge {
         /// The block being built
@@ -437,10 +441,6 @@ pub mod tables {
         pub acct_factor_ppm: u32,
         pub index_window_blocks: u32,
     }
-    impl DiskSurge {
-        #[primary_key]
-        fn pk(&self) {}
-    }
 
     /// A point of the index's running sum.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -452,7 +452,7 @@ pub mod tables {
     /// The running sum of the index at points across its window, oldest
     /// first: one is added every sixteenth of the window, and those older
     /// than the window go. Written only then.
-    #[table(name = "IndexPointsTable", index = 13)]
+    #[table(name = "IndexPointsTable", index = 12)]
     #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct IndexPoints {
         pub points: Vec<IndexPoint>,
@@ -468,7 +468,7 @@ pub mod tables {
     /// allocation of disk now. Brought up to date once a block, in one
     /// write; when a bucket closes its bar is emitted as a history event
     /// and the next one starts. Nothing older is kept in objective state.
-    #[table(name = "CurrentCandleTable", index = 15)]
+    #[table(name = "CurrentCandleTable", index = 13)]
     #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct CurrentCandles {
         pub candles: Vec<psibase::services::virtual_server::Candle>,

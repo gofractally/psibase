@@ -499,6 +499,46 @@ namespace SystemService
       };
       Fuel get_resources(psibase::AccountNumber user);
 
+      /// What a transaction did to its payer's disk, in billed bytes (used
+      /// from its reservation, used from the market, reserved, given back,
+      /// freed, pooled, redeemed at its start), what the bytes from the
+      /// market cost (`curve`, `surge`), the account's disk after it, and
+      /// the block and its time: the `disk` of the history event `billed`.
+      struct DiskRecord
+      {
+         uint64_t from_reserve;
+         uint64_t from_market;
+         uint64_t bought;
+         uint64_t sold;
+         uint64_t freed;
+         uint64_t pooled;
+         uint64_t redeemed;
+         uint64_t curve;
+         uint64_t surge;
+         uint64_t reserved;
+         uint64_t paid;
+         uint64_t cost_basis;
+         uint64_t cost_in_use;
+         uint32_t block_num;
+         uint32_t time_sec;
+         PSIO_REFLECT(DiskRecord,
+                      from_reserve,
+                      from_market,
+                      bought,
+                      sold,
+                      freed,
+                      pooled,
+                      redeemed,
+                      curve,
+                      surge,
+                      reserved,
+                      paid,
+                      cost_basis,
+                      cost_in_use,
+                      block_num,
+                      time_sec)
+      };
+
       /// One bar of the network's resources: prices at the bucket's open,
       /// high, low and close, taken once a block, and how disk was allocated
       /// at its close. `interval` is the bucket's length in seconds (7200,
@@ -598,8 +638,9 @@ namespace SystemService
          {
             // What one transaction cost `account` and did to its disk, kept
             // for an account that asked for it (`set_billing_events`).
-            // Negative `cost`: paid more than charged. Nothing else is
-            // emitted for disk in a transaction.
+            // Negative `cost`: paid more than charged. `disk_moved` is 1
+            // when it did anything to the account's disk, and `disk` says
+            // what. Nothing else is emitted for disk in a transaction.
             void billed(psibase::AccountNumber account,
                         uint8_t                reserve,
                         uint64_t               net_bytes,
@@ -613,21 +654,8 @@ namespace SystemService
                         uint64_t               disk_added,
                         uint64_t               disk_removed,
                         uint64_t               write_only_bytes,
-                        uint64_t               disk_from_reserve,
-                        uint64_t               disk_from_market,
-                        uint64_t               disk_bought,
-                        uint64_t               disk_sold,
-                        uint64_t               disk_freed,
-                        uint64_t               disk_pooled,
-                        uint64_t               disk_redeemed,
-                        uint64_t               disk_curve,
-                        uint64_t               disk_surge,
-                        uint64_t               reserved,
-                        uint64_t               paid,
-                        uint64_t               cost_basis,
-                        uint64_t               cost_in_use,
-                        uint32_t               block_num,
-                        uint32_t               time_sec);
+                        uint8_t                disk_moved,
+                        DiskRecord             disk);
             // The state of the network's resources, every 10 blocks. Disk
             // figures are billed bytes; prices are the billing token's
             // smallest unit per MB.
@@ -724,21 +752,8 @@ namespace SystemService
               disk_added,
               disk_removed,
               write_only_bytes,
-              disk_from_reserve,
-              disk_from_market,
-              disk_bought,
-              disk_sold,
-              disk_freed,
-              disk_pooled,
-              disk_redeemed,
-              disk_curve,
-              disk_surge,
-              reserved,
-              paid,
-              cost_basis,
-              cost_in_use,
-              block_num,
-              time_sec),
+              disk_moved,
+              disk),
        method(block_summary,
               block_num,
               time_sec,

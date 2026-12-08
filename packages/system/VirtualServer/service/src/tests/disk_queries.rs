@@ -298,10 +298,12 @@ fn the_bars(chain: Chain) -> Result<(), psibase::Error> {
             assert!(edge["cursor"].as_str().unwrap().parse::<u64>().is_ok());
         }
     }
-    // Alice reserved during the 40 hours: the price rose. (The oldest
-    // bar opened before billing was set up, at the price of a budget
-    // without bound.)
-    assert!(units(&edges[0]["node"]["spotClose"]) > units(&edges[edges.len() - 2]["node"]["spotOpen"]));
+    // Alice reserved during the 40 hours: the price rose. (No bar spans
+    // the setting up of billing, before which the price is of a budget
+    // without bound: the bars start again there.)
+    let oldest = &edges.last().unwrap()["node"];
+    assert!(units(&edges[0]["node"]["spotClose"]) > units(&oldest["spotOpen"]));
+    assert!(units(&oldest["spotHigh"]) < 2 * units(&edges[0]["node"]["spotClose"]), "{oldest}");
     // Pages, newest first: three, and the three after them.
     let first = bars(&chain, "interval: 7200, first: 3");
     let first_edges = first["edges"].as_array().unwrap();
@@ -333,6 +335,11 @@ fn the_bars(chain: Chain) -> Result<(), psibase::Error> {
     // block's start. It is stored nowhere.
     chain.start_block();
     let summaries = billing_events(&chain).summaries;
+    if !crate::events::EMIT_BLOCK_SUMMARY {
+        // (Not emitted yet: see the constant.)
+        assert!(summaries.is_empty());
+        return Ok(());
+    }
     let told: &Summary = summaries.last().expect("a summary a block");
     let (p, the_pool) = (pricing(&chain), pool(&chain));
     assert_eq!(told.spot_price, p.spot());

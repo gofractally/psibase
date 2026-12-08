@@ -18,8 +18,7 @@ use super::helpers::{
 use crate::tables::capacity_limit_pricing::Curve;
 use crate::tables::disk::{account_surge, basis_share, give_back_split, in_use_share, network_surge};
 use crate::tables::tables::{
-    CapacityPricing, CapacityPricingTable, DiskAccountRow, DiskAccountTable, DiskPool, DiskPoolTable,
-    DiskSurge, DiskSurgeTable,
+    CapacityPricing, CapacityPricingTable, DiskAccountRow, DiskAccountTable, DiskPool, DiskSurge,
 };
 use crate::Wrapper;
 use psibase::services::token_types::{Quantity, TID};
@@ -57,10 +56,10 @@ pub(super) fn pricing(chain: &Chain) -> CapacityPricing {
     chain.open::<_, CapacityPricingTable>().get_index_pk().get(&2u8).expect("disk pricing")
 }
 pub(super) fn surge(chain: &Chain) -> DiskSurge {
-    chain.open::<_, DiskSurgeTable>().get_index_pk().get(&()).expect("disk surge")
+    pricing(chain).surge
 }
 pub(super) fn pool(chain: &Chain) -> DiskPool {
-    chain.open::<_, DiskPoolTable>().get_index_pk().get(&()).unwrap_or_default()
+    pricing(chain).pool
 }
 /// (P, E, R) of an account: bytes paid for, bytes accrued from the pool
 /// (brought up to date), bytes reserved.

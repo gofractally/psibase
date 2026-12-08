@@ -242,6 +242,8 @@ impl CapacityPricing {
                 reserved: 0,
                 unpaid: 0,
                 give_back_fee_ppm,
+                pool: Default::default(),
+                surge: Default::default(),
             })
             .unwrap();
     }

@@ -47,9 +47,9 @@ Charging a transaction changes the number and moves no token.
 |---|---|
 | Paying for it | A `tokens` transfer of the billing token to `vserver.<account>.fuel` (`fuel_address`), by anyone. `vserver` is not called |
 | Refill | All that waits in the escrow is taken into `vserver`'s own balance, in one transfer, and added to the fuel |
-| When | At the start of a transaction, if the fuel affords less CPU than a block holds (fuel < the block's billable CPU units x the CPU price: 196 units of the token at the least price, so an account that has anything to speak of is never read). At settlement, if the fuel does not cover what the transaction cost. On `refresh_res`, and when a reserve is closed. The escrow is read at no other time |
-| Charges | Network, CPU, disk from the market and `buy_disk` are added up; settlement asks for the sum once, refills if short, and refuses the transaction if still short |
-| One early refusal | The charge for the transaction's size comes before its actions run. When the start of the transaction already took the escrow and the fuel still does not cover that charge, the transaction is refused there, with no further read |
+| When | At the start of a transaction, if the fuel affords less CPU than a block holds (fuel < the block's billable CPU units x the CPU price: 196 units of the token at the least price, so an account that has anything to speak of is not read). Where the transaction's size is charged, before its actions run, if the fuel does not cover that charge. At settlement, if the fuel does not cover what the transaction cost. On `refresh_res`, and when a reserve is closed. The escrow is read at no other time |
+| Charges | CPU, disk from the market and `buy_disk` are added up; settlement asks for the sum once, refills if short, and refuses the transaction if still short |
+| The size charge is asked for early | A payer that cannot pay for its transaction's bytes, refilled, is refused before any action runs. A DELIBERATE DIFFERENCE FROM THE DESIGN PAGE, which names no refill there: it is as head had it, so that a transaction that cannot pay for its own bytes is not executed. The read is not on the ordinary path: a payer whose fuel covers its transaction's bytes is not read |
 | A reserve | A number of its own, in a row of its own (`vserver.<account>.<reserve>.<tag>` is its escrow). Removed when empty. `del_res_sub` adds it to the main fuel |
 | What backs it | `vserver`'s balance of the billing token = the sum of every account's fuel + every reserve's + the disk collateral + fees not yet paid over. Held after every step of the long random test |
 
@@ -169,12 +169,26 @@ It was 97 bytes: the first 13 fields are where they were.
 
 ### `billed`: history event, only for an account that asked (`BILLING_HISTORY`)
 
-The fields of `Billed` in the same order (`reserve` as a `u8`), then
-`block_num: u32`, `time_sec: u32`. Indexed on `account`. This is the only
-record of an account's disk over time; `diskHistory` and `billedHistory` read
-it.
+`billed(account, reserve: u8, net_bytes, cpu_ns, disk_bytes, net_cost, cpu_cost,
+disk_cost, cost, credit, disk_added, disk_removed, write_only_bytes, disk_moved: u8,
+disk: DiskRecord)`: the first 13 fields of `Billed`; `disk_moved` is 1 when the
+transaction did anything to the account's disk; `DiskRecord` is `from_reserve
+from_market bought sold freed pooled redeemed curve surge reserved paid
+cost_basis cost_in_use` (the `disk_*` figures of `Billed` and the disk after,
+all `u64`), `block_num: u32`, `time_sec: u32`. (One argument holds them: a C++
+declaration of an event takes 16 arguments at most.) Indexed on `account`.
+This is the only record of an account's disk over time; `diskHistory` and
+`billedHistory` read it and answer the figures as fields of their own.
 
 ### `Summary`: UI event, to everybody, once a block
+
+NOT EMITTED YET (`events::EMIT_BLOCK_SUMMARY` is false). With a UI event emitted
+at a block's start, the C++ node does not deliver the UI events of the
+transactions that follow in the block (`rust-node-live-ui-events`, its C++
+producer phase: "2 of 3 events did not arrive" with this on, passes with it
+off; the Rust node delivers all either way). The layout below is final and
+tested; until the C++ node is fixed (gofractally/psibase#2451) a page reads
+`diskState` again on its block floor.
 
 Event bit 2 (`UI_EVENT_SUMMARY`) of `vserver`; audience: anybody. Not stored;
 nothing on chain depends on it. Emitted at the start of each block
@@ -225,8 +239,8 @@ Removed: the history event `disk_moved` and its `kind`s.
 | `diskCost(bytes, account)` | `diskQuote.reserve.total` | As `diskQuote` |
 | `diskParams` | `DiskParams` | None |
 | `candles(interval, first, after)` | The bars of one resolution, NEWEST FIRST, as a connection (`edges { cursor node }`, `pageInfo { hasNextPage }`). `interval`: 7200, 28800, 86400 or 345600 seconds. `first`: at most 100 (100 unless said). The first bar of the newest page is the one still open (cursor `open`, `complete: false`); the rest are closed bars from the node's history. `after`: a cursor, for older ones. Each node: `time` (the second the bucket starts at), `interval`, `complete`, `spotOpen spotHigh spotLow spotClose`, `surgeOpen surgeHigh surgeLow surgeClose` (per MB), `cpuOpen cpuHigh cpuLow cpuClose`, `netOpen netHigh netLow netClose` (the price of one billable unit: `cpuPricing { billableUnit }` ns, `networkPricing { billableUnit }` bits), and at the close `used reserved pool unpaid capacity` (bytes) and `index`. No bar is made up for a time without blocks | None |
-| `diskHistory(account, first, last, before, after)` | What each transaction did to the account's disk, oldest first, as a connection (at most 1000 a page): the kept billing records (`billed`) of transactions that stored, removed, reserved, gave back or redeemed. EMPTY FOR AN ACCOUNT THAT HAS NOT TURNED ITS HISTORY ON (`set_billing_events(1)`). Each node: `block`, `time`, `diskAdded diskRemoved`, `diskFromReserve diskFromMarket diskBought diskSold diskFreed diskPooled diskRedeemed` (bytes), `diskCurve diskSurge diskCost` (tokens; each with `...Units`), and the account's disk after: `reserved paid` (bytes), `costBasis costInUse` (each with `...Units`); and the rest of the record (`netBytes cpuMs netCost cpuCost cost costUnits credit creditUnits`) | The account |
-| `billedHistory(account, ...)` | The same records, all of them, with the same fields | The account |
+| `diskHistory(account, first, last, before, after)` | What each transaction did to the account's disk, oldest first, as a connection (at most 1000 a page): the kept billing records (`billed`) of transactions that stored, removed, reserved, gave back or redeemed. EMPTY FOR AN ACCOUNT THAT HAS NOT TURNED ITS HISTORY ON (`set_billing_events(1)`). Each node: `block`, `time`, `diskMoved`, `diskAdded diskRemoved`, `diskFromReserve diskFromMarket diskBought diskSold diskFreed diskPooled diskRedeemed` (bytes), `diskCurve diskSurge diskCost` (tokens; each with `...Units`), and the account's disk after: `reserved paid` (bytes), `costBasis costInUse` (each with `...Units`); and the rest of the record (`netBytes cpuMs netCost cpuCost cost costUnits credit creditUnits`) | The account |
+| `billedHistory(account, ...)` | The same records, all of them, with the same fields, except `block` and `time`: its nodes come through the event query, whose `block` is an object of its own. Read `diskHistory` for those | The account |
 | `userResources(account)` | Unchanged: `credit` is the account's fuel, `escrow` what waits, `balance` their sum, each with `...Units`; `billingEvents` | The account |
 | `blockUsageHistory(...)` | `block_summary` events, with the fields above | None |
 | `diskPricing` | The curve's row: `remainingCapacity maxCapacity curveD maxReserve collateral reserved unpaid spotPrice utilizationPct` | None |
@@ -242,8 +256,8 @@ history.
 
 WHAT A PAGE DRAWS FROM. Current figures (an account's reserved bytes, bytes
 paid for, cost basis, cost in use, accrued, redeemable): `diskAccount`, which
-reads the account's row. The network's figures now: `diskState`, then the
-`Summary` UI event each block. An account's disk as it changes while the page
+reads the account's row. The network's figures now: `diskState` (and the
+`Summary` UI event each block once it is emitted). An account's disk as it changes while the page
 is open: its `Billed` UI events (`reserved paid cost_basis cost_in_use` after
 each transaction). An account's disk over time: `diskHistory`, only for an
 account that turned its history on. There is no per-account series otherwise.
@@ -303,9 +317,7 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 |---|---|---|
 | Account, one per account that has had fuel or a disk movement | `fuel`, `events` (its choice of billing events), `reserved`, `paid`, `cost_basis`, `cost_in_use`, `reading` (the pool's figure when `accrued` was brought up to date, 128 bits), `accrued`, `taken`, `last_block`: 77 bytes of figures, 85 with the account; 256 billed bytes as a row | Read once at the start of every transaction the account pays for. Written once at its settlement (its fuel fell); also at a refill and inside `buy_disk` / `sell_disk` |
 | Fuel of a named reserve, per reserve in use | `credit` | A transaction billed to the reserve |
-| The pool, one row | `bytes`, `sum_paid`, `figure` (128 bits): 32 bytes | Read at the start of every transaction whose payer has bytes paid for. Written when bytes are pooled or redeemed and when any account's bytes paid for change |
-| Capacity pricing | `remaining_capacity`, `max_reserve`, `max_capacity`, `curve_d`, `collateral`, `reserved` (all accounts, and the pool), `unpaid` | Any movement but a redemption |
-| Disk surge, one row | The block, this block's net bytes from the market, the average, the multiplier, the running sum of the index | Bytes taken from or returned to the market; once a block |
+| Disk, ONE row: the curve, the pool and the surge figures | The curve: `remaining_capacity`, `max_reserve`, `max_capacity`, `curve_d`, `collateral`, `reserved` (all accounts, and the pool), `unpaid`, `give_back_fee_ppm`. The pool: `bytes`, `sum_paid`, `figure` (128 bits). The surge: the block, this block's net bytes from the market, the average, the multiplier, the running sum of the index, and the parameters of `DiskParams` | Read at the start of a transaction whose payer has bytes paid for (for the pool), and at settlement. Written at every settlement (the system's own bytes move the bytes left), so a movement of disk writes no row more; and once a block |
 | Index points, one row | 16 points of the running sum across the window | Every `index_window_blocks / 16` blocks |
 | Disk parameters, one row | `DiskParams` | `set_disk_params` |
 | Open bars, one row | The open `Candle` of each of the four resolutions | Once a block |
