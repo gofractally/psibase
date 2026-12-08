@@ -15,8 +15,8 @@ An advisory reviewer for psibase pull requests. It learns from how the team actu
 - Input: the diff between the code as first submitted and the code as merged.
 - Labels: the review comments on that PR, attached to the changes they prompted.
 - Each review comment is matched to code by GitHub's own line anchors for that comment. The tool expands outward from those lines to pull in as much surrounding code as the context needs.
-- Initial labeling is done by a cheap general model, such as Grok or Claude Haiku. Its labels train the classifier; they are not used directly at review time.
-- The labeling model is chosen by a cost check at implementation time. The tool is built from Cursor, so any model available in Cursor at that point is a candidate.
+- Initial labeling is done by a general model, such as Grok or Claude Haiku. Its labels train the classifier; they are not used directly at review time.
+- The labeling model is chosen at implementation time by weighing cost against capability. It must be strong enough to reliably assign the review category, so candidate models from Cursor's lineup are evaluated on that task before the final pick, and the cheapest one that does it well is used.
 
 ## Categories
 
