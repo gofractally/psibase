@@ -6,19 +6,25 @@
 #
 #     vault for B on A = wrapped supply on B + on its way to B + on its way from B
 #
-# NOT RUN YET. It was written against the relay's stated carrier and its
-# two development chains before either could carry a proof. It checks each
-# thing it needs first and says plainly which one is missing.
+# It checks each thing it needs first and says plainly which one is missing.
 #
 #   demo.sh            run it
 #   ENDORSE=1 demo.sh  also have each chain's producers endorse the channel
-#                      for the other, if they have not (a proposal by `prod`)
+#                      for the other, if they have not. An endorsement is
+#                      for good: one channel a chain, once.
 #
-#   A, B        the two chains (default https://chaina.lvh.me:8823, https://chainb.lvh.me:8825)
-#   PSIBASE     the `psibase` command line tool
-#   CARRY       the relay's carrier (packages/user/Relay/carrier, `carry`)
-#   CA          the certificate authority of the chains' names (default ~/.psibase-dev-ca-lvh/ca.pem)
-#   ALICE, BOB  the account on A and the account on B (default alice, bob; made if missing)
+#   A, B          the two chains (default https://chaina.lvh.me:8823, https://chainb.lvh.me:8825)
+#   DIR_A, DIR_B  each chain's directory: its socket, its block key
+#                 (block.key) and its fuel token (default /tmp/relay/chains/a, .../b)
+#   BUILD         a build tree with rust/release/psibase
+#   CARRY         the relay's carrier (packages/user/Relay/carrier, `carry`)
+#   FUEL          the script that gives an account fuel (packages/user/Relay/live/fuel.sh)
+#   CA            the certificate authority of the chains' names (default ~/.psibase-dev-ca-lvh/ca.pem)
+#   ALICE, BOB    the account on A and the account on B (default alice, bob; made and fuelled if missing)
+#
+# A transaction is paid by the sender of its first action. The chain's own
+# accounts hold no fuel: what they send begins with an action of `prod`
+# that changes nothing, and is signed with the chain's block key.
 #   WAIT        seconds to wait for anything the chains must come to show (default 300)
 #
 # Before anything that could change a chain's consensus, and after it, the
@@ -30,8 +36,13 @@ set -uo pipefail
 A=${A:-https://chaina.lvh.me:8823}
 B=${B:-https://chainb.lvh.me:8825}
 CA=${CA:-$HOME/.psibase-dev-ca-lvh/ca.pem}
-PSIBASE=${PSIBASE:-psibase}
-CARRY=${CARRY:-carry}
+DIR_A=${DIR_A:-/tmp/relay/chains/a}
+DIR_B=${DIR_B:-/tmp/relay/chains/b}
+HERE=$(cd "$(dirname "$0")" && pwd)
+BUILD=${BUILD:-$HOME/agents/app/bridge-build}
+PSIBASE=${PSIBASE:-$BUILD/rust/release/psibase}
+CARRY=${CARRY:-$HOME/agents/app/relay-build/carrier-target/aarch64-apple-darwin/release/carry}
+FUEL=${FUEL:-$HERE/../../Relay/live/fuel.sh}
 ALICE=${ALICE:-alice}
 BOB=${BOB:-bob}
 WAIT=${WAIT:-300}
@@ -55,8 +66,16 @@ query() {
 stop_on() {
     case "$1" in *"Missing required code"*) failed "a chain refused a block with 'Missing required code'. Nothing more is sent: report this as it is. What the tool printed: $1" ;; esac
 }
+# A chain's directory, and its name as a host (https://chaina.lvh.me:8823 -> chaina.lvh.me).
+dir_of() { [ "$1" = "$A" ] && printf '%s' "$DIR_A" || printf '%s' "$DIR_B"; }
+name_of() { printf '%s' "$1" | sed -E 's#^https?://##; s#[:/].*$##'; }
+# The command line tool, to a chain, through its socket.
+tool() { local chain=$1; shift; "$PSIBASE" "$@" -a "http://$(name_of "$chain")/" --proxy "unix:$(dir_of "$chain")/socket"; }
 # push <chain> <actions as JSON>: what the tool printed.
-push() { local out; out=$("$PSIBASE" push -a "$1/" - <<<"$2" 2>&1); stop_on "$out"; printf '%s\n' "$out"; }
+push() { local out; out=$(tool "$1" push - <<<"$2" 2>&1); stop_on "$out"; printf '%s\n' "$out"; }
+# The same for the chain's own accounts: paid by `prod`, signed with the block key.
+PAID_BY_PROD='{"sender":"prod","service":"relay","method":"chainId","data":{}}'
+push_as_chain() { local out; out=$(tool "$1" push --sign "$(dir_of "$1")/block.key" - <<<"[$PAID_BY_PROD,$2]" 2>&1); stop_on "$out"; printf '%s\n' "$out"; }
 # wait_for <what, for the reader> <command that prints "yes" when it is so>
 wait_for() {
     local what=$1 until=$((SECONDS + WAIT)); shift
@@ -94,7 +113,7 @@ token_exists() { [ -n "$(supply "$1" "$2")" ] && echo yes || echo no; }
 # push's trace. "?" if the tool's trace could not be read that way.
 returned() {
     local hex
-    hex=$("$PSIBASE" push -a "$1/" --trace json - <<<"$2" 2>/dev/null |
+    hex=$(tool "$1" push --trace json - <<<"$2" 2>/dev/null |
         jq -r '[.. | objects | .rawRetval? // empty | select(type == "string" and length >= 16)][0] // empty' 2>/dev/null)
     if [[ $hex =~ ^[0-9a-fA-F]{16} ]]; then
         # Eight bytes, the low one first.
@@ -117,30 +136,32 @@ bridge_send() { # sender token amount toChain receiver
 # ---- what the script needs, each said plainly if missing ----
 step "Checking what the run needs"
 for tool in curl jq; do command -v $tool > /dev/null || missing "the command '$tool' is not installed"; done
-command -v "$PSIBASE" > /dev/null || missing "the psibase command line tool was not found (set PSIBASE to its path)"
-command -v "$CARRY" > /dev/null || missing "the relay's carrier was not found (set CARRY to packages/user/Relay/carrier's built 'carry')"
+command -v "$PSIBASE" > /dev/null || missing "the psibase command line tool was not found at $PSIBASE (set BUILD or PSIBASE)"
+command -v "$CARRY" > /dev/null || missing "the relay's carrier was not found at $CARRY (set CARRY to packages/user/Relay/carrier's built 'carry')"
+[ -f "$FUEL" ] || missing "the script that gives an account fuel was not found at $FUEL (set FUEL)"
+for pair in "A:$DIR_A" "B:$DIR_B"; do
+    [ -S "${pair#*:}/socket" ] || missing "chain ${pair%%:*}'s socket is not at ${pair#*:}/socket (set DIR_${pair%%:*})"
+    [ -f "${pair#*:}/block.key" ] || missing "chain ${pair%%:*}'s block key is not at ${pair#*:}/block.key (set DIR_${pair%%:*})"
+done
 ID_A=$(chain_id "$A"); [ -n "$ID_A" ] || missing "chain A ($A) does not answer relay's query 'chainId': the chain is not up, or Relay is not installed on it"
 ID_B=$(chain_id "$B"); [ -n "$ID_B" ] || missing "chain B ($B) does not answer relay's query 'chainId': the chain is not up, or Relay is not installed on it"
 [ "$ID_A" != "$ID_B" ] || missing "the two chains have one chain id ($ID_A): they are copies of one chain"
 say "chain A $ID_A"
 say "chain B $ID_B"
 for pair in "A:$A" "B:$B"; do
-    [ -n "$(query "${pair#*:}" bridge 'wrappedTokens { token }')" ] || missing "chain ${pair%%:*} does not answer bridge's queries: install the Bridge package there (psibase -a ${pair#*:}/ install Bridge)"
+    [ -n "$(query "${pair#*:}" bridge 'wrappedTokens { token }')" ] || missing "chain ${pair%%:*} does not answer bridge's queries: the Bridge package is not installed there"
 done
 endorse() { # chain, name, the other chain's id
     local channel
     [ -n "$(endorsed "$1" "$3")" ] && return 0
     channel=$(query "$1" relay 'chains { channel chain }' | jq -r --arg c "$3" '[.chains[] | select(.chain == $c)][0].channel // empty')
     [ -n "$channel" ] || missing "chain $2 holds no channel for the other chain: register it first (the carrier's --register)"
-    [ "${ENDORSE:-}" = 1 ] || missing "chain $2's producers have not endorsed a channel for the other chain, and bridge uses no other. Run with ENDORSE=1, or: $PSIBASE push -a $1/ --proposer prod - <<< '[{\"sender\":\"producers+3\",\"service\":\"relay\",\"method\":\"endorse\",\"data\":{\"channel\":\"$channel\"}}]'"
+    [ "${ENDORSE:-}" = 1 ] || missing "chain $2's producers have not endorsed a channel for the other chain, and bridge uses no other. Run with ENDORSE=1 to endorse channel $channel there (an endorsement is for good)"
     settled "$1" "$2"
-    say "chain $2: proposing that its producers endorse channel $channel"
-    local out
-    out=$("$PSIBASE" push -a "$1/" --proposer prod - <<< "[{\"sender\":\"producers+3\",\"service\":\"relay\",\"method\":\"endorse\",\"data\":{\"channel\":\"$channel\"}}]" 2>&1)
-    stop_on "$out"
-    tail -2 <<< "$out"
+    say "chain $2: its producers endorse channel $channel"
+    push_as_chain "$1" "{\"sender\":\"producers+3\",\"service\":\"relay\",\"method\":\"endorse\",\"data\":{\"channel\":\"$channel\"}}" | tail -2
     has() { [ -n "$(endorsed "$1" "$2")" ] && echo yes || echo no; }
-    wait_for "the endorsement" has "$1" "$3" || missing "chain $2 still shows no endorsed channel after $WAIT s: the proposal was not accepted by its producers"
+    wait_for "the endorsement" has "$1" "$3" || missing "chain $2 still shows no endorsed channel after $WAIT s: the endorsement was not applied"
 }
 settled "$A" A
 settled "$B" B
@@ -152,10 +173,16 @@ CH_AB=$(endorsed "$A" "$ID_B")   # on A, for messages from B
 CH_BA=$(endorsed "$B" "$ID_A")   # on B, for messages from A
 say "chain A accepts chain B's messages on channel $CH_AB"
 say "chain B accepts chain A's messages on channel $CH_BA"
-"$PSIBASE" create -a "$A/" -i "$ALICE" > /dev/null 2>&1
-"$PSIBASE" create -a "$B/" -i "$BOB" > /dev/null 2>&1
-"$PSIBASE" create -a "$A/" -i "$BOB" > /dev/null 2>&1   # so that what comes back to A can be sent to either
-"$PSIBASE" create -a "$B/" -i "$ALICE" > /dev/null 2>&1
+# An account that can pay for what it sends: made if it is not there, and
+# given fuel from the chain's treasury.
+account() { # chain, name
+    tool "$1" create --sign "$(dir_of "$1")/block.key" -i "$2" > /dev/null 2>&1
+    "$FUEL" "$BUILD" "$(dir_of "$1")" "$(name_of "$1")" "$2" > /dev/null 2>&1 || missing "account $2 could not be given fuel on $(name_of "$1") ($FUEL)"
+}
+account "$A" "$ALICE"
+account "$B" "$BOB"
+account "$A" "$BOB"     # so that what comes back to A can be sent to either
+account "$B" "$ALICE"
 
 # ---- the invariant ----
 # The script made every send of this token, so it knows what is on its way:
