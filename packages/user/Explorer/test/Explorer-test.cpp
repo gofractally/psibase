@@ -531,7 +531,8 @@ struct EventRootsData
 {
    EventRootsReply           merkleEventBlocks;
    std::optional<BlockReply> block;
-   PSIO_REFLECT(EventRootsData, merkleEventBlocks, block)
+   bool                      merkleServiceInstalled;
+   PSIO_REFLECT(EventRootsData, merkleEventBlocks, block, merkleServiceInstalled)
 };
 struct EventRootsRoot
 {
@@ -577,12 +578,16 @@ TEST_CASE("the event root of a block with merkle events")
 
    auto query = std::format(
        "query {{ merkleEventBlocks(maxBlocks: 3) {{ blocks {{ blockNum id producer "
-       "eventMerkleRoot }} scanned {{ first last hasOlder }} }} block(blockNum: {}) {{ {} }} }}",
+       "eventMerkleRoot }} scanned {{ first last hasOlder }} }} block(blockNum: {}) {{ {} }} "
+       "merkleServiceInstalled }}",
        blockNum, blockFields);
    auto reply = t.post<EventRootsRoot>(Explorer::service, "/graphql", GraphQLBody{query});
 
    REQUIRE(reply.data.block.has_value());
    CHECK(reply.data.block->header.eventMerkleRoot == expected);
+   // This chain has no `merkle` service: the events themselves and their
+   // proofs have nobody to answer for them, and Explorer says so
+   CHECK(!reply.data.merkleServiceInstalled);
 
    const auto& found = reply.data.merkleEventBlocks;
    CHECK(found.scanned.last == blockNum + 1);

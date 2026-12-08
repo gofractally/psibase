@@ -9,7 +9,7 @@ import {
     formatUtc,
     pct,
 } from "@/lib/format";
-import { fetchBlock } from "@/lib/queries";
+import { fetchBlock, fetchBlockMerkleEvents } from "@/lib/queries";
 import { GENESIS_BLOCK } from "@/lib/types";
 import { hasEventRoot } from "@/store/live-chain";
 import { useHead } from "@/store/use-live-chain";
@@ -40,6 +40,13 @@ export const BlockDetailPage = () => {
         enabled: valid,
         // A block that hasn't arrived yet: keep polling until it exists.
         refetchInterval: (q) => (q.state.data === null ? 1000 : false),
+        staleTime: Infinity,
+    });
+
+    const merkleEvents = useQuery({
+        queryKey: ["block", blockNum, "merkle-events"],
+        queryFn: () => fetchBlockMerkleEvents(blockNum),
+        enabled: valid,
         staleTime: Infinity,
     });
 
@@ -267,7 +274,59 @@ export const BlockDetailPage = () => {
                         </span>
                     )}
                 </KeyValue>
-                {events && <MerkleEventsNotice className="border-t p-4" />}
+                {events && typeof merkleEvents.data === "object" && (
+                    <>
+                        <KeyValue label="Events">
+                            <span className="tabular-nums">
+                                {formatNumber(merkleEvents.data.count)}
+                            </span>
+                        </KeyValue>
+                        <div className="scrollbar-thin overflow-x-auto border-t">
+                            <table className="w-full text-[13px]">
+                                <thead className="bg-muted/30 border-b">
+                                    <tr className="text-muted-foreground text-left text-[11px] tracking-wider uppercase">
+                                        <th className="h-8 px-3 font-medium">#</th>
+                                        <th className="h-8 px-3 font-medium">Published by</th>
+                                        <th className="h-8 px-3 font-medium">Key</th>
+                                        <th className="h-8 px-3 font-medium">Message</th>
+                                        <th className="h-8 px-3 font-medium">Leaf hash</th>
+                                        <th className="h-8 px-3 font-medium">Proof kept until</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {merkleEvents.data.events.map((e) => (
+                                        <tr key={e.event} className="border-b align-top last:border-b-0">
+                                            <td className="px-3 py-1.5 font-mono text-xs tabular-nums">
+                                                {e.event}
+                                            </td>
+                                            <td className="px-3 py-1.5">
+                                                <AccountLink name={e.emitter} />
+                                            </td>
+                                            <td className="px-3 py-1.5 font-mono text-xs break-all">
+                                                {e.key}
+                                            </td>
+                                            <td className="px-3 py-1.5 font-mono text-xs break-all">
+                                                {e.value}
+                                            </td>
+                                            <td className="px-3 py-1.5">
+                                                <Hash value={e.hash} head={10} tail={8} />
+                                            </td>
+                                            <td className="text-muted-foreground px-3 py-1.5 font-mono text-xs">
+                                                {formatTime(e.expires)}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </>
+                )}
+                {events && typeof merkleEvents.data !== "object" && (
+                    <MerkleEventsNotice
+                        className="border-t p-4"
+                        reason={merkleEvents.data}
+                    />
+                )}
             </Panel>
 
             <p className="text-muted-foreground text-[11px]">

@@ -55,6 +55,10 @@ interface block-log {
     /// Blocks whose header has an event root (blocks during which merkle
     /// events were emitted), over the same kind of range, as JSON.
     get-merkle-event-blocks: func(before: option<u32>, max-blocks: option<u32>) -> result<string, error>;
+
+    /// Whether the chain has the `merkle` service, which answers for a block's
+    /// merkle events and their proofs.
+    merkle-service-installed: func() -> result<bool, error>;
 }
 
 interface accounts {

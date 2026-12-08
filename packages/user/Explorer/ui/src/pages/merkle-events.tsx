@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import { formatClock, formatNumber } from "@/lib/format";
-import { fetchMerkleEventBlocks } from "@/lib/queries";
+import { fetchBlockMerkleEvents, fetchMerkleEventBlocks } from "@/lib/queries";
 
 import { AccountLink } from "@/components/account-link";
 import { EmptyState } from "@/components/empty-state";
@@ -23,6 +23,15 @@ export const MerkleEventsPage = () => {
         refetchInterval: before === undefined ? 10_000 : false,
     });
     const blocks = found.data?.blocks ?? [];
+    // Whether the list can be had at all, asked of the newest such block
+    const probe = blocks[0]?.blockNum;
+    const list = useQuery({
+        queryKey: ["block", probe, "merkle-events"],
+        queryFn: () => fetchBlockMerkleEvents(probe!),
+        enabled: probe !== undefined,
+        staleTime: 60_000,
+    });
+    const reason = typeof list.data === "string" ? list.data : undefined;
 
     return (
         <div className="flex flex-col gap-4">
@@ -32,7 +41,7 @@ export const MerkleEventsPage = () => {
             />
 
             <Panel title="What is shown" bodyClassName="p-4">
-                <MerkleEventsNotice />
+                <MerkleEventsNotice reason={reason} />
             </Panel>
 
             <Panel

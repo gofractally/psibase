@@ -81,6 +81,10 @@ class BlockLog extends PluginInterface {
             string
         >("getMerkleEventBlocks");
     }
+
+    get merkleServiceInstalled() {
+        return this._call<[], boolean>("merkleServiceInstalled");
+    }
 }
 
 class Accounts extends PluginInterface {

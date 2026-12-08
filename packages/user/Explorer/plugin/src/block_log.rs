@@ -213,3 +213,10 @@ pub fn get_merkle_event_blocks(
     ))?;
     Ok(to_json(&data["merkleEventBlocks"]))
 }
+
+/// Whether the chain has the `merkle` service, which answers for a block's
+/// merkle events and their proofs.
+pub fn merkle_service_installed() -> Result<bool, Error> {
+    let data = query("{ merkleServiceInstalled }")?;
+    Ok(data["merkleServiceInstalled"].as_bool().unwrap_or(false))
+}

@@ -5,11 +5,13 @@ import type {
     ConsensusChanges,
     ConsensusData,
     EventRootBlocks,
+    BlockMerkleEvents,
+    MerkleEventsUnavailable,
     Producer,
     TimeGaps,
 } from "./types";
 
-import { getJson } from "@psibase/common-lib";
+import { getJson, postGraphQLGetJson, proxyUrl } from "@psibase/common-lib";
 
 import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
 import { callPluginFunction } from "@shared/lib/plugins";
@@ -85,6 +87,51 @@ export const fetchMerkleEventBlocks = async (
             SCAN_BLOCKS,
         ]),
     ) as EventRootBlocks;
+
+/**
+ * The merkle events of one block, or why they cannot be listed.
+ *
+ * THE ONE PLACE the list comes from. The `merkle` service answers
+ * `block(number: N) { count root }` and
+ * `blockEvents(block: N) { event emitter key value hash expires }`, and this
+ * function returns exactly those. A page asks another service through its
+ * own host (`/proxy/merkle/graphql`, gofractally/psibase#2328), so nothing
+ * about who may ask whom is changed for this.
+ *
+ * On a chain without the service the answer is "no-service"; if the service
+ * is there and does not answer these two queries, "not-connected". Neither
+ * means "no events": that is a block whose event root is zero.
+ */
+export const fetchBlockMerkleEvents = async (
+    blockNum: number,
+): Promise<BlockMerkleEvents | MerkleEventsUnavailable> => {
+    if (
+        !(await callPluginFunction(
+            explorer.blockLog.merkleServiceInstalled,
+            [],
+        ))
+    ) {
+        return "no-service";
+    }
+    try {
+        const reply = await postGraphQLGetJson<{
+            data?: {
+                block: { count: number; root: string } | null;
+                blockEvents: BlockMerkleEvents["events"] | null;
+            };
+        }>(
+            proxyUrl("merkle", "graphql"),
+            `{ block(number: ${blockNum}) { count root }
+               blockEvents(block: ${blockNum}) { event emitter key value hash expires } }`,
+        );
+        const block = reply.data?.block;
+        const events = reply.data?.blockEvents;
+        if (!block || !events) return "not-connected";
+        return { count: block.count, root: block.root, events };
+    } catch {
+        return "not-connected";
+    }
+};
 
 // ---------------------------------------------------------------------------
 // Producers

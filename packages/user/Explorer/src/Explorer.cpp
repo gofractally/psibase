@@ -1,6 +1,7 @@
 #include "services/user/Explorer.hpp"
 
 #include <psibase/dispatch.hpp>
+#include <psibase/nativeTables.hpp>
 #include <psibase/serveGraphQL.hpp>
 #include <psio/to_hex.hpp>
 #include <services/system/HttpServer.hpp>
@@ -446,6 +447,18 @@ struct Query
                                    });
       return result;
    }
+
+   // Whether this chain has the `merkle` service: the service that keeps a
+   // block's merkle events and their proofs, and answers for them. Without
+   // it only the root in each header is known. (Absent is not the same as a
+   // block that has no merkle events: that is a root of zero.)
+   bool merkleServiceInstalled() const
+   {
+      return Native::tables(KvMode::read)
+          .open<CodeTable>()
+          .get(AccountNumber{"merkle"})
+          .has_value();
+   }
 };
 PSIO_REFLECT(  //
     Query,
@@ -455,7 +468,8 @@ PSIO_REFLECT(  //
     method(head),
     method(consensusChanges, before, maxBlocks),
     method(timeGaps, before, maxBlocks),
-    method(merkleEventBlocks, before, maxBlocks))
+    method(merkleEventBlocks, before, maxBlocks),
+    method(merkleServiceInstalled))
 
 namespace SystemService
 {

@@ -131,6 +131,42 @@ export interface EventRootBlocks {
     scanned: ScannedRange;
 }
 
+/**
+ * One merkle event of a block, as the `merkle` query service gives it
+ * (`blockEvents(block)`). Public: it exists to be proved to another chain.
+ */
+export interface MerkleEvent {
+    /** Its position among the block's events. */
+    event: number;
+    /** The account that published it. */
+    emitter: string;
+    /** Hex. The name the emitter gave it. */
+    key: string;
+    /** Hex. The message. */
+    value: string;
+    /** Hex. The event's leaf in the block's event root. */
+    hash: string;
+    /** When its proof stops being kept. */
+    expires: string;
+}
+
+/**
+ * A block's merkle events: `block(number) { count root }` and
+ * `blockEvents(block)` of the `merkle` query service.
+ */
+export interface BlockMerkleEvents {
+    count: number;
+    root: string;
+    events: MerkleEvent[];
+}
+
+/** Why a block's merkle events cannot be listed. */
+export type MerkleEventsUnavailable =
+    /** The chain has no `merkle` service. */
+    | "no-service"
+    /** It has one, and it did not answer the two queries. */
+    | "not-connected";
+
 /** A block this page saw at a height where it later saw another block. */
 export interface ForkObservation {
     blockNum: number;

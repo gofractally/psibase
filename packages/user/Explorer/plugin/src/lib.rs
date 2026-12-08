@@ -81,6 +81,11 @@ impl BlockLog for ExplorerPlugin {
         assert_caller_self();
         block_log::get_merkle_event_blocks(before, max_blocks)
     }
+
+    fn merkle_service_installed() -> Result<bool, Error> {
+        assert_caller_self();
+        block_log::merkle_service_installed()
+    }
 }
 
 impl Authorized for ExplorerPlugin {
