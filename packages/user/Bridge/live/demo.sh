@@ -245,6 +245,24 @@ account "$B" "$BOB"
 account "$A" "$BOB"     # so that what comes back to A can be sent to either
 account "$B" "$ALICE"
 
+# THE BRIDGE DECLARES THE CHANNEL IT LISTENS ON, on each chain: the one the
+# producers endorsed. Relay proves a transfer, and voids one, only for a
+# channel the receiving service has declared. The bridge declares it itself
+# when it first sends to a chain or first receives from it, but the carrier
+# asks relay for the declared channel BEFORE that first receive: so anyone
+# has the bridge declare it (`bridge.listen`), once.
+listening() { query "$1" relay "listening(service: \"bridge\", chain: \"$2\")" | jq -r '.listening // empty'; }
+is_listening() { [ -n "$(listening "$1" "$2")" ] && echo yes || echo no; }
+declare_channel() { # chain, name, as, the other chain's id
+    [ "$(is_listening "$1" "$4")" = yes ] && return 0
+    push "$1" "[{\"sender\":\"$3\",\"service\":\"bridge\",\"method\":\"listen\",\"data\":{\"chain\":\"$4\"}}]" | tail -1
+    wait_for "the declaration" is_listening "$1" "$4" || missing "bridge on chain $2 has not declared the channel it listens on for the other chain"
+}
+declare_channel "$A" A "$ALICE" "$ID_B"
+declare_channel "$B" B "$BOB" "$ID_A"
+say "bridge on chain A listens to chain B on $(listening "$A" "$ID_B")"
+say "bridge on chain B listens to chain A on $(listening "$B" "$ID_A")"
+
 # ---- the invariant ----
 # The script made every send of this token, so it knows what is on its way:
 # a transfer's amount counts until relay on the receiving chain shows it
@@ -353,7 +371,20 @@ say "  $(body_of "$A" "$ID_B" "$SEQ")"
 say "  chain B's bridge would: $(judged "$B" "$ID_A" "$(body_of "$A" "$ID_B" "$SEQ")")"
 show
 
-step "3. The carrier takes the proof and the body from chain A to chain B (as $BOB): bridge there receives it"
+step "3. The carrier takes the proof from chain A to chain B (as $BOB), first WITH A WRONG BODY: bridge there refuses it"
+until=$((SECONDS + WAIT))
+while :; do
+    out=$("$CARRY" "$A" "$B" --as "$BOB" --from-seq "$SEQ" --once --demonstrate wrong-body 2>&1 | tail -3); stop_on "$out"
+    grep -q "not received" <<< "$out" && break
+    [ $SECONDS -lt $until ] || failed "the carrier could not prove transfer $SEQ to chain B within $WAIT s: $out"
+    sleep 3
+done
+printf '%s\n' "$out"
+[ "$(is_received "$B" "$CH_BA" "$SEQ")" = no ] || failed "chain B received a transfer with a body that was not its own"
+say "refused, and nothing kept: the true proof beside another body moves nothing"
+show
+
+step "3b. The carrier brings the body from chain A's bridge (relayBody): bridge on chain B receives it"
 carried "$A" "$B" "$BOB" "$CH_BA" "$SEQ" || failed "chain B does not show transfer $SEQ received after $WAIT s. The carrier needs the sending chain's block to be final and its node to serve what a proof is made of; a node that cannot yet serve it leaves the amount locked, on its way, and it can be carried later"
 W=$(wrapped "$B" "$ID_A" "$T")
 [ -n "$W" ] || failed "chain B shows no wrapped token after bridge's receive"
@@ -404,6 +435,19 @@ say "refused on chain B, and nothing kept: the 1.00 stays locked on A, on its wa
 show
 NOT_RECEIVED=$SEQ
 
+step "8b. It has not expired: relay on chain B refuses to void it"
+until=$((SECONDS + WAIT))
+while :; do
+    out=$("$CARRY" "$A" "$B" --as "$BOB" --from-seq "$SEQ" --once --demonstrate void-early 2>&1 | tail -3); stop_on "$out"
+    grep -q "not voided" <<< "$out" && break
+    [ $SECONDS -lt $until ] || failed "the carrier did not come to try the void within $WAIT s: $out"
+    sleep 3
+done
+printf '%s\n' "$out"
+[ "$(is_voided "$B" "$CH_BA" "$SEQ")" = no ] || failed "relay on chain B voided a transfer that has not expired"
+say "a transfer can be received for at least a day, and is voided only after that: the void, the notice home and the take-back are shown on tester chains (service/src/real_tests.rs)"
+show
+
 step "9. What bridge refuses, shown live"
 say "a token sent to the chain it is already on (the two chains here have no third to try a wrapped token on):"
 push "$B" "[$(transfer "$BOB" "$W" "$(own "$BOB")" "$(deposit "$BOB")" 100 "to try"), $(bridge_send "$BOB" "$W" 100 "$ID_B" "$ALICE")]" | grep -i -E "chain|refus|abort|error" | tail -1
@@ -411,7 +455,7 @@ say "a token its issuer can still take back:"
 R=$((T + 1)); while [ "$(token_exists "$A" "$R")" = yes ]; do R=$((R + 1)); done
 push "$A" "[{\"sender\":\"$ALICE\",\"service\":\"tokens\",\"method\":\"create\",\"data\":{\"precision\":2,\"max_issued\":{\"value\":1000000}}}]" > /dev/null
 push "$A" "[{\"sender\":\"$ALICE\",\"service\":\"bridge\",\"method\":\"open\",\"data\":{\"token\":$R}}]" | grep -i -E "issuer|refus|abort|error" | tail -1
-say "a body that is not the one a record names, a Return for more than the vault holds, and a forged notice cannot be shown between two honest chains with an honest carrier: the tests play them (service/src/tests.rs)."
+say "a Return for more than the vault holds, a transfer on a channel that is not the endorsed one, and a forged notice cannot be shown between two honest chains: the tests play them (service/src/tests.rs)."
 show
 say ""
 show_all
