@@ -42,6 +42,10 @@ pub struct LightHeaderState {
     /// The chain state the headers (and then the snapshot's rows) are
     /// written on: the state of the block the node had committed.
     pub revision: ConstRevisionPtr,
+
+    /// Rust only: the node's light records as the headers accepted so far
+    /// give them (`LIGHT-RECORDS.md`). Written if the snapshot is applied.
+    pub records: PendingLightRecords,
 }
 
 /// C++ `sha256(JointConsensus)`: what a header's `consensusState` commits to.
@@ -77,6 +81,7 @@ impl LightHeaderState {
                 .revision
                 .clone()
                 .ok_or_else(|| Error::msg("the state of the block is not known"))?,
+            records: PendingLightRecords::default(),
         })
     }
 
@@ -387,15 +392,22 @@ impl ForkDb {
             state.state_hash == info.header.consensusState,
             "consensus state does not match",
         )?;
+        // Rust only: the node's light records (`light_records`).
+        let header_bytes = light_header_bytes(&info.header);
+        if info.header.blockNum == 2 {
+            state.records.first_block = Some(header_bytes.clone());
+        }
         if state.state.next.is_some() {
             state.pending_blocks.push(Xid {
                 id: info.blockId,
                 num: info.header.blockNum,
             });
+            state.records.headers.insert(info.header.blockNum, header_bytes);
         }
         if let Some(start) = state.state.next.as_ref().map(|next| next.blockNum) {
             if info.header.commitNum >= start {
                 let commit = light_verify(self, state, &info, block)?;
+                self.derive_producer_change(state, start, commit, &info, block)?;
                 state.consensus_change_ready = true;
                 let change_row = nt::ConsensusChangeRow {
                     start,
@@ -431,6 +443,58 @@ impl ForkDb {
             )?;
         }
         state.revision = database.get_modified_revision()?;
+        Ok(())
+    }
+
+    /// Rust only: the record of the producer change the light check has
+    /// just accepted the end of, from the headers that were pushed (or,
+    /// for a header from before the validator started, the node's own).
+    fn derive_producer_change(
+        &self,
+        state: &mut LightHeaderState,
+        start: BlockNum,
+        commit: BlockNum,
+        end: &BlockInfo,
+        block: &SignedBlock,
+    ) -> Result<()> {
+        let header_of = |num: BlockNum| -> Result<Vec<u8>> {
+            if let Some(bytes) = state.records.headers.get(&num) {
+                return Ok(bytes.clone());
+            }
+            match self.get_block_by_num(num)? {
+                Some(own) => Ok(light_header_bytes(&own.block.block.header)),
+                None => Err(Error::msg(format!(
+                    "Missing header of block {num} of the producer change {start}..{}",
+                    end.header.blockNum
+                ))),
+            }
+        };
+        let (proof_kind, proof) = match state.producers.algorithm {
+            ConsensusAlgorithm::Bft => (
+                psibase::ProducerChangeRecord::BLOCK_CONFIRM,
+                block
+                    .auxConsensusData
+                    .clone()
+                    .ok_or_else(|| Error::msg("Consensus data missing for producer change"))?,
+            ),
+            ConsensusAlgorithm::Cft => (psibase::ProducerChangeRecord::END_SIGNATURE, block.signature.clone()),
+        };
+        let record = psibase::ProducerChangeRecord {
+            start,
+            commit,
+            end: end.header.blockNum,
+            startHeader: header_of(start)?,
+            commitHeader: header_of(commit)?,
+            endHeader: header_of(end.header.blockNum)?,
+            proofKind: proof_kind,
+            proof,
+        };
+        check_producer_change_shape(&record)?;
+        if record.proofKind == psibase::ProducerChangeRecord::BLOCK_CONFIRM {
+            state.records.confirms.push((commit, record.proof.clone()));
+        }
+        state.records.changes.push(record);
+        state.records.headers.clear();
         Ok(())
     }
 
@@ -611,6 +675,22 @@ impl ForkDb {
         let revision = loader.revision.clone();
         let actual_hash = build_state_checksum(&self.system_context, &revision)?;
         check(actual_hash == *hash, "State checksum does not match")?;
+        // Rust only: the node's light records. The first block the headers
+        // gave must be the chain's, and a node must not end without it.
+        let records = validator.records.clone();
+        {
+            let chain_id = self.get_status(Some(revision.clone()))?.chainId;
+            match &records.first_block {
+                Some(first) => check(
+                    read_light_header(first)?.blockId == chain_id,
+                    "The first block that came with the snapshot is not the first block of the chain",
+                )?,
+                None => check(
+                    self.light_record(DbId::FirstBlock, 2)?.is_some(),
+                    "The snapshot came without the first block of the chain",
+                )?,
+            }
+        }
         // Load state
         let id = loader.block_id;
         let inserted = !self.states.contains_key(&id);
@@ -680,6 +760,7 @@ impl ForkDb {
             &psio::to_key(&log_truncate_row.key()),
             &psio::to_pssz(&log_truncate_row),
         )?;
+        self.write_pending_light_records(&records)?;
         Ok(Some(id))
     }
 

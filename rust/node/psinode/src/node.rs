@@ -163,7 +163,10 @@ impl Node {
     /// The node before `load_producers` (T23: a producer is given its keys
     /// and its name first, `main.cpp:1949-1959`; see
     /// `producer.rs`, `Node::new_producer`).
-    pub(crate) fn unloaded(chain: ForkDb) -> Node {
+    pub(crate) fn unloaded(mut chain: ForkDb) -> Node {
+        // A producer change record is passed through the light check
+        // before the fork database writes it (`LIGHT-RECORDS.md`).
+        chain.set_light_verify(crate::snapshot::light_verify);
         Node {
             chain,
             actions: VecDeque::new(),
