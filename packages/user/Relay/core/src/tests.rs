@@ -261,3 +261,383 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
     unnamed.current.services.clear();
     assert!(check_confirm(&unnamed, &header, &confirm).is_err());
 }
+
+// A CHAIN MADE BY HAND, with real keys: its first block, a change out of
+// its crash-tolerant first producer to four BFT producers, a change of one
+// of the four, and a checkpoint. Every signature below is made with k256
+// and, where a check passes, verified with k256 over the hash the check
+// hands the verify service.
+mod line {
+    use super::*;
+    use k256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
+    use psibase::{BftConsensus, BlockHeader, CftConsensus, Claim, Consensus, ConsensusData, JointConsensus, PendingConsensus, Producer};
+
+    fn key(seed: u8) -> k256::ecdsa::SigningKey {
+        k256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap()
+    }
+
+    fn claim(seed: u8) -> Claim {
+        let mut spki = vec![0x30, 0x36, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a, 0x03, 0x22, 0x00];
+        spki.extend_from_slice(key(seed).verifying_key().to_encoded_point(true).as_bytes());
+        Claim { service: account!("verify-k1"), rawData: spki.into() }
+    }
+
+    fn sign(seed: u8, hash: &Checksum256) -> Vec<u8> {
+        let signature: k256::ecdsa::Signature = key(seed).sign_prehash(hash).unwrap();
+        signature.normalize_s().unwrap_or(signature).to_bytes().to_vec()
+    }
+
+    /// Every signature a check asks for verifies under the key it names.
+    fn all_verify(checks: &[SignatureCheck]) -> bool {
+        checks.iter().all(|check| {
+            let Ok(key) = k256::ecdsa::VerifyingKey::from_sec1_bytes(&check.claim.rawData[check.claim.rawData.len() - 33..]) else { return false };
+            let Ok(signature) = k256::ecdsa::Signature::from_slice(&check.signature) else { return false };
+            key.verify_prehash(&check.hash, &signature).is_ok()
+        })
+    }
+
+    fn producers(names: &[(&str, u8)]) -> Vec<Producer> {
+        let mut all: Vec<Producer> = names.iter().map(|(name, seed)| Producer { name: AccountNumber::from_exact(name).unwrap(), auth: claim(*seed), finality: None }).collect();
+        all.sort_by_key(|producer| producer.name.value);
+        all
+    }
+
+    fn consensus(data: ConsensusData) -> Consensus {
+        Consensus { data, services: vec![psibase::BlockHeaderAuthAccount { codeNum: account!("verify-k1"), codeHash: [0x11; 32], vmType: 0, vmVersion: 0 }], ..Default::default() }
+    }
+
+    fn state(joint: &JointConsensus) -> Checksum256 {
+        psibase::sha256(&psio::to_pssz(joint))
+    }
+
+    /// The chain: its consensuses, its headers by number, and the seeds
+    /// of its producers' keys by name.
+    pub struct Chain {
+        pub first: Consensus,
+        pub four: Consensus,
+        pub five: Consensus,
+        pub headers: std::collections::BTreeMap<u32, BlockHeader>,
+        pub range_root: Checksum256,
+    }
+
+    const SEEDS: [(&str, u8); 6] = [("prod", 1), ("a", 2), ("b", 3), ("c", 4), ("d", 5), ("e", 6)];
+
+    fn seed_of(name: AccountNumber) -> u8 {
+        SEEDS.iter().find(|(text, _)| AccountNumber::from_exact(text).unwrap() == name).unwrap().1
+    }
+
+    impl Chain {
+        /// Blocks 2 to 17. Block 2: the first producer `prod`,
+        /// crash-tolerant. Block 5 starts and ends the change to a, b, c,
+        /// d under BFT. Block 9 starts the change of d for e; it ends at
+        /// block 11, whose commitNum is 9. Block 16 is a checkpoint with a
+        /// range-root leaf.
+        pub fn new() -> Chain {
+            let first = consensus(ConsensusData::CftConsensus(CftConsensus { producers: producers(&[("prod", 1)]) }));
+            let four = consensus(ConsensusData::BftConsensus(BftConsensus { producers: producers(&[("a", 2), ("b", 3), ("c", 4), ("d", 5)]) }));
+            let five = consensus(ConsensusData::BftConsensus(BftConsensus { producers: producers(&[("a", 2), ("b", 3), ("c", 4), ("e", 6)]) }));
+            let range_root = hash(700);
+            let mut chain = Chain { first: first.clone(), four: four.clone(), five: five.clone(), headers: Default::default(), range_root };
+            let mut previous = [0u8; 32];
+            for number in 2..=17u32 {
+                let (joint, new, commit, producer) = match number {
+                    2 => (JointConsensus { current: Default::default(), next: Some(PendingConsensus { consensus: first.clone(), blockNum: 2 }) }, Some(first.clone()), 2, "prod"),
+                    3 | 4 => (JointConsensus { current: first.clone(), next: None }, None, number, "prod"),
+                    5 => (JointConsensus { current: first.clone(), next: Some(PendingConsensus { consensus: four.clone(), blockNum: 5 }) }, Some(four.clone()), 5, "prod"),
+                    6..=8 => (JointConsensus { current: four.clone(), next: None }, None, number - 2, "a"),
+                    9 => (JointConsensus { current: four.clone(), next: Some(PendingConsensus { consensus: five.clone(), blockNum: 9 }) }, Some(five.clone()), 7, "a"),
+                    10 => (JointConsensus { current: four.clone(), next: Some(PendingConsensus { consensus: five.clone(), blockNum: 9 }) }, None, 8, "a"),
+                    11 => (JointConsensus { current: four.clone(), next: Some(PendingConsensus { consensus: five.clone(), blockNum: 9 }) }, None, 9, "a"),
+                    _ => (JointConsensus { current: five.clone(), next: None }, None, number - 2, "a"),
+                };
+                let header = BlockHeader {
+                    previous,
+                    blockNum: number,
+                    time: Default::default(),
+                    producer: AccountNumber::from_exact(producer).unwrap(),
+                    term: 1,
+                    commitNum: commit,
+                    consensusState: state(&joint),
+                    trxMerkleRoot: hash(number),
+                    eventMerkleRoot: if number == 16 { merkle_core::range::range_root_leaf_hash(16, &range_root) } else { [0u8; 32] },
+                    newConsensus: new,
+                    authCode: None,
+                };
+                previous = psibase::block_id(&header);
+                chain.headers.insert(number, header);
+            }
+            chain
+        }
+
+        pub fn bytes(&self, number: u32) -> Vec<u8> {
+            psio::to_pssz(&self.headers[&number])
+        }
+
+        pub fn id(&self, number: u32) -> Checksum256 {
+            psibase::block_id(&self.headers[&number])
+        }
+
+        fn commits(&self, number: u32, set: &Consensus, signers: &[&str]) -> Vec<ProducerConfirm> {
+            let mut out: Vec<ProducerConfirm> = signers
+                .iter()
+                .map(|name| {
+                    let producer = set.data.producers().iter().find(|producer| producer.name == AccountNumber::from_exact(name).unwrap()).unwrap();
+                    ProducerConfirm { producer: producer.name, signature: sign(seed_of(producer.name), &commit_signing_hash(&self.id(number), producer.name, &producer.auth)) }
+                })
+                .collect();
+            out.sort_by_key(|commit| commit.producer.value);
+            out
+        }
+
+        /// The change out of the first producer: block 5, proven by its
+        /// signature.
+        pub fn first_change(&self) -> ProducerChange {
+            ProducerChange { started: self.bytes(5), committed: Vec::new(), ended: self.bytes(5), confirm: None, signature: Some(sign(1, &block_signing_hash(&self.id(5)))) }
+        }
+
+        /// The change of d for e: started at 9, ended at 11, proven by the
+        /// confirm of block `committed` by three of each set.
+        pub fn second_change(&self, committed: u32) -> ProducerChange {
+            ProducerChange {
+                started: self.bytes(9),
+                committed: self.bytes(committed),
+                ended: self.bytes(11),
+                confirm: Some(BlockConfirm { blockNum: committed, commits: self.commits(committed, &self.four, &["a", "b", "c"]), nextCommits: Some(self.commits(committed, &self.five, &["a", "b", "e"])), aggregate: None, nextAggregate: None }),
+                signature: None,
+            }
+        }
+
+        pub fn descent(&self) -> (DescentClaim, DescentProof) {
+            (
+                DescentClaim { chain: self.id(2), consensus: settled(&self.five), changes: 2, anyOneProducer: false, verifiers: vec![Verifier { service: account!("verify-k1"), codeHash: [0x11; 32] }] },
+                DescentProof { first: self.bytes(2), changes: vec![self.first_change(), self.second_change(9)] },
+            )
+        }
+
+        /// Checkpoint 16, confirmed at block 17, for a chain that holds
+        /// the consensus after `known` changes.
+        pub fn checkpoint(&self, known: usize) -> (CheckpointClaim, CheckpointProof) {
+            let held = [&self.first, &self.four, &self.five][known];
+            let changes: Vec<ProducerChange> = [self.first_change(), self.second_change(9)][known..].to_vec();
+            (
+                CheckpointClaim { chain: self.id(2), fromConsensus: settled(held), toConsensus: settled(&self.five), changes: changes.len() as u32, checkpoint: 16, rangeRoot: self.range_root },
+                CheckpointProof {
+                    from: if changes.is_empty() { None } else { Some(psio::to_pssz(&JointConsensus { current: held.clone(), next: None })) },
+                    changes,
+                    consensus: psio::to_pssz(&JointConsensus { current: self.five.clone(), next: None }),
+                    headers: vec![self.bytes(16), self.bytes(17)],
+                    confirm: BlockConfirm { blockNum: 17, commits: self.commits(17, &self.five, &["a", "c", "e"]), nextCommits: None, aggregate: None, nextAggregate: None },
+                    partitionRoots: vec![self.headers[&16].eventMerkleRoot],
+                    path: EventPath { event: 0, partition: 0, count: 1, siblings: Vec::new() },
+                },
+            )
+        }
+    }
+
+    fn descends(claim: &DescentClaim, proof: &DescentProof) -> bool {
+        check_descent(claim, proof).is_ok_and(|checks| all_verify(&checks))
+    }
+
+    fn checkpoints(claim: &CheckpointClaim, proof: &CheckpointProof) -> bool {
+        check_checkpoint(claim, proof).is_ok_and(|checks| all_verify(&checks))
+    }
+
+    /// A LINE OF DESCENT from the chain id: accepted as it is, with one
+    /// block signature and six commits to verify; refused for everything
+    /// that is not it.
+    #[test]
+    fn descent_is_proven_from_the_chain_id() {
+        let chain = Chain::new();
+        let (claim, proof) = chain.descent();
+        let checks = check_descent(&claim, &proof).unwrap();
+        assert_eq!(checks.len(), 1 + 3 + 3);
+        assert!(all_verify(&checks));
+        // The confirm may be of any block the change's last block could
+        // have carried the confirm of: from its commitNum (9) to it (11).
+        for committed in [9u32, 10, 11] {
+            let mut other = proof.clone();
+            other.changes[1] = chain.second_change(committed);
+            assert!(descends(&claim, &other), "confirm of block {committed}");
+        }
+
+        let refused = |change: &dyn Fn(&mut DescentClaim, &mut DescentProof)| {
+            let (mut c, mut p) = (claim.clone(), proof.clone());
+            change(&mut c, &mut p);
+            !descends(&c, &p)
+        };
+        // Another chain's id; another first block.
+        assert!(refused(&|c, _| c.chain = hash(1)));
+        assert!(refused(&|_, p| p.first = chain.bytes(3)));
+        // A change left out, repeated, or out of order.
+        assert!(refused(&|_, p| { p.changes.pop(); }));
+        assert!(refused(&|c, p| { p.changes.pop(); c.changes = 1; }));
+        assert!(refused(&|c, p| { p.changes.push(p.changes[1].clone()); c.changes = 3; }));
+        assert!(refused(&|_, p| p.changes.swap(0, 1)));
+        // Another consensus, kind or verify service claimed.
+        assert!(refused(&|c, _| c.consensus = settled(&chain.four)));
+        assert!(refused(&|c, _| c.anyOneProducer = true));
+        assert!(refused(&|c, _| c.verifiers[0].codeHash = [0x22; 32]));
+        assert!(refused(&|c, _| c.verifiers.clear()));
+        // THE FIRST CHANGE, out of the crash-tolerant producer: a
+        // signature by another key, of another block, none, or a confirm
+        // in its place.
+        assert!(refused(&|_, p| p.changes[0].signature = Some(sign(2, &block_signing_hash(&chain.id(5))))));
+        assert!(refused(&|_, p| p.changes[0].signature = Some(sign(1, &block_signing_hash(&chain.id(4))))));
+        assert!(refused(&|_, p| p.changes[0].signature = None));
+        assert!(refused(&|_, p| p.changes[0].confirm = Some(Default::default())));
+        assert!(refused(&|_, p| p.changes[0].committed = chain.bytes(5)));
+        // A last header that does not end the change: block 4 does not
+        // name it.
+        assert!(refused(&|_, p| p.changes[0].ended = chain.bytes(4)));
+        // THE SECOND CHANGE, out of a BFT set: without the incoming
+        // set's commits; with two of four of either set; with a
+        // signature in place of the confirm, or both.
+        assert!(refused(&|_, p| p.changes[1].confirm.as_mut().unwrap().nextCommits = None));
+        assert!(refused(&|_, p| { p.changes[1].confirm.as_mut().unwrap().commits.pop(); }));
+        assert!(refused(&|_, p| { p.changes[1].confirm.as_mut().unwrap().nextCommits.as_mut().unwrap().pop(); }));
+        assert!(refused(&|_, p| p.changes[1].confirm.as_mut().unwrap().commits[0].signature[5] ^= 1));
+        assert!(refused(&|_, p| p.changes[1].confirm.as_mut().unwrap().nextCommits.as_mut().unwrap()[2].signature[5] ^= 1));
+        assert!(refused(&|_, p| p.changes[1].signature = Some(vec![1; 64])));
+        assert!(refused(&|_, p| { p.changes[1].confirm = None; p.changes[1].signature = Some(sign(2, &block_signing_hash(&chain.id(11)))); }));
+        // A confirm of a block before the change, after it, or of a block
+        // of the change below what its last block could have confirmed.
+        for committed in [8u32, 12] {
+            assert!(refused(&|_, p| p.changes[1] = chain.second_change(committed)), "confirm of block {committed}");
+        }
+        assert!(refused(&|_, p| { p.changes[1] = chain.second_change(9); p.changes[1].ended = chain.bytes(10); }), "a last header whose commitNum has not reached the start");
+        // The commits of the set in office, signed as the incoming set and
+        // the reverse: a producer signs with its key in the set it signs for.
+        assert!(refused(&|_, p| {
+            let c = p.changes[1].confirm.as_mut().unwrap();
+            let next = c.nextCommits.take().unwrap();
+            c.nextCommits = Some(std::mem::replace(&mut c.commits, next));
+        }));
+    }
+
+    /// A PRODUCER WHOSE KEY NAMES NO SERVICE proves nothing: the node
+    /// accepts any bytes as its signature. A chain with one cannot be
+    /// registered or followed: as the first producer, as a producer a
+    /// change puts in office, and in the set that confirms a checkpoint.
+    #[test]
+    fn a_producer_with_no_key_is_refused_everywhere() {
+        let keyless = |consensus: &Consensus, at: usize| {
+            let mut altered = consensus.clone();
+            match &mut altered.data {
+                ConsensusData::CftConsensus(cft) => cft.producers[at].auth = Default::default(),
+                ConsensusData::BftConsensus(bft) => bft.producers[at].auth = Default::default(),
+            }
+            altered
+        };
+        // The first producer: a chain booted without a block key.
+        let first = keyless(&Chain::new().first, 0);
+        let mut chain = Chain::new();
+        let joint = JointConsensus { current: Default::default(), next: Some(PendingConsensus { consensus: first.clone(), blockNum: 2 }) };
+        let mut header = chain.headers[&2].clone();
+        header.newConsensus = Some(first.clone());
+        header.consensusState = state(&joint);
+        chain.headers.insert(2, header);
+        let claim = DescentClaim { chain: chain.id(2), consensus: settled(&first), changes: 0, anyOneProducer: true, verifiers: Vec::new() };
+        assert_eq!(check_descent(&claim, &DescentProof { first: chain.bytes(2), changes: Vec::new() }), Err("a producer of the chain has no key: its blocks are not signed"));
+
+        // A producer a change puts in office.
+        let chain = Chain::new();
+        let four = keyless(&chain.four, 1);
+        let mut started = chain.headers[&5].clone();
+        started.newConsensus = Some(four.clone());
+        started.consensusState = state(&JointConsensus { current: chain.first.clone(), next: Some(PendingConsensus { consensus: four, blockNum: 5 }) });
+        let bytes = psio::to_pssz(&started);
+        let change = ProducerChange { started: bytes.clone(), committed: Vec::new(), ended: bytes, confirm: None, signature: Some(sign(1, &block_signing_hash(&psibase::block_id(&started)))) };
+        let mut checks = Vec::new();
+        assert_eq!(check_change(&chain.first, &change, &mut checks), Err("a producer of the chain has no key: its blocks are not signed"));
+
+        // The set that confirms a checkpoint.
+        let (claim, mut proof) = chain.checkpoint(2);
+        let five = keyless(&chain.five, 0);
+        proof.consensus = psio::to_pssz(&JointConsensus { current: five.clone(), next: None });
+        let mut claim = claim;
+        claim.fromConsensus = settled(&five);
+        claim.toConsensus = settled(&five);
+        assert!(check_checkpoint(&claim, &proof).is_err());
+    }
+
+    /// A CHECKPOINT: for a chain that holds the consensus now in office,
+    /// and for chains one and two changes behind; refused for everything
+    /// that is not it.
+    #[test]
+    fn a_checkpoint_is_proven_from_the_consensus_held() {
+        let chain = Chain::new();
+        for (known, signatures) in [(2usize, 3usize), (1, 3 + 6), (0, 3 + 6 + 1)] {
+            let (claim, proof) = chain.checkpoint(known);
+            let checks = check_checkpoint(&claim, &proof).unwrap_or_else(|why| panic!("{known} changes known: {why}"));
+            assert_eq!(checks.len(), signatures, "{known} changes known");
+            assert!(all_verify(&checks));
+        }
+        let (claim, proof) = chain.checkpoint(1);
+        let refused = |change: &dyn Fn(&mut CheckpointClaim, &mut CheckpointProof)| {
+            let (mut c, mut p) = (claim.clone(), proof.clone());
+            change(&mut c, &mut p);
+            !checkpoints(&c, &p)
+        };
+        // The claim: another range root, checkpoint, count of changes, or
+        // consensus at either end.
+        assert!(refused(&|c, _| c.rangeRoot = hash(1)));
+        assert!(refused(&|c, _| c.checkpoint = 17));
+        assert!(refused(&|c, _| c.changes = 0));
+        assert!(refused(&|c, _| c.changes = 2));
+        assert!(refused(&|c, _| c.fromConsensus = settled(&chain.first)));
+        assert!(refused(&|c, _| c.toConsensus = settled(&chain.four)));
+        // The changes: left out, with or without the consensus they start from.
+        assert!(refused(&|_, p| p.changes.clear()));
+        assert!(refused(&|_, p| p.from = None));
+        assert!(refused(&|c, p| { p.changes.clear(); p.from = None; c.changes = 0; }), "the consensus held is not the one that confirmed");
+        assert!(refused(&|_, p| p.from = Some(psio::to_pssz(&JointConsensus { current: chain.five.clone(), next: None }))));
+        // The headers: not from the checkpoint block, not a chain, none.
+        assert!(refused(&|_, p| { p.headers.remove(0); }));
+        assert!(refused(&|_, p| p.headers[1] = chain.bytes(15)));
+        assert!(refused(&|_, p| p.headers.clear()));
+        assert!(refused(&|_, p| { p.headers.pop(); }), "the confirm is not of the last header");
+        let last = proof.headers[1].len() - 1;
+        assert!(refused(&|_, p| p.headers[1][last] ^= 1), "an altered header is another block");
+        assert!(refused(&|_, p| p.headers[0][40] ^= 1), "an altered first header breaks the chain to the confirmed one");
+        // The confirm: two of four, a signature of another block, another
+        // set's signatures.
+        assert!(refused(&|_, p| { p.confirm.commits.pop(); }));
+        assert!(refused(&|_, p| p.confirm.commits[0].signature = sign(2, &commit_signing_hash(&chain.id(16), account!("a"), &claim_of(&chain.five, "a")))));
+        assert!(refused(&|_, p| p.confirm.nextCommits = Some(p.confirm.commits.clone())));
+        assert!(refused(&|_, p| p.consensus = psio::to_pssz(&JointConsensus { current: chain.four.clone(), next: None })));
+        // The range-root leaf: another place, count, partition.
+        assert!(refused(&|_, p| p.path.event = 1));
+        assert!(refused(&|_, p| p.path.count = 2));
+        assert!(refused(&|_, p| p.path.siblings.push(hash(1))));
+        assert!(refused(&|_, p| p.partitionRoots[0] = hash(1)));
+        assert!(refused(&|_, p| p.partitionRoots.push(hash(1))));
+        assert!(refused(&|_, p| p.path.partition = 1));
+        // A block that is not a checkpoint with a leaf: block 15 has no event.
+        assert!(refused(&|c, p| { c.checkpoint = 15; p.headers = vec![chain.bytes(15), chain.bytes(16), chain.bytes(17)]; }));
+    }
+
+    fn claim_of(consensus: &Consensus, name: &str) -> Claim {
+        consensus.data.producers().iter().find(|producer| producer.name == AccountNumber::from_exact(name).unwrap()).unwrap().auth.clone()
+    }
+
+    /// A CHECKPOINT DURING A CHANGE OF PRODUCERS is confirmed by both
+    /// sets, and the consensus held stays the outgoing one: block 10 as a
+    /// "checkpoint" here stands for any block of the joint period.
+    #[test]
+    fn a_confirm_during_a_change_needs_both_sets() {
+        let chain = Chain::new();
+        let joint = JointConsensus { current: chain.four.clone(), next: Some(PendingConsensus { consensus: chain.five.clone(), blockNum: 9 }) };
+        let header = read_header(&chain.bytes(10)).unwrap();
+        let both = BlockConfirm { blockNum: 10, commits: chain.commits(10, &chain.four, &["a", "b", "d"]), nextCommits: Some(chain.commits(10, &chain.five, &["b", "c", "e"])), aggregate: None, nextAggregate: None };
+        let checks = check_confirm(&joint, &header, &both).unwrap();
+        assert_eq!(checks.len(), 6);
+        assert!(all_verify(&checks));
+        let mut outgoing_only = both.clone();
+        outgoing_only.nextCommits = None;
+        assert_eq!(check_confirm(&joint, &header, &outgoing_only), Err("during a change of producers the incoming set must have committed as well"));
+        // d is of the outgoing set only: its commit does not count for the incoming one.
+        let mut wrong_set = both.clone();
+        wrong_set.nextCommits = Some(chain.commits(10, &chain.four, &["a", "b", "d"]));
+        assert!(check_confirm(&joint, &header, &wrong_set).is_err());
+    }
+}
