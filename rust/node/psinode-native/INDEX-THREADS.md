@@ -661,3 +661,13 @@ the same. This is the only live run of `x-index` on thread 0.
     service gives such handles yet, so today only privileged services can
     read or write one. Nothing was added that lets one account read
     another's rows.
+
+### Open: two events on one thread that count gas differently (PB-E13)
+
+An instance's memory now carries from one event to the next within a block.
+The remaining way that memory could differ between nodes is the page's
+PB-E13: two events on one thread choosing different ways of counting gas.
+It cannot arise while an event's limit is the producer's wall-clock time and
+a follower never decides a failure, which is how this is built. It becomes
+a real question the moment gas is counted deterministically, and must be
+settled then. Not built, not tested.
