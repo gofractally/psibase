@@ -871,7 +871,17 @@ impl BlockContext {
         let block_num = current.header.blockNum;
         drop(current);
 
-        self.call_on_block()?;
+        // What onBlock answers ("in this block") waits until the block is
+        // the head: `ForkDb::release_block_hold`.
+        let sockets = self.system_context.sockets();
+        if let Some(sockets) = &sockets {
+            sockets.hold_for_block(block_num, block_id);
+        }
+        let called = self.call_on_block();
+        if let Some(sockets) = &sockets {
+            sockets.end_block_hold();
+        }
+        called?;
 
         // The block waits for its history index and stores the tree the
         // indexer built beside the state. What this context wrote to that

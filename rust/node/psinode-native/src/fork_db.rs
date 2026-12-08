@@ -709,6 +709,19 @@ pub fn execute_block(
     }
 }
 
+/// What a request is answered when the block its answer was made in was
+/// never this node's head (`packages/system/Transact/PUSH-LEVELS.md`):
+/// a packed `HttpReply`.
+pub fn lost_reply() -> Vec<u8> {
+    psio::to_pssz(&psibase::HttpReply {
+        status: 503,
+        contentType: "application/json".into(),
+        body: br#"{"outcome":"lost","error":"the block this was answered from did not become this node's head; nothing is confirmed. Push the same transaction again to learn what became of it."}"#
+            .to_vec(),
+        headers: Vec::new(),
+    })
+}
+
 /// A block that is the head, as the node's event hub is given it.
 fn published_block(
     header: &psibase::BlockHeader,
@@ -1880,6 +1893,7 @@ impl ForkDb {
         self.system_context
             .shared_database
             .set_head(&self.writer, revision)?;
+        self.release_block_hold(id);
         self.unstored.remove(id);
         for (id, events) in events.drain(..) {
             self.executed_ui_events = Some((id, events));
@@ -2152,6 +2166,7 @@ impl ForkDb {
                 self.system_context
                     .shared_database
                     .set_head(&self.writer, revision)?;
+                self.release_block_hold(&id);
                 // The events of the blocks before it that waited, then its own.
                 let own = self.executed_ui_events.take();
                 for (id, events) in events.drain(..) {
@@ -2192,6 +2207,35 @@ impl ForkDb {
     /// stops.
     pub fn refused_for_space(&self) -> Option<&(Checksum256, String)> {
         self.refused_for_space.as_ref()
+    }
+
+    /// Block `head` has just been published as the head: what its
+    /// `onBlock`, and that of the blocks before it that were executed
+    /// without being published, answered to requests is sent now
+    /// (gofractally/psibase#2419; `Sockets::hold_for_block`). An answer
+    /// held for a block that is not on this chain is replaced by
+    /// [`lost_reply`].
+    fn release_block_hold(&self, head: &Checksum256) {
+        let Some(sockets) = self.system_context.sockets() else {
+            return;
+        };
+        if sockets.block_hold_len() == 0 {
+            return;
+        }
+        let Some(state) = self.states.get(head) else {
+            return;
+        };
+        let head_num = state.block_num();
+        let id_at = |num: BlockNum| -> Option<Checksum256> {
+            // Walks back from the published block: the indexes by number
+            // are of the best chain, which this block need not be on yet.
+            let mut at = self.states.get(head)?;
+            while at.block_num() > num {
+                at = self.states.get(&at.info.header.previous)?;
+            }
+            (at.block_num() == num).then(|| *at.block_id())
+        };
+        sockets.release_block_hold(head_num, &id_at, &lost_reply);
     }
 
     /// C++ `publishUiEvents`. A block's events are given to the node's hub
@@ -2928,6 +2972,7 @@ impl ForkDb {
             self.by_blocknum_index.insert(state.block_num(), id);
             self.states.insert(id, state.clone());
             self.head = id;
+            self.release_block_hold(&id);
             let proof = {
                 let db = Database::new(self.system_context.shared_database.clone(), revision);
                 let _session = db.start_read()?;
