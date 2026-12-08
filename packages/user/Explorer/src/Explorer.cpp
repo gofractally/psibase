@@ -5,12 +5,14 @@
 #include <psibase/serveGraphQL.hpp>
 #include <psio/to_hex.hpp>
 #include <services/system/HttpServer.hpp>
-#include <services/user/ExplorerBlockLog.hpp>
+#include <services/system/Db.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 
@@ -25,35 +27,49 @@ using namespace SystemService;
 // nothing else: no transaction, action, sender, signature or count taken
 // from a block's body, for any viewer, signed in or not.
 //
-// Every read of the block log goes through `readRow`, and that takes a
-// row's header from blockLogHeaderBytes (ExplorerBlockLog.hpp). Nothing in
-// this file names a member of `Block` other than through that function.
+// Explorer has no access to the block log. It asks the `db` service for
+// headers (Db::blockHeader, Db::blockHeaders, Db::blockRange), which any
+// service may, and `db` hands out a header and a size and never a row.
 
 namespace
 {
-   using BlockLog = TableIndex<Block, std::uint32_t>;
-   using LogIterator = KvIterator<Block>;
-
-   BlockLog blockLog()
-   {
-      return BlockLog{DbId::blockLog, {}, false};
-   }
-
-   // What Explorer has of one row of the block log
+   // What Explorer has of one block
    struct LogRow
    {
+      Checksum256   id;
       BlockHeader   header;
       std::uint32_t headerSize;  // bytes of the packed header
-      std::uint32_t size;        // bytes of the row as it is stored
+      std::uint32_t size;        // bytes of the block as it is stored
    };
 
-   LogRow readRow(const LogIterator& it)
+   LogRow toRow(BlockHeaderRead&& read)
    {
-      auto row   = it.view();
-      auto bytes = blockLogHeaderBytes(row.bytes());
-      return LogRow{.header     = psio::from_pssz<BlockHeader>(psio::trusted{bytes}),
-                    .headerSize = static_cast<std::uint32_t>(bytes.size()),
-                    .size       = it.valueSize()};
+      return LogRow{.id         = read.id,
+                    .header     = psio::from_pssz<BlockHeader>(psio::trusted{read.header}),
+                    .headerSize = static_cast<std::uint32_t>(read.header.size()),
+                    .size       = read.size};
+   }
+
+   std::optional<LogRow> readRow(BlockNum blockNum)
+   {
+      auto read = to<Db>().blockHeader(blockNum);
+      if (!read)
+         return std::nullopt;
+      return toRow(std::move(*read));
+   }
+
+   // The blocks the log holds: [first, end). Empty: both 0.
+   struct LogRange
+   {
+      std::uint64_t first = 0;
+      std::uint64_t end   = 0;
+   };
+
+   LogRange logRange()
+   {
+      if (auto range = to<Db>().blockRange())
+         return {range->first, std::uint64_t{range->last} + 1};
+      return {};
    }
 }  // namespace
 
@@ -72,29 +88,58 @@ struct BlockQuery
 
 static BlockQuery makeBlock(LogRow&& row)
 {
-   auto id = BlockInfo{row.header}.blockId;
-   return BlockQuery{id, std::move(row.header), row.size, row.headerSize};
+   return BlockQuery{row.id, std::move(row.header), row.size, row.headerSize};
 }
 
 // The block log as PSIO's GraphQL engine pages through it
-// (`psio::graphql::ordered_index`): the rows are headers.
+// (`psio::graphql::ordered_index`): a position is a block number, a key is
+// the number as the block log has it (four bytes, most significant first),
+// and a row is a header.
 struct HeaderLog
 {
-   using iterator = LogIterator;
-   IndexView<Block, std::uint32_t> log;
+   using iterator = std::uint64_t;
+   LogRange range;
+   // The block last asked for: its size is wanted before the block is
+   mutable std::optional<std::pair<std::uint64_t, LogRow>> last;
 
-   iterator begin() const { return log.begin(); }
-   iterator end() const { return log.end(); }
-   iterator lower_bound(std::span<const char> key) const { return log.lower_bound(key); }
-   iterator upper_bound(std::span<const char> key) const { return log.upper_bound(key); }
-   std::span<const char> key(const iterator& it) const { return log.key(it); }
-   BlockQuery            row(const iterator& it) const { return makeBlock(readRow(it)); }
-   std::size_t           row_bytes(const iterator& it) const { return it.valueSize(); }
+   iterator begin() const { return range.first; }
+   iterator end() const { return range.end; }
+   // The first block whose key is >= `key` (`after`: > `key`)
+   iterator bound(std::span<const char> key, bool after) const
+   {
+      std::uint64_t num = 0;
+      for (std::size_t i = 0; i < 4; ++i)
+         num = (num << 8) | (i < key.size() ? static_cast<std::uint8_t>(key[i]) : 0);
+      // A longer key is above its first four bytes; a shorter one is below
+      // every key that begins with it
+      if (key.size() > 4 || (after && key.size() == 4))
+         ++num;
+      return std::clamp(num, range.first, range.end);
+   }
+   iterator lower_bound(std::span<const char> key) const { return bound(key, false); }
+   iterator upper_bound(std::span<const char> key) const { return bound(key, true); }
+   std::array<char, 4> key(const iterator& it) const
+   {
+      return {static_cast<char>(it >> 24), static_cast<char>(it >> 16),
+              static_cast<char>(it >> 8), static_cast<char>(it)};
+   }
+   LogRow& at(const iterator& it) const
+   {
+      if (!last || last->first != it)
+      {
+         auto row = readRow(static_cast<BlockNum>(it));
+         check(row.has_value(), "block is not in the block log");
+         last.emplace(it, std::move(*row));
+      }
+      return last->second;
+   }
+   BlockQuery  row(const iterator& it) const { return makeBlock(LogRow{at(it)}); }
+   std::size_t row_bytes(const iterator& it) const { return at(it).size; }
 };
 
 // Default limit on the stored size of a page of blocks. A row is read whole
-// to take its header, so a page is bounded by what is read, not by the
-// number of rows asked for; it must fit in a query's 32 MiB of memory.
+// (by `db`) to take its header, so a page is bounded by what is read, not
+// by the number of rows asked for.
 static constexpr std::uint32_t blocksPageBytes = 6 * 1024 * 1024;
 
 // The Explorer UI keeps a window of 720 blocks and asks for
@@ -129,38 +174,47 @@ static ScannedRange scanHeaders(std::optional<BlockNum>      before,
                                 std::optional<std::uint32_t> maxBlocks,
                                 F&&                          fn)
 {
-   auto          index     = blockLog();
-   auto          begin     = index.begin();
-   auto          it        = before ? index.lower_bound(*before) : index.end();
-   std::uint32_t remaining = std::min(maxBlocks.value_or(scanDefaultBlocks), scanMaxBlocks);
+   ScannedRange result;
+   auto         range = logRange();
+   // [lo, hi): the blocks to look at
+   std::uint64_t hi = before ? std::clamp<std::uint64_t>(*before, range.first, range.end)
+                             : range.end;
+   std::uint64_t wanted = std::min(maxBlocks.value_or(scanDefaultBlocks), scanMaxBlocks);
+   std::uint64_t lo     = hi - std::min(wanted, hi - range.first);
+   if (lo == hi)
+      return result;
+   result.first    = static_cast<BlockNum>(lo);
+   result.last     = static_cast<BlockNum>(hi - 1);
+   result.hasOlder = lo > range.first;
 
-   ScannedRange               result;
+   // Read in batches from the newest down, one block more than is looked
+   // at where there is one: the block before the oldest
+   const std::uint64_t        bottom = result.hasOlder ? lo - 1 : lo;
    std::optional<BlockHeader> newer;
-   while (it != begin && remaining-- > 0)
+   std::uint64_t              top = hi;
+   while (top > bottom)
    {
-      --it;
-      auto header = readRow(it).header;
-      if (newer)
-         fn(*newer, &header);
-      else
-         result.last = header.blockNum;
-      newer = std::move(header);
-   }
-   if (newer)
-   {
-      result.first = newer->blockNum;
-      if (it != begin)
+      std::uint64_t                from = top - std::min<std::uint64_t>(top - bottom, 256);
+      std::vector<BlockHeaderRead> batch;
+      while (from + batch.size() < top)
       {
-         --it;
-         auto header     = readRow(it).header;
-         result.hasOlder = true;
-         fn(*newer, &header);
+         auto more = to<Db>().blockHeaders(static_cast<BlockNum>(from + batch.size()),
+                                           static_cast<std::uint32_t>(top - from - batch.size()));
+         check(!more.empty(), "block is not in the block log");
+         std::ranges::move(more, std::back_inserter(batch));
       }
-      else
+      for (auto it = batch.rbegin(); it != batch.rend(); ++it)
       {
-         fn(*newer, static_cast<const BlockHeader*>(nullptr));
+         auto header = psio::from_pssz<BlockHeader>(psio::trusted{it->header});
+         if (newer)
+            fn(*newer, &header);
+         newer = std::move(header);
       }
+      top = from;
    }
+   // The oldest block looked at, if the log has none before it
+   if (newer && !result.hasOlder)
+      fn(*newer, static_cast<const BlockHeader*>(nullptr));
    return result;
 }
 
@@ -292,21 +346,17 @@ struct Query
    auto blocks(psio::graphql::key_range<std::uint32_t> range, psio::graphql::page_args page) const
    {
       return psio::graphql::paginate(
-          HeaderLog{IndexView{blockLog()}}, range, page,
+          HeaderLog{logRange()}, range, page,
           psio::graphql::page_budget{.max_bytes     = blocksPageBytes,
                                      .max_page_size = allRows.max_page_size});
    }
 
    std::optional<BlockQuery> block(std::uint32_t blockNum) const
    {
-      auto index = blockLog();
-      auto it    = index.lower_bound(blockNum);
-      if (it == index.end())
+      auto row = readRow(blockNum);
+      if (!row)
          return std::nullopt;
-      auto row = readRow(it);
-      if (row.header.blockNum != blockNum)
-         return std::nullopt;
-      return makeBlock(std::move(row));
+      return makeBlock(std::move(*row));
    }
 
    // A block's id starts with its number
@@ -326,12 +376,13 @@ struct Query
 
    std::optional<BlockHeader> head() const
    {
-      auto index = blockLog();
-      auto it    = index.end();
-      --it;
-      if (it == index.end())
+      auto range = to<Db>().blockRange();
+      if (!range)
          return std::nullopt;
-      return readRow(it).header;
+      auto row = readRow(range->last);
+      if (!row)
+         return std::nullopt;
+      return std::move(row->header);
    }
 
    // Changes of the producers and of the consensus mode, and changes of

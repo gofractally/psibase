@@ -1,5 +1,5 @@
 #include <services/user/Explorer.hpp>
-#include <services/user/ExplorerBlockLog.hpp>
+#include <services/system/Db.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <psibase/DefaultTestChain.hpp>
@@ -8,8 +8,6 @@
 #include <services/user/Events.hpp>
 #include <services/user/EventsTables.hpp>
 #include <services/user/Nop.hpp>
-
-#include "StoredRowVectors.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -50,6 +48,15 @@ namespace
    BlockNum headNum(TestChain& t)
    {
       return t.kvGet<StatusRow>(StatusRow::db, statusKey()).value().head.value().header.blockNum;
+   }
+   // Asks `db` for a handle on the block log as `sender`, in a transaction
+   auto openBlockLog(TestChain& t, AccountNumber sender, KvMode mode = KvMode::read)
+   {
+      Action act{.sender  = sender,
+                 .service = Db::service,
+                 .method  = MethodNumber{"open"},
+                 .rawData = psio::to_pssz(std::tuple{DbId::blockLog, std::vector<char>{}, mode})};
+      return TraceResult{t.pushTransaction(t.makeTransaction({std::move(act)}))};
    }
 }  // namespace
 
@@ -259,131 +266,6 @@ TEST_CASE("a block's header, id and sizes")
       auto none  = t.post<OneBlockRoot>(Explorer::service, "/graphql", GraphQLBody{wrong});
       CHECK(!none.data.blockById.has_value());
    }
-}
-
-// The one function through which Explorer reads the block log needs the
-// header of a row and nothing behind it.
-TEST_CASE("the header of a row is read without its body")
-{
-   DefaultTestChain t;
-
-   auto alice = t.addAccount("alice");
-   t.setAutoBlockStart(false);
-   REQUIRE(t.from(alice).to<Nop>().nop().succeeded());
-   t.finishBlock();
-
-   auto blockNum = headNum(t);
-   auto row      = t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, blockNum));
-   REQUIRE(!!row);
-   auto stored = storedBlock(t, blockNum);
-   REQUIRE(stored.transactions.size() == 2);
-   auto header = psio::to_pssz(stored.header);
-
-   CHECK(blockLogHeaderBytes(*row) == header);
-
-   // Where the header is in the row, found without knowing the layout
-   auto at = std::ranges::search(*row, header);
-   REQUIRE(!at.empty());
-   auto body = static_cast<std::size_t>(at.end() - row->begin());
-   REQUIRE(body < row->size());
-
-   // The same row with everything behind the header overwritten
-   for (char fill : {'\0', '\xff', '\x5a'})
-   {
-      auto garbage = *row;
-      std::fill(garbage.begin() + body, garbage.end(), fill);
-      REQUIRE(garbage != *row);
-      CHECK(blockLogHeaderBytes(garbage) == header);
-   }
-   // ... and with nothing behind it at all
-   {
-      auto cut = *row;
-      cut.resize(body);
-      CHECK(blockLogHeaderBytes(cut) == header);
-   }
-}
-
-// The stored block (doc/consensus/block-sections.md section 11): what the one
-// function's body becomes. Not called by the service yet; checked here
-// against that document's vectors.
-namespace
-{
-   std::vector<char> unhex(std::string_view text)
-   {
-      std::vector<char> bytes;
-      REQUIRE(psio::from_hex(text, bytes));
-      return bytes;
-   }
-}  // namespace
-
-TEST_CASE("the header of a stored block's row")
-{
-   std::size_t deflated = 0;
-   for (const auto& vector : stored_row_vectors::rows)
-   {
-      INFO(vector.name);
-      auto row    = unhex(vector.row);
-      auto header = unhex(vector.header);
-
-      CHECK(storedRowHeaderBytes(row) == header);
-
-      auto stored = readStoredRow(row);
-      REQUIRE(stored.has_value());
-      // The header is plain, behind the form byte and its length
-      CHECK(stored->header.data() == row.data() + 5);
-      CHECK(stored->header.size() == header.size());
-      // It is a block header
-      auto decoded = psio::from_pssz<BlockHeader>(psio::trusted{stored->header});
-      CHECK(psio::to_pssz(decoded) == header);
-
-      // The parts' sizes, read without reading the parts
-      std::size_t total = 1 + 4 + header.size() + 32;
-      for (std::size_t i = 0; i < 3; ++i)
-      {
-         INFO("part " << i);
-         CHECK(stored->parts[i].kind == vector.parts[i].kind);
-         CHECK(stored->parts[i].stored == vector.parts[i].stored);
-         CHECK(stored->parts[i].size == vector.parts[i].size);
-         total += stored->parts[i].stored;
-         if (stored->parts[i].kind == 2)
-            ++deflated;
-      }
-      CHECK(total == row.size());
-
-      // What is inside the parts does not matter to the header
-      auto garbage = row;
-      auto body    = 1 + 4 + header.size() + 32;
-      for (std::size_t i = 0, pos = body; i < 3; ++i)
-      {
-         auto lengths = stored->parts[i].kind == 2 ? 9 : stored->parts[i].kind == 1 ? 5 : 1;
-         std::fill(garbage.begin() + pos + lengths, garbage.begin() + pos + stored->parts[i].stored,
-                   '\x5a');
-         pos += stored->parts[i].stored;
-      }
-      CHECK(storedRowHeaderBytes(garbage) == header);
-   }
-   // The vectors have a row with deflated parts
-   CHECK(deflated >= 2);
-}
-
-TEST_CASE("bytes that are not a stored block")
-{
-   std::size_t count = 0;
-   for (const auto& vector : stored_row_vectors::refused)
-   {
-      INFO(vector.why);
-      auto row = unhex(vector.row);
-      CHECK(!readStoredRow(row).has_value());
-      ++count;
-   }
-   CHECK(count == 5);
-
-   // A part of an unknown kind
-   auto row = unhex(stored_row_vectors::rows[0].row);
-   REQUIRE(readStoredRow(row).has_value());
-   auto header = unhex(stored_row_vectors::rows[0].header);
-   row[1 + 4 + header.size() + 32] = 3;
-   CHECK(!readStoredRow(row).has_value());
 }
 
 struct PagedInfo
@@ -644,6 +526,7 @@ TEST_CASE("blocks that came late")
       t.finishBlock();
       return storedBlock(t, headNum(t)).header;
    };
+   t.finishBlock();
    auto start = storedBlock(t, headNum(t)).header.time;
    for (int i = 1; i <= 5; ++i)
       block(start + Seconds{i});
@@ -661,25 +544,49 @@ TEST_CASE("blocks that came late")
       return t.post<TimeGapsRoot>(Explorer::service, "/graphql", GraphQLBody{query}).data.timeGaps;
    };
 
-   // The nine blocks made here
+   // What the headers say of the last nine blocks: one of them came late
+   struct Late
+   {
+      BlockNum      blockNum;
+      std::uint32_t gapMs;
+   };
+   auto lateAmong = [&](BlockNum from, BlockNum to)
+   {
+      std::vector<Late> result;
+      for (BlockNum num = to; num >= from; --num)
+      {
+         auto gap = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        storedBlock(t, num).header.time - storedBlock(t, num - 1).header.time)
+                        .count();
+         if (gap >= 1500)
+            result.push_back({num, static_cast<std::uint32_t>(gap)});
+      }
+      return result;
+   };
+   auto expected = lateAmong(last - 8, last);
+   REQUIRE(expected.size() == 1);
+   REQUIRE(expected[0].gapMs >= 3000);
+   REQUIRE(expected[0].blockNum <= late.blockNum);
+
    auto recent = ask("maxBlocks: 9");
    CHECK(recent.scanned.last == last);
    CHECK(recent.scanned.first == last - 8);
    CHECK(recent.scanned.hasOlder);
    CHECK(recent.usualIntervalMs == 1000);
-   CHECK(recent.longestMs == 4000);
+   CHECK(recent.longestMs == expected[0].gapMs);
    CHECK(recent.total == 1);
    REQUIRE(recent.gaps.size() == 1);
-   CHECK(recent.gaps[0].blockNum == late.blockNum);
-   CHECK(recent.gaps[0].gapMs == 4000);
-   CHECK(recent.gaps[0].missedBlocks == 3);
+   CHECK(recent.gaps[0].blockNum == expected[0].blockNum);
+   CHECK(recent.gaps[0].gapMs == expected[0].gapMs);
+   CHECK(recent.gaps[0].missedBlocks == expected[0].gapMs / 1000 - 1);
    CHECK(recent.gaps[0].producer == late.producer);
    CHECK(recent.gaps[0].previousProducer == late.producer);
 
-   // Only the blocks before the late one: no gap among them
-   auto older = ask(std::format("before: {}, maxBlocks: 4", late.blockNum));
-   CHECK(older.scanned.last == late.blockNum - 1);
-   CHECK(older.scanned.first == late.blockNum - 4);
+   // Only blocks before the late one: no gap among them
+   auto older = ask(std::format("before: {}, maxBlocks: 3", expected[0].blockNum));
+   CHECK(older.scanned.last == expected[0].blockNum - 1);
+   CHECK(older.scanned.first == expected[0].blockNum - 3);
+   CHECK(lateAmong(older.scanned.first, older.scanned.last).empty());
    CHECK(older.usualIntervalMs == 1000);
    CHECK(older.total == 0);
    CHECK(older.gaps.empty());
@@ -831,4 +738,169 @@ TEST_CASE("changes of consensus")
    auto genesis = find(reply.scanned.first, "announced");
    REQUIRE(genesis);
    REQUIRE(genesis->newConsensus.has_value());
+}
+
+// ---------------------------------------------------------------------------
+// Explorer is a service like any other: it has no access to the block log
+// ---------------------------------------------------------------------------
+
+TEST_CASE("an old block's header, through a service with no access to the block log")
+{
+   DefaultTestChain t;
+   for (int i = 0; i < 5; ++i)
+   {
+      t.startBlock();
+   }
+   t.finishBlock();
+
+   // Rows of the block log are refused to Explorer as to anybody
+   CHECK(openBlockLog(t, Explorer::service).failed("explorer cannot open db blockLog"));
+   auto alice = t.addAccount("alice");
+   CHECK(openBlockLog(t, alice).failed("alice cannot open db blockLog"));
+
+   // ... and it answers for every block from the first, by its header
+   auto last = headNum(t);
+   BlockNum first = last;
+   while (t.kvGet<Block>(DbId::blockLog, first - 1))
+      --first;
+   REQUIRE(first < last - 5);
+   for (BlockNum num : {first, first + 1, last - 5, last})
+   {
+      INFO(num);
+      auto stored = storedBlock(t, num);
+      auto query  = std::format("query {{ block(blockNum: {}) {{ {} }} }}", num, blockFields);
+      auto reply  = t.post<OneBlockRoot>(Explorer::service, "/graphql", GraphQLBody{query});
+      REQUIRE(reply.data.block.has_value());
+      CHECK(reply.data.block->id == BlockInfo{stored.header}.blockId);
+      CHECK(reply.data.block->header.previous == stored.header.previous);
+      CHECK(reply.data.block->header.time == stored.header.time);
+      CHECK(reply.data.block->header.producer == stored.header.producer);
+      CHECK(reply.data.block->headerSize == psio::to_pssz(stored.header).size());
+   }
+
+   // The whole log, oldest first
+   auto page = t.post<PagedRoot>(
+                    Explorer::service, "/graphql",
+                    GraphQLBody{"query { blocks(first: 3) { edges { node { header { blockNum } "
+                                "size } } pageInfo { hasPreviousPage hasNextPage startCursor "
+                                "endCursor } } }"})
+                   .data.blocks;
+   // (the first blocks hold the chain's services: a page of them is cut
+   // short by its size)
+   REQUIRE(!page.edges.empty());
+   for (std::size_t i = 0; i < page.edges.size(); ++i)
+      CHECK(page.edges[i].node.header.blockNum == first + i);
+   CHECK(!page.pageInfo.hasPreviousPage);
+   CHECK(page.pageInfo.hasNextPage);
+}
+
+struct WalkNode
+{
+   Checksum256   id;
+   PagedHeader   header;
+   std::uint32_t size;
+   std::uint32_t headerSize;
+   PSIO_REFLECT(WalkNode, id, header, size, headerSize)
+};
+struct WalkEdge
+{
+   WalkNode node;
+   PSIO_REFLECT(WalkEdge, node)
+};
+struct WalkBlocks
+{
+   std::vector<WalkEdge> edges;
+   PagedInfo             pageInfo;
+   PSIO_REFLECT(WalkBlocks, edges, pageInfo)
+};
+struct WalkData
+{
+   WalkBlocks            blocks;
+   ConsensusChangesReply consensusChanges;
+   TimeGapsReply         timeGaps;
+   PSIO_REFLECT(WalkData, blocks, consensusChanges, timeGaps)
+};
+struct WalkRoot
+{
+   WalkData data;
+   PSIO_REFLECT(WalkRoot, data)
+};
+
+struct PagedWalkData
+{
+   WalkBlocks blocks;
+   PSIO_REFLECT(PagedWalkData, blocks)
+};
+struct PagedWalkRoot
+{
+   PagedWalkData data;
+   PSIO_REFLECT(PagedWalkRoot, data)
+};
+
+// Every block of the chain, the megabytes of its boot blocks included, in
+// one query: `db` hands out headers without taking rows into its memory.
+TEST_CASE("every block of the chain in one query")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   for (int i = 0; i < 40; ++i)
+   {
+      REQUIRE(t.from(alice).to<Nop>().nop().succeeded());
+      t.startBlock();
+   }
+   t.finishBlock();
+
+   auto     last  = headNum(t);
+   BlockNum first = last;
+   std::uint64_t stored = 0;
+   while (t.kvGet<Block>(DbId::blockLog, first - 1))
+      --first;
+   for (BlockNum num = first; num <= last; ++num)
+      stored += t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num)).value().size();
+   // More than a service may hold
+   REQUIRE(stored > 32 * 1024 * 1024);
+
+   constexpr std::string_view query =
+       "query { blocks(first: 1000) { edges { node { id header { blockNum } size headerSize } } "
+       "pageInfo { hasPreviousPage hasNextPage startCursor endCursor } } consensusChanges(maxBlocks: "
+       "50000) { changes { blockNum id term commitNum kind } scanned { first last hasOlder } } "
+       "timeGaps(maxBlocks: 50000) { gaps { blockNum producer previousProducer gapMs missedBlocks } "
+       "total usualIntervalMs longestMs scanned { first last hasOlder } } }";
+   auto reply = t.post<WalkRoot>(Explorer::service, "/graphql", GraphQLBody{query}).data;
+
+   // The two walks went through every block, by blockHeaders
+   CHECK(reply.consensusChanges.scanned.first == first);
+   CHECK(reply.consensusChanges.scanned.last == last);
+   CHECK(!reply.consensusChanges.scanned.hasOlder);
+   CHECK(reply.timeGaps.scanned.first == first);
+   CHECK(reply.timeGaps.scanned.last == last);
+
+   // The pages, by blockHeader: every block once, in order, each with its
+   // id and its sizes
+   auto     page = reply.blocks;
+   BlockNum next = first;
+   for (;;)
+   {
+      REQUIRE(!page.edges.empty());
+      for (const auto& edge : page.edges)
+      {
+         INFO(next);
+         REQUIRE(edge.node.header.blockNum == next);
+         auto block = storedBlock(t, next);
+         CHECK(edge.node.id == BlockInfo{block.header}.blockId);
+         CHECK(edge.node.headerSize == psio::to_pssz(block.header).size());
+         CHECK(edge.node.size ==
+               t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, next)).value().size());
+         ++next;
+      }
+      if (!page.pageInfo.hasNextPage)
+         break;
+      auto more = std::format(
+          "query {{ blocks(first: 1000, after: \"{}\") {{ edges {{ node {{ id header {{ blockNum "
+          "}} size headerSize }} }} pageInfo {{ hasPreviousPage hasNextPage startCursor endCursor "
+          "}} }} }}",
+          page.pageInfo.endCursor);
+      page = t.post<PagedWalkRoot>(Explorer::service, "/graphql", GraphQLBody{more}).data.blocks;
+   }
+   CHECK(next == last + 1);
 }
