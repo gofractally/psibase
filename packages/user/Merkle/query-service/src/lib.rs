@@ -9,12 +9,17 @@ use merkle::tables::{BlockTable, ByKeyTable, EventRow, EventTable, HashTable};
 use merkle_core::{leaf_hash, Leaf, Receipt};
 use psibase::{AccountNumber, Checksum256, DbId, KvHandle, KvMode, StatusRow, Table};
 
-/// THE HEADER OF A BLOCK: read with the `db` service's `blockHeader`,
-/// which gives any service a block's header and nothing else of it.
-fn header_of(block: u32) -> Option<psibase::BlockHeader> {
+/// THE HEADER OF A BLOCK, as its packed bytes lie in the block log: read
+/// with the `db` service's `blockHeader`, which gives any service a
+/// block's header and nothing else of it.
+fn header_bytes_of(block: u32) -> Option<Vec<u8>> {
     use psibase::ServiceWrapper;
-    let read = psibase::services::db::Wrapper::call().blockHeader(block)?;
-    psio::from_pssz::<psibase::BlockHeader>(&read.header).ok()
+    Some(psibase::services::db::Wrapper::call().blockHeader(block)?.header.into())
+}
+
+/// The same, decoded: to read a member. Never packed again.
+fn header_of(block: u32) -> Option<psibase::BlockHeader> {
+    psio::from_pssz::<psibase::BlockHeader>(&header_bytes_of(block)?).ok()
 }
 
 /// The most events one answer names.
@@ -143,14 +148,15 @@ pub fn proof_at(emitter: AccountNumber, key: &[u8], block: u32, event: u32) -> R
     }
     let count = count_in(block);
     let hashes = block_hashes(block, count).ok_or(KEPT)?;
-    let header = header_of(block).ok_or("this node does not have the block's header")?;
+    let packed = header_bytes_of(block).ok_or("this node does not have the block's header")?;
+    let header = psio::from_pssz::<psibase::BlockHeader>(&packed).map_err(|_| "the block's header does not unpack")?;
     if merkle_core::partition_root(count as u64, merkle_core::root(&hashes)) != header.eventMerkleRoot {
         return Err("the block's header does not carry the root of the events kept for it".into());
     }
     let path = merkle_core::path(&hashes, event as usize).ok_or(KEPT)?;
     let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
     let chain = psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap().chainId;
-    Ok(Receipt::new(&chain, &header, &as_leaf(&row), event, count, &path).to_json())
+    Ok(Receipt::new(&chain, &packed, &as_leaf(&row), event, count, &path).map_err(|why| why.to_string())?.to_json())
 }
 
 /// The proof of the latest event under (emitter, key).
@@ -269,9 +275,10 @@ fn status() -> Result<StatusRow, String> {
     psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key()).ok().flatten().ok_or_else(|| "the chain has no status yet".to_string())
 }
 
-/// A header packed as its block id is the hash of: without `authCode`.
+/// A header packed as its block id is the hash of: without `authCode`
+/// (`psibase::header_without_auth_code`, from the bytes as they are).
 fn packed_header(block: u32) -> Option<Vec<u8>> {
-    header_of(block).map(|header| psio::to_pssz(&psibase::BlockHeader { authCode: None, ..header }))
+    psibase::header_without_auth_code(&header_bytes_of(block)?).ok().map(std::borrow::Cow::into_owned)
 }
 
 pub fn identity() -> Result<Identity, String> {
