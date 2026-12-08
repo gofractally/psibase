@@ -256,7 +256,7 @@ namespace
    const char* faultOfFileNode(const Node& node, const UnixFs& fs)
    {
       if (node.links.size() > XIpfs::maxLinks)
-         return "a node has at most 174 links: a file of more parts is a tree of nodes, as the "
+         return "a node has at most 1024 links: a file of more parts is a tree of nodes, as the "
                 "IPFS tools build it";
       if (linksParts(node))
          return shapeOfParts(node) ? nullptr

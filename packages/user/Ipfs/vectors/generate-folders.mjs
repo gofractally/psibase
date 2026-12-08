@@ -1,41 +1,28 @@
 // Regenerates folders.json: the content ids two real IPFS implementations give
 // to FOLDERS (UnixFS directories), with the parameters of vectors.json.
 //
-//   mkdir -p /tmp/ipfs-svc/ref && cd /tmp/ipfs-svc/ref
-//   npm install ipfs-unixfs-importer blockstore-core multiformats kubo @ipld/dag-pb
-//   IPFS_PATH=/tmp/ipfs-svc/repo node_modules/.bin/ipfs init
-//   IPFS_PATH=/tmp/ipfs-svc/repo KUBO=node_modules/.bin/ipfs \
-//     node <this file> <an empty scratch dir> > folders.json
+//   (the tools and the two kubo repositories: as generate.mjs says)
+//   REF=<ref> REPOS=<repos> node <this file> <an empty scratch dir> > folders.json
 //
-// (run with /tmp/ipfs-svc/ref as cwd so that the packages resolve).
+// Each id is computed four times, as in generate.mjs: by kubo and by the
+// importer, each with every option given one by one and with the profile
+// `unixfs-v1-2025` by its name. The folders are written to the scratch
+// directory for kubo to read (kubo is run with -n: it keeps nothing).
 //
-// kubo:  ipfs add -r -n -Q -H --cid-version=1 --raw-leaves --chunker=size-1048576 <dir>
+// kubo:  ipfs add -n -Q -r -H … <dir>   (tools.mjs has every flag)
 //   -r  the folder and everything in it;  -H  names that begin with a dot are
-//   included (without it kubo leaves them out, and the folder's id is another);
-//   --cid-version=1 is the id's form for folders too; --raw-leaves and --chunker
-//   change a folder's id only through the ids and sizes of the files in it.
+//   included (without it kubo leaves them out, and the folder's id is another).
 // A file's bytes are `size` bytes of the pattern of vectors.json.
-import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { CHUNK, FOLDER_BYTES, KUBO, KUBO_FOLDER_FLAGS, JS_FOLDER_OPTIONS, importer, kuboEnv, nothing, pattern, tools } from './tools.mjs';
 
-const require = createRequire(path.join(process.cwd(), 'x.js'));
-const { importer } = await import(require.resolve('ipfs-unixfs-importer'));
-const { MemoryBlockstore } = await import(require.resolve('blockstore-core'));
-const { fixedSize } = await import(require.resolve('ipfs-unixfs-importer/chunker'));
-
-const CHUNK = 1048576;
-function pattern(size) {
-  const out = new Uint8Array(size);
-  for (let i = 0; i < size; i++) out[i] = Math.imul(i, 0x9e3779b1) >>> 24;
-  return out;
-}
-
-// The tools make a sharded (HAMT) directory, which this store refuses, when the
-// sum over the entries of (bytes of the name + bytes of the child's id, 36)
-// is MORE than 262,144. `many(n, last)`: n files `f000000`… (7 + 36 = 43 each)
-// and one whose name is `last` bytes long.
+// The tools make a sharded (HAMT) directory, which this store refuses, when
+// the directory's one node, serialized (dag-pb), is MORE than 262,144 bytes.
+// `many(n, last)`: n files `f000000`… of 1 byte (a link of 51 bytes each) and
+// one of 1 byte whose name is `last` bytes long (a link of 44 + last bytes,
+// while that is under 130); the node's own data is 4 bytes.
 function many(count, last) {
   const files = [];
   for (let i = 0; i < count; i++) files.push([`f${String(i).padStart(6, '0')}`, 1]);
@@ -58,8 +45,11 @@ const cases = [
     files: [['index.html', 9], ['app.js', 1000], ['css/a.css', 3], ['css/deep/b.css', 4], ['big.bin', CHUNK + 1], ['img/dot.gif', 3], ['img/none.txt', 0]],
     folders: ['empty', 'css/none'],
   },
-  { name: 'at the bound: 6095 entries of 43 and one of 59: 262,144', repeat: [6095, 23] },
-  { name: 'one byte over the bound: the tools make a sharded directory', repeat: [6095, 24], refused: true },
+  { name: 'one byte under the bound: a node of 262,143 bytes', repeat: [5138, 57], bytes: FOLDER_BYTES - 1 },
+  { name: 'at the bound: a node of 262,144 bytes (5138 links of 51 bytes, one of 102, and 4)', repeat: [5138, 58], bytes: FOLDER_BYTES },
+  { name: 'one byte over the bound: the tools make a sharded directory', repeat: [5138, 59], bytes: FOLDER_BYTES + 1, refused: true },
+  // What the profile changed: 262,144 bytes of names and ids (the measure before it), which is a node of 310,916 bytes.
+  { name: 'the bound as it was measured before the profile (names and ids come to 262,144): sharded now', repeat: [6095, 23], bytes: 310916, refused: true },
 ];
 
 const scratch = process.argv[2];
@@ -78,29 +68,35 @@ for (const [index, c] of cases.entries()) {
   }
   for (const folder of c.folders ?? []) input.push({ path: `root/${folder}` });
   if (input.length === 0) input.push({ path: 'root' });
-  const kubo = execFileSync(process.env.KUBO, ['add', '-r', '-n', '-Q', '-H', '--cid-version=1', '--raw-leaves', '--chunker=size-1048576', root], { maxBuffer: 1 << 28 }).toString().trim();
-  let js;
-  for await (const entry of importer(input, new MemoryBlockstore(), {
-    cidVersion: 1, rawLeaves: true, maxChildrenPerNode: 174, chunker: fixedSize({ chunkSize: CHUNK }), wrapWithDirectory: false,
-  })) js = entry.cid.toString();
-  if (js !== kubo) throw new Error(`${c.name}: kubo ${kubo}, js ${js}`);
+  const ids = {
+    'kubo, every option': execFileSync(KUBO, ['add', '-n', '-Q', ...KUBO_FOLDER_FLAGS, root], { maxBuffer: 1 << 28, env: kuboEnv('explicit') }).toString().trim(),
+    'kubo, the profile': execFileSync(KUBO, ['add', '-n', '-Q', '-r', '-H', root], { maxBuffer: 1 << 28, env: kuboEnv('profile') }).toString().trim(),
+  };
+  for (const [how, options] of [['importer, every option', JS_FOLDER_OPTIONS()], ['importer, the profile', { profile: 'unixfs-v1-2025', wrapWithDirectory: false }]]) {
+    for await (const entry of importer(input, nothing(), options)) ids[how] = entry.cid.toString();
+  }
+  const kubo = ids['kubo, every option'];
+  for (const id of Object.values(ids)) if (id !== kubo) throw new Error(`${c.name}: ${JSON.stringify(ids)}`);
+  process.stderr.write(`${c.name} ${kubo}\n`);
   const row = { name: c.name };
   if (c.repeat) row.repeat = { count: c.repeat[0], last: c.repeat[1] };
   else { row.files = files; row.folders = c.folders; }
+  if (c.bytes) row.bytes = c.bytes;
   if (c.refused) row.refused = true;
   row.cid = kubo;
   // The block itself, as kubo stores it (added for real, to the scratch repository), for the small cases.
   if (!c.repeat && files.length <= 18) {
-    execFileSync(process.env.KUBO, ['add', '-r', '-Q', '-H', '--offline', '--cid-version=1', '--raw-leaves', '--chunker=size-1048576', root], { maxBuffer: 1 << 28 });
-    row.block = execFileSync(process.env.KUBO, ['block', 'get', kubo], { maxBuffer: 1 << 28 }).toString('hex');
+    execFileSync(KUBO, ['add', '-Q', '--offline', ...KUBO_FOLDER_FLAGS, root], { maxBuffer: 1 << 28, env: kuboEnv('explicit') });
+    row.block = execFileSync(KUBO, ['block', 'get', kubo], { maxBuffer: 1 << 28, env: kuboEnv('explicit') }).toString('hex');
   }
   out.push(row);
 }
 console.log(JSON.stringify({
-  parameters: 'UnixFS directory, dag-pb, CIDv1, sha2-256, base32 lower case; files as in vectors.json',
-  kubo: execFileSync(process.env.KUBO, ['version', '-n']).toString().trim(),
-  importer: JSON.parse(readFileSync(path.join(process.cwd(), 'node_modules/ipfs-unixfs-importer/package.json'))).version,
+  parameters: 'IPFS profile unixfs-v1-2025 (IPIP-0499): UnixFS directory, dag-pb, CIDv1, sha2-256, base32 lower case; one node while its serialized bytes are at most 262144, sharded (HAMT, fanout 256) above; files as in vectors.json',
+  ...tools(),
+  agreement: 'each id was computed four times and is the same: by each tool with every option given one by one, and by each tool with the profile by its name',
   pattern: 'byte i = (i * 2654435761 mod 2^32) >> 24',
-  repeat: 'count files f000000… of 1 byte, and one file of 1 byte whose name is `last` times z',
+  repeat: 'count files f000000… of 1 byte, and one file of 1 byte whose name is `last` times z; `bytes`: the serialized bytes of the directory as ONE node',
+  refused: 'the id is what the tools do (a sharded directory); the store refuses the folder',
   folders: out,
 }, null, 2));

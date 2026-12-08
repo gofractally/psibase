@@ -615,6 +615,34 @@ namespace psibase::http
          }
          else
          {
+            // A body that is rows of the state (gofractally/psibase#2431)
+            std::optional<RowsPlan> plan;
+            try
+            {
+               auto header = [&](bhttp::field name) -> std::optional<std::string_view>
+               {
+                  if (auto pos = req.find(name); pos != req.end())
+                     return std::string_view{pos->value()};
+                  return std::nullopt;
+               };
+               plan = planRows({.method      = std::string_view{req.method_string()},
+                                .range       = header(bhttp::field::range),
+                                .ifRange     = header(bhttp::field::if_range),
+                                .ifNoneMatch = header(bhttp::field::if_none_match)},
+                               result);
+               if (plan)
+                  return sendRows(std::move(result), std::move(*plan), head);
+            }
+            catch (std::exception& e)
+            {
+               PSIBASE_LOG(session->logger, warning) << e.what();
+               std::string_view message = e.what();
+               result = HttpReply{.status      = HttpStatus::internalServerError,
+                                  .contentType = "text/plain",
+                                  .body = std::vector<char>(message.begin(), message.end())};
+               // The node's own words: no state was read for them
+               head.reset();
+            }
             auto self = this->shared_from_this();
             session->post(
                 [self = std::move(self), result = std::move(result), head]() mutable
@@ -624,6 +652,58 @@ namespace psibase::http
                        { return self->callback(std::move(result), head ? &*head : nullptr); });
                 });
          }
+      }
+      // The reply of a service whose body the node sends from rows
+      // (rows_reply.hpp). The first row that will be sent is read here, so
+      // that a row that is not there is a 500 and not a reply that stops.
+      // Throws what the 500 says.
+      void sendRows(HttpReply&& result, RowsPlan&& plan, const std::optional<BlockStamp>& head)
+      {
+         auto state = session->server.sharedState;
+         rows_body::value_type body;
+         body.length = plan.length;
+         body.parts  = std::move(plan.parts);
+         body.read   = [state](DbId db, std::span<const char> key)
+         { return state->readRow(db, key); };
+         body.fault = [logger = session->logger](const std::string& why) mutable
+         { PSIBASE_LOG(logger, error) << "FAULT: a reply was cut short: " << why; };
+         if (!body.parts.empty())
+         {
+            const auto& part  = body.parts.front();
+            auto        value = body.read(part.db, part.key);
+            std::string why;
+            if (!value)
+               why = rowMissing(part);
+            else if (value->size() != part.rowLen)
+               why = rowWrongLength(part, value->size());
+            if (!why.empty())
+            {
+               PSIBASE_LOG(session->logger, error) << "FAULT: " << why;
+               throw std::runtime_error(why);
+            }
+            body.first = std::move(*value);
+         }
+         // The headers as for any reply of a service, then what the plan
+         // sets. (The reply has no body now.)
+         auto plain = callback(std::move(result), head ? &*head : nullptr);
+         auto res   = std::make_shared<http_session_base::rows_message_type>(
+             std::move(plain.base()));
+         res->result(plan.status);
+         for (const auto& [name, value] : plan.set)
+            res->set(name, value);
+         // A reply that lets scripts of other origins read some of its
+         // headers lets them read the ones set here too: a reader of
+         // ranges needs Content-Range.
+         if (!plan.set.empty())
+            if (auto exposed = res->find(bhttp::field::access_control_expose_headers);
+                exposed != res->end())
+               res->set(bhttp::field::access_control_expose_headers,
+                        exposeRowsHeaders(exposed->value(), plan.set));
+         res->body() = std::move(body);
+         res->content_length(plan.length);
+         session->post(
+             [self = this->shared_from_this(), res]() mutable
+             { self->sendImpl([res](HttpSocket*) mutable { return std::move(*res); }); });
       }
       void sendImpl(auto&& make_reply)
       {

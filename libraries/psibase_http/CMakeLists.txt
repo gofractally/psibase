@@ -10,6 +10,7 @@ add_library(psibase_http
     close.cpp
     handle_request.cpp
     query_parking.cpp
+    rows_reply.cpp
     http_session_base.cpp
     tcp_http_session.cpp
     tls_http_session.cpp
@@ -24,4 +25,13 @@ target_link_libraries(psibase_http PUBLIC psibase psibase_net)
 if(ENABLE_SSL)
     target_compile_definitions(psibase_http PUBLIC PSIBASE_ENABLE_SSL)
     target_link_libraries(psibase_http PUBLIC OpenSSL::SSL)
+endif()
+
+# The plan of a reply whose body is rows of the state (rows_reply.hpp): the
+# cases of the Rust node's rust/node/psinode-http/src/rows.rs.
+if(DEFINED IS_NATIVE)
+    add_executable(test_rows_reply test/test_rows_reply.cpp rows_reply.cpp)
+    target_link_libraries(test_rows_reply PUBLIC Catch2::Catch2WithMain psibase)
+    target_link_directories(test_rows_reply PUBLIC ${ICU_LIBRARY_DIR})
+    add_test(NAME test_rows_reply COMMAND test_rows_reply)
 endif()

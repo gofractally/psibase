@@ -127,7 +127,7 @@ pub mod tables {
         #[primary_key]
         pub hash: Checksum256,
         pub depth: u8,
-        /// It has 174 children and every one is full: only then may
+        /// It has 1,024 children and every one is full: only then may
         /// another node follow it under the same parent.
         pub full: bool,
         /// How many links it has.
@@ -261,8 +261,9 @@ pub mod service {
     /// Makes the node of a file's tree over `children` (hashes, in order):
     /// chunks if `depth` is 1, nodes of the depth below otherwise. Every
     /// child must be stored. The node's bytes are built here and must hash
-    /// to `hash`. Only the shape the IPFS tools make is accepted: at most
-    /// 174 children, and every child but the last full.
+    /// to `hash`. Only the shape the IPFS tools make is accepted (the profile
+    /// `unixfs-v1-2025`): at most 1,024 children, and every child but the
+    /// last full.
     #[action]
     fn mkNode(hash: Checksum256, depth: u8, children: Vec<Checksum256>) {
         store::make_node(get_sender(), hash, depth, children);
@@ -277,9 +278,10 @@ pub mod service {
     /// names it (`putFolder`, `setPath`) or it lets go (`unhold`); the
     /// sender's own holds on what it names pass to the folder.
     ///
-    /// Refused: a name twice; and a folder whose names, with 36 bytes
-    /// for each entry, come to more than 262,144 bytes (where the IPFS
-    /// tools go over to another, sharded form).
+    /// Refused: a name twice; and a folder whose one IPFS directory node,
+    /// serialized, is more than 262,144 bytes (where the IPFS tools go
+    /// over to another, sharded form). A folder of no entries is a folder:
+    /// its id is the one every IPFS tool gives the empty directory.
     #[action]
     fn putFolder(entries: Vec<EntryIn>) -> String {
         store::put_folder(get_sender(), entries)

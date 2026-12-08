@@ -4,6 +4,13 @@ A content-addressed file store with folders, on chain: an account's files, and i
 (the folder `site`). The format is in [FORMAT.md](FORMAT.md); the web page's layout in
 [ui/MOCK.md](ui/MOCK.md).
 
+A file's id and a folder's id are the content ids the IPFS tools give the same bytes and the
+same directory under the profile `unixfs-v1-2025` (IPIP-0499: CIDv1, sha2-256, raw leaves,
+chunks of 1 MiB, 1,024 links a node, a directory one node while it is at most 262,144 bytes):
+`ipfs config profile apply unixfs-v1-2025`, then `ipfs add`. Two things in the profile are
+not here: a folder too large to be one node is refused (the tools would shard it), and no
+symlink can be stored. FORMAT.md has the vectors and what made them.
+
 ## From the terminal
 
 `clpsi` shows the same things as the web page, over the same client plugin, with the same

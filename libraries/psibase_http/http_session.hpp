@@ -28,6 +28,7 @@ namespace psibase::http
 
       void write_response(message_type&& msg) override { write_in_parts(msg); }
       void write_response(file_message_type&& msg) override { write_in_parts(msg); }
+      void write_response(rows_message_type&& msg) override { write_in_parts(msg); }
 
       // A reply is written a part at a time, each part what the connection
       // takes at once, and the idle timer starts again with every part: it

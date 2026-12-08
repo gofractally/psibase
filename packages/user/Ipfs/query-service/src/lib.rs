@@ -14,7 +14,7 @@
 //!   `GET /ipfs/<a folder's id>/<path>`: the file at that path under the
 //!   folder, sent as its name says (`core::shown_as`); a folder: its listing.
 //! - `GET /ipfs/<content id>?chunks=<page>`: the file's chunks in order,
-//!   174 a page, as JSON: a client fetches them one by one and checks each.
+//!   1,024 a page (the links of one node), as JSON: a client fetches them one by one and checks each.
 //! - `GET /@<account>/<path>`: a file by name (as above; how it is sent is
 //!   read from the end of its name, `core::shown_as`: text and source as
 //!   `text/plain`, pictures, PDF, sound and video as what they are, the
@@ -333,7 +333,7 @@ pub mod read {
         let mut children = links(&cid.digest);
         let mut page = page as u64;
         while depth > 1 {
-            // Every child but the last is full: it covers 174^(depth-2) pages.
+            // Every child but the last is full: it covers 1,024^(depth-2) pages.
             let each = (core::MAX_LINKS as u64).pow(depth as u32 - 2);
             let Some(child) = children.get((page / each) as usize).copied() else { return Some((size, pages, Vec::new())) };
             page %= each;
@@ -527,7 +527,7 @@ mod service {
     struct ChunkPage {
         /// The file's size in bytes.
         size: u64,
-        /// How many pages there are (174 chunks a page).
+        /// How many pages there are (1,024 chunks a page: the links of one node).
         pages: u32,
         chunks: Vec<ChunkRef>,
     }
@@ -658,7 +658,7 @@ mod service {
             Ok(handles.iter().map(|h| Cid::parse(h).map_or(-1, |cid| read::tier(&cid))).collect())
         }
 
-        /// A stored file's chunks, in order, 174 a page. Null: not stored.
+        /// A stored file's chunks, in order, 1,024 a page. Null: not stored.
         async fn chunks(&self, handle: String, page: Option<u32>) -> Option<ChunkPage> {
             chunk_page(&Cid::parse(&handle)?, page.unwrap_or(0))
         }

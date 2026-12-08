@@ -52,7 +52,7 @@ def pattern(size, seed=0):
 
 
 def file_of(data):
-    """(handle, Tsize, chunks, node (hash, children) or None) of a file of at most 174 chunks."""
+    """(handle, Tsize, chunks, node (hash, children) or None) of a file of at most 1,024 chunks (one node)."""
     parts = [data[i:i + CHUNK] for i in range(0, len(data), CHUNK)] or [b'']
     hashes = [hashlib.sha256(p).digest() for p in parts]
     if len(parts) == 1:

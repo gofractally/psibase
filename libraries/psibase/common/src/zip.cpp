@@ -358,7 +358,10 @@ namespace psibase::zip
       }
       void read(std::span<char> output)
       {
-         stream.next_out  = reinterpret_cast<Bytef*>(output.data());
+         // An entry of no bytes (deflated to two bytes): zlib takes no
+         // null output pointer, so it is given a byte it will not write.
+         Bytef none;
+         stream.next_out  = output.empty() ? &none : reinterpret_cast<Bytef*>(output.data());
          stream.avail_out = output.size();
          int err          = inflate(&stream, Z_FINISH);
          if (err != Z_STREAM_END)

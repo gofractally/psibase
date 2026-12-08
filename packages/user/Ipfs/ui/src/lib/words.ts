@@ -127,16 +127,24 @@ export const nameFault = (name: string): string | null => {
 
 /** A path has at most 16 names. */
 export const MAX_DEPTH = 16;
-/** A folder holds as many entries as fit this sum of (name + 36) bytes. */
+/**
+ * A folder holds as many entries as fit ONE IPFS directory node of this
+ * many bytes (the profile unixfs-v1-2025; the store's `folder_bytes`). An
+ * entry is a link of its name, 44 bytes, and the size of what it names
+ * written in 1 to 10 bytes; the node has 4 bytes of its own.
+ */
 export const FOLDER_ROOM = 262144;
+/** The least a link of `name` bytes is: what is counted before sending (the store counts exactly). */
+export const linkBytes = (name: number): number =>
+    name + 44 + (name >= 86 ? 1 : 0) + (name >= 128 ? 1 : 0);
 
 /** Why these names cannot be added to a folder that has `there`; none: they can. */
 export const roomFault = (there: string[], adding: string[]): string | null => {
     const names = new Set([...there, ...adding]);
-    let sum = 0;
-    for (const name of names) sum += bytesOf(name) + 36;
+    let sum = 4;
+    for (const name of names) sum += linkBytes(bytesOf(name));
     return sum > FOLDER_ROOM
-        ? "This folder would be too large: a folder holds about 6000 files. Make folders inside it."
+        ? "This folder would be too large: a folder holds about 4500 files. Make folders inside it."
         : null;
 };
 
@@ -214,7 +222,7 @@ export const why = (error: unknown): string => {
     if (/sign in to change your files/i.test(text))
         return "Sign in to change your files.";
     if (/folder is too large/i.test(text))
-        return "This folder is too large: a folder holds about 6000 files. Make folders inside it.";
+        return "This folder is too large: a folder holds about 4500 files. Make folders inside it.";
     for (const [word, plain] of PLAIN) text = text.replace(word, plain);
     text = text.charAt(0).toUpperCase() + text.slice(1);
     return /[.!?]$/.test(text) ? text : `${text}.`;

@@ -18,15 +18,18 @@ use std::collections::BTreeMap;
 const IPFS: AccountNumber = Wrapper::SERVICE;
 const EMPTY_FOLDER: &str = "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354";
 
-/// (size, content id): vectors/vectors.json (kubo 0.43.2, ipfs-unixfs-importer 17.1.1).
+/// (size, content id): vectors/vectors.json (kubo 0.43.2 and ipfs-unixfs-importer
+/// 17.1.1, set up for the IPFS profile unixfs-v1-2025: 1,024 links a node).
 const VECTORS: &[(usize, &str)] = &[
     (0, "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"),
     (1, "bafkreidogqfzz75tpkmjzjke425xqcrmpcib2p5tg44hnbirumdbpl5adu"),
     (1048576, "bafkreigkmbztslxhdw6ruljvnq6kuiz7r6bivyl7r6f2qvyo4nerxyjivm"),
     (1048577, "bafybeicazqphgjf4g4qf4skxzdrp4q4ggibd5eun436hnrf7iftnvy4pde"),
     (5242881, "bafybeidxyp5rabiw4wmk6oz7tdprglbfkvpwbw3toyccyns5n2ohbihyf4"),
-    (183500800, "bafybeiclplpapfzw555wz7dk6n2iy2irhdn3ojcc4sh4sewo3ze6ts4kli"),
+    (183500800, "bafybeiewzr345nx3a2b35fekul3p2jcrnh3ljbyfcf6j7b7eaw7wnwvlqe"),
 ];
+/// 1,025 chunks: the least file whose tree has two levels.
+const TWO_LEVELS: (usize, &str) = (1074790400, "bafybeiglr6g7k36bgguxa2t4767oyxd5m2wbsm5u7ca5ufymvxsuqo3vmm");
 
 fn people(chain: &Chain) -> (AccountNumber, AccountNumber) {
     let (alice, bob) = (account!("alice"), account!("bob"));
@@ -285,12 +288,30 @@ fn a_files_handle_is_the_content_id_the_ipfs_tools_compute(chain: psibase::Chain
         let entry = entry_at(&chain, alice, &format!("/f{size}")).unwrap();
         assert_eq!((entry.cid.to_string().as_str(), entry.kind), (*cid, FILE));
     }
-    // 175 chunks: a root over a node of 174 and a node of 1. Its links are a row of their own.
+    // 175 chunks: ONE node (of at most 1,024 links). Its links are a row of their own.
     let root = Cid::parse(VECTORS[5].1).unwrap();
     let row = node(&chain, &root).unwrap();
-    assert_eq!((row.depth, row.children, row.size), (2, 2, 183500800));
-    assert_eq!(content(&chain, DbId::Service, NODE_LINKS, &root.digest).unwrap().len(), 64);
+    assert_eq!((row.depth, row.children, row.size, row.full), (1, 175, 183500800, false));
+    assert_eq!(content(&chain, DbId::Service, NODE_LINKS, &root.digest).unwrap().len(), 175 * 32);
     every_count_is_exact(&chain, "six files");
+
+    // The tree a width of 174 would give the same file (a root over a node
+    // of 174 chunks and a node of one) is not a shape the store takes: a
+    // node of 174 chunks is a file's whole tree, and no node may follow it.
+    let a = Wrapper::push_from(&chain, alice);
+    let bytes = core::pattern(VECTORS[5].0);
+    let list: Vec<([u8; 32], u32)> = bytes.chunks(CHUNK).map(|c| (core::sha256(c), c.len() as u32)).collect();
+    let (first, _) = core::build_tree(&list[..174]);
+    a.mkNode(first.digest, 1, list[..174].iter().map(|(hash, _)| *hash).collect()).get()?;
+    assert_eq!(node(&chain, &first).map(|row| (row.children, row.full)), Some((174, false)));
+    let link = |cid: Cid, size: u64, tsize: u64| core::Link { cid, size, tsize };
+    let one = core::file_node(&[link(Cid::raw(list[174].0), CHUNK as u64, CHUNK as u64)]);
+    a.mkNode(core::sha256(&one), 1, vec![list[174].0]).get()?;
+    let of_174 = node(&chain, &first).unwrap();
+    let old_root = core::file_node(&[link(first, of_174.size, of_174.tsize), link(Cid::node(core::sha256(&one)), CHUNK as u64, CHUNK as u64 + one.len() as u64)]);
+    assert!(refused(a.mkNode(core::sha256(&old_root), 2, vec![first.digest, core::sha256(&one)])).contains("every child but the last is full"));
+    a.unhold(vec![first.to_string(), Cid::node(core::sha256(&one)).to_string()]).get()?;
+    every_count_is_exact(&chain, "the nodes of the other width let go of");
     Ok(())
 }
 
@@ -325,7 +346,7 @@ fn a_folders_id_is_the_content_id_the_ipfs_tools_compute_and_a_large_one_is_rele
         }
         let list: Vec<(String, Cid, u64)> = files.iter().map(|(path, size)| (path.clone(), links[size].0, links[size].1)).collect();
         if case.get("refused").is_some() {
-            // One byte over the bound: where the tools make a sharded directory.
+            // Over the bound (by one byte, in the first such case): where the tools make a sharded directory.
             let entries = list.iter().map(|(name, cid, _)| EntryIn { name: name.clone(), id: cid.to_string() }).collect();
             assert!(a.putFolder(entries).trace.error_text().unwrap().contains("too large"), "{name}");
             continue;
@@ -337,27 +358,37 @@ fn a_folders_id_is_the_content_id_the_ipfs_tools_compute_and_a_large_one_is_rele
     assert_eq!(ids[0].to_string(), EMPTY_FOLDER);
     everything_named_is_whole(&chain, "the vectors' folders, held by their uploader");
 
-    // The folder at the bound (6096 entries) is put in alice's files: one write.
-    let big = ids[4];
+    // The folder at the bound (5139 entries; its one IPFS node is 262,144 bytes) is put in alice's files: one write.
+    assert_eq!(ids.len(), 6, "four small folders, one a byte under the bound, one at it");
+    let big = ids[5];
+    assert_eq!(core::folder_bytes(&entries_of(&chain, &big.digest)), core::MAX_FOLDER_BYTES);
     let stored = content(&chain, DbId::Service, FOLDER_DATA, &big.digest).unwrap();
     println!("the folder at the bound: {} entries, {} bytes stored", folder(&chain, &big).unwrap().entries, stored.len());
+    assert_eq!(folder(&chain, &big).unwrap().entries, 5139);
     a.setPath("/many".into(), big.to_string()).get()?;
     assert!(!chain.open::<_, HoldTable>().get_index_pk().iter().any(|hold: Hold| hold.hash == big.digest), "the uploader's hold on it passed to the path");
-    assert_eq!(entry_at(&chain, alice, "/many/f006094").unwrap().kind, FILE);
+    assert_eq!(entry_at(&chain, alice, "/many/f005137").unwrap().kind, FILE);
     // A name is found in it by the query service by binary search, and it lists a page at a time.
     chain.finish_block();
-    let found = r_ipfs::Wrapper::push(&chain).resolve(alice, "many".into(), "zzzzzzzzzzzzzzzzzzzzzzz".into()).get()?.unwrap();
+    let found = r_ipfs::Wrapper::push(&chain).resolve(alice, "many".into(), "z".repeat(58)).get()?.unwrap();
     assert_eq!((found.kind.as_str(), found.size, found.version), ("file", 1, big.to_string()));
-    let reply = chain.get(IPFS, "/@alice/many?first=3&after=f006093")?;
+    let reply = chain.get(IPFS, "/@alice/many?first=3&after=f005136")?;
     assert_eq!(reply.status, 200, "{}", body(&reply));
     let page: serde_json::Value = serde_json::from_slice(&reply.body)?;
     let names: Vec<&str> = page["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
-    assert_eq!((names, page["count"].as_u64(), page["hasNextPage"].as_bool()), (vec!["f006094", "zzzzzzzzzzzzzzzzzzzzzzz"], Some(6096), Some(false)));
+    assert_eq!((names, page["count"].as_u64(), page["hasNextPage"].as_bool()), (vec!["f005137", "z".repeat(58).as_str()], Some(5139), Some(false)));
 
     // One more entry is refused: the folder cannot grow past the bound.
     let one = store(&chain, alice, &core::pattern(1));
     assert!(refused(a.setPath("/many/x".into(), one.to_string())).contains("too large"));
     a.unhold(vec![one.to_string()]).get()?;
+    // Nor by what an entry names: the bound is on the node's bytes, and a
+    // file of 128 bytes in place of one of 1 is a link one byte longer
+    // (its size is written in two bytes).
+    let longer = store(&chain, alice, &core::pattern(128));
+    assert!(refused(a.setPath("/many/f000000".into(), longer.to_string())).contains("too large"));
+    assert_eq!(entry_at(&chain, alice, "/many").unwrap().cid, big);
+    a.unhold(vec![longer.to_string()]).get()?;
 
     // Unpinned: the unpin does a bounded part (400 steps) and leaves the rest waiting, with a cursor.
     let shared = chunk(&chain, &core::pattern(1)).unwrap().refs;
@@ -381,9 +412,9 @@ fn a_folders_id_is_the_content_id_the_ipfs_tools_compute_and_a_large_one_is_rele
         calls += 1;
         assert!(calls < 10);
     }
-    assert!(calls >= 2, "6096 entries are more than two calls of 2000 steps");
+    assert!(calls >= 2, "5139 entries are more than two calls of 2000 steps");
     assert!(folder(&chain, &big).is_none() && content(&chain, DbId::Service, FOLDER_DATA, &big.digest).is_none());
-    assert_eq!(chunk(&chain, &core::pattern(1)).unwrap().refs, shared - 6096);
+    assert_eq!(chunk(&chain, &core::pattern(1)).unwrap().refs, shared - 5139);
     // Gone: it can be put again.
     a.unhold(ids.iter().map(|id| id.to_string()).collect()).get()?;
     while a.collect(2000).get()? {}
@@ -789,23 +820,93 @@ fn a_file_of_more_than_one_chunk_is_answered_with_the_rows_of_its_chunks_in_orde
     Ok(())
 }
 
+/// 1,025 chunks (1,025 MiB on the simulated chain): the least tree of two
+/// levels at 1,024 links a node.
 #[psibase::test_case(packages("Ipfs"))]
-fn a_file_of_175_chunks_a_tree_two_nodes_deep_is_answered_with_all_its_rows_in_order(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_file_of_1025_chunks_a_tree_two_nodes_deep_is_answered_with_all_its_rows_in_order(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (alice, _) = people(&chain);
-    let (size, id) = VECTORS[5];
+    let a = Wrapper::push_from(&chain, alice);
+    let (size, id) = TWO_LEVELS;
     let bytes = core::pattern(size);
-    let cid = put(&chain, alice, "/large.bin", &bytes);
+    let list: Vec<([u8; 32], u32)> = bytes.chunks(CHUNK).map(|c| (core::sha256(c), c.len() as u32)).collect();
+    assert_eq!(list.len(), 1025);
+    for group in bytes.chunks(CHUNK).collect::<Vec<_>>().chunks(core::MAX_CHUNKS_PER_ACTION) {
+        a.putChunks(group.iter().map(|p| ChunkIn { hash: core::sha256(p), data: p.to_vec() }).collect(), core::OBJECTIVE).get()?;
+    }
+    // A node has at most 1,024 children: one over all 1,025 chunks is refused.
+    let hashes: Vec<[u8; 32]> = list.iter().map(|(hash, _)| *hash).collect();
+    assert!(refused(a.mkNode([7; 32], 1, hashes.clone())).contains("a node has 1 to 1024 children"));
+    assert!(refused(a.mkNode([7; 32], 1, Vec::new())).contains("a node has 1 to 1024 children"));
+    let (cid, nodes) = core::build_tree(&list);
+    assert_eq!(nodes.iter().map(|n| (n.depth, n.children.len())).collect::<Vec<_>>(), vec![(1, 1024), (1, 1), (2, 2)]);
+    // The root before its nodes: its children are not stored.
+    assert!(refused(a.mkNode(nodes[2].digest, 2, nodes[2].children.clone())).contains("not stored"));
+    // The node of one chunk before the full one under the same root: refused (only the last may be short).
+    a.mkNode(nodes[0].digest, 1, nodes[0].children.clone()).get()?;
+    a.mkNode(nodes[1].digest, 1, nodes[1].children.clone()).get()?;
+    assert_eq!(node(&chain, &Cid::node(nodes[0].digest)).map(|row| (row.children, row.full)), Some((1024, true)), "1,024 full chunks: a full node");
+    assert_eq!(content(&chain, DbId::Service, NODE_LINKS, &nodes[0].digest).unwrap().len(), 1024 * 32);
+    let backwards = core::file_node(&[
+        core::Link { cid: Cid::node(nodes[1].digest), size: nodes[1].size, tsize: nodes[1].tsize },
+        core::Link { cid: Cid::node(nodes[0].digest), size: nodes[0].size, tsize: nodes[0].tsize },
+    ]);
+    assert!(refused(a.mkNode(core::sha256(&backwards), 2, vec![nodes[1].digest, nodes[0].digest])).contains("every child but the last is full"));
+    a.mkNode(nodes[2].digest, 2, nodes[2].children.clone()).get()?;
+    a.setPath("/large.bin".into(), cid.to_string()).get()?;
     assert_eq!(cid.to_string(), id);
-    assert_eq!(node(&chain, &cid).map(|row| (row.depth, row.children)), Some((2, 2)), "a root over a node of 174 chunks and a node of one");
+    assert_eq!(node(&chain, &cid).map(|row| (row.depth, row.children, row.size)), Some((2, 2, size as u64)), "a root over a node of 1,024 chunks and a node of one");
     chain.finish_block();
     let reply = chain.get(IPFS, "/@alice/large.bin")?;
-    let record = rows_of(&chain, &reply, &bytes, "175 chunks");
-    assert_eq!((record.rows.len(), record.size), (175, 183500800));
-    println!("175 chunks: the record is {} bytes ({} a row)", reply.body.len(), (reply.body.len() - 16) / 175);
-    // The second page of its chunks (the node of one) is the last row.
+    let record = rows_of(&chain, &reply, &bytes, "1025 chunks");
+    assert_eq!((record.rows.len(), record.size), (1025, 1074790400));
+    println!("1025 chunks: the record is {} bytes ({} a row)", reply.body.len(), (reply.body.len() - 16) / 1025);
+    // The first page of its chunks is the full node (1,024); the second (the node of one) is the last row.
+    let list: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, &format!("/ipfs/{cid}?chunks=0"))?.body)?;
+    assert_eq!((list["pages"].as_u64(), list["chunks"].as_array().unwrap().len()), (Some(2), 1024));
+    assert_eq!(list["chunks"][1023]["hash"].as_str().unwrap(), core::hex(&record.rows[1023].key[10..]));
     let list: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, &format!("/ipfs/{cid}?chunks=1"))?.body)?;
     assert_eq!((list["pages"].as_u64(), list["chunks"].as_array().unwrap().len()), (Some(2), 1));
-    assert_eq!(list["chunks"][0]["hash"].as_str().unwrap(), core::hex(&record.rows[174].key[10..]));
+    assert_eq!(list["chunks"][0]["hash"].as_str().unwrap(), core::hex(&record.rows[1024].key[10..]));
+    every_count_is_exact(&chain, "a file of 1,025 chunks");
+    Ok(())
+}
+
+/// Empty folders (the profile: empty directories are included): one is
+/// made, stored, named, listed, and its id is the id every IPFS tool
+/// gives the empty directory.
+#[psibase::test_case(packages("Ipfs"))]
+fn an_empty_folder_is_a_folder_with_the_id_the_ipfs_tools_give_the_empty_directory(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    // Put as a folder of no entries: the id is the tools'.
+    assert_eq!(a.putFolder(Vec::new()).get()?, EMPTY_FOLDER);
+    let empty = Cid::parse(EMPTY_FOLDER).unwrap();
+    assert_eq!(folder(&chain, &empty).map(|row| (row.entries, row.tsize)), Some((0, 4)), "its block is 4 bytes");
+    assert!(entries_of(&chain, &empty.digest).is_empty());
+    // Made at a path, and named by a folder that is put: both are entries like any other.
+    a.mkdir("/docs".into()).get()?;
+    a.mkdir("/docs/none".into()).get()?;
+    let x = store(&chain, alice, b"x");
+    let outer = put_folder(&chain, alice, &[("nothing-here", empty), ("x.txt", x)]);
+    let expected = core::build_folders(&[("x.txt".into(), x, 1)], &["nothing-here".into()]).unwrap();
+    assert_eq!(outer, expected.last().unwrap().cid, "the id of the tree with its empty directory in it");
+    assert_ne!(outer, core::build_folders(&[("x.txt".into(), x, 1)], &[]).unwrap().last().unwrap().cid, "and not the id of the tree without it");
+    a.setPath("/tree".into(), outer.to_string()).get()?;
+    for path in ["/docs/none", "/tree/nothing-here"] {
+        let entry = entry_at(&chain, alice, path).unwrap();
+        assert_eq!((entry.cid.to_string().as_str(), entry.kind, entry.tsize), (EMPTY_FOLDER, FOLDER, 4), "{path}");
+    }
+    // Listed: a folder of no entries, by its path and by its id.
+    chain.finish_block();
+    for target in ["/@alice/docs/none".to_string(), "/@alice/tree/nothing-here".to_string(), format!("/ipfs/{EMPTY_FOLDER}")] {
+        let reply = chain.get(IPFS, &target)?;
+        assert_eq!(reply.status, 200, "{target}: {}", body(&reply));
+        let page: serde_json::Value = serde_json::from_slice(&reply.body)?;
+        assert_eq!((page["entries"].as_array().map(Vec::len), page["count"].as_u64(), page["hasNextPage"].as_bool()), (Some(0), Some(0), Some(false)), "{target}");
+    }
+    let listed: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, "/@alice/docs")?.body)?;
+    assert_eq!(listed["entries"][0]["name"].as_str(), Some("none"));
+    every_count_is_exact(&chain, "empty folders made, put and named");
     Ok(())
 }
 
