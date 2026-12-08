@@ -72,31 +72,99 @@ pub fn out_of_deposit(user: AccountNumber, token: u32, units: u64) -> Act {
     of_tokens(Tokens::pack().transfer(token, deposit(user), Address::own(user), Quantity::new(units), memo_of(memo::RECEIVED), vec![], 0, 0))
 }
 
-/// `bridge.receive(channel, seq)`: the bridge takes a delivered message
-/// out of relay's inbox and deals with it. Anyone's to send.
-pub fn receive(channel: &[u8; 32], seq: u64) -> Act {
-    let channel: Checksum256 = *channel;
-    of_bridge("receive", psio::to_pssz(&(channel, seq)))
+/// WHAT THE RELAY APP'S PLUGIN PROVED INTO A TRANSACTION, read: the
+/// first four arguments of `bridge.receive`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proven {
+    pub channel: Checksum256,
+    pub checkpoint: Option<relay_core::CheckpointClaim>,
+    pub events: relay_core::EventsClaim,
+    pub record: relay_core::Record,
 }
 
-/// `bridge.apply(channel, seq)`: a held message is tried again.
-pub fn apply(channel: &[u8; 32], seq: u64) -> Act {
-    let channel: Checksum256 = *channel;
-    of_bridge("apply", psio::to_pssz(&(channel, seq)))
+/// Reads the relay app's answer (`relay_client_api::Proven`): the
+/// channel's 32 bytes and the pssz of each claim and of the record.
+/// None: it is not that.
+pub fn proven(channel: &[u8], checkpoint: Option<&[u8]>, events: &[u8], record: &[u8]) -> Option<Proven> {
+    Some(Proven {
+        channel: channel.try_into().ok()?,
+        checkpoint: match checkpoint {
+            Some(bytes) => Some(psio::from_pssz(bytes).ok()?),
+            None => None,
+        },
+        events: psio::from_pssz(events).ok()?,
+        record: psio::from_pssz(record).ok()?,
+    })
 }
 
-/// RECEIVE: one transaction. The bridge's `receive`, then, with `take`,
-/// out of `(user, token, units)`'s deposit into its balance.
-pub fn receive_actions(channel: &[u8; 32], seq: u64, take: Option<(AccountNumber, u32, u64)>) -> Vec<Act> {
-    let mut actions = vec![receive(channel, seq)];
-    if let Some((user, token, units)) = take {
-        actions.extend(take_actions(user, token, units));
-    }
+/// `bridge.receive(channel, checkpoint, events, record, body)`: alone in
+/// its transaction, which carries the proof. Anyone's to send.
+pub fn receive(proven: &Proven, body: &[u8]) -> Act {
+    of_bridge("receive", psio::to_pssz(&(proven.channel, proven.checkpoint.clone(), proven.events.clone(), proven.record.clone(), body.to_vec())))
+}
+
+/// `bridge.refund(channel, seq, body)`: a voided transfer, back into its
+/// sender's deposit. Anyone's to send.
+pub fn refund(channel: &[u8; 32], seq: u64, body: &[u8]) -> Act {
+    let channel: Checksum256 = *channel;
+    of_bridge("refund", psio::to_pssz(&(channel, seq, body.to_vec())))
+}
+
+/// TAKE BACK: one transaction. The bridge's `refund`, then out of the
+/// sender's deposit into its balance.
+pub fn take_back_actions(channel: &[u8; 32], seq: u64, body: &[u8], user: AccountNumber, token: u32, units: u64) -> Vec<Act> {
+    let mut actions = vec![refund(channel, seq, body)];
+    actions.extend(take_actions(user, token, units));
     actions
 }
 
-/// The most messages received in one transaction when a full inbox is emptied.
-pub const DRAIN_AT_ONCE: usize = 8;
+/// The body of the notice that says transfer `seq`, whose body is
+/// `body`, was voided: what anybody rebuilds.
+pub fn notice_body(seq: u64, body: &[u8]) -> Vec<u8> {
+    bridge_core::payload::pack_voided(&bridge_core::payload::Voided { seq, bodyHash: psibase::sha256(body) })
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// A body as a link carries it: base64 with `-` and `_`, no padding.
+pub fn body_text(body: &[u8]) -> String {
+    let mut out = String::with_capacity(body.len().div_ceil(3) * 4);
+    for chunk in body.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..=chunk.len() {
+            out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+/// And back. None: it is not that, or is longer than a body can be.
+pub fn body_of(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if text.len() > 2800 || text.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    for chunk in text.as_bytes().chunks(4) {
+        let mut n = 0u32;
+        for (i, c) in chunk.iter().enumerate() {
+            n |= (B64.iter().position(|b| b == c)? as u32) << (18 - 6 * i);
+        }
+        for i in 0..chunk.len() - 1 {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+        // What is left over in the last digit says nothing: it must be nothing.
+        if chunk.len() < 4 && n >> (8 * (4 - chunk.len())) << (8 * (4 - chunk.len())) != n {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// What a link is: `/receive?from=<chain>&n=<seq>&body=<body>`.
+pub fn link(from_chain: &str, seq: u64, body: &[u8]) -> String {
+    format!("/receive?from={from_chain}&n={seq}&body={}", body_text(body))
+}
 
 /// SEND: one transaction. `opened`: deposits of the token are open at the
 /// bridge already (it was sent before, or it is a wrapped token); where
@@ -113,8 +181,8 @@ pub fn send_actions(user: AccountNumber, token: u32, units: u64, to_chain: &[u8;
 
 /// TAKE: out of the deposit into the balance, which takes a token only
 /// once its account accepted it (accepting again changes nothing). Also
-/// the second transaction of every receive of one's own: the first is the
-/// relay app's delivery, which is not this app's to build.
+/// the second transaction of every receive of one's own: the first
+/// carries the proof, and a proof goes only with the app's own actions.
 pub fn take_actions(user: AccountNumber, token: u32, units: u64) -> Vec<Act> {
     vec![accept(token), out_of_deposit(user, token, units)]
 }
@@ -138,7 +206,7 @@ pub struct Sending {
     pub endorsed: bool,
 }
 
-pub const DAYS: &str = "a proof is kept 1 to 30 days";
+pub const DAYS: &str = "a transfer is given 1 to 22 days to be received";
 
 /// Why the service would refuse this send, in the service's own words, in
 /// the order it would: nothing is signed then. `None`: nothing the plugin
@@ -158,7 +226,7 @@ pub fn refuse_send(s: &Sending) -> Option<String> {
         Error::Recallable
     } else if s.home.is_none() && !s.uncancellable {
         Error::Cancellable
-    } else if !(1..=30).contains(&s.days) {
+    } else if !(bridge_core::MIN_DAYS..=22).contains(&s.days) {
         return Some(DAYS.to_string());
     } else {
         return None;

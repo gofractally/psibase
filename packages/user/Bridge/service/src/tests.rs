@@ -1,45 +1,40 @@
-//! WHAT ONLY A FORGED OR MISDELIVERED MESSAGE CAN SHOW, on tester chains
-//! with the real token service and a STAND-IN for `relay` on the account
-//! `relay` (`../test/relay`), which puts whatever message a test gives it
-//! into its inbox, on whatever channel: the faulty producers of another
-//! chain, a false channel, a message delivered on two channels, a sender
-//! that is not bridge, bytes that are no message, a token said to arrive
-//! from a chain that is not its home, a Return for more than was sent, a
-//! chain whose id was ground to share a vault's tag, and an inbox filled
-//! with junk.
+//! THE BRIDGE ON TESTER CHAINS, with the real token service and a
+//! STAND-IN for `relay` on the account `relay` (`../test/relay`): relay's
+//! names, types and rules, and NO PROOF CHECK. A test is the carrier: it
+//! reads a record out of the sending chain's log and its body out of the
+//! bridge's `sent` event, and calls the receiving bridge's `receive` with
+//! both. A test is also the faulty producers of another chain, and
+//! whoever registered a second channel: it hands `receive` a record no
+//! bridge sent.
 //!
-//! Each such row is PUT IN THE INBOX and the bridge's `receive` is
-//! called: it answers dropped or held (never fails), the reason's number
-//! is what the bridge's own query said it would be, and nothing moved.
-//!
-//! Everything two honest chains can show (both flows, the endorsed-only
-//! rule with a real endorsement, sending back, the pool) is in
-//! `real_tests.rs`, through the real relay.
+//! RELAY NEVER SEES A BODY: a record names a body's SHA-256, and the
+//! bridge checks the bytes it is handed against it.
 //!
 //! After every step THE INVARIANT: vault for B = wrapped supply on B + on
-//! its way to B + on its way from B.
+//! its way to B + on its way from B (a transfer is on its way from when
+//! it is sent until it is applied where it is for, or refunded where it
+//! came from).
 
 #![allow(non_snake_case)]
 
 use crate::Wrapper;
 use bridge_core::payload::{self, BridgePayload, Lock, Return, TokenRef};
-use bridge_core::{reason, KIND_DEPOSIT};
+use bridge_core::{reason, KIND_DEPOSIT, KIND_POOL};
 use bridge_test_relay::Wrapper as Relay;
 use psibase::services::token_types::Precision;
 use psibase::*;
+use relay::core::EventsClaim;
+use relay::Record;
 use tokens::Address;
 
 const BRIDGE: AccountNumber = Wrapper::SERVICE;
+const RELAY: AccountNumber = relay::SERVICE;
 const A: usize = 0;
 const B: usize = 1;
 const C: usize = 2;
-
-/// The outcomes of `receive` and `apply`, by number.
-const NOTHING: u8 = 0;
-const APPLIED: u8 = 1;
-const HELD: u8 = 2;
-const DROPPED: u8 = 3;
-const SENT_BACK: u8 = 4;
+const DAY: i64 = 86_400;
+/// Every token of these tests: two decimal places, and this maximum.
+const MAX_ISSUED: u64 = 1_000_000_000;
 
 fn alice() -> AccountNumber {
     account!("alice")
@@ -71,9 +66,15 @@ fn ch(on: usize, of: usize, variant: u8) -> Checksum256 {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect()
+}
 
 fn deposit(account: AccountNumber) -> Address {
     Address { trustee: BRIDGE, beneficiary: account, kind: KIND_DEPOSIT, tag: String::new() }
+}
+fn the_pool() -> Address {
+    Address { trustee: BRIDGE, beneficiary: BRIDGE, kind: KIND_POOL, tag: String::new() }
 }
 
 /// A refusal as the refusing service worded it: the tester names the
@@ -83,6 +84,11 @@ fn plain(error: String) -> String {
         Some((service, message)) if service.starts_with("service '") => message.to_string(),
         _ => error,
     }
+}
+
+/// The bridge's refusal for a reason: its words.
+fn no<V>(why: u8) -> Result<V, String> {
+    Err(reason::words(why).to_string())
 }
 
 /// One transaction of several actions; the refusal's message if it fails.
@@ -97,19 +103,20 @@ fn tx(chain: &Chain, actions: Vec<Action>) -> Result<(), String> {
     }
 }
 
-/// A message as it lies in a sending chain's log, or as its producers forged it.
-#[derive(Debug, Clone)]
-struct Msg {
-    from: Checksum256,
-    to: Checksum256,
-    seq: u64,
-    from_service: AccountNumber,
-    payload: Vec<u8>,
+/// The claims the stand-in does not read.
+fn no_proof(record: &Record) -> EventsClaim {
+    EventsClaim { chain: record.fromChain, checkpoint: 0, rangeRoot: Default::default(), leaves: vec![] }
 }
 
-/// What the bridge's query says of a row that waits: what `receive` would
-/// do with it, and the reason's number.
-type Would = (String, u8);
+/// A void the bridge recorded, as its query lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Void {
+    channel: Checksum256,
+    to_chain: Checksum256,
+    seq: u64,
+    body_hash: Checksum256,
+    refunded: bool,
+}
 
 /// Tester chains, each with tokens, the bridge and the stand-in relay,
 /// every two connected by two channels each way.
@@ -150,7 +157,7 @@ impl Net {
     fn new_token(&self, on: usize, settings: u8) -> u32 {
         let chain = &self.chains[on];
         let t = tokens::Wrapper::push_from(chain, issuer());
-        let token = t.createWith(Precision::new(2).unwrap(), 1_000_000_000.into(), settings, 0).get().unwrap();
+        let token = t.createWith(Precision::new(2).unwrap(), MAX_ISSUED.into(), settings, 0).get().unwrap();
         t.mint(token, 300_000.into(), memo("")).get().unwrap();
         for account in [alice(), bob()] {
             let a = tokens::Wrapper::push_from(chain, account);
@@ -161,21 +168,23 @@ impl Net {
         token
     }
 
-    /// A token of chain `on` with these settings, opened to deposits at the bridge.
-    fn opened_token(&mut self, on: usize, settings: u8) -> u32 {
-        let token = self.new_token(on, settings);
+    /// A token of chain `on` that can be sent, opened to deposits at the bridge.
+    fn home_token(&mut self, on: usize) -> u32 {
+        let token = self.new_token(on, bridge_core::WRAPPED_FLAGS);
         Wrapper::push_from(&self.chains[on], alice()).open(token).get().unwrap();
         self.tokens[on].push(token);
         token
     }
 
-    /// A token of chain `on` that can be sent (and never frozen).
-    fn home_token(&mut self, on: usize) -> u32 {
-        self.opened_token(on, bridge_core::WRAPPED_FLAGS)
-    }
-
     fn in_deposit(&self, on: usize, account: AccountNumber, token: u32) -> u64 {
         tokens::Wrapper::push_from(&self.chains[on], account).getEscrow(token, deposit(account)).get().unwrap().amount.value
+    }
+    /// What the bridge took back of a wrapped token and has not given out again.
+    fn in_pool(&self, on: usize, token: u32) -> u64 {
+        tokens::Wrapper::push_from(&self.chains[on], BRIDGE).getEscrow(token, the_pool()).get().unwrap().amount.value
+    }
+    fn issued(&self, on: usize, token: u32) -> u64 {
+        tokens::Wrapper::push(&self.chains[on]).getToken(token).get().unwrap().unwrap().issued
     }
 
     // The bridge's queries, as another chain's page reads them.
@@ -192,39 +201,34 @@ impl Net {
         let data = self.query(on, &format!(r#"wrapped(homeChain: "{}", homeToken: {token})"#, hex(&id(home))));
         data["wrapped"].as_u64().map(|token| token as u32)
     }
-    /// A wrapped token's supply as the invariant means it.
+    /// A wrapped token's supply as the invariant means it: issued, less
+    /// retired, less the pool.
     fn supply(&self, on: usize, token: u32) -> u64 {
         self.query(on, &format!("supply(localToken: {token})"))["supply"].as_str().expect("a wrapped token").parse().unwrap()
     }
-    /// What waits for the bridge in the inbox on a channel (the stand-in
-    /// lists it): each number with what the bridge's query says `receive`
-    /// would do with it now.
-    fn waiting(&self, on: usize, channel: Checksum256) -> Vec<(u64, Would)> {
-        let rows = Relay::push(&self.chains[on]).inbox(channel, BRIDGE).get().unwrap();
-        rows.into_iter()
-            .map(|row| {
-                let judged = self.query(on, &format!(r#"judged(channel: "{}", fromService: "{}", payload: "{}") {{ would reason why }}"#, hex(&channel), row.fromService, hex(&row.payload)))["judged"].clone();
-                let why = judged["reason"].as_u64().unwrap() as u8;
-                assert_eq!(judged["why"], if why == 0 { "" } else { reason::words(why) });
-                (row.seq, (judged["would"].as_str().unwrap().to_string(), why))
-            })
-            .collect()
-    }
-    /// What the bridge holds from a channel: each number with its reason.
-    fn held(&self, on: usize, channel: Checksum256) -> Vec<(u64, u8)> {
-        let rows = self.query(on, &format!(r#"held(channel: "{}") {{ seq reason why }}"#, hex(&channel)))["held"].clone();
+    /// The voids the bridge on `on` recorded, on every channel.
+    fn voids(&self, on: usize) -> Vec<Void> {
+        let rows = self.query(on, "voided { channel toChain seq bodyHash refunded }")["voided"].clone();
         rows.as_array()
             .unwrap()
             .iter()
-            .map(|m| {
-                let why = m["reason"].as_u64().unwrap() as u8;
-                assert_eq!(m["why"], reason::words(why));
-                (m["seq"].as_str().unwrap().parse().unwrap(), why)
+            .map(|row| Void {
+                channel: unhex(row["channel"].as_str().unwrap()).try_into().unwrap(),
+                to_chain: unhex(row["toChain"].as_str().unwrap()).try_into().unwrap(),
+                seq: row["seq"].as_str().unwrap().parse().unwrap(),
+                body_hash: unhex(row["bodyHash"].as_str().unwrap()).try_into().unwrap(),
+                refunded: row["refunded"].as_bool().unwrap(),
             })
             .collect()
     }
-
-    /// The user's ONE TRANSACTION on the sending chain: into the deposit, and `send`.
+    /// THE BODY OF A TRANSFER, where a carrier finds it: the bridge's
+    /// `sent` event, through the bridge's own query.
+    fn body(&self, from: usize, to: usize, seq: u64) -> Vec<u8> {
+        let data = self.query(from, &format!(r#"relayBody(toChain: "{}", seq: "{seq}")"#, hex(&id(to))));
+        unhex(data["relayBody"].as_str().expect("the sent event has the body"))
+    }
+    /// The user's ONE TRANSACTION on the sending chain: into the deposit,
+    /// and `send`, to be received within a day. The transfer's number.
     fn deposit_and_send(&self, on: usize, user: AccountNumber, token: u32, amount: u64, to: usize, receiver: AccountNumber) -> Result<u64, String> {
         let before = self.sent(on, to).len() as u64;
         tx(
@@ -246,55 +250,84 @@ impl Net {
         }
     }
 
-    /// The messages chain `from` sent to chain `to`, in order.
-    fn sent(&self, from: usize, to: usize) -> Vec<Msg> {
+    /// The records chain `from` sent to chain `to`, in order: transfers
+    /// of its bridge, and notices of its relay.
+    fn sent(&self, from: usize, to: usize) -> Vec<Record> {
         let relay = Relay::push(&self.chains[from]);
         let mut out = Vec::new();
-        while let Some(m) = relay.sentMessage(id(to), out.len() as u64).get().unwrap() {
-            out.push(Msg { from: id(from), to: m.toChain, seq: m.seq, from_service: m.fromService, payload: m.payload });
+        while let Some(record) = relay.sentRecord(id(to), out.len() as u64).get().unwrap() {
+            out.push(record);
         }
         out
     }
+    fn record(&self, from: usize, to: usize, seq: u64) -> Record {
+        Relay::push(&self.chains[from]).sentRecord(id(to), seq).get().unwrap().expect("it was sent")
+    }
 
-    /// THE CARRIER, or another chain's producers: hands a message to
-    /// chain `to`'s relay as proven on `channel`. Relay's answer for it
-    /// (0 delivered: it waits in the inbox; 1 already delivered on that
-    /// channel; 2 left out, the inbox being full), or its refusal.
-    fn deliver(&self, to: usize, msg: &Msg, channel: Checksum256) -> Result<u8, String> {
-        let done = Relay::push_from(&self.chains[to], mallory()).deliver(channel, msg.from, msg.to, msg.seq, msg.from_service, BRIDGE, msg.payload.clone());
+    /// THE BRIDGE'S `receive`, called by anybody with a record, as proven
+    /// on `channel`, and a body. What it answered, or the refusal.
+    fn receive(&self, to: usize, channel: Checksum256, record: &Record, body: &[u8]) -> Result<bool, String> {
+        let done = Wrapper::push_from(&self.chains[to], mallory()).receive(channel, None, no_proof(record), record.clone(), body.to_vec());
         match done.trace.error_text().map(plain) {
             Some(error) => Err(error),
             None => Ok(done.get().unwrap()),
         }
     }
 
-    /// THE BRIDGE'S `receive`, called by anybody. It never fails.
-    fn receive(&self, on: usize, channel: Checksum256, seq: u64) -> u8 {
-        Wrapper::push_from(&self.chains[on], mallory()).receive(channel, seq).get().expect("receive ends without failing")
-    }
-    /// THE BRIDGE'S `apply`, likewise.
-    fn apply(&self, on: usize, channel: Checksum256, seq: u64) -> u8 {
-        Wrapper::push_from(&self.chains[on], mallory()).apply(channel, seq).get().expect("apply ends without failing")
+    /// THE CARRIER: transfer `seq` of `from`'s bridge for `to`, its record
+    /// out of the log and its body out of the `sent` event, received on
+    /// `to`'s channel 0 for `from`.
+    fn carry(&self, from: usize, seq: u64, to: usize) -> Result<bool, String> {
+        self.receive(to, ch(to, from, 0), &self.record(from, to, seq), &self.body(from, to, seq))
     }
 
-    /// PUT IN THE INBOX AND RECEIVED: what the bridge's query said
-    /// `receive` would do with the row, and what `receive` answered.
-    #[track_caller]
-    fn put(&self, to: usize, msg: &Msg, channel: Checksum256) -> (Would, u8) {
-        assert_eq!(self.deliver(to, msg, channel), Ok(relay::outcome::DELIVERED));
-        let would = self.waiting(to, channel).into_iter().find(|(seq, _)| *seq == msg.seq).expect("it waits in the inbox").1;
-        let outcome = self.receive(to, channel, msg.seq);
-        // Taken means gone from relay's inbox.
-        assert_eq!(self.waiting(to, channel).iter().any(|(seq, _)| *seq == msg.seq), outcome == NOTHING);
-        (would, outcome)
+    /// A NOTICE of `from`'s relay for `to` (record `seq` of its log),
+    /// carried with the body anybody rebuilds: the voided record's number
+    /// and body hash.
+    fn carry_notice(&self, from: usize, seq: u64, to: usize, voided: &Record) -> Result<bool, String> {
+        self.receive(to, ch(to, from, 0), &self.record(from, to, seq), &notice_body(voided.seq, voided.bodyHash))
     }
 
-    /// Carries message `seq` of `from` to `to`, on `to`'s channel 0 for
-    /// `from`, and has it received: what `receive` answered.
-    fn carry(&self, from: usize, seq: u64, to: usize) -> u8 {
-        let channel = ch(to, from, 0);
-        self.deliver(to, &self.sent(from, to)[seq as usize], channel).unwrap();
-        self.receive(to, channel, seq)
+    /// RELAY'S `void`, by anybody, of a record of `from` on `to`'s
+    /// channel 0 for it. The number of the notice in `to`'s log for `from`.
+    fn void(&self, to: usize, from: usize, record: &Record) -> Result<u64, String> {
+        let next = self.sent(to, from).len() as u64;
+        let done = Relay::push_from(&self.chains[to], mallory()).void(ch(to, from, 0), None, no_proof(record), record.clone());
+        match done.trace.error_text().map(plain) {
+            Some(error) => Err(error),
+            None => Ok(next),
+        }
+    }
+
+    /// THE BRIDGE'S `refund`, by anybody (mallory: not the sender).
+    fn refund(&self, on: usize, channel: Checksum256, seq: u64, body: &[u8]) -> Result<bool, String> {
+        let done = Wrapper::push_from(&self.chains[on], mallory()).refund(channel, seq, body.to_vec());
+        match done.trace.error_text().map(plain) {
+            Some(error) => Err(error),
+            None => Ok(done.get().unwrap()),
+        }
+    }
+
+    /// Whether relay on `on` has processed a record on a channel.
+    fn processed(&self, on: usize, channel: Checksum256, record: &Record) -> bool {
+        Relay::push(&self.chains[on]).processed(channel, record.seq, record.expires).get().unwrap()
+    }
+
+    /// Every chain's clock goes on: by `seconds`, AND TEN MINUTES MORE.
+    /// The tester chains' clocks are not one clock: each chain's time
+    /// goes on by a second with each of its own blocks, and a chain that
+    /// has made more blocks is some seconds ahead. An expiry is set by
+    /// the sending chain's clock and judged by the receiving chain's, so
+    /// exactly a day later on the receiving chain can still be before
+    /// it. A test that means "it has expired" passes the difference too.
+    /// (This is the difference relay's `CLOCK_MARGIN`, one day, is for,
+    /// but the margin does nothing here: it only makes the SENDING chain
+    /// keep a proof a day longer. What is accepted or voided is judged
+    /// by the receiving chain's clock alone, with no allowance.)
+    fn pass(&self, seconds: i64) {
+        for chain in &self.chains {
+            chain.start_block_after(Seconds::from_ticks(seconds + 600).into());
+        }
     }
 
     fn take_out(&self, on: usize, account: AccountNumber, token: u32) -> u64 {
@@ -305,12 +338,15 @@ impl Net {
         amount
     }
 
-    /// Whether a real message is no longer on its way: taken by the
-    /// bridge on the endorsed channel of where it is for, and not held.
-    fn finished(&self, to: usize, from: usize, msg: &Msg) -> bool {
-        let relay = Relay::push(&self.chains[to]);
-        let Some(channel) = relay.endorsed(id(from)).get().unwrap() else { return false };
-        relay.delivered(channel, msg.seq).get().unwrap() && relay.inboxRow(channel, BRIDGE, msg.seq).get().unwrap().is_none() && !self.held(to, channel).iter().any(|(seq, _)| *seq == msg.seq)
+    /// Whether a transfer `from` sent to `to` is still ON ITS WAY:
+    /// neither applied there (accepted by relay on the endorsed channel,
+    /// which a refused receive undoes; and not voided) nor refunded at home.
+    fn on_its_way(&self, from: usize, to: usize, record: &Record) -> bool {
+        let there = Relay::push(&self.chains[to]);
+        let on_to = ch(to, from, 0);
+        let applied = there.processed(on_to, record.seq, record.expires).get().unwrap() && there.voidedRow(on_to, record.seq).get().unwrap().is_none();
+        let refunded = self.voids(from).iter().any(|void| void.channel == ch(from, to, 0) && void.seq == record.seq && void.refunded);
+        !applied && !refunded
     }
 
     /// (vault for b, wrapped supply on b, on its way to b, on its way from b).
@@ -318,16 +354,16 @@ impl Net {
         let vault = self.locked(home, token, b);
         let supply = self.wrapped(b, home, token).map_or(0, |wrapped| self.supply(b, wrapped));
         let mut to_b = 0;
-        for m in self.sent(home, b).iter().filter(|m| !self.finished(b, home, m)) {
-            if let Some(BridgePayload::Lock(lock)) = payload::unpack(&m.payload) {
+        for record in self.sent(home, b).iter().filter(|r| r.fromService == BRIDGE && self.on_its_way(home, b, r)) {
+            if let Some(BridgePayload::Lock(lock)) = payload::unpack(&self.body(home, b, record.seq)) {
                 if lock.token.token == token {
                     to_b += lock.amount;
                 }
             }
         }
         let mut from_b = 0;
-        for m in self.sent(b, home).iter().filter(|m| !self.finished(home, b, m)) {
-            if let Some(BridgePayload::Return(ret)) = payload::unpack(&m.payload) {
+        for record in self.sent(b, home).iter().filter(|r| r.fromService == BRIDGE && self.on_its_way(b, home, r)) {
+            if let Some(BridgePayload::Return(ret)) = payload::unpack(&self.body(b, home, record.seq)) {
                 if ret.token.home == id(home) && ret.token.token == token {
                     from_b += ret.amount;
                 }
@@ -351,362 +387,453 @@ impl Net {
 }
 
 fn lock_of(home: usize, token: u32, amount: u64, receiver: AccountNumber, sender: Option<AccountNumber>) -> Lock {
-    Lock { token: TokenRef { home: id(home), token }, precision: 2, maxIssued: 1_000_000_000, amount, receiver: receiver.value, sender: sender.map(|s| s.value) }
+    Lock { token: TokenRef { home: id(home), token }, precision: 2, maxIssued: MAX_ISSUED, amount, receiver: receiver.value, sender: sender.map(|s| s.value) }
 }
 
-fn lock_bytes(home: usize, token: u32, amount: u64, receiver: AccountNumber) -> Vec<u8> {
-    payload::pack(&BridgePayload::Lock(lock_of(home, token, amount, receiver, None))).unwrap()
+/// A LOCK'S BODY FROM WHAT ITS SENDER KNOWS: the home chain, the token,
+/// its precision and maximum, the amount, the receiver, the sender.
+fn lock_body(home: usize, token: u32, amount: u64, receiver: AccountNumber, sender: AccountNumber) -> Vec<u8> {
+    payload::pack(&BridgePayload::Lock(lock_of(home, token, amount, receiver, Some(sender)))).unwrap()
 }
 
-fn return_bytes(home: usize, token: u32, amount: u64, receiver: AccountNumber) -> Vec<u8> {
-    payload::pack(&BridgePayload::Return(Return { token: TokenRef { home: id(home), token }, amount, receiver: receiver.value, sender: None })).unwrap()
+/// A RETURN'S: the home chain, the home token, the amount, the receiver, the sender.
+fn return_body(home: usize, token: u32, amount: u64, receiver: AccountNumber, sender: AccountNumber) -> Vec<u8> {
+    payload::pack(&BridgePayload::Return(Return { token: TokenRef { home: id(home), token }, amount, receiver: receiver.value, sender: Some(sender.value) })).unwrap()
 }
 
-/// A message the producers of chain `from` forged: never sent by its
-/// bridge. (Its number is one no real message of the test has: relay
-/// marks a number once on a channel.)
-fn forged(from: usize, to: usize, seq: u64, payload: Vec<u8>) -> Msg {
-    Msg { from: id(from), to: id(to), seq, from_service: BRIDGE, payload }
+/// A NOTICE'S BODY, which anybody rebuilds: the voided record's number
+/// and its body hash, in the 40 bytes the bridge reads.
+fn notice_body(seq: u64, body_hash: Checksum256) -> Vec<u8> {
+    payload::pack_voided(&payload::Voided { seq, bodyHash: body_hash })
 }
 
-fn dropped(why: u8) -> (Would, u8) {
-    (("dropped".to_string(), why), DROPPED)
-}
-fn held(why: u8) -> (Would, u8) {
-    (("held".to_string(), why), HELD)
-}
-fn applied() -> (Would, u8) {
-    (("applied".to_string(), 0), APPLIED)
+/// A record the producers of chain `from` forged, naming `body`: never
+/// sent by its bridge. It does not expire soon. (Its number is one no
+/// real record of the test has.)
+fn forged(from: usize, to: usize, seq: u64, body: &[u8]) -> Record {
+    Record { fromChain: id(from), toChain: id(to), seq, fromService: BRIDGE, toService: BRIDGE, expires: 4_000_000_000, bodyHash: sha256(body) }
 }
 
-// ---- what a forged or misdelivered message would do ----
+// ---- the two flows ----
 
 #[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
-fn attack_a_token_cannot_be_forged_over_a_false_channel_and_sent_home_into_the_vault(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn there_and_back_with_the_body_from_the_sent_event(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut net = Net::new(chain, 2, true)?;
+    let t = net.home_token(A);
+    net.check();
+    let listening = |on: usize, of: usize| Relay::push(&net.chains[on]).listening(BRIDGE, id(of)).get().unwrap();
+    assert_eq!((listening(A, B), listening(B, A)), (None, None), "nothing is declared before the bridge has anything to do with a chain");
+
+    // LOCK on A: out of alice's balance, through her deposit, into the vault for B.
+    assert_eq!(net.deposit_and_send(A, alice(), t, 1000, B, bob()), Ok(0));
+    assert_eq!(net.quantities(A, t, B), (1000, 0, 1000, 0));
+    net.check();
+    // THE SEND DECLARED the channel A's bridge listens on for B.
+    assert_eq!((listening(A, B), listening(B, A)), (Some(ch(A, B, 0)), None));
+    // The record names the bridge on both ends and THE SHA-256 OF THE
+    // BODY; the body is in the `sent` event, and is what its sender
+    // knows, byte for byte.
+    let record = net.record(A, B, 0);
+    let body = net.body(A, B, 0);
+    assert_eq!((record.fromChain, record.toChain, record.seq, record.fromService, record.toService), (id(A), id(B), 0, BRIDGE, BRIDGE));
+    assert_eq!(record.bodyHash, sha256(&body));
+    assert_eq!(body, lock_body(A, t, 1000, bob(), alice()));
+    // (The digest is SHA-256 and no other: of a known input.)
+    assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    // CARRIED to B with its body: into bob's deposit, not his balance.
+    assert_eq!(net.carry(A, 0, B), Ok(true));
+    // B's bridge never sent to A: its FIRST RECEIVE declared its channel.
+    assert_eq!(listening(B, A), Some(ch(B, A, 0)));
+    let wt = net.wrapped(B, A, t).unwrap();
+    assert_eq!(net.quantities(A, t, B), (1000, 1000, 0, 0));
+    assert_eq!((net.in_deposit(B, bob(), wt), net.issued(B, wt), net.in_pool(B, wt)), (1000, 1000, 0));
+    net.check();
+
+    // A SECOND RECEIVE of the same record answers false, and changes nothing.
+    assert_eq!(net.carry(A, 0, B), Ok(false));
+    assert_eq!((net.in_deposit(B, bob(), wt), net.issued(B, wt), net.supply(B, wt)), (1000, 1000, 1000));
+    net.check();
+    assert_eq!(net.take_out(B, bob(), wt), 1000);
+
+    // BACK: 400 on B is taken into the pool, not burned; released on A
+    // into alice's deposit.
+    assert_eq!(net.deposit_and_send(B, bob(), wt, 400, A, alice()), Ok(0));
+    assert_eq!((net.in_pool(B, wt), net.issued(B, wt)), (400, 1000));
+    assert_eq!(net.quantities(A, t, B), (1000, 600, 0, 400));
+    net.check();
+    let home = net.record(B, A, 0);
+    assert_eq!(home.bodyHash, sha256(&net.body(B, A, 0)));
+    assert_eq!(net.body(B, A, 0), return_body(A, t, 400, alice(), bob()));
+    assert_eq!(net.carry(B, 0, A), Ok(true));
+    assert_eq!(net.quantities(A, t, B), (600, 600, 0, 0));
+    assert_eq!(net.in_deposit(A, alice(), t), 400);
+    net.check();
+    assert_eq!(net.carry(B, 0, A), Ok(false));
+    assert_eq!(net.in_deposit(A, alice(), t), 400);
+
+    // A second Lock is paid FROM THE POOL first; one for more than the
+    // pool has, the pool and the rest minted.
+    net.deposit_and_send(A, alice(), t, 50, B, bob()).unwrap();
+    assert_eq!(net.carry(A, 1, B), Ok(true));
+    assert_eq!((net.issued(B, wt), net.in_pool(B, wt), net.supply(B, wt)), (1000, 350, 650));
+    net.check();
+    net.deposit_and_send(A, alice(), t, 500, B, bob()).unwrap();
+    assert_eq!(net.carry(A, 2, B), Ok(true));
+    assert_eq!((net.issued(B, wt), net.in_pool(B, wt), net.supply(B, wt)), (1150, 0, 1150));
+    assert_eq!(net.in_deposit(B, bob(), wt), 550);
+    net.check();
+    Ok(())
+}
+
+// ---- the body ----
+
+#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
+fn a_body_that_does_not_hash_to_the_record_is_refused(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let mut net = Net::new(chain, 2, true)?;
     let t = net.home_token(A);
     net.deposit_and_send(A, alice(), t, 1000, B, bob()).unwrap();
-    assert_eq!(net.carry(A, 0, B), APPLIED);
-    let real = net.wrapped(B, A, t).unwrap();
-
-    // MALLORY holds a channel of her own on B for chain A's id (channel
-    // 1), and has a Lock of A's token for herself proven on it. Relay
-    // puts it in the bridge's inbox. Were it minted, she would send it
-    // home, B's honest bridge would send a true Return, and A would pay
-    // her out of the vault behind bob's token.
-    let forgery = forged(A, B, 50, lock_bytes(A, t, 1000, mallory()));
-    // The bridge takes it and DROPS it.
-    assert_eq!(net.put(B, &forgery, ch(B, A, 1)), dropped(reason::WRONG_CHANNEL));
-    // Nothing was minted, so she has nothing to send home, and no Return leaves B.
-    assert_eq!(net.supply(B, real), 1000);
-    assert_eq!(net.in_deposit(B, mallory(), real), 0);
-    assert_eq!(net.send(B, mallory(), real, 1000, A, mallory()), Err("insufficient balance".into()));
-    assert!(net.sent(B, A).is_empty());
-    // The same the other way: a Return proven on a false channel for B takes nothing from the vault.
-    let forgery = forged(B, A, 50, return_bytes(A, t, 1000, mallory()));
-    assert_eq!(net.put(A, &forgery, ch(A, B, 1)), dropped(reason::WRONG_CHANNEL));
+    let record = net.record(A, B, 0);
+    let body = net.body(A, B, 0);
+    let on_b = ch(B, A, 0);
+    // A TRUE RECORD, and beside it a body of the carrier's choosing: a
+    // larger amount; another receiver; one byte changed; a byte more; a
+    // byte less; nothing.
+    let mut one_byte = body.clone();
+    *one_byte.last_mut().unwrap() ^= 1;
+    let mut longer = body.clone();
+    longer.push(0);
+    let others = [lock_body(A, t, 100_000, bob(), alice()), lock_body(A, t, 1000, mallory(), alice()), one_byte, longer, body[..body.len() - 1].to_vec(), vec![]];
+    for other in &others {
+        assert_eq!(net.receive(B, on_b, &record, other), no(reason::NOT_THE_BODY));
+        assert!(!net.processed(B, on_b, &record), "relay's mark went with the refusal");
+        assert_eq!(net.wrapped(B, A, t), None);
+        assert_eq!(net.quantities(A, t, B), (1000, 0, 1000, 0));
+    }
+    assert_eq!(reason::words(reason::NOT_THE_BODY), "this is not the body the proven record names");
+    // THE SAME RECORD WITH ITS TRUE BODY is then received.
+    assert_eq!(net.receive(B, on_b, &record, &body), Ok(true));
+    assert!(net.processed(B, on_b, &record));
+    let wt = net.wrapped(B, A, t).unwrap();
+    assert_eq!((net.in_deposit(B, bob(), wt), net.in_deposit(B, mallory(), wt)), (1000, 0));
     assert_eq!(net.quantities(A, t, B), (1000, 1000, 0, 0));
     net.check();
-    // Bob's wrapped token still goes home in full.
-    net.send(B, bob(), real, 1000, A, bob()).unwrap();
-    assert_eq!(net.carry(B, 0, A), APPLIED);
-    assert_eq!(net.in_deposit(A, bob(), t), 1000);
-    net.check();
+    // (Once relay has processed the record, any body beside it answers
+    // false: nothing is done, and nothing is read.)
+    assert_eq!(net.receive(B, on_b, &record, &others[0]), Ok(false));
+    assert_eq!(net.supply(B, wt), 1000);
     Ok(())
 }
 
-#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
-fn attack_one_message_delivered_on_two_channels_of_one_chain_id_counts_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    // B holds two channels for chain A's id. Relay marks a delivery per
-    // channel, so a real message waits for the bridge once on EACH.
-    let mut net = Net::new(chain, 2, true)?;
-    let t = net.home_token(A);
-    net.deposit_and_send(A, alice(), t, 500, B, bob()).unwrap();
-    net.deposit_and_send(A, alice(), t, 30, B, bob()).unwrap();
-    let locks = net.sent(A, B);
-    assert_eq!(net.put(B, &locks[0], ch(B, A, 0)), applied());
-    // The same real Lock on the second channel: relay has no mark for it
-    // there, so it waits there too. The bridge drops it.
-    assert_eq!(Relay::push(&net.chains[B]).delivered(ch(B, A, 1), 0).get()?, false);
-    assert_eq!(net.put(B, &locks[0], ch(B, A, 1)), dropped(reason::WRONG_CHANNEL));
-    let wt = net.wrapped(B, A, t).unwrap();
-    assert_eq!(net.supply(B, wt), 500);
-    // In the other order.
-    assert_eq!(net.put(B, &locks[1], ch(B, A, 1)), dropped(reason::WRONG_CHANNEL));
-    assert_eq!(net.put(B, &locks[1], ch(B, A, 0)), applied());
-    // Delivered again on either: relay skips it, and a receive takes nothing.
-    for variant in [0, 1] {
-        assert_eq!(net.deliver(B, &locks[1], ch(B, A, variant)), Ok(relay::outcome::ALREADY));
-        assert_eq!(net.receive(B, ch(B, A, variant), 1), NOTHING);
-    }
-    assert_eq!(net.supply(B, wt), 530);
-    net.check();
-
-    // A Return at home: released once, on the endorsed channel.
-    net.send(B, bob(), wt, 200, A, alice()).unwrap();
-    let ret = net.sent(B, A)[0].clone();
-    assert_eq!(net.put(A, &ret, ch(A, B, 0)), applied());
-    assert_eq!(net.put(A, &ret, ch(A, B, 1)), dropped(reason::WRONG_CHANNEL));
-    assert_eq!((net.locked(A, t, B), net.in_deposit(A, alice(), t)), (330, 200));
-    net.check();
-
-    // And the endorsement cannot move to the second channel.
-    let again = Relay::push(&net.chains[B]).endorse(ch(B, A, 1));
-    assert_eq!(again.trace.error_text().map(plain).as_deref(), Some("a channel of that chain is already endorsed"));
-    assert_eq!(net.supply(B, wt), 330);
-    net.check();
-    Ok(())
-}
+// ---- the channel, the sender, and what no honest bridge sends ----
 
 #[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
-fn every_reason_a_forged_message_is_dropped_for_with_its_number(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn the_wrong_channel_another_service_and_forged_transfers_are_refused_with_their_words(chain: psibase::Chain) -> Result<(), psibase::Error> {
     // A is the home of `t`; B has its wrapped form; C is a third chain.
     let mut net = Net::new(chain, 3, true)?;
     let t = net.home_token(A);
     net.deposit_and_send(A, alice(), t, 1000, B, bob()).unwrap();
-    assert_eq!(net.carry(A, 0, B), APPLIED);
+    assert_eq!(net.carry(A, 0, B), Ok(true));
     let wt = net.wrapped(B, A, t).unwrap();
     let (on_b, on_a) = (ch(B, A, 0), ch(A, B, 0));
+    let nothing_moved = |net: &Net| {
+        assert_eq!((net.supply(B, wt), net.in_deposit(B, bob(), wt), net.locked(A, t, B), net.in_deposit(A, bob(), t), net.in_deposit(B, mallory(), wt)), (1000, 1000, 1000, 0, 0));
+        net.check();
+    };
+
+    // A REAL RECORD ON THE SECOND CHANNEL of the same chain id: refused
+    // by the bridge; received on the endorsed one, once.
+    net.deposit_and_send(A, alice(), t, 30, B, bob()).unwrap();
+    let (real, real_body) = (net.record(A, B, 1), net.body(A, B, 1));
+    assert_eq!(net.receive(B, ch(B, A, 1), &real, &real_body), no(reason::WRONG_CHANNEL));
+    assert_eq!(reason::words(reason::WRONG_CHANNEL), "bridge accepts a message only on the channel this chain's producers endorsed for the chain it is from");
+    assert!(!net.processed(B, ch(B, A, 1), &real) && !net.processed(B, on_b, &real));
+    assert_eq!(net.quantities(A, t, B), (1030, 1000, 30, 0));
+    // On the channel of another chain: the same refusal, before relay is asked.
+    assert_eq!(net.receive(B, ch(B, C, 0), &real, &real_body), no(reason::WRONG_CHANNEL));
+    assert_eq!(net.receive(B, on_b, &real, &real_body), Ok(true));
+    assert_eq!(net.receive(B, ch(B, A, 1), &real, &real_body), no(reason::WRONG_CHANNEL));
+    assert_eq!((net.supply(B, wt), net.in_deposit(B, bob(), wt)), (1030, 1030));
+    net.check();
+    // Home again, so that the numbers below are round.
+    net.send(B, bob(), wt, 30, A, alice()).unwrap();
+    assert_eq!(net.carry(B, 0, A), Ok(true));
+    assert_eq!(net.take_out(A, alice(), t), 30);
+    // And the endorsement cannot move to the second channel.
+    let again = Relay::push(&net.chains[B]).endorse(ch(B, A, 1));
+    assert_eq!(again.trace.error_text().map(plain).as_deref(), Some("a channel of that chain is already endorsed"));
+
+    // MALLORY'S FORGERY ON HER OWN CHANNEL: a Lock of A's token for
+    // herself. Nothing is minted, so she has nothing to send home.
+    let hers = lock_body(A, t, 1000, mallory(), mallory());
+    assert_eq!(net.receive(B, ch(B, A, 1), &forged(A, B, 50, &hers), &hers), no(reason::WRONG_CHANNEL));
+    assert_eq!(net.send(B, mallory(), wt, 1000, A, mallory()), Err("insufficient balance".into()));
+    // The other way: a Return on a false channel for B takes nothing from the vault.
+    let hers = return_body(A, t, 1000, mallory(), mallory());
+    assert_eq!(net.receive(A, ch(A, B, 1), &forged(B, A, 50, &hers), &hers), no(reason::WRONG_CHANNEL));
+    nothing_moved(&net);
+
+    // (chain, the forged record's chain, the channel, its sender, the body, the reason)
     let lock_with = |change: &dyn Fn(&mut Lock)| {
         let mut lock = lock_of(A, t, 5, bob(), Some(alice()));
         change(&mut lock);
         payload::pack(&BridgePayload::Lock(lock)).unwrap()
     };
-    let mut not_bridge = forged(A, B, 101, lock_bytes(A, t, 5, bob()));
-    not_bridge.from_service = mallory();
-    // (chain, message, channel, the reason)
-    let cases: Vec<(usize, Msg, Checksum256, u8)> = vec![
-        // Some other service of chain A sent it.
-        (B, not_bridge, on_b, reason::NOT_BRIDGE),
-        (B, forged(A, B, 102, lock_bytes(A, t, 5, bob())), ch(B, A, 1), reason::WRONG_CHANNEL),
-        // Bytes that say they are a Lock and are not; nothing at all; a cut message.
-        (B, forged(A, B, 103, vec![0, 1, 2, 3]), on_b, reason::MALFORMED),
-        (B, forged(A, B, 113, vec![]), on_b, reason::MALFORMED),
-        (B, forged(A, B, 123, lock_bytes(A, t, 5, bob())[..40].to_vec()), on_b, reason::MALFORMED),
-        (B, forged(A, B, 104, lock_with(&|l| l.amount = 0)), on_b, reason::ZERO_AMOUNT),
-        (B, forged(A, B, 105, lock_with(&|l| l.receiver = 0)), on_b, reason::NO_RECEIVER),
-        // Chain C says a token of chain A is on its way to B.
-        (B, forged(C, B, 106, lock_bytes(A, t, 500, bob())), ch(B, C, 0), reason::LOCK_NOT_FROM_HOME),
-        // A Return of A's token delivered to B, which is not its home.
-        (B, forged(C, B, 107, return_bytes(A, t, 100, bob())), ch(B, C, 0), reason::RETURN_NOT_HOME),
-        // A Return naming B's wrapped token as if it were B's own; and one naming no token.
-        (B, forged(C, B, 108, return_bytes(B, wt, 100, bob())), ch(B, C, 0), reason::NOT_A_HOME_TOKEN),
-        (A, forged(B, A, 118, return_bytes(A, 999, 5, bob())), on_a, reason::NOT_A_HOME_TOKEN),
-        (B, forged(A, B, 109, lock_with(&|l| l.precision = 9)), on_b, reason::BAD_PRECISION),
-        // More than the wrapped token can ever be issued.
-        (B, forged(A, B, 110, lock_with(&|l| l.amount = 1_000_000_000)), on_b, reason::PAST_MAXIMUM),
-    ];
-    let mut seen = std::collections::BTreeSet::new();
-    for (on, msg, channel, why) in cases {
-        assert_eq!(net.put(on, &msg, channel), dropped(why), "{}", reason::words(why));
-        seen.insert(why);
-        // Gone: not held, and never taken again.
-        assert!(net.held(on, channel).is_empty());
-        assert_eq!((net.receive(on, channel, msg.seq), net.apply(on, channel, msg.seq)), (NOTHING, NOTHING));
-        // Nothing moved.
-        assert_eq!((net.supply(B, wt), net.in_deposit(B, bob(), wt), net.locked(A, t, B), net.in_deposit(A, bob(), t)), (1000, 1000, 1000, 0));
-        net.check();
-    }
-    // Every reason for dropping but the one a ground chain id needs (the next test).
-    assert_eq!(seen.into_iter().collect::<Vec<u8>>(), (1..=10).collect::<Vec<u8>>());
-    assert_eq!(net.query(B, "wrappedTokens { token }")["wrappedTokens"].as_array().unwrap().len(), 1, "no forged Lock made a token");
-    // None of it used a real message's number: the next real one is applied.
-    net.deposit_and_send(A, alice(), t, 5, B, bob()).unwrap();
-    assert_eq!(net.carry(A, 1, B), APPLIED);
-    net.check();
-    Ok(())
-}
-
-#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
-fn a_chain_whose_id_shares_a_vaults_16_bytes_is_refused(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    // Chain C's id was ground to share its first 16 bytes with chain B's;
-    // A's producers endorsed a channel for each.
-    let mut net = Net::new(chain, 2, true)?;
-    let mut twin = id(B);
-    twin[16..].copy_from_slice(&[0x77; 16]);
-    let twin_channel = [0xdd; 32];
-    let relay = Relay::push(&net.chains[A]);
-    relay.register(twin_channel, twin).get()?;
-    relay.endorse(twin_channel).get()?;
-    let t = net.home_token(A);
-    net.deposit_and_send(A, alice(), t, 900, B, bob()).unwrap();
-    // No send to the twin: it would lock into B's vault.
-    let sent = tx(
-        &net.chains[A],
-        vec![
-            tokens::Wrapper::pack_from(alice()).transfer(t, Address::own(alice()), deposit(alice()), 5.into(), memo(""), vec![], 0, 0),
-            Wrapper::pack_from(alice()).send(t, 5.into(), twin, bob(), 1),
-        ],
-    );
-    assert_eq!(sent, Err("another chain already uses this vault".into()));
-    // And the twin's producers cannot have a Return paid out of it: dropped.
-    let forgery = Msg { from: twin, to: id(A), seq: 100, from_service: BRIDGE, payload: return_bytes(A, t, 900, mallory()) };
-    assert_eq!(net.put(A, &forgery, twin_channel), dropped(reason::VAULT_TAKEN));
-    assert_eq!((net.locked(A, t, B), net.in_deposit(A, mallory(), t)), (900, 0));
-    let twin_vault = net.query(A, &format!(r#"vault(token: {t}, chain: "{}")"#, hex(&twin)));
-    assert_eq!(twin_vault["vault"], "0", "nothing is locked for the twin");
-    net.check();
-    Ok(())
-}
-
-#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
-fn rule_a_return_from_b_is_held_when_the_vault_for_b_is_short_and_applied_once_it_covers_it(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    // BR-R3: chain B's producers are faulty and forge messages.
-    let mut net = Net::new(chain, 3, true)?;
-    let t = net.home_token(A);
-    let u = net.home_token(A);
-    net.deposit_and_send(A, alice(), t, 300, B, bob()).unwrap();
-    net.deposit_and_send(A, alice(), t, 5000, C, bob()).unwrap();
-    assert_eq!((net.carry(A, 0, B), net.carry(A, 0, C)), (APPLIED, APPLIED));
-    assert_eq!((net.locked(A, t, B), net.locked(A, t, C)), (300, 5000));
-    let from_b = ch(A, B, 0);
-
-    // More than was ever sent to B: HELD, though A holds 5000 more for C.
-    assert_eq!(net.put(A, &forged(B, A, 100, return_bytes(A, t, 301, mallory())), from_b), held(reason::VAULT_SHORT));
-    // A token B was never sent.
-    assert_eq!(net.put(A, &forged(B, A, 101, return_bytes(A, u, 1, mallory())), from_b), held(reason::VAULT_SHORT));
-    assert_eq!(net.held(A, from_b), [(100, reason::VAULT_SHORT), (101, reason::VAULT_SHORT)]);
-    assert!(net.waiting(A, from_b).is_empty(), "what is held is the bridge's own: relay's inbox is empty");
-    assert_eq!((net.locked(A, t, B), net.locked(A, t, C)), (300, 5000));
-    net.check();
-    // What the held rows say, for a page.
-    let seen = net.query(A, &format!(r#"held(channel: "{}") {{ seq kind homeChain homeToken token amount receiver sender }}"#, hex(&from_b)))["held"][0].clone();
-    assert_eq!(seen, serde_json::json!({ "seq": "100", "kind": "return", "homeChain": hex(&id(A)), "homeToken": t, "token": t, "amount": "301", "receiver": "mallory", "sender": null }));
-
-    // All that was sent to B: that much its producers can take, and no more.
-    assert_eq!(net.put(A, &forged(B, A, 102, return_bytes(A, t, 300, mallory())), from_b), applied());
-    assert_eq!(net.put(A, &forged(B, A, 103, return_bytes(A, t, 1, mallory())), from_b), held(reason::VAULT_SHORT));
-    // Trying a held one again takes nothing from C's vault: it stays held.
-    for seq in [100, 101, 103] {
-        assert_eq!(net.apply(A, from_b, seq), HELD);
-    }
-    assert_eq!((net.locked(A, t, B), net.locked(A, t, C)), (0, 5000));
-    assert_eq!(net.in_deposit(A, mallory(), t), 300);
-    // Chain C is whole.
-    let (vault, supply, to_c, from_c) = net.quantities(A, t, C);
-    assert_eq!((vault, supply + to_c + from_c), (5000, 5000));
-    // And B's forgery cannot be proven on the channel for C: relay's own refusal.
-    assert_eq!(net.deliver(A, &forged(B, A, 104, return_bytes(A, t, 1, mallory())), ch(A, C, 0)), Err("a message is not from the channel's chain".into()));
-
-    // HELD, THEN APPLIED: once the vault for B covers one, anybody's `apply` applies it, once.
-    net.deposit_and_send(A, alice(), t, 1, B, bob()).unwrap();
-    assert_eq!(net.apply(A, from_b, 103), APPLIED);
-    assert_eq!(net.apply(A, from_b, 103), NOTHING);
-    assert_eq!((net.locked(A, t, B), net.in_deposit(A, mallory(), t)), (0, 301));
-    assert_eq!(net.held(A, from_b), [(100, reason::VAULT_SHORT), (101, reason::VAULT_SHORT)]);
-    Ok(())
-}
-
-#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
-fn an_unknown_alternative_and_a_frozen_vault_hold_a_message_and_nobody_is_bounced(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let mut net = Net::new(chain, 2, true)?;
-    // A token its issuer can still freeze (and can neither take back nor cancel).
-    let f = net.opened_token(A, bridge_core::HOME_TOKEN_MUST);
-    net.deposit_and_send(A, alice(), f, 300, B, bob()).unwrap();
-    assert_eq!(net.carry(A, 0, B), APPLIED);
-    let wt = net.wrapped(B, A, f).unwrap();
-    let (on_a, on_b) = (ch(A, B, 0), ch(B, A, 0));
-
-    // AN ALTERNATIVE THIS VERSION CANNOT READ: held for one that can, and stays held.
-    let mut unknown = lock_bytes(A, f, 5, bob());
+    let mut unknown = lock_body(A, t, 5, bob(), alice());
     unknown[0] = 2;
-    assert_eq!(net.put(B, &forged(A, B, 100, unknown), on_b), held(reason::UNKNOWN_ALTERNATIVE));
-    assert_eq!(net.put(B, &forged(A, B, 101, vec![0xaa; 30]), on_b), held(reason::UNKNOWN_ALTERNATIVE));
-    assert_eq!((net.apply(B, on_b, 100), net.apply(B, on_b, 101)), (HELD, HELD));
-    assert_eq!(net.held(B, on_b), [(100, reason::UNKNOWN_ALTERNATIVE), (101, reason::UNKNOWN_ALTERNATIVE)]);
-    net.check();
-
-    // THE VAULT IS FROZEN by the token's issuer: bob's real Return is held, not lost.
-    let vault = Address { trustee: BRIDGE, beneficiary: BRIDGE, kind: bridge_core::KIND_VAULT, tag: hex(&id(B)[..16]) };
-    tokens::Wrapper::push_from(&net.chains[A], issuer()).freeze(f, vault.clone(), true).get()?;
-    net.send(B, bob(), wt, 100, A, alice()).unwrap();
-    let ret = net.sent(B, A)[0].clone();
-    assert_eq!(net.put(A, &ret, on_a), held(reason::FROZEN));
-    assert_eq!(net.quantities(A, f, B), (300, 200, 0, 100), "held, it is still on its way");
-    net.check();
-    assert_eq!(net.apply(A, on_a, 0), HELD);
-    tokens::Wrapper::push_from(&net.chains[A], issuer()).freeze(f, vault, false).get()?;
-    assert_eq!(net.apply(A, on_a, 0), APPLIED);
-    assert_eq!((net.in_deposit(A, alice(), f), net.quantities(A, f, B)), (100, (200, 200, 0, 0)));
-    assert!(net.held(A, on_a).is_empty());
-    net.check();
-
-    // A FORGED LOCK FOR NOBODY, FROM NOBODY: sent back once (B's producers
-    // are not the forger here: A's are), and its answer, whose receiver
-    // does not exist at home and which names nobody to go back to, is
-    // HELD there. Nothing bounces between the chains.
-    let nobody = account!("nobody");
-    let made_up = account!("madeup");
-    let lock = payload::pack(&BridgePayload::Lock(lock_of(A, f, 10, nobody, Some(made_up)))).unwrap();
-    assert_eq!(net.put(B, &forged(A, B, 102, lock), on_b), (("sent-back".to_string(), 0), SENT_BACK));
-    assert_eq!((net.supply(B, wt), net.sent(B, A).len()), (200, 2), "nothing was minted; an answer left B");
-    let answer = net.sent(B, A)[1].clone();
-    assert_eq!(payload::unpack(&answer.payload), Some(BridgePayload::Return(Return { token: TokenRef { home: id(A), token: f }, amount: 10, receiver: made_up.value, sender: None })));
-    assert_eq!(net.put(A, &answer, on_a), held(reason::NO_WAY_BACK));
-    assert_eq!(net.sent(A, B).len(), 1, "an answer is never answered");
-    // With no sender, or a sender of 0, it is held where it arrived.
-    for (seq, sender) in [(103, None), (104, Some(AccountNumber::new(0)))] {
-        let lock = payload::pack(&BridgePayload::Lock(lock_of(A, f, 10, nobody, sender))).unwrap();
-        assert_eq!(net.put(B, &forged(A, B, seq, lock), on_b), held(reason::NO_WAY_BACK));
+    let cases: Vec<(usize, usize, Checksum256, AccountNumber, Vec<u8>, u8, &str)> = vec![
+        // Some other service of chain A sent it.
+        (B, A, on_b, mallory(), lock_body(A, t, 5, bob(), alice()), reason::NOT_BRIDGE, "a message is accepted only from the bridge of the sending chain"),
+        // Bytes that say they are a Lock and are not; nothing at all; a cut message.
+        (B, A, on_b, BRIDGE, vec![0, 1, 2, 3], reason::MALFORMED, "this is not a bridge message"),
+        (B, A, on_b, BRIDGE, vec![], reason::MALFORMED, "this is not a bridge message"),
+        (B, A, on_b, BRIDGE, lock_body(A, t, 5, bob(), alice())[..40].to_vec(), reason::MALFORMED, "this is not a bridge message"),
+        (B, A, on_b, BRIDGE, unknown, reason::UNKNOWN_ALTERNATIVE, "this version of the bridge cannot read it"),
+        (B, A, on_b, BRIDGE, lock_with(&|l| l.amount = 0), reason::ZERO_AMOUNT, "its amount is nothing"),
+        (B, A, on_b, BRIDGE, lock_with(&|l| l.receiver = 0), reason::NO_RECEIVER, "it names no receiver"),
+        (B, A, on_b, BRIDGE, lock_with(&|l| l.receiver = account!("nobody").value), reason::NO_ACCOUNT, "its receiver is not an account here"),
+        // Chain C says a token of chain A is on its way to B.
+        (B, C, ch(B, C, 0), BRIDGE, lock_body(A, t, 500, bob(), alice()), reason::LOCK_NOT_FROM_HOME, "a token arrives only from its home chain"),
+        // A Return of A's token handed to B, which is not its home.
+        (B, C, ch(B, C, 0), BRIDGE, return_body(A, t, 100, bob(), bob()), reason::RETURN_NOT_HOME, "a wrapped token returns only to its home chain, and this is not it"),
+        // A Return naming B's wrapped token as if it were B's own; and one naming no token.
+        (B, C, ch(B, C, 0), BRIDGE, return_body(B, wt, 100, bob(), bob()), reason::NOT_A_HOME_TOKEN, "this chain is not the home of that token"),
+        (A, B, on_a, BRIDGE, return_body(A, 999, 5, bob(), bob()), reason::NOT_A_HOME_TOKEN, "this chain is not the home of that token"),
+        (B, A, on_b, BRIDGE, lock_with(&|l| l.precision = 9), reason::BAD_PRECISION, "its token has more decimal places than a token can"),
+        // More than the wrapped token can ever be issued.
+        (B, A, on_b, BRIDGE, lock_with(&|l| l.amount = MAX_ISSUED), reason::PAST_MAXIMUM, "it is for more than the token can ever be issued"),
+        // BR-R3: a Return from B for more than was ever sent to B.
+        (A, B, on_a, BRIDGE, return_body(A, t, 1001, mallory(), mallory()), reason::VAULT_SHORT, "the vault for that chain holds too little"),
+    ];
+    for (i, (on, from, channel, sender, body, why, words)) in cases.into_iter().enumerate() {
+        let seq = 100 + i as u64;
+        let record = Record { fromService: sender, ..forged(from, on, seq, &body) };
+        assert_eq!(net.receive(on, channel, &record, &body), Err(words.to_string()), "{}", reason::words(why));
+        assert_eq!(reason::words(why), words);
+        assert!(!net.processed(on, channel, &record), "relay's mark went with the refusal");
+        nothing_moved(&net);
     }
-    assert_eq!(net.sent(B, A).len(), 2);
+    assert_eq!(net.query(B, "wrappedTokens { token }")["wrappedTokens"].as_array().unwrap().len(), 1, "no forged Lock made a token");
+    // And B's forgery cannot be taken as proven on the channel for C.
+    let hers = return_body(A, t, 1, mallory(), mallory());
+    assert_eq!(net.receive(A, ch(A, C, 0), &forged(B, A, 200, &hers), &hers), no(reason::WRONG_CHANNEL));
+    // All that was sent to B, its producers can take: and no more.
+    let all = return_body(A, t, 1000, mallory(), mallory());
+    assert_eq!(net.receive(A, on_a, &forged(B, A, 201, &all), &all), Ok(true));
+    assert_eq!(net.receive(A, on_a, &forged(B, A, 202, &hers), &hers), no(reason::VAULT_SHORT));
+    assert_eq!((net.locked(A, t, B), net.in_deposit(A, mallory(), t)), (0, 1000));
+    Ok(())
+}
+
+// ---- voided, and refunded ----
+
+#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
+fn a_lock_not_received_in_time_is_voided_and_refunded_from_the_vault_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut net = Net::new(chain, 2, true)?;
+    let t = net.home_token(A);
+    let (on_a, on_b) = (ch(A, B, 0), ch(B, A, 0));
+    net.deposit_and_send(A, alice(), t, 1000, B, bob()).unwrap();
+    let record = net.record(A, B, 0);
+    let body = net.body(A, B, 0);
+    assert_eq!(body, lock_body(A, t, 1000, bob(), alice()));
+    assert_eq!(net.quantities(A, t, B), (1000, 0, 1000, 0));
+    // BEFORE ANY NOTICE: no refund.
+    assert_eq!(net.refund(A, on_a, 0, &body), no(reason::NOT_VOIDED));
+    assert_eq!(reason::words(reason::NOT_VOIDED), "nothing says that transfer was not received: no notice of its void was received on that channel");
+    // Not yet expired: relay does not void it. (B's bridge declares first.)
+    assert_eq!(net.void(B, A, &record), Err("the service the message is for has declared no channel for that chain".into()));
+    assert_eq!(Wrapper::push_from(&net.chains[B], mallory()).listen(id(A)).get()?, on_b);
+    assert_eq!(net.void(B, A, &record), Err("the message has not expired: the service it is for can still accept it".into()));
+
+    // Nobody carries it. A day on it has expired: relay refuses it.
+    net.pass(DAY);
+    assert_eq!(net.carry(A, 0, B), Err("the message has expired: it can no longer be accepted".into()));
+    assert_eq!(net.wrapped(B, A, t), None);
+    // VOIDED on B, by anybody, with the record alone.
+    let notice = net.void(B, A, &record).unwrap();
+    assert!(net.processed(B, on_b, &record));
+    assert_eq!(net.void(B, A, &record), Err("the message has been processed: it was accepted, or voided already".into()));
+    // Voided, it is still locked and still on its way; and still no refund.
+    assert_eq!(net.quantities(A, t, B), (1000, 0, 1000, 0));
+    net.check();
+    assert_eq!(net.refund(A, on_a, 0, &body), no(reason::NOT_VOIDED));
+
+    // THE NOTICE: relay's own record home, naming the hash of a `Voided`
+    // body: the voided record's number and body hash, 40 bytes.
+    let n = net.record(B, A, notice);
+    let notice_body = notice_body(0, record.bodyHash);
+    assert_eq!(notice_body.len(), 40);
+    assert_eq!((n.fromChain, n.toChain, n.fromService, n.toService, n.bodyHash), (id(B), id(A), RELAY, BRIDGE, sha256(&notice_body)));
+    // With another body beside it (another number, another hash), the
+    // notice records nothing.
+    for other in [self::notice_body(1, record.bodyHash), self::notice_body(0, [7; 32])] {
+        assert_eq!(net.receive(A, on_a, &n, &other), no(reason::NOT_THE_BODY));
+    }
+    assert!(net.voids(A).is_empty());
+    // CARRIED HOME: the void is recorded. Nothing is paid yet.
+    assert_eq!(net.carry_notice(B, notice, A, &record), Ok(true));
+    let row = Void { channel: on_a, to_chain: id(B), seq: 0, body_hash: record.bodyHash, refunded: false };
+    assert_eq!(net.voids(A), [row.clone()]);
+    assert_eq!((net.in_deposit(A, alice(), t), net.quantities(A, t, B)), (0, (1000, 0, 1000, 0)));
+    net.check();
+    // A second notice of the same void (anybody has relay send it again): false, and one row.
+    Relay::push_from(&net.chains[B], mallory()).notify(on_b, 0).get()?;
+    assert_eq!(net.carry_notice(B, notice + 1, A, &record), Ok(false));
+    assert_eq!(net.carry_notice(B, notice, A, &record), Ok(false));
+    assert_eq!(net.voids(A), [row.clone()]);
+
+    // REFUND WITH ANOTHER BODY: refused, and nothing moves.
+    let mut one_byte = body.clone();
+    one_byte[10] ^= 0x80;
+    for other in [lock_body(A, t, 1001, bob(), alice()), lock_body(A, t, 1000, bob(), mallory()), lock_body(A, t, 1000, mallory(), alice()), one_byte, notice_body.clone(), vec![]] {
+        assert_eq!(net.refund(A, on_a, 0, &other), no(reason::NOT_THE_BODY));
+    }
+    // On the other channel of that chain; another number.
+    assert_eq!(net.refund(A, ch(A, B, 1), 0, &body), no(reason::NOT_VOIDED));
+    assert_eq!(net.refund(A, on_a, 1, &body), no(reason::NOT_VOIDED));
+    assert_eq!((net.in_deposit(A, alice(), t), net.in_deposit(A, mallory(), t), net.locked(A, t, B)), (0, 0, 1000));
+    assert_eq!(net.voids(A), [row.clone()]);
+
+    // THE REFUND, by mallory, with the true body: THE SENDER has it, in
+    // her deposit, out of the vault for B.
+    assert_eq!(net.refund(A, on_a, 0, &body), Ok(true));
+    assert_eq!((net.in_deposit(A, alice(), t), net.in_deposit(A, mallory(), t), net.locked(A, t, B)), (1000, 0, 0));
+    assert_eq!(net.voids(A), [Void { refunded: true, ..row.clone() }]);
+    assert_eq!(net.quantities(A, t, B), (0, 0, 0, 0));
+    net.check();
+    // ONCE: a second answers false, and pays nothing.
+    assert_eq!(net.refund(A, on_a, 0, &body), Ok(false));
+    assert_eq!((net.in_deposit(A, alice(), t), net.locked(A, t, B)), (1000, 0));
+    assert_eq!(net.take_out(A, alice(), t), 1000);
+    // The voided Lock is never received: relay answers that it was processed.
+    assert_eq!(net.receive(B, on_b, &record, &body), Ok(false));
+    assert_eq!(net.wrapped(B, A, t), None);
+    net.check();
     Ok(())
 }
 
 #[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
-fn a_full_inbox_is_emptied_by_receive_alone_and_the_next_transfer_goes_through(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_voided_return_is_refunded_from_the_pool_and_by_minting_what_the_pool_lacks(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let mut net = Net::new(chain, 2, true)?;
     let t = net.home_token(A);
     let on_b = ch(B, A, 0);
-    // The bridge's inbox on B takes four on a channel (its own to set: `relay.setInboxLimit`).
-    Relay::push_from(&net.chains[B], BRIDGE).setInboxLimit(4).get()?;
-    let nobody = account!("nobody");
-    // DUST: mallory... has none of the token; bob really sends 1 to an account that does not exist, twice.
-    for _ in 0..2 {
-        net.deposit_and_send(A, bob(), t, 1, B, nobody).unwrap();
-    }
-    let dust = net.sent(A, B);
-    // JUNK, A's producers' doing: a Lock for nothing, and one from another service.
-    let mut other = forged(A, B, 101, lock_bytes(A, t, 5, bob()));
-    other.from_service = mallory();
-    let junk = [forged(A, B, 100, payload::pack(&BridgePayload::Lock(lock_of(A, t, 0, bob(), None))).unwrap()), other];
-    for msg in dust.iter().chain(&junk) {
-        assert_eq!(net.deliver(B, msg, on_b), Ok(relay::outcome::DELIVERED));
-    }
-    assert_eq!(Relay::push(&net.chains[B]).waiting(on_b, BRIDGE).get()?, 4);
+    net.deposit_and_send(A, alice(), t, 1000, B, bob()).unwrap();
+    assert_eq!(net.carry(A, 0, B), Ok(true));
+    let wt = net.wrapped(B, A, t).unwrap();
 
-    // THE INBOX IS FULL. Alice's real transfer is left out: not marked,
-    // nothing kept. It stays locked, on its way.
-    net.deposit_and_send(A, alice(), t, 500, B, bob()).unwrap();
-    let real = net.sent(A, B)[2].clone();
-    for _ in 0..2 {
-        assert_eq!(net.deliver(B, &real, on_b), Ok(relay::outcome::INBOX_FULL));
-    }
-    assert_eq!(Relay::push(&net.chains[B]).delivered(on_b, 2).get()?, false);
-    assert_eq!(net.receive(B, on_b, 2), NOTHING);
-    assert_eq!(net.quantities(A, t, B), (502, 0, 502, 0));
+    // FROM THE POOL. Bob sends 100 home out of his deposit; nobody carries it.
+    assert_eq!(net.send(B, bob(), wt, 100, A, alice()), Ok(0));
+    let (first, first_body) = (net.record(B, A, 0), net.body(B, A, 0));
+    assert_eq!(first_body, return_body(A, t, 100, alice(), bob()));
+    assert_eq!((net.in_pool(B, wt), net.in_deposit(B, bob(), wt), net.quantities(A, t, B)), (100, 900, (1000, 900, 0, 100)));
+    net.pass(DAY);
+    // (A's bridge sent to B: it is listening already.)
+    let notice = net.void(A, B, &first).unwrap();
+    assert_eq!(net.quantities(A, t, B), (1000, 900, 0, 100));
+    assert_eq!(net.refund(B, on_b, 0, &first_body), no(reason::NOT_VOIDED));
+    assert_eq!(net.carry_notice(A, notice, B, &first), Ok(true));
+    assert_eq!(net.voids(B), [Void { channel: on_b, to_chain: id(A), seq: 0, body_hash: first.bodyHash, refunded: false }]);
+    net.check();
+    assert_eq!(net.refund(B, on_b, 0, &return_body(A, t, 101, alice(), bob())), no(reason::NOT_THE_BODY));
+    // Out of the pool, into BOB's deposit. Nothing is minted; nothing was released at home.
+    assert_eq!(net.refund(B, on_b, 0, &first_body), Ok(true));
+    assert_eq!((net.in_pool(B, wt), net.issued(B, wt), net.in_deposit(B, bob(), wt)), (0, 1000, 1000));
+    assert_eq!((net.locked(A, t, B), net.in_deposit(A, alice(), t)), (1000, 0));
+    assert_eq!(net.quantities(A, t, B), (1000, 1000, 0, 0));
+    net.check();
+    assert_eq!(net.refund(B, on_b, 0, &first_body), Ok(false));
+    assert_eq!(net.in_deposit(B, bob(), wt), 1000);
+
+    // MINTING WHAT THE POOL LACKS. 1. Bob sends 300 home: into the pool. Nobody carries it.
+    assert_eq!(net.send(B, bob(), wt, 300, A, alice()), Ok(1));
+    let (second, second_body) = (net.record(B, A, 1), net.body(B, A, 1));
+    assert_eq!((net.in_pool(B, wt), net.issued(B, wt)), (300, 1000));
+    // 2. A Lock of 250 arrives on B and is PAID OUT OF THAT POOL.
+    let lock = net.deposit_and_send(A, alice(), t, 250, B, mallory()).unwrap();
+    assert_eq!(net.carry(A, lock, B), Ok(true));
+    assert_eq!((net.in_pool(B, wt), net.issued(B, wt), net.in_deposit(B, mallory(), wt)), (50, 1000, 250));
+    assert_eq!(net.quantities(A, t, B), (1250, 950, 0, 300));
+    net.check();
+    // 3. The Return expires and is voided at home; its notice is recorded on B.
+    net.pass(DAY);
+    let notice = net.void(A, B, &second).unwrap();
+    assert_eq!(net.carry_notice(A, notice, B, &second), Ok(true));
+    net.check();
+    // ITS REFUND STILL SUCCEEDS: the 50 the pool has, and 250 MINTED (the
+    // original is still locked at home for it).
+    assert_eq!(net.refund(B, on_b, 1, &second_body), Ok(true));
+    assert_eq!((net.in_pool(B, wt), net.issued(B, wt), net.in_deposit(B, bob(), wt)), (0, 1250, 1000));
+    assert_eq!(net.quantities(A, t, B), (1250, 1250, 0, 0));
+    net.check();
+    assert_eq!(net.refund(B, on_b, 1, &second_body), Ok(false));
+    assert_eq!((net.issued(B, wt), net.in_deposit(B, bob(), wt)), (1250, 1000));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
+fn attack_a_notice_forged_on_a_second_channel_is_refused_and_writes_no_row(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // A holds two channels for chain B's id: channel 0, endorsed; channel
+    // 1, MALLORY'S, with producers that are hers.
+    let mut net = Net::new(chain, 2, true)?;
+    let t = net.home_token(A);
+    let (endorsed, hers) = (ch(A, B, 0), ch(A, B, 1));
+    // Alice's Lock, record 0 for B, is not received, and is voided there.
+    net.deposit_and_send(A, alice(), t, 1000, B, bob()).unwrap();
+    let (record, body) = (net.record(A, B, 0), net.body(A, B, 0));
+    net.pass(DAY);
+    Wrapper::push_from(&net.chains[B], mallory()).listen(id(A)).get()?;
+    let notice = net.void(B, A, &record).unwrap();
+
+    // BEFORE THE TRUE NOTICE IS HOME, mallory has hers taken as proven on
+    // her channel: that record 0 was voided, naming THE HASH OF A BODY OF
+    // HERS (the same amount, refunded to her).
+    let her_body = lock_body(A, t, 1000, bob(), mallory());
+    let her_notice_body = notice_body(0, sha256(&her_body));
+    let her_notice = Record { fromService: RELAY, ..forged(B, A, 500, &her_notice_body) };
+    assert_eq!(net.receive(A, hers, &her_notice, &her_notice_body), no(reason::WRONG_CHANNEL));
+    // REFUSED BEFORE ANYTHING IS WRITTEN: no row under either channel,
+    // no mark of relay's, and A's bridge still listens on the endorsed one.
+    assert!(net.voids(A).is_empty());
+    assert!(!net.processed(A, hers, &her_notice) && !net.processed(A, endorsed, &her_notice));
+    assert_eq!(Relay::push(&net.chains[A]).listening(BRIDGE, id(B)).get()?, Some(endorsed));
+    assert_eq!(net.refund(A, hers, 0, &her_body), no(reason::NOT_VOIDED));
+    assert_eq!(net.refund(A, endorsed, 0, &her_body), no(reason::NOT_VOIDED));
+
+    // The true notice, on the endorsed channel, is recorded: one row, under it.
+    assert_eq!(net.carry_notice(B, notice, A, &record), Ok(true));
+    assert_eq!(net.voids(A), [Void { channel: endorsed, to_chain: id(B), seq: 0, body_hash: record.bodyHash, refunded: false }]);
+    // Hers again, after: still refused; nothing under her channel.
+    assert_eq!(net.receive(A, hers, &her_notice, &her_notice_body), no(reason::WRONG_CHANNEL));
+    assert_eq!(net.voids(A).len(), 1);
+    // `refund` naming her channel is refused, with either body; and her
+    // body is not the one the true row names.
+    assert_eq!(net.refund(A, hers, 0, &her_body), no(reason::NOT_VOIDED));
+    assert_eq!(net.refund(A, hers, 0, &body), no(reason::NOT_VOIDED));
+    assert_eq!(net.refund(A, endorsed, 0, &her_body), no(reason::NOT_THE_BODY));
+    assert_eq!((net.in_deposit(A, mallory(), t), net.locked(A, t, B)), (0, 1000));
     net.check();
 
-    // ANYONE EMPTIES IT, with `receive` alone on every waiting row. None fails.
-    let rows = net.waiting(B, on_b);
-    assert_eq!(
-        rows,
-        [(0, ("sent-back".to_string(), 0)), (1, ("sent-back".to_string(), 0)), (100, ("dropped".to_string(), reason::ZERO_AMOUNT)), (101, ("dropped".to_string(), reason::NOT_BRIDGE))]
-    );
-    let outcomes: Vec<u8> = rows.iter().map(|(seq, _)| net.receive(B, on_b, *seq)).collect();
-    assert_eq!(outcomes, [SENT_BACK, SENT_BACK, DROPPED, DROPPED]);
-    assert_eq!(Relay::push(&net.chains[B]).waiting(on_b, BRIDGE).get()?, 0);
-    assert!(net.held(B, on_b).is_empty() && net.waiting(B, on_b).is_empty(), "no row is left anywhere");
-    assert_eq!(net.wrapped(B, A, t), None, "the dust made no token");
-    assert_eq!(net.sent(B, A).len(), 2, "each dust Lock is on its way back to its sender");
+    // THE TRUE REFUND IS MADE: to alice.
+    assert_eq!(net.refund(A, endorsed, 0, &body), Ok(true));
+    assert_eq!((net.in_deposit(A, alice(), t), net.in_deposit(A, mallory(), t), net.locked(A, t, B)), (1000, 0, 0));
+    assert_eq!(net.quantities(A, t, B), (0, 0, 0, 0));
+    net.check();
+    Ok(())
+}
 
-    // The next real transfer is delivered, and applied.
-    assert_eq!(net.deliver(B, &real, on_b), Ok(relay::outcome::DELIVERED));
-    assert_eq!(net.receive(B, on_b, 2), APPLIED);
-    let wt = net.wrapped(B, A, t).unwrap();
-    assert_eq!((net.supply(B, wt), net.in_deposit(B, bob(), wt)), (500, 500));
-    // The dust comes home to its sender's deposit when somebody carries it.
-    assert_eq!((net.carry(B, 0, A), net.carry(B, 1, A)), (APPLIED, APPLIED));
-    assert_eq!((net.in_deposit(A, bob(), t), net.locked(A, t, B)), (2, 500));
+// ---- the bytes ----
+
+#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
+fn the_notices_bytes_are_relays_own(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // What the bridge reads as a notice's body is what relay hashes into
+    // a notice's record: `relay::Voided { .. }.body()`, 40 bytes.
+    for (seq, hash) in [(0, [0x11; 32]), (42, [0xbb; 32]), (u64::MAX, [0; 32])] {
+        let ours = payload::pack_voided(&payload::Voided { seq, bodyHash: hash });
+        assert_eq!(ours.len(), 40);
+        let mut written_out = seq.to_le_bytes().to_vec();
+        written_out.extend_from_slice(&hash);
+        assert_eq!(ours, written_out, "the number, then the hash");
+        assert_eq!(hex(&relay::Voided { seq, bodyHash: hash }.body()), hex(&ours), "relay's bytes (left) are not the bridge's (right)");
+    }
     Ok(())
 }

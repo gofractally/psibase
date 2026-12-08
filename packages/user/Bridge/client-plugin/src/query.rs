@@ -73,6 +73,13 @@ pub async fn wrapped_tokens() -> Result<Vec<Home>> {
     rows.iter().map(|row| home_of(row)?.ok_or_else(|| left_out("a wrapped token"))).collect()
 }
 
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()).collect()
+}
+
 fn units(value: &Value, what: &str) -> Result<u64> {
     value.as_str().and_then(|text| text.parse().ok()).ok_or_else(|| left_out(what))
 }
@@ -121,11 +128,13 @@ pub struct SentEvent {
     pub units: u64,
     pub receiver: String,
     pub locked: bool,
+    /// The transfer's body.
+    pub body: Vec<u8>,
 }
 
 /// The newest transfers `user` sent from this chain, the newest first.
 pub async fn sent_by(user: &str, first: u32) -> Result<Vec<SentEvent>> {
-    let data = data(format!(r#"query {{ sentBy(user: "{user}", first: {first}) {{ seq toChain token amount receiver locked }} }}"#)).await?;
+    let data = data(format!(r#"query {{ sentBy(user: "{user}", first: {first}) {{ seq toChain token amount receiver locked body }} }}"#)).await?;
     let rows = data["sentBy"].as_array().ok_or_else(|| left_out("the transfers sent"))?;
     rows.iter()
         .map(|row| {
@@ -136,6 +145,7 @@ pub async fn sent_by(user: &str, first: u32) -> Result<Vec<SentEvent>> {
                 units: units(&row["amount"], "an amount")?,
                 receiver: row["receiver"].as_str().ok_or_else(|| left_out("a receiver"))?.to_string(),
                 locked: row["locked"].as_bool().ok_or_else(|| left_out("whether it was locked"))?,
+                body: row["body"].as_str().and_then(unhex).ok_or_else(|| left_out("a transfer's body"))?,
             })
         })
         .collect()
@@ -184,17 +194,18 @@ fn said(value: &Value) -> Said {
     }
 }
 
-/// What `receive` would do now with a message that waits on a channel.
+/// What `receive` would do now with a body from a chain's service.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Judged {
+    /// "received", "recorded" (a notice), "refused" or "no-channel".
     pub would: String,
     pub reason: u8,
     pub why: String,
     pub said: Said,
 }
 
-pub async fn judged(channel: &[u8; 32], from_service: &str, payload: &[u8]) -> Result<Judged> {
-    let data = data(format!(r#"query {{ judged(channel: "{}", fromService: "{from_service}", payload: "{}") {{ would reason why {SAID} }} }}"#, logic::hex(channel), logic::hex(payload))).await?;
+pub async fn judged(from_chain: &str, from_service: &str, body: &[u8]) -> Result<Judged> {
+    let data = data(format!(r#"query {{ judged(fromChain: "{from_chain}", fromService: "{from_service}", body: "{}") {{ would reason why {SAID} }} }}"#, logic::hex(body))).await?;
     let judged = &data["judged"];
     Ok(Judged {
         would: judged["would"].as_str().ok_or_else(|| left_out("what would be done"))?.to_string(),
@@ -204,31 +215,30 @@ pub async fn judged(channel: &[u8; 32], from_service: &str, payload: &[u8]) -> R
     })
 }
 
-/// A message the bridge holds.
+/// A transfer of this chain that was voided where it was for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HeldRow {
-    pub channel: String,
-    pub from_chain: String,
+pub struct VoidRow {
     pub seq: u64,
-    pub reason: u8,
-    pub why: String,
-    pub said: Said,
+    pub body_hash: String,
+    pub refunded: bool,
 }
 
-/// What the bridge holds, on every channel (the first fifty).
-pub async fn held() -> Result<Vec<HeldRow>> {
-    let data = data(format!("query {{ held {{ channel fromChain seq reason why {SAID} }} }}")).await?;
-    let rows = data["held"].as_array().ok_or_else(|| left_out("what is held"))?;
+/// The voids recorded on a channel from number `first` on (at most fifty).
+pub async fn voided(channel: &[u8; 32], first: u64) -> Result<Vec<VoidRow>> {
+    let data = data(format!(r#"query {{ voided(channel: "{}", first: "{first}") {{ seq bodyHash refunded }} }}"#, logic::hex(channel))).await?;
+    let rows = data["voided"].as_array().ok_or_else(|| left_out("what was voided"))?;
     rows.iter()
         .map(|row| {
-            Ok(HeldRow {
-                channel: row["channel"].as_str().ok_or_else(|| left_out("a channel"))?.to_string(),
-                from_chain: row["fromChain"].as_str().unwrap_or_default().to_string(),
+            Ok(VoidRow {
                 seq: units(&row["seq"], "a number")?,
-                reason: row["reason"].as_u64().unwrap_or(0) as u8,
-                why: row["why"].as_str().unwrap_or_default().to_string(),
-                said: said(row),
+                body_hash: row["bodyHash"].as_str().ok_or_else(|| left_out("a body hash"))?.to_string(),
+                refunded: row["refunded"].as_bool().ok_or_else(|| left_out("whether it was taken back"))?,
             })
         })
         .collect()
+}
+
+/// The void recorded for one transfer on a channel, if any.
+pub async fn void_of(channel: &[u8; 32], seq: u64) -> Result<Option<VoidRow>> {
+    Ok(voided(channel, seq).await?.into_iter().find(|row| row.seq == seq))
 }

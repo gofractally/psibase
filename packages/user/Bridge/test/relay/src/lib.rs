@@ -1,21 +1,26 @@
 //! A STAND-IN FOR `relay`, for bridge's tests (gofractally/psibase#2449).
 //! Installed on the account `relay` of a tester chain that does not have
-//! the real one. It offers what a service calls on `relay` with the same
-//! names and types (`send`, `chainId`, `endorsed`, `channel`, `take`,
-//! `setInboxLimit`), and keeps an INBOX as `relay` does: a delivered
-//! message waits there, at most a limit on a channel for a service, until
-//! the service it is for takes it. It calls no service.
+//! the real one. It offers what a service calls on `relay`, with the same
+//! names and types (`chainId`, `endorsed`, `channel`, `listen`,
+//! `listening`, `send`, `accept`, `void`, `notify`), and like `relay` it
+//! NEVER SEES A BODY: it numbers records, each naming a body's hash, and
+//! keeps for each channel which were processed. It calls no service.
 //!
-//! WHAT IT DOES NOT DO: check a proof. `deliver` puts whatever message a
-//! test gives it in the inbox, which is how a test plays a carrier and how
-//! it plays the faulty producers of another chain. Like `relay` it marks a
-//! delivery PER CHANNEL, refuses a channel that is not of the sending
-//! chain, and lets the producers endorse one channel a chain, once.
+//! WHAT IT DOES NOT DO: check a proof. `accept` and `void` take whatever
+//! record a test hands them as proven (the claims are not read), which is
+//! how a test plays a carrier and how it plays the faulty producers of
+//! another chain. EVERY OTHER RULE OF `relay` IS KEPT, in relay's order
+//! and with relay's words: only the service a record is for accepts it;
+//! on the channel that service listens on for the record's chain and on
+//! no other; a record processed already answers nothing; an expired one
+//! is refused; a void only in the window after the expiry, never of what
+//! was processed, never of a notice; the notice goes out in relay's own
+//! name with the hash of `relay::Voided { .. }.body()`; `notify` sends it
+//! again; the producers endorse one channel a chain, once.
 //!
-//! ITS CHANNEL ROWS, ITS INBOX, ITS WAITING COUNTS AND ITS LIMITS HAVE
-//! RELAY'S OWN SHAPE AND TABLE NUMBERS (`relay::tables`: 0 to 6), so
-//! that whatever reads relay's rows (the bridge's query service) reads
-//! these as well.
+//! Nothing reads this service's rows by table (the bridge and its query
+//! service call relay's actions): the rows that are relay's have relay's
+//! shape and number all the same.
 #![allow(non_snake_case)]
 
 #[psibase::service_tables]
@@ -49,91 +54,9 @@ pub mod tables {
         pub next: u64,
     }
 
-    /// As `relay::tables::Checkpoint`. The stand-in holds none: it checks no proof.
-    #[table(name = "CheckpointTable", index = 2)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Checkpoint {
-        pub channel: Checksum256,
-        pub checkpoint: u32,
-        pub rangeRoot: Checksum256,
-    }
-    impl Checkpoint {
-        #[primary_key]
-        fn pk(&self) -> (Checksum256, u32) {
-            (self.channel, self.checkpoint)
-        }
-    }
-
-    /// As `relay::tables::Delivered`: one bit a message, in rows of 4,096
-    /// numbers, set when it is delivered on the channel and never cleared.
-    #[table(name = "DeliveredTable", index = 3)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Delivered {
-        pub channel: Checksum256,
-        pub row: u64,
-        pub bits: Vec<u8>,
-    }
-    impl Delivered {
-        #[primary_key]
-        fn pk(&self) -> (Checksum256, u64) {
-            (self.channel, self.row)
-        }
-
-        pub fn has(&self, at: u64) -> bool {
-            self.bits.get((at / 8) as usize).is_some_and(|byte| byte >> (at % 8) & 1 == 1)
-        }
-
-        pub fn set(&mut self, at: u64) {
-            if let Some(byte) = self.bits.get_mut((at / 8) as usize) {
-                *byte |= 1 << (at % 8);
-            }
-        }
-    }
-
-    /// As `relay::tables::Inbox`.
-    #[table(name = "InboxTable", index = 4)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Inbox {
-        pub channel: Checksum256,
-        pub toService: AccountNumber,
-        pub seq: u64,
-        pub fromService: AccountNumber,
-        pub payload: Vec<u8>,
-    }
-    impl Inbox {
-        #[primary_key]
-        fn pk(&self) -> (Checksum256, AccountNumber, u64) {
-            (self.channel, self.toService, self.seq)
-        }
-    }
-
-    /// As `relay::tables::Waiting`.
-    #[table(name = "WaitingTable", index = 5)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Waiting {
-        pub channel: Checksum256,
-        pub toService: AccountNumber,
-        pub count: u32,
-    }
-    impl Waiting {
-        #[primary_key]
-        fn pk(&self) -> (Checksum256, AccountNumber) {
-            (self.channel, self.toService)
-        }
-    }
-
-    /// As `relay::tables::InboxLimit`.
-    #[table(name = "InboxLimitTable", index = 6)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct InboxLimit {
-        #[primary_key]
-        pub service: AccountNumber,
-        pub limit: u32,
-    }
-
-    // ---- the stand-in's own ----
-
-    #[table(name = "ConfigTable", index = 7)]
+    /// THE STAND-IN'S OWN, where relay keeps its checkpoints (it holds
+    /// none: it checks no proof): the chain id a test gave this chain.
+    #[table(name = "ConfigTable", index = 2)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Config {
         pub chainId: Checksum256,
@@ -143,17 +66,64 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    /// A message sent, as it would lie in the sending chain's event log.
-    #[table(name = "SentLogTable", index = 8)]
+    /// As `relay::tables::Processed`: accepted, or voided, under the
+    /// channel it was processed on; one row, keyed as relay's is by the
+    /// record's expiry, the channel and the number. (Never dropped here.)
+    #[table(name = "ProcessedTable", index = 3)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct SentMessage {
-        pub toChain: Checksum256,
+    pub struct Processed {
+        pub channel: Checksum256,
+        pub seq: u64,
+        pub expires: i64,
+    }
+    impl Processed {
+        #[primary_key]
+        fn pk(&self) -> (i64, Checksum256, u64) {
+            (self.expires, self.channel, self.seq)
+        }
+    }
+
+    /// As `relay::tables::VoidedRow`: what `notify` needs.
+    #[table(name = "VoidedTable", index = 4)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct VoidedRow {
+        pub channel: Checksum256,
         pub seq: u64,
         pub fromService: AccountNumber,
-        pub toService: AccountNumber,
-        pub payload: Vec<u8>,
+        pub bodyHash: Checksum256,
     }
-    impl SentMessage {
+    impl VoidedRow {
+        #[primary_key]
+        fn pk(&self) -> (Checksum256, u64) {
+            (self.channel, self.seq)
+        }
+    }
+
+    /// As `relay::tables::Listen`: the channel a service listens on for a chain.
+    #[table(name = "ListenTable", index = 5)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Listen {
+        pub service: AccountNumber,
+        pub chain: Checksum256,
+        pub channel: Checksum256,
+    }
+    impl Listen {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, Checksum256) {
+            (self.service, self.chain)
+        }
+    }
+
+    /// THE STAND-IN'S OWN: a record this chain sent, as it would lie in
+    /// its event log (relay emits it as a merkle event and keeps none).
+    #[table(name = "SentLogTable", index = 6)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct SentRecord {
+        pub toChain: Checksum256,
+        pub seq: u64,
+        pub record: relay::Record,
+    }
+    impl SentRecord {
         #[primary_key]
         fn pk(&self) -> (Checksum256, u64) {
             (self.toChain, self.seq)
@@ -166,8 +136,11 @@ pub mod tables {
 pub mod service {
     use crate::tables::*;
     use psibase::*;
+    use relay::core::{CheckpointClaim, EventsClaim, RELAY};
     use relay::tables::Channel;
-    use relay::{ChainId, ChannelId, Received};
+    use relay::{ChainId, ChannelId, Record, Voided, MAX_DAYS, VOID_WINDOW};
+
+    // ---- what only a test calls ----
 
     /// A test names this chain: tester chains made from one start have
     /// one first block.
@@ -196,7 +169,7 @@ pub mod service {
     }
 
     /// As `relay.endorse`: one channel a chain id, once, with no
-    /// withdrawal. (A test plays the producers.)
+    /// withdrawal. (A test plays the producers: the sender is not asked.)
     #[action]
     fn endorse(channel: ChannelId) {
         let table = ChainTable::read_write();
@@ -210,9 +183,40 @@ pub mod service {
         table.put(&row).unwrap();
     }
 
+    /// A record this chain sent: what a carrier reads out of its log.
+    #[action]
+    fn sentRecord(toChain: ChainId, seq: u64) -> Option<Record> {
+        SentLogTable::read().get_index_pk().get(&(toChain, seq)).map(|row| row.record)
+    }
+
+    /// Whether a record was processed (accepted, or voided) on a
+    /// channel. `expires`: the record's, which is part of relay's key.
+    #[action]
+    fn processed(channel: ChannelId, seq: u64, expires: i64) -> bool {
+        ProcessedTable::read().get_index_pk().get(&(expires, channel, seq)).is_some()
+    }
+
+    /// What was voided on a channel under a number, if anything.
+    #[action]
+    fn voidedRow(channel: ChannelId, seq: u64) -> Option<VoidedRow> {
+        VoidedTable::read().get_index_pk().get(&(channel, seq))
+    }
+
+    // ---- relay's own, by name and type ----
+
+    /// This chain's block time, in seconds since 1970, as relay reads it.
+    fn now() -> i64 {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap().current.time.floor::<psio::time::Seconds>().ticks()
+    }
+
+    fn own_chain() -> ChainId {
+        ConfigTable::read().get_index_pk().get(&()).map(|row| row.chainId).unwrap_or_default()
+    }
+
     #[action]
     fn chainId() -> ChainId {
-        ConfigTable::read().get_index_pk().get(&()).map(|row| row.chainId).unwrap_or_default()
+        own_chain()
     }
 
     #[action]
@@ -236,111 +240,144 @@ pub mod service {
         })
     }
 
-    /// As `relay.send`: numbers the message and keeps it where a test
-    /// reads it (`sentMessage`). `fromService` is the caller.
+    /// As `relay.listen`: the caller, for itself; one channel a chain, for good.
     #[action]
-    fn send(toChain: ChainId, toService: AccountNumber, payload: Vec<u8>, days: u16) -> u64 {
-        if toChain == chainId() {
-            abort_message("a message is for another chain");
+    fn listen(fromChain: ChainId, channel: ChannelId) {
+        let Some(row) = ChainTable::read().get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        if row.chain != fromChain {
+            abort_message("that channel is of another chain");
         }
-        if payload.len() > relay::MAX_PAYLOAD {
-            abort_message("a payload is at most 1024 bytes");
+        let table = ListenTable::read_write();
+        match table.get_index_pk().get(&(get_sender(), fromChain)) {
+            Some(declared) if declared.channel == channel => return,
+            Some(_) => abort_message("this service has declared another channel for that chain: it cannot be changed yet"),
+            None => {}
         }
-        let _ = days;
+        table.put(&Listen { service: get_sender(), chain: fromChain, channel }).unwrap();
+    }
+
+    fn counts_on(service: AccountNumber, fromChain: &ChainId) -> Option<ChannelId> {
+        ListenTable::read().get_index_pk().get(&(service, *fromChain)).map(|row| row.channel)
+    }
+
+    #[action]
+    fn listening(service: AccountNumber, fromChain: ChainId) -> Option<ChannelId> {
+        counts_on(service, &fromChain)
+    }
+
+    /// Numbers a record and keeps it where a test reads it (`sentRecord`).
+    fn emit(toChain: ChainId, fromService: AccountNumber, toService: AccountNumber, bodyHash: Checksum256, days: u16) -> u64 {
         let table = SentTable::read_write();
         let seq = table.get_index_pk().get(&toChain).map_or(0, |row| row.next);
         table.put(&Sent { chain: toChain, next: seq + 1 }).unwrap();
-        SentLogTable::read_write().put(&SentMessage { toChain, seq, fromService: get_sender(), toService, payload }).unwrap();
+        let expires = now() + days as i64 * 86_400;
+        let record = Record { fromChain: own_chain(), toChain, seq, fromService, toService, expires, bodyHash };
+        SentLogTable::read_write().put(&SentRecord { toChain, seq, record }).unwrap();
         seq
     }
 
-    /// A message this chain sent.
+    /// As `relay.send`: the hash of a body, never the body. `fromService`
+    /// is the caller.
     #[action]
-    fn sentMessage(toChain: ChainId, seq: u64) -> Option<SentMessage> {
-        SentLogTable::read().get_index_pk().get(&(toChain, seq))
-    }
-
-    /// Whether a message was delivered on a channel: in the inbox, or taken.
-    #[action]
-    fn delivered(channel: ChannelId, seq: u64) -> bool {
-        DeliveredTable::read().get_index_pk().get(&(channel, seq / relay::DELIVERED_ROW)).is_some_and(|row| row.has(seq % relay::DELIVERED_ROW))
-    }
-
-    fn limit_of(service: AccountNumber) -> u32 {
-        InboxLimitTable::read().get_index_pk().get(&service).map_or(relay::INBOX_LIMIT, |row| row.limit)
-    }
-
-    /// As `relay.setInboxLimit`: the caller's own.
-    #[action]
-    fn setInboxLimit(limit: u32) {
-        InboxLimitTable::read_write().put(&InboxLimit { service: get_sender(), limit }).unwrap();
-    }
-
-    /// How many messages wait for a service on a channel; and one of them.
-    #[action]
-    fn waiting(channel: ChannelId, service: AccountNumber) -> u32 {
-        WaitingTable::read().get_index_pk().get(&(channel, service)).map_or(0, |row| row.count)
-    }
-    /// What waits for a service on a channel, the lowest number first.
-    #[action]
-    fn inbox(channel: ChannelId, service: AccountNumber) -> Vec<Inbox> {
-        InboxTable::read().get_index_pk().range((channel, service, 0)..=(channel, service, u64::MAX)).collect()
-    }
-    #[action]
-    fn inboxRow(channel: ChannelId, service: AccountNumber, seq: u64) -> Option<Inbox> {
-        InboxTable::read().get_index_pk().get(&(channel, service, seq))
-    }
-
-    /// DELIVERS A MESSAGE AS IF PROVEN ON `channel`, whatever it says: a
-    /// test is the carrier, and the other chain's producers. As
-    /// `relay.deliver` it marks the message and puts it in the inbox of
-    /// the service it is for, AND CALLS NOBODY. Answers what
-    /// `relay.deliver` answers for a message (`relay::outcome`): 0
-    /// delivered now; 1 already delivered on this channel; 2 left out,
-    /// unmarked, because the inbox of that service on the channel is
-    /// full. Refused if the channel is not one of `fromChain`, or the
-    /// message is for another chain.
-    #[action]
-    fn deliver(channel: ChannelId, fromChain: ChainId, toChain: ChainId, seq: u64, fromService: AccountNumber, toService: AccountNumber, payload: Vec<u8>) -> u8 {
-        if toChain != chainId() {
+    fn send(toChain: ChainId, toService: AccountNumber, bodyHash: Checksum256, days: u16) -> u64 {
+        if toChain == own_chain() {
             abort_message("a message is for another chain");
         }
-        let known = ChainTable::read().get_index_pk().get(&channel);
-        if known.map(|row| row.chain) != Some(fromChain) {
-            abort_message("a message is not from the channel's chain");
+        if !(1..=MAX_DAYS).contains(&days) {
+            abort_message("a message lives 1 to 22 days");
         }
-        let marks = DeliveredTable::read_write();
-        let (at_row, at) = (seq / relay::DELIVERED_ROW, seq % relay::DELIVERED_ROW);
-        let mut record = marks.get_index_pk().get(&(channel, at_row)).unwrap_or(Delivered { channel, row: at_row, bits: vec![0u8; (relay::DELIVERED_ROW / 8) as usize] });
-        if record.has(at) {
-            return relay::outcome::ALREADY;
+        if get_sender() == RELAY {
+            abort_message("relay sends no message of this kind to itself");
         }
-        let waiting = WaitingTable::read_write();
-        let count = waiting.get_index_pk().get(&(channel, toService)).map_or(0, |row| row.count);
-        if count >= limit_of(toService) {
-            return relay::outcome::INBOX_FULL;
-        }
-        waiting.put(&Waiting { channel, toService, count: count + 1 }).unwrap();
-        record.set(at);
-        marks.put(&record).unwrap();
-        InboxTable::read_write().put(&Inbox { channel, toService, seq, fromService, payload }).unwrap();
-        relay::outcome::DELIVERED
+        emit(toChain, get_sender(), toService, bodyHash, days)
     }
 
-    /// As `relay.take`: message `seq` of the channel, if it is in the
-    /// inbox AND IS FOR THE CALLER; once. If the caller's action fails
-    /// after it, the message is in the inbox as before.
-    #[action]
-    fn take(channel: ChannelId, seq: u64) -> Option<Received> {
-        let inbox = InboxTable::read_write();
-        let message = inbox.get_index_pk().get(&(channel, get_sender(), seq))?;
-        let fromChain = ChainTable::read().get_index_pk().get(&channel)?.chain;
-        inbox.erase(&(channel, get_sender(), seq));
-        let waiting = WaitingTable::read_write();
-        if let Some(mut row) = waiting.get_index_pk().get(&(channel, get_sender())) {
-            row.count = row.count.saturating_sub(1);
-            waiting.put(&row).unwrap();
+    /// Relay's `proven`, WITHOUT THE PROOF: the channel is the one the
+    /// service the record is for listens on for the channel's chain; the
+    /// record is from that chain, for this chain. The claims are not read.
+    fn taken_as_proven(channel: ChannelId, record: &Record) {
+        let Some(row) = ChainTable::read().get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        match counts_on(record.toService, &row.chain) {
+            Some(declared) if declared == channel => {}
+            Some(_) => abort_message("the service the message is for listens to that chain on another channel"),
+            None => abort_message("the service the message is for has declared no channel for that chain"),
         }
-        Some(Received { fromChain, fromService: message.fromService, payload: message.payload })
+        if record.fromChain != row.chain {
+            abort_message("a message is not from the channel's chain");
+        }
+        if record.toChain != own_chain() {
+            abort_message("a message is for another chain");
+        }
+    }
+
+    /// As `relay.accept`, with no proof check: called by the service the
+    /// record is for. Answers the record and marks it processed; answers
+    /// nothing if it was processed already; fails if it has expired.
+    #[action]
+    fn accept(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record) -> Option<Record> {
+        let _ = (checkpoint, events);
+        if get_sender() != record.toService {
+            abort_message("only the service a message is for accepts it");
+        }
+        let now = now();
+        taken_as_proven(channel, &record);
+        let table = ProcessedTable::read_write();
+        if table.get_index_pk().get(&(record.expires, channel, record.seq)).is_some() {
+            return None;
+        }
+        if now >= record.expires {
+            abort_message("the message has expired: it can no longer be accepted");
+        }
+        table.put(&Processed { channel, seq: record.seq, expires: record.expires }).unwrap();
+        Some(record)
+    }
+
+    /// As `relay.void`, with no proof check: anyone, in the window after
+    /// the record's expiry; not of what was processed; not of a notice.
+    #[action]
+    fn void(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record) {
+        let _ = (checkpoint, events);
+        if record.fromService == RELAY {
+            abort_message("a notice is not voided");
+        }
+        let now = now();
+        taken_as_proven(channel, &record);
+        if now < record.expires {
+            abort_message("the message has not expired: the service it is for can still accept it");
+        }
+        if now >= record.expires + VOID_WINDOW {
+            abort_message("the time in which the message could be voided has passed");
+        }
+        let table = ProcessedTable::read_write();
+        if table.get_index_pk().get(&(record.expires, channel, record.seq)).is_some() {
+            abort_message("the message has been processed: it was accepted, or voided already");
+        }
+        table.put(&Processed { channel, seq: record.seq, expires: record.expires }).unwrap();
+        let row = VoidedRow { channel, seq: record.seq, fromService: record.fromService, bodyHash: record.bodyHash };
+        VoidedTable::read_write().put(&row).unwrap();
+        tell(record.fromChain, &row);
+    }
+
+    /// The notice: in relay's own name, to the service that sent the
+    /// voided record, naming the hash of relay's own `Voided` body.
+    fn tell(chain: ChainId, voided: &VoidedRow) {
+        let body = Voided { seq: voided.seq, bodyHash: voided.bodyHash }.body();
+        emit(chain, RELAY, voided.fromService, sha256(&body), MAX_DAYS);
+    }
+
+    /// As `relay.notify`: the notice of a void made here, again.
+    #[action]
+    fn notify(channel: ChannelId, seq: u64) {
+        let Some(row) = VoidedTable::read().get_index_pk().get(&(channel, seq)) else {
+            abort_message("no such message was voided on that channel");
+        };
+        let Some(of) = ChainTable::read().get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        tell(of.chain, &row);
     }
 }
