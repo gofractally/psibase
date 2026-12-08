@@ -8,7 +8,9 @@
 //! HOST is declared here, as the plugin calls it, until the plugin
 //! library carries it:
 //!
-//! `tx_evidence(handle: u64, evidence: Vec<Evidence>)`: attaches
+//! `tx_prove(handle: u64, evidence: Vec<Evidence>)` (the name the host's
+//! builder gave it; `packages/user/Supervisor/EVIDENCE-QUESTIONS.md`,
+//! section D): attaches
 //! evidence to the shared transaction `handle`, attributed to the
 //! calling plugin's app. The rule the host would keep: only while it is
 //! serving a request the opener made (as `tx_add`); the verify service
@@ -24,12 +26,12 @@ use psibase_client_plugin::{interface, Remote, Result};
 
 interface! {
     pub trait Api = "host" {
-        fn tx_evidence(handle: u64, evidence: Vec<Evidence>);
+        fn tx_prove(handle: u64, evidence: Vec<Evidence>);
     }
 }
 
 /// Attaches `evidence` to the transaction `handle`, which another app's
 /// plugin opened and handed over.
 pub async fn attach(handle: u64, evidence: Vec<Evidence>) -> Result<()> {
-    api::Proxy(Remote::new(HOST)).tx_evidence(handle, evidence).await
+    api::Proxy(Remote::new(HOST)).tx_prove(handle, evidence).await
 }

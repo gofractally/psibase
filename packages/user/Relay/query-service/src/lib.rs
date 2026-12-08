@@ -52,6 +52,19 @@ pub struct ProcessedSeen {
     pub expires: Option<String>,
 }
 
+/// A message voided here.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct VoidedSeen {
+    /// Hex: the channel it was voided on.
+    pub channel: String,
+    /// Decimal text.
+    pub seq: String,
+    /// The service that sent it, on the channel's chain.
+    pub from_service: psibase::AccountNumber,
+    /// Hex.
+    pub body_hash: String,
+}
+
 /// The times relay goes by.
 #[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
 pub struct Times {
@@ -164,6 +177,26 @@ mod service {
             let record = ProcessedTable::with_service(relay::SERVICE).get_index_pk().get(&(chain, seq));
             let voided = VoidedTable::with_service(relay::SERVICE).get_index_pk().get(&(chain, seq)).is_some();
             Ok(ProcessedSeen { processed: record.is_some(), voided, expires: record.map(|row| row.expires.to_string()) })
+        }
+
+        /// THE MESSAGES VOIDED HERE of a chain (hex), on any of its
+        /// channels: each one's number, who sent it and its body hash.
+        /// What a notice's body is rebuilt from: the pssz of
+        /// `Voided { seq, bodyHash }`, whose SHA-256 is the notice's
+        /// `bodyHash`. At most 500, lowest channel and number first.
+        async fn voided(&self, chain: String) -> async_graphql::Result<Vec<VoidedSeen>> {
+            let chain = chain_of(&chain)?;
+            let table = VoidedTable::with_service(relay::SERVICE);
+            let mut out = Vec::new();
+            for channel in channels_of(&chain) {
+                for row in table.get_index_pk().range((channel.channel, 0)..=(channel.channel, u64::MAX)) {
+                    if out.len() == 500 {
+                        return Ok(out);
+                    }
+                    out.push(VoidedSeen { channel: hex(&row.channel), seq: row.seq.to_string(), from_service: row.fromService, body_hash: hex(&row.bodyHash) });
+                }
+            }
+            Ok(out)
         }
 
         /// The channel (hex) a service listens on for a chain, if it has

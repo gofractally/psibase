@@ -12,7 +12,7 @@
 //! `verify-rly` checks it before any action runs.
 
 use psibase::*;
-use relay_core::{message_leaf, ChainId, ChannelId, CheckpointClaim, EventsClaim, Message, RelayClaim, RelayProof, Voided, VOID_WINDOW};
+use relay_core::{message_leaf, ChainId, ChannelId, CheckpointClaim, EventsClaim, Record, RelayClaim, RelayProof, Voided, VOID_WINDOW};
 use relay_testing::{receivable, register, Receivable, TestChain, RANGE};
 
 const ALICE: AccountNumber = account!("alice");
@@ -62,13 +62,27 @@ fn got(from: &TestChain, to: &TestChain, channel: ChannelId, seq: u64) -> Receiv
     receivable(from, to, channel, seq).expect("the message is proven to its checkpoint")
 }
 
-/// rly-echo's receiving action for a message, sent by anyone.
-fn receiving(channel: ChannelId, got: &Receivable) -> Action {
-    crate::Wrapper::pack_from(ALICE).receive(channel, got.checkpoint.clone(), got.events.clone(), got.message.clone())
+/// THE BODY OF A MESSAGE, from the service that sent it: rly-echo's
+/// public query, the one every sending service answers. Relay has only
+/// the body's hash.
+fn body_of(from: &TestChain, to: &ChainId, seq: u64) -> Vec<u8> {
+    let reply = from.query(ECHO, &format!("relayBody(toChain: \"{}\", seq: \"{seq}\")", relay_core::hex(to)));
+    reply["relayBody"].as_str().and_then(relay_core::unhex).unwrap_or_default()
+}
+
+/// rly-echo's receiving action for a message, with a body, sent by
+/// anyone.
+fn receiving_with(channel: ChannelId, got: &Receivable, body: &[u8]) -> Action {
+    crate::Wrapper::pack_from(ALICE).receive(channel, got.checkpoint.clone(), got.events.clone(), got.record.clone(), body.to_vec())
+}
+
+/// The same, with the body the sending service on `from` gives.
+fn receiving(from: &TestChain, channel: ChannelId, got: &Receivable) -> Action {
+    receiving_with(channel, got, &body_of(from, &got.record.toChain, got.record.seq))
 }
 
 fn voiding(channel: ChannelId, got: &Receivable) -> Action {
-    relay::Wrapper::pack_from(ALICE).void(channel, got.checkpoint.clone(), got.events.clone(), got.message.clone())
+    relay::Wrapper::pack_from(ALICE).void(channel, got.checkpoint.clone(), got.events.clone(), got.record.clone())
 }
 
 /// What an action of a transaction answered, wherever it is in the trace.
@@ -89,7 +103,7 @@ fn answer_of(trace: &TransactionTrace, service: AccountNumber, method: &str) -> 
 /// proofs. True: accepted now. False: it had been processed already.
 fn receive(from: &TestChain, to: &TestChain, channel: ChannelId, seq: u64) -> Result<bool, psibase::Error> {
     let got = got(from, to, channel, seq);
-    let trace = to.post(&got.proofs, vec![receiving(channel, &got)]);
+    let trace = to.post(&got.proofs, vec![receiving(from, channel, &got)]);
     let answered = answer_of(&trace, ECHO, "receive").and_then(|bytes| psio::from_pssz::<bool>(&bytes).ok());
     trace.ok()?;
     Ok(answered.expect("receive answers"))
@@ -112,8 +126,7 @@ fn refused(trace: TransactionTrace, why: &str) {
     assert!(error.contains(why), "refused with: {error}\nexpected: {why}");
 }
 
-/// The receiving action with the claims of `proofs` as its arguments.
-/// Message `seq` with its checkpoint's claim and proof, whether or not
+/// Record `seq` with its checkpoint's claim and proof, whether or not
 /// the receiving chain holds that checkpoint.
 fn receivable_with_checkpoint(from: &TestChain, to: &TestChain, channel: ChannelId, seq: u64) -> Receivable {
     let mut got = got(from, to, channel, seq);
@@ -125,10 +138,12 @@ fn receivable_with_checkpoint(from: &TestChain, to: &TestChain, channel: Channel
     got
 }
 
-fn receiving_of(channel: ChannelId, proofs: &[(RelayClaim, RelayProof)], message: &Message) -> Action {
+/// The receiving action with the claims of `proofs` as its arguments.
+fn receiving_of(from: &TestChain, channel: ChannelId, proofs: &[(RelayClaim, RelayProof)], record: &Record) -> Action {
+    let body = body_of(from, &record.toChain, record.seq);
     let checkpoint = proofs.iter().find_map(|(claim, _)| if let RelayClaim::Checkpoint(claim) = claim { Some(claim.clone()) } else { None });
     let events = proofs.iter().find_map(|(claim, _)| if let RelayClaim::Events(claim) = claim { Some(claim.clone()) } else { None }).expect("an events claim");
-    crate::Wrapper::pack_from(ALICE).receive(channel, checkpoint, events, message.clone())
+    crate::Wrapper::pack_from(ALICE).receive(channel, checkpoint, events, record.clone(), body.to_vec())
 }
 
 /// A MESSAGE SENT ON ONE CHAIN IS ACCEPTED ON THE OTHER, ONCE, in both
@@ -150,7 +165,7 @@ fn a_message_is_accepted_once(_chain: psibase::Chain) -> Result<(), psibase::Err
     assert!(receive(&a, &b, a_on_b, 0)?);
     let kept = received(&b);
     assert_eq!(kept.len(), 1);
-    assert_eq!((kept[0].channel, kept[0].fromChain, kept[0].fromService, kept[0].notice, kept[0].payload.as_slice()), (a_on_b, a.id, ECHO, false, b"hello from a".as_slice()));
+    assert_eq!((kept[0].channel, kept[0].fromChain, kept[0].fromService, kept[0].notice, kept[0].body.as_slice()), (a_on_b, a.id, ECHO, false, b"hello from a".as_slice()));
     assert_eq!(held(&b, a_on_b, 0), (true, false));
 
     // AGAIN: the same proof, the same action. It goes through and says no.
@@ -159,7 +174,7 @@ fn a_message_is_accepted_once(_chain: psibase::Chain) -> Result<(), psibase::Err
     // With more after it in the same transaction, which is done.
     let again = got(&a, &b, a_on_b, 0);
     assert!(again.checkpoint.is_none(), "the checkpoint's range root is held: its claim is not needed again");
-    b.post(&again.proofs, vec![receiving(a_on_b, &again), crate::Wrapper::pack_from(ALICE).count()]).ok()?;
+    b.post(&again.proofs, vec![receiving(&a, a_on_b, &again), crate::Wrapper::pack_from(ALICE).count()]).ok()?;
 
     // The other way, several messages, in any order.
     for payload in [b"one".as_slice(), b"two", b"three"] {
@@ -169,7 +184,7 @@ fn a_message_is_accepted_once(_chain: psibase::Chain) -> Result<(), psibase::Err
     for seq in [2, 0, 1] {
         assert!(receive(&b, &a, b_on_a, seq)?);
     }
-    let kept: Vec<Vec<u8>> = received(&a).into_iter().map(|message| message.payload).collect();
+    let kept: Vec<Vec<u8>> = received(&a).into_iter().map(|message| message.body).collect();
     assert_eq!(kept, vec![b"three".to_vec(), b"one".to_vec(), b"two".to_vec()]);
 
     // What the queries say.
@@ -191,7 +206,7 @@ fn a_message_carries_its_expiry(_chain: psibase::Chain) -> Result<(), psibase::E
     let seq = send_to(&a, &b.id, ECHO, b"three days", 3);
     let sent_in = a.head();
     a.produce_to(a.checkpoint_after(a.head()));
-    let message = got(&a, &b, channel, seq).message;
+    let message = got(&a, &b, channel, seq).record;
     assert_eq!(message.expires, sent_at + 3 * DAY);
     assert_eq!((message.fromChain, message.toChain, message.fromService, message.toService), (a.id, b.id, ECHO, ECHO));
     assert_ne!(message.fromService, relay::SERVICE);
@@ -214,25 +229,25 @@ fn what_is_not_proven_is_refused(_chain: psibase::Chain) -> Result<(), psibase::
     let (a, b) = two_chains();
     let channel = heard(&b, &a);
     let seq = sent_and_provable(&a, &b, b"proven");
-    let Receivable { proofs, message, .. } = got(&a, &b, channel, seq);
-    let action = receiving_of(channel, &proofs, &message);
+    let Receivable { proofs, record, .. } = got(&a, &b, channel, seq);
+    let action = receiving_of(&a, channel, &proofs, &record);
     // A transaction of altered claims and proofs, with the action that
     // goes with those claims.
-    let tried = |bad: &Vec<(RelayClaim, RelayProof)>| b.post(bad, vec![receiving_of(channel, bad, &message)]);
-    let with = |message: Message| b.post(&proofs, vec![receiving_of(channel, &proofs, &message)]);
+    let tried = |bad: &Vec<(RelayClaim, RelayProof)>| b.post(bad, vec![receiving_of(&a, channel, bad, &record)]);
+    let with = |record: Record| b.post(&proofs, vec![receiving_of(&a, channel, &proofs, &record)]);
 
     // NO PROOF AT ALL: the action alone; and the checkpoint's alone.
     refused(b.post(&[], vec![action.clone()]), "carries no checkpoint claim");
     refused(b.post(&proofs[..1], vec![action.clone()]), "carries no events claim");
 
-    // AN ALTERED MESSAGE: any member.
-    refused(with(Message { payload: b"forged".to_vec(), ..message.clone() }), "not among the leaves proven");
-    refused(with(Message { fromService: ALICE, ..message.clone() }), "not among the leaves proven");
-    refused(with(Message { seq: seq + 1, ..message.clone() }), "not among the leaves proven");
-    refused(with(Message { expires: message.expires + 30 * DAY, ..message.clone() }), "not among the leaves proven");
-    refused(with(Message { fromService: relay::SERVICE, ..message.clone() }), "not among the leaves proven");
+    // AN ALTERED RECORD: any member.
+    refused(with(Record { bodyHash: psibase::sha256(b"forged"), ..record.clone() }), "not among the leaves proven");
+    refused(with(Record { fromService: ALICE, ..record.clone() }), "not among the leaves proven");
+    refused(with(Record { seq: seq + 1, ..record.clone() }), "not among the leaves proven");
+    refused(with(Record { expires: record.expires + 30 * DAY, ..record.clone() }), "not among the leaves proven");
+    refused(with(Record { fromService: relay::SERVICE, ..record.clone() }), "not among the leaves proven");
     // For another service: that one is not the caller.
-    refused(with(Message { toService: ALICE, ..message.clone() }), "only the service a message is for accepts it");
+    refused(with(Record { toService: ALICE, ..record.clone() }), "only the service a message is for accepts it");
 
     // A PATH THAT DOES NOT VERIFY: refused by the verify service, before
     // relay runs.
@@ -244,7 +259,7 @@ fn what_is_not_proven_is_refused(_chain: psibase::Chain) -> Result<(), psibase::
     // A LEAF THE PROOF DOES NOT COVER, claimed.
     let mut bad = proofs.clone();
     if let RelayClaim::Events(claim) = &mut bad[1].0 {
-        claim.leaves[0] = message_leaf(&message.toChain, seq, b"forged");
+        claim.leaves[0] = message_leaf(&record.toChain, seq, b"forged");
     }
     refused(tried(&bad), "not under its partition's root");
     // A RANGE ROOT THE CHECKPOINT DOES NOT HAVE, claimed.
@@ -296,24 +311,24 @@ fn what_is_not_proven_is_refused(_chain: psibase::Chain) -> Result<(), psibase::
     // claim: one more leaf (and the forged message it would cover),
     // another range root, another checkpoint.
     let RelayClaim::Events(true_events) = proofs[1].0.clone() else { panic!() };
-    let forged = Message { payload: b"forged".to_vec(), ..message.clone() };
+    let forged = Record { bodyHash: psibase::sha256(b"forged"), ..record.clone() };
     let mut more = true_events.clone();
     more.leaves.push(message_leaf(&forged.toChain, forged.seq, &psio::to_pssz(&forged)));
-    let receive_with = |checkpoint: &CheckpointClaim, events: &EventsClaim, message: &Message| vec![crate::Wrapper::pack_from(ALICE).receive(channel, Some(checkpoint.clone()), events.clone(), message.clone())];
+    let receive_with = |checkpoint: &CheckpointClaim, events: &EventsClaim, record: &Record| vec![crate::Wrapper::pack_from(ALICE).receive(channel, Some(checkpoint.clone()), events.clone(), record.clone(), b"proven".to_vec())];
     refused(b.post(&proofs, receive_with(&true_checkpoint, &more, &forged)), "carries no events claim that is the one given");
     let mut other_root = true_checkpoint.clone();
     other_root.rangeRoot[0] ^= 1;
-    refused(b.post(&proofs, receive_with(&other_root, &true_events, &message)), "carries no checkpoint claim that is the one given");
+    refused(b.post(&proofs, receive_with(&other_root, &true_events, &record)), "carries no checkpoint claim that is the one given");
     let mut other_block = true_checkpoint.clone();
     other_block.checkpoint += RANGE;
-    refused(b.post(&proofs, receive_with(&other_block, &true_events, &message)), "carries no checkpoint claim that is the one given");
+    refused(b.post(&proofs, receive_with(&other_block, &true_events, &record)), "carries no checkpoint claim that is the one given");
 
     // THE RIGHT DIGEST, AND A PROOF FOR ANOTHER CLAIM. The transaction's
     // claim is the digest of the true claim; the claim proof holds an
     // altered claim and its proof. The verify service hashes the claim it
     // is given.
     let mut altered = true_events.clone();
-    altered.leaves[0] = message_leaf(&message.toChain, seq, b"forged");
+    altered.leaves[0] = message_leaf(&record.toChain, seq, b"forged");
     let digests = || vec![proofs[0].0.to_claim(), proofs[1].0.to_claim()];
     let honest = |at: usize| relay_core::ClaimProof::pack(&proofs[at].0, &proofs[at].1);
     refused(
@@ -354,7 +369,7 @@ fn a_message_is_refused_on_another_chain(_chain: psibase::Chain) -> Result<(), p
     let proven = a.messages(&b.id, seq..seq + 1).pop().expect("proven to its checkpoint");
     let (claim, proof) = a.checkpoint(proven.checkpoint, &c.consensus_held(&a_on_c));
     let for_b = vec![(RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)), (RelayClaim::Events(proven.claim.clone()), RelayProof::Events(proven.proof.clone()))];
-    refused(c.post(&for_b, vec![receiving_of(a_on_c, &for_b, &proven.messages[0])]), "for another chain");
+    refused(c.post(&for_b, vec![receiving_of(&a, a_on_c, &for_b, &proven.messages[0])]), "for another chain");
     assert_eq!(received(&c), vec![]);
 
     // On B, what chain C proves, offered on the channel for A.
@@ -363,22 +378,22 @@ fn a_message_is_refused_on_another_chain(_chain: psibase::Chain) -> Result<(), p
     let c_on_b = b.channel_of(&c.id).unwrap();
     let of_c = got(&c, &b, c_on_b, from_c);
     // All of it as it is: C's checkpoint is not one of the channel's chain.
-    refused(b.post(&of_c.proofs, vec![receiving(a_on_b, &of_c)]), "the checkpoint claim is of another chain than the channel's");
+    refused(b.post(&of_c.proofs, vec![receiving(&a, a_on_b, &of_c)]), "the checkpoint claim is of another chain than the channel's");
     // A's checkpoint, and C's events and message.
     let of_a = got(&a, &b, a_on_b, seq);
     let mixed = vec![of_a.proofs[0].clone(), of_c.proofs[1].clone()];
-    refused(b.post(&mixed, vec![receiving_of(a_on_b, &mixed, &of_c.message)]), "the events claim is of another chain than the channel's");
+    refused(b.post(&mixed, vec![receiving_of(&a, a_on_b, &mixed, &of_c.record)]), "the events claim is of another chain than the channel's");
     // A's claims, and C's message.
-    refused(b.post(&of_a.proofs, vec![receiving_of(a_on_b, &of_a.proofs, &of_c.message)]), "a message is not from the channel's chain");
+    refused(b.post(&of_a.proofs, vec![receiving_of(&a, a_on_b, &of_a.proofs, &of_c.record)]), "a message is not from the channel's chain");
     // C's checkpoint claim, with A's events and message.
     let mixed = vec![of_c.proofs[0].clone(), of_a.proofs[1].clone()];
-    refused(b.post(&mixed, vec![receiving_of(a_on_b, &mixed, &of_a.message)]), "the checkpoint claim is of another chain than the channel's");
+    refused(b.post(&mixed, vec![receiving_of(&a, a_on_b, &mixed, &of_a.record)]), "the checkpoint claim is of another chain than the channel's");
     // Renamed to chain A: it does not start from the consensus held for A,
     // and its proof no longer fits it.
     let RelayClaim::Checkpoint(mut renamed) = of_c.proofs[0].0.clone() else { panic!() };
     renamed.chain = a.id;
     let mixed = vec![(RelayClaim::Checkpoint(renamed), of_c.proofs[0].1.clone()), of_a.proofs[1].clone()];
-    assert!(b.post(&mixed, vec![receiving_of(a_on_b, &mixed, &of_a.message)]).ok().is_err());
+    assert!(b.post(&mixed, vec![receiving_of(&a, a_on_b, &mixed, &of_a.record)]).ok().is_err());
     assert_eq!(received(&b), vec![]);
     assert_eq!(held(&b, a_on_b, seq), (false, false));
     Ok(())
@@ -392,7 +407,7 @@ fn a_message_is_refused_on_another_chain(_chain: psibase::Chain) -> Result<(), p
 fn an_event_not_emitted_by_relay_is_refused(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let channel = heard(&b, &a);
-    let forged = Message { fromChain: a.id, toChain: b.id, seq: 0, fromService: ECHO, toService: ECHO, expires: b.now() + DAY, payload: b"forged".to_vec() };
+    let forged = Record { fromChain: a.id, toChain: b.id, seq: 0, fromService: ECHO, toService: ECHO, expires: b.now() + DAY, bodyHash: psibase::sha256(b"forged") };
     let (key, bytes) = (relay_core::message_key(&b.id, 0), psio::to_pssz(&forged));
     crate::Wrapper::push_from(&a.chain, ALICE).emitRaw(key.clone(), bytes).get().unwrap();
     let checkpoint = a.checkpoint_after(a.head());
@@ -411,7 +426,7 @@ fn an_event_not_emitted_by_relay_is_refused(_chain: psibase::Chain) -> Result<()
     let proofs = vec![(RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)), (events_claim, events_proof)];
     // The proofs are true, and verify. Relay computes the leaf a message
     // of its own would have, and it is not there.
-    refused(b.post(&proofs, vec![receiving_of(channel, &proofs, &forged)]), "not among the leaves proven");
+    refused(b.post(&proofs, vec![receiving_of(&a, channel, &proofs, &forged)]), "not among the leaves proven");
     assert_eq!(received(&b), vec![]);
     Ok(())
 }
@@ -442,10 +457,10 @@ fn a_failing_receiver_rolls_back_and_stops_nobody(_chain: psibase::Chain) -> Res
     // whole; and the same claims, proofs and action alone are accepted.
     let good = got(&a, &b, channel, after);
     let failing = relay::Wrapper::pack_from(ALICE).endorse(channel);
-    refused(b.post(&good.proofs, vec![receiving(channel, &good), failing]), "only this chain's producers endorse a channel");
+    refused(b.post(&good.proofs, vec![receiving(&a, channel, &good), failing]), "only this chain's producers endorse a channel");
     assert_eq!(held(&b, channel, after), (false, false));
     assert_eq!(received(&b), vec![]);
-    b.post(&good.proofs, vec![receiving(channel, &good)]).ok()?;
+    b.post(&good.proofs, vec![receiving(&a, channel, &good)]).ok()?;
     assert_eq!(held(&b, channel, after), (true, false));
 
     // The one before it, after it.
@@ -453,7 +468,7 @@ fn a_failing_receiver_rolls_back_and_stops_nobody(_chain: psibase::Chain) -> Res
     // A later message.
     let later = sent_and_provable(&a, &b, b"later");
     assert!(receive(&a, &b, channel, later)?);
-    let kept: Vec<Vec<u8>> = received(&b).into_iter().map(|message| message.payload).collect();
+    let kept: Vec<Vec<u8>> = received(&b).into_iter().map(|message| message.body).collect();
     assert_eq!(kept, vec![b"after".to_vec(), b"before".to_vec(), b"later".to_vec()]);
     // The failing one fails still, and is still not processed.
     assert!(receive(&a, &b, channel, bad).is_err());
@@ -479,19 +494,19 @@ fn messages_are_accepted_in_any_order(_chain: psibase::Chain) -> Result<(), psib
     assert!(receive(&a, &b, channel, 3)?);
     assert!(receive(&a, &b, channel, 0)?);
     let hers = got(&a, &b, channel, 2);
-    let accept = relay::Wrapper::pack_from(ALICE).accept(channel, hers.checkpoint.clone(), hers.events.clone(), hers.message.clone());
+    let accept = relay::Wrapper::pack_from(ALICE).accept(channel, hers.checkpoint.clone(), hers.events.clone(), hers.record.clone());
     let trace = b.post(&hers.proofs, vec![accept.clone()]);
-    let answered: Option<Message> = psio::from_pssz(&answer_of(&trace, relay::SERVICE, "accept").unwrap()).unwrap();
+    let answered: Option<Record> = psio::from_pssz(&answer_of(&trace, relay::SERVICE, "accept").unwrap()).unwrap();
     trace.ok()?;
-    assert_eq!(answered, Some(hers.message.clone()));
+    assert_eq!(answered, Some(hers.record.clone()));
     // Again, by her: a value, not a failure.
     let hers = got(&a, &b, channel, 2);
-    let trace = b.post(&hers.proofs, vec![relay::Wrapper::pack_from(ALICE).accept(channel, hers.checkpoint.clone(), hers.events.clone(), hers.message.clone())]);
-    assert_eq!(psio::from_pssz::<Option<Message>>(&answer_of(&trace, relay::SERVICE, "accept").unwrap()).unwrap(), None);
+    let trace = b.post(&hers.proofs, vec![relay::Wrapper::pack_from(ALICE).accept(channel, hers.checkpoint.clone(), hers.events.clone(), hers.record.clone())]);
+    assert_eq!(psio::from_pssz::<Option<Record>>(&answer_of(&trace, relay::SERVICE, "accept").unwrap()).unwrap(), None);
     trace.ok()?;
     assert!(receive(&a, &b, channel, 4)?);
 
-    let kept: Vec<Vec<u8>> = received(&b).into_iter().map(|message| message.payload).collect();
+    let kept: Vec<Vec<u8>> = received(&b).into_iter().map(|message| message.body).collect();
     assert_eq!(kept, vec![b"three".to_vec(), b"zero".to_vec(), b"four".to_vec()]);
     let processed: Vec<bool> = (0..5).map(|seq| held(&b, channel, seq).0).collect();
     assert_eq!(processed, vec![true, false, true, true, true]);
@@ -513,7 +528,7 @@ fn a_message_counts_only_for_its_service_on_its_declared_channel(_chain: psibase
 
     // NO CHANNEL DECLARED: nothing is accepted for the service.
     let proven = got(&a, &b, x, zero);
-    refused(b.post(&proven.proofs, vec![receiving(x, &proven)]), "has declared no channel for that chain");
+    refused(b.post(&proven.proofs, vec![receiving(&a, x, &proven)]), "has declared no channel for that chain");
 
     // A second channel of the same chain: registered after its producers
     // changed.
@@ -536,24 +551,24 @@ fn a_message_counts_only_for_its_service_on_its_declared_channel(_chain: psibase
     let bob = account!("bob");
     b.new_account(bob).unwrap();
     for caller in [ALICE, bob] {
-        let accept = relay::Wrapper::pack_from(caller).accept(x, proven.checkpoint.clone(), proven.events.clone(), proven.message.clone());
+        let accept = relay::Wrapper::pack_from(caller).accept(x, proven.checkpoint.clone(), proven.events.clone(), proven.record.clone());
         refused(b.post(&proven.proofs, vec![accept]), "only the service a message is for accepts it");
     }
 
     // THE OTHER CHANNEL: message 1 is truly proven on Y. For rly-echo it
     // is nothing there.
     let on_y = got(&a, &b, y, one);
-    refused(b.post(&on_y.proofs, vec![receiving(y, &on_y)]), "listens to that chain on another channel");
+    refused(b.post(&on_y.proofs, vec![receiving(&a, y, &on_y)]), "listens to that chain on another channel");
     assert_eq!(held(&b, x, one), (false, false));
     // Nor is it voided there, in its window.
-    b.at(on_y.message.expires);
+    b.at(on_y.record.expires);
     let on_y = got(&a, &b, y, one);
     refused(b.post(&on_y.proofs, vec![voiding(y, &on_y)]), "listens to that chain on another channel");
     // A service that declared nothing has nothing voided either.
     let hers = send_to(&a, &b.id, ALICE, b"alice declared nothing", 1);
     a.produce_to(a.checkpoint_after(a.head()));
     let hers = got(&a, &b, x, hers);
-    b.at(hers.message.expires);
+    b.at(hers.record.expires);
     refused(b.post(&hers.proofs, vec![voiding(x, &hers)]), "has declared no channel for that chain");
 
     // On the declared channel X, which follows the change of producers
@@ -588,8 +603,8 @@ fn a_message_is_voided_only_in_its_window_and_once(_chain: psibase::Chain) -> Re
     a.chain.start_block();
     a.chain.set_auto_block_start(true);
     a.produce_to(a.checkpoint_after(a.head()));
-    let expires = got(&a, &b, channel, 0).message.expires;
-    assert!((0..4).all(|seq| got(&a, &b, channel, seq).message.expires == expires));
+    let expires = got(&a, &b, channel, 0).record.expires;
+    assert!((0..4).all(|seq| got(&a, &b, channel, seq).record.expires == expires));
     // (A posted transaction ends its block, and the next block is a
     // second later. So at each instant below the transactions are pushed
     // into the one open block, whose time is exactly that instant.)
@@ -598,7 +613,7 @@ fn a_message_is_voided_only_in_its_window_and_once(_chain: psibase::Chain) -> Re
     let all: Vec<Receivable> = (0..4).map(|seq| receivable_with_checkpoint(&a, &b, channel, seq)).collect();
     let void_now = |seq: u64| b.post_in_block(&all[seq as usize].proofs, vec![voiding(channel, &all[seq as usize])]);
     let receive_now = |seq: u64| -> Result<bool, psibase::Error> {
-        let trace = b.post_in_block(&all[seq as usize].proofs, vec![receiving(channel, &all[seq as usize])]);
+        let trace = b.post_in_block(&all[seq as usize].proofs, vec![receiving(&a, channel, &all[seq as usize])]);
         let answered = answer_of(&trace, ECHO, "receive").and_then(|bytes| psio::from_pssz::<bool>(&bytes).ok());
         trace.ok()?;
         Ok(answered.unwrap())
@@ -678,67 +693,95 @@ fn the_sender_is_told_of_a_void(_chain: psibase::Chain) -> Result<(), psibase::E
 
     // A void needs the message proven, exactly as an accept does: a
     // message relay on A never sent is not voided.
-    b.at(lost.message.expires);
-    let never = Message { seq: 7, ..lost.message.clone() };
+    b.at(lost.record.expires);
+    let never = Record { seq: 7, ..lost.record.clone() };
     refused(b.post(&lost.proofs, vec![relay::Wrapper::pack_from(ALICE).void(a_on_b, lost.checkpoint.clone(), lost.events.clone(), never)]), "not among the leaves proven");
     refused(b.post(&[], vec![voiding(a_on_b, &lost)]), "carries no checkpoint claim");
     // Nothing voided was ever told.
-    assert!(relay::Wrapper::push_from(&b.chain, ALICE).notify(a_on_b, lost.message.clone()).get().unwrap_err().to_string().contains("no such message was voided on that channel"));
+    let notify = |seq: u64| relay::Wrapper::push_from(&b.chain, ALICE).notify(a_on_b, seq).get();
+    assert!(notify(seq).unwrap_err().to_string().contains("no such message was voided on that channel"));
 
-    // VOIDED, by anyone (alice): the notice is message 0 from B to A.
+    // VOIDED, by anyone (alice), and with no body: the notice is message
+    // 0 from B to A, a record from relay itself to the service that
+    // sent the voided message. Its body is rebuilt from the voided
+    // message's number and body hash.
     let told_at = b.now();
     b.post(&lost.proofs, vec![voiding(a_on_b, &lost)]).ok()?;
     b.produce_to(b.checkpoint_after(b.head()));
     let notice = got(&b, &a, b_on_a, 0);
-    let told = Voided { seq, payload: b"never accepted".to_vec() };
+    let told = Voided { seq, bodyHash: psibase::sha256(b"never accepted") };
+    assert_eq!(told.bodyHash, lost.record.bodyHash);
     assert_eq!(
-        notice.message,
-        Message { fromChain: b.id, toChain: a.id, seq: 0, fromService: relay::SERVICE, toService: ECHO, expires: told_at + 22 * DAY, payload: psio::to_pssz(&told) }
+        notice.record,
+        Record { fromChain: b.id, toChain: a.id, seq: 0, fromService: relay::SERVICE, toService: ECHO, expires: told_at + 22 * DAY, bodyHash: psibase::sha256(&told.body()) }
     );
-    // Accepted at home through the same receiving action.
-    a.post(&notice.proofs, vec![receiving(b_on_a, &notice)]).ok()?;
+    // Accepted at home through the same receiving action, with the body
+    // anyone rebuilds. Another body is not the notice's.
+    let wrong = Voided { seq: 0, bodyHash: told.bodyHash };
+    refused(a.post(&notice.proofs, vec![receiving_with(b_on_a, &notice, &wrong.body())]), "the body given is not the body of that message");
+    a.post(&notice.proofs, vec![receiving_with(b_on_a, &notice, &told.body())]).ok()?;
     let kept = received(&a);
     assert_eq!((kept.len(), kept[0].notice, kept[0].fromChain, kept[0].fromService), (1, true, b.id, relay::SERVICE));
-    assert_eq!(psio::from_pssz::<Voided>(&kept[0].payload).unwrap(), told);
+    assert_eq!(psio::from_pssz::<Voided>(&kept[0].body).unwrap(), told);
+    // The home service has the voided message's own body: it sent it.
+    assert_eq!(psibase::sha256(&body_of(&a, &b.id, seq)), told.bodyHash);
 
-    // TOLD AGAIN, by anyone, as often as asked: a new message each time,
-    // saying the same. Whoever asks brings the voided message; relay
-    // kept its hash, and sends nothing for bytes that do not have it.
-    let notify = |message: Message| relay::Wrapper::push_from(&b.chain, ALICE).notify(a_on_b, message).get();
-    assert!(notify(Message { payload: b"refund me more".to_vec(), ..lost.message.clone() }).unwrap_err().to_string().contains("that is not the message that was voided"));
-    assert!(notify(Message { fromService: ALICE, ..lost.message.clone() }).unwrap_err().to_string().contains("that is not the message that was voided"));
-    notify(lost.message.clone())?;
+    // TOLD AGAIN, by anyone, as often as asked: a new record each time,
+    // with the same body.
+    notify(seq)?;
     b.produce_to(b.checkpoint_after(b.head()));
     let again = got(&b, &a, b_on_a, 1);
-    assert_eq!((again.message.fromService, psio::from_pssz::<Voided>(&again.message.payload).unwrap()), (relay::SERVICE, told.clone()));
-    a.post(&again.proofs, vec![receiving(b_on_a, &again)]).ok()?;
+    assert_eq!((again.record.fromService, again.record.bodyHash), (relay::SERVICE, psibase::sha256(&told.body())));
+    a.post(&again.proofs, vec![receiving_with(b_on_a, &again, &told.body())]).ok()?;
     assert_eq!(received(&a).len(), 2, "relay delivers each notice; the service is the one that knows it has heard it before");
 
     // A NOTICE IS NEVER VOIDED, whatever the time.
-    notify(lost.message.clone())?;
+    notify(seq)?;
     b.produce_to(b.checkpoint_after(b.head()));
     let third = got(&b, &a, b_on_a, 2);
-    a.at(third.message.expires);
+    a.at(third.record.expires);
     let third = got(&b, &a, b_on_a, 2);
     refused(a.post(&third.proofs, vec![voiding(b_on_a, &third)]), "a notice is not voided");
     // A message that was not voided is not one that can be told of.
-    let other = got(&a, &b, a_on_b, 0).message;
-    assert!(notify(other).is_err());
+    assert!(notify(0).is_err());
+    Ok(())
+}
 
-    // A PAYLOAD OF THE MOST A SERVICE SENDS: its notice is 16 bytes
-    // longer, which only a notice may be, and is accepted at home.
-    assert!(crate::Wrapper::push_from(&a.chain, ALICE).send(b.id, ECHO, vec![5u8; 1025], 1).get().unwrap_err().to_string().contains("a payload is at most 1024 bytes"));
-    let full = send_to(&a, &b.id, ECHO, &[5u8; 1024], 1);
-    a.produce_to(a.checkpoint_after(a.head()));
-    let full = got(&a, &b, a_on_b, full);
-    b.at(full.message.expires.max(b.now() + 1));
-    let full = got(&a, &b, a_on_b, full.message.seq);
-    b.post(&full.proofs, vec![voiding(a_on_b, &full)]).ok()?;
-    b.produce_to(b.checkpoint_after(b.head()));
-    let notice = got(&b, &a, b_on_a, 3);
-    assert_eq!(notice.message.payload.len(), 1024 + 16);
-    a.post(&notice.proofs, vec![receiving(b_on_a, &notice)]).ok()?;
-    assert_eq!(psio::from_pssz::<Voided>(&received(&a).last().unwrap().payload).unwrap().payload, vec![5u8; 1024]);
+/// THE BODY IS THE RECEIVING SERVICE'S TO CHECK. Relay answers a record:
+/// that the sending service sent a message with this body hash. The
+/// body comes from whoever calls. rly-echo's `receive` requires that
+/// what it was handed has the record's hash, and refuses anything else;
+/// a body of any size passes through, since relay never holds it. A
+/// receiving action that does NOT check (`receiveUnchecked`, there to
+/// show it) takes whatever it is handed, with a true record beside it.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn the_body_is_checked_by_the_service_that_receives(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    let channel = heard(&b, &a);
+    let big = vec![7u8; 5000];
+    let seq = sent_and_provable(&a, &b, &big);
+    let other = sent_and_provable(&a, &b, b"pay alice 5");
+    let got_big = got(&a, &b, channel, seq);
+    assert_eq!(got_big.record.bodyHash, psibase::sha256(&big));
+    assert_eq!(psio::to_pssz(&got_big.record).len(), 129, "the record is the same size whatever the body");
+
+    // Another body, an empty one, the right one with a byte more.
+    for wrong in [b"pay mallory 5000".to_vec(), Vec::new(), [big.clone(), vec![0]].concat()] {
+        refused(b.post(&got_big.proofs, vec![receiving_with(channel, &got_big, &wrong)]), "the body given is not the body of that message");
+    }
+    assert_eq!(held(&b, channel, seq), (false, false), "a refused body undoes the accept: the message is as it was");
+    // The body the sending service gives.
+    assert_eq!(body_of(&a, &b.id, seq), big);
+    b.post(&got_big.proofs, vec![receiving(&a, channel, &got_big)]).ok()?;
+    assert_eq!(received(&b)[0].body, big);
+
+    // WITHOUT THE CHECK: a true record, and a body that is not its own,
+    // are taken together.
+    let got_other = got(&a, &b, channel, other);
+    let unchecked = crate::Wrapper::pack_from(ALICE).receiveUnchecked(channel, got_other.checkpoint.clone(), got_other.events.clone(), got_other.record.clone(), b"pay mallory 5000".to_vec());
+    b.post(&got_other.proofs, vec![unchecked]).ok()?;
+    assert_eq!(received(&b)[1].body, b"pay mallory 5000".to_vec(), "what a service that does not check is left holding");
+    assert_eq!(held(&b, channel, other), (true, false), "and the true message is spent");
     Ok(())
 }
 
@@ -746,8 +789,8 @@ fn the_sender_is_told_of_a_void(_chain: psibase::Chain) -> Result<(), psibase::E
 /// checkpoint, an accept under the held checkpoint and a void: relay's
 /// rows are the channel (hashes of consensus), the checkpoint's range
 /// root from the CLAIM, a record a message of (channel, number, expiry),
-/// the void's (the message's hash) and the channel a service listens
-/// on. NO BYTE OF ANY PROOF: no header, no signature, no
+/// the void's (who sent the message, its body hash) and the channel a
+/// service listens on. No body of any message, either. NO BYTE OF ANY PROOF: no header, no signature, no
 /// hash of a path, no consensus.
 #[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn state_holds_claims_and_no_proof(_chain: psibase::Chain) -> Result<(), psibase::Error> {
@@ -760,11 +803,11 @@ fn state_holds_claims_and_no_proof(_chain: psibase::Chain) -> Result<(), psibase
     let lost = send(&a, &b.id, b"voided");
     a.produce_to(a.checkpoint_after(a.head()));
     let first = got(&a, &b, channel, 0);
-    b.post(&first.proofs, vec![receiving(channel, &first)]).ok()?;
+    b.post(&first.proofs, vec![receiving(&a, channel, &first)]).ok()?;
     let second = got(&a, &b, channel, 1);
-    b.post(&second.proofs, vec![receiving(channel, &second)]).ok()?;
+    b.post(&second.proofs, vec![receiving(&a, channel, &second)]).ok()?;
     let third = got(&a, &b, channel, lost);
-    b.at(third.message.expires);
+    b.at(third.record.expires);
     b.post(&third.proofs, vec![voiding(channel, &third)]).ok()?;
 
     // EVERY ROW, as it is.
@@ -778,14 +821,19 @@ fn state_holds_claims_and_no_proof(_chain: psibase::Chain) -> Result<(), psibase
     let claimed = first.checkpoint.clone().expect("the first accept carried the checkpoint");
     assert_eq!(channels.len(), 1);
     assert_eq!((channels[0].chain, channels[0].start, channels[0].consensus), (a.id, descent_claim.consensus, claimed.toConsensus));
-    assert_eq!(checkpoints.len(), 1);
-    assert_eq!((checkpoints[0].channel, checkpoints[0].checkpoint, checkpoints[0].rangeRoot), (channel, claimed.checkpoint, claimed.rangeRoot));
-    let expiry = first.message.expires;
+    // Each checkpoint kept is one a transaction claimed, with the
+    // claim's range root.
+    let claims: Vec<&CheckpointClaim> = [&first, &second, &third].into_iter().filter_map(|got| got.checkpoint.as_ref()).collect();
+    assert!(!checkpoints.is_empty() && checkpoints.len() == claims.len());
+    for row in &checkpoints {
+        assert!(claims.iter().any(|claim| (row.channel, row.checkpoint, row.rangeRoot) == (channel, claim.checkpoint, claim.rangeRoot)));
+    }
+    let expiry = first.record.expires;
     assert_eq!(
         processed,
-        vec![Processed { channel, seq: 0, expires: expiry }, Processed { channel, seq: 1, expires: second.message.expires }, Processed { channel, seq: lost, expires: third.message.expires }]
+        vec![Processed { channel, seq: 0, expires: expiry }, Processed { channel, seq: 1, expires: second.record.expires }, Processed { channel, seq: lost, expires: third.record.expires }]
     );
-    assert_eq!(voided, vec![VoidedRow { channel, seq: lost, hash: psibase::sha256(&psio::to_pssz(&third.message)) }]);
+    assert_eq!(voided, vec![VoidedRow { channel, seq: lost, fromService: ECHO, bodyHash: psibase::sha256(b"voided") }]);
     assert_eq!(listens, vec![Listen { service: ECHO, chain: a.id, channel }]);
     // (What relay sent: the count of its notices to A.)
     assert_eq!(sent.len(), 1);
@@ -823,7 +871,7 @@ fn state_holds_claims_and_no_proof(_chain: psibase::Chain) -> Result<(), psibase
     for change in &descent_proof.changes {
         assert!(!within(&change.started) && !within(&change.ended));
     }
-    // Nor the messages: what was accepted is not kept.
+    // Nor a byte of any message's body: relay was never given one.
     assert!(!within(b"accepted") && !within(b"voided"));
     Ok(())
 }
@@ -859,35 +907,35 @@ fn a_record_under_one_channel_touches_no_other(_chain: psibase::Chain) -> Result
 
     // Accepted on Y by the service that listens there.
     let on_y = got(&a, &b, y, hers);
-    b.post(&on_y.proofs, vec![relay::Wrapper::pack_from(ALICE).accept(y, on_y.checkpoint.clone(), on_y.events.clone(), on_y.message.clone())]).ok()?;
+    b.post(&on_y.proofs, vec![relay::Wrapper::pack_from(ALICE).accept(y, on_y.checkpoint.clone(), on_y.events.clone(), on_y.record.clone())]).ok()?;
     assert_eq!((held(&b, y, hers), held(&b, x, hers)), ((true, false), (false, false)), "the record is under Y, and only there");
 
     // "ALREADY PROCESSED" IS NOT THE ANSWER TO A FAILED CHECK. The record
     // for that number is held (under Y). An accept of it that fails a
     // check fails; it does not answer "nothing":
-    let accept = |caller: AccountNumber, channel: ChannelId, got: &Receivable, message: Message| relay::Wrapper::pack_from(caller).accept(channel, got.checkpoint.clone(), got.events.clone(), message);
+    let accept = |caller: AccountNumber, channel: ChannelId, got: &Receivable, message: Record| relay::Wrapper::pack_from(caller).accept(channel, got.checkpoint.clone(), got.events.clone(), message);
     let on_y = got(&a, &b, y, hers);
     // by another caller;
     let bob = account!("bob");
     b.new_account(bob).unwrap();
-    refused(b.post(&on_y.proofs, vec![accept(bob, y, &on_y, on_y.message.clone())]), "only the service a message is for accepts it");
+    refused(b.post(&on_y.proofs, vec![accept(bob, y, &on_y, on_y.record.clone())]), "only the service a message is for accepts it");
     // without its proof;
-    refused(b.post(&[], vec![accept(ALICE, y, &on_y, on_y.message.clone())]), "carries no events claim");
+    refused(b.post(&[], vec![accept(ALICE, y, &on_y, on_y.record.clone())]), "carries no events claim");
     // with other bytes;
-    refused(b.post(&on_y.proofs, vec![accept(ALICE, y, &on_y, Message { payload: b"forged".to_vec(), ..on_y.message.clone() })]), "not among the leaves proven");
+    refused(b.post(&on_y.proofs, vec![accept(ALICE, y, &on_y, Record { bodyHash: psibase::sha256(b"forged"), ..on_y.record.clone() })]), "not among the leaves proven");
     // on another channel than its own.
     let on_x = got(&a, &b, x, hers);
-    refused(b.post(&on_x.proofs, vec![accept(ALICE, x, &on_x, on_x.message.clone())]), "listens to that chain on another channel");
+    refused(b.post(&on_x.proofs, vec![accept(ALICE, x, &on_x, on_x.record.clone())]), "listens to that chain on another channel");
     // With every check passed, it is the answer.
-    let trace = b.post(&on_y.proofs, vec![accept(ALICE, y, &on_y, on_y.message.clone())]);
-    assert_eq!(psio::from_pssz::<Option<Message>>(&answer_of(&trace, relay::SERVICE, "accept").unwrap()).unwrap(), None);
+    let trace = b.post(&on_y.proofs, vec![accept(ALICE, y, &on_y, on_y.record.clone())]);
+    assert_eq!(psio::from_pssz::<Option<Record>>(&answer_of(&trace, relay::SERVICE, "accept").unwrap()).unwrap(), None);
     trace.ok()?;
 
     // rly-echo's messages, on X: accepted, and voided, as if Y were not
     // there.
     assert!(receive(&a, &b, x, echos)?);
     let never = got(&a, &b, x, lost);
-    b.at(never.message.expires);
+    b.at(never.record.expires);
     b.post(&never.proofs, vec![voiding(x, &never)]).ok()?;
     assert_eq!((held(&b, x, echos), held(&b, x, lost)), ((true, false), (true, true)));
     assert_eq!((held(&b, y, echos), held(&b, y, lost)), ((false, false), (false, false)));
@@ -922,7 +970,7 @@ fn a_channel_is_brought_current_by_a_checkpoint_alone(_chain: psibase::Chain) ->
     // The message, with its events claim alone.
     let ready = got(&a, &b, channel, seq);
     assert!(ready.checkpoint.is_none() && ready.proofs.len() == 1);
-    b.post(&ready.proofs, vec![receiving(channel, &ready)]).ok()?;
+    b.post(&ready.proofs, vec![receiving(&a, channel, &ready)]).ok()?;
     assert_eq!(received(&b).len(), 1);
     Ok(())
 }
@@ -939,8 +987,8 @@ fn the_cost_of_an_accept(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let count = 32u64;
     a.chain.set_auto_block_start(false);
     a.chain.start_block();
-    for _ in 0..count {
-        send_to(&a, &b.id, ECHO, &[7u8; 64], 1);
+    for seq in 0..count {
+        send_to(&a, &b.id, ECHO, &[seq as u8; 64], 1);
     }
     a.chain.start_block();
     a.chain.set_auto_block_start(true);
@@ -951,7 +999,7 @@ fn the_cost_of_an_accept(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let mut sizes = Vec::new();
     for seq in 0..count {
         let got = got(&a, &b, channel, seq);
-        let trace = b.post(&got.proofs, vec![receiving(channel, &got)]);
+        let trace = b.post(&got.proofs, vec![receiving(&a, channel, &got)]);
         fn accept_in(action: &ActionTrace) -> Option<&ActionTrace> {
             if action.action.service == relay::SERVICE && action.action.method == MethodNumber::from("accept") {
                 return Some(action);
@@ -1095,8 +1143,8 @@ fn a_proof_is_beside_the_transaction_not_in_it(_chain: psibase::Chain) -> Result
     let (a, b) = two_chains();
     let channel = heard(&b, &a);
     let seq = sent_and_provable(&a, &b, b"claims only");
-    let Receivable { proofs, message, .. } = got(&a, &b, channel, seq);
-    let actions = vec![receiving_of(channel, &proofs, &message)];
+    let Receivable { proofs, record, .. } = got(&a, &b, channel, seq);
+    let actions = vec![receiving_of(&a, channel, &proofs, &record)];
 
     // Without its proofs: one claim proof for each claim is required.
     let mut trx = Transaction { tapos: Default::default(), actions: actions.clone(), claims: proofs.iter().map(|(claim, _)| claim.to_claim()).collect() };
@@ -1129,7 +1177,7 @@ fn a_proof_is_beside_the_transaction_not_in_it(_chain: psibase::Chain) -> Result
     }
     // What it does hold: the message, and the claims, which are an
     // action's arguments.
-    assert!(within(&psio::to_pssz(&message)));
+    assert!(within(&psio::to_pssz(&record)));
     let RelayClaim::Checkpoint(claim) = &proofs[0].0 else { panic!() };
     assert!(within(&claim.rangeRoot));
     Ok(())
@@ -1165,20 +1213,20 @@ fn a_proof_counts_as_checked_by_the_code_that_checked_it(_chain: psibase::Chain)
     // The same block: the proof was checked by the code as it was when
     // the block began.
     let one = got(&a, &b, channel, first);
-    b.post_in_block(&one.proofs, vec![receiving(channel, &one)]).ok()?;
+    b.post_in_block(&one.proofs, vec![receiving(&a, channel, &one)]).ok()?;
     b.chain.start_block();
     b.chain.set_auto_block_start(true);
     assert_eq!(received(&b).len(), 1);
 
     // A later block: this chain's verify-k1 is other code.
     let two = got(&a, &b, channel, second);
-    let (proofs, actions) = (two.proofs.clone(), vec![receiving(channel, &two)]);
+    let (proofs, actions) = (two.proofs.clone(), vec![receiving(&a, channel, &two)]);
     // The proof itself would pass: the verify service now says yes to
     // anything. What refuses it is relay: this chain's verify-k1 is not
     // the code the sending chain's consensus names.
     refused(b.post(&proofs, actions), "does not have the verify service verify-k1 with the code that chain's consensus names");
     // And with a signature that is no signature at all.
-    let (mut proofs, actions) = (two.proofs.clone(), vec![receiving(channel, &two)]);
+    let (mut proofs, actions) = (two.proofs.clone(), vec![receiving(&a, channel, &two)]);
     if let RelayProof::Checkpoint(proof) = &mut proofs[0].1 {
         proof.confirm.commits[0].signature = vec![0; 64];
     }
@@ -1189,7 +1237,7 @@ fn a_proof_counts_as_checked_by_the_code_that_checked_it(_chain: psibase::Chain)
     // chain's verify-k1 now accepts anything, so a claim that names it
     // passes the node's check whatever its bytes and its proof are.
     // Relay looks for its claim under verify-rly, and does not find it.
-    let (proofs, actions) = (two.proofs.clone(), vec![receiving(channel, &two)]);
+    let (proofs, actions) = (two.proofs.clone(), vec![receiving(&a, channel, &two)]);
     let under_another = |claim: &RelayClaim| Claim { service: verify_k1, rawData: claim.to_claim().rawData };
     refused(b.post_raw(vec![under_another(&proofs[0].0), under_another(&proofs[1].0)], vec![vec![1], vec![2]], actions), "carries no checkpoint claim that is the one given");
     Ok(())

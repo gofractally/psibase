@@ -14,6 +14,7 @@ services = ["rly-echo"]
 
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
+HttpServer = "0.29.0"
 Merkle = "0.29.0"
 Relay = "0.29.0"
 Transact = "0.29.0"

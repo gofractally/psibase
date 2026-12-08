@@ -654,8 +654,8 @@ pub mod service {
     /// from. Its body, which relay does not hold and anyone rebuilds, is
     /// the pssz of `Voided { seq, bodyHash }`: the voided message's
     /// number among those from that chain to this one, and its body
-    /// hash; the notice's own `bodyHash` is the SHA-256 of those 40
-    /// bytes. The chain that voided is the notice's `fromChain`. It is
+    /// hash (40 bytes, no size before them); the notice's own `bodyHash`
+    /// is the SHA-256 of them. The chain that voided is the notice's `fromChain`. It is
     /// accepted like any message, and is never voided itself.
     ///
     /// The same void can be told more than once: THE SERVICE THAT IS

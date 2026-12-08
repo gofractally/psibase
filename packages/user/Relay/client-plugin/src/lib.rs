@@ -84,12 +84,13 @@ struct Fetched {
     channel_id: relay_core::ChannelId,
     checkpoint: Option<relay_core::CheckpointClaim>,
     events: relay_core::EventsClaim,
-    message: relay_core::Message,
+    message: relay_core::Record,
     evidence: Vec<host::Evidence>,
 }
 
 impl Fetched {
-    /// The packed arguments of `receive`, and of `relay.void`.
+    /// The packed arguments of `relay.void`: the channel, the claims and
+    /// the record. (A `receive` takes the same four and then the body.)
     fn args(&self) -> Vec<u8> {
         psio::to_pssz(&(self.channel_id, self.checkpoint.clone(), self.events.clone(), self.message.clone()))
     }
@@ -184,7 +185,7 @@ async fn carried_here(from: &str, here: &str, seq: u64) -> Result<Carried> {
     let Some(message) = &proven.message else {
         return Ok(Carried { state: state::WAITING.to_string(), ready_at_block: proven.checkpoint, ..Carried::default() });
     };
-    let told = |state: &str, block: u32| Carried { state: state.to_string(), ready_at_block: block, from_service: message.fromService.to_string(), payload: message.payload.clone(), expires: message.expires };
+    let told = |state: &str, block: u32| Carried { state: state.to_string(), ready_at_block: block, from_service: message.fromService.to_string(), body_hash: message.bodyHash.to_vec(), expires: message.expires };
     Ok(match by_the_clock(message.expires).await? {
         state::READY if !proven.ready() => told(state::WAITING, proven.checkpoint),
         state => told(state, 0),
@@ -222,8 +223,7 @@ impl ApiHandler for Relay {
             channel,
             checkpoint: fetched.checkpoint.as_ref().map(|claim| psio::to_pssz(claim)),
             events: psio::to_pssz(&fetched.events),
-            message: psio::to_pssz(&fetched.message),
-            args: fetched.args(),
+            record: psio::to_pssz(&fetched.message),
         })
     }
 
@@ -256,7 +256,7 @@ impl ApiHandler for Relay {
         if query::processed(&channel, seq).await?.1 {
             let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
             let mut tx = host::transaction();
-            tx.add("notify", psio::to_pssz(&(channel_id, message)));
+            tx.add("notify", psio::to_pssz(&(channel_id, seq)));
             return tx.submit().await.map(|_| ());
         }
         Err(Error::new("that message was not voided here"))

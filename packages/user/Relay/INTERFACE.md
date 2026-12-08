@@ -6,191 +6,143 @@ this package differs from it, the difference is listed under
 [Differences from relay.md](#differences-from-relaymd).
 
 `relay` carries a message from a service on one chain to a service on
-another. On the sending chain a service calls `relay.send`. On the
-receiving chain `relay` accepts the message on a proof, records the
-delivery once, and puts the message in an inbox, from which the service
-the message names takes it. `relay` calls no service.
+another, AND NEVER SEES THE MESSAGE. A sending service gives it the hash
+of a body; `relay` asserts, in one merkle event, that this service sent a
+message with that body hash to that service, to live until a stated
+time. On the receiving chain the service the message is for calls
+`relay.accept` in the transaction that carries the proof, is handed the
+body by whoever calls it, and checks the body against the hash. `relay`
+calls no service, keeps no message, and nobody waits on anybody: there is
+no order, no inbox and no limit. A message that expires unaccepted is
+voided, once, and its sender is told.
 
 ## Types
 
+| | |
+|---|---|
+| `ChainId` | 32 bytes: the id of a chain's first block |
+| `ChannelId` | 32 bytes: `sha256(pssz((chainId, the consensusState registered with)))`. One registration of a chain on this chain |
+| `Record` | `{ fromChain, toChain, seq: u64, fromService, toService, expires: i64, bodyHash }`: what relay asserts of one message. 129 bytes for every message today (one byte that says how many bytes of members follow, then 128). NOT SETTLED: whether a record also names the channels it counts on is open, and the type is closed only after that decision; `relay-core`'s test pins the bytes as current |
+| `Voided` | `{ seq: u64, bodyHash }`: the body of a void's notice. A closed type: its pssz is exactly 40 bytes, the number least significant byte first, then the hash, with no size before them |
+| What is hashed | A record's leaf, and anything else said to be a hash of a record, is over its pssz bytes INCLUDING the first byte (0x80). A notice's `bodyHash` is over the 40 bytes of its `Voided` |
+
 ```rust
-// relay_core (packages/user/Relay/core), re-exported by the `relay` crate.
-pub type ChainId   = psibase::Checksum256;  // [u8; 32]: the id of the chain's first block
-pub type ChannelId = psibase::Checksum256;  // sha256(pssz((chain, consensusState registered with)))
+relay::Wrapper::call().send(...)      // Rust: the crate `relay` (packages/user/Relay/service)
+relay_core::{Record, Voided, CheckpointClaim, EventsClaim, VOID_WINDOW, MAX_DAYS}
 ```
 
-```cpp
-struct ChainId   { psibase::Checksum256 value; };   // PSIO_REFLECT(ChainId, transparent(), value)
-using  ChannelId = psibase::Checksum256;
-```
+## The times
 
-Both are 32 bytes on the wire, with no header.
-
-**A chain's own id** is the id of its first block. The node keeps it in
-the status row. A service gets it by calling `relay.chainId()`, or reads
-it itself: `StatusRow.chainId` in the native database
-(`kv_get::<StatusRow, _>(&KvHandle::new(DbId::Native, &[], KvMode::Read), &status_key())`).
-
-**Another chain's id** is not something a service can look up from a
-name: it is given by whoever asks for a transfer, and checked against the
-channels `relay` holds (`relay.endorsed(chain)`, `relay.channel(id)`). A
-page gets it from the other chain's node: `relay+1`'s query `chainId`.
+| | | |
+|---|---|---|
+| A message's life | 1 to 22 days, asked at `send` | `expires` = the SENDING chain's block time at `send` + the days, written in the record |
+| The void window, W | 7 days (`VOID_WINDOW`), a constant of relay | From `expires`, a message that was not accepted can be voided for this long |
+| The clock margin | 1 day (`CLOCK_MARGIN`) | How much longer again the sending chain keeps the proof: the two chains' clocks are not one clock |
+| What the sending chain keeps | The proof, for the days + 7 + 1 | So days + 8 is at most 30, which is the most the merkle service keeps a proof: hence 22. W must also stay inside what nodes keep of block commits by default (`confirm-retention`, 30 days) |
+| THE CLOCK THAT DECIDES | The RECEIVING chain's block time, for both | accept: `now < expires`. void: `expires <= now < expires + W`. Neither, and the record droppable: `now >= expires + W` |
 
 ## Sending
 
 ```rust
-// Rust: relay::Wrapper::call().send(to_chain, to_service, payload, days)
-fn send(toChain: ChainId, toService: AccountNumber, payload: Vec<u8>, days: u16) -> u64
-```
-
-```cpp
-// service `relay`, method `send`
-uint64_t send(ChainId toChain, psibase::AccountNumber toService, std::vector<char> payload, uint16_t days);
+fn send(toChain: ChainId, toService: AccountNumber, bodyHash: Checksum256, days: u16) -> u64
 ```
 
 | | |
 |---|---|
-| `toChain` | The chain the message is for. It is refused on any other |
-| `toService` | The service that takes the message there |
-| `payload` | At most 1024 bytes. `relay` does not read it |
-| `days` | How long the sending chain keeps the proof, 1 to 30 |
-| Returns | `seq`: the message's number among those from this chain to `toChain`, from 0 |
-| `fromService` | Is the caller of `send`, set by `relay`. A caller cannot name another |
-
-**Sending needs no channel and no registration.** It needs the chain id
-and keeps one counter per chain id. A message is tied to a channel only
-where a receiving chain proves it on one. So for a service that both sends
-and receives, the choice of channel matters where it receives (inside
-its own receiving action) and where it decides what a chain id means to it (which
-vault): not in `send`.
+| Who may call | Any service. `fromService` in the record is the caller, set by relay |
+| `bodyHash` | The SHA-256 of the message's body. The body is NOT given: there is no limit on its size, and nothing of it is in the merkle index |
+| The answer | The message's number among those from this chain to `toChain`, from 0 |
+| THE BODY IS THE SENDING SERVICE'S TO KEEP | A carrier needs it to have the message received. The convention: the sending service's own query answers `relayBody(toChain: hex, seq: decimal text) -> hex or null`, to anyone. A service that does not serve a body has sent a message that cannot be received: it expires, is voided, and the service is told |
+| What may come back | A notice that the message was voided ([The notice](#the-notice)). A sending service therefore also RECEIVES (below), and declares its channel for the other chain |
+| Needs | No channel and no registration |
 
 ## Receiving
 
-`relay` calls no service. A message proven on this chain is put in an
-INBOX, and the service it is for takes it, in an action of its own:
+A receiving service has ONE action of ONE shape, so that any carrier can
+call any service (`test-service/echo` is the example):
 
 ```rust
-// Rust: relay::Wrapper::call().take(channel, seq)
-fn take(channel: ChannelId, seq: u64) -> Option<Received>
-
-pub struct Received {           // relay::Received
-    pub fromChain: ChainId,     // the channel's chain
-    pub fromService: AccountNumber,
-    pub payload: Vec<u8>,       // the bytes as sent
-}
+fn receive(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record, body: Vec<u8>)
 ```
 
-```cpp
-// service `relay`, method `take`
-struct Received { ChainId fromChain; psibase::AccountNumber fromService; std::vector<char> payload; };
-std::optional<Received> take(ChannelId channel, uint64_t seq);
+and in it, in this order:
+
+```rust
+let Some(record) = relay::Wrapper::call().accept(channel, checkpoint, events, record) else { return /* processed already */ };
+check(sha256(&body) == record.bodyHash);     // THE SERVICE'S OWN CHECK
+// ... act on the body ...
+```
+
+```rust
+fn accept(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record) -> Option<Record>
+fn listen(fromChain: ChainId, channel: ChannelId)
+fn listening(service: AccountNumber, fromChain: ChainId) -> Option<ChannelId>
 ```
 
 | | |
 |---|---|
-| Who gets a message | The service it is for, and no other: `relay` looks it up under (channel, THE CALLER, `seq`). Any other caller is answered nothing |
-| Once | The message is returned and its inbox row removed. It stays marked delivered: its proof cannot put it back |
-| Nothing (`None`) | It has not been delivered on that channel, it was taken already, or it is not for the caller |
-| If the caller's action fails after `take` | Its whole transaction fails, and the message is in the inbox as before. The proof need not be posted again. A receiver cannot lose a message, and a receiver that always fails holds back nobody else's |
-| A channel is part of who a message is from | An inbox row is keyed by its channel. A message delivered on channel X is never returned by `take(Y, seq)`: there is no row under Y |
-| Deliver and take in one transaction | `relay.checkpoint` (if needed), `relay.deliver`, then the receiving service's action, the proofs as claims. If the service's action fails, the delivery is undone with it and is made again |
+| `listen` | A service declares, for itself, the ONE channel it hears a chain on. A message of that chain for it is accepted, and voided, on that channel and no other. The same channel again does nothing and is not an error; another channel for a chain already declared is refused (it cannot be changed yet). A service that has declared none receives nothing and has nothing voided |
+| `accept` answers the record | When the caller is `record.toService`; `channel` is the caller's declared channel; the claims' digests are claims of the transaction for `verify-rly`; the record's leaf, computed by relay, is among the events claim's leaves; this chain's block time is before `record.expires`; and no record is held for it |
+| `accept` answers nothing | ONLY when every check above passed and a record is held for this message under this channel: it was accepted or voided before. Not a failure, and nothing changes: a transaction that receives and then does more goes through when somebody received a block earlier |
+| `accept` fails | A wrong caller, a wrong channel, a claim missing or not the transaction's, a record not proven, an expired message. Never answered as "nothing" |
+| THE BODY CHECK IS THE SERVICE'S | relay answers a record: that the sending service sent a message with this body hash. The body came from the caller. A service that does not require `sha256(body) == record.bodyHash` acts on whatever it was handed, with a true record beside it, and the true message is spent (`the_body_is_checked_by_the_service_that_receives` shows it) |
+| If the service fails after `accept` | Its transaction is undone: the message is not processed, and the same proof is accepted later. Nobody else's message is touched. A service that ALWAYS fails for a message never receives it: it expires and is voided. So a receiving service that always fails turns every transfer to it into a void |
+| `checkpoint` | The claim of the checkpoint the events claim stands under. Left out when relay already holds that checkpoint's range root on the channel (an earlier accept, void or `checkpoint` under it left it) |
+| Notices | Come through the same `receive`: a record whose `fromService` is `relay`. See below |
 
-**What a receiving service's action looks like.** For example
-`receive(channel, seq) -> bool`, callable by ANYONE, any number of times:
+## A message that expires: void, and the notice
 
 ```rust
-#[action]
-fn receive(channel: ChannelId, seq: u64) -> bool {
-    let Some(message) = relay::Wrapper::call().take(channel, seq) else { return false };
-    // 1. `channel` is the one channel this service accepts for message.fromChain;
-    // 2. message.fromService is one it accepts;
-    // 3. message.payload validates as its own type.
-    // Refuse by failing: the message then stays in the inbox.
-    true
-}
+fn void(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record)
+fn notify(channel: ChannelId, seq: u64)
 ```
 
-**A receiving service accepts messages from a chain on exactly one channel
-of it.** A delivery is recorded per channel, so a message proven on two
-channels of one chain id is in the inbox once for each.
-
-| The receiver must | Why |
+| | |
 |---|---|
-| Decide from `channel` and `fromService`, and from nothing its caller says | Anyone can call its action. What it does must depend only on what `take` returned |
-| Validate `payload` as its own type before reading it | It comes from another chain |
+| `void` | Anyone may call; it is not the receiving service's to refuse; it needs no body. The record is checked against its proof EXACTLY as `accept` checks it, on the declared channel of `record.toService`: a void is made only of a message the other chain's relay really sent. Allowed only when `expires <= now < expires + W`. Refused if a record is held (accepted, or voided already). A notice is never voided |
+| What it does | Records the message as processed, keeps for good that it was voided (who sent it, its body hash), and sends the notice |
+| After the window | The message is neither accepted nor voided, for good. A sender with no account on the receiving chain cannot void for itself: anyone who has one there may |
 
-**An inbox has a limit.** At most 256 messages wait for one service on one
-channel, or the number that service set for itself with
-`relay.setInboxLimit(limit)` (its own to call; zero: nothing is delivered
-for it). A message for a service whose inbox on that channel is full is
-left out of the delivery: not marked, not kept; the same proof delivers it
-later, once the service has taken something. Nobody else's message waits
-for it, and another channel's inbox for the same service is its own count.
+### The notice
 
-So A SERVICE THAT LEAVES ROWS IT WILL NEVER TAKE BLOCKS ITSELF. A
-receiver must be able to take every row, including one it has no use for:
-a message from a service it does not accept, or bytes it cannot read. Take
-it and drop it (return without failing): that is the service's choice
-inside its own action. An action that FAILS on such a message leaves it in
-the inbox for good. A service's inbox is its own to empty and its own to
-pay for: `relay` has no way to discard for it.
+| | |
+|---|---|
+| What it is | An ordinary message from `relay` on the voiding chain to the service that sent the voided message, on the chain it was sent from. It lives 22 days |
+| How it is told from a transfer | `record.fromService == relay`. That member is set by the sending chain's relay from its caller, never by the caller, and relay sends in its own name only for a notice: NO SERVICE CAN SEND A MESSAGE THAT READS AS A NOTICE |
+| Its body | The pssz of `Voided { seq, bodyHash }`: the voided message's number (from the home chain to the voiding chain) and its body hash; 40 bytes. relay keeps no body: ANYONE REBUILDS IT (`Voided::body()`), and the service that is told is handed it like any body and checks it against the notice's `bodyHash`. The voiding chain is the notice's `fromChain` |
+| What the home service does | Receives it through its `receive`, finds what it sent under (that chain, `seq`) with that body hash, and undoes it. IT REFUNDS ONLY ON A PROVEN NOTICE, never on its own clock: the receiving chain's clock is the one that decided |
+| A notice that expired uncarried | `notify(channel, seq)` on the voiding chain sends it again, any number of times. So THE HOME SERVICE KEEPS ITS OWN RECORD of what it has undone: relay delivers each notice |
 
-## Calls a service can make
+## What relay keeps
 
-| Action | Returns | |
-|---|---|---|
-| `chainId()` | `ChainId` | This chain's id |
-| `endorsed(chain: ChainId)` | `Option<ChannelId>` | The channel this chain's producers endorsed for that chain id, if any |
-| `channel(id: ChannelId)` | `Option<Channel>` | The channel, if there is one |
+NO BYTE OF ANY PROOF, AND NO BYTE OF ANY BODY, IS EVER WRITTEN TO STATE
+(`state_holds_claims_and_no_proof` reads every row and asserts it). What
+is kept comes from claims and from records.
 
-```rust
-pub struct Channel {            // relay::tables::Channel
-    pub channel: ChannelId,
-    pub chain: ChainId,
-    pub start: Checksum256,     // the consensusState the channel was registered with
-    pub name: String,
-    pub consensus: Checksum256, // the consensusState now held
-    pub changes: u32,           // changes of producers followed since `start`
-    pub endorsed: bool,
-    pub anyOneProducer: bool,   // the sending chain is crash-tolerant (CFT): any ONE of its producers can forge
-    pub descentProven: bool,    // the producers were proven to descend from the chain id
-    pub verifiers: Vec<Verifier>,   // { service: AccountNumber, codeHash: Checksum256 }
-}
-```
+| Table | Key | Value | Dropped |
+|---|---|---|---|
+| Channels | channel | The chain, the consensus it was registered with and the consensus now held (hashes), the count of changes followed, the verify services its producers' keys name | Never |
+| Sent | chain | The next number for it | Never |
+| Checkpoints | channel, checkpoint block | The range root, FROM THE CLAIM, and when to drop it | 30 days after it was saved (as long as a message under it can be accepted or voided); two are dropped for each one saved |
+| Processed | channel, seq; index (expires, channel, seq) | The expiry, nothing else | Once `expires + W` has passed; two are dropped for each one written, oldest expiry first |
+| Voided | channel, seq | Who sent the message, its body hash: 40 bytes each way | Never: `notify` needs it. One a voided message |
+| Listen | service, chain | The channel | Never |
 
-A service cannot read `relay`'s tables directly (a service reads only its
-own account's rows): it uses the actions above.
-
-**Endorsement.** This chain's producers endorse at most one channel per
-chain id, once: a second `endorse` for the same chain id is refused, and
-there is no withdrawal. So `endorsed(chain)` goes from none to one channel
-and never changes after. A channel with `anyOneProducer` is never
-endorsed.
+| Cost | |
+|---|---|
+| A processed record | Two rows (the record and its index entry): 512 billed bytes a message, until `expires + W`, refunded to whoever's transaction drops it |
+| An accept, measured | The first under a checkpoint stores 1,316 bytes and a later one 804, of which 292 are rly-echo's own row; the `accept` action took 85 to 115 microseconds in the tester (`the_cost_of_an_accept`) |
+| The record on the sending chain | 129 bytes in the merkle index whatever the body: against 110 bytes and the payload before (so 1,134 for a full payload). The body is the sending service's own row |
 
 ## Actions for carriers and people
 
 | Action | Who | |
 |---|---|---|
-| `register(chainId, name, claim: DescentClaim) -> ChannelId` | Anyone | Adds a channel. `claim`: that the chain `chainId` has the consensus `claim.consensus` in force after `claim.changes` changes of producers since its first block. The transaction carries the claim's digest. `relay` keeps no address of the other chain: where its nodes are is each user's own to know |
-| `endorse(channel)` | This chain's producers (`producers+3`) | Marks the channel services use by default for its chain id. Once per chain id |
-| `checkpoint(channel, claim: CheckpointClaim)` | Anyone | `claim`: the checkpoint of the channel's chain, its range root, and the consensus it starts from and ends at. The transaction carries the claim's digest. Saves the range root, and takes `toConsensus` and the count of changes as held. One already held is skipped |
-| `deliver(channel, claim: EventsClaim, messages) -> Vec<u8>` | Anyone | `claim`: the leaves of one block under the range root held for the checkpoint `claim.checkpoint`. The transaction carries the claim's digest. `messages`: each `{ key, message }`, the event's key and bytes on the sending chain. Marks each message delivered and puts it in the inbox of the service it is for. Calls no service. One already delivered is skipped. Any number at any time: there is no order and no window. Returns, for each message in the order given, what became of it: 0 delivered now, 1 already delivered, 2 left out because the inbox of its service on the channel is full (`relay::outcome`). A carrier is not done with a message that was left out |
-| `setInboxLimit(n)` | A service, for itself | The most messages that wait for it on one channel. Zero: nothing is delivered for it |
-
-### What relay keeps of deliveries
-
-| Table | Key | Value | |
-|---|---|---|---|
-| Delivered | channel, `seq` ÷ 4,096 | 512 bytes: a bit a message | A bit is set when the message is proven here, and never cleared. A row is made when the first of its 4,096 numbers is delivered. One bit a message, for good |
-| Inbox | channel, receiving service, `seq` | The sending service and the payload | One row a message delivered and not yet taken |
-| Waiting | channel, receiving service | How many rows of the inbox | Read and rewritten by each delivery and each take: with the limit's row, two more rows read and one more written a delivery |
-| InboxLimit | service | The limit it set | Only for a service that set one |
-
-| Who pays | |
-|---|---|
-| The inbox row | Whoever delivers writes it: its key (48 bytes) and the sending service and payload: 16 bytes and the payload, at most 1,040. Whoever takes frees it |
-| The delivery bit | Whoever delivers rewrites the 512-byte row; the first delivery of each 4,096 numbers makes it |
-| Filling a service's inbox with real messages | Costs, on the sending chain, a transaction that calls `relay.send` for each message, and on this chain the write of each row. It delays and blocks nobody else's message. The rows are that service's own to empty |
+| `register(chainId, name, claim: DescentClaim) -> ChannelId` | Anyone | Adds a channel. `claim`: that the chain `chainId` has the consensus `claim.consensus` in force after `claim.changes` changes of producers since its first block. The transaction carries the claim's digest |
+| `checkpoint(channel, claim: CheckpointClaim)` | Anyone | Takes a checkpoint with no message: how a channel's held consensus is brought current with its chain's changes of producers when nothing is being accepted |
+| `endorse(channel)` | This chain's producers (`producers+3`) | Marks the channel services use by default for its chain id. Once per chain id. (Unchanged; what replaces it is open) |
+| `void`, `notify` | Anyone | Above |
+| `chainId()`, `channel(id)`, `endorsed(chain)`, `listening(service, chain)` | Any service | What a service cannot read from relay's tables |
 
 ## Proofs
 
@@ -200,7 +152,7 @@ transaction that stands on a proof carries three things for it:
 | Where | What | Who reads it |
 |---|---|---|
 | The transaction's claims | `Claim { service: verify-rly, rawData: sha256(pssz(variant<CheckpointClaim, EventsClaim, DescentClaim>)) }`: 32 bytes | The node, which gives it to `verify-rly` with its proof before any action runs; and `relay`, through `transact`'s `getTransaction` |
-| An argument of the relay action | The claim itself: `checkpoint(channel, claim)`, `deliver(channel, claim, messages)`, `register(chainId, name, claim)` | `relay`: it computes the digest of its argument and requires the transaction to carry exactly that claim: the service `verify-rly` and those 32 bytes. It reads nothing else of the claims |
+| An argument of the action | The claim itself: `accept(channel, checkpoint?, events, record)` and `void(...)` (handed on by the receiving service's `receive`), `checkpoint(channel, claim)`, `register(chainId, name, claim)` | `relay`: it computes the digest of its argument and requires the transaction to carry exactly that claim: the service `verify-rly` and those 32 bytes. It reads nothing else of the claims |
 | Beside the transaction, where a signature goes | The claim proof: `pssz(ClaimProof { claim: the variant, proof: variant<CheckpointProof, EventsProof, DescentProof> })` | `verify-rly`: it requires that the claim in the proof hashes to the transaction's claim, then checks the proof against it. It reads no state |
 
 So everything a transaction asserts is in an action's arguments, where a
@@ -211,11 +163,11 @@ person can be shown it, and stays there after the proof is pruned.
 | What is hashed | The pssz of the VARIANT, which begins with the index of its kind (0 checkpoint, 1 events, 2 descent): never the bare claim. A claim of one kind never has another kind's bytes, so no other byte is put before it |
 | The same 32 bytes under another verify service | Prove nothing: `relay` looks for its claim under `verify-rly` only |
 | What `merkle+1` gives a carrier | As before: the claim's bytes (`pssz` of the variant) and the proof's bytes. The carrier hashes the first, and packs the two together as the claim proof (`relay_core::ClaimProof::pack`) |
-| What it adds to a transaction | The claim was once in the claims; now its digest is, and the claim is in the action and in the proof. Measured (`the_cost_of_a_delivery` prints it). A checkpoint claim, 138 bytes: 307 bytes with its proof (169 more), 169 once the proof is pruned (31 more). An events claim of one message, 105 bytes: 237 with its proof (132 more), 132 once pruned (27 more) |
+| What a claim costs a transaction | Measured (`the_cost_of_an_accept` prints it): a checkpoint claim is 138 bytes and with its proof 914; an events claim of one message is 105 bytes and with its proof 409. The claim is in the action's arguments and again in the claim proof; its 32-byte digest is the transaction's claim |
 | The types | `relay_core` (`core/src/lib.rs`, `core/src/change.rs`): relay.md's, member for member |
 | A header or a consensus inside a proof | Declared as bytes: the same bytes on the wire as the node's type in that place, read as carried and never encoded again |
 | A message's key | The pssz bytes of (`toChain`, `seq`): 41 bytes: the byte 40, the chain id, the number little-endian |
-| A message's leaf | `sha256(00 ‖ pssz(Leaf{emitter: relay, key, value: the message's bytes}))`, computed by `relay`, never taken from a carrier |
+| A message's leaf | `sha256(00 ‖ pssz(Leaf{emitter: relay, key, value: the pssz of the message's Record}))`, computed by `relay` from the record it is given, never taken from a carrier |
 | The range-root leaf | Emitter `merkle`, key the checkpoint's block number (four bytes, little-endian), value the range root |
 | A commit | A signature over `sha256(byte 39 ‖ pssz(CommitMessage{block_id, producer, signer}))`, with the producer's `auth` key, checked by calling the verify service that key names |
 | A producer with no key (its claim names no service) | Refused wherever a signature is checked: the node accepts any bytes as such a producer's signature |
@@ -310,113 +262,73 @@ holds the producer's key.
 app's plugin asks through the broker.
 
 ```rust
-fn carried(from_chain: String, to_chain: String, seq: u64) -> Carried;  // { state, ready_at_block, from_service, payload }
-fn carry(from_chain: String, seq: u64);
-fn waiting(channel: String, first: u64) -> Waiting;   // the calling app's own inbox on the channel
+fn carried(from_chain: String, to_chain: String, seq: u64) -> Carried;      // { state, ready_at_block, from_service, body_hash, expires }
+fn prove_into(tx: u64, from_chain: String, seq: u64) -> Proven;             // { state, channel, checkpoint: Option<bytes>, events: bytes, record: bytes }
+fn void(from_chain: String, seq: u64);
+fn notify(from_chain: String, seq: u64);
 fn provider(chain: String) -> String;            // the root host entered for the chain; empty: none
 fn set_provider(chain: String, root: String);    // empty root: removes it
 ```
 
-It asks the chain it is on through its own service, and THE OTHER CHAIN
-through the host's `outside` call (gofractally/psibase#2456,
-`packages/user/Supervisor/OUTSIDE-HOSTS.md`), at a provider the user
-entered.
-
 | | |
 |---|---|
-| A provider | The root host of a network that runs the other chain (`example.org`, `example.org:8443`), typed by the user once per chain. A name, not a link and not a number address. Kept by the plugin on the device, for the signed-in user and FOR THE APP WHOSE PAGE ENTERED IT: another app's page neither sees nor changes it. `relay` on the chain keeps no address |
-| The hosts asked | TWO: `relay.<root>` and `merkle.<root>`. The user's list of outside hosts matches a host exactly, so each is its own entry, for (the app whose page asks, `relay`, the host): for the bridge's page, (`bridge`, `relay`, `relay.<root>`) and (`bridge`, `relay`, `merkle.<root>`) |
-| A host not on the list | The call fails with `not-allowed: <host> is not on your list of outside hosts for <app> through relay…`, which names the host and says there are two. Nothing is contacted |
-| How it asks | `GET /graphql?query=…`: no header of the plugin's, no body, so no preflight. The other chain's `relay+1` and `merkle+1` answer any origin with no session |
-| What comes back | NOT TRUSTED. It is parsed; an answer that is another chain's, another message than the one asked for, or a claim about another chain is refused in words. What passes is shown as that chain's word (`not-sent`, `waiting`, `ready`, and the sender and payload beside them) or handed to this chain as evidence, which `verify-rly` and `relay` check. No answer chooses a host, an account or an action |
+| `prove_into` | AS THE WALLET ADDS A PAYMENT TO ANOTHER APP'S TRANSACTION. The calling app's plugin opens a transaction and passes its handle. This plugin fetches the message's claims and proofs from the provider of `from_chain`, attaches the evidence to that transaction in relay's name (each claim's 32-byte digest for `verify-rly`, relay's own verifier, with the claim and its proof), and answers the channel, the claims and the record. The caller adds ITS OWN service's `receive(channel, checkpoint, events, record, body)` and submits. NO BODY IS ANSWERED: the caller has it from its own side |
+| Whose message | The calling app's: the service is the app whose plugin calls, by the broker's word, and the channel is the one that service listens on. A message for another service is refused |
+| `void`, `notify` | relay's own actions: the plugin submits them itself, with their proofs. For any service's message, on the channel that service listens on |
+| `carried` | On the receiving chain: `received` or `voided` (this chain's word, under the calling app's channel); else, with a provider, `not-sent`, `waiting` (with `ready_at_block`), `ready`, `expired` (it can be voided), `lost`, BY THIS CHAIN'S CLOCK; else `not-received`. On the sending chain: `not-sent` or `sent` |
+| A provider | The root host of a network that runs the other chain (`example.org`, `example.org:8443`), typed by the user once per chain. Kept by the plugin on the device, for the signed-in user and FOR THE APP WHOSE PAGE ENTERED IT. `relay` on the chain keeps no address |
+| The hosts asked | TWO: `relay.<root>` and `merkle.<root>`, through the host's `outside` call (gofractally/psibase#2456). The user's list matches a host exactly, so each is its own entry, for (the app whose page asks, `relay`, the host) |
+| A host not on the list | `not-allowed: <host> is not on your list of outside hosts for <app> through relay…`: names the host and says there are two |
+| What comes back | NOT TRUSTED. An answer that is another chain's, another message's record than the one asked for, or a claim about another chain is refused in words and nothing is attached |
+| Failure kinds | `not-allowed`, `no-provider`, `no-channel` (the calling app's service has declared no channel for that chain), `not-ready` |
 
-`carried`, by where it is asked:
-
-| Asked on | No provider of the other chain | With one |
-|---|---|---|
-| The receiving chain | `delivered` (in the inbox; with the sender and payload, which this chain proved), `taken`, or `not-received` | `delivered`, `taken`, `not-sent`, `waiting` (with `ready_at_block`: the checkpoint block of the sending chain that must be final), `ready` |
-| The sending chain | `not-sent`, or `sent` | `not-sent`, `sent`, `delivered`, `taken` (the receiving chain's word) |
-
-On the sending chain it does not tell `waiting` from `ready`: that is this
-chain's `merkle+1` to say, and a plugin asks only its own service.
-
-`carry(from_chain, seq)`, on the receiving chain:
-
-| | |
-|---|---|
-| What it submits | ONE transaction of relay's own actions, shown to the user: `checkpoint` (if this chain lacks the checkpoint) and `deliver` with the one message, each with its claim as an argument; the evidence is each claim's 32-byte digest for `verify-rly`, with the claim and its proof beside it. Never an action of the service the message is for: the message then waits in the inbox, and taking it is the caller's to arrange |
-| A chain with no channel here | The same transaction begins with `register`, with the proof that the chain's producers descend from its chain id. The user is asked first, in the client's own question: "Receiving this message also adds chain <id> to this chain's list of chains it can hear from. It trusts nobody by that." A no is `declined`, and nothing is sent |
-| Already delivered | Answers; nothing is asked of anybody and nothing is sent |
-| `no-provider: …` | No provider of that chain is entered |
-| `not-ready: …` | Not sent, or its checkpoint block is not final yet (the words say which block) |
-| `inbox-full: the receiver's inbox is full: N waiting of limit L …` | Asked before the transaction, so nothing is paid for. If the inbox fills between the look and the transaction, the transaction is applied, `deliver` leaves the message out, and the same failure is answered. The host tells a plugin that a transaction was applied, not what an action returned: the plugin asks this chain whether the message is marked |
-
-NOT YET POSSIBLE IN A BROWSER, from another app's page: the browser host
-signs a transaction that carries evidence only when every action is of
-the page's own app (`packages/user/Supervisor/ui/src/host/consent.ts`),
-and a carry from the bridge's page is relay's actions. That rule is the
-host's to settle. In the terminal client a carry asked of relay itself
-(`clpsi call relay carry …`) is relay's own.
-
-`waiting(channel, first) -> Waiting { waiting, limit, full, messages: [{ seq, from_service, payload }] }`:
-THE CALLING APP'S OWN INBOX on a channel. The service asked of `relay+1`
-is the app whose plugin calls, by the broker's word; the call has no
-argument that names a service, so a plugin learns of its own app's inbox
-here and of no other. At most 50 messages a call, lowest first.
+WHAT IT NEEDS OF THE HOST, not there yet: attaching evidence to a
+transaction another plugin opened. The plugin calls it as the host's
+builder named it, `tx_prove(handle, evidence)`
+(`packages/user/Supervisor/EVIDENCE-QUESTIONS.md`, section D), declared in
+`client-plugin/src/joined.rs` and played in the tests until the plugin
+library has it.
 
 ## Queries
 
-`relay+1`, at host `relay.<root>`, path `/graphql`. Public: no session.
-Hashes and chain ids are hex; a `seq` is decimal text.
+`relay+1` (`query-service/`), GraphQL at `relay.<host>/graphql`, answered
+to anyone with no session.
 
-| Query | Gives |
+| | |
 |---|---|
 | `chainId` | This chain's id |
-| `chains { channel chain start name consensus changes endorsed anyOneProducer descentProven nextSeq }` | The registered channels. `nextSeq`: the lowest number not delivered |
-| `knownSet(chain, channel) { channel consensus changes }` | The consensus held for a chain, and the changes followed |
+| `chains { channel chain start name consensus changes endorsed anyOneProducer descentProven }` | The registered channels |
+| `knownSet(chain, channel)` | The consensus held for a chain on a channel, and the changes followed |
 | `hasCheckpoint(chain, number, channel)` | Whether that checkpoint's range root is held |
-| `delivered(channel, seq)` | Whether the message has been delivered on the channel: proven here once, in the inbox or taken |
-| `message(channel, service, seq) { state fromService payload }` | One message, for the service it is for: `not-delivered`; `waiting` (in the inbox, with who sent it and its bytes); `taken` |
-| `messageAt(channel, seq) { state toService fromService payload }` | The same, for an asker that does not know which service the message is for: with `waiting`, the service it is for as well. It looks through the inboxes of the channel that hold something, at most 500; beyond that it is refused and `message` is asked |
-| `taken(channel, service, seq)` | Delivered, and no longer in that service's inbox |
-| `inbox(channel, service, first) { waiting limit full messages { seq fromService payload } }` | A service's inbox on a channel: how many wait, the limit, and the waiting messages from number `first` on, lowest first, 50 at a time (ask again from the last number plus one). A carrier asks before it pays for a delivery that would be left out; a page says the receiver's inbox is full |
-| `notDelivered(channel, first, below)` | The numbers from `first` on and below `below` that are not delivered, lowest first, at most 100: what a carrier carries, `below` being how many the other chain has sent |
-| `endorsed(chain)` | The endorsed channel of a chain, if any |
-| `nextSeq(fromChain, channel)` | The lowest number not delivered |
+| `listening(service, chain)` | The channel a service listens on for a chain, or null |
+| `processed(channel, seq) { processed voided expires }` | What is held of a message under a channel: `processed` while its record is kept; `voided` for good |
+| `voided(chain) { channel seq fromService bodyHash }` | The messages of a chain voided here: what a notice's body is rebuilt from |
+| `times { now voidWindow maxDays clockMargin }` | This chain's block time and relay's fixed times |
 | `sent(toChain)` | How many messages this chain has sent to that chain |
+| `endorsed(chain)` | The endorsed channel, if any |
 
-`channel` is optional where a chain is named: without it, the endorsed
-channel of the chain, else its only channel. Once a message is taken,
-`relay` keeps nothing of it but that it was delivered: `message` and
-`taken` cannot say who sent it or what it held.
+A sending service's own query answers `relayBody(toChain, seq)`: see
+[Sending](#sending).
 
-## What a delivery costs
+## The carrier program
 
-Measured in the tester (`the_cost_of_a_delivery` in
-`test-service/echo/src/tests.rs`, which prints it): one message of 64
-bytes delivered by one `deliver`, to a service with nothing waiting. One
-run on a busy machine: the times of the two sizes differ by less than
-either varies.
+`carrier/`: `carry <sending chain's address> <receiving chain's address> --as <account> [--sign <key>] [--register <name>] [--void] [--from-seq <n>] [--once] [--every <s>] [--ca <pem>]`.
 
-| Delivered-row size | Bytes stored by the first delivery in a row | By each later one | `deliver` action, microseconds (least, middle of 47) | Bytes of delivered-row kept for good, per message |
-|---|---|---|---|---|
-| 1024 bits | 926 (the row: 355) | 571 | 54.6, 73.6 | 0.35 |
-| 4096 bits (built) | 1310 (the row: 739) | 571 | 67.1, 81.4 | 0.18 |
-
-The 571 bytes are the inbox row and the count row: the same for both
-sizes, and the inbox row is removed when the message is taken. The
-delivered-row is never removed, so it is what a channel costs for good:
-4096 bits halves it, for a first delivery in each row that stores 384
-bytes more and a rewrite of 512 bytes in place of 128 on every delivery.
+| | |
+|---|---|
+| What it posts | For each message not finished: the receiving SERVICE's `receive(channel, checkpoint, events, record, body)`, with the claims beside the transaction. Generic: it knows no service |
+| The body | From `<fromService>.<sending host>/graphql`, `relayBody(toChain, seq)`. A body that does not have the record's hash is not used. No body: the message is left, and said |
+| The channel | The one the message's service listens on. None declared: the message is left, and said |
+| `--void` | Voids each message that has expired by the receiving chain's clock, and carries the notice home in the same run (the sending service's `receive` on the sending chain, as the same account). A notice's body is rebuilt from the voiding chain's `voided` list |
+| An account on one chain only | It says so at start: a void and a receive are posted by `--as` on the receiving chain and a notice by `--as` on the sending chain; someone with an account there can do either for anybody |
 
 ## Testing a service that uses relay
 
-A test cannot put a message in `relay`'s inbox without a proof. The crate
-`relay-testing` (`packages/user/Relay/testing`) carries real messages
-between tester chains in one test process: a real `send`, the real proofs
-as claims of the transaction checked by `verify-rly`, a real `checkpoint`
-and `deliver`. The message is then in your service's inbox on the other
-chain, and the test pushes your service's own action, which calls `take`.
+A receiving service cannot accept a message without a proof. The crate
+`relay-testing` (`packages/user/Relay/testing`) gives a test what a
+carrier would fetch between two tester chains in one test process: after
+a real `send`, the message's record with the real claims and proofs, to
+post with your service's own `receive`, which calls `relay.accept`.
 
 ```toml
 [dev-dependencies]
@@ -440,13 +352,13 @@ fn it_crosses(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     a.new_account(ALICE)?;
     b.new_account(ALICE)?;
     let a_on_b = register(&b, &a, ALICE)?;        // b accepts messages from a: the channel
-    // An action of yours that calls relay.send(b.id, ...), pushed as usual:
-    my_service::Wrapper::push_from(&a.chain, ALICE).send_it(b.id).get()?;
-    let block = a.head();                         // a pusher finishes its block: the message's block is the head
-    a.produce_to(a.checkpoint_after(block));      // the message's checkpoint: every 4 blocks here
-    let delivered = carry(&a, &b, a_on_b, ALICE)?; // the numbers delivered: each waits in its service's inbox on b
-    // An action of yours that calls relay.take(a_on_b, seq), pushed as usual:
-    assert!(my_service::Wrapper::push_from(&b.chain, ALICE).receive(a_on_b, delivered[0]).get()?);
+    // Your service on b declares it: an action of yours that calls relay.listen(a.id, a_on_b).
+    my_service::Wrapper::push_from(&b.chain, ALICE).listen(a.id, a_on_b).get()?;
+    // An action of yours that calls relay.send(b.id, ..., sha256(body), days), pushed as usual:
+    let seq = my_service::Wrapper::push_from(&a.chain, ALICE).send_it(b.id, body.clone()).get()?;
+    a.produce_to(a.checkpoint_after(a.head()));   // the message's checkpoint: every 4 blocks here
+    let got = receivable(&a, &b, a_on_b, seq).unwrap();   // the record, the claims and their proofs
+    b.post(&got.proofs, vec![my_service::Wrapper::pack_from(ALICE).receive(a_on_b, got.checkpoint, got.events, got.record, body)]).ok()?;
     Ok(())
 }
 ```
@@ -459,9 +371,10 @@ fn it_crosses(_chain: psibase::Chain) -> Result<(), psibase::Error> {
 | `a.as_producers(actions)` | A transaction signed with the producer's key. On these chains the producer has a key, so the chain's own accounts answer to it: anything sent by `producers`, `producers+3` (`relay.endorse`), `accounts`, `merkle` or `setcode` goes through this |
 | `a.change_producers(seed)` | The chain's producer takes another key and the change is run to its end. A registration made after it is another channel of the same chain; a channel held from before follows the change with its next checkpoint |
 | `register(on, of, by) -> ChannelId` | `of` is registered on `on` with its proof of descent |
-| `carry(from, to, channel, by) -> Vec<u64>` | Delivers everything provable and not delivered, and calls no service. A message whose checkpoint block has not been produced is left: `from.produce_to(from.checkpoint_after(block))`. So is one whose service's inbox is full |
-| `outcomes(&trace) -> Vec<u8>` | What `deliver` answered in a posted transaction, message by message (`relay::outcome`) |
-| `a.messages(to, seqs)`, `a.checkpoint(number, held)`, `a.descent()`, `b.post(proofs, actions)` | The pieces, to alter a proof and see it refused (`test-service/echo/src/tests.rs`) |
+| `receivable(from, to, channel, seq) -> Option<Receivable>` | Message `seq`'s record, its events claim, the checkpoint claim if `to` does not hold it, and the proofs. None: not sent, or its checkpoint block is not produced: `from.produce_to(from.checkpoint_after(block))` |
+| `b.post(&proofs, actions)`, `b.post_in_block(...)`, `b.post_raw(claims, proofs, actions)` | A transaction with the claims' digests and the proofs beside it; the same leaving the block open; and one with claims and proofs as given |
+| `b.now()`, `b.at(time)` | The chain's block time, and moving it forward: what expiry and the void window are tested with. A posted transaction ends its block and the next is a second later |
+| `a.messages(to, seqs)`, `a.checkpoint(number, held)`, `a.descent()` | The pieces, to alter a proof and see it refused (`test-service/echo/src/tests.rs`) |
 
 A tester chain does not sign. The commits and block signatures a producer
 makes are made by `relay-testing` with the producer's key, over the same
@@ -471,9 +384,9 @@ bytes, for the chain's real headers.
 
 | | relay.md | Here | Why |
 |---|---|---|---|
-| `endorse`, `endorsed` | Deleted on the page, with lanes and a channel's line proposed (RL-O38) | Still here, unchanged | Waits for the owner's decision. Nothing in the inbox, `take` or the delivery record depends on endorsement |
-| `lines(chain)` | A query | Not built | The same |
-| `channel`, `chainId` | Queries | Also actions | A service cannot read `relay`'s tables |
+| `endorse`, `endorsed` | Deleted on the page, with lanes proposed | Still here, unchanged | Waits for the owner's decision. Nothing in accept, void or the records depends on endorsement: a message counts on the channel its service declared |
+| `listen` | The record may come to name its channels | A service declares its channel; read through one function (`counts_on`) | The same decision |
+| A void's notice never expires | On the page | A notice lives 22 days and `notify` sends it again; the void is kept for good on the voiding chain | A proof cannot outlive the 30 days the merkle service keeps it |
+| `channel`, `chainId`, `listening` | Queries | Also actions | A service cannot read `relay`'s tables |
 | A channel's row | Name, consensus, changes | And `endorsed`, `anyOneProducer`, `descentProven`, `verifiers` | The marks, and the verify services the producers' keys name |
-| `message`, `messageAt`, `taken`, `notDelivered`, `nextSeq` | Not there | Queries | A page tells a waiting message from a taken one; a carrier asks what is missing |
 | Verify services across a change of producers | Checked by the local service of the same name and code | A change after which the producers' keys use a service, or a version of one, the set before did not is refused | A claim does not carry the list. Open on the page (RL-O33) |

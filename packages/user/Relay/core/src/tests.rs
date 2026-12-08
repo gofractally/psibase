@@ -59,8 +59,10 @@ fn the_key_and_leaf_of_a_message() {
     // THE RECORD'S BYTES, AS THEY ARE NOW (the type is not settled: a
     // record may come to name its channels): its members in order, the
     // numbers least significant byte first, the accounts as their
-    // numbers. 128 bytes, and no body.
-    let mut current = Vec::new();
+    // numbers: 128 bytes, after one byte that says so (the size of the
+    // members there are, which a type that can still grow begins with).
+    // 129 bytes, and no body.
+    let mut current = vec![128u8];
     current.extend_from_slice(&hash(8));
     current.extend_from_slice(&to);
     current.extend_from_slice(&0x0102030405060708u64.to_le_bytes());
@@ -68,10 +70,11 @@ fn the_key_and_leaf_of_a_message() {
     current.extend_from_slice(&account!("bob").value.to_le_bytes());
     current.extend_from_slice(&0x1112131415161718i64.to_le_bytes());
     current.extend_from_slice(&hash(9));
-    assert_eq!((bytes.len(), bytes), (128, current));
+    assert_eq!((bytes.len(), bytes), (129, current));
 
     // A NOTICE'S BODY is rebuilt by anyone from the voided message's
-    // number and body hash: 40 bytes.
+    // number and body hash: 40 bytes, with no size before them (the type
+    // is closed).
     let told = Voided { seq: 7, bodyHash: hash(9) };
     let mut body = 7u64.to_le_bytes().to_vec();
     body.extend_from_slice(&hash(9));

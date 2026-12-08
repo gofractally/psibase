@@ -9,7 +9,7 @@
 
 use psibase_client_plugin::host::{self, OutsideRequest};
 use psibase_client_plugin::{kind, Error, Result};
-use relay_core::{hex, message_key, unhex, unhex32, ChainId, CheckpointClaim, ClaimProof, EventsClaim, Message, RelayClaim, RelayProof};
+use relay_core::{hex, message_key, unhex, unhex32, ChainId, CheckpointClaim, ClaimProof, EventsClaim, Record, RelayClaim, RelayProof};
 use serde_json::Value;
 
 /// A provider's root host as it is kept: a DNS name, optionally `:port`,
@@ -119,8 +119,8 @@ pub async fn sent(root: &str, chain: &str, to: &str) -> Result<u64> {
 /// What the other chain's merkle service gives of one message.
 #[derive(Debug, Clone, Default)]
 pub struct Proven {
-    /// The message, if the chain has it.
-    pub message: Option<Message>,
+    /// The message's record, if the chain has it.
+    pub message: Option<Record>,
     /// The checkpoint block under which it is, or will be, proven. 0:
     /// not said.
     pub checkpoint: u32,
@@ -186,8 +186,8 @@ pub async fn proven(root: &str, chain: &str, here: &str, seq: u64, changes: u32)
     let hex_key = hex(&key);
     let is_key = |value: &Value| value.as_str().map(str::to_lowercase).as_deref() == Some(hex_key.as_str());
     if let Some(found) = proofs["found"].as_array().and_then(|found| found.iter().find(|event| is_key(&event["key"]))) {
-        let bytes = bytes_of(&found["value"], &at, "the message's bytes")?;
-        let message = psio::from_pssz::<Message>(&bytes).map_err(|_| left_out(&at, "a message that can be read"))?;
+        let bytes = bytes_of(&found["value"], &at, "the message's record")?;
+        let message = psio::from_pssz::<Record>(&bytes).map_err(|_| left_out(&at, "a record that can be read"))?;
         if message.fromChain != from || message.toChain != to || message.seq != seq {
             return Err(Error::new(format!("{at} gave another message than the one asked for")));
         }
