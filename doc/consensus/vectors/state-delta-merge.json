@@ -1,0 +1,500 @@
+{
+  "definition": "doc/consensus/state-deltas.md, section 10",
+  "note": "bytes are lower-case hex; inputs are deltas (doc/consensus/vectors/state-deltas.json), oldest first; toBase: the output is the base; a refused merge has output, size and id null; reason is the Rust node's text and is not part of the rule",
+  "vectors": [
+    {
+      "name": "hidden: put, part, remove, put",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000002016b02aaaa00",
+        "50535344010b0000000b000000010000000004016b0201010100",
+        "50535344010c0000000c000000010000000003016b00",
+        "50535344010d0000000d000000010000000002016b01bb00"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000d000000010000000002016b01bb00",
+      "size": 24,
+      "id": "e6f69165d642436b151064b8e062a098e6f5974b0ebeb116d1fc67a362a7009f"
+    },
+    {
+      "name": "applied: put, part, part",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000002016b040102030400",
+        "50535344010b0000000b000000010000000004016b040201ff010000",
+        "50535344010c0000000c000000010000000004016b0400010f030000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000c000000010000000002016b040e02fc0400",
+      "size": 27,
+      "id": "7d708e9ca50dd82d0d41876dfe1376e59e194ad683834c3304dea88a8fe56632"
+    },
+    {
+      "name": "joined: part, part",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b040201ff010000",
+        "50535344010b0000000b000000010000000004016b0400010f030000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000004016b0400030f00ff010000",
+      "size": 30,
+      "id": "e0081d638aa2cfaad5ddc27e410dcc708ef7c2edc0e642d1691b89892ae04107"
+    },
+    {
+      "name": "cancelled: part, the same part",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b040201ff010000",
+        "50535344010b0000000b000000010000000004016b040201ff010000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000004016b04040000",
+      "size": 25,
+      "id": "786b5ed368b5e475c0642ce03a45daf5f3e685daa2c60e39094cb430fa17d79c"
+    },
+    {
+      "name": "cancelled: parts of a value of no bytes",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b0000",
+        "50535344010b0000000b000000010000000004016b0000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000004016b0000",
+      "size": 23,
+      "id": "8fcbb207be9cba5b9e287797802b824008353ce46fc127ccf49b63d3a5348c84"
+    },
+    {
+      "name": "into the base: put, remove",
+      "toBase": true,
+      "inputs": [
+        "50535344010a0000000a000000010000000002016b02aaaa00",
+        "50535344010b0000000b000000010000000003016b00"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b00000000",
+      "size": 14,
+      "id": "7dbea1203637899ef1435b590628d159ffbdb794f5bfff58ce5d6e34e4dd409e"
+    },
+    {
+      "name": "refused: remove, part",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000003016b00",
+        "50535344010b0000000b000000010000000004016b040201ff010000"
+      ],
+      "refused": true,
+      "reason": "a part record over a remove",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: put, remove, part",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000002016b040102030400",
+        "50535344010b0000000b000000010000000003016b00",
+        "50535344010c0000000c000000010000000004016b040201ff010000"
+      ],
+      "refused": true,
+      "reason": "a part record over a remove",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: put of four bytes, part of three",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000002016b040102030400",
+        "50535344010b0000000b000000010000000004016b030201ff00"
+      ],
+      "refused": true,
+      "reason": "a part record over a put of another value length",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: part of four bytes, part of three",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b040201ff010000",
+        "50535344010b0000000b000000010000000004016b030201ff00"
+      ],
+      "refused": true,
+      "reason": "part records of one row with different value lengths",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "hidden: a part of another length under a put is passed over",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b030201ff00",
+        "50535344010b0000000b000000010000000002016b040102030400",
+        "50535344010c0000000c000000010000000004016b04000101030000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000c000000010000000002016b040002030400",
+      "size": 27,
+      "id": "282522409e84337acc2ea8d528b749cec634817344da6fcb426a600b1f63f527"
+    },
+    {
+      "name": "hidden: part, remove",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b040201ff010000",
+        "50535344010b0000000b000000010000000003016b00"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000003016b00",
+      "size": 22,
+      "id": "79ff7cdb236b32456f5fedb9ef4f9bbc91aedb76c5b147933e308579209b5223"
+    },
+    {
+      "name": "remove, put",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000003016b00",
+        "50535344010b0000000b000000010000000002016b010700"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000002016b010700",
+      "size": 24,
+      "id": "303f4d8cbe13187bf38fc6b8ab3cef3d76ca939a5822ad8bd03ac7bcb6b0e6fd"
+    },
+    {
+      "name": "put, put of the same value",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000002016b010700",
+        "50535344010b0000000b000000010000000002016b010700"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000002016b010700",
+      "size": 24,
+      "id": "303f4d8cbe13187bf38fc6b8ab3cef3d76ca939a5822ad8bd03ac7bcb6b0e6fd"
+    },
+    {
+      "name": "joined: the runs are written again (a gap of two is literal)",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b08000101070000",
+        "50535344010b0000000b000000010000000004016b08030102040000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000004016b08000401000002040000",
+      "size": 31,
+      "id": "212bad9ba179edf52aec406385f51333d40016ff80c5ab36a384e5a5a08537fd"
+    },
+    {
+      "name": "joined: the runs are written again (a gap of three ends the run)",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b08000101070000",
+        "50535344010b0000000b000000010000000004016b08040102030000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000004016b08000101030102030000",
+      "size": 31,
+      "id": "6a9085f2d5016f144529ff97c008482331e31dac1bf1ed540858ad07a26073da"
+    },
+    {
+      "name": "joined: three parts, one byte cancels",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b0600010104010900",
+        "50535344010b0000000b000000010000000004016b06000101050000",
+        "50535344010c0000000c000000010000000004016b06020104030000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000c000000010000000004016b0602040400000900",
+      "size": 29,
+      "id": "a4837f2ff5805c0bc3e72c578d68f87b8b8d68b4b47809e34c589f54478645f7"
+    },
+    {
+      "name": "joined: a part longer than its put would be stays a part",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b04000101030000",
+        "50535344010b0000000b000000010000000004016b04010302030400"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000004016b0400040102030400",
+      "size": 29,
+      "id": "9b0b0c09867ae4808cc12178bd4d91a70e8f9216ad1262b44ba0d5e117a88dcd"
+    },
+    {
+      "name": "applied: put, parts that cancel",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000002016b040102030400",
+        "50535344010b0000000b000000010000000004016b040201ff010000",
+        "50535344010c0000000c000000010000000004016b040201ff010000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000c000000010000000002016b040102030400",
+      "size": 27,
+      "id": "b0142ffbc8859d41bb94629132646fbc3cf5480d9e876a83b8233a0213d3fef5"
+    },
+    {
+      "name": "into the base: put, part",
+      "toBase": true,
+      "inputs": [
+        "50535344010a0000000a000000010000000002016b040102030400",
+        "50535344010b0000000b000000010000000004016b040201ff010000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000002016b040102fc0400",
+      "size": 27,
+      "id": "fc04ca7a8aa1cd5850b6f8ed413cc5e4da0291280b034571a2036c76ff1e1aba"
+    },
+    {
+      "name": "into the base: remove, put",
+      "toBase": true,
+      "inputs": [
+        "50535344010a0000000a000000010000000003016b00",
+        "50535344010b0000000b000000010000000002016b010700"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000002016b010700",
+      "size": 24,
+      "id": "303f4d8cbe13187bf38fc6b8ab3cef3d76ca939a5822ad8bd03ac7bcb6b0e6fd"
+    },
+    {
+      "name": "into the base, refused: part, part (no put beneath)",
+      "toBase": true,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b040201ff010000",
+        "50535344010b0000000b000000010000000004016b0400010f030000"
+      ],
+      "refused": true,
+      "reason": "a part record with no put beneath it, into the base",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "into the base, refused: remove, part",
+      "toBase": true,
+      "inputs": [
+        "50535344010a0000000a000000010000000003016b00",
+        "50535344010b0000000b000000010000000004016b040201ff010000"
+      ],
+      "refused": true,
+      "reason": "a part record over a remove",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "into the base: one input, a remove left out",
+      "toBase": true,
+      "inputs": [
+        "5053534401020000000f0000000100000000020161017803016b010200000002016e017900"
+      ],
+      "refused": false,
+      "output": "5053534401020000000f00000001000000000201610178010200000002016e017900",
+      "size": 34,
+      "id": "0e17b4c5e14eb5479c87fa58b9676fc6e15554e66286a0b46f5f4cbe1568916e"
+    },
+    {
+      "name": "into the base: one input with no row",
+      "toBase": true,
+      "inputs": [
+        "5053534401020000000f00000000"
+      ],
+      "refused": false,
+      "output": "5053534401020000000f00000000",
+      "size": 14,
+      "id": "dd18760f7b11e8a7a6ee746aa2df221f7f2eb5e2ac198c4052335cb4121801b1"
+    },
+    {
+      "name": "into the base, refused: one input with a part",
+      "toBase": true,
+      "inputs": [
+        "5053534401020000000f0000000100000000020161017804016b040201ff010000"
+      ],
+      "refused": true,
+      "reason": "a part record with no put beneath it, into the base",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "into the base: a database whose rows are all removed has no database record",
+      "toBase": true,
+      "inputs": [
+        "5053534401020000000f000000010000000002016b0178010200000002016e017900",
+        "5053534401100000001f000000010000000003016b00"
+      ],
+      "refused": false,
+      "output": "5053534401020000001f000000010200000002016e017900",
+      "size": 24,
+      "id": "ef2fc8be4bd955e49c94881a25d6604e6849313f31a6b7cbd0c06dc01c2c5edc"
+    },
+    {
+      "name": "into the base, refused: a part of a row the base does not hold",
+      "toBase": true,
+      "inputs": [
+        "5053534401020000000f0000000100000000020161017800",
+        "5053534401100000001f000000010000000004016b040201ff010000"
+      ],
+      "refused": true,
+      "reason": "a part record with no put beneath it, into the base",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: one input",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000002016b017800"
+      ],
+      "refused": true,
+      "reason": "a merge has two inputs or more",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: no input",
+      "toBase": false,
+      "inputs": [],
+      "refused": true,
+      "reason": "a merge has two inputs or more",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "into the base, refused: no input",
+      "toBase": true,
+      "inputs": [],
+      "refused": true,
+      "reason": "the base is merged from one delta or more",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: a block between the inputs",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000b00000000",
+        "50535344010d0000000d00000000"
+      ],
+      "refused": true,
+      "reason": "input 1 begins at block 13 and the input before it ends at block 11",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: the inputs overlap",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000b00000000",
+        "50535344010b0000000c00000000"
+      ],
+      "refused": true,
+      "reason": "input 1 begins at block 11 and the input before it ends at block 11",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: newest first",
+      "toBase": false,
+      "inputs": [
+        "50535344010b0000000b00000000",
+        "50535344010a0000000a00000000"
+      ],
+      "refused": true,
+      "reason": "input 1 begins at block 10 and the input before it ends at block 11",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "two inputs with no row",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000b00000000",
+        "50535344010c0000000f00000000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000f00000000",
+      "size": 14,
+      "id": "bbda5371964238c6c8875158bdc8c9b3201fdf01e7b7bc2f97523a09655ca5c0"
+    },
+    {
+      "name": "a key in one input is copied as it is: a part whose runs the run rule would not write",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b0400040100000000",
+        "50535344010b0000000b000000010000000002016c017800"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000004016b0400040100000002016c017800",
+      "size": 34,
+      "id": "fd3117d5895bbd57cf42bbbf0cb330a08c54f1ff2090e793b6bd109f149f2e06"
+    },
+    {
+      "name": "a key in two inputs: such runs are written again",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a000000010000000004016b0400040100000000",
+        "50535344010b0000000b000000010000000004016b04040000"
+      ],
+      "refused": false,
+      "output": "50535344010a0000000b000000010000000004016b04000101030000",
+      "size": 28,
+      "id": "b16f2155235d6ac09a99659a5daef273c2370c94e5c574b31eacf6867a8b51fe"
+    },
+    {
+      "name": "refused: the keys of an input are out of order",
+      "toBase": false,
+      "inputs": [
+        "50535344010a0000000a0000000100000000020162000201610000",
+        "50535344010b0000000b00000000"
+      ],
+      "refused": true,
+      "reason": "input 0 is not a state delta: the rows of a database are not in ascending order of their keys",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "refused: an input of another version",
+      "toBase": false,
+      "inputs": [
+        "50535344020a0000000a00000000",
+        "50535344010b0000000b00000000"
+      ],
+      "refused": true,
+      "reason": "input 0 is not a state delta: a version this node does not read",
+      "output": null,
+      "size": null,
+      "id": null
+    },
+    {
+      "name": "three inputs, two databases: keys in one, two and three of them",
+      "toBase": false,
+      "inputs": [
+        "5053534401100000001f0000000100000000020009656d707479206b65790201610801020304050607080301620401640804010103000102000000020101066e617469766500",
+        "5053534401200000002f0000000100000000040161080001f0070002016205616761696e020163096f6e6c7920686572650102000000030101020201000000",
+        "5053534401300000003f00000001000000000401610807010f040164080701020301ff01020000000401020302010900"
+      ],
+      "refused": false,
+      "output": "5053534401100000003f0000000100000000020009656d707479206b657902016108f10203040506070702016205616761696e020163096f6e6c792068657265040164080404010000020301ff010200000003010102020100000401020302010900",
+      "size": 98,
+      "id": "c594f673432e60da5e211fbc0dd2ddd978e31532a60a424eae4191aeb4d3a9d5"
+    }
+  ]
+}
