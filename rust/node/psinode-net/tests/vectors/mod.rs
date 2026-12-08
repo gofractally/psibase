@@ -230,6 +230,14 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
         ),
         Message::Block(m) => (block(&m.block), None),
         Message::BlockHeader(m) => (block(&m.block), None),
+        Message::BlockParts(m) => (
+            J::Obj(vec![
+                ("block", J::hex(&m.block)),
+                ("signature", J::hex(&m.signature)),
+                ("auxConsensusData", m.auxConsensusData.as_ref().map_or(J::Null, |d| J::hex(d))),
+            ]),
+            None,
+        ),
         Message::Confirm(m) => {
             let (v, s) = signed(m);
             (
