@@ -197,7 +197,8 @@ namespace psibase::net
          }
          // No block is sent before this: a block follows a hello message,
          // which follows it
-         consensus().set_block_form(peer, msg.proofs, msg.compressed);
+         if constexpr (requires { consensus().set_block_form(peer, msg.proofs, msg.compressed); })
+            consensus().set_block_form(peer, msg.proofs, msg.compressed);
       }
       template <typename T>
       void verify_signature(const SignedMessage<T>& msg)
