@@ -170,7 +170,19 @@ InitMessage {
 ```
 
 Native type 1, as before; the protocol version is 1. Its log text is
-`init: version=V proofs=true|false`. A node that receives an `InitMessage`
+`init: version=V proofs=true|false`. The frame is the type byte and the
+PSSZ of the record, seven bytes:
+
+```
+01  05  01 00 00 00  01      proofs = true
+01  05  01 00 00 00  00      proofs = false
+    |   |            proofs
+    |   version, least significant byte first
+    the size of the record's fixed part
+```
+
+The frame as it was before was `01 04 00 00 00 00` (version 0, no
+`proofs`). A node that receives an `InitMessage`
 of another version closes the connection with the close code `error`, as
 before. The message of version 0 was one member shorter, so a node of
 version 0 fails to decode this one and a node of version 1 fails to decode
@@ -324,11 +336,12 @@ block. A database that was followed without them stays marked (section 5).
 
 ## 8. Vectors
 
-`vectors/block-sections.json` has two members.
+`vectors/block-sections.json` has three members.
 
-`blocks`: three blocks, with 0, 1 and 3 transactions (among them a
+`blocks`: four blocks, with 0, 1, 3 and 2 transactions (among them a
 transaction with no subjective data and no proofs, a proof of no bytes, and
-an item of subjective data of no bytes). Bytes and hashes are lower-case
+an item of subjective data of no bytes). The last is a first block: block
+2, `previous` zero, transactions without claims. Bytes and hashes are lower-case
 hex; `time` is decimal text, in microseconds.
 
 | Member | |
@@ -340,6 +353,7 @@ hex; `time` is decimal text, in microseconds.
 | `previous`, `blockNum`, `time`, `producer`, `term`, `commitNum`, `consensusState` | the header's other members (`eventMerkleRoot` zero, the optional ones absent) |
 | `header` | the PSSZ of the header |
 | `blockId` | the id |
+| `signedBytes` | what the producer signs: `00 ce a8 42`, then the id |
 | `signature` | the `SignedBlock`'s signature (six bytes of no meaning) |
 | `block`, `signedBlock` | the PSSZ of the `Block` and of the `SignedBlock`, with the proofs section |
 | `blockWithoutProofs`, `signedBlockWithoutProofs` | the same without it |
@@ -350,8 +364,10 @@ hex; `time` is decimal text, in microseconds.
 A reader builds each block from `transactions` and the header's members,
 finds the two preimages, the three hashes, the header, the id and the four
 encodings, decodes each encoding and encodes it back to the same bytes, and
-finds that the block without its proofs section has the same id. It finds
-that the `InitMessage` of version 0 (`01 00 00 00 00`) does not decode.
+finds that the block without its proofs section has the same id.
+
+`initBefore`: the frame of the `InitMessage` as it was before
+(`01 04 00 00 00 00`). A reader finds that it does not decode.
 
 The Rust reader is `rust/node/psinode-net/tests/block_sections.rs`, which
 also writes the file:
@@ -361,3 +377,122 @@ cd rust/node
 PSIBASE_WRITE_BLOCK_SECTIONS_VECTORS=1 cargo test --offline --locked --release -p psinode-net --test block_sections
 cargo test --offline --locked --release -p psinode-net --test block_sections
 ```
+
+## 9. Rules, by number
+
+What the other sections say, as the rules a second implementation is read
+against. "V:" names the members of `vectors/block-sections.json` that hold
+the bytes.
+
+**R1. The id and the signature are of the header.** A block's id is the
+SHA-256 of its `BlockHeader` packed with `authCode` absent, with the block
+number, most significant byte first, over the first four bytes: as before.
+The producer signs the 36 bytes `00 ce a8 42` then the id
+(`BlockSignatureInfo`): as before. Neither reads `Block.transactions`,
+`subjectiveData`, `proofHash` or `proofs`; the body is in the id only
+through `trxHash`. So a block has one id and one valid signature whether or
+not it has its proofs section, and a node checks both without the section.
+V: `header`, `blockId`, `signedBytes`; `signedBlock` and
+`signedBlockWithoutProofs` have the same `header` and `signature` bytes.
+
+**R2. Every transaction has an entry in `subjectiveData`, and the entry is
+a list.** `Block.subjectiveData` is `vector<vector<bytes>>`, not a vector
+of optionals: "absent" cannot be written in a block. A transaction that
+made no subjective call has the empty list, which is encoded as a list of
+no items and fed to `executionHash` as `00 00 00 00` after the
+transaction's bytes. An item of no bytes is fed as `00 00 00 00` in its
+place in the list (a count of one more, then a length of zero): a call
+that returned nothing is not the same as no call.
+
+- In a `SignedTransaction` (what a client pushes, what a service is called
+  with) `subjectiveData` is still optional. A pushed transaction has it
+  absent: one that has it present is refused, as before. When a producer
+  applies a transaction, the block's entry is the list of what the
+  transaction's subjective calls returned, empty if there were none.
+- When a node executes a block, transaction `i` runs with `subjectiveData`
+  present and equal to entry `i`. "Missing subjective data" cannot happen
+  for a transaction of a block; what can is `block sections differ in
+  length` (R6).
+
+V: block 3, transaction 1 (no subjective data: its part of
+`executionPreimage` ends `00000000`); block 3, transaction 3 (an item of no
+bytes); every transaction of block 4.
+
+**R3. The first block has no special case.** The block that boots a chain
+(block 2, `previous` zero) has the same three sections and the same hashes.
+Its transactions have no claims (`Genesis block may not have proofs`, as
+before), so each entry of `proofs` is the empty list and `proofHash` is the
+SHA-256 of `00 00 00 00` for each transaction; the section is there (a list
+of empty lists), not absent, in a block with its proofs section. Its
+`subjectiveData` entries are what the transactions' subjective calls
+returned, as in any block.
+V: block 4 (`the first block`).
+
+**R4. "Without proofs" is the second member of `InitMessage`.** Native
+type 1, the first frame of every peer connection in each direction: an
+existing message with one more member, and the protocol version raised
+from 0 to 1. Nothing is on the WebSocket upgrade and there is no new type
+number. A node of the protocol before and a node of this one each fail to
+decode the other's first frame (and would refuse the version if they did)
+and close the connection; no block passes between them. The rest is
+section 4.
+V: `init` (`01050100000001`, `01050100000000`), `initBefore`
+(`010400000000`, which does not decode).
+
+**R5. Services see the sections.** The block a service can read is the row
+of the block log (`DbId::blockLog`, key the block number), and the row is
+the PSSZ of `Block` as section 1 defines it, with the proofs section if the
+node has it. The node assembles no view of it as a list of
+`SignedTransaction`. Reasons:
+
+- A service reads the block log with the key-value natives, as bytes. A
+  view would be a second encoding of every block, made at each read or
+  stored beside the first; the node would then keep, and both nodes would
+  have to agree on, two forms of one block.
+- A view would have to put something for the proofs on a node that has
+  none. Empty lists would be false (a transaction with claims and no
+  proofs is one no node accepts); sections say it as it is: `proofs`
+  absent.
+- What services are called with does not change: `SignedTransaction` in
+  `processTransaction`, in the verify services' `verifySys`, in
+  `push_transaction`, in the tester. No service receives a block from a
+  native. Blocks are read only by the services that read the block log.
+- The header's layout is the same, so everything that reads the status row
+  or a header reads on unchanged. (A service compiled before this change
+  that reads only headers from the block log keeps working: the Explorer
+  query service of the commit before, unchanged, answered header queries
+  on a chain of this format in a live run. Its `transactions` field does
+  not.)
+
+A program that wants transaction `i` as a `SignedTransaction` puts it
+together from entry `i` of each section; on a node without the proofs
+section it has no proofs to put, and says so (GraphQL: `proofs: null`;
+Explorer's `SignedTransactionQuery::proofs` is optional already). The Rust
+library has `Block::take_transactions` for it.
+
+A consequence: a query of a block's proofs has an answer on some nodes and
+none on others. That is not a difference of state: the block log cannot be
+read in a deterministic context (`subjective databases cannot be read in a
+deterministic context`). A transaction reaches it only through a subjective
+call, which only a producer makes (a producer has the proofs) and whose
+result every other node takes from the block's `subjectiveData`.
+
+Consumers found, by what they read:
+
+| Reads | Where | Must change |
+|---|---|---|
+| block log rows as `Block` | `packages/user/Explorer/src/Explorer.cpp` (`blockLog()`, `BlockQuery::transactions`, the transaction search) | yes: read the sections; `proofs` null without the section |
+| the same, in a test | `packages/user/Explorer/test/Explorer-test.cpp`, `packages/psibase_tests/test/test_subjective.cpp` (`kvGet<Block>` then `pushBlock`), `packages/psibase_tests/test/test_service_count.cpp` | rebuilt against the new `block.hpp`; `test_service_count` reads `transactions[i]` |
+| Explorer's GraphQL | `packages/user/Explorer/plugin/src/block_log.rs` (`trxMerkleRoot`, `transactions { ... proofs }`), `ui/src/lib/types.ts`, `ui/src/pages/block-detail.tsx`, `ui/src/components/{blocks-table,global-search}.tsx`, `ui/src/store/live-chain.ts` | the header member's name; the rest only if the GraphQL shape changes |
+| Explorer's plugin, from another package | `packages/deprecated/Homepage/plugin/explorer`, `packages/deprecated/Homepage/ui/src/hooks/use-explorer-chain.ts` | follows Explorer |
+| block log rows as bytes | `packages/system/Db/src/Db.cpp`, `packages/system/VirtualServer/service/src/tests/differential.rs` | no |
+| `SignedTransaction` only | `rust/psibase/src/tester.rs`, `rust/node/psitest/src/host.rs`, `packages/system/Transact` plugins, `packages/user/Supervisor/ui/src/host/transaction.ts`, service tests under `packages/` | no |
+| `BlockHeader.trxMerkleRoot` by name | none among the services; `rust/psibase` (`BlockHeader`, renamed here) | the C++ `block.hpp` |
+
+`packages/user/BtcWallet` reads no psibase block: its `transactions()` are
+a Bitcoin wallet's.
+
+**R6. The sections have one length.** A block whose `subjectiveData`, or
+whose `proofs` when it is there, has another number of entries than
+`transactions` is refused (`block sections differ in length`) before
+anything of it is executed.
