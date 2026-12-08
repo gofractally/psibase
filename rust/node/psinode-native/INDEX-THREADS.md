@@ -311,7 +311,12 @@ left, and `start` runs. If the reset must keep the very same instance
 object, the engine needs a new entry point that puts back the globals a
 module does not export and the size of its memory; wasmtime has none.
 
-**What the reset costs today** (`cargo test -r -p psizam --features
+**What the reset costs.** On a nearly quiet machine (load 12): 1.6 us for
+a module that touched a few bytes, 44.7 us for one that touched 1 MiB
+(copying 1 MiB: 14.6 us). The table below is the first, loaded-machine
+measurement.
+
+**What the reset cost on a loaded machine** (`cargo test -r -p psizam --features
 engine --test engine measure_a_new_instance -- --ignored --nocapture`;
 two runs with the machine's load average at 265 and 772, so **not clean
 numbers**):
@@ -504,9 +509,87 @@ a node that follows (PB-E15).
 
 ## Measurements
 
-One machine (Apple arm64), release build, **never idle**: the load average
-is given with each set and was far above the number of cores. Read every
-number as rough.
+One machine (Apple arm64), release build.
+
+### On a nearly quiet machine (2026-12-08, about 16:00)
+
+Load average 11 to 13 over one minute and 8.5 to 9 over five, read with
+`uptime` before each run (part of it is the test's own threads). Not
+idle, but these are the numbers to use. Two runs of
+`measure_the_join` (40 blocks of 500 transactions), then the others.
+
+*Throughput and the join:*
+
+| | Run 1 (load 11.2) | Run 2 (load 12.9) |
+|---|---|---|
+| No index requests: transactions a second | 120,203 | 139,495 |
+| **1 request a transaction, on the chain thread: transactions a second** | 95,624 | 91,998 |
+| **1 request a transaction, on index threads: transactions a second** | 101,779 | 120,621 |
+| the same, chain thread: join, a block | 1,475 us | 1,600 us |
+| **the same, index threads: join, a block (longest)** | 526 us (1,928) | 376 us (609) |
+| **the same, index threads: behind by at most** | 54 events (54 transactions) | 25 events |
+| 3 requests, none fails, chain thread / index threads: transactions a second | 59,330 / 89,133 | 64,344 / 95,300 |
+| the same, index threads: join, a block; behind by at most | 876 us; 49 events | 898 us; 95 events |
+| 4 requests, one fails by `abortMessage`, chain thread / index threads: transactions a second | 38,513 / 52,192 | 38,615 / 52,753 |
+| the same, index threads: join, a block; behind by at most | 3,732 us; 822 events | 3,782 us; 748 events |
+| 4 requests, one fails by a trap, chain thread / index threads: transactions a second | 16,753 / 21,475 | 24,052 / 23,424 |
+| the same, index threads: join, a block; behind by at most | 18,392 us; 1,000 events | 16,328 us; 970 events |
+
+*One event:*
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| An event that succeeds, on the chain thread | 2.5 to 3.0 us | 2.6 to 3.2 us |
+| An event that succeeds, on an index thread | 4.5 to 7.3 us | 3.7 to 7.4 us |
+| of which its database transaction, chain thread / index thread | 0.2 / 0.3 to 0.6 us | 0.2 / 0.3 to 0.6 us |
+
+*A failed event, split (chain thread / index thread):*
+
+| | By a trap, run 1 | By a trap, run 2 | By `abortMessage`, run 1 | By `abortMessage`, run 2 | Stopped at 1 ms, run 2 |
+|---|---|---|---|---|---|
+| The call up to the failure being known | 31.3 / 29.5 us | 18.4 / 25.4 us | 2.7 / 4.1 us | 2.7 / 4.1 us | 1,289 / 1,243 us |
+| A new instance from the pool | 3.7 / 4.1 us | 2.6 / 4.1 us | 2.3 / 3.9 us | 2.3 / 3.8 us | 8.0 / 9.4 us |
+| The module's `start` | 0.2 / 0.2 us | 0.1 / 0.2 us | 0.1 / 0.1 us | 0.1 / 0.1 us | 0.4 / 0.4 us |
+| Dropping the instance and its context | 2.9 / 3.5 us | 2.2 / 3.5 us | 1.4 / 2.5 us | 1.4 / 2.5 us | 5.1 / 6.3 us |
+| The row of the table of failed events | 1.4 / 1.4 us | 0.9 / 1.3 us | 0.7 / 0.8 us | 0.6 / 0.8 us | 1.8 / 2.6 us |
+| A new execution context | 0.3 / 0.6 us | 0.2 / 0.5 us | 0.2 / 0.7 us | 0.2 / 0.7 us | 0.7 / 0.8 us |
+
+*The engine alone* (`measure_a_trap`, load 12.6 and 12.1; `measure_a_new_instance`, load 12.1):
+
+| | |
+|---|---|
+| A call that returns | 0.09 us |
+| `unreachable`, a division by zero, as a Mach exception (the node's setting on macOS) | 11.8 us, 13.8 us |
+| The same as a Unix signal (`macos_use_mach_ports(false)`) | 3.5 us, 3.6 us |
+| A new instance from the pool, after a module that touched a few bytes | 1.6 us |
+| A new instance from the pool, after a module that touched 1 MiB | 44.7 us (copying 1 MiB: 14.6 us) |
+
+What they say:
+
+- With one request a transaction, index threads cost the chain thread 13
+  to 15 percent (120,000 to 140,000 transactions a second down to 102,000
+  to 121,000) where the same work on the chain thread costs 20 to 34
+  percent. The thread is 25 to 54 transactions behind at the worst in a
+  block of 500, and the join is about half a millisecond.
+- An event that succeeds is about 3 us of work. Its database transaction
+  is 0.2 us of that.
+- A failure through `abortMessage` costs about 7 us in all on the chain
+  thread (call 2.7, new instance 2.3, drop 1.4, row 0.7) and about 11 us
+  on an index thread.
+- A failure by a trap costs 25 to 40 us, and 18 to 31 us of that is the
+  trap. In the engine alone a trap is 12 to 14 us as a Mach exception and
+  3.5 us as a Unix signal. The coordinator is putting
+  `macos_use_mach_ports(false)` on head; it is not on this branch.
+- An event stopped by the producer's time limit runs 240 to 290 us past
+  the limit.
+- Where a transaction's index work is longer than the transaction (the
+  trap load) the thread is behind by the whole block and the join is the
+  rest of the block's index work, 16 to 18 ms here.
+
+### Earlier, on a loaded machine
+
+Everything from here to "A live node" was measured with a load average
+of 60 to 770 and is kept for the record. Use the numbers above.
 
 **In the node's library.** `cargo test -r -p psinode-native --test
 index_threads measure_the_join -- --ignored --nocapture`: 40 blocks of 500
