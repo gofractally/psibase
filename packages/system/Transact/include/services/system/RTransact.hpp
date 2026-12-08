@@ -392,30 +392,71 @@ namespace SystemService
    // or over p2p (recv). Speculative execution and signature verification
    // are dispatched asynchronously. When they complete, the transaction
    // is pushed onto the queue to be included in blocks.
+   // The places in RTransact::Subjective of tables that are no longer in the
+   // node's persistent database. Never opened.
+#define RTRANSACT_RETIRED_SUBJECTIVE(N)                                              \
+   struct RetiredSubjective##N                                                       \
+   {                                                                                 \
+      std::uint8_t unused = 0;                                                       \
+   };                                                                                \
+   PSIO_REFLECT(RetiredSubjective##N, unused)                                        \
+   using RetiredSubjectiveTable##N =                                                 \
+       psibase::Table<RetiredSubjective##N, psibase::SingletonKey{}>;                \
+   PSIO_REFLECT_TYPENAME(RetiredSubjectiveTable##N)
+   RTRANSACT_RETIRED_SUBJECTIVE(0)
+   RTRANSACT_RETIRED_SUBJECTIVE(1)
+   RTRANSACT_RETIRED_SUBJECTIVE(4)
+   RTRANSACT_RETIRED_SUBJECTIVE(5)
+   RTRANSACT_RETIRED_SUBJECTIVE(6)
+   RTRANSACT_RETIRED_SUBJECTIVE(7)
+   RTRANSACT_RETIRED_SUBJECTIVE(8)
+   RTRANSACT_RETIRED_SUBJECTIVE(9)
+#undef RTRANSACT_RETIRED_SUBJECTIVE
+
    class RTransact : public psibase::Service
    {
      public:
       static constexpr auto service = psibase::AccountNumber{"transact+1"};
-      using Subjective              = psibase::SubjectiveTables<PendingTransactionTable,
-                                                                TransactionDataTable,
-                                                                AvailableSequenceTable,
-                                                                JWTKeyTable,
-                                                                TxFailedTable,
-                                                                UnverifiedTransactionTable,
-                                                                PendingVerifyTable,
-                                                                ReverifySignaturesTable,
-                                                                SpeculativeTransactionTable,
-                                                                TxStatsTable,
-                                                                // New tables go last: a
-                                                                // table's place in this
-                                                                // list is its number in a
-                                                                // node's database.
-                                                                RetiredTokenTable,
-                                                                SpentLoginTable>;
-      using Session                 = psibase::SessionTables<TraceClientTable,
-                                                             HeldTransactionTable,
-                                                             HeldDataTable,
-                                                             HeldTotalsTable>;
+      // The node's persistent database holds only what must outlive the
+      // process: the key the node signs logins with, and the logins and
+      // tokens it must go on refusing. A table's place in this list is its
+      // number in a node's database, so those three keep their places; the
+      // other places belonged to the tables of the transactions waiting for
+      // a block, which are in `Session` now, and are not to be used again
+      // (a node that ran before may still hold their rows).
+      using Subjective = psibase::SubjectiveTables<RetiredSubjectiveTable0,
+                                                   RetiredSubjectiveTable1,
+                                                   // The next number of the waiting queue. It stays on
+                                                   // disk though the queue does not: the chain's own
+                                                   // cursor into the queue (UnappliedTransactionRecord)
+                                                   // survives a restart and must never be ahead of it.
+                                                   AvailableSequenceTable,
+                                                   JWTKeyTable,
+                                                   RetiredSubjectiveTable4,
+                                                   RetiredSubjectiveTable5,
+                                                   RetiredSubjectiveTable6,
+                                                   RetiredSubjectiveTable7,
+                                                   RetiredSubjectiveTable8,
+                                                   RetiredSubjectiveTable9,
+                                                   // New tables go last.
+                                                   RetiredTokenTable,
+                                                   SpentLoginTable>;
+      // Kept in memory, empty at every start of the node. The transactions
+      // waiting for a block are here: one that was accepted and is in no
+      // block when the node stops is gone, and whoever sent it sends it
+      // again or sees it expire.
+      using Session = psibase::SessionTables<TraceClientTable,
+                                             HeldTransactionTable,
+                                             HeldDataTable,
+                                             HeldTotalsTable,
+                                             PendingTransactionTable,
+                                             TransactionDataTable,
+                                             TxFailedTable,
+                                             UnverifiedTransactionTable,
+                                             PendingVerifyTable,
+                                             ReverifySignaturesTable,
+                                             SpeculativeTransactionTable,
+                                             TxStatsTable>;
       using WriteOnly               = psibase::WriteOnlyTables<UnappliedTransactionTable,
                                                                ReversibleBlocksTable,
                                                                TxSuccessTable,

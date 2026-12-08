@@ -117,7 +117,7 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
       // the transaction the first one found.
       result.reset();
       auto sequence = std::max(nextSequence, invalidated.endSequence);
-      auto table    = Subjective{}.open<PendingTransactionTable>();
+      auto table    = Session{}.open<PendingTransactionTable>();
       auto index    = table.getIndex<1>();
       for (auto iter = index.lower_bound(sequence), end = index.end(); iter != end; ++iter)
       {
@@ -125,7 +125,7 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
          sequence  = item.sequence + 1;
          if (!included.get(std::tuple(item.expiration, item.id)))
          {
-            auto trxData = Subjective{}.open<TransactionDataTable>();
+            auto trxData = Session{}.open<TransactionDataTable>();
             auto data    = trxData.get(item.id);
             check(!!data, "Internal error: missing transaction data");
             result = std::move(data->trx);
@@ -363,7 +363,7 @@ namespace
                   TimePointSec                      expiration,
                   psio::pssz_view<TransactionTrace> trace)
    {
-      auto table = RTransact::Subjective{}.open<TxFailedTable>();
+      auto table = RTransact::Session{}.open<TxFailedTable>();
       if (isWhole(trace))
          table.put(TxFailedView{.id = id, .expiration = expiration, .trace = trace});
       else
@@ -538,7 +538,7 @@ namespace
 
    void incFailedCount()
    {
-      auto statsTable = RTransact::Subjective{}.open<TxStatsTable>();
+      auto statsTable = RTransact::Session{}.open<TxStatsTable>();
       auto stats      = statsTable.get({}).value_or(TxStatsRecord{});
       ++stats.failed;
 
@@ -548,9 +548,9 @@ namespace
 
    void stopTracking(const std::vector<psibase::Checksum256>& txids, TxStatsRecord statsDelta)
    {
-      auto pendingTxTable = RTransact::Subjective{}.open<PendingTransactionTable>();
-      auto dataTable      = RTransact::Subjective{}.open<TransactionDataTable>();
-      auto statsTable     = RTransact::Subjective{}.open<TxStatsTable>();
+      auto pendingTxTable = RTransact::Session{}.open<PendingTransactionTable>();
+      auto dataTable      = RTransact::Session{}.open<TransactionDataTable>();
+      auto statsTable     = RTransact::Session{}.open<TxStatsTable>();
 
       PSIBASE_SUBJECTIVE_TX
       {
@@ -653,7 +653,7 @@ namespace
    void sendReplies(const std::vector<psibase::Checksum256>& txids)
    {
       auto successfulTxs = RTransact::WriteOnly{}.open<TxSuccessTable>();
-      auto failedTxs     = RTransact::Subjective{}.open<TxFailedTable>();
+      auto failedTxs     = RTransact::Session{}.open<TxFailedTable>();
 
       TxStatsRecord stats{};
 
@@ -1124,9 +1124,9 @@ void RTransact::onBlock()
    std::vector<psibase::Checksum256> txids;
 
    auto successfulTxTable = WriteOnly{}.open<TxSuccessTable>();
-   auto failedTxTable     = Subjective{}.open<TxFailedTable>();
-   auto pendingTxTable    = Subjective{}.open<PendingTransactionTable>();
-   auto dataTable         = Subjective{}.open<TransactionDataTable>();
+   auto failedTxTable     = Session{}.open<TxFailedTable>();
+   auto pendingTxTable    = Session{}.open<PendingTransactionTable>();
+   auto dataTable         = Session{}.open<TransactionDataTable>();
    auto clientTable       = open<TraceClientTable>();
    auto statsTable        = open<TxStatsTable>();
 
@@ -1381,6 +1381,7 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
 namespace
 {
    using Subjective = RTransact::Subjective;
+   using Session    = RTransact::Session;
    using WriteOnly  = RTransact::WriteOnly;
 
    // The largest body push_transaction accepts. While a transaction is
@@ -1495,7 +1496,7 @@ namespace
       {
          if (client)
             addClient(id, trx, *client);
-         auto pending = Subjective{}.open<PendingTransactionTable>();
+         auto pending = Session{}.open<PendingTransactionTable>();
          if (pending.get(id))
          {
             result = false;
@@ -1509,8 +1510,8 @@ namespace
          }
          auto speculative = speculate ? std::optional{scheduleSpeculative(id, trx)} : std::nullopt;
          scheduleVerify(id, trx, false, speculative);
-         Subjective{}.open<TransactionDataTable>().put(TransactionDataView{id, trx});
-         auto statsTable = Subjective{}.open<TxStatsTable>();
+         Session{}.open<TransactionDataTable>().put(TransactionDataView{id, trx});
+         auto statsTable = Session{}.open<TxStatsTable>();
          auto stats      = statsTable.get({}).value_or(TxStatsRecord{});
          ++stats.unprocessed;
          ++stats.total;
@@ -1861,17 +1862,26 @@ void RTransact::requeue()
          PSIBASE_SUBJECTIVE_TX
          {
             auto iter = pendingBySequence.lower_bound(nextSequence);
-            auto item = *iter;
-            if (item.sequence < endSequence)
+            // The queue is empty after a restart, and can run out before
+            // endSequence at any time.
+            if (iter == pendingBySequence.end())
             {
-               auto data = txdata.getView(item.id);
-               check(!!data, "Missing transaction data");
-
-               pending.remove(item);
-
-               scheduleVerify(item.id, (*data)->trx(), true, item.speculative);
+               foundSequence = endSequence;
             }
-            foundSequence = item.sequence;
+            else
+            {
+               auto item = *iter;
+               if (item.sequence < endSequence)
+               {
+                  auto data = txdata.getView(item.id);
+                  check(!!data, "Missing transaction data");
+
+                  pending.remove(item);
+
+                  scheduleVerify(item.id, (*data)->trx(), true, item.speculative);
+               }
+               foundSequence = item.sequence;
+            }
          }
          nextSequence = foundSequence + 1;
          if (nextSequence >= endSequence)
