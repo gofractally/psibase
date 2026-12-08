@@ -6,6 +6,23 @@ mod service {
     fn open(db: DbId, prefix: Vec<u8>, mode: u8) -> u32 {
         unimplemented!()
     }
+
+    /// The header of block `blockNum`, or nothing if the block log does
+    /// not hold that block. In a query only.
+    #[action]
+    fn blockHeader(blockNum: u32) -> Option<crate::services::db::BlockHeaderRead> {
+        unimplemented!()
+    }
+}
+
+/// What any service may have of a block in the block log (C++
+/// `SystemService::BlockHeaderRead`): its id, its packed header and how
+/// large the block's row is.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct BlockHeaderRead {
+    pub id: crate::Checksum256,
+    pub header: Vec<u8>,
+    pub size: u32,
 }
 
 #[test]

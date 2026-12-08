@@ -13,10 +13,10 @@
 //!   next: {C1, S}}. The change ends at the first block E whose
 //!   `commitNum` is at or past S. From E + 1 it is the hash of
 //!   {current: C1}.
-//! - While C0 is BFT, the change is proven by a `BlockConfirm` for E: the
-//!   commits of a deciding share of C0, and of C1 (`nextCommits`). (The
-//!   node itself accepts a confirm for any block C of the change, S <= C
-//!   <= E. This crate does not: see `check_change`.)
+//! - While C0 is BFT, the change is proven by the `BlockConfirm` that E
+//!   carries: of a block C of the change, from E's `commitNum` to E, with
+//!   the commits of a deciding share of C0, and of C1 (`nextCommits`). A
+//!   node refuses E without it, so every node holds it.
 //! - While C0 is crash-tolerant there is no confirm: the proof is the
 //!   block signature of E by a producer of C0. It is the word of that one
 //!   producer. Every chain begins crash-tolerant, so every chain's first
@@ -33,8 +33,9 @@ use psibase::{Checksum256, Consensus, ConsensusData, JointConsensus, PendingCons
 pub struct ProducerChange {
     /// The header that carries `newConsensus`.
     pub started: Vec<u8>,
-    /// The header the confirm is for: the same header as `ended`. Empty
-    /// when the outgoing set is crash-tolerant.
+    /// The header the confirm is for: a block of the change, from
+    /// `ended`'s `commitNum` to `ended`. Empty when the outgoing set is
+    /// crash-tolerant.
     pub committed: Vec<u8>,
     /// The last header of the change: the first whose `commitNum` is at
     /// or past `started`.
@@ -125,16 +126,27 @@ pub fn check_change(from: &Consensus, change: &ProducerChange, checks: &mut Vec<
     }
     match (&from.data, &change.confirm, &change.signature) {
         (ConsensusData::BftConsensus(_), Some(confirm), None) => {
-            // THE CONFIRMED HEADER MUST ITSELF SHOW THE CHANGE HAS ENDED:
-            // it still names the change as pending and its commitNum has
-            // reached the change's start, so it is the change's last
-            // block. A confirm on an earlier block of the change would
-            // not show that the change ended with these producers: until
-            // the last block the pending set can still be replaced.
-            if change.committed != change.ended {
-                return Err("a producer change's confirm must be for its last header");
+            // WHAT EVERY NODE HOLDS, and the rule the sending chain's own
+            // nodes accept the change on: the confirm the change's last
+            // block carried, of a block C of the change, from the last
+            // block's commitNum to the last block, by a deciding share of
+            // both sets. C names the change as pending: a deciding share
+            // of the outgoing set vouches, in C's id, for exactly these
+            // new producers taking office from the block numbered
+            // `started`.
+            //
+            // WHAT THIS DOES NOT SHOW: that the last header itself became
+            // final, or that the change ended as C names it. Nothing
+            // signed covers `ended` when C is below it. If the sending
+            // chain can replace a pending change (it can today, when a
+            // verify service's code changes during one), a confirm of a
+            // block before the replacement proves a change that did not
+            // end that way, and a channel that took it can follow the
+            // chain no further. The decision is open on relay.md.
+            let committed: HeaderRead = read_header(&change.committed).ok_or("a producer change's committed header is not a block header")?;
+            if committed.consensusState != state || committed.blockNum < started.blockNum || committed.blockNum > ended.blockNum || committed.blockNum < ended.commitNum {
+                return Err("a producer change's committed header is not a block of the change that its last block could have confirmed");
             }
-            let committed: HeaderRead = ended.clone();
             checks.extend(check_confirm(&joint, &committed, confirm)?);
         }
         (ConsensusData::CftConsensus(cft), None, Some(signature)) => {

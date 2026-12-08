@@ -9,17 +9,12 @@ use merkle::tables::{BlockTable, ByKeyTable, EventRow, EventTable, HashTable};
 use merkle_core::{leaf_hash, Leaf, Receipt};
 use psibase::{AccountNumber, Checksum256, DbId, KvHandle, KvMode, StatusRow, Table};
 
-/// THE HEADER OF A BLOCK, AND NOTHING ELSE OF IT. The one place this
-/// service reads the block log, which the `db` service opens for it as a
-/// trusted system utility (`packages/system/Db/src/Db.cpp`): a proof
-/// carries its block's header. The row holds the block's transactions
-/// too; only the header leaves this function, and no query returns
-/// anything else of a block. (When `db` has a read of a header by number
-/// that any service may call, this function calls it and the allowance
-/// goes; the stored row's coming format is that read's to know.)
+/// THE HEADER OF A BLOCK: read with the `db` service's `blockHeader`,
+/// which gives any service a block's header and nothing else of it.
 fn header_of(block: u32) -> Option<psibase::BlockHeader> {
-    let log = KvHandle::new(DbId::BlockLog, &[], KvMode::Read);
-    psibase::kv_get::<psibase::Block, _>(&log, &block).ok().flatten().map(|row| row.header)
+    use psibase::ServiceWrapper;
+    let read = psibase::services::db::Wrapper::call().blockHeader(block)?;
+    psio::from_pssz::<psibase::BlockHeader>(&read.header).ok()
 }
 
 /// The most events one answer names.
@@ -279,7 +274,7 @@ pub fn identity() -> Result<Identity, String> {
     let head = status.head.map(|head| head.header);
     Ok(Identity {
         chain: merkle_core::hex(&status.chainId),
-        first: packed_header(2).map_or(String::new(), |bytes| merkle_core::hex(&bytes)),
+        first: first_block().or_else(|| packed_header(2)).map_or(String::new(), |bytes| merkle_core::hex(&bytes)),
         consensus_state: merkle_core::hex(&psibase::sha256(&consensus)),
         consensus: merkle_core::hex(&consensus),
         head: head.as_ref().map_or(0, |head| head.blockNum),
@@ -288,14 +283,214 @@ pub fn identity() -> Result<Identity, String> {
     })
 }
 
-/// THE CLAIM AND PROOF OF ONE CHECKPOINT. It needs the node's record of
-/// which blocks a deciding share of the producers committed, with their
-/// signatures, and of each change of producers (relay.md "Where a node
-/// keeps the proof inputs"). No node makes that record readable by a
-/// query yet: until one does, this says so, and a checkpoint's proof is
-/// put together by whoever holds the signatures.
-pub fn checkpoint_proven(_number: u32, _changes_known: u32) -> Result<CheckpointProven, String> {
-    Err("this node does not yet let a query read the proof that a block is final".into())
+// THE NODE'S RECORDS FOR A LIGHT CLIENT
+// (rust/node/psinode-native/LIGHT-RECORDS.md): the producers' commits for
+// a block, each change of the producers with what proves it, and the first
+// block's header. They are the node's own, not chain state: a node writes
+// a row when its block is irreversible. A key is a block number, four
+// bytes, most significant first.
+
+fn records(db: DbId) -> KvHandle {
+    KvHandle::new(db, &[], KvMode::Read)
+}
+
+/// The first row of a record database at or after `block`.
+fn record_from(db: DbId, block: u32) -> Option<Vec<u8>> {
+    psibase::kv_greater_equal_bytes(&records(db), &block.to_be_bytes(), 0)
+}
+
+/// Every change of the producers this node has a record of from block
+/// `from` on, in order. The first block's is the first (start 2).
+pub fn producer_changes(from: u32) -> Vec<psibase::ProducerChangeRecord> {
+    let mut out = Vec::new();
+    let mut next = from;
+    while let Some(bytes) = record_from(DbId::ProducerChange, next) {
+        let Ok(record) = psio::from_pssz::<psibase::ProducerChangeRecord>(&bytes) else { break };
+        if record.start < next || out.len() >= 4096 {
+            break;
+        }
+        next = match record.start.checked_add(1) {
+            Some(next) => next,
+            None => break,
+        };
+        out.push(record);
+    }
+    out
+}
+
+/// The first block's header, packed without `authCode`.
+pub fn first_block() -> Option<Vec<u8>> {
+    psibase::kv_get_bytes(&records(DbId::FirstBlock), &2u32.to_be_bytes())
+}
+
+/// The chain's line of producers, from the node's records: the first
+/// consensus, and for each change since the first block its record and
+/// the consensus it put in force.
+struct Line {
+    first: psibase::Consensus,
+    changes: Vec<(psibase::ProducerChangeRecord, psibase::Consensus)>,
+}
+
+impl Line {
+    fn read() -> Result<Line, String> {
+        let first = first_block().ok_or("this node has no record of the chain's first block")?;
+        let header: psibase::BlockHeader = psio::from_pssz(&first).map_err(|_| "the first block's header does not unpack")?;
+        let first = header.newConsensus.ok_or("the first block names no producers")?;
+        let mut changes = Vec::new();
+        for record in producer_changes(3) {
+            let header: psibase::BlockHeader = psio::from_pssz(&record.startHeader).map_err(|_| "a producer change's header does not unpack")?;
+            let to = header.newConsensus.ok_or("a producer change's header names no new producers")?;
+            changes.push((record, to));
+        }
+        Ok(Line { first, changes })
+    }
+
+    /// The consensus in office after the first `count` changes.
+    fn after(&self, count: usize) -> Option<&psibase::Consensus> {
+        if count == 0 {
+            Some(&self.first)
+        } else {
+            self.changes.get(count - 1).map(|(_, to)| to)
+        }
+    }
+
+    /// The consensus block `block`'s header names, and how many changes
+    /// had ended before it.
+    fn at(&self, block: u32) -> (psibase::JointConsensus, usize) {
+        let mut ended = 0;
+        for (index, (record, to)) in self.changes.iter().enumerate() {
+            if block > record.end {
+                ended = index + 1;
+            } else if block >= record.start {
+                let from = self.after(index).cloned().unwrap_or_default();
+                return (psibase::JointConsensus { current: from, next: Some(psibase::PendingConsensus { consensus: to.clone(), blockNum: record.start }) }, ended);
+            }
+        }
+        (psibase::JointConsensus { current: self.after(ended).cloned().unwrap_or_default(), next: None }, ended)
+    }
+
+    /// A record as the proof of its change.
+    fn proof(record: &psibase::ProducerChangeRecord) -> Result<relay_core::ProducerChange, String> {
+        match record.proofKind {
+            0 => Ok(relay_core::ProducerChange { started: record.startHeader.clone(), committed: Vec::new(), ended: record.endHeader.clone(), confirm: None, signature: Some(record.proof.clone()) }),
+            1 => Ok(relay_core::ProducerChange {
+                started: record.startHeader.clone(),
+                committed: record.commitHeader.clone(),
+                ended: record.endHeader.clone(),
+                confirm: Some(psio::from_pssz(&record.proof).map_err(|_| "a producer change's confirm does not unpack")?),
+                signature: None,
+            }),
+            _ => Err("a producer change has a proof of a kind this service does not know".into()),
+        }
+    }
+}
+
+/// A producer change, as the node's record holds it. Bytes are hex.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct ProducerChangeSeen {
+    pub start: u32,
+    pub commit: u32,
+    pub end: u32,
+    pub start_header: String,
+    pub commit_header: String,
+    pub end_header: String,
+    /// 0: `proof` is the block signature of `end`, out of a crash-tolerant
+    /// set. 1: `proof` is the `BlockConfirm` of `commit`, out of a BFT set.
+    pub proof_kind: u8,
+    pub proof: String,
+}
+
+/// A claim and its claim proof, as hex.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Proven {
+    pub claim: String,
+    pub proof: String,
+}
+
+/// THAT THIS CHAIN'S PRODUCERS DESCEND FROM ITS CHAIN ID: the claim and
+/// claim proof a registration on another chain carries (relay.md
+/// "Registering a chain"): the first block's header and every change of
+/// the producers since.
+pub fn descent() -> Result<Proven, String> {
+    let line = Line::read()?;
+    let status = status()?;
+    let last = line.after(line.changes.len()).cloned().unwrap_or_default();
+    let verifiers = relay_core::key_services(&last)?.into_iter().map(|(service, codeHash)| relay_core::Verifier { service, codeHash }).collect();
+    let claim = relay_core::DescentClaim {
+        chain: status.chainId,
+        consensus: relay_core::settled(&last),
+        changes: line.changes.len() as u32,
+        anyOneProducer: matches!(last.data, psibase::ConsensusData::CftConsensus(_)),
+        verifiers,
+    };
+    let proof = relay_core::DescentProof {
+        first: first_block().ok_or("this node has no record of the chain's first block")?,
+        changes: line.changes.iter().map(|(record, _)| Line::proof(record)).collect::<Result<_, _>>()?,
+    };
+    Ok(Proven { claim: merkle_core::hex(&psio::to_pssz(&relay_core::RelayClaim::Descent(claim))), proof: merkle_core::hex(&psio::to_pssz(&relay_core::RelayProof::Descent(proof))) })
+}
+
+/// THE CLAIM AND PROOF OF ONE CHECKPOINT (relay.md "A proof"), for a
+/// chain that has followed `changes_known` changes of this chain's
+/// producers: the changes since, the headers from the checkpoint block to
+/// the first block at or after it that this node holds the producers'
+/// commits for, those commits, and the range-root leaf's place in the
+/// checkpoint block.
+pub fn checkpoint_proven(number: u32, changes_known: u32) -> Result<CheckpointProven, String> {
+    use relay_core::{CheckpointClaim, CheckpointProof, EventPath, RelayClaim, RelayProof};
+    let status = status()?;
+    // The range-root leaf: emitter merkle, key the checkpoint's number.
+    let key = merkle_core::range::range_root_key(number);
+    let row = events().get_index_pk().get(&(number, 0)).filter(|row| row.emitter == merkle::SERVICE && row.key == key).ok_or("that block is not a checkpoint with a range root")?;
+    let range_root: Checksum256 = row.value.clone().try_into().map_err(|_| "the range root kept is not a hash")?;
+    let count = count_in(number);
+    let hashes = block_hashes(number, count).ok_or("the checkpoint block's events are not kept on this node")?;
+    let siblings = merkle_core::path(&hashes, 0).ok_or("the checkpoint block's events are not kept on this node")?;
+
+    // The first block at or after the checkpoint with a confirm.
+    let confirm_bytes = record_from(DbId::BlockConfirm, number).ok_or("this node holds no proof yet that the checkpoint block is irreversible")?;
+    let confirm: relay_core::BlockConfirm = psio::from_pssz(&confirm_bytes).map_err(|_| "the confirm kept does not unpack")?;
+    if confirm.blockNum < number || confirm.blockNum - number >= 255 {
+        return Err("this node holds no proof yet that the checkpoint block is irreversible".into());
+    }
+    let mut headers = Vec::new();
+    for block in number..=confirm.blockNum {
+        headers.push(packed_header(block).ok_or("this node does not have the headers from the checkpoint block to its finality point")?);
+    }
+    if relay_core::read_header(&headers[0]).map(|header| header.eventMerkleRoot) != Some(merkle_core::partition_root(count as u64, merkle_core::root(&hashes))) {
+        return Err("the checkpoint block's header does not carry the root of the events kept for it".into());
+    }
+
+    let line = Line::read()?;
+    let (joint, ended) = line.at(confirm.blockNum);
+    let consensus = psio::to_pssz(&joint);
+    if relay_core::read_header(headers.last().unwrap()).map(|header| header.consensusState) != Some(psibase::sha256(&consensus)) {
+        return Err("this node's records of the producers' changes do not give the consensus that block names".into());
+    }
+    let known = changes_known as usize;
+    if known > ended {
+        return Err("that checkpoint is before a change of producers the asker has already followed".into());
+    }
+    let from = line.after(known).ok_or("this chain has not had that many changes of producers")?;
+    let changes: Vec<relay_core::ProducerChange> = line.changes[known..ended].iter().map(|(record, _)| Line::proof(record)).collect::<Result<_, _>>()?;
+    let claim = CheckpointClaim {
+        chain: status.chainId,
+        fromConsensus: relay_core::settled(from),
+        toConsensus: relay_core::settled(&joint.current),
+        changes: changes.len() as u32,
+        checkpoint: number,
+        rangeRoot: range_root,
+    };
+    let proof = CheckpointProof {
+        from: if changes.is_empty() { None } else { Some(psio::to_pssz(&psibase::JointConsensus { current: from.clone(), next: None })) },
+        changes,
+        consensus,
+        partitionRoots: vec![merkle_core::partition_root(count as u64, merkle_core::root(&hashes))],
+        headers,
+        confirm,
+        path: EventPath { event: 0, partition: 0, count, siblings },
+    };
+    Ok(CheckpointProven { number, claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::Checkpoint(claim))), proof: merkle_core::hex(&psio::to_pssz(&RelayProof::Checkpoint(proof))) })
 }
 
 pub fn proofs(emitter: AccountNumber, keys: &[Vec<u8>], changes_known: u32, checkpoints_held: &[u32]) -> ProofsAnswer {
@@ -466,6 +661,31 @@ mod service {
         /// the producer changes after the first `changesKnown`.
         async fn checkpoint(&self, number: u32, changes_known: u32) -> async_graphql::Result<CheckpointProven> {
             checkpoint_proven(number, changes_known).map_err(async_graphql::Error::new)
+        }
+
+        /// Every change of this chain's producers from block `from` on,
+        /// as the node's record holds it (relay.md RL-R16). The first
+        /// block's is the first.
+        async fn producer_changes(&self, from: u32) -> Vec<ProducerChangeSeen> {
+            producer_changes(from)
+                .into_iter()
+                .map(|record| ProducerChangeSeen {
+                    start: record.start,
+                    commit: record.commit,
+                    end: record.end,
+                    start_header: merkle_core::hex(&record.startHeader),
+                    commit_header: merkle_core::hex(&record.commitHeader),
+                    end_header: merkle_core::hex(&record.endHeader),
+                    proof_kind: record.proofKind,
+                    proof: merkle_core::hex(&record.proof),
+                })
+                .collect()
+        }
+
+        /// The claim and claim proof a registration of this chain on
+        /// another carries: that its producers descend from its chain id.
+        async fn descent(&self) -> async_graphql::Result<Proven> {
+            descent().map_err(async_graphql::Error::new)
         }
 
         /// What registering this chain on another needs (relay.md

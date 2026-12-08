@@ -1,0 +1,92 @@
+#!/bin/bash
+# TWO LOCAL CHAINS FOR RELAY (gofractally/psibase#2448).
+#
+#   two-chains.sh <build-dir> <work-dir>
+#
+# Boots chain A at https://chaina.lvh.me:8823 and chain B at
+# https://chainb.lvh.me:8825, each one psinode-rs with one producer `prod`
+# that SIGNS: the node is given a new secp256k1 key (--key) and the chain is
+# booted with it (--block-key), so the first producers have a key and the
+# chain can be proven to another. Each chain is DevDefault with Merkle,
+# Relay and RelayTest; is moved to BFT with its one producer (a chain is
+# proven only under BFT); and has its range length set to RANGE blocks
+# (default 8), so that a message's checkpoint comes within seconds.
+#
+# REFUSES a work directory that exists and is not empty, and a port in use.
+# Both nodes keep running. Their PIDs are printed and are in
+# <work-dir>/a/psinode.pid and <work-dir>/b/psinode.pid. Stop one with
+# kill <pid>.
+#
+# TLS: the developer CA of PSIBASE_CA (default ~/.psibase-dev-ca-lvh), which
+# signs names under lvh.me.
+set -euo pipefail
+BUILD=${1:?usage: two-chains.sh <build-dir> <work-dir>}
+WORK=${2:?usage: two-chains.sh <build-dir> <work-dir>}
+RANGE=${RANGE:-8}
+CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca-lvh}
+BUILD=$(cd "$BUILD" && pwd -P)
+NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinode-rs}
+PSIBASE=$BUILD/rust/release/psibase
+[ -x "$NODE" ] && [ -x "$PSIBASE" ] || { echo "no node at $NODE or no psibase at $PSIBASE" >&2; exit 1; }
+if [ -e "$WORK" ] && [ -n "$(ls -A "$WORK" 2>/dev/null)" ]; then
+    echo "work directory $WORK exists and is not empty: choose a new one" >&2; exit 3
+fi
+mkdir -p "$WORK"
+export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$BUILD}
+
+certificate() { # host
+    local host=$1 cert=$CA/$1.pem key=$CA/$1.key cnf
+    [ -f "$cert" ] && [ -f "$key" ] && return
+    [ -f "$CA/ca.key" ] && [ -f "$CA/ca.pem" ] || { echo "no certificate for $host and no developer CA in $CA" >&2; exit 1; }
+    cnf=$(mktemp)
+    printf '[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = %s\n[v3_leaf]\nbasicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = DNS:%s, DNS:*.%s\nauthorityKeyIdentifier = keyid\n' "$host" "$host" "$host" > "$cnf"
+    openssl ecparam -name prime256v1 -genkey -noout -out "$key" 2>/dev/null
+    openssl req -new -key "$key" -config "$cnf" 2>/dev/null |
+        openssl x509 -req -CA "$CA/ca.pem" -CAkey "$CA/ca.key" -CAcreateserial -days 825 -extfile "$cnf" -extensions v3_leaf -out "$cert" 2>/dev/null
+    rm -f "$cnf"
+    [ -s "$cert" ] || { echo "could not make a certificate for $host" >&2; exit 1; }
+}
+
+boot() { # name host port
+    local name=$1 host=$2 port=$3 dir=$WORK/$1
+    local listening
+    listening=$( (lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null || true) | awk 'NR > 1 { print $1 " (pid " $2 ")"; exit }')
+    [ -z "$listening" ] || { echo "port $port is in use by $listening" >&2; exit 3; }
+    certificate "$host"
+    mkdir -p "$dir"
+    # The producer's block key: made here, given to the node, and named at boot.
+    "$PSIBASE" key generate | awk '{ print $NF }' | tail -1 > "$dir/block.key"
+    chmod 600 "$dir/block.key"
+    : "${PSIBASE_ADMIN_ENROLL_PASSWORD:=$(python3 -c "import secrets;print('-'.join(secrets.token_hex(3) for _ in range(4)))")}"
+    export PSIBASE_ADMIN_ENROLL_PASSWORD
+    nohup "$NODE" "$dir" --producer prod --key "$(cat "$dir/block.key")" --host "$host" \
+        --listen "https://127.0.0.1:$port" --listen "$dir/socket" \
+        --tls-cert "$CA/$host.pem" --tls-key "$CA/$host.key" ${PSINODE_ARGS:-} > "$dir/node.log" 2>&1 &
+    local pid=$!
+    echo $pid > "$dir/psinode.pid"
+    for _ in $(seq 1 120); do [ -S "$dir/socket" ] && break; sleep 0.5; done
+    kill -0 $pid 2>/dev/null && [ -S "$dir/socket" ] || { echo "the node of chain $name did not start; see $dir/node.log" >&2; exit 1; }
+
+    P() { (cd "$BUILD" && "$PSIBASE" "$@" --proxy "unix:$dir/socket"); }
+    local api="-a http://$host/" src="--package-source share/psibase/packages"
+    P boot $api -p prod --block-key "$dir/block.key" $src DevDefault Merkle Relay RelayTest > "$dir/boot.log" 2>&1 ||
+        { echo "boot of chain $name failed; see $dir/boot.log" >&2; kill $pid; exit 1; }
+    sleep 5
+    # The key as the chain has it: the producer's claim.
+    curl -sS --unix-socket "$dir/socket" "http://x-admin.$host/native/admin/keys" > "$dir/keys.json"
+    local claim
+    claim=$(python3 -c "import json,sys;k=json.load(open('$dir/keys.json'))[0];print(json.dumps({'service':k['service'],'rawData':k['rawData']}))")
+    # The range length, then BFT with the one producer. Each is an act of an
+    # account of the chain's own, proposed by the producer.
+    echo "[{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
+        P push $api --proposer prod - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
+    echo "[{\"sender\":\"producers\",\"service\":\"producers\",\"method\":\"setConsensus\",\"data\":{\"consensus\":{\"BftConsensus\":{\"producers\":[{\"name\":\"prod\",\"auth\":$claim}]}}}}]" |
+        P push $api --proposer prod - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
+    # An account that carries and sends: it accepts any sender, and signs nothing.
+    P create $api -i carrier > "$dir/carrier.log" 2>&1 || { echo "creating the account carrier on chain $name failed; see $dir/carrier.log" >&2; }
+    echo "chain $name: https://$host:$port  directory $dir  pid $pid"
+}
+
+boot a chaina.lvh.me 8823
+boot b chainb.lvh.me 8825
+echo "one-time admin password (both nodes): $PSIBASE_ADMIN_ENROLL_PASSWORD"
