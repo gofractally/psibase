@@ -42,10 +42,8 @@ struct Played {
     holdings: api::Holdings,
     /// What `send`, `receive` and `take` answer: a refusal, if any.
     refuse: Option<String>,
-    /// What `receive` answers when it is not refused.
-    received: api::Received,
-    /// What a received transfer leaves in the deposit.
-    leaves: Option<api::Deposit>,
+    /// What `receive` fails with: relay's sentence. None: delivered already.
+    cannot_carry: Option<String>,
     /// What `add_link` and `transfer` find.
     found: Option<api::Waiting>,
     /// (method, its arguments in words), for everything but the reads of a load.
@@ -102,7 +100,7 @@ impl Played {
                     None => {
                         let seq = self.sent.len() as u64;
                         let link = format!("/receive?from={}&n={seq}", here());
-                        self.sent.push(progress(seq, state::WAITING, 0));
+                        self.sent.push(progress(seq, state::SENT));
                         (OK, psio::to_pssz(&api::SendReceipt { id: "f00d".to_string(), block: 12, seq: Some(seq), link, text: "10.00 CFE is locked here. bob receives 10.00 wrapped CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number 0.".to_string() }))
                     }
                 }
@@ -110,12 +108,11 @@ impl Played {
             "receive" => {
                 let a: args::receive = psio::from_pssz(&envelope.body).unwrap();
                 self.asked.push(("receive".to_string(), format!("{}|{}", a.from_chain, a.seq)));
-                match &self.refuse {
+                match &self.cannot_carry {
                     Some(why) => refused(why),
                     None => {
                         self.waiting.retain(|row| !(row.from_chain == a.from_chain && row.seq == a.seq));
-                        self.deposits.extend(self.leaves.take());
-                        (OK, psio::to_pssz(&self.received))
+                        (OK, psio::to_pssz(&api::Received { text: "Received here. What arrived for you shows under “Received, not yet in your balance”: take it into your balance there.".to_string() }))
                     }
                 }
             }
@@ -135,7 +132,7 @@ impl Played {
                 self.asked.push(("add_link".to_string(), format!("{}|{}", a.from_chain, a.seq)));
                 match (self.signed_out, &self.found) {
                     (true, _) => refused(NOT_SIGNED_IN),
-                    (false, None) => refused("chain bbbbbbbb… has sent no transfer number 9 to this chain"),
+                    (false, None) => refused("a chain is named by its id: 64 hex digits"),
                     (false, Some(found)) => {
                         self.waiting.push(found.clone());
                         (OK, psio::to_pssz(found))
@@ -190,7 +187,7 @@ fn said(method: &str, words: &str) -> (String, String) {
     (method.to_string(), words.to_string())
 }
 
-fn progress(seq: u64, state: &str, ready_at_block: u32) -> api::Progress {
+fn progress(seq: u64, state: &str) -> api::Progress {
     api::Progress {
         to_chain: there(),
         seq,
@@ -201,30 +198,14 @@ fn progress(seq: u64, state: &str, ready_at_block: u32) -> api::Progress {
         receiver: "bob".to_string(),
         locked: true,
         state: state.to_string(),
-        ready_at_block,
         problem: String::new(),
         link: format!("/receive?from={}&n={seq}", here()),
     }
 }
 
-fn waiting(seq: u64, state: &str, amount: &str, receiver: &str) -> api::Waiting {
-    api::Waiting {
-        from_chain: there(),
-        seq,
-        state: state.to_string(),
-        ready_at_block: if state == state::WAITING { 4242 } else { 0 },
-        token: 12,
-        token_name: "wrapped #12".to_string(),
-        home_chain: there(),
-        home_token: 3,
-        wrapped: true,
-        amount: amount.to_string(),
-        units: 1000,
-        receiver: receiver.to_string(),
-        mine: receiver == "bob",
-        kept: true,
-        ..Default::default()
-    }
+/// A transfer the person was given: what they entered, and whether it is here.
+fn waiting(seq: u64, state: &str) -> api::Waiting {
+    api::Waiting { from_chain: there(), seq, state: state.to_string(), problem: String::new(), kept: true }
 }
 
 fn deposit() -> api::Deposit {
@@ -241,17 +222,53 @@ fn holdings() -> api::Holdings {
     }
 }
 
+/// Relay's sentence, as its plugin gives it.
+const CANNOT_CARRY: &str = "This page cannot carry a message yet: its proof is on the other chain, which a page cannot ask. The carrier program can: carry https://node.chain-b.example <the address of this network> --as bob --channel c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0 --once";
+
+/// The screen's words with every run of spaces and line breaks as one space.
+fn words(screen: &str) -> String {
+    screen.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn steps(screen: &str) -> Vec<String> {
+    screen.lines().filter(|line| line.trim_start().starts_with('(')).map(words).collect()
+}
+
 #[test]
-fn it_opens_on_the_four_screens_with_what_each_holds() {
-    let mut played = Played { sent: vec![progress(0, state::WAITING, 0)], waiting: vec![waiting(0, state::READY, "10.00", "bob")], deposits: vec![deposit()], holdings: holdings(), ..Default::default() }.open();
+fn it_opens_on_the_menu_when_nothing_arrived_with_received_first() {
+    let mut played = Played { sent: vec![progress(0, state::SENT)], waiting: vec![waiting(0, state::NOT_RECEIVED)], holdings: holdings(), ..Default::default() }.open();
     let screen = played.screen.clone();
-    assert!(screen.contains("s   Send to another chain"), "{screen}");
-    assert!(screen.contains("o   On its way   1 transfer you sent"), "{screen}");
-    assert!(screen.contains("w   Waiting for you   2 to receive or to take into your balance"), "{screen}");
-    assert!(screen.contains("h   Wrapped tokens here, and what is locked here   2 wrapped tokens"), "{screen}");
-    assert!(played.hint.starts_with("s send"), "{}", played.hint);
+    let entries: Vec<String> = screen.lines().filter(|line| line.starts_with("  ") && line.chars().nth(3) == Some(' ') && line.chars().nth(2).is_some_and(|c| c.is_ascii_lowercase())).map(words).collect();
+    assert_eq!(
+        entries,
+        [
+            "w Received, not yet in your balance 1 you were given",
+            "s Send to another chain",
+            "o On its way 1 transfer you sent",
+            "h Wrapped tokens here, and what is locked here 2 wrapped tokens",
+        ],
+        "{screen}"
+    );
+    assert!(played.hint.starts_with("w received and waiting"), "{}", played.hint);
     played.key("Esc");
     assert!(played.quit);
+}
+
+#[test]
+fn it_opens_on_what_was_received_when_something_is_in_a_deposit() {
+    let mut played = Played { deposits: vec![deposit()], waiting: vec![waiting(3, state::NOT_RECEIVED)], holdings: holdings(), ..Default::default() }.open();
+    let screen = played.screen.clone();
+    assert!(screen.starts_with("Received, not yet in your balance\n▸ 10.00 wrapped #12   Enter take into balance"), "{screen}");
+    assert!(screen.contains("Waiting for you\n  from chain bbbbbbbb…   number 3   Not received here yet."), "the transfers given are below it: {screen}");
+    assert!(played.hint.starts_with("↑↓ a row   Enter take into balance"), "{}", played.hint);
+    // One press takes it: one call of the plugin's `take`.
+    let screen = played.key("Enter").to_string();
+    assert_eq!(played.asked(), vec![said("take", "12")]);
+    assert!(screen.contains("10.00 wrapped #12 is in your balance."), "{screen}");
+    assert!(screen.contains("Received, not yet in your balance\n  Nothing."), "{screen}");
+    // Esc goes to the menu, where it is the first entry.
+    let screen = played.key("Esc").to_string();
+    assert!(screen.contains("w   Received, not yet in your balance   1 you were given"), "{screen}");
 }
 
 #[test]
@@ -279,14 +296,16 @@ fn send_is_a_form_and_one_press_and_then_shows_the_transfer_on_its_way() {
     played.keys("bob");
     let screen = played.key("Enter").to_string();
     assert_eq!(played.asked(), vec![said("send", &format!("cfe|10|{}|bob|7", there()))]);
-    // Screen 2, with the transfer selected and its three steps.
+    // On its way, with the transfer selected: two honest lines, and that it waits for a carrier.
     assert!(screen.contains("On its way"), "{screen}");
     assert!(screen.contains("▸ 10.00 CFE to bob on chain bbbbbbbb…   number 0"), "{screen}");
-    let steps: Vec<String> = screen.lines().filter(|line| line.trim_start().starts_with('(')).map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
-    assert_eq!(steps, ["(1) Locked here done", "(2) Waiting for the block to be final not yet", "(3) Received on chain bbbbbbbb… not yet"]);
-    assert!(screen.contains("Anyone can complete step 3, at any time, on that chain's bridge:"), "{screen}");
+    assert_eq!(steps(&screen), ["(1) Locked here done", "(2) Received on chain bbbbbbbb… not known here"]);
+    assert!(screen.contains("Sent. It arrives when somebody carries it."), "{screen}");
     assert!(screen.contains(&format!("/receive?from={}&n=0", here())), "the link is shown from the start: {screen}");
     assert!(screen.contains("10.00 CFE is locked here. bob receives 10.00 wrapped CFE on chain bbbbbbbb…"), "{screen}");
+    for never in ["ready", "final", "Waiting for the block"] {
+        assert!(!screen.contains(never), "nothing of the other chain is guessed ({never}): {screen}");
+    }
 }
 
 #[test]
@@ -313,25 +332,23 @@ fn a_refused_send_is_shown_in_the_plugins_words_and_the_form_stays() {
 }
 
 #[test]
-fn on_its_way_says_how_far_each_transfer_is() {
-    let mut unknown = progress(3, state::UNKNOWN, 0);
+fn on_its_way_says_what_this_chain_knows_of_each_transfer() {
+    let mut unknown = progress(2, state::UNKNOWN);
     unknown.problem = "no such app: relay".to_string();
-    let mut home = progress(4, state::READY, 0);
+    let mut home = progress(3, state::SENT);
     home.locked = false;
     home.token_name = "wrapped #12".to_string();
-    let sent = vec![progress(0, state::WAITING, 4242), progress(1, state::READY, 0), progress(2, state::RECEIVED, 0), unknown, home];
+    let sent = vec![progress(0, state::SENT), progress(1, state::NOT_SENT), unknown, home];
     let mut played = Played { sent, ..Default::default() }.open();
-    let steps = |screen: &str| -> Vec<String> { screen.lines().filter(|line| line.trim_start().starts_with('(')).map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect() };
     let screen = played.key("o").to_string();
-    assert_eq!(steps(&screen)[1..], ["(2) Waiting for the block to be final ready at block 4242", "(3) Received on chain bbbbbbbb… not yet"]);
+    assert_eq!(steps(&screen), ["(1) Locked here done", "(2) Received on chain bbbbbbbb… not known here"]);
+    assert!(screen.contains("Sent. It arrives when somebody carries it."), "{screen}");
     let screen = played.key("Down").to_string();
-    assert_eq!(steps(&screen)[1..], ["(2) Waiting for the block to be final ready", "(3) Received on chain bbbbbbbb… not yet"]);
+    assert_eq!(steps(&screen), ["(1) Locked here not known", "(2) Received on chain bbbbbbbb… not known here"]);
+    assert!(screen.contains("The relay app does not know this transfer yet."), "{screen}");
     let screen = played.key("Down").to_string();
-    assert_eq!(steps(&screen)[1..], ["(2) Waiting for the block to be final done", "(3) Received on chain bbbbbbbb… done"]);
-    let screen = played.key("Down").to_string();
-    assert_eq!(steps(&screen)[1..], ["(2) Waiting for the block to be final not known", "(3) Received on chain bbbbbbbb… not known"]);
-    assert!(screen.contains("How far it is is asked of the relay app, which could not be asked: no such app: relay"), "{screen}");
-    assert!(screen.contains(&format!("/receive?from={}&n=3", here())), "the link is shown all the same: {screen}");
+    assert!(screen.contains("Whether it was sent is asked of the relay app, which could not say: no such app: relay"), "{screen}");
+    assert!(screen.contains(&format!("/receive?from={}&n=2", here())), "the link is shown all the same: {screen}");
     let screen = played.key("Down").to_string();
     assert_eq!(steps(&screen)[0], "(1) Wrapped token on its way home from here done");
     assert!(played.asked().is_empty(), "looking asks nothing but the reads");
@@ -340,72 +357,62 @@ fn on_its_way_says_how_far_each_transfer_is() {
 }
 
 #[test]
-fn waiting_for_you_lists_what_can_be_received_and_receive_is_one_press() {
-    let rows = vec![waiting(0, state::READY, "10.00", "bob"), waiting(1, state::WAITING, "3.50", "bob"), waiting(2, state::READY, "7.00", "carol")];
-    let received = api::Received { transactions: 2, delivered: true, taken: true, text: "Received: 10.00 wrapped #12 is in your balance.".to_string(), ..Default::default() };
-    let mut played = Played { waiting: rows, received, ..Default::default() }.open();
+fn a_transfer_not_received_shows_only_what_was_entered_and_enter_shows_relays_sentence_and_command() {
+    let mut played = Played { waiting: vec![waiting(0, state::NOT_RECEIVED), waiting(1, state::RECEIVED)], cannot_carry: Some(CANNOT_CARRY.to_string()), ..Default::default() }.open();
     let screen = played.key("w").to_string();
-    assert!(screen.contains("Waiting for you"), "{screen}");
-    assert!(screen.contains("▸ 10.00 wrapped #12 from chain bbbbbbbb…   number 0   ready   Enter receive"), "{screen}");
-    assert!(screen.contains("  3.50 wrapped #12 from chain bbbbbbbb…   number 1   final at block 4242"), "{screen}");
-    assert!(screen.contains("  7.00 wrapped #12 for carol from chain bbbbbbbb…   number 2   ready   Enter receive it for its receiver"), "{screen}");
-    assert!(screen.contains("Received, not yet in your balance\n  Nothing."), "{screen}");
-    let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), vec![said("receive", &format!("{}|0", there()))]);
-    assert!(screen.contains("Received: 10.00 wrapped #12 is in your balance."), "{screen}");
-    assert!(!screen.contains("number 0"), "it no longer waits: {screen}");
-}
-
-#[test]
-fn a_refused_receive_is_shown_in_the_plugins_words() {
-    let mut played = Played {
-        waiting: vec![waiting(1, state::WAITING, "3.50", "bob")],
-        refuse: Some("this transfer is waiting for its block to be final on chain bbbbbbbb…: it can be received from block 4242 there".to_string()),
-        ..Default::default()
+    assert!(screen.starts_with("Received, not yet in your balance\n  Nothing."), "{screen}");
+    // The chain and the number the person entered, and whether it is here: no amount, token or receiver.
+    assert!(screen.contains("Waiting for you\n▸ from chain bbbbbbbb…   number 0   Not received here yet.\n  from chain bbbbbbbb…   number 1   Received."), "{screen}");
+    assert!(screen.contains("A page does not carry a transfer yet: its proof is on the other chain, which a page cannot ask."), "{screen}");
+    for never in ["ready", "final", "wrapped", "for bob", "10.00"] {
+        assert!(!screen.contains(never), "nothing of the other chain is shown ({never}): {screen}");
     }
-    .open();
-    played.key("w");
+    // Enter: relay's sentence, word for word, with its command to copy.
     let screen = played.key("Enter").to_string();
-    assert!(screen.contains("this transfer is waiting for its block to be final on chain bbbbbbbb…: it can be received from block 4242 there"), "{screen}");
-    assert!(screen.contains("number 1"), "it still waits: {screen}");
+    assert_eq!(played.asked(), vec![said("receive", &format!("{}|0", there()))]);
+    let (sentence, command) = CANNOT_CARRY.split_once("The carrier program can: ").unwrap();
+    assert!(words(&screen).contains(&format!("{sentence}The carrier program can:")), "{screen}");
+    // THE COMMAND BY ITSELF, from the first column, with nothing of the
+    // view's in it: where the screen is narrower than the command, the
+    // next row continues at the letter where the row ended.
+    let rows: Vec<&str> = screen.lines().collect();
+    let first = rows.iter().position(|row| row.starts_with("carry https://")).unwrap_or_else(|| panic!("the command starts a row: {screen}"));
+    let shown: String = rows[first..].iter().take_while(|row| !row.is_empty()).copied().collect();
+    assert_eq!(shown.replace(' ', ""), command.replace(' ', ""), "{screen}");
+    assert!(rows[first..].iter().take_while(|row| !row.is_empty()).all(|row| !row.starts_with(' ') || command.contains(row.trim_end())), "no indent of the view's: {screen}");
+    assert!(screen.contains("number 0   Not received here yet."), "it still waits: {screen}");
 }
 
 #[test]
-fn receive_is_one_press_and_what_a_failed_second_transaction_left_is_taken_into_the_balance() {
-    // A token that has no wrapped form here yet: the same row, the same
-    // key, and nothing said of transactions.
-    let mut first = waiting(0, state::READY, "10.00", "bob");
-    first.token = 0;
-    first.token_name = "wrapped token".to_string();
-    let received = api::Received {
-        transactions: 1,
-        delivered: true,
-        taken: false,
-        problem: "the receiver rejects this token".to_string(),
-        text: "Received, not yet in your balance: 10.00 wrapped token. Taking it into your balance was refused: the receiver rejects this token.".to_string(),
-        ..Default::default()
-    };
-    let mut played = Played { waiting: vec![first], received, leaves: Some(deposit()), ..Default::default() }.open();
-    let screen = played.key("w").to_string();
-    assert!(screen.contains("▸ 10.00 wrapped token from chain bbbbbbbb…   number 0   ready   Enter receive"), "{screen}");
-    assert!(!screen.to_lowercase().contains("first") && !screen.contains("step") && !screen.contains("transaction"), "how many transactions a press is is not the person's business: {screen}");
-    // One press. Its second transaction was refused: the amount is in the deposit.
+fn a_transfer_delivered_already_leaves_the_list_and_what_arrived_is_taken_in_one_press() {
+    let mut played = Played { waiting: vec![waiting(1, state::RECEIVED)], ..Default::default() }.open();
+    played.key("w");
+    // Somebody carried it: its amount is in the deposit.
+    played.deposits.push(deposit());
+    let screen = played.key("r").to_string();
+    assert!(screen.contains("▸ 10.00 wrapped #12   Enter take into balance"), "{screen}");
+    // Enter on the transfer: it is here.
+    played.key("Down");
     let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), vec![said("receive", &format!("{}|0", there()))]);
-    assert!(screen.contains("Received, not yet in your balance\n▸ 10.00 wrapped #12   Enter take into balance"), "{screen}");
-    // (The sentence is longer than the screen is wide: it is broken between words.)
-    let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(words.contains("Received, not yet in your balance: 10.00 wrapped token. Taking it into your balance was refused: the receiver rejects this token."), "{screen}");
-    // "Take into balance" finishes it.
+    assert_eq!(played.asked(), vec![said("receive", &format!("{}|1", there()))]);
+    assert!(words(&screen).contains("Received here. What arrived for you shows under “Received, not yet in your balance”: take it into your balance there."), "{screen}");
+    assert!(!screen.contains("number 1"), "it no longer waits: {screen}");
+    // The take.
     let screen = played.key("Enter").to_string();
     assert_eq!(played.asked(), vec![said("take", "12")]);
     assert!(screen.contains("10.00 wrapped #12 is in your balance."), "{screen}");
-    assert!(screen.contains("Received, not yet in your balance\n  Nothing."), "{screen}");
+    // A take the chain refuses, in its words.
+    played.deposits.push(deposit());
+    played.key("r");
+    played.refuse = Some("chain: the receiver rejects this token".to_string());
+    let screen = played.key("Enter").to_string();
+    assert!(screen.contains("  the receiver rejects this token"), "{screen}");
+    assert!(screen.contains("▸ 10.00 wrapped #12   Enter take into balance"), "it is still in the deposit: {screen}");
 }
 
 #[test]
 fn a_transfer_is_opened_by_its_link_and_forgotten() {
-    let mut played = Played { found: Some(waiting(5, state::READY, "10.00", "bob")), ..Default::default() }.open();
+    let mut played = Played { found: Some(waiting(5, state::NOT_RECEIVED)), ..Default::default() }.open();
     played.key("w");
     let screen = played.key("l").to_string();
     assert!(screen.contains("Open a transfer by its link") && screen.contains("From chain") && screen.contains("Number"), "{screen}");
@@ -417,24 +424,23 @@ fn a_transfer_is_opened_by_its_link_and_forgotten() {
     played.keys("5");
     let screen = played.key("Enter").to_string();
     assert_eq!(played.asked(), vec![said("add_link", &format!("{}|5", there()))]);
-    assert!(screen.contains("▸ 10.00 wrapped #12 from chain bbbbbbbb…   number 5   ready   Enter receive"), "{screen}");
+    assert!(screen.contains("▸ from chain bbbbbbbb…   number 5   Not received here yet."), "{screen}");
     let screen = played.key("f").to_string();
     assert_eq!(played.asked(), vec![said("forget_link", &format!("{}|5", there()))]);
     assert!(screen.contains("Transfer number 5 from chain bbbbbbbb… is no longer shown here. It can still be received by its link."), "{screen}");
 
-    // A link the sending chain knows nothing of: the plugin's words.
+    // What is not a chain's id: the plugin's words.
     played.found = None;
     played.key("l");
-    played.keys(&there());
+    played.keys("bbbb");
     played.key("Tab");
     played.keys("9");
-    assert!(played.key("Enter").contains("chain bbbbbbbb… has sent no transfer number 9 to this chain"), "{}", played.screen);
+    assert!(played.key("Enter").contains("a chain is named by its id: 64 hex digits"), "{}", played.screen);
 }
 
 #[test]
 fn a_link_is_shown_to_somebody_who_is_not_signed_in() {
-    let mut found = waiting(5, state::READY, "10.00", "bob");
-    found.mine = false;
+    let mut found = waiting(5, state::RECEIVED);
     found.kept = false;
     let mut played = Played { signed_out: true, found: Some(found), ..Default::default() }.open();
     played.key("w");
@@ -444,8 +450,8 @@ fn a_link_is_shown_to_somebody_who_is_not_signed_in() {
     played.keys("5");
     let screen = played.key("Enter").to_string();
     assert_eq!(played.asked(), vec![said("add_link", &format!("{}|5", there())), said("transfer", &format!("{}|5", there()))]);
-    assert!(screen.contains("10.00 wrapped #12 for bob from chain bbbbbbbb…   number 5   ready"), "{screen}");
-    assert!(screen.contains("Sign in to receive it."), "{screen}");
+    assert!(screen.contains("from chain bbbbbbbb…   number 5   Received."), "{screen}");
+    assert!(screen.contains("Sign in to keep it in this list."), "{screen}");
 }
 
 #[test]
@@ -453,7 +459,7 @@ fn wrapped_tokens_and_what_is_locked_are_shown_and_a_wrapped_token_is_sent_back_
     let mut played = Played { holdings: holdings(), ..Default::default() }.open();
     let screen = played.key("h").to_string();
     assert!(screen.contains("Wrapped tokens here"), "{screen}");
-    let lines: Vec<String> = screen.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+    let lines: Vec<String> = screen.lines().map(words).collect();
     assert!(lines.contains(&"▸ wrapped #12 home: chain bbbbbbbb…, token 3 b send back".to_string()), "{screen}");
     assert!(lines.contains(&"wrapped TEA home: chain cccccccc…, token 1 b send back".to_string()), "{screen}");
     assert!(screen.contains("Locked here for other chains"), "{screen}");
@@ -477,8 +483,8 @@ fn the_view_reads_again_when_the_plugin_says_something_changed() {
     let mut played = Played::default().open();
     played.key("w");
     assert!(played.screen.contains("No transfer you were given is waiting."), "{}", played.screen);
-    played.waiting.push(waiting(0, state::READY, "10.00", "bob"));
+    played.deposits.push(deposit());
     client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
     played.serve();
-    assert!(played.screen.contains("number 0   ready"), "{}", played.screen);
+    assert!(played.screen.contains("▸ 10.00 wrapped #12   Enter take into balance"), "{}", played.screen);
 }

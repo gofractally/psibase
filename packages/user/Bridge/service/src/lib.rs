@@ -37,6 +37,19 @@ pub mod tables {
         }
     }
 
+    /// A TOKEN OF THIS CHAIN OPENED TO DEPOSITS at the bridge (`open`).
+    /// Written once for a token, never for a transfer. With the wrapped
+    /// tokens it is every token the bridge can hold something of for an
+    /// account, which is what the query of an account's deposits asks
+    /// the token service about: the deposits themselves are the token
+    /// service's rows, not the bridge's.
+    #[table(name = "OpenedTable", index = 2)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct OpenedRow {
+        #[primary_key]
+        pub token: u32,
+    }
+
     /// THE CHAIN A VAULT IS FOR. A vault's tag in the token service is
     /// the first 16 bytes of a chain id (a tag is 16 bytes, a chain id
     /// 32, and a chain id can be ground). Written the first time a token
@@ -80,6 +93,10 @@ pub mod service {
     #[action]
     fn open(token: u32) {
         done(bridge_core::open(&mut OnChain, token));
+        use crate::tables::{OpenedRow, OpenedTable, WrappedTable};
+        if WrappedTable::read().get_index_pk().get(&token).is_none() && OpenedTable::read().get_index_pk().get(&token).is_none() {
+            OpenedTable::read_write().put(&OpenedRow { token }).unwrap();
+        }
     }
 
     /// SENDS `amount` of `token` out of the sender's deposit to `receiver`

@@ -439,6 +439,31 @@ fn a_token_goes_to_another_chain_and_back_with_real_proofs(_chain: psibase::Chai
     assert!(push(&net.chains[B], mallory(), &plugin::take_actions(mallory(), wt, 50)).is_err());
     assert_eq!(net.in_deposit(B, bob(), wt), 50);
     net.check();
+
+    // EVERYTHING IN AN ACCOUNT'S DEPOSIT IS LISTED TO IT, whoever sent it
+    // and whatever it has done here before: mallory has sent nothing and
+    // was given no link, on either chain.
+    let deposits = |on: usize, user: AccountNumber| net.own_query(on, user, &format!(r#"deposits(user: "{user}") {{ token amount wrapped }}"#))["deposits"].clone();
+    assert_eq!(deposits(B, mallory()), serde_json::json!([]));
+    assert_eq!(net.send(A, alice(), t, 30, B, mallory()), Ok(2));
+    assert_eq!(net.carry(A, B), Ok(vec![2]));
+    assert_eq!(deposits(B, mallory()), serde_json::json!([{ "token": wt, "amount": "30", "wrapped": true }]));
+    assert_eq!(deposits(B, bob()), serde_json::json!([{ "token": wt, "amount": "50", "wrapped": true }]));
+    net.check();
+    assert_eq!(net.take(B, mallory(), wt), 30);
+    assert_eq!((deposits(B, mallory()), net.balance(B, mallory(), wt)), (serde_json::json!([]), 30));
+    // A token of this chain coming home to an account that never sent it.
+    assert_eq!(net.send(B, bob(), wt, 20, A, mallory()), Ok(1));
+    assert_eq!(net.carry(B, A), Ok(vec![1]));
+    assert_eq!(deposits(A, mallory()), serde_json::json!([{ "token": t, "amount": "20", "wrapped": false }]));
+    net.check();
+    assert_eq!(net.take(A, mallory(), t), 20);
+    assert_eq!((deposits(A, mallory()), net.balance(A, mallory(), t)), (serde_json::json!([]), 20));
+    // And to nobody else.
+    let login = net.chains[A].chain.login(bob(), BRIDGE).unwrap();
+    let refused: serde_json::Value = net.chains[A].chain.graphql_auth(BRIDGE, r#"query { deposits(user: "mallory") { token } }"#, &login).unwrap();
+    assert!(refused["errors"][0]["message"].as_str().unwrap().starts_with("permission denied"), "{refused}");
+    net.check();
     Ok(())
 }
 

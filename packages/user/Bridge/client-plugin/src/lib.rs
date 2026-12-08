@@ -12,9 +12,12 @@
 //!   into and out of their deposit, which the wallet adds to a
 //!   transaction this plugin opened. A plugin adds only its own service's
 //!   actions: `open` and `send` are this one's.
-//! - The relay app's plugin, through the broker, by the one carrying
-//!   interface (`api::carrier`): how far a message is, and its delivery,
-//!   which is a transaction of relay's own that relay's plugin submits.
+//! - The relay app's plugin (`relay-client-api`, the interface
+//!   `relay.carrier`), through the broker: whether this chain has sent a
+//!   message, or has received one, and the carrying, which a page cannot
+//!   do yet. Nothing of the other chain is known here: not a message's
+//!   payload, so not the amount, the token or the receiver of a transfer
+//!   that is on its way to this chain.
 //!
 //! WHAT IT KEEPS, on this device, for the signed-in account: the
 //! transfers it sent from here (`Sent`), and the transfers it was given a
@@ -29,7 +32,8 @@ pub use bridge_client_api as api;
 pub mod logic;
 mod query;
 
-use api::{carrier, events, state, ApiHandler, Deposit, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, WrappedToken};
+use api::{events, state, ApiHandler, Deposit, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, WrappedToken};
+use relay_client_api as carrier;
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, envelope, host, interface, kind, table, Connection, Edge, Error, Notify, Page, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -184,10 +188,6 @@ fn receipt_of(applied: &host::Applied) -> (String, u32) {
     (applied.id.clone(), applied.block.as_ref().map_or(0, |block| block.number))
 }
 
-fn account_text(number: u64) -> String {
-    AccountNumber::new(number).to_string()
-}
-
 /// One transfer the user sent, with what the carrier says of it.
 async fn progress(row: &Sent) -> Result<Progress> {
     let chain = host::chain();
@@ -205,10 +205,8 @@ async fn progress(row: &Sent) -> Result<Progress> {
         ..Progress::default()
     };
     match the_carrier().carried(chain, row.to_chain.clone(), row.seq).await {
-        Ok(carried) => {
-            progress.state = carried.state;
-            progress.ready_at_block = carried.ready_at_block;
-        }
+        // Asked on the sending chain: sent, or not. No more is known here.
+        Ok(carried) => progress.state = carried.state,
         Err(error) => {
             progress.state = state::UNKNOWN.to_string();
             progress.problem = error.text().to_string();
@@ -217,58 +215,25 @@ async fn progress(row: &Sent) -> Result<Progress> {
     Ok(progress)
 }
 
-/// A transfer from another chain, as far as it can be known here.
-async fn waiting_of(from_chain: &str, seq: u64) -> Result<(Waiting, Option<carrier::Carried>)> {
+/// A transfer from another chain, as far as this chain knows it: what was
+/// entered, and whether it was received here.
+async fn waiting_of(from_chain: &str, seq: u64) -> Result<Waiting> {
     let from = chain_of(from_chain)?;
-    let here_id = here()?;
-    if from == here_id {
+    if from == here()? {
         return Err(Error::new("that is this chain: a transfer arrives from another chain"));
     }
     let from_chain = logic::hex(&from);
     let kept = Table::<Given>::new().get(&(from_chain.clone(), seq)).await?.is_some();
     let mut waiting = Waiting { from_chain: from_chain.clone(), seq, kept, ..Waiting::default() };
-    let carried = match the_carrier().carried(from_chain, host::chain(), seq).await {
-        Ok(carried) => carried,
+    match the_carrier().carried(from_chain, host::chain(), seq).await {
+        // Asked on the receiving chain: received, or not.
+        Ok(carried) => waiting.state = carried.state,
         Err(error) => {
             waiting.state = state::UNKNOWN.to_string();
             waiting.problem = error.text().to_string();
-            return Ok((waiting, None));
-        }
-    };
-    waiting.state = carried.state.clone();
-    waiting.ready_at_block = carried.ready_at_block;
-    if carried.state == state::NOT_SENT {
-        return Ok((waiting, Some(carried)));
-    }
-    let arriving = match logic::arriving(&carried.from_service, &carried.payload, &from, &here_id) {
-        Ok(arriving) => arriving,
-        Err(why) => {
-            waiting.problem = why;
-            return Ok((waiting, Some(carried)));
-        }
-    };
-    waiting.wrapped = arriving.wrapped;
-    waiting.home_chain = logic::hex(&arriving.home_chain);
-    waiting.home_token = arriving.home_token;
-    waiting.units = arriving.units;
-    waiting.receiver = account_text(arriving.receiver);
-    waiting.mine = host::user() == waiting.receiver;
-    let local = match arriving.wrapped {
-        true => query::wrapped(&waiting.home_chain, arriving.home_token).await?,
-        false => Some(arriving.home_token),
-    };
-    match local {
-        Some(token) => {
-            waiting.token = token;
-            (waiting.token_name, waiting.amount) = shown(token, arriving.wrapped, arriving.units).await?;
-        }
-        None => {
-            // Not here yet: the message says how the amount is written.
-            waiting.token_name = "wrapped token".to_string();
-            waiting.amount = decimal(arriving.units, arriving.precision.unwrap_or(0));
         }
     }
-    Ok((waiting, Some(carried)))
+    Ok(waiting)
 }
 
 /// Out of the user's deposit into their balance: the wallet's two
@@ -403,15 +368,14 @@ impl ApiHandler for Bridge {
 
     async fn transfer(&self, from_chain: String, seq: u64) -> Result<Waiting> {
         own()?;
-        Ok(waiting_of(&from_chain, seq).await?.0)
+        waiting_of(&from_chain, seq).await
     }
 
     async fn add_link(&self, from_chain: String, seq: u64) -> Result<Waiting> {
         mine()?;
-        let (mut waiting, _) = waiting_of(&from_chain, seq).await?;
-        if waiting.state == state::NOT_SENT {
-            return Err(Error::new(format!("chain {} has sent no transfer number {seq} to this chain", short(&waiting.from_chain))));
-        }
+        // (Whether that chain sent such a transfer cannot be asked here:
+        // what the person entered is kept as they entered it.)
+        let mut waiting = waiting_of(&from_chain, seq).await?;
         let table = Table::<Given>::new();
         if !waiting.kept {
             if table.range(Page::first(pcp::page::MAX_PAGE)).await?.edges.len() >= api::MAX_LINKS {
@@ -437,105 +401,35 @@ impl ApiHandler for Bridge {
         let rows = Table::<Given>::new().range(page).await?;
         let mut edges = Vec::with_capacity(rows.edges.len());
         for edge in rows.edges {
-            edges.push(Edge { node: waiting_of(&edge.node.from_chain, edge.node.seq).await?.0, cursor: edge.cursor });
+            edges.push(Edge { node: waiting_of(&edge.node.from_chain, edge.node.seq).await?, cursor: edge.cursor });
         }
         Ok(Connection { edges, page_info: rows.page_info, block: 0 })
     }
 
     async fn receive(&self, from_chain: String, seq: u64) -> Result<Received> {
         mine()?;
-        let (waiting, carried) = waiting_of(&from_chain, seq).await?;
-        let chain = short(&waiting.from_chain);
-        let Some(carried) = carried else {
-            return Err(Error::new(format!("whether this transfer can be received is asked of the relay app, which could not be asked: {}", waiting.problem)));
-        };
-        let given = (waiting.from_chain.clone(), seq);
-        match carried.state.as_str() {
-            state::READY => {}
-            state::NOT_SENT => return Err(Error::new(format!("chain {chain} has sent no transfer number {seq} to this chain"))),
-            state::WAITING => {
-                return Err(Error::new(match carried.ready_at_block {
-                    0 => format!("this transfer is waiting for its block to be final on chain {chain}: it cannot be received yet"),
-                    block => format!("this transfer is waiting for its block to be final on chain {chain}: it can be received from block {block} there"),
-                }))
-            }
-            state::RECEIVED => {
-                Table::<Given>::new().erase(&given).await?;
-                emit().transfers_changed();
-                let text = match waiting.mine {
-                    true => "This transfer was received already. What arrived for you and is not yet in your balance can be taken into it.".to_string(),
-                    false => "This transfer was received already.".to_string(),
-                };
-                return Ok(Received { delivered: true, token: waiting.token, amount: waiting.amount, receiver: waiting.receiver, text, ..Received::default() });
-            }
-            other => return Err(Error::new(format!("the relay app answered something this app does not know: {other}"))),
+        let from = chain_of(&from_chain)?;
+        if from == here()? {
+            return Err(Error::new("that is this chain: a transfer arrives from another chain"));
         }
-        if !waiting.problem.is_empty() {
-            return Err(Error::new(waiting.problem));
-        }
-        // 1: the delivery. It is relay's own transaction, with its
-        // proof, and relay's plugin submits it.
-        // (It is signed by the user, who takes the time they take.)
-        carrier::api::Proxy(Remote::new(carrier::SERVICE).timeout(0)).carry(waiting.from_chain.clone(), seq).await.map_err(plain)?;
-        Table::<Given>::new().erase(&given).await?;
+        let from_chain = logic::hex(&from);
+        // The carrying is the relay app's. Where it cannot (a page cannot
+        // carry yet), its sentence is the answer, unchanged: it names the
+        // carrier program's command. Nothing is submitted here.
+        the_carrier().carry(from_chain.clone(), seq).await?;
+        // Delivered here already. It is no longer waiting; what arrived
+        // is in its receiver's deposit.
+        Table::<Given>::new().erase(&(from_chain, seq)).await?;
         emit().transfers_changed();
-        let mut received = Received {
-            transactions: 1,
-            delivered: true,
-            token: waiting.token,
-            amount: waiting.amount.clone(),
-            receiver: waiting.receiver.clone(),
-            ..Received::default()
-        };
-        let (amount, name, receiver) = (&waiting.amount, &waiting.token_name, &waiting.receiver);
-        if !waiting.mine {
-            received.text = format!("Delivered: {amount} {name} is waiting for {receiver}, who takes it into their balance.");
-            return Ok(received);
-        }
-        // 2: out of the deposit into the balance. A wrapped token that
-        // was not here has its number now: the delivery made it.
-        let second = async {
-            let token = match waiting.token {
-                0 => query::wrapped(&waiting.home_chain, waiting.home_token).await?.ok_or_else(|| Error::new("the wrapped token the delivery made is not shown yet"))?,
-                token => token,
-            };
-            let tx = host::open_transaction().await?;
-            into_balance(&tx, token, waiting.units).await?;
-            tx.submit().await.map_err(plain)?;
-            Ok::<u32, Error>(token)
-        };
-        match second.await {
-            Ok(token) => {
-                received.transactions = 2;
-                received.taken = true;
-                received.token = token;
-                received.text = format!("Received: {amount} {name} is in your balance.");
-            }
-            Err(error) => {
-                received.problem = error.text().to_string();
-                received.text = format!("Received, not yet in your balance: {amount} {name}. Taking it into your balance was refused: {}.", error.text());
-                // The views read again: it is in the deposit now.
-                emit().transfers_changed();
-            }
-        }
-        Ok(received)
+        Ok(Received { text: "Received here. What arrived for you shows under “Received, not yet in your balance”: take it into your balance there.".to_string() })
     }
 
     async fn deposits(&self) -> Result<Vec<Deposit>> {
         let user = mine()?;
-        // The tokens the bridge can hold something of for this account:
-        // every wrapped token here, and what the user sent from here.
-        let mut tokens: Vec<(u32, bool)> = query::wrapped_tokens().await?.into_iter().map(|w| (w.token, true)).collect();
-        for row in Table::<Sent>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.nodes() {
-            if !tokens.iter().any(|(token, _)| *token == row.token) {
-                tokens.push((row.token, false));
-            }
-        }
-        tokens.truncate(MAX_ASKED);
-        let ids: Vec<u32> = tokens.iter().map(|(token, _)| *token).collect();
-        let held = query::deposits(&user.to_string(), &ids).await?;
+        // Everything the bridge holds for this account, as the chain says
+        // it: whoever sent it, from whatever device.
         let mut deposits = Vec::new();
-        for ((token, wrapped), units) in tokens.into_iter().zip(held).filter(|(_, units)| *units > 0) {
+        for (token, wrapped, units) in query::all_deposits(&user.to_string()).await? {
             let (token_name, amount) = shown(token, wrapped, units).await?;
             deposits.push(Deposit { token, token_name, amount, units });
         }

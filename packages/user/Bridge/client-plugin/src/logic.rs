@@ -1,14 +1,12 @@
 //! What the bridge's client plugin decides and builds, with nothing of the
 //! client in it: which actions a command is (service, method, packed
-//! arguments), in which order and in how many transactions, what is
-//! refused before anything is signed, and how a message from another
-//! chain is read.
+//! arguments), in which order, and what is refused before anything is
+//! signed.
 //!
 //! The service's chain tests include this file by its path
 //! (`service/src/tests.rs`) and push exactly these lists, so what the
 //! plugin sends is what was tested against the real token service.
 
-use bridge_core::payload::{self, BridgePayload};
 use bridge_core::{Error, KIND_DEPOSIT};
 use psibase::services::token_types::Quantity;
 use psibase::services::tokens::{Address, Wrapper as Tokens};
@@ -140,43 +138,6 @@ pub fn refuse_send(s: &Sending) -> Option<String> {
         return None;
     };
     Some(refusal.message())
-}
-
-/// A message from another chain's bridge, read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Arriving {
-    /// A wrapped token arrives (a `Lock`); false: a token of this chain
-    /// comes home (a `Return`).
-    pub wrapped: bool,
-    pub home_chain: [u8; 32],
-    pub home_token: u32,
-    pub units: u64,
-    pub receiver: u64,
-    /// The token's precision, where the message says it (a `Lock`).
-    pub precision: Option<u8>,
-}
-
-/// Reads a message `from_service` of `from_chain` sent to this chain
-/// (`here`). Refused, in the service's words, where the bridge would
-/// refuse its delivery whatever else is true.
-pub fn arriving(from_service: &str, bytes: &[u8], from_chain: &[u8; 32], here: &[u8; 32]) -> Result<Arriving, String> {
-    if from_service != BRIDGE {
-        return Err(Error::OnlyBridge.message());
-    }
-    match payload::unpack(bytes).ok_or_else(|| Error::BadPayload.message())? {
-        BridgePayload::Lock(lock) => {
-            if lock.token.home != *from_chain {
-                return Err(Error::LockNotFromHome.message());
-            }
-            Ok(Arriving { wrapped: true, home_chain: lock.token.home, home_token: lock.token.token, units: lock.amount, receiver: lock.receiver, precision: Some(lock.precision) })
-        }
-        BridgePayload::Return(ret) => {
-            if ret.token.home != *here {
-                return Err(Error::ReturnNotHome.message());
-            }
-            Ok(Arriving { wrapped: false, home_chain: ret.token.home, home_token: ret.token.token, units: ret.amount, receiver: ret.receiver, precision: None })
-        }
-    }
 }
 
 pub fn hex(bytes: &[u8]) -> String {

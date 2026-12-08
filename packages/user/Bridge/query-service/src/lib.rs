@@ -3,7 +3,7 @@
 //! them. They say nothing of any account.
 #![allow(non_snake_case)]
 
-use bridge::tables::{VaultTable, WrappedTable};
+use bridge::tables::{OpenedTable, VaultTable, WrappedTable};
 use psibase::Table;
 
 fn hex(bytes: &[u8]) -> String {
@@ -48,6 +48,17 @@ pub struct SentTransfer {
     /// A token of this chain was locked; false: a wrapped token is on its
     /// way home.
     pub locked: bool,
+}
+
+/// What the bridge holds for an account in one token.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Held {
+    /// The token here.
+    pub token: u32,
+    /// In the token's smallest unit, as decimal text.
+    pub amount: String,
+    /// It is a wrapped token (false: a token of this chain).
+    pub wrapped: bool,
 }
 
 /// The header the node puts on a request it hands on from another app's
@@ -168,6 +179,34 @@ mod service {
             let deposit = bridge_core::deposit(bridge::SERVICE.value, user.value);
             let held = tokens::Wrapper::call().getEscrow(token, bridge::chain::address(&deposit));
             Ok(held.amount.value.to_string())
+        }
+
+        /// EVERYTHING the bridge holds for `user`: each token with
+        /// something in the account's deposit, whoever sent it and from
+        /// whatever device. The user only.
+        ///
+        /// A deposit is the token service's row, by (account, token, the
+        /// bridge, kind 16), and the token service lists a trustee's rows
+        /// to it by token, not by account. So this asks the token service
+        /// about each token the bridge can hold anything of: the wrapped
+        /// tokens here and the tokens of this chain opened to deposits
+        /// (the bridge's own two tables, a row a token). One read a
+        /// token; nothing is written for a transfer.
+        async fn deposits(&self, user: AccountNumber) -> async_graphql::Result<Vec<Held>> {
+            self.own(user)?;
+            let deposit = bridge::chain::address(&bridge_core::deposit(bridge::SERVICE.value, user.value));
+            let mut tokens: Vec<(u32, bool)> = table().get_index_pk().iter().map(|row| (row.token, true)).collect();
+            let opened = OpenedTable::with_service(bridge::SERVICE);
+            tokens.extend(opened.get_index_pk().iter().map(|row| (row.token, false)));
+            let mut held = Vec::new();
+            for (token, wrapped) in tokens {
+                let amount = tokens::Wrapper::call().getEscrow(token, deposit.clone()).amount.value;
+                if amount > 0 {
+                    held.push(Held { token, amount: amount.to_string(), wrapped });
+                }
+            }
+            held.sort_by_key(|row| row.token);
+            Ok(held)
         }
 
         /// The transfers `user` sent from this chain, the newest first:

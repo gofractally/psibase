@@ -1,10 +1,16 @@
 //! The bridge on a terminal: `bridge`'s `/cli.view.wasm`, the same module
 //! under clpsi and under the web terminal.
 //!
-//! The four screens of `../MOCK.md`: SEND to another chain; what is ON ITS
-//! WAY; what is WAITING FOR YOU, with RECEIVE, and what was received and is
-//! not yet in your balance; and the WRAPPED tokens here with what is
+//! The screens of `../MOCK.md`: what was RECEIVED AND IS NOT YET IN YOUR
+//! BALANCE, with the transfers you were given below it (the first screen,
+//! and the one the view opens on when something arrived); SEND to another
+//! chain; what is ON ITS WAY; and the WRAPPED tokens here with what is
 //! LOCKED here for other chains.
+//!
+//! A page does not carry a transfer: of one from another chain it shows
+//! the chain and the number the person entered and whether it was
+//! received here, and Enter on it shows the relay app's own sentence, with
+//! the carrier program's command.
 //!
 //! It holds no logic: every key is a call to its own app's plugin, every
 //! refusal is shown in the plugin's (or the service's) words, and it reads
@@ -18,6 +24,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::cell::RefCell;
+
+/// What comes before a command in the relay app's sentence.
+const COMMAND_FOLLOWS: &str = "The carrier program can: ";
 
 /// How many transfers one screen asks for.
 pub const PAGE: u32 = 20;
@@ -39,10 +48,10 @@ enum Mode {
     Send { fields: [String; 5], focus: usize },
     /// Screen 2: which transfer is selected.
     Sent(usize),
-    /// Screen 3: which row is selected, of the transfers and then of what
-    /// was received and is not yet in the balance.
+    /// The first screen: which row is selected, of what was received and
+    /// is not yet in the balance, and then of the transfers given.
     Waiting(usize),
-    /// Screen 3, typing a link: the sending chain and the number.
+    /// The same screen, typing a link: the sending chain and the number.
     Link { fields: [String; 2], focus: usize },
     /// Screen 4: which wrapped token is selected.
     Holdings(usize),
@@ -78,10 +87,10 @@ fn plugin() -> api::api::Proxy<Remote> {
     api::api::Proxy(Remote::to(host::service()).timeout(0))
 }
 
-const MENU_HINT: &str = "s send   o on its way   w waiting for you   h wrapped and locked   Esc leave";
+const MENU_HINT: &str = "w received and waiting   s send   o on its way   h wrapped and locked   Esc leave";
 const SEND_HINT: &str = "Tab the next field   Enter send   Esc back";
 const SENT_HINT: &str = "↑↓ a transfer   r read again   Esc back";
-const WAITING_HINT: &str = "↑↓ a row   Enter receive, or take into balance   l open a link   f forget   r read again   Esc back";
+const WAITING_HINT: &str = "↑↓ a row   Enter take into balance, or receive   l open a link   f forget   r read again   Esc back";
 const LINK_HINT: &str = "type the sending chain's id and the transfer's number   Tab the next field   Enter open   Esc cancel";
 const HOLDINGS_HINT: &str = "↑↓ a wrapped token   b send it back   r read again   Esc back";
 
@@ -132,22 +141,16 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// How far a transfer from another chain is, in the mock's words.
+/// What this chain can say of a transfer from another chain.
 fn waiting_state(row: &api::Waiting) -> String {
-    if !row.problem.is_empty() && row.state != state::UNKNOWN {
-        return format!("cannot be received: {}", row.problem);
-    }
     match row.state.as_str() {
-        state::READY => "ready".to_string(),
-        state::WAITING if row.ready_at_block == 0 => "waiting for the block to be final".to_string(),
-        state::WAITING => format!("final at block {}", row.ready_at_block),
-        state::RECEIVED => "received".to_string(),
-        state::NOT_SENT => "not sent".to_string(),
-        _ => format!("not known: {}", row.problem),
+        state::RECEIVED => "Received.".to_string(),
+        state::NOT_RECEIVED => "Not received here yet.".to_string(),
+        _ => format!("Not known: {}", row.problem),
     }
 }
 
-/// The rows of the waiting screen: the transfers, then what was received.
+/// The transfers of the screen: those the user was given, and one opened by its link.
 fn waiting_rows(ui: &Ui) -> Vec<&api::Waiting> {
     ui.waiting.iter().chain(ui.shown.iter()).collect()
 }
@@ -175,13 +178,16 @@ fn redraw() {
                         (_, 1) => format!("   1 {one}"),
                         (_, n) => format!("   {n} {many}"),
                     };
+                    hits.push((lines.len(), "w".to_string()));
+                    let given = match (ui.loaded, ui.waiting.len()) {
+                        (false, _) | (_, 0) => String::new(),
+                        (_, n) => format!("   {n} you were given"),
+                    };
+                    lines.push(Line::styled(format!("  w   Received, not yet in your balance{}{given}", count(ui.deposits.len(), "to take into your balance", "to take into your balance")), bold));
                     hits.push((lines.len(), "s".to_string()));
                     lines.push(Line::styled("  s   Send to another chain", bold));
                     hits.push((lines.len(), "o".to_string()));
                     lines.push(Line::styled(format!("  o   On its way{}", count(ui.sent.len(), "transfer you sent", "transfers you sent")), bold));
-                    hits.push((lines.len(), "w".to_string()));
-                    let waits = ui.waiting.len() + ui.deposits.len();
-                    lines.push(Line::styled(format!("  w   Waiting for you{}", count(waits, "to receive or to take into your balance", "to receive or to take into your balance")), bold));
                     hits.push((lines.len(), "h".to_string()));
                     lines.push(Line::styled(format!("  h   Wrapped tokens here, and what is locked here{}", count(ui.holdings.wrapped.len(), "wrapped token", "wrapped tokens")), bold));
                     if ui.loaded && !ui.signed_in {
@@ -221,24 +227,15 @@ fn redraw() {
                         lines.push(Line::from(""));
                         lines.push(Line::styled(format!("{} {} to {} on chain {chain}", row.amount, row.token_name, row.receiver), head));
                         let first = if row.locked { "Locked here" } else { "Wrapped token on its way home from here" };
-                        let (second, third) = match row.state.as_str() {
-                            state::READY => ("ready".to_string(), "not yet".to_string()),
-                            state::RECEIVED => ("done".to_string(), "done".to_string()),
-                            state::WAITING if row.ready_at_block == 0 => ("not yet".to_string(), "not yet".to_string()),
-                            state::WAITING => (format!("ready at block {}", row.ready_at_block), "not yet".to_string()),
-                            _ => ("not known".to_string(), "not known".to_string()),
-                        };
-                        lines.push(Line::from(format!("  (1) {first:<44}{:>20}", "done")));
-                        lines.push(Line::from(format!("  (2) {:<44}{second:>20}", "Waiting for the block to be final")));
-                        lines.push(Line::from(format!("  (3) {:<44}{third:>20}", format!("Received on chain {chain}"))));
-                        if row.state == state::NOT_SENT {
-                            lines.push(Line::styled("  The relay app does not know this transfer yet.", dim));
-                        }
-                        if !row.problem.is_empty() {
-                            lines.push(Line::styled(format!("  How far it is is asked of the relay app, which could not be asked: {}", row.problem), Style::new().fg(Color::Yellow)));
+                        lines.push(Line::from(format!("  (1) {first:<44}{:>20}", if row.state == state::SENT { "done" } else { "not known" })));
+                        lines.push(Line::from(format!("  (2) {:<44}{:>20}", format!("Received on chain {chain}"), "not known here")));
+                        match row.state.as_str() {
+                            state::SENT => lines.push(Line::from("  Sent. It arrives when somebody carries it.")),
+                            state::NOT_SENT => lines.push(Line::styled("  The relay app does not know this transfer yet.", dim)),
+                            _ => lines.push(Line::styled(format!("  Whether it was sent is asked of the relay app, which could not say: {}", row.problem), Style::new().fg(Color::Yellow))),
                         }
                         lines.push(Line::from(""));
-                        lines.push(Line::styled("  Anyone can complete step 3, at any time, on that chain's bridge:", dim));
+                        lines.push(Line::styled("  Anyone can carry it to that chain, at any time. What that chain's bridge is opened with:", dim));
                         lines.push(Line::from(format!("  {}", row.link)));
                     }
                 }
@@ -247,38 +244,33 @@ fn redraw() {
                         Mode::Waiting(selected) => Some(*selected),
                         _ => None,
                     };
+                    // FIRST what arrived: it is here, and one press takes it.
+                    lines.push(Line::styled("Received, not yet in your balance", head));
+                    if ui.deposits.is_empty() {
+                        lines.push(Line::styled(if ui.loaded { "  Nothing." } else { "  …" }, dim));
+                    }
+                    for (i, deposit) in ui.deposits.iter().enumerate() {
+                        hits.push((lines.len(), format!("row:{i}")));
+                        lines.push(Line::styled(format!("{} {} {}   Enter take into balance", mark(selected == Some(i)), deposit.amount, deposit.token_name), row_style(selected == Some(i))));
+                    }
+                    lines.push(Line::from(""));
+                    // Then the transfers the person was given: the chain
+                    // and the number they entered, and whether it is here.
                     lines.push(Line::styled("Waiting for you", head));
                     let rows = waiting_rows(ui);
                     if rows.is_empty() {
-                        lines.push(Line::styled(if ui.loaded { "  No transfer you were given is waiting. l opens one by its link." } else { "  …" }, dim));
+                        lines.push(Line::styled("  No transfer you were given is waiting. l opens one by its link.", dim));
                     }
                     for (i, row) in rows.iter().enumerate() {
-                        hits.push((lines.len(), format!("row:{i}")));
-                        let whose = match (row.receiver.is_empty(), row.mine) {
-                            (true, _) => String::new(),
-                            (false, true) => format!("{} {} ", row.amount, row.token_name),
-                            (false, false) => format!("{} {} for {} ", row.amount, row.token_name, row.receiver),
-                        };
-                        let does = match (row.state == state::READY && row.problem.is_empty(), row.mine) {
-                            (true, true) => "   Enter receive",
-                            (true, false) => "   Enter receive it for its receiver",
-                            _ => "",
-                        };
+                        let at = ui.deposits.len() + i;
+                        hits.push((lines.len(), format!("row:{at}")));
                         lines.push(Line::styled(
-                            format!("{} {whose}from chain {}   number {}   {}{does}", mark(selected == Some(i)), short(&row.from_chain), row.seq, waiting_state(row)),
-                            row_style(selected == Some(i)),
+                            format!("{} from chain {}   number {}   {}", mark(selected == Some(at)), short(&row.from_chain), row.seq, waiting_state(row)),
+                            row_style(selected == Some(at)),
                         ));
                     }
-                    lines.push(Line::from(""));
-                    lines.push(Line::styled("Received, not yet in your balance", head));
-                    if ui.deposits.is_empty() {
-                        lines.push(Line::styled("  Nothing.", dim));
-                    }
-                    for (i, deposit) in ui.deposits.iter().enumerate() {
-                        let at = rows.len() + i;
-                        hits.push((lines.len(), format!("row:{at}")));
-                        lines.push(Line::styled(format!("{} {} {}   Enter take into balance", mark(selected == Some(at)), deposit.amount, deposit.token_name), row_style(selected == Some(at))));
-                    }
+                    lines.push(Line::styled("  A page does not carry a transfer yet: its proof is on the other chain, which a page cannot ask.", dim));
+                    lines.push(Line::styled("  The carrier program carries it; what it delivered shows above. Enter on a transfer says how.", dim));
                     if let Mode::Link { fields, focus } = &ui.mode {
                         lines.push(Line::from(""));
                         lines.push(Line::styled("Open a transfer by its link", head));
@@ -312,8 +304,26 @@ fn redraw() {
             }
             lines.push(Line::from(""));
             let colour = if ui.failed { Color::LightRed } else { Color::Green };
-            for line in wrapped(&ui.message, (area.width as usize).saturating_sub(4)) {
+            // A COMMAND TO COPY (the relay app's sentence ends with the
+            // carrier program's): the sentence wrapped as any, then the
+            // command by itself, from the first column, with nothing of
+            // the view's in it: no indent, no break between words. A
+            // frame is as wide as the screen and no wider, so a command
+            // longer than that continues on the next row at the exact
+            // column where the row ended.
+            let (words, command) = match ui.message.split_once(COMMAND_FOLLOWS) {
+                Some((words, command)) => (format!("{words}{}", COMMAND_FOLLOWS.trim_end()), Some(command.trim().to_string())),
+                None => (ui.message.clone(), None),
+            };
+            for line in wrapped(&words, (area.width as usize).saturating_sub(4)) {
                 lines.push(Line::styled(format!("  {line}"), Style::new().fg(colour)));
+            }
+            if let Some(command) = command {
+                lines.push(Line::from(""));
+                let letters: Vec<char> = command.chars().collect();
+                for row in letters.chunks((area.width as usize).max(1)) {
+                    lines.push(Line::from(row.iter().collect::<String>()));
+                }
             }
             for (line, key) in hits {
                 if (line as u16) < area.height {
@@ -452,6 +462,11 @@ impl ViewHandler for View {
         if first {
             term::client().hint(MENU_HINT.to_string());
             reload().await;
+            // What arrived for the signed-in account is what they came for.
+            if with(|ui| ui.signed_in && !ui.deposits.is_empty()) {
+                enter(Mode::Waiting(0));
+                redraw();
+            }
         }
         Ok(())
     }
@@ -529,7 +544,7 @@ impl ViewHandler for View {
                     "r" => reload().await,
                     "l" => enter(Mode::Link { fields: Default::default(), focus: 0 }),
                     "f" => {
-                        if let Some(row) = transfers.get(selected) {
+                        if let Some(row) = selected.checked_sub(deposits.len()).and_then(|at| transfers.get(at)) {
                             if with(|ui| ui.shown.take().is_some_and(|shown| shown.seq == row.seq && shown.from_chain == row.from_chain)) {
                                 say(Ok(String::new()));
                             } else {
@@ -540,17 +555,17 @@ impl ViewHandler for View {
                         }
                     }
                     "Enter" => {
-                        if let Some(row) = transfers.get(selected) {
-                            // ONE press: the plugin sends what it takes.
-                            say(Ok("Receiving…".to_string()));
-                            let received = plugin().receive(row.from_chain.clone(), row.seq).await;
-                            reload().await;
-                            say(received.map(|received| received.text));
-                        } else if let Some(deposit) = deposits.get(selected - transfers.len()) {
+                        if let Some(deposit) = deposits.get(selected) {
                             say(Ok("Taking it into your balance…".to_string()));
                             let taken = plugin().take(deposit.token).await;
                             reload().await;
                             say(taken.map(|receipt| receipt.text));
+                        } else if let Some(row) = transfers.get(selected - deposits.len()) {
+                            // The relay app's answer, as it gives it: that
+                            // it is here, or how it is carried.
+                            let received = plugin().receive(row.from_chain.clone(), row.seq).await;
+                            reload().await;
+                            say(received.map(|received| received.text));
                         }
                     }
                     _ => {
@@ -585,11 +600,11 @@ impl ViewHandler for View {
                             if kept {
                                 reload().await;
                                 let at = with(|ui| ui.waiting.iter().position(|row| row.seq == transfer.seq && row.from_chain == transfer.from_chain).unwrap_or(0));
-                                with(|ui| ui.mode = Mode::Waiting(at));
+                                with(|ui| ui.mode = Mode::Waiting(ui.deposits.len() + at));
                                 say(Ok(String::new()));
                             } else {
                                 with(|ui| ui.shown = Some(transfer));
-                                say(Ok("Sign in to receive it.".to_string()));
+                                say(Ok("Sign in to keep it in this list.".to_string()));
                             }
                         }
                         Err(error) => say(Err(error)),

@@ -47,41 +47,48 @@ Words used: **locked**, **wrapped**, **on its way**, **waiting for you**,
 |  10.00 CFE to bob on Chain B                                 |
 |                                                              |
 |  (1) Locked here                                    done     |
-|  (2) Waiting for the block to be final      about 1 minute   |
-|  (3) Received on Chain B                         not yet     |
+|  (2) Received on Chain B                  not known here     |
 |                                                              |
-|  Anyone can complete step 3, at any time:                    |
+|  Sent. It arrives when somebody carries it.                  |
 |  https://bridge.chainb.example/receive?from=<chain>&n=42     |
 |                                    [ Copy link ] [ Open ]    |
 +--------------------------------------------------------------+
 ```
 
-- (2) becomes "ready" when the proof can be fetched; the link is shown
-  from the start.
+- This chain knows that it sent the transfer, and no more: whether it was
+  received is the other chain's to say, which a page cannot ask.
+- The link is shown from the start.
 
-## Step 3 and 4, receiving chain: Waiting for you
+## Step 3 and 4, receiving chain: Received, and waiting for you
 
 ```
 +--------------------------------------------------------------+
 |  Bridge                                      bob  [account]  |
 +--------------------------------------------------------------+
-|  Waiting for you                                             |
-|                                                              |
-|  10.00 CFE from alice on Chain A        ready   [ Receive ]  |
-|   3.50 TEA from carol on Chain A   final in 40 s             |
-|                                                              |
 |  Received, not yet in your balance                           |
 |   2.00 wrapped CFE                    [ Take into balance ]  |
+|                                                              |
+|  Waiting for you                                             |
+|   from Chain A   number 42          Not received here yet.   |
+|   from Chain A   number 40          Received.                |
 +--------------------------------------------------------------+
 ```
 
-- Opened with the link, the page shows that one transfer whoever is
-  signed in; "Receive" then delivers it for its receiver.
-- "Receive" is one press and two transactions on every arrival: the relay
-  app's delivery (`relay.deliver`, with its proof), then out of the
-  deposit into the balance when the signed-in account is the receiver.
-  If the second does not go through, the amount is shown under
-  "Received, not yet in your balance".
+A page does not carry a transfer yet, because its proof is on the other
+chain, which a page cannot ask; the carrier program carries it, and what
+it delivered shows under "Received, not yet in your balance".
+
+- "Received, not yet in your balance" is the first thing shown: what the
+  bridge holds for the signed-in account, as this chain's own query says
+  it. "Take into balance" is one transaction: accept the token, and out
+  of the deposit into the balance.
+- A transfer the person was given (opened with its link, or entered) is
+  shown with what they entered, the sending chain and the number, and
+  whether it was received here: nothing of its amount, its token or its
+  receiver, which are in a message on the other chain.
+- Choosing a transfer that is not received shows the relay app's own
+  sentence, with the carrier program's command to copy. Choosing one
+  that is received takes it off the list; what arrived is above.
 - The list of transfers waiting for an account is asked of the sending
   chain (open: BR-O4, it needs an index there).
 
@@ -102,8 +109,9 @@ Words used: **locked**, **wrapped**, **on its way**, **waiting for you**,
 
 - Whether steps 3 and 4 are one screen (as drawn) or two.
 - Whether the page offers the days, or always uses one number.
-- The terminal view has the same four steps as four screens: `send`,
-  `sent`, `waiting`, `receive`.
+- The terminal view has four screens: received and waiting (the first,
+  and the one it opens on when something arrived), send, on its way,
+  wrapped and locked.
 
 ## Not built
 
@@ -111,3 +119,10 @@ Words used: **locked**, **wrapped**, **on its way**, **waiting for you**,
   Chain B"): this chain cannot see the other's accounts.
 - What is locked here beyond the chains this device sent to: the bridge
   lists no vaults.
+- Carrying from a page: the relay app's plugin cannot reach the other
+  chain, so "Receive" as a press that delivers is not there. The carrier
+  program delivers.
+- What arrived for an account in a token of this chain that it never
+  sent from this device (a wrapped token coming home to somebody else):
+  the deposits shown are of the wrapped tokens here and of the tokens
+  this device sent.

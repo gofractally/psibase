@@ -67,12 +67,6 @@ pub async fn home(token: u32) -> Result<Option<Home>> {
     home_of(&data(format!("query {{ home(localToken: {token}) {{ homeChain homeToken token }} }}")).await?["home"])
 }
 
-/// The local token that stands for a token of another chain, if one has arrived.
-pub async fn wrapped(home_chain: &str, home_token: u32) -> Result<Option<u32>> {
-    let data = data(format!(r#"query {{ wrapped(homeChain: "{home_chain}", homeToken: {home_token}) }}"#)).await?;
-    Ok(data["wrapped"].as_u64().map(|token| token as u32))
-}
-
 pub async fn wrapped_tokens() -> Result<Vec<Home>> {
     let data = data("query { wrappedTokens { homeChain homeToken token } }".to_string()).await?;
     let rows = data["wrappedTokens"].as_array().ok_or_else(|| left_out("the wrapped tokens"))?;
@@ -101,6 +95,21 @@ pub async fn deposits(user: &str, tokens: &[u32]) -> Result<Vec<u64>> {
     let fields: String = tokens.iter().enumerate().map(|(i, token)| format!(r#" d{i}: deposit(user: "{user}", token: {token})"#)).collect();
     let data = data(format!("query {{{fields} }}")).await?;
     (0..tokens.len()).map(|i| units(&data[format!("d{i}")], "a deposit")).collect()
+}
+
+/// Everything the bridge holds for `user`: (token, a wrapped token, units).
+pub async fn all_deposits(user: &str) -> Result<Vec<(u32, bool, u64)>> {
+    let data = data(format!(r#"query {{ deposits(user: "{user}") {{ token amount wrapped }} }}"#)).await?;
+    let rows = data["deposits"].as_array().ok_or_else(|| left_out("the deposits"))?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row["token"].as_u64().ok_or_else(|| left_out("a token"))? as u32,
+                row["wrapped"].as_bool().ok_or_else(|| left_out("whether it is a wrapped token"))?,
+                units(&row["amount"], "a deposit")?,
+            ))
+        })
+        .collect()
 }
 
 /// A transfer the user sent, as the service's `sent` event has it.

@@ -9,3 +9,5 @@ publish.workspace = true
 [dependencies]
 psio.workspace = true
 psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
+# The relay app's plugin: the carrying interface and its words.
+relay-client-api = { path = "../../../Relay/client-plugin/api", version = "0.29.0" }
