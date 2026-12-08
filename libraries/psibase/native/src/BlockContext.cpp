@@ -1,3 +1,5 @@
+#include <psibase/stateDelta.hpp>
+#include <psio/to_hex.hpp>
 #include <algorithm>
 #include <psibase/EventIndexer.hpp>
 #include <psibase/HealthCounters.hpp>
@@ -145,9 +147,15 @@ namespace psibase
       {
          status->consensus.next.emplace(Consensus{}, current.header.blockNum);
       }
-      status->current = current.header;
+      // The status row holds the header, so the member is in the state
+      // from the block that carries it (state-deltas.md, section 1, 6)
+      current.header.previousDelta = previousDelta;
+      status->current              = current.header;
       if (!isReadOnly)
+      {
+         db.logWrites(makeDelta);
          db.kvPut(StatusRow::db, status->key(), *status);
+      }
       // A change to the limit takes effect with the block after the one that
       // makes it.
       {
@@ -188,8 +196,35 @@ namespace psibase
       return *status;
    }
 
+   namespace
+   {
+      std::string showDelta(const std::optional<StateDeltaRef>& ref)
+      {
+         if (!ref)
+            return "none";
+         return psio::to_hex(ref->id.begin(), ref->id.end()) + " of " + std::to_string(ref->size) +
+                " bytes";
+      }
+   }  // namespace
+
    void BlockContext::start(Block&& src)
    {
+      if (makeDelta)
+      {
+         // Section 1, rule 5: before the block starts. The body is not
+         // looked at.
+         if (src.header.previousDelta != previousDelta)
+            abortMessage("the state delta of block " + std::to_string(src.header.blockNum - 1) +
+                         " is not the one the header of block " +
+                         std::to_string(src.header.blockNum) + " names: this node made " +
+                         showDelta(previousDelta) + ", the header names " +
+                         showDelta(src.header.previousDelta));
+      }
+      else
+      {
+         // The header carries what it was given
+         previousDelta = src.header.previousDelta;
+      }
       auto status =
           start(src.header.time, src.header.producer, src.header.term, src.header.commitNum);
       active = false;
@@ -1030,7 +1065,50 @@ namespace psibase
             db.adoptRoot(DbId::writeOnly, index);
       }
 
+      if (makeDelta)
+         makeStateDelta();
+
       return {session.writeRevision(status->head->blockId), status->head->blockId};
+   }
+
+   // The block's state delta: for every key the block wrote in `native`
+   // and `service` and did not undo, the row as the block before left it
+   // and as it is now (doc/consensus/state-deltas.md, sections 2 and 3).
+   void BlockContext::makeStateDelta()
+   {
+      auto written = db.takeWritten();
+      auto number  = [](DbId id)
+      { return id == DbId::native ? state_delta::dbNative : state_delta::dbService; };
+      std::ranges::sort(written, [&](const auto& a, const auto& b)
+                        {
+                           if (number(a.first) != number(b.first))
+                              return number(a.first) < number(b.first);
+                           return std::ranges::lexicographical_compare(
+                               a.second, b.second,
+                               [](char x, char y)
+                               { return static_cast<unsigned char>(x) < static_cast<unsigned char>(y); });
+                        });
+      written.erase(std::unique(written.begin(), written.end()), written.end());
+
+      Database before{systemContext.sharedDatabase, db.getBaseRevision()};
+      auto     reading = before.startRead();
+      auto     bytes   = [](std::span<const char> s)
+      { return state_delta::Bytes(s.begin(), s.end()); };
+      std::vector<state_delta::Change> changes;
+      changes.reserve(written.size());
+      for (const auto& [id, key] : written)
+      {
+         state_delta::Change change{.database = number(id), .key = bytes(key)};
+         if (auto row = before.kvGetRaw(id, key))
+            change.before = bytes(*row);
+         if (auto row = db.kvGetRaw(id, key))
+            change.after = bytes(*row);
+         changes.push_back(std::move(change));
+      }
+      delta         = state_delta::blockDelta(current.header.blockNum, changes);
+      auto ref      = state_delta::fileId(delta).ref;
+      deltaRef.id   = ref.id;
+      deltaRef.size = ref.size;
    }
 
    void BlockContext::verifyProof(const SignedTransaction&                 trx,

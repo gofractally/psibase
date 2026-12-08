@@ -203,6 +203,19 @@ namespace psibase
       // The sections are a block's that was given whole (start(Block&&)):
       // whether it has a proofs section is as it came
       bool receivedBody = false;
+      // State deltas (doc/consensus/state-deltas.md). A node sets
+      // makeDelta before start: the block's header then names
+      // previousDelta, this node's own delta of the block before (none
+      // for the first block), a received block whose header names
+      // another is refused, and writeRevision leaves the block's own
+      // delta in `delta` and what names it in `deltaRef`. Without it
+      // (a tester's chain) a header carries what it is given and no
+      // delta is made or checked.
+      bool                         makeDelta = false;
+      std::optional<StateDeltaRef> previousDelta;
+      std::vector<unsigned char>   delta;
+      StateDeltaRef                deltaRef{};
+      void                         makeStateDelta();
       // The block's row of the block log. Set before writeRevision: the
       // row the block came in from a peer, written as it came
       // (doc/consensus/block-sections.md, W4). Not set: writeRevision
