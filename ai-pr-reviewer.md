@@ -18,6 +18,7 @@ An advisory reviewer for psibase pull requests. It learns from how the team actu
 - Initial labeling is done by a general model, such as Grok or Claude Haiku. Its labels train the classifier; they are not used directly at review time.
 - The labeling model is chosen at implementation time by weighing cost against capability. It must be strong enough to reliably assign the review category, so candidate models from Cursor's lineup are evaluated on that task before the final pick, and the cheapest one that does it well is used.
 - The labeling prompt is drafted by a capable AI agent during implementation. Michael can give input, but the agent owns it.
+- Sending PR data to hosted models for labeling is acceptable: psibase is open source and all of its PR data is already public. The local-only requirement applies to the classifier, not to labeling API calls.
 
 ## Categories
 
