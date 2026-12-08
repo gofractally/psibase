@@ -16,8 +16,9 @@
 //      number, id, time, producer, sizes, roots;
 //   4  Consensus: the change the boot announced; Time gaps: the usual
 //      interval and the late block; Forks: what the page can honestly say;
-//      Merkle events: the root of the block that has one, and that the
-//      service which keeps the events is not installed;
+//      Merkle events: the root of the block that has one; where the
+//      service which keeps the events is installed, the list of the
+//      block's events on its page; where it is not, that it is not;
 //   5  on every Explorer page, signed in and signed out, at 1280 and at
 //      390 px: no memo, no amount, no method, no transaction id, no column
 //      for a sender or an action; the old addresses of the transaction
@@ -475,10 +476,13 @@ await step("4c Forks: what the page saw, and that the node keeps no record", asy
     return "nothing replaced; says the node records none";
 });
 
-await step("4d Merkle events: the block with an event root, and that the events' service is not installed", async () => {
+await step("4d Merkle events: the block with an event root, and the list of its events where the service that keeps them is installed", async () => {
     await go("/merkle-events");
     const installed = (await data("{ merkleServiceInstalled }")).merkleServiceInstalled;
     const all = await see(installed ? "Blocks with merkle events" : "The service that keeps them is not installed on this chain.");
+    // With the service, the page says what is shown and no longer that the list is not available
+    // (once a block with an event has been asked of it).
+    if (installed && proved) await see("on a block's page, the list of its merkle events");
     let what = installed ? "the merkle service is installed on this chain" : "says the service is not installed";
     if (proved) {
         const rows = await page.locator("table tbody tr").evaluateAll((list) => list.map((tr) => [...tr.querySelectorAll("td")].map((td) => td.innerText.replace(/\s+/g, " ").trim())));
@@ -493,6 +497,22 @@ await step("4d Merkle events: the block with an event root, and that the events'
         check(!text.includes("none: no merkle event was emitted in this block"), "the block's page says it has no merkle event");
         check(text.split(rootHex).length >= 3, "the block's page does not show the event root under Merkle events");
         if (!installed) await see("The service that keeps them is not installed on this chain.");
+        else {
+            // THE LIST OF THE BLOCK'S MERKLE EVENTS, which the merkle service keeps: who published
+            // each one (the payment's receipt is the token service's), its key, its message, its leaf.
+            await see("Published by");
+            const events = await page
+                .locator("table")
+                .filter({ hasText: "Published by" })
+                .locator("tbody tr")
+                .evaluateAll((list) => list.map((tr) => [...tr.querySelectorAll("td")].map((td) => td.innerText.replace(/\s+/g, " ").trim())));
+            check(events.length >= 1, "the block's page lists no merkle event");
+            check(events.some((e) => e[1] === "tokens"), `no merkle event published by tokens is listed: ${JSON.stringify(events).slice(0, 300)}`);
+            check(events.every((e) => /^[0-9a-f]*$/.test(e[2]) && /^[0-9a-f]*$/.test(e[3])), "a key or a message is not shown as hex");
+            const now = (await shown()).toLowerCase();
+            check(!now.includes("not available yet"), "the block's page still says the list is not available");
+            what += `; its ${events.length} merkle event(s) listed`;
+        }
         await shot("block-with-event-root-desktop");
         what += `; #${proved.blockNum} listed with its root, which its page shows`;
         void one;
