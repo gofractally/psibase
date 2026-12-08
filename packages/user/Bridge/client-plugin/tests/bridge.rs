@@ -8,7 +8,9 @@
 //! signed.
 
 use bridge_client_plugin::__dispatcher as plugin;
-use bridge_client_plugin::api::{state, Deposit, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting};
+use bridge_client_plugin::api::{state, Delivered, Deposit, HeldTransfer, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting};
+use bridge_client_plugin::{InboxMessage, InboxOf};
+use bridge_core::payload::{self, BridgePayload, Lock, Return, TokenRef};
 use bridge_client_plugin::logic::{self, Act};
 use relay_client_api::Carried;
 use psibase::services::token_types::Quantity;
@@ -62,6 +64,40 @@ fn cannot_carry(user: &str) -> String {
 
 const NO_CHANNEL: &str = "this chain has no channel for that chain: nothing from it can be received here until it is registered";
 
+/// The channel this chain's producers endorsed for a chain: its id (hex).
+fn channel_of(chain: &str) -> String {
+    format!("c0{}", &chain[2..])
+}
+fn channel_bytes(chain: &str) -> [u8; 32] {
+    logic::chain_id(&channel_of(chain)).unwrap()
+}
+
+fn lock(home: u8, home_token: u32, amount: u64, receiver: &str) -> Vec<u8> {
+    let lock = Lock { token: TokenRef { home: [home; 32], token: home_token }, precision: 2, maxIssued: 1_000_000_000, amount, receiver: account(receiver).value, sender: Some(account("carol").value) };
+    payload::pack(&BridgePayload::Lock(lock)).unwrap()
+}
+
+fn ret(home: u8, home_token: u32, amount: u64, receiver: &str) -> Vec<u8> {
+    payload::pack(&BridgePayload::Return(Return { token: TokenRef { home: [home; 32], token: home_token }, amount, receiver: account(receiver).value, sender: Some(account("carol").value) })).unwrap()
+}
+
+/// A message in relay's inbox for the bridge, and what the bridge's
+/// service would do with it.
+#[derive(Clone)]
+struct Row {
+    from_chain: String,
+    seq: u64,
+    from_service: String,
+    payload: Vec<u8>,
+    /// "applied", "held", "dropped", "sent-back"; and the reason's number.
+    would: &'static str,
+    reason: u8,
+}
+
+fn row(from_chain: &str, seq: u64, payload: Vec<u8>) -> Row {
+    Row { from_chain: from_chain.to_string(), seq, from_service: "bridge".to_string(), payload, would: "applied", reason: 0 }
+}
+
 struct Host {
     store: Store,
     user: String,
@@ -76,6 +112,14 @@ struct Host {
     vaults: BTreeMap<(u32, String), u64>,
     /// The `sent` events, the oldest first: (seq, to chain, token, units, receiver, locked).
     sent_events: Vec<(u64, String, u32, u64, String, bool)>,
+    /// What the bridge holds: (from chain, seq, reason, payload).
+    held: Vec<(String, u64, u8, Vec<u8>)>,
+    /// The number the next wrapped token gets when a receive makes one.
+    next_wrapped: u32,
+    // ---- relay's inbox for the bridge ----
+    /// None: relay's plugin cannot list it (the partial of today).
+    inbox: Option<Vec<Row>>,
+    limit: u32,
     // ---- relay's plugin ----
     /// The chains this chain holds a channel for.
     channels: Vec<String>,
@@ -113,6 +157,10 @@ impl Host {
             deposits: BTreeMap::new(),
             vaults: BTreeMap::new(),
             sent_events: Vec::new(),
+            held: Vec::new(),
+            next_wrapped: 12,
+            inbox: None,
+            limit: 256,
             channels: vec![there(), third()],
             delivered: BTreeSet::new(),
             relay_down: None,
@@ -141,6 +189,22 @@ impl Host {
     }
 
     /// The bridge's query service, played: the fields the plugin asks.
+    /// What a message says, as the bridge's service reads it.
+    fn said_json(&self, bytes: &[u8]) -> String {
+        let name = |number: u64| AccountNumber::new(number).to_string();
+        match payload::unpack(bytes) {
+            Some(BridgePayload::Lock(lock)) => {
+                let home = logic::hex(&lock.token.home);
+                let token = self.wrapped.iter().find(|row| row.0 == home && row.1 == lock.token.token).map_or("null".to_string(), |row| row.2.to_string());
+                format!(r#""kind":"lock","homeChain":"{home}","homeToken":{},"token":{token},"amount":"{}","receiver":"{}""#, lock.token.token, lock.amount, name(lock.receiver))
+            }
+            Some(BridgePayload::Return(ret)) => {
+                format!(r#""kind":"return","homeChain":"{}","homeToken":{},"token":{},"amount":"{}","receiver":"{}""#, logic::hex(&ret.token.home), ret.token.token, ret.token.token, ret.amount, name(ret.receiver))
+            }
+            None => r#""kind":null,"homeChain":null,"homeToken":null,"token":null,"amount":null,"receiver":null"#.to_string(),
+        }
+    }
+
     fn answer_query(&mut self, query: &str) -> String {
         self.queries.push(query.to_string());
         let number = |text: &str, name: &str| -> u64 { text.split_once(name).unwrap().1.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap() };
@@ -162,6 +226,24 @@ impl Host {
             let (chain, token) = (quoted(query, "wrapped(homeChain: \""), number(query, "homeToken: ") as u32);
             let found = self.wrapped.iter().find(|row| row.0 == chain && row.1 == token).map_or("null".to_string(), |row| row.2.to_string());
             fields.push(format!(r#""wrapped":{found}"#));
+        }
+        if query.contains("channel(chain: \"") {
+            let chain = quoted(query, "channel(chain: \"");
+            fields.push(format!(r#""channel":{}"#, if self.endorsed.contains(&chain) { format!("\"{}\"", channel_of(&chain)) } else { "null".to_string() }));
+        }
+        if query.contains("judged(channel: \"") {
+            let bytes = quoted(query, "payload: \"");
+            let found = self.inbox.iter().flatten().find(|row| logic::hex(&row.payload) == bytes).expect("a message of the inbox");
+            let why = if found.reason == 0 { "" } else { bridge_core::reason::words(found.reason) };
+            fields.push(format!(r#""judged":{{"would":"{}","reason":{},"why":"{why}",{}}}"#, found.would, found.reason, self.said_json(&found.payload)));
+        }
+        if query.contains("held {") {
+            let rows: Vec<String> = self
+                .held
+                .iter()
+                .map(|(chain, seq, why, bytes)| format!(r#"{{"channel":"{}","fromChain":"{chain}","seq":"{seq}","reason":{why},"why":"{}",{}}}"#, channel_of(chain), bridge_core::reason::words(*why), self.said_json(bytes)))
+                .collect();
+            fields.push(format!(r#""held":[{}]"#, rows.join(",")));
         }
         if query.contains("wrappedTokens") {
             fields.push(format!(r#""wrappedTokens":[{}]"#, self.wrapped.iter().map(|row| self.home_json(row)).collect::<Vec<_>>().join(",")));
@@ -263,7 +345,24 @@ impl Host {
             return fail(why);
         }
         let answer = |state: &str| (OK, psio::to_pssz(&Carried { state: state.to_string(), ..Carried::default() }));
+        let waits = |host: &Host, chain: &str, seq: u64| host.inbox.iter().flatten().any(|row| row.from_chain == chain && row.seq == seq);
         match envelope.method.as_str() {
+            // What the bridge's plugin needs of relay's to list what was
+            // delivered: not in the partial of today.
+            "inboxes" => match &self.inbox {
+                None => fail("no such method: inboxes"),
+                Some(rows) => {
+                    let all: Vec<InboxOf> = self
+                        .channels
+                        .iter()
+                        .map(|chain| {
+                            let messages: Vec<InboxMessage> = rows.iter().filter(|row| row.from_chain == *chain).map(|row| InboxMessage { seq: row.seq, from_service: row.from_service.clone(), payload: row.payload.clone() }).collect();
+                            InboxOf { from_chain: chain.clone(), channel: channel_of(chain), waiting: messages.len() as u32, limit: self.limit, full: messages.len() as u32 >= self.limit, messages }
+                        })
+                        .collect();
+                    (OK, psio::to_pssz(&all))
+                }
+            },
             "carried" => {
                 let a: c::carried = psio::from_pssz(&envelope.body).unwrap();
                 if a.to_chain == here() {
@@ -271,7 +370,7 @@ impl Host {
                     if !self.channels.contains(&a.from_chain) {
                         return fail(NO_CHANNEL);
                     }
-                    answer(if self.delivered.contains(&(a.from_chain, a.seq)) { said::RECEIVED } else { said::NOT_RECEIVED })
+                    answer(if waits(self, &a.from_chain, a.seq) || self.delivered.contains(&(a.from_chain, a.seq)) { said::RECEIVED } else { said::NOT_RECEIVED })
                 } else if a.from_chain == here() {
                     // The sending chain: sent, or not.
                     let sent = self.sent_events.iter().filter(|event| event.1 == a.to_chain).count() as u64;
@@ -287,12 +386,34 @@ impl Host {
                     return fail(NO_CHANNEL);
                 }
                 // A message already delivered is not an error. Anything else: it cannot.
-                match self.delivered.contains(&(a.from_chain, a.seq)) {
+                match waits(self, &a.from_chain, a.seq) || self.delivered.contains(&(a.from_chain, a.seq)) {
                     true => (OK, Vec::new()),
                     false => fail(&cannot_carry(&self.user)),
                 }
             }
             other => panic!("the plugin asked the relay app for {other}"),
+        }
+    }
+
+    /// A message is applied: into its receiver's deposit; a Lock of a
+    /// token that has no wrapped form here makes one.
+    fn arrives(&mut self, bytes: &[u8]) {
+        let (token, units, receiver) = match payload::unpack(bytes).unwrap() {
+            BridgePayload::Lock(lock) => {
+                let home = logic::hex(&lock.token.home);
+                let token = match self.wrapped.iter().find(|row| row.0 == home && row.1 == lock.token.token) {
+                    Some(row) => row.2,
+                    None => {
+                        self.wrapped.push((home, lock.token.token, self.next_wrapped));
+                        self.next_wrapped
+                    }
+                };
+                (token, lock.amount, lock.receiver)
+            }
+            BridgePayload::Return(ret) => (ret.token.token, ret.amount, ret.receiver),
+        };
+        if AccountNumber::new(receiver).to_string() == self.user {
+            *self.deposits.entry(token).or_default() += units;
         }
     }
 
@@ -305,6 +426,28 @@ impl Host {
         }
         // What the chain does with it, as far as the plugin reads it back.
         assert!(actions.iter().all(|a| a.service != "relay"), "nothing of relay's is in a transaction of this plugin's");
+        for action in actions.iter().filter(|a| a.service == "bridge" && (a.method == "receive" || a.method == "apply")) {
+            let (channel, seq): ([u8; 32], u64) = psio::from_pssz(&action.data).unwrap();
+            let chain = self.channels.iter().find(|chain| channel_bytes(chain) == channel).expect("a channel of this chain").clone();
+            if action.method == "apply" {
+                // A held message is applied once nothing holds it (reason 0 here).
+                if let Some(at) = self.held.iter().position(|row| row.0 == chain && row.1 == seq && row.2 == 0) {
+                    let (_, _, _, bytes) = self.held.remove(at);
+                    self.arrives(&bytes);
+                }
+                continue;
+            }
+            // `receive`: what waits is taken; what does not is nothing.
+            let Some(at) = self.inbox.as_ref().and_then(|rows| rows.iter().position(|row| row.from_chain == chain && row.seq == seq)) else { continue };
+            let taken = self.inbox.as_mut().unwrap().remove(at);
+            self.delivered.insert((chain.clone(), seq));
+            match taken.would {
+                "applied" => self.arrives(&taken.payload),
+                "held" => self.held.push((chain, seq, taken.reason, taken.payload)),
+                _ => {}
+            }
+        }
+        // (After the bridge's part: a take in the same transaction takes what just arrived.)
         if actions.iter().any(|a| a.service == "tokens" && a.method == "transfer") && actions.iter().any(|a| a.service == "tokens" && a.method == "accept") {
             self.deposits.clear();
         }
@@ -424,6 +567,18 @@ impl Host {
 
     fn receive(&mut self, from: &str, seq: u64) -> Result<Received, String> {
         self.view("receive", psio::to_pssz(&(from.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+
+    fn delivered(&mut self) -> Result<Vec<Delivered>, String> {
+        self.view("delivered", psio::to_pssz(&())).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+
+    fn held_rows(&mut self) -> Vec<HeldTransfer> {
+        psio::from_pssz(&self.view("held", psio::to_pssz(&())).unwrap()).unwrap()
+    }
+
+    fn try_again(&mut self, from: &str, seq: u64) -> Result<Received, String> {
+        self.view("try_again", psio::to_pssz(&(from.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
     fn deposits(&mut self) -> Vec<Deposit> {
@@ -666,25 +821,191 @@ fn receive_gives_relays_sentence_with_its_command_and_signs_nothing() {
 }
 
 #[test]
-fn a_transfer_delivered_already_is_received_with_no_transaction_and_its_take_is_one() {
+fn a_transfer_delivered_where_the_inbox_cannot_be_listed_is_received_by_its_number_and_then_taken() {
+    // Relay's plugin of today: it says the transfer was delivered here,
+    // and cannot list its inbox. The bridge is asked to receive that
+    // number (which does nothing if it was received), and what arrived
+    // shows in the deposit.
     let mut host = Host::start_as("bob");
     host.wrapped.push((there(), 3, 12));
     host.add_link(&there(), 4).unwrap();
-    // The carrier program delivered it: 10.00 of the wrapped token is in bob's deposit.
+    assert_eq!(host.delivered(), Err("What was delivered here and waits to be received cannot be listed yet: the relay app's page does not say. A transfer is received by its chain and its number.".to_string()));
     host.delivered_here(&there(), 4, 12, 1000);
     let received = host.receive(&there(), 4).unwrap();
     assert_eq!(received.text, "Received here. What arrived for you shows under “Received, not yet in your balance”: take it into your balance there.");
-    assert!(host.applied.is_empty() && host.open.is_empty(), "receive submits nothing");
+    assert_eq!((received.taken, received.drained), (false, 0));
+    assert_eq!(host.applied, vec![logic::receive_actions(&channel_bytes(&there()), 4, None)], "the bridge's receive, alone");
     assert!(host.waiting().is_empty(), "it is no longer waiting");
-    // What arrived is what the bridge's own query shows, whatever the message said.
     assert_eq!(host.deposits(), vec![Deposit { token: 12, token_name: "wrapped #12".to_string(), amount: "10.00".to_string(), units: 1000 }]);
     // THE TAKE: one transaction, exactly the list the chain tests push.
     let taken = host.take(12).unwrap();
     let take = logic::take_actions(account("bob"), 12, 1000);
     assert_eq!(take.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>(), ["tokens.accept", "tokens.transfer"]);
-    assert_eq!(host.applied, vec![take]);
+    assert_eq!(host.applied[1], take);
     assert_eq!(taken.text, "10.00 wrapped #12 is in your balance.");
     assert!(host.deposits().is_empty());
+    // A chain with no endorsed channel: said, and nothing signed.
+    host.delivered_here(&third(), 0, 12, 5);
+    host.endorsed = vec![there()];
+    assert_eq!(host.receive(&third(), 0), Err("this chain's producers have endorsed no channel for that chain: the bridge receives nothing from it".to_string()));
+    assert_eq!(host.applied.len(), 2);
+}
+
+// ---- delivered here: waiting in relay's inbox ----
+
+#[test]
+fn what_was_delivered_for_the_account_is_listed_with_what_it_says() {
+    let mut host = Host::start_as("bob");
+    host.wrapped.push((there(), 3, 12));
+    let mut held = row(&there(), 2, ret(0xaa, 7, 400, "bob"));
+    (held.would, held.reason) = ("held", bridge_core::reason::FROZEN);
+    host.inbox = Some(vec![row(&there(), 0, lock(0xbb, 3, 1000, "bob")), row(&there(), 1, lock(0xbb, 3, 5, "carol")), held, row(&third(), 0, lock(0xcc, 9, 250, "bob"))]);
+    let rows = host.delivered().unwrap();
+    // Bob's own, and not carol's: a wrapped token that is here, a token of
+    // this chain coming home (which would be held), and a wrapped token
+    // that does not exist here yet.
+    assert_eq!(
+        rows.iter().map(|r| (r.from_chain.clone(), r.seq, r.token, r.token_name.as_str(), r.amount.as_str(), r.would.as_str(), r.why.as_str())).collect::<Vec<_>>(),
+        [
+            (there(), 0, 12, "wrapped #12", "10.00", "applied", ""),
+            (there(), 2, 7, "CFE", "4.00", "held", "the token's issuer has frozen it"),
+            (third(), 0, 0, "wrapped token", "250", "applied", ""),
+        ]
+    );
+    assert!(rows.iter().all(|r| r.receiver == "bob"));
+    assert!(host.applied.is_empty() && host.carries.is_empty(), "looking signs nothing");
+}
+
+#[test]
+fn receiving_ones_own_delivered_transfer_is_one_transaction() {
+    let mut host = Host::start_as("bob");
+    host.wrapped.push((there(), 3, 12));
+    host.inbox = Some(vec![row(&there(), 4, lock(0xbb, 3, 1000, "bob"))]);
+    host.add_link(&there(), 4).unwrap();
+    let received = host.receive(&there(), 4).unwrap();
+    // ONE transaction, and exactly the list of `logic`: receive, accept, out of the deposit.
+    let expected = logic::receive_actions(&channel_bytes(&there()), 4, Some((account("bob"), 12, 1000)));
+    assert_eq!(expected.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>(), ["bridge.receive", "tokens.accept", "tokens.transfer"]);
+    assert_eq!(host.applied, vec![expected]);
+    assert_eq!((received.text.as_str(), received.taken, received.drained), ("Received: 10.00 wrapped #12 is in your balance.", true, 0));
+    assert!(host.carries.is_empty(), "relay is not asked to carry what is here");
+    assert!(host.waiting().is_empty() && host.delivered().unwrap().is_empty() && host.deposits().is_empty());
+    // A token of this chain coming home: the same.
+    host.inbox = Some(vec![row(&there(), 5, ret(0xaa, 7, 400, "bob"))]);
+    assert_eq!(host.receive(&there(), 5).unwrap().text, "Received: 4.00 CFE is in your balance.");
+    assert_eq!(host.applied[1], logic::receive_actions(&channel_bytes(&there()), 5, Some((account("bob"), 7, 400))));
+}
+
+#[test]
+fn a_tokens_first_arrival_is_two_transactions_on_the_one_press() {
+    let mut host = Host::start_as("bob");
+    host.inbox = Some(vec![row(&there(), 0, lock(0xbb, 3, 1000, "bob")), row(&there(), 1, lock(0xbb, 4, 700, "bob"))]);
+    // No wrapped token of it is here: the receive makes it (number 12).
+    let received = host.receive(&there(), 0).unwrap();
+    assert_eq!(host.applied, vec![logic::receive_actions(&channel_bytes(&there()), 0, None), logic::take_actions(account("bob"), 12, 1000)]);
+    // The person is told what any arrival tells them.
+    assert_eq!((received.text.as_str(), received.taken), ("Received: 10.00 wrapped #12 is in your balance.", true));
+    assert!(host.deposits().is_empty());
+
+    // The second transaction is refused: it is in the deposit, and `take` finishes it.
+    host.next_wrapped = 8;
+    host.refusals = vec![None, Some("chain: service 'tokens' aborted with message: the receiver rejects this token".to_string())];
+    let received = host.receive(&there(), 1).unwrap();
+    assert_eq!((received.text.as_str(), received.taken), ("Received, not yet in your balance. Taking it into your balance was refused: the receiver rejects this token.", false));
+    assert_eq!(host.applied.len(), 3, "the receive was applied; the take was not");
+    assert_eq!(host.deposits(), vec![Deposit { token: 8, token_name: "wrapped TEA".to_string(), amount: "7.00".to_string(), units: 700 }]);
+    host.take(8).unwrap();
+    assert_eq!(host.applied[3], logic::take_actions(account("bob"), 8, 700));
+}
+
+#[test]
+fn what_the_bridge_makes_of_a_press_is_said_in_the_reasons_words() {
+    let mut host = Host::start_as("carol");
+    host.wrapped.push((there(), 3, 12));
+    let with = |seq: u64, receiver: &str, would: &'static str, reason: u8| {
+        let mut row = row(&there(), seq, lock(0xbb, 3, 1000, receiver));
+        (row.would, row.reason) = (would, reason);
+        row
+    };
+    host.inbox = Some(vec![
+        with(0, "bob", "applied", 0),
+        with(1, "nobody", "sent-back", 0),
+        with(2, "carol", "held", bridge_core::reason::FROZEN),
+        with(3, "carol", "dropped", bridge_core::reason::PAST_MAXIMUM),
+    ]);
+    let texts: Vec<String> = (0..4).map(|seq| host.receive(&there(), seq).unwrap().text).collect();
+    assert_eq!(
+        texts,
+        [
+            // Somebody else's: received for them, and nothing of carol's.
+            "Received: 10.00 wrapped #12 is waiting for bob, who takes it into their balance.",
+            "Sent back to the account that sent it: nobody is not an account here.",
+            "Held: the token's issuer has frozen it. It shows under “Held”.",
+            "Dropped: it is for more than the token can ever be issued.",
+        ]
+    );
+    // Each press: the bridge's receive, alone.
+    assert_eq!(host.applied, (0..4).map(|seq| logic::receive_actions(&channel_bytes(&there()), seq, None)).collect::<Vec<_>>());
+    assert!(host.inbox.as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn a_full_inbox_is_emptied_first_eight_a_transaction_and_said_in_one_line() {
+    let mut host = Host::start_as("bob");
+    host.wrapped.push((there(), 3, 12));
+    host.limit = 10;
+    // Nine of other people's (dust and junk among them) and bob's own, the last: the inbox is full.
+    let mut rows: Vec<Row> = (0..9).map(|seq| row(&there(), seq, lock(0xbb, 3, 1, "nobody"))).collect();
+    for junk in &mut rows[..3] {
+        (junk.would, junk.reason) = ("dropped", bridge_core::reason::NOT_BRIDGE);
+    }
+    rows.push(row(&there(), 9, lock(0xbb, 3, 1000, "bob")));
+    host.inbox = Some(rows);
+    let received = host.receive(&there(), 9).unwrap();
+    let channel = channel_bytes(&there());
+    assert_eq!(
+        host.applied,
+        vec![
+            (0..8).map(|seq| logic::receive(&channel, seq)).collect::<Vec<_>>(),
+            vec![logic::receive(&channel, 8)],
+            logic::receive_actions(&channel, 9, Some((account("bob"), 12, 1000))),
+        ]
+    );
+    assert_eq!((received.drained, received.taken), (9, true));
+    assert_eq!(received.text, "Received: 10.00 wrapped #12 is in your balance. 9 other transfers that were waiting were received first: the inbox was full.");
+
+    // An inbox that is not full is left as it is: the press is the one transaction.
+    host.limit = 256;
+    host.inbox = Some(vec![row(&there(), 10, lock(0xbb, 3, 1, "carol")), row(&there(), 11, lock(0xbb, 3, 2000, "bob"))]);
+    let received = host.receive(&there(), 11).unwrap();
+    assert_eq!((received.drained, host.applied.len(), host.inbox.as_ref().unwrap().len()), (0, 4, 1));
+}
+
+#[test]
+fn what_the_bridge_holds_for_the_account_is_listed_with_why_and_tried_again() {
+    let mut host = Host::start_as("bob");
+    let frozen = bridge_core::reason::FROZEN;
+    host.held = vec![(there(), 3, frozen, ret(0xaa, 7, 400, "bob")), (there(), 4, frozen, ret(0xaa, 7, 1, "carol")), (there(), 5, bridge_core::reason::UNKNOWN_ALTERNATIVE, vec![9, 9])];
+    let rows = host.held_rows();
+    assert_eq!(
+        rows,
+        vec![HeldTransfer { from_chain: there(), seq: 3, token: 7, token_name: "CFE".to_string(), amount: "4.00".to_string(), units: 400, receiver: "bob".to_string(), reason: frozen, why: "the token's issuer has frozen it".to_string() }],
+        "bob's own, and not what is held for others or cannot be read"
+    );
+    // Try again: one transaction, the bridge's `apply`. Still frozen.
+    let again = host.try_again(&there(), 3).unwrap();
+    assert_eq!(host.applied, vec![vec![logic::apply(&channel_bytes(&there()), 3)]]);
+    assert_eq!(again.text, "Still held: the token's issuer has frozen it.");
+    assert_eq!(host.held_rows().len(), 1);
+    // The issuer unfroze it (the played service applies a row whose reason is gone).
+    host.held[0].2 = 0;
+    let again = host.try_again(&there(), 3).unwrap();
+    assert_eq!(again.text, "It is no longer held. What arrived for you shows under “Received, not yet in your balance”.");
+    assert!(host.held_rows().is_empty());
+    assert_eq!(host.deposits(), vec![Deposit { token: 7, token_name: "CFE".to_string(), amount: "4.00".to_string(), units: 400 }]);
+    // Nothing is held under that number any more: said, and nothing signed.
+    assert_eq!(host.try_again(&there(), 3), Err("the bridge holds no transfer number 3 from chain bbbbbbbb… was sent".replace(" was sent", "")));
+    assert_eq!(host.applied.len(), 2);
 }
 
 // ---- take, and what is held ----

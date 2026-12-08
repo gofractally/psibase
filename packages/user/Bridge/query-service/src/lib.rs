@@ -61,6 +61,109 @@ pub struct Held {
     pub wrapped: bool,
 }
 
+/// A bridge message, read: what a `Lock` or a `Return` says. All none
+/// where the bytes are neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Said {
+    /// "lock" (a token of the sending chain arrives, wrapped) or "return"
+    /// (a token of this chain comes home).
+    pub kind: Option<String>,
+    /// The token where it was created: its chain's id (hex) and its number there.
+    pub home_chain: Option<String>,
+    pub home_token: Option<u32>,
+    /// The token here, where there is one: the wrapped token of a lock
+    /// (none before its first arrival), the home token of a return.
+    pub token: Option<u32>,
+    /// In the token's smallest unit, as decimal text.
+    pub amount: Option<String>,
+    pub receiver: Option<String>,
+    /// Who sent it, where the message says (an answer does not).
+    pub sender: Option<String>,
+}
+
+/// A message the bridge holds.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct HeldSeen {
+    /// The channel it came on (hex), and that channel's chain (hex id).
+    pub channel: String,
+    pub from_chain: String,
+    /// Its number on the channel (decimal text).
+    pub seq: String,
+    /// Why it is held: `bridge_core::reason`'s number, and its words.
+    pub reason: u8,
+    pub why: String,
+    #[graphql(flatten)]
+    pub said: Said,
+}
+
+/// What `receive` would do now with a message, were it waiting for the
+/// bridge on a channel.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Judged {
+    /// "applied", "sent-back", "held", "dropped", or "not-taken" (no
+    /// channel of its chain is endorsed yet: it would be left where it is).
+    pub would: String,
+    /// With "held" and "dropped": the reason's number and its words; 0 and empty otherwise.
+    pub reason: u8,
+    pub why: String,
+    #[graphql(flatten)]
+    pub said: Said,
+}
+
+/// The most rows one `held` gives.
+pub const MAX_ROWS: usize = 50;
+
+fn said(payload: &[u8]) -> Said {
+    use bridge::chain::OnChain;
+    use bridge_core::{BridgePayload, Chain};
+    let here = OnChain.chain_id();
+    let account = |number: u64| psibase::AccountNumber::new(number).to_string();
+    match bridge_core::payload::unpack(payload) {
+        Some(BridgePayload::Lock(lock)) => Said {
+            kind: Some("lock".into()),
+            home_chain: Some(hex(&lock.token.home)),
+            home_token: Some(lock.token.token),
+            token: OnChain.wrapped(&lock.token.home, lock.token.token),
+            amount: Some(lock.amount.to_string()),
+            receiver: Some(account(lock.receiver)),
+            sender: lock.sender.map(account),
+        },
+        Some(BridgePayload::Return(ret)) => Said {
+            kind: Some("return".into()),
+            home_chain: Some(hex(&ret.token.home)),
+            home_token: Some(ret.token.token),
+            token: (ret.token.home == here).then_some(ret.token.token),
+            amount: Some(ret.amount.to_string()),
+            receiver: Some(account(ret.receiver)),
+            sender: ret.sender.map(account),
+        },
+        None => Said::default(),
+    }
+}
+
+/// What `receive` would do now with a message that waits on `channel`:
+/// the rules' own reads (`bridge_core::judge`), and nothing moved.
+fn would(channel: &[u8; 32], from_service: psibase::AccountNumber, payload: &[u8]) -> (&'static str, u8) {
+    use bridge_core::{reason, Chain, Verdict};
+    let mut chain = bridge::chain::OnChain;
+    let Some(from) = chain.channel_chain(channel) else { return ("not-taken", 0) };
+    let Some(accepted) = chain.endorsed(&from) else { return ("not-taken", 0) };
+    if accepted != *channel {
+        return ("dropped", reason::WRONG_CHANNEL);
+    }
+    if from_service != bridge::SERVICE {
+        return ("dropped", reason::NOT_BRIDGE);
+    }
+    match bridge_core::judge(&mut chain, &from, payload) {
+        Ok(Verdict::Mint { .. } | Verdict::Release { .. }) => ("applied", 0),
+        Ok(Verdict::SendBack { .. }) => ("sent-back", 0),
+        Ok(Verdict::Hold(why)) => ("held", why),
+        Ok(Verdict::Drop(why)) => ("dropped", why),
+        // (The rules' reads do not fail; were one to, `receive` would.)
+        Err(_) => ("fails", 0),
+    }
+}
+
 /// The header the node puts on a request it hands on from another app's
 /// host (`https://<app>/proxy/<this service>/<path>`), naming that app.
 pub const VIA_HEADER: &str = "X-Psibase-Via";
@@ -152,6 +255,73 @@ mod service {
             // The token service answers a trustee's own query service.
             let held = tokens::Wrapper::call().getEscrow(token, bridge::chain::address(&vault));
             Ok(held.amount.value.to_string())
+        }
+
+        /// A wrapped token's supply, as the invariant means it: what was
+        /// issued, less what was retired, less what the bridge took back
+        /// into its pool when it was sent home. In the token's smallest
+        /// unit, as decimal text. Null for a token that is not wrapped.
+        async fn supply(&self, local_token: u32) -> Option<String> {
+            table().get_index_pk().get(&local_token)?;
+            let row = tokens::Wrapper::call().getToken(local_token)?;
+            let pool = tokens::Wrapper::call().getEscrow(local_token, bridge::chain::address(&bridge_core::pool(bridge::SERVICE.value)));
+            Some(bridge_core::wrapped_supply(row.issued, row.retired, pool.amount.value).to_string())
+        }
+
+        /// The channel this chain's producers endorsed for a chain (hex
+        /// id), in hex: the one the bridge receives on. Null: none.
+        async fn channel(&self, chain: String) -> async_graphql::Result<Option<String>> {
+            Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).map(|channel| hex(&channel)))
+        }
+
+        /// The messages the bridge took from relay's inbox and holds: on
+        /// one channel (hex) from number `first` on, or (no channel named)
+        /// on every channel; the lowest first, at most 50: each with why,
+        /// and what it says where it can be read.
+        /// `apply(channel, seq)` tries one again.
+        async fn held(&self, channel: Option<String>, first: Option<String>) -> async_graphql::Result<Vec<HeldSeen>> {
+            use bridge_core::Chain;
+            let first: u64 = first.map_or(Ok(0), |text| text.parse()).map_err(|_| async_graphql::Error::new("a number is decimal text"))?;
+            let (from, to) = match channel {
+                Some(channel) => {
+                    let channel = chain_of(&channel).map_err(|_| async_graphql::Error::new("a channel id is 32 bytes of hex"))?;
+                    ((channel, first), (channel, u64::MAX))
+                }
+                // Every channel's, by channel and number.
+                None => (([0u8; 32], 0), ([0xffu8; 32], u64::MAX)),
+            };
+            Ok(bridge::tables::HeldTable::with_service(bridge::SERVICE)
+                .get_index_pk()
+                .range(from..=to)
+                .take(MAX_ROWS)
+                .map(|row| HeldSeen {
+                    channel: hex(&row.channel),
+                    from_chain: bridge::chain::OnChain.channel_chain(&row.channel).map(|chain| hex(&chain)).unwrap_or_default(),
+                    seq: row.seq.to_string(),
+                    reason: row.reason,
+                    why: bridge_core::reason::words(row.reason).to_string(),
+                    said: said(&row.payload),
+                })
+                .collect())
+        }
+
+        /// WHAT `receive` WOULD DO NOW with a message that waits for the
+        /// bridge on `channel` (hex), sent by `fromService` with these
+        /// bytes (`payload`, hex): the rules' own reads, and nothing
+        /// moved. And what the message says. The caller brings the
+        /// message: a service cannot read relay's inbox (relay+1's
+        /// `inbox` lists it; `relay.take` is the only way in for a
+        /// service, and it takes).
+        async fn judged(&self, channel: String, from_service: AccountNumber, payload: String) -> async_graphql::Result<Judged> {
+            let channel = chain_of(&channel).map_err(|_| async_graphql::Error::new("a channel id is 32 bytes of hex"))?;
+            if payload.len() % 2 != 0 || payload.len() > 4096 || !payload.is_ascii() {
+                return Err(async_graphql::Error::new("a payload is hex, at most 2048 bytes"));
+            }
+            let bytes: Option<Vec<u8>> = (0..payload.len() / 2).map(|i| u8::from_str_radix(&payload[2 * i..2 * i + 2], 16).ok()).collect();
+            let bytes = bytes.ok_or_else(|| async_graphql::Error::new("a payload is hex, at most 2048 bytes"))?;
+            let (would, reason) = would(&channel, from_service, &bytes);
+            let why = if reason == 0 { String::new() } else { bridge_core::reason::words(reason).to_string() };
+            Ok(Judged { would: would.to_string(), reason, why, said: said(&bytes) })
         }
 
         /// Whether deposits of a token are open at the bridge: `open` was

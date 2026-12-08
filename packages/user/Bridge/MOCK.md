@@ -68,29 +68,55 @@ Words used: **locked**, **wrapped**, **on its way**, **waiting for you**,
 |  Received, not yet in your balance                           |
 |   2.00 wrapped CFE                    [ Take into balance ]  |
 |                                                              |
-|  Waiting for you                                             |
-|   from Chain A   number 42          Not received here yet.   |
-|   from Chain A   number 40          Received.                |
+|  Waiting for you: delivered                                  |
+|   10.00 wrapped CFE from Chain A   number 42    [ Receive ]  |
+|                                                              |
+|  Held                                                        |
+|    4.00 CFE from Chain B   number 7                          |
+|    the token's issuer has frozen it           [ Try again ]  |
+|                                                              |
+|  Waiting for you: not delivered here yet                     |
+|   from Chain A   number 43          Not received here yet.   |
 +--------------------------------------------------------------+
 ```
 
 A page does not carry a transfer yet, because its proof is on the other
-chain, which a page cannot ask; the carrier program carries it, and what
-it delivered shows under "Received, not yet in your balance".
+chain, which a page cannot ask; the carrier program carries it. What it
+delivered waits in the relay app's inbox and shows under "Waiting for
+you: delivered"; what the bridge then received shows under "Received, not
+yet in your balance".
 
-- "Received, not yet in your balance" is the first thing shown: what the
-  bridge holds for the signed-in account, as this chain's own query says
-  it. "Take into balance" is one transaction: accept the token, and out
-  of the deposit into the balance.
-- A transfer the person was given (opened with its link, or entered) is
-  shown with what they entered, the sending chain and the number, and
-  whether it was received here: nothing of its amount, its token or its
-  receiver, which are in a message on the other chain.
-- Choosing a transfer that is not received shows the relay app's own
-  sentence, with the carrier program's command to copy. Choosing one
-  that is received takes it off the list; what arrived is above.
-- The list of transfers waiting for an account is asked of the sending
-  chain (open: BR-O4, it needs an index there).
+The three lists, in order, and then the links:
+
+- **Received, not yet in your balance**: what the bridge holds for the
+  signed-in account, as this chain's own query says it. "Take into
+  balance" is one transaction: accept the token, and out of the deposit
+  into the balance.
+- **Waiting for you: delivered**: the transfers delivered to this chain
+  that wait in the relay app's inbox and whose receiver is the signed-in
+  account, each with its amount, its token and the chain it is from (it
+  is on this chain, so these are known). "Receive" is one press: the
+  bridge's `receive`, and out of the deposit into the balance, in one
+  transaction. Where the token has never arrived on this chain the same
+  press is two transactions (the receive makes the wrapped token), which
+  the page does not say; if the second does not go through, the amount is
+  under "Received, not yet in your balance". If the bridge's inbox on
+  that channel is full, the page first has the bridge receive what else
+  waits there (at most 8 a transaction) and says in one line how many.
+  What the bridge made of the press, if it did not simply receive, is
+  said in its reason's words (held, dropped, sent back).
+- **Held**: the transfers for the signed-in account that the bridge took
+  and could not apply yet, each with why in plain words. "Try again" is
+  one transaction: the bridge's `apply`.
+- **Waiting for you: not delivered here yet**: a transfer the person was
+  given (opened with its link, or entered), shown with what they
+  entered, the sending chain and the number, and whether it was received
+  here: nothing of its amount, its token or its receiver, which are in a
+  message on the other chain. Choosing one shows the relay app's own
+  sentence, with the carrier program's command to copy.
+- The list of transfers waiting for an account that are not yet
+  delivered is asked of the sending chain (open: BR-O4, it needs an index
+  there).
 
 ## Everywhere
 
@@ -116,13 +142,27 @@ it delivered shows under "Received, not yet in your balance".
 ## Not built
 
 - The check that the receiver exists on the other chain ("found on
-  Chain B"): this chain cannot see the other's accounts.
+  Chain B"): this chain cannot see the other's accounts. (A transfer to
+  an account that does not exist is sent back to its sender by the
+  bridge there.)
 - What is locked here beyond the chains this device sent to: the bridge
   lists no vaults.
 - Carrying from a page: the relay app's plugin cannot reach the other
-  chain, so "Receive" as a press that delivers is not there. The carrier
-  program delivers.
-- What arrived for an account in a token of this chain that it never
-  sent from this device (a wrapped token coming home to somebody else):
-  the deposits shown are of the wrapped tokens here and of the tokens
-  this device sent.
+  chain, so no press delivers. The carrier program delivers.
+- LISTING WHAT WAS DELIVERED, on a real page: the list "Waiting for you:
+  delivered" is the relay app's inbox, which only the relay app's own
+  plugin can ask for, and its plugin today has no call for it (the
+  bridge's plugin needs `inboxes()` of it; the bridge's service cannot
+  read relay's rows either). Until it has, that list says it cannot be
+  shown, and a delivered transfer is received by its chain and number
+  (the bridge's `receive` alone; what arrived then shows under "Received,
+  not yet in your balance").
+- The page itself. The terminal view shows these screens.
+
+## The first live run's chains
+
+The two demo chains of the first live run have the LANDED bridge: relay
+calls it, and it burns a wrapped token sent home, which uses the wrapped
+token's issuance up for good (gofractally/psibase#2457). The screens
+above, and `live/demo.sh`, are for chains with the inbox relay and the
+bridge that receives from it and keeps a pool.

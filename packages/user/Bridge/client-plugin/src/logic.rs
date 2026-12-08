@@ -72,6 +72,32 @@ pub fn out_of_deposit(user: AccountNumber, token: u32, units: u64) -> Act {
     of_tokens(Tokens::pack().transfer(token, deposit(user), Address::own(user), Quantity::new(units), memo_of(memo::RECEIVED), vec![], 0, 0))
 }
 
+/// `bridge.receive(channel, seq)`: the bridge takes a delivered message
+/// out of relay's inbox and deals with it. Anyone's to send.
+pub fn receive(channel: &[u8; 32], seq: u64) -> Act {
+    let channel: Checksum256 = *channel;
+    of_bridge("receive", psio::to_pssz(&(channel, seq)))
+}
+
+/// `bridge.apply(channel, seq)`: a held message is tried again.
+pub fn apply(channel: &[u8; 32], seq: u64) -> Act {
+    let channel: Checksum256 = *channel;
+    of_bridge("apply", psio::to_pssz(&(channel, seq)))
+}
+
+/// RECEIVE: one transaction. The bridge's `receive`, then, with `take`,
+/// out of `(user, token, units)`'s deposit into its balance.
+pub fn receive_actions(channel: &[u8; 32], seq: u64, take: Option<(AccountNumber, u32, u64)>) -> Vec<Act> {
+    let mut actions = vec![receive(channel, seq)];
+    if let Some((user, token, units)) = take {
+        actions.extend(take_actions(user, token, units));
+    }
+    actions
+}
+
+/// The most messages received in one transaction when a full inbox is emptied.
+pub const DRAIN_AT_ONCE: usize = 8;
+
 /// SEND: one transaction. `opened`: deposits of the token are open at the
 /// bridge already (it was sent before, or it is a wrapped token); where
 /// they are not, `open` goes first.

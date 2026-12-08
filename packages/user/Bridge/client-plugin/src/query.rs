@@ -140,3 +140,95 @@ pub async fn sent_by(user: &str, first: u32) -> Result<Vec<SentEvent>> {
         })
         .collect()
 }
+
+/// The channel this chain's producers endorsed for a chain: the one the
+/// bridge receives on. None: none is endorsed.
+pub async fn channel(chain: &str) -> Result<Option<[u8; 32]>> {
+    let data = data(format!(r#"query {{ channel(chain: "{chain}") }}"#)).await?;
+    match &data["channel"] {
+        Value::Null => Ok(None),
+        text => text.as_str().and_then(logic::chain_id).map(Some).ok_or_else(|| left_out("a channel")),
+    }
+}
+
+/// The local token that stands for a token of another chain, if one has arrived.
+pub async fn wrapped(home_chain: &str, home_token: u32) -> Result<Option<u32>> {
+    let data = data(format!(r#"query {{ wrapped(homeChain: "{home_chain}", homeToken: {home_token}) }}"#)).await?;
+    Ok(data["wrapped"].as_u64().map(|token| token as u32))
+}
+
+/// What a bridge message says, as the service read it. All none where
+/// the bytes are no message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    /// A wrapped token arrives (false: a token of this chain comes home).
+    pub wrapped: bool,
+    pub home_chain: String,
+    pub home_token: u32,
+    /// The token here, where there is one.
+    pub token: Option<u32>,
+    pub units: Option<u64>,
+    pub receiver: String,
+}
+
+const SAID: &str = "kind homeChain homeToken token amount receiver";
+
+fn said(value: &Value) -> Said {
+    Said {
+        wrapped: value["kind"] == "lock",
+        home_chain: value["homeChain"].as_str().unwrap_or_default().to_string(),
+        home_token: value["homeToken"].as_u64().unwrap_or(0) as u32,
+        token: value["token"].as_u64().map(|token| token as u32),
+        units: value["amount"].as_str().and_then(|text| text.parse().ok()),
+        receiver: value["receiver"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+/// What `receive` would do now with a message that waits on a channel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Judged {
+    pub would: String,
+    pub reason: u8,
+    pub why: String,
+    pub said: Said,
+}
+
+pub async fn judged(channel: &[u8; 32], from_service: &str, payload: &[u8]) -> Result<Judged> {
+    let data = data(format!(r#"query {{ judged(channel: "{}", fromService: "{from_service}", payload: "{}") {{ would reason why {SAID} }} }}"#, logic::hex(channel), logic::hex(payload))).await?;
+    let judged = &data["judged"];
+    Ok(Judged {
+        would: judged["would"].as_str().ok_or_else(|| left_out("what would be done"))?.to_string(),
+        reason: judged["reason"].as_u64().unwrap_or(0) as u8,
+        why: judged["why"].as_str().unwrap_or_default().to_string(),
+        said: said(judged),
+    })
+}
+
+/// A message the bridge holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeldRow {
+    pub channel: String,
+    pub from_chain: String,
+    pub seq: u64,
+    pub reason: u8,
+    pub why: String,
+    pub said: Said,
+}
+
+/// What the bridge holds, on every channel (the first fifty).
+pub async fn held() -> Result<Vec<HeldRow>> {
+    let data = data(format!("query {{ held {{ channel fromChain seq reason why {SAID} }} }}")).await?;
+    let rows = data["held"].as_array().ok_or_else(|| left_out("what is held"))?;
+    rows.iter()
+        .map(|row| {
+            Ok(HeldRow {
+                channel: row["channel"].as_str().ok_or_else(|| left_out("a channel"))?.to_string(),
+                from_chain: row["fromChain"].as_str().unwrap_or_default().to_string(),
+                seq: units(&row["seq"], "a number")?,
+                reason: row["reason"].as_u64().unwrap_or(0) as u8,
+                why: row["why"].as_str().unwrap_or_default().to_string(),
+                said: said(row),
+            })
+        })
+        .collect()
+}

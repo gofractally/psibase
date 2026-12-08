@@ -42,6 +42,9 @@ struct Played {
     holdings: api::Holdings,
     /// What `send`, `receive` and `take` answer: a refusal, if any.
     refuse: Option<String>,
+    /// Delivered here for the account; none: the plugin cannot list them.
+    delivered: Option<Vec<api::Delivered>>,
+    held: Vec<api::HeldTransfer>,
     /// What `receive` fails with: relay's sentence. None: delivered already.
     cannot_carry: Option<String>,
     /// What `add_link` and `transfer` find.
@@ -92,6 +95,24 @@ impl Played {
             "sent" => own(self.signed_out, psio::to_pssz(&connection(self.sent.clone()))),
             "waiting" => own(self.signed_out, psio::to_pssz(&connection(self.waiting.clone()))),
             "deposits" => own(self.signed_out, psio::to_pssz(&self.deposits)),
+            "delivered" => match (&self.delivered, self.signed_out) {
+                (_, true) => refused(NOT_SIGNED_IN),
+                (None, _) => refused(CANNOT_LIST),
+                (Some(rows), _) => (OK, psio::to_pssz(rows)),
+            },
+            "held" => own(self.signed_out, psio::to_pssz(&self.held)),
+            "try_again" => {
+                let a: args::try_again = psio::from_pssz(&envelope.body).unwrap();
+                self.asked.push(("try_again".to_string(), format!("{}|{}", a.from_chain, a.seq)));
+                match &self.refuse {
+                    Some(why) => refused(why),
+                    None => {
+                        self.held.retain(|row| !(row.from_chain == a.from_chain && row.seq == a.seq));
+                        self.deposits.push(deposit());
+                        (OK, psio::to_pssz(&api::Received { text: "It is no longer held. What arrived for you shows under “Received, not yet in your balance”.".to_string(), ..Default::default() }))
+                    }
+                }
+            }
             "send" => {
                 let a: args::send = psio::from_pssz(&envelope.body).unwrap();
                 self.asked.push(("send".to_string(), format!("{}|{}|{}|{}|{}", a.token, a.amount, a.to_chain, a.receiver, a.days)));
@@ -108,11 +129,16 @@ impl Played {
             "receive" => {
                 let a: args::receive = psio::from_pssz(&envelope.body).unwrap();
                 self.asked.push(("receive".to_string(), format!("{}|{}", a.from_chain, a.seq)));
+                let was_delivered = self.delivered.iter().flatten().any(|row| row.from_chain == a.from_chain && row.seq == a.seq);
                 match &self.cannot_carry {
-                    Some(why) => refused(why),
-                    None => {
+                    Some(why) if !was_delivered => refused(why),
+                    _ if was_delivered => {
+                        self.delivered.as_mut().unwrap().retain(|row| !(row.from_chain == a.from_chain && row.seq == a.seq));
+                        (OK, psio::to_pssz(&api::Received { text: "Received: 10.00 wrapped #12 is in your balance. 2 other transfers that were waiting were received first: the inbox was full.".to_string(), taken: true, drained: 2 }))
+                    }
+                    _ => {
                         self.waiting.retain(|row| !(row.from_chain == a.from_chain && row.seq == a.seq));
-                        (OK, psio::to_pssz(&api::Received { text: "Received here. What arrived for you shows under “Received, not yet in your balance”: take it into your balance there.".to_string() }))
+                        (OK, psio::to_pssz(&api::Received { text: "Received here. What arrived for you shows under “Received, not yet in your balance”: take it into your balance there.".to_string(), ..Default::default() }))
                     }
                 }
             }
@@ -222,6 +248,27 @@ fn holdings() -> api::Holdings {
     }
 }
 
+const CANNOT_LIST: &str = "What was delivered here and waits to be received cannot be listed yet: the relay app's page does not say. A transfer is received by its chain and its number.";
+
+fn delivered(seq: u64, would: &str, why: &str) -> api::Delivered {
+    api::Delivered {
+        from_chain: there(),
+        seq,
+        token: 12,
+        token_name: "wrapped #12".to_string(),
+        amount: "10.00".to_string(),
+        units: 1000,
+        receiver: "bob".to_string(),
+        would: would.to_string(),
+        reason: if why.is_empty() { 0 } else { 35 },
+        why: why.to_string(),
+    }
+}
+
+fn held_row(seq: u64) -> api::HeldTransfer {
+    api::HeldTransfer { from_chain: there(), seq, token: 7, token_name: "CFE".to_string(), amount: "4.00".to_string(), units: 400, receiver: "bob".to_string(), reason: 35, why: "the token's issuer has frozen it".to_string() }
+}
+
 /// Relay's sentence, as its plugin gives it.
 const CANNOT_CARRY: &str = "This page cannot carry a message yet: its proof is on the other chain, which a page cannot ask. The carrier program can: carry https://node.chain-b.example <the address of this network> --as bob --channel c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0 --once";
 
@@ -259,7 +306,7 @@ fn it_opens_on_what_was_received_when_something_is_in_a_deposit() {
     let mut played = Played { deposits: vec![deposit()], waiting: vec![waiting(3, state::NOT_RECEIVED)], holdings: holdings(), ..Default::default() }.open();
     let screen = played.screen.clone();
     assert!(screen.starts_with("Received, not yet in your balance\n▸ 10.00 wrapped #12   Enter take into balance"), "{screen}");
-    assert!(screen.contains("Waiting for you\n  from chain bbbbbbbb…   number 3   Not received here yet."), "the transfers given are below it: {screen}");
+    assert!(screen.contains("Waiting for you: not delivered here yet\n  from chain bbbbbbbb…   number 3   Not received here yet."), "the transfers given are below it: {screen}");
     assert!(played.hint.starts_with("↑↓ a row   Enter take into balance"), "{}", played.hint);
     // One press takes it: one call of the plugin's `take`.
     let screen = played.key("Enter").to_string();
@@ -362,7 +409,7 @@ fn a_transfer_not_received_shows_only_what_was_entered_and_enter_shows_relays_se
     let screen = played.key("w").to_string();
     assert!(screen.starts_with("Received, not yet in your balance\n  Nothing."), "{screen}");
     // The chain and the number the person entered, and whether it is here: no amount, token or receiver.
-    assert!(screen.contains("Waiting for you\n▸ from chain bbbbbbbb…   number 0   Not received here yet.\n  from chain bbbbbbbb…   number 1   Received."), "{screen}");
+    assert!(screen.contains("Waiting for you: not delivered here yet\n▸ from chain bbbbbbbb…   number 0   Not received here yet.\n  from chain bbbbbbbb…   number 1   Received."), "{screen}");
     assert!(screen.contains("A page does not carry a transfer yet: its proof is on the other chain, which a page cannot ask."), "{screen}");
     for never in ["ready", "final", "wrapped", "for bob", "10.00"] {
         assert!(!screen.contains(never), "nothing of the other chain is shown ({never}): {screen}");
@@ -487,4 +534,60 @@ fn the_view_reads_again_when_the_plugin_says_something_changed() {
     client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
     played.serve();
     assert!(played.screen.contains("▸ 10.00 wrapped #12   Enter take into balance"), "{}", played.screen);
+}
+
+#[test]
+fn the_receiving_screen_is_three_lists_and_then_the_links_and_each_row_has_its_one_press() {
+    let rows = vec![delivered(4, "applied", ""), delivered(5, "held", "the token's issuer has frozen it")];
+    let mut played = Played { deposits: vec![deposit()], delivered: Some(rows), held: vec![held_row(2)], waiting: vec![waiting(9, state::NOT_RECEIVED)], cannot_carry: Some(CANNOT_CARRY.to_string()), ..Default::default() }.open();
+    // It opens on this screen: something is here for the account.
+    let screen = played.screen.clone();
+    let heads: Vec<&str> = screen.lines().filter(|line| !line.is_empty() && !line.starts_with(' ') && !line.starts_with('▸')).collect();
+    assert_eq!(heads, ["Received, not yet in your balance", "Waiting for you: delivered", "Held", "Waiting for you: not delivered here yet"], "{screen}");
+    assert!(screen.contains("▸ 10.00 wrapped #12   Enter take into balance"), "{screen}");
+    assert!(screen.contains("  10.00 wrapped #12 from chain bbbbbbbb…   number 4   Enter receive\n"), "{screen}");
+    assert!(screen.contains("  10.00 wrapped #12 from chain bbbbbbbb…   number 5   Enter receive (it will be held: the token's issuer has frozen it)"), "{screen}");
+    assert!(screen.contains("  4.00 CFE from chain bbbbbbbb…   number 2   the token's issuer has frozen it   Enter try again"), "{screen}");
+    assert!(screen.contains("  from chain bbbbbbbb…   number 9   Not received here yet."), "{screen}");
+    assert!(!screen.contains("transaction") && !screen.to_lowercase().contains("first"), "how many transactions a press is is not said: {screen}");
+
+    // RECEIVE: one press on a delivered row; what the plugin says is shown, the drain's line with it.
+    played.key("Down");
+    let screen = played.key("Enter").to_string();
+    assert_eq!(played.asked(), vec![said("receive", &format!("{}|4", there()))]);
+    assert!(words(&screen).contains("Received: 10.00 wrapped #12 is in your balance. 2 other transfers that were waiting were received first: the inbox was full."), "{screen}");
+    assert!(!screen.contains("number 4"), "it no longer waits: {screen}");
+
+    // TRY AGAIN: one press on a held row.
+    played.key("Down");
+    assert!(played.screen.contains("▸ 4.00 CFE from chain bbbbbbbb…   number 2"), "{}", played.screen);
+    let screen = played.key("Enter").to_string();
+    assert_eq!(played.asked(), vec![said("try_again", &format!("{}|2", there()))]);
+    assert!(words(&screen).contains("It is no longer held. What arrived for you shows under “Received, not yet in your balance”."), "{screen}");
+    assert!(!screen.contains("\nHeld\n"), "nothing is held any more: {screen}");
+    // A held one that stays held: the plugin's words.
+    played.held.push(held_row(3));
+    played.key("r");
+    played.refuse = Some("chain: the token's issuer has frozen it".to_string());
+    played.key("Down");
+    assert!(played.screen.contains("▸ 4.00 CFE from chain bbbbbbbb…   number 3"), "{}", played.screen);
+    assert!(played.key("Enter").contains("  the token's issuer has frozen it"), "{}", played.screen);
+
+    // THE LINK that is not delivered: relay's sentence, with its command.
+    played.refuse = None;
+    played.key("Down");
+    assert!(played.screen.contains("▸ from chain bbbbbbbb…   number 9"), "{}", played.screen);
+    let screen = played.key("Enter").to_string();
+    let (sentence, command) = CANNOT_CARRY.split_once("The carrier program can: ").unwrap();
+    assert!(words(&screen).contains(&format!("{sentence}The carrier program can:")), "{screen}");
+    // (The command is by itself, from the first column, to be copied.)
+    assert!(screen.replace(['\n', ' '], "").contains(&command.replace(' ', "")), "{screen}");
+}
+
+#[test]
+fn where_the_delivered_transfers_cannot_be_listed_the_screen_says_so() {
+    let mut played = Played { ..Default::default() }.open();
+    let screen = played.key("w").to_string();
+    assert!(words(&screen).contains(&format!("Waiting for you: delivered {CANNOT_LIST}")), "{screen}");
+    assert!(!screen.contains("\nHeld\n"), "an empty list of held transfers is not shown: {screen}");
 }

@@ -68,6 +68,12 @@ struct Ui {
     /// A transfer opened by its link with nobody signed in: shown, not kept.
     shown: Option<api::Waiting>,
     deposits: Vec<api::Deposit>,
+    /// Delivered here for the account, and waiting to be received.
+    delivered: Vec<api::Delivered>,
+    /// Why the delivered transfers cannot be listed, where they cannot.
+    not_listed: String,
+    /// What the bridge holds for the account.
+    held: Vec<api::HeldTransfer>,
     holdings: api::Holdings,
     message: String,
     failed: bool,
@@ -90,7 +96,7 @@ fn plugin() -> api::api::Proxy<Remote> {
 const MENU_HINT: &str = "w received and waiting   s send   o on its way   h wrapped and locked   Esc leave";
 const SEND_HINT: &str = "Tab the next field   Enter send   Esc back";
 const SENT_HINT: &str = "↑↓ a transfer   r read again   Esc back";
-const WAITING_HINT: &str = "↑↓ a row   Enter take into balance, or receive   l open a link   f forget   r read again   Esc back";
+const WAITING_HINT: &str = "↑↓ a row   Enter take into balance, receive, or try again   l open a link   f forget   r read again   Esc back";
 const LINK_HINT: &str = "type the sending chain's id and the transfer's number   Tab the next field   Enter open   Esc cancel";
 const HOLDINGS_HINT: &str = "↑↓ a wrapped token   b send it back   r read again   Esc back";
 
@@ -155,6 +161,24 @@ fn waiting_rows(ui: &Ui) -> Vec<&api::Waiting> {
     ui.waiting.iter().chain(ui.shown.iter()).collect()
 }
 
+/// How many rows of the first screen come before the transfers given:
+/// what is in the deposit, what was delivered, what is held.
+fn before_links(ui: &Ui) -> usize {
+    ui.deposits.len() + ui.delivered.len() + ui.held.len()
+}
+
+/// What pressing Enter on a delivered transfer will come to, where it is
+/// not simply received.
+fn delivered_note(row: &api::Delivered) -> String {
+    match row.would.as_str() {
+        api::would::APPLIED => "Enter receive".to_string(),
+        api::would::HELD => format!("Enter receive (it will be held: {})", row.why),
+        api::would::DROPPED => format!("Enter receive (it will be dropped: {})", row.why),
+        api::would::SENT_BACK => "Enter receive (it will be sent back)".to_string(),
+        _ => "not received until this chain's producers endorse a channel for that chain".to_string(),
+    }
+}
+
 fn redraw() {
     with(|ui| {
         let Some(mut screen) = ui.screen.take() else { return };
@@ -183,7 +207,13 @@ fn redraw() {
                         (false, _) | (_, 0) => String::new(),
                         (_, n) => format!("   {n} you were given"),
                     };
-                    lines.push(Line::styled(format!("  w   Received, not yet in your balance{}{given}", count(ui.deposits.len(), "to take into your balance", "to take into your balance")), bold));
+                    let here = match (ui.loaded, ui.delivered.len(), ui.held.len()) {
+                        (false, _, _) | (_, 0, 0) => String::new(),
+                        (_, d, 0) => format!("   {d} delivered"),
+                        (_, 0, h) => format!("   {h} held"),
+                        (_, d, h) => format!("   {d} delivered   {h} held"),
+                    };
+                    lines.push(Line::styled(format!("  w   Received, not yet in your balance{}{here}{given}", count(ui.deposits.len(), "to take into your balance", "to take into your balance")), bold));
                     hits.push((lines.len(), "s".to_string()));
                     lines.push(Line::styled("  s   Send to another chain", bold));
                     hits.push((lines.len(), "o".to_string()));
@@ -254,15 +284,48 @@ fn redraw() {
                         lines.push(Line::styled(format!("{} {} {}   Enter take into balance", mark(selected == Some(i)), deposit.amount, deposit.token_name), row_style(selected == Some(i))));
                     }
                     lines.push(Line::from(""));
-                    // Then the transfers the person was given: the chain
-                    // and the number they entered, and whether it is here.
-                    lines.push(Line::styled("Waiting for you", head));
+                    // Then what was delivered here and waits for the
+                    // bridge to receive it: it is on this chain, so its
+                    // amount and token are known.
+                    lines.push(Line::styled("Waiting for you: delivered", head));
+                    if !ui.not_listed.is_empty() {
+                        for line in wrapped(&ui.not_listed, (area.width as usize).saturating_sub(4)) {
+                            lines.push(Line::styled(format!("  {line}"), dim));
+                        }
+                    } else if ui.delivered.is_empty() {
+                        lines.push(Line::styled("  Nothing.", dim));
+                    }
+                    for (i, row) in ui.delivered.iter().enumerate() {
+                        let at = ui.deposits.len() + i;
+                        hits.push((lines.len(), format!("row:{at}")));
+                        lines.push(Line::styled(
+                            format!("{} {} {} from chain {}   number {}   {}", mark(selected == Some(at)), row.amount, row.token_name, short(&row.from_chain), row.seq, delivered_note(row)),
+                            row_style(selected == Some(at)),
+                        ));
+                    }
+                    // What the bridge took and holds, with why.
+                    if !ui.held.is_empty() {
+                        lines.push(Line::from(""));
+                        lines.push(Line::styled("Held", head));
+                    }
+                    for (i, row) in ui.held.iter().enumerate() {
+                        let at = ui.deposits.len() + ui.delivered.len() + i;
+                        hits.push((lines.len(), format!("row:{at}")));
+                        lines.push(Line::styled(
+                            format!("{} {} {} from chain {}   number {}   {}   Enter try again", mark(selected == Some(at)), row.amount, row.token_name, short(&row.from_chain), row.seq, row.why),
+                            row_style(selected == Some(at)),
+                        ));
+                    }
+                    lines.push(Line::from(""));
+                    // Then the transfers the person was given and that
+                    // are not here: the chain and the number they entered.
+                    lines.push(Line::styled("Waiting for you: not delivered here yet", head));
                     let rows = waiting_rows(ui);
                     if rows.is_empty() {
                         lines.push(Line::styled("  No transfer you were given is waiting. l opens one by its link.", dim));
                     }
                     for (i, row) in rows.iter().enumerate() {
-                        let at = ui.deposits.len() + i;
+                        let at = before_links(ui) + i;
                         hits.push((lines.len(), format!("row:{at}")));
                         lines.push(Line::styled(
                             format!("{} from chain {}   number {}   {}", mark(selected == Some(at)), short(&row.from_chain), row.seq, waiting_state(row)),
@@ -369,7 +432,11 @@ async fn load() -> Result<()> {
                 let sent = plugin().sent(Page::first(PAGE)).await?;
                 let waiting = plugin().waiting(Page::first(PAGE)).await?;
                 let deposits = plugin().deposits().await?;
-                Ok::<_, pcp::Error>((sent, waiting, deposits))
+                // What was delivered is the relay app's to list: where
+                // its page cannot, the plugin's sentence is shown.
+                let delivered = plugin().delivered().await.map_err(|error| error.text().to_string());
+                let held = plugin().held().await?;
+                Ok::<_, pcp::Error>((sent, waiting, deposits, delivered, held))
             };
             let own = match own.await {
                 Ok(own) => Some(own),
@@ -380,14 +447,19 @@ async fn load() -> Result<()> {
                 ui.loaded = true;
                 ui.holdings = holdings;
                 ui.signed_in = own.is_some();
-                let (sent, waiting, deposits) = own.map(|(s, w, d)| (s.edges, w.edges, d)).unwrap_or_default();
+                let (sent, waiting, deposits, delivered, held) = own.map(|(s, w, d, v, h)| (s.edges, w.edges, d, v, h)).unwrap_or((Vec::new(), Vec::new(), Vec::new(), Ok(Vec::new()), Vec::new()));
+                (ui.delivered, ui.not_listed) = match delivered {
+                    Ok(rows) => (rows, String::new()),
+                    Err(why) => (Vec::new(), why),
+                };
+                ui.held = held;
                 ui.sent = sent.into_iter().map(|e| e.node).collect();
                 ui.waiting = waiting.into_iter().map(|e| e.node).collect();
                 ui.deposits = deposits;
                 if ui.signed_in {
                     ui.shown = None;
                 }
-                let rows = ui.waiting.len() + ui.shown.iter().count() + ui.deposits.len();
+                let rows = ui.waiting.len() + ui.shown.iter().count() + before_links(ui);
                 match &mut ui.mode {
                     Mode::Sent(selected) => *selected = (*selected).min(ui.sent.len().saturating_sub(1)),
                     Mode::Waiting(selected) => *selected = (*selected).min(rows.saturating_sub(1)),
@@ -463,7 +535,7 @@ impl ViewHandler for View {
             term::client().hint(MENU_HINT.to_string());
             reload().await;
             // What arrived for the signed-in account is what they came for.
-            if with(|ui| ui.signed_in && !ui.deposits.is_empty()) {
+            if with(|ui| ui.signed_in && before_links(ui) > 0) {
                 enter(Mode::Waiting(0));
                 redraw();
             }
@@ -538,13 +610,14 @@ impl ViewHandler for View {
                 }
             },
             Mode::Waiting(selected) => {
-                let (transfers, deposits) = with(|ui| (waiting_rows(ui).into_iter().cloned().collect::<Vec<_>>(), ui.deposits.clone()));
+                let (transfers, deposits, delivered, held) = with(|ui| (waiting_rows(ui).into_iter().cloned().collect::<Vec<_>>(), ui.deposits.clone(), ui.delivered.clone(), ui.held.clone()));
+                let first_link = deposits.len() + delivered.len() + held.len();
                 match code {
                     "Esc" | "q" => enter(Mode::Menu),
                     "r" => reload().await,
                     "l" => enter(Mode::Link { fields: Default::default(), focus: 0 }),
                     "f" => {
-                        if let Some(row) = selected.checked_sub(deposits.len()).and_then(|at| transfers.get(at)) {
+                        if let Some(row) = selected.checked_sub(first_link).and_then(|at| transfers.get(at)) {
                             if with(|ui| ui.shown.take().is_some_and(|shown| shown.seq == row.seq && shown.from_chain == row.from_chain)) {
                                 say(Ok(String::new()));
                             } else {
@@ -560,7 +633,18 @@ impl ViewHandler for View {
                             let taken = plugin().take(deposit.token).await;
                             reload().await;
                             say(taken.map(|receipt| receipt.text));
-                        } else if let Some(row) = transfers.get(selected - deposits.len()) {
+                        } else if let Some(row) = delivered.get(selected - deposits.len()) {
+                            // ONE press: the plugin sends what it takes.
+                            say(Ok("Receiving…".to_string()));
+                            let received = plugin().receive(row.from_chain.clone(), row.seq).await;
+                            reload().await;
+                            say(received.map(|received| received.text));
+                        } else if let Some(row) = held.get(selected - deposits.len() - delivered.len()) {
+                            say(Ok("Trying again…".to_string()));
+                            let again = plugin().try_again(row.from_chain.clone(), row.seq).await;
+                            reload().await;
+                            say(again.map(|again| again.text));
+                        } else if let Some(row) = transfers.get(selected - first_link) {
                             // The relay app's answer, as it gives it: that
                             // it is here, or how it is carried.
                             let received = plugin().receive(row.from_chain.clone(), row.seq).await;
@@ -569,7 +653,7 @@ impl ViewHandler for View {
                         }
                     }
                     _ => {
-                        if let Some(row) = moved(code, selected, transfers.len() + deposits.len()) {
+                        if let Some(row) = moved(code, selected, transfers.len() + first_link) {
                             with(|ui| ui.mode = Mode::Waiting(row));
                         } else if let Some(screen) = screen_of(code) {
                             enter(screen);
@@ -600,7 +684,7 @@ impl ViewHandler for View {
                             if kept {
                                 reload().await;
                                 let at = with(|ui| ui.waiting.iter().position(|row| row.seq == transfer.seq && row.from_chain == transfer.from_chain).unwrap_or(0));
-                                with(|ui| ui.mode = Mode::Waiting(ui.deposits.len() + at));
+                                with(|ui| ui.mode = Mode::Waiting(before_links(ui) + at));
                                 say(Ok(String::new()));
                             } else {
                                 with(|ui| ui.shown = Some(transfer));

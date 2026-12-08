@@ -119,12 +119,67 @@ pub struct Waiting {
     pub kept: bool,
 }
 
-/// What became of `receive`, where the relay app did not refuse: the
-/// transfer is delivered on this chain.
+/// What `bridge.receive` would do with a delivered transfer now
+/// ([`Delivered::would`]): the bridge service's own words for it.
+pub mod would {
+    /// Into its receiver's deposit.
+    pub const APPLIED: &str = "applied";
+    /// Its receiver is not an account here: back to who sent it.
+    pub const SENT_BACK: &str = "sent-back";
+    /// Kept by the bridge, with a reason, to be tried again.
+    pub const HELD: &str = "held";
+    /// Thrown away, with a reason: it could never be valid.
+    pub const DROPPED: &str = "dropped";
+    /// Left where it is: no channel of its chain is endorsed yet.
+    pub const NOT_TAKEN: &str = "not-taken";
+}
+
+/// A TRANSFER DELIVERED HERE: it waits in the relay app's inbox for the
+/// bridge, which receives it when anybody asks (`receive`). It is on this
+/// chain, so what it says is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Delivered {
+    pub from_chain: String,
+    pub seq: u64,
+    /// The token here: 0 where its wrapped token does not exist yet.
+    pub token: u32,
+    pub token_name: String,
+    pub amount: String,
+    pub units: u64,
+    pub receiver: String,
+    /// `would::*`, and with held or dropped the reason's number
+    /// (`bridge_core::reason`) and its words.
+    pub would: String,
+    pub reason: u8,
+    pub why: String,
+}
+
+/// A TRANSFER THE BRIDGE HOLDS: taken from the inbox, and not applied
+/// yet, for a reason. `try_again` has the bridge try it again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct HeldTransfer {
+    pub from_chain: String,
+    pub seq: u64,
+    pub token: u32,
+    pub token_name: String,
+    pub amount: String,
+    pub units: u64,
+    pub receiver: String,
+    /// The reason's number (`bridge_core::reason`) and its words.
+    pub reason: u8,
+    pub why: String,
+}
+
+/// What became of `receive` or of `try_again`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Received {
-    /// What that means for the user.
+    /// What happened, for the user: one or two sentences.
     pub text: String,
+    /// It is in the signed-in account's balance.
+    pub taken: bool,
+    /// How many OTHER waiting transfers were received first, because the
+    /// inbox was full.
+    pub drained: u32,
 }
 
 /// What became of `take`.
@@ -211,14 +266,36 @@ interface! {
         /// it. (Which transfers wait for an account is not something this
         /// chain knows: bridge.md BR-O4.)
         fn waiting(page: Page) -> Connection<Waiting>;
-        /// Asks the relay app to carry a transfer here (`carry`). This
-        /// plugin submits NOTHING. Where the transfer is delivered here
-        /// already (the carrier program, or anybody, carried it) the
-        /// answer says so: what arrived for the user is in `deposits`,
-        /// and `take` moves it into the balance. Otherwise this fails
-        /// with the relay app's own sentence, unchanged: today, that a
-        /// page cannot carry yet, with the carrier program's command.
+        /// The transfers delivered here that wait to be received and whose
+        /// receiver is the signed-in account. Read from the relay app's
+        /// plugin, which alone can list its inbox; where it cannot (it is
+        /// a partial today), this fails and says so.
+        fn delivered() -> Vec<Delivered>;
+        /// The transfers the bridge holds whose receiver is the signed-in
+        /// account, each with why.
+        fn held() -> Vec<HeldTransfer>;
+        /// RECEIVES a transfer, by its sending chain and number.
+        ///
+        /// DELIVERED HERE AND WAITING: one transaction this plugin opens:
+        /// the bridge's `receive`, and, when the signed-in account is the
+        /// receiver, out of its deposit into its balance (the wallet's
+        /// plugin adds that). Where the wrapped token does not exist yet
+        /// the same press is two transactions (the receive makes the
+        /// token; then into the balance): if the second is not applied
+        /// the amount is in the deposit, and `take` finishes it. Before
+        /// it, IF THE INBOX IS FULL, the other waiting transfers are
+        /// received first, at most 8 a transaction (`drained`).
+        ///
+        /// NOT DELIVERED HERE: the relay app is asked to carry it, which a
+        /// page cannot do yet: this fails with the relay app's own
+        /// sentence, unchanged, with the carrier program's command.
+        ///
+        /// What the bridge made of it is said in `text`: held, dropped
+        /// and sent back in the reason's own words.
         fn receive(from_chain: String, seq: u64) -> Received;
+        /// Has the bridge try a held transfer again (`apply`): one
+        /// transaction. Says whether it is still held, and why.
+        fn try_again(from_chain: String, seq: u64) -> Received;
         /// RECEIVED, NOT YET IN THE BALANCE: what the bridge holds for
         /// the user, of every wrapped token here and of every token the
         /// user sent from this device.

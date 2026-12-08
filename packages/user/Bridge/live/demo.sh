@@ -1,10 +1,25 @@
 #!/bin/bash
 # THE BRIDGE BETWEEN TWO LIVE CHAINS (gofractally/psibase#2449): a token of
-# chain A is sent to chain B (locked on A, a wrapped token minted on B),
-# part of it is sent back (burned on B, released on A), and after every
-# step the script prints what each chain shows and checks
+# chain A is sent to chain B (locked on A, a wrapped token given out on B),
+# part of it is sent back (taken back into the bridge's pool on B, released
+# on A), a transfer to an account that does not exist comes back to its
+# sender, and after every step the script prints what each chain shows and
+# checks
 #
 #     vault for B on A = wrapped supply on B + on its way to B + on its way from B
+#
+# WHICH CHAINS. This script is for chains with THE INBOX RELAY and THIS
+# bridge: relay calls nobody, a carried message waits in relay's inbox, and
+# the bridge takes it in `receive`, which anyone sends. The two demo chains
+# of the first live run have the LANDED bridge, which relay calls and which
+# burns a wrapped token sent home (gofractally/psibase#2457: a token's
+# issued total only grows, so that bridge uses a wrapped token's issuance
+# up). This script does not run against them: it stops at its checks,
+# saying the bridge there has no `supply` query.
+#
+# A transfer is ON ITS WAY from when it is sent until the receiving bridge
+# has applied it, sent it back or dropped it: delivered and waiting in
+# relay's inbox, or held by the bridge, it still counts.
 #
 # It checks each thing it needs first and says plainly which one is missing.
 #
@@ -105,10 +120,26 @@ chain_id() { query "$1" relay 'chainId' | jq -r '.chainId // empty'; }
 endorsed() { query "$1" relay "endorsed(chain: \"$2\")" | jq -r '.endorsed // empty'; }
 sent_count() { query "$1" relay "sent(toChain: \"$2\")" | jq -r '.sent // empty'; }
 is_delivered() { [ "$(query "$1" relay "delivered(channel: \"$2\", seq: \"$3\")" | jq -r '.delivered')" = true ] && echo yes || echo no; }
+# A message for bridge on a channel, as relay shows it: not-delivered, waiting (in the inbox), taken.
+message_state() { query "$1" relay "message(channel: \"$2\", service: \"bridge\", seq: \"$3\") { state }" | jq -r '.message.state // "unknown"'; }
+is_waiting() { [ "$(message_state "$1" "$2" "$3")" = waiting ] && echo yes || echo no; }
+# Bridge's inbox at relay on a channel: "full" or "room", and the numbers that wait.
+inbox_full() { [ "$(query "$1" relay "inbox(channel: \"$2\", service: \"bridge\") { full }" | jq -r '.inbox.full')" = true ] && echo yes || echo no; }
+inbox_seqs() { query "$1" relay "inbox(channel: \"$2\", service: \"bridge\") { messages { seq } }" | jq -r '.inbox.messages[].seq' 2>/dev/null; }
+inbox_count() { query "$1" relay "inbox(channel: \"$2\", service: \"bridge\") { waiting }" | jq -r '.inbox.waiting // 0'; }
+# Why bridge holds a message, if it does (empty: it does not).
+held_why() { query "$1" bridge "held(channel: \"$2\", first: \"$3\") { seq why }" | jq -r --arg n "$3" '[.held[] | select(.seq == $n)][0].why // empty'; }
+# NO LONGER ON ITS WAY: taken by bridge out of relay's inbox, and not held (applied, sent back or dropped).
+is_finished() { [ "$(message_state "$1" "$2" "$3")" = taken ] && [ -z "$(held_why "$1" "$2" "$3")" ] && echo yes || echo no; }
 vault() { query "$1" bridge "vault(token: $2, chain: \"$3\")" | jq -r '.vault // empty'; }
 wrapped() { query "$1" bridge "wrapped(homeChain: \"$2\", homeToken: $3)" | jq -r '.wrapped // empty'; }
-supply() { query "$1" tokens "token(tokenId: $2) { issued retired }" | jq -r 'if .token then ((.token.issued|tonumber) - (.token.retired|tonumber)) else empty end'; }
-token_exists() { [ -n "$(supply "$1" "$2")" ] && echo yes || echo no; }
+# A token's own totals at the token service: issued less retired.
+issued_less_retired() { query "$1" tokens "token(tokenId: $2) { issued retired }" | jq -r 'if .token then ((.token.issued|tonumber) - (.token.retired|tonumber)) else empty end'; }
+issued() { query "$1" tokens "token(tokenId: $2) { issued }" | jq -r '.token.issued // empty'; }
+token_exists() { [ -n "$(issued_less_retired "$1" "$2")" ] && echo yes || echo no; }
+# A WRAPPED token's supply as the invariant means it: bridge's own answer
+# (issued less retired less what bridge took back into its pool).
+supply() { query "$1" bridge "supply(localToken: $2)" | jq -r '.supply // empty'; }
 # An amount an action returned (`getBalance`, `getEscrow`): the last
 # eight bytes of what the transaction's one action returned, the low byte
 # first. "?" if the tool's trace could not be read that way.
@@ -123,18 +154,52 @@ in_deposit() { returned "$1" "[{\"sender\":\"$2\",\"service\":\"tokens\",\"metho
 transfer() { # sender token from to amount memo
     printf '{"sender":"%s","service":"tokens","method":"transfer","data":{"token_id":%s,"from":%s,"to":%s,"amount":{"value":%s},"memo":"%s","data":"","flags":0,"terms":0}}' "$1" "$2" "$3" "$4" "$5" "$6"
 }
+bridge_receive() { # sender channel seq
+    printf '{"sender":"%s","service":"bridge","method":"receive","data":{"channel":"%s","seq":%s}}' "$1" "$2" "$3"
+}
+accept() { printf '{"sender":"%s","service":"tokens","method":"accept","data":{"token_id":%s}}' "$1" "$2"; }
+# What bridge's `receive` answered, pushed alone: 0 nothing taken, 1
+# applied, 2 held, 3 dropped, 4 sent back. "?" if the trace could not be read.
+receive_outcome() { # chain sender channel seq
+    tool "$1" push --trace json - <<<"[$(bridge_receive "$2" "$3" "$4")]" 2>/dev/null |
+        jq -r 'try (.actionTraces[0].rawRetval | if length >= 1 then .[0] else "?" end) catch "?"' 2>/dev/null || echo "?"
+}
 bridge_send() { # sender token amount toChain receiver
     printf '{"sender":"%s","service":"bridge","method":"send","data":{"token":%s,"amount":{"value":%s},"toChain":"%s","receiver":"%s","days":1}}' "$1" "$2" "$3" "$4" "$5"
 }
 
-# THE CARRIER, until the receiving chain shows the message delivered: a
-# message can be proven only from the checkpoint after its block, so the
-# carrier is asked again until then. (It delivers what is provable and is
-# not delivered; a message already delivered is skipped.)
+# A FULL INBOX IS EMPTIED FIRST: relay leaves a message out of a delivery
+# while bridge's inbox on the channel is full. Anyone empties it: bridge's
+# `receive` for the waiting numbers, at most 8 a transaction, while the
+# count shrinks. Decided from relay's `inbox { full }`, not from any text.
+drain() { # chain, as, channel
+    local before now seqs actions
+    [ "$(inbox_full "$1" "$3")" = yes ] || return 0
+    say "bridge's inbox on that channel is full: receiving what waits there first"
+    before=$(inbox_count "$1" "$3")
+    while [ "$before" -gt 0 ]; do
+        seqs=$(inbox_seqs "$1" "$3" | head -8)
+        [ -n "$seqs" ] || break
+        actions=$(for n in $seqs; do bridge_receive "$2" "$3" "$n"; done | paste -sd, -)
+        push "$1" "[$actions]" | tail -1
+        now=$(inbox_count "$1" "$3")
+        [ "$now" -lt "$before" ] || break
+        say "  $((before - now)) received"
+        before=$now
+    done
+}
+
+# THE CARRIER, until relay on the receiving chain shows the message
+# WAITING in bridge's inbox (or taken already): a message can be proven
+# only from the checkpoint after its block, so the carrier is asked again
+# until then. It delivers only: it never calls the receiver. (It delivers
+# what is provable and is not delivered; one already delivered is skipped;
+# one left out because the inbox is full is carried again after a drain.)
 carried() { # from, to, as, channel on `to`, seq
     local until=$((SECONDS + WAIT)) out last=""
     while [ "$(is_delivered "$2" "$4" "$5")" != yes ]; do
         [ $SECONDS -lt $until ] || return 1
+        drain "$2" "$3" "$4"
         out=$("$CARRY" "$1" "$2" --as "$3" --channel "$4" --once 2>&1 | tail -3)
         stop_on "$out"
         [ "$out" = "$last" ] || printf '%s\n' "$out"
@@ -160,6 +225,8 @@ say "chain A $ID_A"
 say "chain B $ID_B"
 for pair in "A:$A" "B:$B"; do
     [ -n "$(query "${pair#*:}" bridge 'wrappedTokens { token }')" ] || missing "chain ${pair%%:*} does not answer bridge's queries: the Bridge package is not installed there"
+    [ -n "$(query "${pair#*:}" bridge 'supply(localToken: 0)')" ] || missing "bridge on chain ${pair%%:*} has no 'supply' query: it is the landed bridge, which relay calls and which burns (gofractally/psibase#2457). This script is for chains with the inbox relay and the bridge that receives from it"
+    [ -n "$(query "${pair#*:}" relay "inbox(channel: \"$(printf '%064d' 0)\", service: \"bridge\") { waiting }")" ] || missing "relay on chain ${pair%%:*} has no 'inbox' query: it is the relay that calls the receiving service, not the one with an inbox"
 done
 endorse() { # chain, name, the other chain's id
     local channel
@@ -196,13 +263,16 @@ account "$B" "$ALICE"
 
 # ---- the invariant ----
 # The script made every send of this token, so it knows what is on its way:
-# a message's amount counts until the receiving chain shows it delivered.
+# a message's amount counts until the receiving bridge has TAKEN it and
+# applied it, sent it back or dropped it (waiting in relay's inbox, or
+# held by bridge, it still counts). One sent back stops counting, and its
+# answer, a message the other way, counts from then on.
 TO_B=()   # "seq amount" of Locks
 TO_A=()   # "seq amount" of Returns
 on_its_way() { # receiving chain, its channel, entries...
     local chain=$1 channel=$2 total=0 entry; shift 2
     for entry in "$@"; do
-        [ "$(is_delivered "$chain" "$channel" "${entry% *}")" = yes ] || total=$((total + ${entry#* }))
+        [ "$(is_finished "$chain" "$channel" "${entry% *}")" = yes ] || total=$((total + ${entry#* }))
     done
     echo $total
 }
@@ -215,7 +285,7 @@ show() {
     from=$(on_its_way "$A" "$CH_AB" ${TO_A[@]+"${TO_A[@]}"})
     say "  on A: $ALICE has $(balance "$A" "$ALICE" "$T") in her balance, $(in_deposit "$A" "$ALICE" "$T") in her deposit; locked for B: $v"
     if [ -n "$W" ]; then
-        say "  on B: the wrapped token is #$W, supply $s; $BOB has $(balance "$B" "$BOB" "$W") in his balance, $(in_deposit "$B" "$BOB" "$W") in his deposit"
+        say "  on B: the wrapped token is #$W, supply $s (issued $(issued "$B" "$W")); $BOB has $(balance "$B" "$BOB" "$W") in his balance, $(in_deposit "$B" "$BOB" "$W") in his deposit"
     else
         say "  on B: no wrapped token yet"
     fi
@@ -256,7 +326,7 @@ T=$((LAST + 1))
 out=$(push "$A" "[{\"sender\":\"$ALICE\",\"service\":\"tokens\",\"method\":\"createWith\",\"data\":{\"precision\":2,\"max_issued\":{\"value\":100000000000},\"settings\":5,\"may_proxy\":0}},
  {\"sender\":\"$ALICE\",\"service\":\"tokens\",\"method\":\"mint\",\"data\":{\"token_id\":$T,\"amount\":{\"value\":100000},\"memo\":\"for the demo\"}}]")
 wait_for "the token" token_exists "$A" "$T" || failed "chain A does not show token #$T: $(tail -1 <<< "$out")"
-[ "$(supply "$A" "$T")" = 100000 ] || failed "token #$T on chain A is not the one just made (another token was created at the same moment): run again"
+[ "$(issued_less_retired "$A" "$T")" = 100000 ] || failed "token #$T on chain A is not the one just made (another token was created at the same moment): run again"
 say "token #$T on chain A"
 show
 
@@ -271,21 +341,37 @@ TO_B+=("$SEQ 1000")
 say "message $SEQ from A to B: 10.00 locked, on its way"
 show
 
-step "3. The carrier takes the proof from chain A to chain B (as $BOB)"
+step "3. The carrier takes the proof from chain A to chain B (as $BOB): the message waits in relay's inbox"
 carried "$A" "$B" "$BOB" "$CH_BA" "$SEQ" || failed "chain B does not show message $SEQ delivered after $WAIT s. The carrier needs the sending chain's block to be final and its node to serve what a proof is made of; a node that cannot yet serve it leaves the amount locked, on its way, and it can be carried later"
-W=$(wrapped "$B" "$ID_A" "$T"); [ -n "$W" ] || failed "chain B shows the message delivered and no wrapped token"
-say "delivered: 10.00 of wrapped token #$W minted into $BOB's deposit on chain B"
+wait_for "the message in the inbox" is_waiting "$B" "$CH_BA" "$SEQ" || failed "relay on chain B shows message $SEQ delivered and not waiting for bridge: somebody received it already"
+say "delivered: message $SEQ waits in relay's inbox for bridge. Nothing is minted yet, and it is still on its way"
 show
 
-step "4. On chain B, $BOB accepts the wrapped token and takes it out of his deposit into his balance"
-out=$(push "$B" "[{\"sender\":\"$BOB\",\"service\":\"tokens\",\"method\":\"accept\",\"data\":{\"token_id\":$W}},
+step "4. On chain B, $BOB has bridge receive it, accepts the wrapped token and takes it into his balance"
+W=$(wrapped "$B" "$ID_A" "$T")
+if [ -n "$W" ]; then
+    # The wrapped token exists: ONE transaction.
+    out=$(push "$B" "[$(bridge_receive "$BOB" "$CH_BA" "$SEQ"), $(accept "$BOB" "$W"),
  $(transfer "$BOB" "$W" "$(deposit "$BOB")" "$(own "$BOB")" 1000 "received from chain A")]")
+else
+    # THE TOKEN'S FIRST ARRIVAL: the receive makes the wrapped token, which
+    # has no number before it. Two transactions.
+    out=$(push "$B" "[$(bridge_receive "$BOB" "$CH_BA" "$SEQ")]")
+    has_wrapped() { [ -n "$(wrapped "$B" "$ID_A" "$T")" ] && echo yes || echo no; }
+    wait_for "the wrapped token" has_wrapped || failed "chain B shows no wrapped token after bridge's receive: $(tail -1 <<< "$out")"
+    W=$(wrapped "$B" "$ID_A" "$T")
+    say "received: 10.00 of wrapped token #$W is in $BOB's deposit on chain B"
+    show
+    out=$(push "$B" "[$(accept "$BOB" "$W"), $(transfer "$BOB" "$W" "$(deposit "$BOB")" "$(own "$BOB")" 1000 "received from chain A")]")
+fi
 tail -1 <<< "$out"
+wait_for "the receive" is_finished "$B" "$CH_BA" "$SEQ" || failed "bridge on chain B has not taken message $SEQ, or holds it: $(held_why "$B" "$CH_BA" "$SEQ")"
 show
 
-step "5. A second delivery of the same message is skipped"
+step "5. A second receive answers 0 (nothing was taken), and a second delivery is skipped"
+say "bridge.receive($SEQ) again answers: $(receive_outcome "$B" "$BOB" "$CH_BA" "$SEQ")"
 "$CARRY" "$A" "$B" --as "$BOB" --channel "$CH_BA" --once 2>&1 | tail -3
-[ "$(supply "$B" "$W")" = 1000 ] || failed "the wrapped supply changed on a second delivery"
+[ "$(supply "$B" "$W")" = 1000 ] || failed "the wrapped supply changed on a second receive or delivery"
 say "the wrapped supply is still 10.00"
 show
 
@@ -295,14 +381,41 @@ out=$(push "$B" "[$(transfer "$BOB" "$W" "$(own "$BOB")" "$(deposit "$BOB")" 400
  $(bridge_send "$BOB" "$W" 400 "$ID_A" "$ALICE")]")
 wait_for "the message" was_sent "$B" "$ID_A" "$SEQ" || failed "chain B shows no message sent to chain A: $(tail -1 <<< "$out")"
 TO_A+=("$SEQ 400")
-say "message $SEQ from B to A: 4.00 burned on B, on its way home"
+say "message $SEQ from B to A: 4.00 taken back into bridge's pool on B (not burned: the token's issued total stays $(issued "$B" "$W")), on its way home"
 show
 
-step "7. The carrier takes the proof from chain B to chain A (as $ALICE), and $ALICE takes the 4.00 into her balance"
-carried "$B" "$A" "$ALICE" "$CH_AB" "$SEQ" || failed "chain A does not show message $SEQ delivered after $WAIT s: the 4.00 stays burned on B and locked on A, on its way, and can be carried later"
-say "delivered: 4.00 released from the vault into $ALICE's deposit on chain A"
+step "7. The carrier takes the proof from chain B to chain A (as $ALICE); $ALICE has bridge receive it and takes the 4.00 into her balance, in one transaction"
+carried "$B" "$A" "$ALICE" "$CH_AB" "$SEQ" || failed "chain A does not show message $SEQ delivered after $WAIT s: the 4.00 stays in bridge's pool on B and locked on A, on its way, and can be carried later"
+say "delivered: message $SEQ waits in relay's inbox on chain A"
 show
-push "$A" "[$(transfer "$ALICE" "$T" "$(deposit "$ALICE")" "$(own "$ALICE")" 400 "back from chain B")]" | tail -1
+push "$A" "[$(bridge_receive "$ALICE" "$CH_AB" "$SEQ"), $(accept "$ALICE" "$T"),
+ $(transfer "$ALICE" "$T" "$(deposit "$ALICE")" "$(own "$ALICE")" 400 "back from chain B")]" | tail -1
+wait_for "the receive" is_finished "$A" "$CH_AB" "$SEQ" || failed "bridge on chain A has not taken message $SEQ, or holds it: $(held_why "$A" "$CH_AB" "$SEQ")"
+say "received: 4.00 released from the vault, and in $ALICE's balance"
+show
+
+step "7b. A transfer to an account that does not exist on chain B comes back to its sender"
+NOBODY=${NOBODY:-nosuchacct}
+SEQ=$(sent_count "$A" "$ID_B"); SEQ=${SEQ:-0}
+out=$(push "$A" "[$(transfer "$ALICE" "$T" "$(own "$ALICE")" "$(deposit "$ALICE")" 100 "to send to chain B"),
+ $(bridge_send "$ALICE" "$T" 100 "$ID_B" "$NOBODY")]")
+wait_for "the message" was_sent "$A" "$ID_B" "$SEQ" || failed "chain A shows no message sent to chain B: $(tail -1 <<< "$out")"
+TO_B+=("$SEQ 100")
+say "message $SEQ from A to B: 1.00 locked, for $NOBODY, who is not an account on chain B"
+show
+carried "$A" "$B" "$BOB" "$CH_BA" "$SEQ" || failed "chain B does not show message $SEQ delivered after $WAIT s"
+BACK=$(sent_count "$B" "$ID_A"); BACK=${BACK:-0}
+say "bridge.receive($SEQ) on chain B answers: $(receive_outcome "$B" "$BOB" "$CH_BA" "$SEQ") (4: sent back)"
+wait_for "the answer" was_sent "$B" "$ID_A" "$BACK" || failed "bridge on chain B did not send the transfer back: $(held_why "$B" "$CH_BA" "$SEQ")"
+TO_A+=("$BACK 100")
+[ "$(supply "$B" "$W")" = 600 ] || failed "the wrapped supply changed for a transfer that was sent back"
+say "sent back: nothing was minted on B; message $BACK from B to A carries the 1.00 home to $ALICE"
+show
+carried "$B" "$A" "$ALICE" "$CH_AB" "$BACK" || failed "chain A does not show the answer $BACK delivered after $WAIT s: the 1.00 stays locked, on its way back, and can be carried later"
+push "$A" "[$(bridge_receive "$ALICE" "$CH_AB" "$BACK"), $(accept "$ALICE" "$T"),
+ $(transfer "$ALICE" "$T" "$(deposit "$ALICE")" "$(own "$ALICE")" 100 "sent back from chain B")]" | tail -1
+wait_for "the receive" is_finished "$A" "$CH_AB" "$BACK" || failed "bridge on chain A has not taken the answer $BACK, or holds it: $(held_why "$A" "$CH_AB" "$BACK")"
+say "released at home into the sender's deposit, and taken into $ALICE's balance"
 show
 
 step "8. What bridge refuses, shown live"
@@ -312,9 +425,9 @@ say "a token its issuer can still take back:"
 R=$((T + 1)); while [ "$(token_exists "$A" "$R")" = yes ]; do R=$((R + 1)); done
 push "$A" "[{\"sender\":\"$ALICE\",\"service\":\"tokens\",\"method\":\"create\",\"data\":{\"precision\":2,\"max_issued\":{\"value\":1000000}}}]" > /dev/null
 push "$A" "[{\"sender\":\"$ALICE\",\"service\":\"bridge\",\"method\":\"open\",\"data\":{\"token\":$R}}]" | grep -i -E "issuer|refus|abort|error" | tail -1
-say "a Return for more than the vault holds cannot be shown between two honest chains: bridge on B burns before it sends, so it never asks for more than was locked. It is refused in the tests, where a faulty chain's forged Return is played (rule_a_return_from_b_is_paid_from_the_vault_for_b_and_no_other)."
+say "a Return for more than the vault holds cannot be shown between two honest chains: bridge on B takes the wrapped token back before it sends, so it never asks for more than was locked. In the tests, where a faulty chain's forged Return is played, it is held (rule_a_return_from_b_is_held_when_the_vault_for_b_is_short_and_applied_once_it_covers_it)."
 show
 say ""
 show_all
 say ""
-say "DONE: 10.00 went to chain B, 4.00 came back, 6.00 stays locked on A behind 6.00 wrapped on B."
+say "DONE: 10.00 went to chain B, 4.00 came back, 1.00 for nobody went and was sent back; 6.00 stays locked on A behind 6.00 wrapped on B."
