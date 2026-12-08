@@ -5,25 +5,29 @@ package host:login;
 interface api {
     use host:types/types.{error};
 
-    /// Directly log in a user by their account name.
-    /// The user must have already been connected to the app.
-    /// Resumes the user's cached query token and never mints one; fails with a
-    /// session-expired error when none is cached or it has expired, in which
-    /// case the user must log in again through the login prompt.
+    /// Logs in a user who is already connected to the app, reusing their
+    /// cached query token and avoiding a login prompt.
+    ///
+    /// If there is no valid cached token, returns a session-expired error.
+    ///
+    /// On error, call `connect-account` to log in through the login prompt.
     login: func(user: string) -> result<_, error>;
 
-    /// Ends the browser session for the logged-in user: clears that user and
-    /// removes the session cookie. The cached query token and the connection
-    /// stay, so a later direct login resumes without a prompt until the token
-    /// expires.
+    /// Logs out the current user.
+    ///
+    /// Until the user's query token expires, `login` can still be used to log back
+    /// in without a prompt.
     logout: func() -> result<_, error>;
 
-    /// Disconnects a previously connected account from the active app: forgets
-    /// its cached query token, removes the connection on both sides, and clears
-    /// the login when that account is logged in.
+    /// Disconnects an account from the active app, logging it out if it is the
+    /// current user.
+    ///
+    /// Afterward, `login` fails for that account until it is reconnected with
+    /// `connect-account`.
     disconnect: func(account: string) -> result<_, error>;
 
-    /// Prompts the user to connect an account to the active app
+    /// Prompts the user to connect an account to the active app and logs them
+    /// in with it.
     connect-account: func() -> result<_, error>;
 }
 
@@ -57,17 +61,20 @@ interface admin {
     /// Host-only; the caller is responsible for any connection policy.
     login-to-app: func(user: string, app: string) -> result<_, error>;
 
-    /// Ends the browser session for `app`: clears the current user and removes
-    /// the session cookie. The cached query token and the connection stay, so
-    /// a later direct login resumes without a prompt until the token expires.
+    /// Logs out the current user of the specified app.
+    ///
+    /// Until the user's query token expires, the app can still use `login` to
+    /// log them back in without a prompt.
     logout: func(app: string);
 
     /// Connects the account to the specified app
     connect: func(account: string, app: string);
 
-    /// Disconnects the account from the specified app: forgets its cached query
-    /// token, removes the connection on both sides, and clears the login when
-    /// that account is logged in.
+    /// Disconnects the account from the specified app, logging it out if it is
+    /// the current user.
+    ///
+    /// Afterward, `login` fails for that account in that app until it is
+    /// reconnected.
     disconnect: func(account: string, app: string);
 
     /// Gets the accounts connected to the specified app
