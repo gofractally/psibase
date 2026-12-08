@@ -1,0 +1,1178 @@
+//! Index threads (gofractally/psibase#2405; the design book's
+//! `psibase/events.md`, `threading.md`, `storage.md` "Databases by thread",
+//! `index-billing.md`). What is built, requirement by requirement, is in
+//! `../INDEX-THREADS.md`; this is the mechanism.
+//!
+//! * **The event log** ([`LogWriter`], [`LogReader`]): an append-only buffer
+//!   with a published mark. The chain thread appends while a transaction
+//!   runs and moves the mark when the transaction is applied; an index
+//!   thread reads only below the mark. No lock, and the chain thread never
+//!   waits for a reader while the block runs.
+//! * **The record of failed events** ([`FailedBits`], [`pack_record`],
+//!   [`unpack_record`]): one bit an event, set by the index thread that
+//!   sees the failure with one atomic OR; in the block a 16-bit count and
+//!   the bits, zero-compressed, in one valid form.
+//! * **The threads** ([`IndexThreads`]): thread 0 runs the history index
+//!   (`x-index`, `event_indexer.rs`) and writes `events0` (`writeOnly`);
+//!   threads 1 to 3 run index requests (`indexEvent`) and write `events1`
+//!   to `events3`. Each has a system context and a storage session of its
+//!   own, made on the thread.
+//! * **A block's index work** ([`BlockIndex`]): made when the block starts,
+//!   fed as transactions are applied, joined before the header is closed.
+//!
+//! A node may run the same work on the chain thread instead
+//! ([`Spawn::Inline`], the first phase of events.md): the partitions, the
+//! order within each, the record of failures and every stored row are the
+//! same (PB-E15); only when the work is done differs (at the join).
+
+use crate::block_context::BlockContext;
+use crate::db::ConstRevisionPtr;
+use crate::db_mode::DbMode;
+use crate::error::{check, Error, Result};
+use crate::system_context::SystemContext;
+use crate::transaction_context::TransactionContext;
+use psibase as nt;
+use psibase::{AccountNumber, Action, BlockNum, BlockTime, Checksum256, CodeRow, DbId, MethodNumber, SignedTransaction};
+use std::cell::{Cell, RefCell};
+use std::mem::MaybeUninit;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+/// How many index threads a chain has: `events0` to `events3`. The one
+/// constant (`DbId::NUM_INDEX_THREADS`).
+pub const NUM_INDEX_THREADS: usize = DbId::NUM_INDEX_THREADS as usize;
+/// The most index requests one block may hold (PB-E10): an event number
+/// and the count both fit 16 bits.
+pub const MAX_BLOCK_INDEX_EVENTS: u32 = 65_535;
+/// The longest key of an index request (PB-E-O28, the page's
+/// recommendation; open).
+pub const MAX_INDEX_KEY: usize = 32;
+/// The CodeRow flag of an index service that cannot fail (PB-E12).
+pub const CANNOT_FAIL: u64 = CodeRow::INDEX_CANNOT_FAIL;
+
+// ── The event log ───────────────────────────────────────────────────────────
+
+const SEGMENT: usize = 1024;
+const SEGMENTS: usize = 4096;
+
+struct LogShared<T> {
+    spine: Box<[AtomicPtr<MaybeUninit<T>>]>,
+    /// How many records are published. Records below it never change.
+    mark: AtomicUsize,
+    /// Nothing will be published after what `mark` says now.
+    closed: AtomicBool,
+    /// The block was given up: a reader stops where it is.
+    abandoned: AtomicBool,
+    reader: OnceLock<std::thread::Thread>,
+}
+// A record is written by the writer before the mark passes it and only
+// read after; the two never touch one record at once.
+unsafe impl<T: Send + Sync> Send for LogShared<T> {}
+unsafe impl<T: Send + Sync> Sync for LogShared<T> {}
+
+impl<T> LogShared<T> {
+    fn slot(&self, index: usize) -> *mut MaybeUninit<T> {
+        let segment = self.spine[index / SEGMENT].load(Ordering::Acquire);
+        debug_assert!(!segment.is_null());
+        // SAFETY: a segment has SEGMENT slots.
+        unsafe { segment.add(index % SEGMENT) }
+    }
+    fn wake(&self) {
+        if let Some(reader) = self.reader.get() {
+            reader.unpark();
+        }
+    }
+}
+impl<T> Drop for LogShared<T> {
+    fn drop(&mut self) {
+        let published = *self.mark.get_mut();
+        for index in 0..published {
+            // SAFETY: published records are initialized; nobody else has
+            // the log now.
+            unsafe { (*self.slot(index)).assume_init_drop() };
+        }
+        for segment in self.spine.iter_mut() {
+            let segment = *segment.get_mut();
+            if !segment.is_null() {
+                // SAFETY: allocated in `LogWriter::push` as a boxed slice
+                // of SEGMENT slots.
+                drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(segment, SEGMENT)) });
+            }
+        }
+    }
+}
+
+/// The chain thread's end of an event log.
+pub struct LogWriter<T> {
+    shared: Arc<LogShared<T>>,
+    /// Records written, published or not.
+    len: usize,
+}
+/// An index thread's end of an event log.
+pub struct LogReader<T> {
+    shared: Arc<LogShared<T>>,
+}
+impl<T> Clone for LogReader<T> {
+    fn clone(&self) -> Self {
+        LogReader { shared: self.shared.clone() }
+    }
+}
+
+/// What a reader finds at a position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// The record there is published.
+    Ready,
+    /// The log is closed and has no record there.
+    Closed,
+    /// The block was given up.
+    Abandoned,
+}
+
+/// A new, empty log.
+pub fn event_log<T: Send + Sync>() -> (LogWriter<T>, LogReader<T>) {
+    let shared = Arc::new(LogShared {
+        spine: (0..SEGMENTS).map(|_| AtomicPtr::new(std::ptr::null_mut())).collect(),
+        mark: AtomicUsize::new(0),
+        closed: AtomicBool::new(false),
+        abandoned: AtomicBool::new(false),
+        reader: OnceLock::new(),
+    });
+    (LogWriter { shared: shared.clone(), len: 0 }, LogReader { shared })
+}
+
+impl<T> LogWriter<T> {
+    /// Appends a record. It is not visible to the reader until
+    /// [`LogWriter::publish`]. False: the log is full (4 million records)
+    /// and the record was not taken.
+    pub fn push(&mut self, value: T) -> bool {
+        let index = self.len;
+        if index >= SEGMENT * SEGMENTS {
+            return false;
+        }
+        let entry = &self.shared.spine[index / SEGMENT];
+        if entry.load(Ordering::Relaxed).is_null() {
+            let segment: Box<[MaybeUninit<T>]> = (0..SEGMENT).map(|_| MaybeUninit::uninit()).collect();
+            entry.store(Box::into_raw(segment).cast(), Ordering::Release);
+        }
+        // SAFETY: above the mark; only this writer touches it.
+        unsafe { (*self.shared.slot(index)).write(value) };
+        self.len += 1;
+        true
+    }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub fn published(&self) -> usize {
+        self.shared.mark.load(Ordering::Relaxed)
+    }
+    /// Forgets the records from `len` on. They must not be published.
+    pub fn truncate(&mut self, len: usize) {
+        assert!(len >= self.published(), "a published record is never taken back");
+        while self.len > len {
+            self.len -= 1;
+            // SAFETY: written by `push`, above the mark.
+            unsafe { (*self.shared.slot(self.len)).assume_init_drop() };
+        }
+    }
+    /// Moves the mark to the end: every record written is the reader's.
+    /// One atomic store, and a wake-up of the reader if it sleeps.
+    pub fn publish(&mut self) {
+        if self.len != self.published() {
+            self.shared.mark.store(self.len, Ordering::Release);
+            self.shared.wake();
+        }
+    }
+    /// Nothing more will be published.
+    pub fn close(&mut self) {
+        self.shared.closed.store(true, Ordering::Release);
+        self.shared.wake();
+    }
+    /// The block was given up.
+    pub fn abandon(&mut self) {
+        self.shared.abandoned.store(true, Ordering::Release);
+        self.shared.wake();
+    }
+}
+impl<T> Drop for LogWriter<T> {
+    fn drop(&mut self) {
+        let published = self.published();
+        self.truncate(published);
+        if !self.shared.closed.load(Ordering::Relaxed) {
+            self.abandon();
+        }
+    }
+}
+
+impl<T> LogReader<T> {
+    /// The record at `index`, if it is published.
+    pub fn get(&self, index: usize) -> Option<&T> {
+        if index < self.shared.mark.load(Ordering::Acquire) {
+            // SAFETY: below the mark: initialized and never changed.
+            Some(unsafe { (*self.shared.slot(index)).assume_init_ref() })
+        } else {
+            None
+        }
+    }
+    /// Without waiting: what is at `index` now (`None`: nothing yet).
+    pub fn poll(&self, index: usize) -> Option<Wait> {
+        if self.shared.abandoned.load(Ordering::Acquire) {
+            return Some(Wait::Abandoned);
+        }
+        // (closed is read before the mark: a close comes after the last
+        // publication, so a mark read after it is final)
+        let closed = self.shared.closed.load(Ordering::Acquire);
+        if index < self.shared.mark.load(Ordering::Acquire) {
+            return Some(Wait::Ready);
+        }
+        closed.then_some(Wait::Closed)
+    }
+    /// Waits until there is a record at `index`, or there never will be.
+    /// One thread reads a log.
+    pub fn wait(&self, index: usize) -> Wait {
+        if let Some(found) = self.poll(index) {
+            return found;
+        }
+        let _ = self.shared.reader.set(std::thread::current());
+        loop {
+            if let Some(found) = self.poll(index) {
+                return found;
+            }
+            std::thread::park();
+        }
+    }
+}
+
+// ── The record of failed events ─────────────────────────────────────────────
+
+const FAILED_WORDS: usize = 1024;
+
+/// One bit for each event a block may have (65,536 bits, 8 KB). An index
+/// thread marks a failure with one atomic OR.
+pub struct FailedBits {
+    words: Box<[AtomicU64]>,
+}
+impl Default for FailedBits {
+    fn default() -> Self {
+        FailedBits { words: (0..FAILED_WORDS).map(|_| AtomicU64::new(0)).collect() }
+    }
+}
+impl FailedBits {
+    pub fn set(&self, event: u32) {
+        self.words[event as usize / 64].fetch_or(1 << (event % 64), Ordering::Relaxed);
+    }
+    pub fn test(&self, event: u32) -> bool {
+        self.words[event as usize / 64].load(Ordering::Relaxed) & (1 << (event % 64)) != 0
+    }
+    fn word(&self, index: usize) -> u64 {
+        self.words[index].load(Ordering::Relaxed)
+    }
+    fn load(&self, words: &[u64]) {
+        for (slot, word) in self.words.iter().zip(words) {
+            slot.store(*word, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Zero-compresses 64-bit words with the packing of Cap'n Proto, in the
+/// one form events.md allows: a run of zero words is as long as it can be
+/// (255 more at most), and after a word without a zero byte the count of
+/// words copied as they are is the number of following words that also
+/// have no zero byte (255 at most).
+pub fn pack_words(words: &[u64]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let bytes = words[i].to_le_bytes();
+        i += 1;
+        let mut tag = 0u8;
+        for (bit, byte) in bytes.iter().enumerate() {
+            if *byte != 0 {
+                tag |= 1 << bit;
+            }
+        }
+        out.push(tag);
+        out.extend(bytes.iter().filter(|byte| **byte != 0));
+        if tag == 0 {
+            let run = words[i..].iter().take(255).take_while(|word| **word == 0).count();
+            out.push(run as u8);
+            i += run;
+        } else if tag == 0xff {
+            let run = words[i..]
+                .iter()
+                .take(255)
+                .take_while(|word| word.to_le_bytes().iter().all(|byte| *byte != 0))
+                .count();
+            out.push(run as u8);
+            for word in &words[i..i + run] {
+                out.extend(word.to_le_bytes());
+            }
+            i += run;
+        }
+    }
+    out
+}
+
+/// Expands exactly `count` words. `None`: the bytes are not the packing
+/// of `count` words (too short, too long, or they describe more).
+pub fn unpack_words(mut data: &[u8], count: usize) -> Option<Vec<u64>> {
+    let mut words = Vec::with_capacity(count);
+    let take = |data: &mut &[u8]| -> Option<u8> {
+        let (first, rest) = data.split_first()?;
+        *data = rest;
+        Some(*first)
+    };
+    while words.len() < count {
+        let tag = take(&mut data)?;
+        let mut bytes = [0u8; 8];
+        for (bit, byte) in bytes.iter_mut().enumerate() {
+            if tag & (1 << bit) != 0 {
+                *byte = take(&mut data)?;
+            }
+        }
+        words.push(u64::from_le_bytes(bytes));
+        if tag == 0 {
+            let run = take(&mut data)? as usize;
+            if words.len() + run > count {
+                return None;
+            }
+            words.resize(words.len() + run, 0);
+        } else if tag == 0xff {
+            let run = take(&mut data)? as usize;
+            if words.len() + run > count || data.len() < run * 8 {
+                return None;
+            }
+            for chunk in data[..run * 8].chunks_exact(8) {
+                words.push(u64::from_le_bytes(chunk.try_into().expect("8 bytes")));
+            }
+            data = &data[run * 8..];
+        }
+    }
+    data.is_empty().then_some(words)
+}
+
+/// The record of failed events as a block holds it: the count of the
+/// block's index requests in 16 bits, little-endian, then one bit an
+/// event, zero-compressed. A block without index requests has no record.
+pub fn pack_record(count: u32, bits: &FailedBits) -> Vec<u8> {
+    debug_assert!(count > 0 && count <= MAX_BLOCK_INDEX_EVENTS);
+    let words: Vec<u64> = (0..count.div_ceil(64) as usize).map(|i| bits.word(i)).collect();
+    let mut out = (count as u16).to_le_bytes().to_vec();
+    out.extend(pack_words(&words));
+    out
+}
+
+/// A record read from a block: its count and the words of its bits.
+/// Refused unless it is the one valid form of what it says: a count that
+/// is not zero, exactly the words for that many events, no bit set past
+/// the count, and the bytes [`pack_record`] would write.
+pub fn unpack_record(record: &[u8]) -> Result<(u32, Vec<u64>)> {
+    let refuse = || Error::msg("the block's record of failed events is not valid");
+    if record.len() < 2 {
+        return Err(refuse());
+    }
+    let count = u32::from(u16::from_le_bytes([record[0], record[1]]));
+    if count == 0 {
+        return Err(refuse());
+    }
+    let words = unpack_words(&record[2..], count.div_ceil(64) as usize).ok_or_else(refuse)?;
+    if count % 64 != 0 && words[words.len() - 1] >> (count % 64) != 0 {
+        return Err(refuse());
+    }
+    if pack_words(&words) != record[2..] {
+        return Err(refuse());
+    }
+    Ok((count, words))
+}
+
+// ── What goes to an index thread ────────────────────────────────────────────
+
+/// One index request as the chain thread logged it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexRequest {
+    /// The event's number in its block, from 0 (PB-E7).
+    pub event_num: u32,
+    /// The position in the block of the transaction that emitted it
+    /// (PB-I1).
+    pub trx_num: u32,
+    pub emitter: AccountNumber,
+    pub service: AccountNumber,
+    pub gas: u64,
+    pub key: Vec<u8>,
+    /// `None`: a tombstone.
+    pub value: Option<Vec<u8>>,
+}
+
+/// One history event: the service that emitted it and the packed event.
+pub type HistoryRecord = (AccountNumber, Vec<u8>);
+
+/// What the threads that index one block share with the chain thread.
+pub struct BlockShared {
+    pub block_num: BlockNum,
+    pub time: BlockTime,
+    /// The block is being produced here: this node decides which index
+    /// requests fail. Otherwise it follows the block's record.
+    pub producing: bool,
+    /// The state of the block before: what the block is built on.
+    pub base: ConstRevisionPtr,
+    pub failed: FailedBits,
+    /// For each thread, one more than the number of the last event it has
+    /// finished (0: none).
+    pub progress: [AtomicU32; NUM_INDEX_THREADS],
+    /// The most time an event may take on the node that produces, for a
+    /// unit of its stated gas.
+    pub ns_per_gas: u64,
+}
+
+/// What an index thread hands back at the join.
+pub struct PartitionResult {
+    pub thread: usize,
+    /// The state with the thread's `events` database as the block leaves
+    /// it. `None`: nothing was stored, the database is the parent's.
+    pub revision: Option<ConstRevisionPtr>,
+    /// What the thread's cannot-fail service reported with `indexSetRoot`.
+    pub root: Option<Checksum256>,
+    /// The block cannot be valid (its record marks an event of a service
+    /// that cannot fail).
+    pub invalid: Option<String>,
+    pub events: u32,
+    pub failed: u32,
+    /// Time the thread worked on the block, not counting waits.
+    pub busy: Duration,
+}
+
+enum Job {
+    Requests { thread: usize, shared: Arc<BlockShared>, log: LogReader<IndexRequest>, done: mpsc::Sender<PartitionResult> },
+    History { shared: Arc<BlockShared>, log: LogReader<HistoryRecord>, done: mpsc::Sender<PartitionResult> },
+}
+
+/// Makes the system context of an index thread, on that thread.
+pub type ContextFactory = Arc<dyn Fn() -> Result<SystemContext> + Send + Sync>;
+
+/// Where the index work of a block is done.
+pub enum Spawn {
+    /// Each index thread is a thread (the second phase of events.md).
+    Threads(ContextFactory),
+    /// On the chain thread, at the join (the first phase). `history`: the
+    /// history index stays with `SystemContext::event_indexer`.
+    Inline(Box<dyn Fn() -> Result<SystemContext>>),
+}
+
+/// The state an index thread keeps from block to block: its system
+/// context, with the module cache and storage session of its own.
+struct Partition {
+    context: Option<Rc<SystemContext>>,
+    port: Rc<crate::event_indexer::IndexerPort>,
+    said: bool,
+}
+
+impl Partition {
+    fn new() -> Partition {
+        Partition { context: None, port: Rc::default(), said: false }
+    }
+    fn context(&mut self, make: &dyn Fn() -> Result<SystemContext>) -> Result<Rc<SystemContext>> {
+        if let Some(context) = &self.context {
+            return Ok(context.clone());
+        }
+        let context = Rc::new(make()?);
+        *context.indexer_port.borrow_mut() = Some(self.port.clone());
+        self.context = Some(context.clone());
+        Ok(context)
+    }
+
+    /// The index requests of one block for one thread, in the order of
+    /// their event numbers, each in a database transaction of its own.
+    fn run_requests(
+        &mut self,
+        make: &dyn Fn() -> Result<SystemContext>,
+        thread: usize,
+        shared: &BlockShared,
+        log: &LogReader<IndexRequest>,
+    ) -> PartitionResult {
+        let mut out = PartitionResult {
+            thread,
+            revision: None,
+            root: None,
+            invalid: None,
+            events: 0,
+            failed: 0,
+            busy: Duration::ZERO,
+        };
+        let outcome = (|| -> Result<()> {
+            let context = self.context(make)?;
+            let writer = context.shared_database.create_writer();
+            let block = BlockContext::new(&context, shared.base.for_thread(), writer.clone(), true)?;
+            let db = DbId::events(thread as u32).expect("an index thread");
+            block
+                .db
+                .set_owned_writer(db, Some(context.shared_database.create_owned_writer()?));
+            let mut wrote = false;
+            let mut next = 0;
+            loop {
+                match log.wait(next) {
+                    Wait::Ready => {}
+                    Wait::Closed => break,
+                    Wait::Abandoned => return Ok(()),
+                }
+                let began = Instant::now();
+                let request = log.get(next).expect("published");
+                next += 1;
+                out.events += 1;
+                let cannot_fail = block
+                    .db
+                    .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(request.service))?
+                    .is_some_and(|row| row.flags & CANNOT_FAIL != 0);
+                if !shared.producing && shared.failed.test(request.event_num) {
+                    // The producer's word: logged, not indexed. Never
+                    // decided here.
+                    if cannot_fail {
+                        out.invalid = Some(format!(
+                            "the block's record of failed events marks event {} of {}, which cannot fail",
+                            request.event_num, request.service
+                        ));
+                    }
+                    out.failed += 1;
+                } else {
+                    block.index_cannot_fail.set(cannot_fail);
+                    let root_before = block.index_root.get();
+                    let result = (|| -> Result<()> {
+                        let session = block.db.start_write(writer.clone())?;
+                        let tc = TransactionContext::new(
+                            &block,
+                            Rc::new(SignedTransaction::default()),
+                            DbMode::index(thread as u8),
+                        );
+                        if shared.producing && !cannot_fail {
+                            // Nothing counts gas yet: the node that
+                            // produces bounds the event by time, and its
+                            // verdict is recorded for every other node.
+                            tc.set_watchdog(Duration::from_nanos(
+                                request.gas.saturating_mul(shared.ns_per_gas),
+                            ));
+                        }
+                        let action = Action {
+                            sender: AccountNumber::default(),
+                            service: request.service,
+                            method: MethodNumber::from("index"),
+                            rawData: psio::to_pssz(&(
+                                request.emitter,
+                                request.key.clone(),
+                                request.value.clone(),
+                                request.event_num,
+                                request.gas,
+                                shared.block_num,
+                                shared.time,
+                            )),
+                        };
+                        let result = tc.exec_non_trx_action(0, action);
+                        if result.is_err() {
+                            tc.set_failed();
+                        }
+                        result?;
+                        session.commit()?;
+                        Ok(())
+                    })();
+                    match result {
+                        Ok(()) => wrote = true,
+                        Err(e) => {
+                            // The event's writes are undone (the session
+                            // was dropped) and what it reported is taken
+                            // back.
+                            block.index_root.set(root_before);
+                            out.failed += 1;
+                            if cannot_fail {
+                                log::error!(target: "psinode",
+                                    "Block {}: index service {} cannot fail and failed on event {}: {e}",
+                                    shared.block_num, request.service, request.event_num);
+                            } else if shared.producing {
+                                shared.failed.set(request.event_num);
+                            } else {
+                                log::error!(target: "psinode",
+                                    "Block {}: event {} failed in index service {} here and not where the block was produced: {e}",
+                                    shared.block_num, request.event_num, request.service);
+                            }
+                        }
+                    }
+                }
+                shared.progress[thread].store(request.event_num + 1, Ordering::Release);
+                out.busy += began.elapsed();
+            }
+            let began = Instant::now();
+            out.root = block.index_root.get();
+            if wrote {
+                out.revision = Some(block.db.get_modified_revision()?);
+            }
+            out.busy += began.elapsed();
+            Ok(())
+        })();
+        if let Err(e) = outcome {
+            // Not an event's failure: the thread itself could not work
+            // (no storage session, no context). The block is not valid
+            // here, because its index would not be every node's.
+            out.invalid = Some(format!("index thread {thread} could not run: {e}"));
+        }
+        out
+    }
+
+    /// The history events of one block: `x-index::run`, reading the log
+    /// as the chain thread publishes it.
+    fn run_history(
+        &mut self,
+        make: &dyn Fn() -> Result<SystemContext>,
+        shared: &BlockShared,
+        log: &LogReader<HistoryRecord>,
+    ) -> PartitionResult {
+        let began = Instant::now();
+        let result = self.context(make).and_then(|context| {
+            crate::event_indexer::index_stream(&context, &self.port, shared.block_num, shared.base.for_thread(), log.clone())
+        });
+        let revision = match result {
+            Ok(revision) => revision,
+            Err(e) => {
+                // A block is not held up, and never fails, for its
+                // history index
+                if !std::mem::replace(&mut self.said, true) {
+                    log::warn!(target: "psinode",
+                        "History events of block {} are not indexed: {e}", shared.block_num);
+                }
+                None
+            }
+        };
+        PartitionResult {
+            thread: 0,
+            revision,
+            root: None,
+            invalid: None,
+            events: log.shared.mark.load(Ordering::Acquire) as u32,
+            failed: 0,
+            // (includes the waits inside `eventsWait`: the service's run
+            // is one call)
+            busy: began.elapsed(),
+        }
+    }
+
+    fn run(&mut self, make: &dyn Fn() -> Result<SystemContext>, job: Job) {
+        match job {
+            Job::Requests { thread, shared, log, done } => {
+                let _ = done.send(self.run_requests(make, thread, &shared, &log));
+            }
+            Job::History { shared, log, done } => {
+                let _ = done.send(self.run_history(make, &shared, &log));
+            }
+        }
+    }
+}
+
+struct Worker {
+    jobs: mpsc::Sender<Job>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // (the channel closes with `jobs`; the thread ends after the job
+        // it has)
+        let (closed, _) = mpsc::channel();
+        drop(std::mem::replace(&mut self.jobs, closed));
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// What the joins cost, since the node started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IndexStats {
+    /// Blocks joined.
+    pub blocks: u64,
+    /// Blocks that had index work (an event of either sort).
+    pub blocks_with_work: u64,
+    /// Time the chain thread spent in the join: from closing the logs to
+    /// having every thread's result.
+    pub join_ns: u64,
+    pub join_max_ns: u64,
+    /// Time the index threads worked, all threads together.
+    pub busy_ns: u64,
+    pub requests: u64,
+    pub history_events: u64,
+    pub failed: u64,
+}
+
+/// The index threads of a node: in the chain thread's system context.
+pub struct IndexThreads {
+    spawn: Spawn,
+    workers: RefCell<[Option<Worker>; NUM_INDEX_THREADS]>,
+    /// [`Spawn::Inline`]: the one partition state of the chain thread.
+    inline: RefCell<Partition>,
+    /// Nanoseconds a unit of stated gas buys on the node that produces
+    /// (nothing counts gas yet). 1 unless set.
+    pub ns_per_gas: Cell<u64>,
+    /// OFF unless set: the combined root of the index threads goes into
+    /// the header as `eventMerkleRoot`, in place of the status row's
+    /// (a change of consensus).
+    pub root_in_header: Cell<bool>,
+    stats: Cell<IndexStats>,
+}
+
+impl IndexThreads {
+    pub fn new(spawn: Spawn) -> IndexThreads {
+        IndexThreads {
+            spawn,
+            workers: RefCell::new(std::array::from_fn(|_| None)),
+            inline: RefCell::new(Partition::new()),
+            ns_per_gas: Cell::new(1),
+            root_in_header: Cell::new(false),
+            stats: Cell::new(IndexStats::default()),
+        }
+    }
+    /// Whether index work runs on threads of its own.
+    pub fn threaded(&self) -> bool {
+        matches!(self.spawn, Spawn::Threads(_))
+    }
+    pub fn stats(&self) -> IndexStats {
+        self.stats.get()
+    }
+
+    fn send(&self, thread: usize, job: Job) -> Result<()> {
+        let Spawn::Threads(factory) = &self.spawn else {
+            return Err(Error::msg("index work is done at the join here"));
+        };
+        let mut workers = self.workers.borrow_mut();
+        if workers[thread].is_none() {
+            let (jobs, queue) = mpsc::channel::<Job>();
+            let factory = factory.clone();
+            let handle = std::thread::Builder::new()
+                .name(format!("index-{thread}"))
+                .spawn(move || {
+                    let mut partition = Partition::new();
+                    for job in queue {
+                        partition.run(&*factory, job);
+                    }
+                })
+                .map_err(|e| Error::msg(format!("index thread {thread}: {e}")))?;
+            workers[thread] = Some(Worker { jobs, handle: Some(handle) });
+        }
+        workers[thread]
+            .as_ref()
+            .expect("made")
+            .jobs
+            .send(job)
+            .map_err(|_| Error::msg(format!("index thread {thread} is gone")))
+    }
+}
+
+/// The combined root of a block's index threads: zero if no thread
+/// reported one, else the hash of every thread's root in thread order
+/// (zero for a thread without one) (PB-E-O5).
+pub fn combine_roots(roots: &[Option<Checksum256>; NUM_INDEX_THREADS]) -> Checksum256 {
+    if roots.iter().all(Option::is_none) {
+        return [0u8; 32];
+    }
+    let mut bytes = Vec::with_capacity(32 * NUM_INDEX_THREADS);
+    for root in roots {
+        bytes.extend(root.unwrap_or([0u8; 32]));
+    }
+    psibase::sha256(&bytes)
+}
+
+// ── One block ───────────────────────────────────────────────────────────────
+
+struct Stream<T> {
+    writer: LogWriter<T>,
+    reader: LogReader<T>,
+    /// The thread was given the block (at the first publication).
+    result: Option<mpsc::Receiver<PartitionResult>>,
+}
+impl<T: Send + Sync> Stream<T> {
+    fn new() -> Stream<T> {
+        let (writer, reader) = event_log();
+        Stream { writer, reader, result: None }
+    }
+}
+
+/// Where a block's logs were when a transaction began.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IndexMark {
+    requests: [usize; NUM_INDEX_THREADS],
+    history: usize,
+}
+
+/// What the join gives the block.
+pub struct Joined {
+    /// For each thread, the state holding its `events` database, if the
+    /// thread stored something.
+    pub revisions: [Option<ConstRevisionPtr>; NUM_INDEX_THREADS],
+    pub roots: [Option<Checksum256>; NUM_INDEX_THREADS],
+    /// [`combine_roots`] of `roots`.
+    pub root: Checksum256,
+    /// The record of failed events for the block, if it has index
+    /// requests (a producer's; a node that follows has the block's own).
+    pub record: Option<Vec<u8>>,
+    /// How long the chain thread waited.
+    pub waited: Duration,
+}
+
+/// The index work of the block a `BlockContext` builds or applies.
+pub struct BlockIndex {
+    threads: Rc<IndexThreads>,
+    shared: Arc<BlockShared>,
+    requests: [Option<Stream<IndexRequest>>; NUM_INDEX_THREADS],
+    history: Option<Stream<HistoryRecord>>,
+    /// Whether history events go to thread 0 (else the block's own
+    /// buffer and `SystemContext::event_indexer`, as before).
+    pub history_threaded: bool,
+    /// A node that follows knows the block's record (it must before the
+    /// first index request is published).
+    record_known: bool,
+}
+
+impl BlockIndex {
+    pub fn begin(
+        threads: &Rc<IndexThreads>,
+        block_num: BlockNum,
+        time: BlockTime,
+        base: ConstRevisionPtr,
+        producing: bool,
+    ) -> BlockIndex {
+        BlockIndex {
+            threads: threads.clone(),
+            shared: Arc::new(BlockShared {
+                block_num,
+                time,
+                producing,
+                base,
+                failed: FailedBits::default(),
+                progress: std::array::from_fn(|_| AtomicU32::new(0)),
+                ns_per_gas: threads.ns_per_gas.get(),
+            }),
+            requests: std::array::from_fn(|_| None),
+            history: None,
+            history_threaded: false,
+            record_known: producing,
+        }
+    }
+
+    pub fn mark(&self) -> IndexMark {
+        IndexMark {
+            requests: std::array::from_fn(|i| self.requests[i].as_ref().map_or(0, |s| s.writer.len())),
+            history: self.history.as_ref().map_or(0, |s| s.writer.len()),
+        }
+    }
+    /// The transaction that began at `mark` is not in the block.
+    pub fn rollback(&mut self, mark: &IndexMark) {
+        for (stream, len) in self.requests.iter_mut().zip(mark.requests) {
+            if let Some(stream) = stream {
+                stream.writer.truncate(len);
+            }
+        }
+        if let Some(stream) = &mut self.history {
+            stream.writer.truncate(mark.history);
+        }
+    }
+
+    /// One index request of the transaction being executed.
+    pub fn emit(&mut self, thread: usize, request: IndexRequest) -> Result<()> {
+        let stream = self.requests[thread].get_or_insert_with(Stream::new);
+        check(stream.writer.push(request), "the block's event log is full")
+    }
+    /// One history event of the transaction being executed.
+    pub fn emit_history(&mut self, service: AccountNumber, event: &[u8]) {
+        let stream = self.history.get_or_insert_with(Stream::new);
+        // (a log that is full takes no more: the history index, which a
+        // node keeps for itself, lacks those events)
+        let _ = stream.writer.push((service, event.to_vec()));
+    }
+
+    /// The block's record of failed events, on a node that follows.
+    pub fn follow(&mut self, words: &[u64]) {
+        self.shared.failed.load(words);
+        self.record_known = true;
+    }
+
+    /// The transaction was applied: its events are the index threads'.
+    pub fn publish(&mut self) -> Result<()> {
+        let threaded = self.threads.threaded();
+        for thread in 0..NUM_INDEX_THREADS {
+            let Some(stream) = &mut self.requests[thread] else {
+                continue;
+            };
+            if stream.writer.len() == stream.writer.published() {
+                continue;
+            }
+            check(
+                self.record_known,
+                "the block has index requests and no record of failed events",
+            )?;
+            stream.writer.publish();
+            if threaded && stream.result.is_none() {
+                let (done, result) = mpsc::channel();
+                self.threads.send(
+                    thread,
+                    Job::Requests { thread, shared: self.shared.clone(), log: stream.reader.clone(), done },
+                )?;
+                stream.result = Some(result);
+            }
+        }
+        if let Some(stream) = &mut self.history {
+            if stream.writer.len() != stream.writer.published() {
+                stream.writer.publish();
+                if threaded && stream.result.is_none() {
+                    let (done, result) = mpsc::channel();
+                    // (a history index that cannot be started is not the
+                    // block's failure)
+                    if self
+                        .threads
+                        .send(0, Job::History { shared: self.shared.clone(), log: stream.reader.clone(), done })
+                        .is_ok()
+                    {
+                        stream.result = Some(result);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The join (PB-E6, PB-I3): no more events; every thread's result.
+    /// `count`: how many index requests the block made.
+    pub fn join(mut self, count: u32) -> Result<Joined> {
+        let began = Instant::now();
+        let mut results = Vec::new();
+        let mut waiting = Vec::new();
+        for thread in 0..NUM_INDEX_THREADS {
+            let Some(stream) = &mut self.requests[thread] else {
+                continue;
+            };
+            stream.writer.close();
+            match stream.result.take() {
+                Some(result) => waiting.push((thread, result)),
+                None if stream.writer.published() != 0 => {
+                    // On this thread, now (`Spawn::Inline`)
+                    let Spawn::Inline(make) = &self.threads.spawn else {
+                        return Err(Error::msg("an index thread was never given its block"));
+                    };
+                    results.push(self.threads.inline.borrow_mut().run_requests(
+                        &**make,
+                        thread,
+                        &self.shared,
+                        &stream.reader,
+                    ));
+                }
+                None => {}
+            }
+        }
+        if let Some(stream) = &mut self.history {
+            stream.writer.close();
+            if let Some(result) = stream.result.take() {
+                waiting.push((0, result));
+            }
+        }
+        let had_work = !waiting.is_empty() || !results.is_empty();
+        for (thread, result) in waiting {
+            results.push(
+                result
+                    .recv()
+                    .map_err(|_| Error::msg(format!("index thread {thread} ended without its result")))?,
+            );
+        }
+        let waited = began.elapsed();
+
+        let mut joined = Joined {
+            revisions: std::array::from_fn(|_| None),
+            roots: [None; NUM_INDEX_THREADS],
+            root: [0u8; 32],
+            record: None,
+            waited,
+        };
+        let mut stats = self.threads.stats.get();
+        stats.blocks += 1;
+        stats.blocks_with_work += u64::from(had_work);
+        stats.join_ns += waited.as_nanos() as u64;
+        stats.join_max_ns = stats.join_max_ns.max(waited.as_nanos() as u64);
+        let history = self.history.is_some();
+        for result in results {
+            stats.busy_ns += result.busy.as_nanos() as u64;
+            stats.failed += u64::from(result.failed);
+            if history && result.thread == 0 {
+                stats.history_events += u64::from(result.events);
+            } else {
+                stats.requests += u64::from(result.events);
+            }
+            if let Some(invalid) = result.invalid {
+                self.threads.stats.set(stats);
+                return Err(Error::msg(invalid));
+            }
+            joined.roots[result.thread] = result.root;
+            joined.revisions[result.thread] = result.revision;
+        }
+        self.threads.stats.set(stats);
+        joined.root = combine_roots(&joined.roots);
+        if count != 0 && self.shared.producing {
+            // Every thread's mark is at the block's last event: the bits
+            // are final.
+            joined.record = Some(pack_record(count, &self.shared.failed));
+        }
+        Ok(joined)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reader_sees_only_what_is_published() {
+        let (mut writer, reader) = event_log::<Vec<u8>>();
+        assert_eq!(reader.poll(0), None);
+        assert!(writer.push(vec![1]));
+        assert!(writer.push(vec![2]));
+        assert_eq!(reader.poll(0), None);
+        assert!(reader.get(0).is_none());
+        // A transaction that failed: taken back, never seen.
+        writer.truncate(1);
+        writer.publish();
+        assert_eq!(reader.poll(0), Some(Wait::Ready));
+        assert_eq!(reader.get(0), Some(&vec![1]));
+        assert_eq!(reader.poll(1), None);
+        assert!(writer.push(vec![3]));
+        writer.publish();
+        assert_eq!(reader.get(1), Some(&vec![3]));
+        writer.close();
+        assert_eq!(reader.wait(1), Wait::Ready);
+        assert_eq!(reader.wait(2), Wait::Closed);
+    }
+
+    #[test]
+    fn a_log_that_is_dropped_before_it_is_closed_is_abandoned() {
+        let (mut writer, reader) = event_log::<Vec<u8>>();
+        writer.push(vec![1]);
+        writer.publish();
+        writer.push(vec![2]);
+        drop(writer);
+        assert_eq!(reader.wait(0), Wait::Abandoned);
+    }
+
+    #[test]
+    fn a_thread_follows_the_mark_across_segments() {
+        let (mut writer, reader) = event_log::<u64>();
+        let total = 3 * SEGMENT as u64 + 17;
+        let follower = std::thread::spawn(move || {
+            let mut sum = 0u64;
+            let mut next = 0;
+            while reader.wait(next) == Wait::Ready {
+                assert_eq!(*reader.get(next).unwrap(), next as u64);
+                sum += next as u64;
+                next += 1;
+            }
+            (next as u64, sum)
+        });
+        for i in 0..total {
+            assert!(writer.push(i));
+            if i % 7 == 0 {
+                writer.publish();
+            }
+        }
+        writer.publish();
+        writer.close();
+        assert_eq!(follower.join().unwrap(), (total, total * (total - 1) / 2));
+    }
+
+    fn bits(set: &[u32]) -> FailedBits {
+        let bits = FailedBits::default();
+        for event in set {
+            bits.set(*event);
+        }
+        bits
+    }
+
+    /// The sizes events.md gives ("In the block: a count, then the bits"),
+    /// without the two bytes of the count.
+    #[test]
+    fn the_record_has_the_sizes_the_page_gives() {
+        assert_eq!(pack_record(800, &bits(&[])).len() - 2, 2);
+        // 1,024 words: four runs of 256 zero words
+        assert_eq!(pack_record(65_535, &bits(&[])).len() - 2, 8);
+        // One isolated failure: the word with the bit (2 bytes) and the
+        // run it splits (2 bytes)
+        assert_eq!(pack_record(800, &bits(&[400])).len() - 2, 2 + 4);
+        // Up to 8 failures in one byte cost the same
+        assert_eq!(pack_record(800, &bits(&[400, 401, 402, 407])).len() - 2, 2 + 4);
+        // Every other event: about 8.2 KB
+        let every_other: Vec<u32> = (0..65_535).step_by(2).collect();
+        let worst = pack_record(65_535, &bits(&every_other)).len();
+        assert!((8192..8192 + 64).contains(&worst), "{worst}");
+    }
+
+    #[test]
+    fn a_record_expands_to_what_was_packed() {
+        for (count, set) in [
+            (1u32, vec![]),
+            (1, vec![0]),
+            (64, vec![63]),
+            (65, vec![0, 64]),
+            (800, vec![1, 2, 3, 500, 799]),
+            (65_535, vec![0, 65_534]),
+            (65_535, (0..65_535).collect()),
+            (1000, (0..1000).step_by(3).collect()),
+        ] {
+            let failed = bits(&set);
+            let record = pack_record(count, &failed);
+            let (got, words) = unpack_record(&record).unwrap();
+            assert_eq!(got, count);
+            let expanded = FailedBits::default();
+            expanded.load(&words);
+            for event in 0..count {
+                assert_eq!(expanded.test(event), set.contains(&event), "{count} {event}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_in_any_other_form_is_refused() {
+        // No count, a count of zero
+        assert!(unpack_record(&[]).is_err());
+        assert!(unpack_record(&[0, 0, 0, 0]).is_err());
+        // 800 events, no failure: `00 0c`. A zero run cut in two is not
+        // the one form.
+        assert!(unpack_record(&[0x20, 0x03, 0x00, 12]).is_ok());
+        assert!(unpack_record(&[0x20, 0x03, 0x00, 5, 0x00, 6]).is_err());
+        // Too few words, too many, bytes left over
+        assert!(unpack_record(&[0x20, 0x03, 0x00, 11]).is_err());
+        assert!(unpack_record(&[0x20, 0x03, 0x00, 13]).is_err());
+        assert!(unpack_record(&[0x20, 0x03, 0x00, 12, 0x00]).is_err());
+        // A bit past the count (3 events, bit 3)
+        assert!(unpack_record(&[3, 0, 0x01, 0b0100]).is_ok());
+        assert!(unpack_record(&[3, 0, 0x01, 0b1000]).is_err());
+        // A full word followed by a full word must be counted with it
+        let two_full = [128u8, 0]
+            .into_iter()
+            .chain([0xff].into_iter().chain([0xff; 8]).chain([1]).chain([0xff; 8]))
+            .collect::<Vec<u8>>();
+        assert!(unpack_record(&two_full).is_ok());
+        let split = [128u8, 0]
+            .into_iter()
+            .chain([0xff].into_iter().chain([0xff; 8]).chain([0]))
+            .chain([0xff].into_iter().chain([0xff; 8]).chain([0]))
+            .collect::<Vec<u8>>();
+        assert!(unpack_record(&split).is_err());
+    }
+
+    #[test]
+    fn roots_are_combined_in_thread_order() {
+        assert_eq!(combine_roots(&[None; NUM_INDEX_THREADS]), [0u8; 32]);
+        let mut roots = [None; NUM_INDEX_THREADS];
+        roots[1] = Some([1u8; 32]);
+        let one = combine_roots(&roots);
+        let mut bytes = vec![0u8; 32];
+        bytes.extend([1u8; 32]);
+        bytes.extend(vec![0u8; 32 * (NUM_INDEX_THREADS - 2)]);
+        assert_eq!(one, psibase::sha256(&bytes));
+        roots[1] = None;
+        roots[2] = Some([1u8; 32]);
+        assert_ne!(combine_roots(&roots), one);
+    }
+}

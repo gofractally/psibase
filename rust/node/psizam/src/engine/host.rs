@@ -290,6 +290,14 @@ host_functions! {
     local fn socket_subscribe = "socketSubscribe" (fd: i32, subscription: Span) -> i32;
     local fn events_region = "eventsRegion" (region: Span) -> u32;
     local fn events_wait = "eventsWait" (region: Span, consumed: u32) -> u32;
+    /// An index request (`psinode-native/INDEX-THREADS.md`): the event
+    /// `key` -> `value` (`flags` bit 0: a tombstone, no value) for the
+    /// index service `service` on index thread `thread`, with the stated
+    /// `gas`. Returns the event's number in the block.
+    chain fn index_event = "indexEvent" (gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
+    /// On an index thread: the root (32 bytes) that thread reports for the
+    /// block.
+    chain fn index_set_root = "indexSetRoot" (root: Span) -> ();
 }
 
 /// The host functions of `T` as an engine registers them, after checking
@@ -305,6 +313,11 @@ pub fn host_imports<T: Host>() -> Result<Vec<Import<T>>, String> {
             crate::admission::LOCAL_HOST_FUNCTIONS
                 .iter()
                 .map(|f| (f, true)),
+        )
+        .chain(
+            crate::admission::INDEX_HOST_FUNCTIONS
+                .iter()
+                .map(|f| (f, false)),
         );
     let mut count = 0;
     for (index, (function, local)) in table.enumerate() {

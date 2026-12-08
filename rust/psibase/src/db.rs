@@ -66,6 +66,20 @@ pub enum DbId {
     #[doc(hidden)]
     PrevAuthServices,
 
+    /// The `events` database of index thread 1 (index threads prototype,
+    /// `rust/node/psinode-native/INDEX-THREADS.md`). Written only by the
+    /// index services that run on that thread; read by everything else
+    /// as the block before left it. `events0` is [`DbId::WriteOnly`].
+    ///
+    /// The numbers 17 to 19 are provisional: [`DbId::events`] and
+    /// [`DbId::events_thread`] are the one place that maps a thread to
+    /// its database.
+    Events1 = EVENTS_BASE + 1,
+    /// The `events` database of index thread 2.
+    Events2,
+    /// The `events` database of index thread 3.
+    Events3,
+
     /// Data that is not part of consensus
     ///
     /// Only accessible to subjective services during transactions,
@@ -98,6 +112,9 @@ pub enum DbId {
 }
 
 const BEGIN_INDEPENDENT: u32 = 64;
+/// The number `events0` would have beside `events1..`; it is not a
+/// database of its own (`events0` is `WriteOnly`, 1). Provisional.
+const EVENTS_BASE: u32 = 16;
 
 
 impl DbId {
@@ -123,6 +140,9 @@ impl DbId {
             3 => DbId::BlockLog,
             4 => DbId::BlockProof,
             5 => DbId::PrevAuthServices,
+            17 => DbId::Events1,
+            18 => DbId::Events2,
+            19 => DbId::Events3,
             64 => DbId::Subjective,
             65 => DbId::NativeSubjective,
             66 => DbId::Session,
@@ -134,6 +154,33 @@ impl DbId {
 
     /// Whether the database is part of a chain revision.
     pub fn is_chain_database(self) -> bool {
-        (self as u32) < Self::NUM_CHAIN_DATABASES
+        (self as u32) < Self::NUM_CHAIN_DATABASES || self.events_thread().is_some()
+    }
+
+    /// How many index threads, and so `events` databases, a chain has:
+    /// `events0` to `events3`.
+    pub const NUM_INDEX_THREADS: u32 = 4;
+
+    /// The `events` database of index thread `thread`. THE mapping from a
+    /// thread to its database (with [`DbId::events_thread`]).
+    pub fn events(thread: u32) -> Option<DbId> {
+        Some(match thread {
+            0 => DbId::WriteOnly,
+            1 => DbId::Events1,
+            2 => DbId::Events2,
+            3 => DbId::Events3,
+            _ => return None,
+        })
+    }
+
+    /// The index thread whose `events` database this is.
+    pub fn events_thread(self) -> Option<u32> {
+        Some(match self {
+            DbId::WriteOnly => 0,
+            DbId::Events1 => 1,
+            DbId::Events2 => 2,
+            DbId::Events3 => 3,
+            _ => return None,
+        })
     }
 }

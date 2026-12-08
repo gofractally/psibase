@@ -333,6 +333,12 @@ impl CodeRow {
     /// The service may be named in the call that changes the run mode to
     /// callback mode (`runModeCallback`).
     pub const ALLOW_CALLBACK_MODE: u64 = 1u64 << 3;
+    /// An index service that cannot fail (events.md PB-E12; index threads
+    /// prototype, `rust/node/psinode-native/INDEX-THREADS.md`): its index
+    /// requests run without a limit, are never in the record of failed
+    /// events, and it may report its thread's root (`indexSetRoot`). Read
+    /// by the node from the row; not a flag the service's code is given.
+    pub const INDEX_CANNOT_FAIL: u64 = 1u64 << 4;
     pub const IS_REPLACEMENT: u64 = 1u64 << 32;
     pub fn key(&self) -> (NativeTable, NativeIndex, AccountNumber) {
         (CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, self.codeNum)

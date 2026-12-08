@@ -192,6 +192,39 @@ pub struct BlockContext {
     /// C++ `indexerFinished`: set by `eventsWait` in the context the
     /// indexer's service runs in, once it has been given every event.
     pub indexer_finished: Cell<bool>,
+    /// Index requests (`indexEvent`; `index_threads.rs`,
+    /// `../INDEX-THREADS.md`). How many the block has made: the next
+    /// one's event number. Counted on every node and in every kind of
+    /// run, like the other events, whether or not anything indexes them.
+    pub index_event_count: Cell<u32>,
+    /// What `index_event_count` was when the transaction being executed
+    /// began.
+    index_tx_start: Cell<u32>,
+    /// The block's index work, where the node has index threads and the
+    /// block is one of the chain's (`keep_ui_events`).
+    index: RefCell<Option<crate::index_threads::BlockIndex>>,
+    /// History events go to index thread 0 while the block is built, not
+    /// to `events` and `SystemContext::event_indexer` when it is complete.
+    history_threaded: Cell<bool>,
+    /// On a node that follows: the count in the block's record of failed
+    /// events (the record is the last subjective entry of the block's
+    /// first transaction).
+    index_record_count: Cell<Option<u32>>,
+    /// What the join gave: the combined root of the index threads, each
+    /// thread's own, and how long this thread waited. `None` for a block
+    /// without index threads, or before `write_revision`.
+    pub index_result: RefCell<
+        Option<(
+            Checksum256,
+            [Option<Checksum256>; crate::index_threads::NUM_INDEX_THREADS],
+            std::time::Duration,
+        )>,
+    >,
+    /// In the context an index thread runs its services in: the root the
+    /// thread's cannot-fail service reported for the block
+    /// (`indexSetRoot`), and whether the service running now cannot fail.
+    pub index_root: Cell<Option<Checksum256>>,
+    pub index_cannot_fail: Cell<bool>,
     this: Weak<BlockContext>,
 }
 
@@ -274,6 +307,14 @@ impl BlockContext {
             indexing: Cell::new(false),
             store_revision: Cell::new(true),
             indexer_finished: Cell::new(false),
+            index_event_count: Cell::new(0),
+            index_tx_start: Cell::new(0),
+            index: RefCell::new(None),
+            history_threaded: Cell::new(false),
+            index_record_count: Cell::new(None),
+            index_result: RefCell::new(None),
+            index_root: Cell::new(None),
+            index_cannot_fail: Cell::new(false),
             this: this.clone(),
         })
     }
@@ -387,6 +428,26 @@ impl BlockContext {
             self.events_streamed.set(0);
             self.ui_stream.borrow_mut().take();
             self.transactions_applied.set(0);
+            self.index_event_count.set(0);
+            self.index_tx_start.set(0);
+            self.index_record_count.set(None);
+            self.history_threaded.set(false);
+            // The block's index work begins with the block: the threads
+            // are given events as transactions are applied, and read
+            // their `events` databases as the block before left them.
+            *self.index.borrow_mut() = None;
+            if self.keep_ui_events.get() && !self.is_read_only {
+                let threads = self.system_context.index_threads.borrow().clone();
+                if let Some(threads) = threads {
+                    *self.index.borrow_mut() = Some(crate::index_threads::BlockIndex::begin(
+                        &threads,
+                        current.header.blockNum,
+                        current.header.time,
+                        self.db.get_base_revision(),
+                        self.is_producing.get(),
+                    ));
+                }
+            }
             if self.keep_ui_events.get() {
                 self.begin_indexing();
             }
@@ -757,11 +818,49 @@ impl BlockContext {
         )?;
         self.active.set(false);
 
+        // The join (events.md PB-E6, index-billing.md PB-I3): before
+        // anything of the header is decided, this thread waits until
+        // every index thread has finished the block's events, and takes
+        // from each its `events` tree, the events that failed and its
+        // root.
+        let index_count = self.index_event_count.get();
+        let joined = match self.index.borrow_mut().take() {
+            Some(index) => Some(index.join(index_count)?),
+            None => None,
+        };
+        if let Some(joined) = &joined {
+            log::debug!(target: "psinode",
+                "Index threads joined in {} us ({index_count} index requests)",
+                joined.waited.as_micros());
+        }
+
         let Some(mut status) = self.status()? else {
             return Err(Error::msg("missing status record"));
         };
 
         let mut current = self.current.borrow_mut();
+        // The record of failed events (PB-E9). It is subjective data of
+        // the block: the last entry of its first transaction's, so the
+        // header's transaction root commits to it. Present exactly when
+        // the block has index requests.
+        if self.is_producing.get() {
+            if index_count != 0 {
+                let record = match joined.as_ref().and_then(|joined| joined.record.clone()) {
+                    Some(record) => record,
+                    // (nothing indexes here: a tool. No event is marked.)
+                    None => crate::index_threads::pack_record(index_count, &Default::default()),
+                };
+                let Some(first) = current.transactions.first_mut() else {
+                    return Err(Error::msg("index requests in a block without transactions"));
+                };
+                first.subjectiveData.get_or_insert_with(Vec::new).push(record);
+            }
+        } else {
+            check(
+                self.index_record_count.get().unwrap_or(0) == index_count,
+                "the block's record of failed events does not match its index requests",
+            )?;
+        }
         update_auth_services(
             &self.db,
             &mut status,
@@ -841,6 +940,21 @@ impl BlockContext {
         current.header.trxMerkleRoot = trx_merkle_root;
         status.current.trxMerkleRoot = trx_merkle_root;
         current.header.eventMerkleRoot = status.current.eventMerkleRoot;
+        // OFF unless a node is told otherwise (a change of consensus): the
+        // header's event root is the index threads' combined root, read
+        // after the join (PB-E5, PB-E6).
+        if let Some(joined) = &joined {
+            let in_header = self
+                .system_context
+                .index_threads
+                .borrow()
+                .as_ref()
+                .is_some_and(|threads| threads.root_in_header.get());
+            if in_header {
+                current.header.eventMerkleRoot = joined.root;
+                status.current.eventMerkleRoot = joined.root;
+            }
+        }
 
         // Also calculates blockId
         let mut head = BlockInfo::new(current.header.clone());
@@ -874,9 +988,28 @@ impl BlockContext {
 
         self.call_on_block()?;
 
-        // The block waits for its history index and stores the tree the
-        // indexer built beside the state. What this context wrote to that
-        // database itself goes on top of it.
+        // The trees the index threads built become the block's. Only
+        // now: everything the block ran, its onBlock callbacks included,
+        // read the `events` databases as the block before left them.
+        if let Some(joined) = joined {
+            for thread in 1..crate::index_threads::NUM_INDEX_THREADS {
+                if let Some(revision) = &joined.revisions[thread] {
+                    self.db.adopt_events(thread as u32, revision)?;
+                }
+            }
+            if self.history_threaded.replace(false) {
+                // (What this context wrote to `writeOnly` itself goes on
+                // top of the tree thread 0 built, as before.)
+                if let Some(revision) = &joined.revisions[0] {
+                    self.db.adopt_root(DbId::WriteOnly, revision)?;
+                }
+            }
+            *self.index_result.borrow_mut() = Some((joined.root, joined.roots, joined.waited));
+        }
+
+        // Without index threads: the block waits for its history index
+        // and stores the tree the indexer built beside the state. What
+        // this context wrote to that database itself goes on top of it.
         if self.indexing.replace(false) {
             let indexer = self.system_context.event_indexer.borrow().clone();
             if let Some(indexer) = indexer {
@@ -917,10 +1050,27 @@ impl BlockContext {
     /// (`SystemContext::event_indexer`). The fork database asks for it
     /// with `keep_ui_events`, for every block it builds or applies.
     pub fn begin_indexing(&self) {
-        if self.indexing.get()
-            || self.is_read_only
-            || self.system_context.event_indexer.borrow().is_none()
-        {
+        if self.indexing.get() || self.history_threaded.get() || self.is_read_only {
+            return;
+        }
+        // With index threads the history index is thread 0's, fed while
+        // the block is built.
+        let threaded = self
+            .system_context
+            .index_threads
+            .borrow()
+            .as_ref()
+            .is_some_and(|threads| threads.threaded());
+        if threaded {
+            if let Some(index) = self.index.borrow_mut().as_mut() {
+                if self.db.defer_fold(DbId::WriteOnly).is_ok() {
+                    index.history_threaded = true;
+                    self.history_threaded.set(true);
+                }
+                return;
+            }
+        }
+        if self.system_context.event_indexer.borrow().is_none() {
             return;
         }
         // This context's own changes to the history database stay aside
@@ -1156,6 +1306,9 @@ impl BlockContext {
         // transaction: the buffer is cut back to it unless the transaction
         // is committed.
         let events_before = self.events.borrow().len();
+        let index_before = self.index_event_count.get();
+        let index_mark = self.index.borrow().as_ref().map(|index| index.mark());
+        self.index_tx_start.set(index_before);
         let result = (|| -> Result<Vec<Vec<u8>>> {
             self.check_active()?;
             *self.deferral.borrow_mut() = None;
@@ -1198,10 +1351,20 @@ impl BlockContext {
                     }
                     if !self.is_producing.get() {
                         let recorded = trx.subjectiveData.as_ref().map_or(0, |s| s.len());
-                        check(
-                            t.next_subjective_read.get() == recorded,
-                            "transaction has unread subjective data",
-                        )?;
+                        let read = t.next_subjective_read.get();
+                        if recorded == read + 1 && self.transactions_applied.get() == 0 {
+                            // One entry more than the block's first
+                            // transaction read: the block's record of
+                            // failed events (`write_revision`).
+                            let record = &trx.subjectiveData.as_ref().expect("counted")[read];
+                            let (count, words) = crate::index_threads::unpack_record(record)?;
+                            self.index_record_count.set(Some(count));
+                            if let Some(index) = self.index.borrow_mut().as_mut() {
+                                index.follow(&words);
+                            }
+                        } else {
+                            check(read == recorded, "transaction has unread subjective data")?;
+                        }
                     }
                     Ok(std::mem::take(&mut *t.subjective_data.borrow_mut()))
                 })();
@@ -1226,6 +1389,11 @@ impl BlockContext {
                     session.commit()?;
                 }
                 reached_commit = true;
+                // Its index requests and history events are the index
+                // threads' from here: one store per log that grew.
+                if let Some(index) = self.index.borrow_mut().as_mut() {
+                    index.publish()?;
+                }
                 // The transaction is applied: its events are known. THE
                 // one call of the event stream on this thread: a push onto
                 // a channel (`ui_event_stream.rs`).
@@ -1235,6 +1403,14 @@ impl BlockContext {
             }
             Ok(result)
         })();
+        if !reached_commit {
+            // Not in the block: its index requests are forgotten and
+            // their numbers are the next transaction's.
+            self.index_event_count.set(index_before);
+            if let (Some(index), Some(mark)) = (self.index.borrow_mut().as_mut(), &index_mark) {
+                index.rollback(mark);
+            }
+        }
         if result.is_err() {
             if let Some(why) = self.deferral.borrow_mut().take() {
                 // Not a result of the transaction: no error in the trace,
@@ -1287,6 +1463,12 @@ impl BlockContext {
         }
         count[k] += 1;
         self.event_count.set(count);
+        // To index thread 0, if the history index is built there.
+        if kind == crate::event_indexer::EVENT_KIND_HISTORY && self.history_threaded.get() {
+            if let Some(index) = self.index.borrow_mut().as_mut() {
+                index.emit_history(service, event);
+            }
+        }
         // One copy, into the block's buffer, if a reader wants it: a tool
         // that prints events, the history indexer, the node's hub.
         if self.system_context.keep_events
@@ -1300,6 +1482,52 @@ impl BlockContext {
             });
         }
         Ok(())
+    }
+
+    /// An index request of the transaction being executed (`indexEvent`):
+    /// numbers it and logs it for its index thread. Returns the event's
+    /// number in the block. Fails if the block cannot take it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_index_event(
+        &self,
+        emitter: AccountNumber,
+        gas: u64,
+        thread: u32,
+        service: AccountNumber,
+        key: &[u8],
+        value: Option<&[u8]>,
+    ) -> Result<u32> {
+        let count = self.index_event_count.get();
+        if count >= crate::index_threads::MAX_BLOCK_INDEX_EVENTS {
+            // As for the other events: a producer offers the transaction
+            // again in a later block unless it is over the limit alone.
+            if self.defer_uncompiled_code.get()
+                && count - self.index_tx_start.get() < crate::index_threads::MAX_BLOCK_INDEX_EVENTS
+            {
+                let why = "the block has no room for the transaction's index requests";
+                *self.deferral.borrow_mut() = Some(why.into());
+                return Err(Error::Deferred(why.into()));
+            }
+            return Err(Error::msg(
+                "transaction exceeds the index requests a block may hold",
+            ));
+        }
+        if let Some(index) = self.index.borrow_mut().as_mut() {
+            index.emit(
+                thread as usize,
+                crate::index_threads::IndexRequest {
+                    event_num: count,
+                    trx_num: self.transactions_applied.get(),
+                    emitter,
+                    service,
+                    gas,
+                    key: key.to_vec(),
+                    value: value.map(<[u8]>::to_vec),
+                },
+            )?;
+        }
+        self.index_event_count.set(count + 1);
+        Ok(count)
     }
 
     /// Hands the events emitted since the last transaction that was handed

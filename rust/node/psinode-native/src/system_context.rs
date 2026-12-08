@@ -66,6 +66,11 @@ pub struct SystemContext {
     /// C++ `eventIndexer`: what builds the history index of a block
     /// (`event_indexer.rs`). The node and `psitest` set it.
     pub event_indexer: RefCell<Option<Rc<EventIndexer>>>,
+    /// Not in the C++: the node's index threads (`index_threads.rs`,
+    /// `../INDEX-THREADS.md`). `None`: index requests are counted and
+    /// numbered and nothing indexes them (a tool, a thread that answers
+    /// queries); history events go to `event_indexer` as before.
+    pub index_threads: RefCell<Option<Rc<crate::index_threads::IndexThreads>>>,
     /// C++ `uiEvents`: the node's UI events (`ui_events.rs`). `None`: the
     /// node keeps none (`ui-events = off`, a tool, a thread that only
     /// answers queries) and nobody can subscribe.
@@ -102,6 +107,7 @@ impl SystemContext {
             sockets: RefCell::new(None),
             files: RefCell::new(None),
             event_indexer: RefCell::new(None),
+            index_threads: RefCell::new(None),
             ui_events: RefCell::new(None),
             usage: RefCell::new(None),
             usage_cache: RefCell::default(),

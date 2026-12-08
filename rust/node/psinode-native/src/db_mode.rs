@@ -17,6 +17,10 @@ pub struct DbMode {
     pub is_sync: bool,
     pub sockets: bool,
     pub verify_only: bool,
+    /// The index thread the code runs on for an index request
+    /// (`index_threads.rs`); `None` everywhere else. On thread `n` the
+    /// code reads and writes `events`n and no other chain database.
+    pub index: Option<u8>,
 }
 
 impl DbMode {
@@ -30,6 +34,7 @@ impl DbMode {
             is_sync: true,
             sockets: true,
             verify_only: false,
+            index: None,
         }
     }
     pub const fn speculative() -> DbMode {
@@ -38,6 +43,7 @@ impl DbMode {
             is_sync: true,
             sockets: false,
             verify_only: false,
+            index: None,
         }
     }
     pub const fn verify() -> DbMode {
@@ -46,6 +52,7 @@ impl DbMode {
             is_sync: false,
             sockets: false,
             verify_only: true,
+            index: None,
         }
     }
     pub const fn callback() -> DbMode {
@@ -54,6 +61,18 @@ impl DbMode {
             is_sync: true,
             sockets: true,
             verify_only: false,
+            index: None,
+        }
+    }
+    /// An index request on index thread `thread`: deterministic, and the
+    /// one mode in which an `events` database is written.
+    pub const fn index(thread: u8) -> DbMode {
+        DbMode {
+            is_subjective: false,
+            is_sync: true,
+            sockets: false,
+            verify_only: false,
+            index: Some(thread),
         }
     }
     pub const fn rpc() -> DbMode {
@@ -62,6 +81,7 @@ impl DbMode {
             is_sync: false,
             sockets: true,
             verify_only: false,
+            index: None,
         }
     }
     /// C++ `DbMode::from(RunMode)`; "Unknown RunMode" for any other number.
@@ -118,7 +138,27 @@ pub fn check_db_access(
             Err(message)
         }
     };
+    // An index request reads and writes the `events` database of its own
+    // thread and nothing else of the chain's (storage.md, "Databases by
+    // thread": one writer a database).
+    if let Some(thread) = db_mode.index {
+        return check(
+            db.and_then(DbId::events_thread) == Some(u32::from(thread)) && thread != 0,
+            "an index service reads and writes the events database of its own thread only",
+        );
+    }
     match db {
+        // The `events` databases of index threads 1 and up: consensus
+        // state that only its index thread writes. Everything else reads
+        // one as the block before left it (PB-I10), in any mode but a
+        // proof's.
+        Some(DbId::Events1 | DbId::Events2 | DbId::Events3) => {
+            check(
+                db_mode.is_subjective || db_mode.is_sync,
+                "database access disabled during proof verification",
+            )?;
+            check(!is_write, "an events database is written by its index thread only")
+        }
         // Objective databases
         Some(DbId::Native | DbId::Service) => {
             check(
@@ -229,6 +269,12 @@ pub fn get_db_write(db: DbId, db_mode: &DbMode) -> Result<Writable, String> {
         DbId::Service | DbId::Native => Ok(Writable {
             chargeable: true,
             refundable: true,
+        }),
+        // Written on an index thread only (`check_db_access`). Not charged
+        // here: the bill for index work is not built (index-billing.md).
+        DbId::Events1 | DbId::Events2 | DbId::Events3 => Ok(Writable {
+            chargeable: false,
+            refundable: false,
         }),
         _ => Err(format!(
             "service may not write this db ({}), or must use another intrinsic",

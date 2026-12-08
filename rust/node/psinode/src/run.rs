@@ -214,6 +214,7 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
     {
         let node_context = Rc::downgrade(&system_context);
         let database = shared.clone();
+        let wasm_cache = wasm_cache.clone();
         *system_context.event_indexer.borrow_mut() = Some(Rc::new(
             psinode_native::event_indexer::EventIndexer::new(Box::new(move || {
                 let mut context = SystemContext::new(database.clone(), wasm_cache.clone());
@@ -225,6 +226,55 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
                 Ok(context)
             })),
         ));
+    }
+    // Index threads (psinode-native/INDEX-THREADS.md): the history index
+    // on thread 0 and index requests on threads 1 to 3, each with a system
+    // context of its own made on its thread. `PSINODE_INDEX_THREADS`:
+    // `threads` (the default), `inline` (the same work on the chain
+    // thread, at the join) or `off` (as before this: history indexed on
+    // the chain thread when the block is complete, index requests
+    // numbered and not indexed).
+    {
+        use psinode_native::index_threads::{IndexThreads, Spawn};
+        let how = std::env::var("PSINODE_INDEX_THREADS").unwrap_or_else(|_| "threads".into());
+        let watchdog = system_context
+            .watchdog_manager
+            .borrow_mut()
+            .get_or_insert_with(|| std::sync::Arc::new(psinode_native::watchdog::WatchdogManager::new()))
+            .clone();
+        let spawn = match how.as_str() {
+            "off" => None,
+            "inline" => {
+                let database = shared.clone();
+                let wasm_cache = wasm_cache.clone();
+                let watchdog = watchdog.clone();
+                Some(Spawn::Inline(Box::new(move || {
+                    let mut context = SystemContext::new(database.clone(), wasm_cache.clone());
+                    context.trace = false;
+                    *context.watchdog_manager.borrow_mut() = Some(watchdog.clone());
+                    Ok(context)
+                })))
+            }
+            _ => {
+                let database = shared.share();
+                let artifacts = settings.artifacts.clone();
+                Some(Spawn::Threads(std::sync::Arc::new(move || {
+                    let database = database.attach()?;
+                    let artifacts = artifacts
+                        .as_ref()
+                        .map(psizam::engine::ArtifactCache::in_directory);
+                    let cache = WasmCache::new(128, artifacts)?;
+                    let mut context = SystemContext::new(database, cache);
+                    context.trace = false;
+                    *context.watchdog_manager.borrow_mut() = Some(watchdog.clone());
+                    Ok(context)
+                })))
+            }
+        };
+        if let Some(spawn) = spawn {
+            log::info!(target: "psinode", "Index threads: {how}");
+            *system_context.index_threads.borrow_mut() = Some(Rc::new(IndexThreads::new(spawn)));
+        }
     }
     Ok((system_context, shared))
 }

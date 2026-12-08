@@ -586,7 +586,7 @@ fn call_impl(
         if flags_raw == call_flags::RUN_MODE_RPC || flags_raw == call_flags::RUN_MODE_CALLBACK {
             let db_mode = db_mode_of(tc);
             check(
-                db_mode.is_sync && !db_mode.is_subjective,
+                db_mode.is_sync && !db_mode.is_subjective && db_mode.index.is_none(),
                 "Can only change run mode in a transaction",
             )?;
         } else if flags_raw != call_flags::NONE {
@@ -1321,7 +1321,7 @@ impl Host for NativeFunctions {
         check(kind < NUM_EVENT_KINDS, "unknown kind of event")?;
         let db_mode = db_mode_of(&tc);
         check(
-            !db_mode.is_subjective && db_mode.is_sync,
+            !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),
             "events can only be emitted by a transaction",
         )?;
         // By size alone: no well-formed event is larger
@@ -1331,6 +1331,65 @@ impl Host for NativeFunctions {
         Ok(tc
             .block_context
             .emit_event(host.code.codeNum, kind, event, &tc.event_start)?)
+    }
+
+    fn index_event(
+        cx: &mut HostContext<'_, Self>,
+        gas: u64,
+        thread: u32,
+        service: u64,
+        key: Span,
+        value: Span,
+        flags: u32,
+    ) -> HostResult<u32> {
+        // As `emitEvent`: nothing a service can observe here differs
+        // between nodes. The number returned is the event's place among
+        // the block's index requests.
+        let tc = tc_of(cx);
+        tc.fail_if_aborting()?;
+        let db_mode = db_mode_of(&tc);
+        check(
+            !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),
+            "index requests can only be made by a transaction",
+        )?;
+        check(flags <= 1, "unknown index request flags")?;
+        check(thread < DbId::NUM_INDEX_THREADS, "no such index thread")?;
+        // (`events0` is the history index's until `x-index` takes index
+        // requests: INDEX-THREADS.md)
+        check(thread != 0, "index thread 0 takes no index requests")?;
+        check(
+            key.len as usize <= crate::index_threads::MAX_INDEX_KEY,
+            "index request key too long",
+        )?;
+        check(value.len as usize <= MAX_UI_EVENT_SIZE, "index request value too large")?;
+        let (memory, host) = cx.memory_and_host();
+        let key = memory.slice(key)?;
+        let value = if flags & 1 != 0 { None } else { Some(memory.slice(value)?) };
+        Ok(tc.block_context.emit_index_event(
+            host.code.codeNum,
+            gas,
+            thread,
+            AccountNumber::new(service),
+            key,
+            value,
+        )?)
+    }
+
+    fn index_set_root(cx: &mut HostContext<'_, Self>, root: Span) -> HostResult<()> {
+        let tc = tc_of(cx);
+        check(
+            db_mode_of(&tc).index.is_some(),
+            "a root is reported on an index thread only",
+        )?;
+        check(
+            tc.block_context.index_cannot_fail.get(),
+            "only an index service that cannot fail reports a root",
+        )?;
+        check(root.len == 32, "a root is 32 bytes")?;
+        let mut value = [0u8; 32];
+        value.copy_from_slice(cx.memory().slice(root)?);
+        tc.block_context.index_root.set(Some(value));
+        Ok(())
     }
 
     fn file_append(cx: &mut HostContext<'_, Self>, name: Span, data: Span) -> HostResult<i32> {

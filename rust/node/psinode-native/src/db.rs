@@ -142,7 +142,16 @@ use std::sync::{Arc, Mutex};
 const OBJECTIVE_TREE: usize = 0;
 const EVENT_TREE: usize = 1;
 const LIGHT_TREE: usize = 2;
-const NUM_TREES: usize = 3;
+/// The `events` databases of index threads 1 and up (`events0` is
+/// `EVENT_TREE`): one tree each, part `10 + n` of the block's entry.
+const fn events_tree(thread: u32) -> usize {
+    if thread == 0 {
+        EVENT_TREE
+    } else {
+        LIGHT_TREE + thread as usize
+    }
+}
+const NUM_TREES: usize = 3 + (DbId::NUM_INDEX_THREADS as usize - 1);
 
 /// Where the rows of a chain database are in a revision: the tree, and the
 /// byte its keys begin with there (none: the tree is the database).
@@ -155,7 +164,10 @@ struct Place {
 fn chain_place(native_prefix: u8, db: DbId) -> Place {
     match db {
         DbId::Native => Place { tree: OBJECTIVE_TREE, prefix: Some(native_prefix) },
-        DbId::WriteOnly => Place { tree: EVENT_TREE, prefix: None },
+        DbId::WriteOnly | DbId::Events1 | DbId::Events2 | DbId::Events3 => Place {
+            tree: events_tree(db.events_thread().expect("an events database")),
+            prefix: None,
+        },
         // No database of its own any more: the outgoing auth services in
         // the block's light tree.
         DbId::PrevAuthServices => Place {
@@ -346,6 +358,11 @@ impl Revision {
             native_prefix: self.native_prefix,
         }
     }
+    /// This state behind handles of the calling thread's own: for a
+    /// thread that was handed the revision by another (an index thread).
+    pub fn for_thread(&self) -> ConstRevisionPtr {
+        Arc::new(self.unshared())
+    }
     /// The tree that holds one chain database: the objective tree
     /// (`service`, `native`, `blockLog`, `blockProof`, each under its
     /// byte), the event index (`writeOnly`) or the light tree
@@ -411,6 +428,11 @@ fn load_revision(
     revision.trees[LIGHT_TREE] = s
         .get_tree(top_root, &layout::block_part_key(block_id, BlockPart::Light))?
         .unwrap_or_default();
+    for thread in 1..DbId::NUM_INDEX_THREADS {
+        revision.trees[events_tree(thread)] = s
+            .get_tree(top_root, &layout::block_part_key(block_id, BlockPart::EventIndex(thread as u8)))?
+            .unwrap_or_default();
+    }
     revision.block_id = Some(*block_id);
     Ok(Some(revision))
 }
@@ -433,6 +455,20 @@ fn link_entry(
         &layout::block_part_key(block_id, BlockPart::EventIndex(0)),
         &r.trees[EVENT_TREE],
     )?;
+    // The `events` databases of index threads 1 and up: a part is written
+    // only once its thread has stored something, so the entry of a block
+    // on a chain without index requests is what it was (a reader takes a
+    // part that is not there as an empty tree).
+    for thread in 1..DbId::NUM_INDEX_THREADS {
+        let tree = &r.trees[events_tree(thread)];
+        if !tree.is_null() {
+            session.upsert_tree(
+                top_root,
+                &layout::block_part_key(block_id, BlockPart::EventIndex(thread as u8)),
+                tree,
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -2037,9 +2073,16 @@ impl DatabaseImpl {
     // nested session. Meant for once per block (or per snapshot batch), not
     // once per transaction.
     fn fold(&mut self, all: bool) -> Result<()> {
-        if self.detached && self.pending.iter().any(|changes| !changes.empty()) {
+        if self.detached
+            && self
+                .pending
+                .iter()
+                .zip(&self.owned)
+                .any(|(changes, owned)| !changes.empty() && owned.is_none())
+        {
             // Trees are made by the writer: the thread that executes
-            // blocks.
+            // blocks. (An index thread makes the tree of its own `events`
+            // database, with a writer of its own.)
             return fail(NO_TREES_HERE);
         }
         for i in 0..NUM_TREES {
@@ -2055,7 +2098,7 @@ impl DatabaseImpl {
         if self.pending[i].empty() {
             return Ok(());
         }
-        if self.detached {
+        if self.detached && self.owned[i].is_none() {
             return fail(NO_TREES_HERE);
         }
         let session = self.write_session()?.clone();
@@ -2857,6 +2900,25 @@ impl Database {
         imp.work.trees[tree] = from.trees[tree].clone();
         Ok(())
     }
+    /// The tree an index thread built for its `events` database (thread 1
+    /// and up) becomes this session's: the join at the close of a block.
+    /// The chain thread writes nothing to such a database, so there is
+    /// nothing to put on top.
+    pub fn adopt_events(&self, thread: u32, from: &ConstRevisionPtr) -> Result<()> {
+        let mut imp = self.imp.borrow_mut();
+        check(
+            imp.writing && imp.frames.is_empty(),
+            "adoptEvents needs the top-level write session",
+        )?;
+        check(
+            (1..DbId::NUM_INDEX_THREADS).contains(&thread),
+            "no such events database",
+        )?;
+        let tree = events_tree(thread);
+        check(imp.pending[tree].empty(), "an events database has one writer")?;
+        imp.work.trees[tree] = from.trees[tree].clone();
+        Ok(())
+    }
     /// The state of the open write session as trees (the base revision when
     /// none is open).
     pub fn get_modified_revision(&self) -> Result<ConstRevisionPtr> {
@@ -3017,7 +3079,7 @@ impl Database {
             // writer makes no trees and drops its changes with the
             // session, so there they stay aside whatever their size: a
             // run on such a thread never fails for having written much.)
-            if changes.bytes() > FOLD_BYTES && !imp.detached {
+            if changes.bytes() > FOLD_BYTES && !imp.detached && imp.owned[place.tree].is_none() {
                 imp.fold(false)?;
             }
         } else if imp.detached && db == DbId::Temporary {
