@@ -19,7 +19,9 @@
 //   give back: what the page quoted is what was paid (the estimate's rule:
 //     nothing moved the curve in between, so the same to the last digit
 //     shown, and never more than the quote)
-//   pictures of the finished page at desktop and phone width
+//   the tiles follow the chain while the page is open; how long the page
+//   takes to show its figures; pictures of the page and of each panel at
+//   desktop and phone width
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<its CA>/ca.pem \
 //   BUILD=<build dir> CHAIN=<chain dir> SHOTS=<dir> \
@@ -160,7 +162,7 @@ await step(p, `reserve ${RESERVE} MB: the three parts of the price add up to the
     const paid = -num(first.cells[3]);
     // The estimate's rule: what was charged is the quote unless the curve moved; never off by more than a fiftieth.
     check(paid > 0 && Math.abs(paid - total) <= total / 50, `the history says ${paid} was paid; the quote was ${total}`);
-    check(first.cells[7].startsWith("from the curve; curve "), `the history's detail: ${first.cells[7]}`);
+    check(/^Reserved [\d,.]+ (MB|GB): [\d,.]+ \S+ \(curve [\d,.]+ \S+ \+ surge [\d,.]+ \S+\)$/.test(first.cells[7]), `the history's detail: ${first.cells[7]}`);
     check(first.cells[4] === `${Number(RESERVE).toFixed(1)} MB`, `reserved after: ${first.cells[4]}`);
     // The reservation's value is what giving it back pays: under what it cost, not its bytes at the market's price.
     const value = num(await said("position-value"));
@@ -282,8 +284,8 @@ await step(p, KEEP ? "the history shows the use from the reservation and the fre
     });
     const use = list.find((r) => r.kinds.includes("useReserved"));
     const free = list.find((r) => r.kinds.includes("free"));
-    check(use.cells[1].includes("Use") && use.cells[3] === "—" && use.cells[7].includes("from your reservation"), `the use: ${use.cells.join(" | ")}`);
-    check(free.cells[1].includes("Free") && free.cells[3] === "—" && free.cells[7].includes("returned to your reserved disk at what it cost you"), `the free: ${free.cells.join(" | ")}`);
+    check(use.cells[1].includes("Use") && use.cells[3] === "—" && /^Stored [\d,.]+ (B|MB)/.test(use.cells[7]) && use.cells[7].includes("from your reserved disk"), `the use: ${use.cells.join(" | ")}`);
+    check(free.cells[1].includes("Free") && free.cells[3] === "—" && /emoved [\d,.]+ (B|MB)/.test(free.cells[7]) && free.cells[7].includes("returned to your reserved disk"), `the free: ${free.cells.join(" | ")}`);
     check(!list.some((r) => r.kinds.includes("useMarket")), "disk was bought from the market while a reservation covered it");
     // Every row says when.
     check(list.every((r) => /\d{4}/.test(r.cells[0])), `a row has no time: ${list.map((r) => r.cells[0]).join(", ")}`);
@@ -314,20 +316,49 @@ await step(p, `give back ${GIVE_BACK} MB: what the page quoted is what is paid`,
     return `quoted ${quoted} ${symbol} (the network keeps ${kept}); paid ${paid}; reserved ${heldBefore} → ${await said("held")}; fuel ${fuelBefore} → ${await fuel()}`;
 });
 
-await step(p, "pictures of the finished page, at desktop and phone width", async () => {
+await step(p, "the network's figures follow the chain while the page is open, with nothing pressed", async () => {
+    const block = async () => Number((await said("again")).match(/block (\d+)/)?.[1] ?? 0);
+    const first = await block();
+    const later = await waitFor("a later block's figures", async () => ((await block()) > first ? await block() : 0), 40000);
+    return `block ${first} → ${later}`;
+});
+
+const PANELS = ["tiles", "cpu-price", "net-price", "disk-allocated", "disk-spot", "disk-surge", "own-disk", "index-market", "reserve", "trade", "fund", "positions", "history", "proposals", "params", "changes"];
+
+await step(p, "the page shows its figures soon after it is opened (the target is 2 s)", async () => {
+    const times = [];
+    for (let i = 0; i < 3; i++) {
+        const from = Date.now();
+        await page.goto(`${PAGE}/`);
+        await at("tiles").waitFor({ timeout: T });
+        const tiles = Date.now() - from;
+        await at("position-reserved").waitFor({ timeout: T });
+        times.push([tiles, Date.now() - from]);
+    }
+    const said = times.map(([tiles, all]) => `${tiles} ms to the tiles, ${all} ms to the account's positions`).join("; ");
+    const worst = Math.max(...times.slice(1).map(([, all]) => all));
+    return `${said}${worst > 2000 ? "  OVER THE 2 s TARGET" : ""}`;
+});
+
+await step(p, "pictures of the finished page and of each panel, at desktop and phone width", async () => {
     await at("mode-reserve").click();
-    await page.setViewportSize({ width: 1280, height: 1000 });
-    await again();
-    const desktop = `${shots}/resources-desktop.png`;
-    await page.screenshot({ path: desktop, fullPage: true });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForTimeout(500);
-    // Nothing is wider than the phone's screen.
-    const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    check(wide <= 1, `the page is ${wide}px wider than a phone's screen`);
-    const phone = `${shots}/resources-phone.png`;
-    await page.screenshot({ path: phone, fullPage: true });
-    return `${desktop}, ${phone}`;
+    const taken = [];
+    for (const [name, width, height] of [["desktop", 1280, 1000], ["phone", 390, 844]]) {
+        await page.setViewportSize({ width, height });
+        await page.waitForTimeout(500);
+        if (name === "phone") {
+            // Nothing is wider than the phone's screen.
+            const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+            check(wide <= 1, `the page is ${wide}px wider than a phone's screen`);
+        }
+        await page.screenshot({ path: `${shots}/resources-${name}.png`, fullPage: true });
+        taken.push(`${shots}/resources-${name}.png`);
+        for (const panel of PANELS) {
+            await at(panel).first().scrollIntoViewIfNeeded();
+            await at(panel).first().screenshot({ path: `${shots}/${name}-${panel}.png` });
+        }
+    }
+    return `${taken.join(", ")}, and ${shots}/{desktop,phone}-<panel>.png for ${PANELS.length} panels`;
 });
 
 await done();
