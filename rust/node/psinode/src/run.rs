@@ -680,6 +680,11 @@ async fn event_loop(
     if let Some(http) = &http {
         http.closing();
     }
+    // What the block feed carried: the bytes of the packed blocks in the
+    // block messages, as they went to and came from peers.
+    log::info!(target: "p2p", "Blocks: {} sent in {} bytes, {} received in {} bytes{}",
+        node.stats.blocks_sent, node.block_bytes_sent, node.stats.blocks_received, node.block_bytes_received,
+        if node.keeps_proofs() { "" } else { " (without proofs)" });
     if let Some(service_peers) = &mut service_peers {
         service_peers.disconnect_all(node, false);
         log::info!(target: "p2p", "Peer connections: {} made, {} ended", service_peers.stats.connected, service_peers.stats.disconnected);

@@ -293,13 +293,16 @@ fn with_local_services_the_http_options_are_acted_on() {
     );
 }
 
-/// `psinode` cannot be made to skip the proofs of received blocks or to
-/// hand its transactions to anybody: the code for either is compiled only
-/// with the feature `embedding`, which nothing in the node workspace turns
-/// on (this test is built as the node is, and fails if that changes).
+/// `psinode` cannot be made to hand its transactions to anybody, and what
+/// a program that links it may ask for is compiled only with the feature
+/// `embedding`, which nothing in the node workspace turns on (this test is
+/// built as the node is, and fails if that changes). It skips the proofs of
+/// received blocks in one case, which it is asked for by name: started
+/// with `--block-proofs none`, to take blocks without their proofs sections
+/// (doc/consensus/block-sections.md; the tests below).
 #[cfg(not(feature = "embedding"))]
 #[test]
-fn psinode_cannot_be_made_to_skip_proofs_or_hand_its_transactions_away() {
+fn psinode_hands_its_transactions_to_nobody_and_skips_proofs_only_when_asked_by_name() {
     // The feature is off in this build of the workspace, and belongs to no
     // default set.
     let manifest = include_str!("../Cargo.toml");
@@ -333,6 +336,57 @@ fn psinode_cannot_be_made_to_skip_proofs_or_hand_its_transactions_away() {
     for word in ["proof-verif", "skip-proof", "trust-producer", "light", "forward-to"] {
         assert!(!help.contains(word), "an option named like {word}");
     }
+    // The one option that is about proofs, and its two values.
+    assert_eq!(help.matches("--block-proofs").count(), 1);
+    assert!(!settings_source.contains("trust_producers_for_transaction_proofs"));
+}
+
+/// `--block-proofs`: `keep` unless `none` is given, and nothing else is a
+/// value.
+#[test]
+fn block_proofs_is_keep_unless_none_is_given() {
+    let scratch = Scratch::new("block-proofs");
+    let settings = |args: &[&str]| {
+        let (options, startup) = read(&scratch, args);
+        Settings::new(&options, &startup, None).unwrap()
+    };
+    assert!(!settings(&["db"]).without_proofs);
+    assert!(!settings(&["db", "--block-proofs", "keep"]).without_proofs);
+    assert!(settings(&["db", "--block-proofs", "none"]).without_proofs);
+    assert!(settings(&["db", "--block-proofs=none"]).without_proofs);
+    let env = Environment {
+        current_dir: scratch.0.clone(),
+        prefix: scratch.0.join("no-installation"),
+        passphrase: None,
+    };
+    let argv: Vec<String> = ["db", "--block-proofs", "some"].iter().map(|a| a.to_string()).collect();
+    assert!(!matches!(options::parse(&argv, &env), Outcome::Run(_)), "some is no value");
+}
+
+/// A node that may sign is not run without the proofs sections of blocks:
+/// refused before anything is opened, with a producer's name or with a
+/// key. A node that only follows is taken.
+#[test]
+fn a_node_that_may_sign_is_not_run_without_the_proofs_of_blocks() {
+    use psinode::run::{refuse_signing_without_proofs, WITHOUT_PROOFS_MAY_NOT_SIGN};
+    let scratch = Scratch::new("without-proofs");
+    let settings = |(options, startup): &(Box<options::Options>, Startup)| Settings::new(options, startup, None).unwrap();
+    let follower = read(&scratch, &["db", "--block-proofs", "none"]);
+    assert!(refuse_signing_without_proofs(&follower.0, &settings(&follower)).is_ok());
+    // With the proofs: anybody.
+    let producer = read(&scratch, &["db", "--producer", "prod"]);
+    assert!(refuse_signing_without_proofs(&producer.0, &settings(&producer)).is_ok());
+    // Without: not a node with a producer's name,
+    let producer = read(&scratch, &["db", "--producer", "prod", "--block-proofs", "none"]);
+    assert_eq!(
+        refuse_signing_without_proofs(&producer.0, &settings(&producer)),
+        Err(WITHOUT_PROOFS_MAY_NOT_SIGN.to_string())
+    );
+    // and `run` says so before it opens anything.
+    let run = psinode::run::run(&producer.0, &producer.1, &settings(&producer), &scratch.0.join("no-template"), Vec::new());
+    assert_eq!(run, Err(WITHOUT_PROOFS_MAY_NOT_SIGN.to_string()));
+    assert!(!scratch.0.join("db").join("state").exists(), "nothing was opened");
+    assert!(!scratch.0.join("db").join(psinode::run::UNVERIFIED_MARKER).exists(), "nor marked");
 }
 
 /// A database that was followed without verifying transaction proofs is
