@@ -167,6 +167,7 @@ impl Node {
         // A producer change record is passed through the light check
         // before the fork database writes it (`LIGHT-RECORDS.md`).
         chain.set_light_verify(crate::snapshot::light_verify);
+        chain.set_confirm_verify(crate::snapshot::verify_block_confirm);
         Node {
             chain,
             actions: VecDeque::new(),

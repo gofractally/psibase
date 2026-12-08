@@ -23,7 +23,7 @@
 //! fork database's private members.
 
 use super::*;
-use psibase::ProducerChangeRecord;
+use psibase::{ProducerChangeFinality, ProducerChangeRecord};
 
 /// How long a `BlockConfirm` that no producer change rests on is kept,
 /// unless the node is told otherwise (`confirm-retention`): 30 days.
@@ -38,6 +38,16 @@ const PRUNE_BATCH: usize = 64;
 /// producer change against the producers a [`LightHeaderState`] holds and
 /// returns the number of the block it proves irreversible.
 pub type LightVerifyFn = fn(&ForkDb, &LightHeaderState, &BlockInfo, &SignedBlock) -> Result<BlockNum>;
+
+/// `psinode::snapshot::verify_block_confirm`: verifies a `BlockConfirm` of
+/// the block of a state against the producers of that state (and, if a
+/// change is pending at that block, the producers that take over).
+pub type ConfirmVerifyFn = fn(&ForkDb, &BlockHeaderState, &[u8]) -> Result<()>;
+
+/// How far after the end of a producer change the block of the `finality`
+/// part of its record may be: the part holds every header in between. A
+/// node whose first confirm is further on leaves the part out.
+pub const MAX_FINALITY_DISTANCE: BlockNum = 256;
 
 /// One producer's signature in a [`BlockConfirmBytes`].
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
@@ -128,13 +138,35 @@ pub fn check_producer_change_shape(record: &ProducerChangeRecord) -> Result<()> 
         check(record.commitHeader == record.endHeader, "two headers of one block differ")?;
     }
     match record.proofKind {
-        ProducerChangeRecord::END_SIGNATURE => Ok(()),
+        ProducerChangeRecord::END_SIGNATURE => {}
         ProducerChangeRecord::BLOCK_CONFIRM => check(
             confirm_block_num(&record.proof) == Some(record.commit),
             "the BlockConfirm of a producer change is not of its commit block",
-        ),
-        _ => Err(Error::msg("unknown proof kind in a producer change record")),
+        )?,
+        _ => return Err(Error::msg("unknown proof kind in a producer change record")),
     }
+    if let Some(finality) = &record.finality {
+        check(
+            finality.blockNum >= record.end
+                && finality.blockNum - record.end <= MAX_FINALITY_DISTANCE
+                && finality.headers.len() == (finality.blockNum - record.end) as usize,
+            "the finality part of a producer change record does not hold the headers from its end to its block",
+        )?;
+        let mut previous = end;
+        for bytes in &finality.headers {
+            let next = read_light_header(bytes)?;
+            check(
+                next.header.blockNum == previous.header.blockNum + 1 && next.header.previous == previous.blockId,
+                "the headers of the finality part of a producer change record are not a chain from its end",
+            )?;
+            previous = next;
+        }
+        check(
+            confirm_block_num(&finality.confirm) == Some(finality.blockNum),
+            "the BlockConfirm of the finality part of a producer change record is not of its block",
+        )?;
+    }
+    Ok(())
 }
 
 /// What a light validator has derived from the headers it accepted, kept
@@ -158,6 +190,13 @@ impl ForkDb {
     /// database that a test runs without the consensus code).
     pub fn set_light_verify(&mut self, verify: LightVerifyFn) {
         self.light_verify = Some(verify);
+    }
+
+    /// The check a `BlockConfirm` is passed through before it becomes the
+    /// `finality` part of a producer change record. Without one no record
+    /// gets that part.
+    pub fn set_confirm_verify(&mut self, verify: ConfirmVerifyFn) {
+        self.confirm_verify = Some(verify);
     }
 
     /// `confirm-retention`: how long a `BlockConfirm` that no producer
@@ -218,14 +257,24 @@ impl ForkDb {
             // The chain's first block. (There is no block 1.)
             self.put_light_record(DbId::FirstBlock, num, &light_header_bytes(&state.info.header))?;
         }
+        let mut own_confirm = None;
         if state.producers.algorithm == ConsensusAlgorithm::Bft {
             if let Some(confirm) = self.get_block_data(&id)? {
                 // (The row of a block that ends a producer change can hold
                 // the confirm that block carried, of an earlier block.)
                 if confirm_block_num(&confirm) == Some(num) {
                     self.put_light_record(DbId::BlockConfirm, num, &confirm)?;
+                    own_confirm = Some(confirm);
                 }
             }
+        }
+        // A change that ended before this block and has no `finality`
+        // part yet gets it from this block's confirm. (Before the record
+        // of a change this block ends is written: this block is still
+        // under the producers the earlier change brought in.)
+        let mut earlier = Ok(());
+        if let Some(confirm) = &own_confirm {
+            earlier = self.record_finality(state, confirm);
         }
         if state.ends_joint_consensus() {
             let Some(verify) = self.light_verify else {
@@ -243,8 +292,127 @@ impl ForkDb {
                 kept.insert(record.commit);
             }
             self.producer_changes_recorded += 1;
+            // From the next block on the producers are this change's: no
+            // later confirm is by the set an earlier change brought in.
+            let waiting = self.awaiting_finality()?;
+            waiting.clear();
+            waiting.insert(record.end, record.start);
+            if let Some(confirm) = &own_confirm {
+                self.record_finality(state, confirm)?;
+            }
         }
-        Ok(())
+        earlier
+    }
+
+    /// The changes whose record has no `finality` part: end block ->
+    /// start block. Read once, then kept up to date.
+    fn awaiting_finality(&mut self) -> Result<&mut BTreeMap<BlockNum, BlockNum>> {
+        if self.awaiting_finality.is_none() {
+            let mut waiting = BTreeMap::new();
+            // Only the newest change can still get the part.
+            if let Some((_, value)) = self.light_records(DbId::ProducerChange)?.pop() {
+                let record: ProducerChangeRecord = psio::from_pssz(&value)
+                    .map_err(|e| Error::msg(format!("ProducerChangeRecord: {e}")))?;
+                if record.finality.is_none() {
+                    waiting.insert(record.end, record.start);
+                }
+            }
+            self.awaiting_finality = Some(waiting);
+        }
+        Ok(self.awaiting_finality.as_mut().expect("set above"))
+    }
+
+    /// `confirm` is the `BlockConfirm` the node holds of the irreversible
+    /// block of `state`: a producer change that ended at or before that
+    /// block and whose record has no `finality` part gets it, once. The
+    /// confirm is checked against the producers of `state` first; one that
+    /// fails leaves the record as it is.
+    fn record_finality(&mut self, state: &BlockHeaderState, confirm: &[u8]) -> Result<()> {
+        let num = state.block_num();
+        let due: Vec<(BlockNum, BlockNum)> = self
+            .awaiting_finality()?
+            .range(..=num)
+            .map(|(end, start)| (*end, *start))
+            .collect();
+        let mut result = Ok(());
+        for (end, start) in due {
+            // The first confirm at or after the end that passes the check.
+            self.awaiting_finality()?.remove(&end);
+            match self.with_finality(start, end, state, confirm) {
+                Ok(Some(record)) => {
+                    self.put_light_record(DbId::ProducerChange, start, &psio::to_pssz(&record))?;
+                    // Kept for good, as the confirm of `commit` is.
+                    self.put_light_record(DbId::BlockConfirm, num, confirm)?;
+                    if let Some(kept) = &mut self.change_commits {
+                        kept.insert(num);
+                    }
+                    self.producer_change_finalities_recorded += 1;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    // Not this confirm; a later one may do.
+                    self.awaiting_finality()?.insert(end, start);
+                    result = Err(e);
+                }
+            }
+        }
+        result
+    }
+
+    /// The record of the change `start..end` with its `finality` part made
+    /// of the confirm of the block of `state`. `None`: the record has the
+    /// part, the block is too far from the end, or the node does not have
+    /// the headers in between (it joined from a snapshot after the end).
+    fn with_finality(
+        &self,
+        start: BlockNum,
+        end: BlockNum,
+        state: &BlockHeaderState,
+        confirm: &[u8],
+    ) -> Result<Option<ProducerChangeRecord>> {
+        let num = state.block_num();
+        let Some(verify) = self.confirm_verify else {
+            return Ok(None);
+        };
+        let Some(bytes) = self.light_record(DbId::ProducerChange, start)? else {
+            return Ok(None);
+        };
+        let mut record: ProducerChangeRecord =
+            psio::from_pssz(&bytes).map_err(|e| Error::msg(format!("ProducerChangeRecord: {e}")))?;
+        if record.finality.is_some() || record.end != end || num < end || num - end > MAX_FINALITY_DISTANCE {
+            return Ok(None);
+        }
+        let mut headers = Vec::new();
+        for between in end + 1..=num {
+            if between == num {
+                headers.push(light_header_bytes(&state.info.header));
+            } else {
+                match self.get_block_by_num(between)? {
+                    Some(block) => headers.push(light_header_bytes(&block.block.block.header)),
+                    None => return Ok(None),
+                }
+            }
+        }
+        verify(self, state, confirm)?;
+        record.finality = Some(ProducerChangeFinality {
+            blockNum: num,
+            headers,
+            confirm: confirm.to_vec(),
+        });
+        // (That the headers are a chain from the end to this block.)
+        check_producer_change_shape(&record)?;
+        if let Some(last) = record.finality.as_ref().and_then(|f| f.headers.last()) {
+            check(
+                read_light_header(last)?.blockId == *state.block_id(),
+                "the headers after the end of a producer change do not lead to the confirmed block",
+            )?;
+        } else {
+            check(
+                read_light_header(&record.endHeader)?.blockId == *state.block_id(),
+                "the end of a producer change is not the confirmed block",
+            )?;
+        }
+        Ok(Some(record))
     }
 
     /// A `BlockConfirm` was stored for a block ([`ForkDb::set_block_data`]).
@@ -258,7 +426,15 @@ impl ForkDb {
         if self.get_block_id(num)? != *id {
             return Ok(());
         }
-        self.put_light_record(DbId::BlockConfirm, num, confirm)
+        self.put_light_record(DbId::BlockConfirm, num, confirm)?;
+        // (A block whose state the node has let go gives no `finality`
+        // part: there is nothing to check its confirm against.)
+        if let Some(state) = self.states.get(id).cloned() {
+            if state.producers.algorithm == ConsensusAlgorithm::Bft {
+                self.record_finality(&state, confirm)?;
+            }
+        }
+        Ok(())
     }
 
     /// The record of the producer change that `state`, an irreversible
@@ -372,6 +548,7 @@ impl ForkDb {
             endHeader: light_header_bytes(&state.info.header),
             proofKind: proof_kind,
             proof,
+            finality: None,
         };
         check_producer_change_shape(&record)?;
         Ok(record)
@@ -391,6 +568,7 @@ impl ForkDb {
             self.put_light_record(DbId::BlockConfirm, *num, confirm)?;
         }
         self.change_commits = None;
+        self.awaiting_finality = None;
         self.confirm_prune_from = 0;
         Ok(())
     }
@@ -420,6 +598,9 @@ impl ForkDb {
                 let record: ProducerChangeRecord = psio::from_pssz(&value)
                     .map_err(|e| Error::msg(format!("ProducerChangeRecord: {e}")))?;
                 kept.insert(record.commit);
+                if let Some(finality) = &record.finality {
+                    kept.insert(finality.blockNum);
+                }
             }
             self.change_commits = Some(kept);
         }

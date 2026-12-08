@@ -29,7 +29,9 @@ may read), `db.rs` (where the rows are), `rust/psibase/src/db.rs` and
 Built and tested at cargo level on branch `claude/rs-light-records` (Rust
 node only; no live two-chain run yet). **Fixed:** the three numbers 96, 97,
 98, the key encoding, the value bytes of each record as written below, the
-access rule. **May still change:** the C++ node has none of this; the
+access rule. The optional `finality` part of a `producerChange` record was added
+after the first draft: a record that has it has other offsets (see "The
+encoding changed"). **May still change:** the C++ node has none of this; the
 offline snapshot-file loader does not write the records; whether services
 that are not privileged get a way in through the `db` service.
 
@@ -190,6 +192,13 @@ ProducerChangeRecord {
     endHeader:    bytes   the same of block end
     proofKind:    u8      0 or 1
     proof:        bytes
+    finality:     optional ProducerChangeFinality    may be absent; see below
+}
+
+ProducerChangeFinality {
+    blockNum:     u32             the block the confirm is of, end or later
+    headers:      list of bytes   the headers of end + 1 ..= blockNum, each as above
+    confirm:      bytes           the BlockConfirm of block blockNum
 }
 ```
 
@@ -258,6 +267,82 @@ Worked example of the record, with stand-ins for the headers (`05 05 05`,
 cc cc cc cc                  proof (to the end of the record)
 ```
 
+**`finality`: optional, may be absent.** `start`, `commit`, `end` and the
+proof show that the change is irreversible (both sets committed a block
+that has `start` behind it). They do not show that block `end` itself is.
+`finality` does, on the nodes that have it: the first `BlockConfirm` the
+node held of a block at or after `end`.
+
+* `blockNum = end`, `headers` empty: `confirm` has `commits` by a quorum of
+  the outgoing set and `nextCommits` by a quorum of the new set, over
+  `id(end)`. Block `end` is the last block under both sets.
+* `blockNum > end`: `confirm` has `commits` by a quorum of the **new set
+  alone**, over the id of block `blockNum`. `headers` are the blocks
+  `end + 1` to `blockNum` in order; each names the id of the one before as
+  `previous`, the first names `id(end)`, the last is the confirmed block.
+  (If one of them carries `newConsensus`, a further change is pending at
+  `blockNum` and `confirm` also has `nextCommits`, by that further set.)
+* At most 256 headers. A node whose first confirm is further from `end`
+  leaves the part out.
+
+The part is **absent**:
+
+* until the node holds such a confirm (the record is written when `end`
+  is irreversible, and written again, once, with the part);
+* for good when the new set is CFT (there are no confirms after `end`,
+  and `end` itself is not committed by commit messages once the node has
+  switched: a later CFT block that names `end` or later as `commitNum`,
+  signed by a producer of the new set, is what shows it there, and that
+  is in `blockLog` and `blockProof`);
+* for good on a node that joined from a snapshot taken after `end` (it
+  has neither the confirm nor the headers after `end`);
+* for good if a further change ended before the node held a confirm.
+
+Which block it names differs between nodes: a producer that saw the
+commits of `end` has `end`; a node that only receives blocks has the block
+whose confirm the next block with a confirm carried. The confirm it holds
+is checked again against the producers of that block before it is written
+(`psinode::snapshot::verify_block_confirm`: the consensus's own rule), and
+the row `blockNum` of `blockConfirm` is then kept for good like the row
+`commit`.
+
+**The encoding changed with this part; read this if you parse the bytes.**
+A record without the part is byte for byte what it was. A record with the
+part has a fixed part of 33 bytes instead of 29: the first four bytes are
+`21 00 00 00`, one more offset (of `finality`) follows the offset of
+`proof`, and the four offsets of `startHeader`, `commitHeader`, `endHeader`
+and `proof` are each 4 more. `proof` no longer runs to the end of the
+record: it ends where `finality` starts. A reader that follows the pssz
+rules (fixed-part length first, then offsets) reads both. The example
+above with `finality {blockNum 9, headers [08 08, 09], confirm dd dd dd}`:
+
+```
+21 00 00 00                  the fixed part is 33 bytes long
+05 00 00 00                  start = 5
+06 00 00 00                  commit = 6
+07 00 00 00                  end = 7
+21 00 00 00                  startHeader: 33 bytes after the start of the fixed part
+24 00 00 00                  commitHeader: 36
+26 00 00 00                  endHeader: 38
+01                           proofKind = 1
+27 00 00 00                  proof: 39
+2b 00 00 00                  finality: 43
+05 05 05                     startHeader
+06 06                        commitHeader
+07                           endHeader
+cc cc cc cc                  proof (it ends where finality starts)
+-- ProducerChangeFinality
+0c 00 00 00                  its fixed part is 12 bytes long
+09 00 00 00                  blockNum = 9
+0c 00 00 00                  headers: 12 bytes after the start of its fixed part
+17 00 00 00                  confirm: 23
+08 00 00 00                  headers, entry 0: 8 bytes after the start of the list
+0a 00 00 00                  entry 1: 10
+08 08                        the header of block 8
+09                           the header of block 9
+dd dd dd                     confirm (to the end)
+```
+
 **How a record is made.** Never copied from another node.
 
 * On a node that executes the chain: when block `end` becomes irreversible.
@@ -278,6 +363,21 @@ changes a verify service's code or the proof wasm configuration announces
 (`update_auth_services`, `block_context.rs`). The record is of the last
 announcement: `start` is the later block. The earlier announcement has no
 record.
+
+Two things the node does with such a chain today, shown by tests and not
+changed here (they are the consensus code's, and the C++ node's):
+
+* A node that joins from a snapshot refuses the headers if it is sent
+  both announcements ("Already in joint consensus"). It joins if it is
+  sent the last one alone, which is what a sender sends for a change that
+  has ended (the consensus change row starts at the last announcement).
+* If the first announcement brought in a verify service, the header of
+  the second one, as a producer makes it, is refused by every node that
+  follows the chain ("Missing required code"): the producer lists in
+  `authCode` the code that is new against the *pending* consensus, and
+  `BlockHeaderState::next` wants the code that is new against the
+  *current* producers'. The same when the second announcement changes
+  only the proof wasm configuration.
 
 ## `firstBlock` (98)
 
@@ -358,8 +458,8 @@ Nothing here changes what a node accepts or computes for a block.
    and 98.
 3. Storage for the three databases outside the chain's state, written by
    native code only.
-4. `ProducerChangeRecord` (`nativeTables.hpp`), same members in the same
-   order.
+4. `ProducerChangeRecord` and `ProducerChangeFinality`
+   (`nativeTables.hpp`), same members in the same order.
 5. `ForkDb::commit`: for each block that becomes irreversible, write
    `firstBlock` (block 2), `blockConfirm` (if `getBlockData(id)` is a
    confirm whose `blockNum` is the block's), and, if the block ends joint
@@ -368,7 +468,13 @@ Nothing here changes what a node accepts or computes for a block.
    irreversible.
 6. `LightHeaderState::push` and `apply_snapshot`: make the records from the
    headers, check the first block against the chain id, write on apply.
-7. Pruning by `confirm-retention`.
+7. Pruning by `confirm-retention`, sparing the rows `commit` and
+   `finality.blockNum` of every record.
+8. The `finality` part: when a `blockConfirm` row is written for a block
+   at or after the `end` of the newest record that has none (and no
+   further change has ended), verify the confirm as
+   `verify_irreversible_signature` does and write the record again with
+   the part.
 
 ## Not built
 
@@ -389,6 +495,12 @@ Nothing here changes what a node accepts or computes for a block.
   `finality` keys) is stored and served as it is, but the Rust node's
   light check reads only `commits` / `nextCommits`, so a change proved
   only by an aggregate gets no record here.
+* **A `finality` part on every node.** See its section for where it is
+  absent. Giving it to a node that joins from a snapshot would take a
+  sender that also sends the headers after `end` and the confirm (a
+  change between nodes, not a consensus rule); a bound on how far after
+  `end` the first confirm is, or a confirm at all when the new set is
+  CFT, would take a consensus rule.
 * **A confirm of exactly `end` by both sets** as the proof of a BFT
   change. Producers do commit `end` with both sets when they commit it
   directly, but the rules do not require that it ever is (a later block
