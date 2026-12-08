@@ -3257,9 +3257,16 @@ impl ForkDb {
                 }
             }
             // The context is done with the block (it was taken from
-            // `block_context` above and goes with this call): the block
-            // is moved out of it, not copied.
-            let block = std::mem::take(&mut *bc.current.borrow_mut());
+            // `block_context` above and goes with this call): the block's
+            // body is moved out of it, not copied. Its header stays, for
+            // whoever still holds the context and asks what it built
+            // (`tests/replaced_change.rs` reads it after a block the fork
+            // database then refuses).
+            let block = {
+                let mut current = bc.current.borrow_mut();
+                let header_only = psibase::Block::header_only(current.header.clone());
+                std::mem::replace(&mut *current, header_only)
+            };
             let info = BlockInfo {
                 header: block.header.clone(),
                 blockId: id,

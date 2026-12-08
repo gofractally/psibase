@@ -482,10 +482,7 @@ impl ForkDb {
             })
         };
         let signed = |aux: Option<Vec<u8>>| SignedBlock {
-            block: Block {
-                header: state.info.header.clone(),
-                transactions: Vec::new(),
-            },
+            block: Block::header_only(state.info.header.clone()),
             signature: end_block.block.signature.clone(),
             auxConsensusData: aux,
         };
@@ -584,9 +581,8 @@ impl ForkDb {
         };
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
-        Ok(db
-            .kv_get::<Block, _>(DbId::BlockLog, &num)?
-            .map(|block| block.header.time.ticks()))
+        // The row is a stored block: its header is read, nothing inflated.
+        Ok(db.get_block_header(num)?.map(|header| header.time.ticks()))
     }
 
     /// The blocks a producer change record names as `commit`: their

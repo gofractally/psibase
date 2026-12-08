@@ -476,6 +476,9 @@ fn every_native_type_is_covered() {
     seen.push(43);
     // The leave message has a file of its own (`the_leave_message_is_as_the_vectors_say`).
     seen.push(46);
+    // The block parts message has its frames in `block-sections.json`
+    // (`block_sections.rs`: `frame`, `frameWithoutProofs`, `framePlain`).
+    seen.push(47);
     seen.sort();
     seen.dedup();
     assert_eq!(seen, NATIVE_MESSAGE_TYPES);
