@@ -37,13 +37,9 @@ The fifth label covers mistakes AI-written code tends to make. Its rules are sta
 - Runs locally through Rust/Candle or PyTorch. Review data does not leave the machine.
 - ZEV's context is limited to 1,024 tokens, so each input is a single review hunk plus its surrounding code, not a whole diff.
 
-## Severity
-
-Severity per category is derived from how often reviewers' comments in that category led to a code change before merge. Categories the team usually acts on rank higher than ones it usually ignores.
-
 ## Output
 
-A ranked list of findings, one row per finding, each with its category and a confidence score. Nothing is posted to GitHub automatically.
+A list of findings, one row per finding, ranked by confidence score. Each row is tagged with its category (code style, logic issues, test issues, comment style, or AI common mistakes) shown alongside its confidence score. There is no separate severity measure. Nothing is posted to GitHub automatically.
 
 Confidence thresholds and calibration are left to the implementer's judgment. They are set after an initial sweep catalogs roughly 30 to 50 review comments and a human verifier checks the category tags on that seed set.
 
