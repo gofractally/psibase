@@ -94,7 +94,26 @@ fn cases() -> Vec<(&'static str, Parts)> {
                 ),
             ],
         ),
+        (
+            // The block that boots a chain: block 2, with no block before
+            // it. Its transactions have no claims, so no proofs, and its
+            // sections are sections like any other's.
+            FIRST,
+            vec![
+                (transaction(5, 0), vec![], vec![]),
+                (transaction(6, 0), vec![], vec![]),
+            ],
+        ),
     ]
+}
+
+const FIRST: &str = "the first block";
+
+/// What a producer signs for a block: four bytes and the block's id.
+fn signed_bytes(id: &[u8; 32]) -> Vec<u8> {
+    let mut bytes = vec![0x00, 0xce, 0xa8, 0x42];
+    bytes.extend_from_slice(id);
+    bytes
 }
 
 // The definition, written out (block-sections.md, section 2).
@@ -126,19 +145,22 @@ fn both(execution: &[u8; 32], proof: &[u8; 32]) -> [u8; 32] {
     sha256(&bytes)
 }
 
-fn block_of(parts: &Parts) -> SignedBlock {
+fn block_of(name: &str, parts: &Parts) -> SignedBlock {
     let (trx, proof) = preimages(parts);
+    let first = name == FIRST;
     let header = BlockHeader {
-        previous: {
+        previous: if first {
+            [0; 32]
+        } else {
             let mut id = sha256(b"psibase block sections vector");
             id[..4].copy_from_slice(&4u32.to_be_bytes());
             id
         },
-        blockNum: 5,
+        blockNum: if first { 2 } else { 5 },
         time: BlockTime::from_ticks(1_800_000_000_000_000),
         producer: account("prod"),
-        term: 3,
-        commitNum: 4,
+        term: if first { 0 } else { 3 },
+        commitNum: if first { 0 } else { 4 },
         consensusState: sha256(b"psibase block sections vector consensus"),
         trxHash: both(&sha256(&trx), &sha256(&proof)),
         eventMerkleRoot: [0; 32],
@@ -169,7 +191,7 @@ fn made() -> Value {
     let blocks: Vec<Value> = cases()
         .into_iter()
         .map(|(name, parts)| {
-            let signed = block_of(&parts);
+            let signed = block_of(name, &parts);
             let (trx, proof) = preimages(&parts);
             let stripped = SignedBlock {
                 block: signed.block.clone().without_proofs(),
@@ -198,6 +220,7 @@ fn made() -> Value {
                 "consensusState": hex(&header.consensusState),
                 "header": hex(&psio::to_pssz(header)),
                 "blockId": hex(&block_id(header)),
+                "signedBytes": hex(&signed_bytes(&block_id(header))),
                 "signature": hex(&signed.signature),
                 "block": hex(&psio::to_pssz(&signed.block)),
                 "blockWithoutProofs": hex(&psio::to_pssz(&stripped.block)),
@@ -218,7 +241,7 @@ fn made() -> Value {
             })
         })
         .collect();
-    json!({ "blocks": blocks, "init": init })
+    json!({ "blocks": blocks, "init": init, "initBefore": "010400000000" })
 }
 
 #[test]
@@ -239,7 +262,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
         .iter()
         .map(|b| b["transactions"].as_array().unwrap().len())
         .collect();
-    assert_eq!(counts, [0, 1, 3]);
+    assert_eq!(counts, [0, 1, 3, 2]);
 
     for case in blocks {
         let name = text(&case["name"]);
@@ -282,6 +305,13 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
         assert_eq!(hex(&psio::to_pssz(&header)), text(&case["header"]), "{name}");
         let id = block_id(&header);
         assert_eq!(hex(&id), text(&case["blockId"]), "{name}");
+        // What the producer signs is the id, and the id is of the header:
+        // nothing of the body is in either but through `trxHash`.
+        assert_eq!(hex(&signed_bytes(&id)), text(&case["signedBytes"]), "{name}");
+        assert_eq!(psibase::BlockSignatureInfo::new(&id).as_ref(), &signed_bytes(&id)[..], "{name}");
+        if name == FIRST {
+            assert_eq!((header.blockNum, header.previous), (2, [0; 32]));
+        }
 
         // The block in both forms: decoded, encoded back, and built.
         let full: SignedBlock = psio::from_pssz(&bytes(&case["signedBlock"])).unwrap();
@@ -383,9 +413,11 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
         assert_eq!(message.to_log_string(), text(&case["log"]));
         assert_eq!(psinode_net::decode_native(&bytes(&case["frame"])), Ok(Some(message)));
     }
-    // The message of protocol version 0 (the type byte and four bytes) is
-    // not one of this protocol: it does not decode.
-    assert!(psinode_net::decode_native(&[1, 0, 0, 0, 0]).is_err());
+    // The message as it was before (version 0, without `proofs`) is not
+    // one of this protocol: it does not decode.
+    let before = bytes(&file["initBefore"]);
+    assert_eq!(before, [1, 4, 0, 0, 0, 0]);
+    assert!(psinode_net::decode_native(&before).is_err());
 
     // The file is what this test would write.
     assert_eq!(file, made(), "run with PSIBASE_WRITE_BLOCK_SECTIONS_VECTORS=1");
