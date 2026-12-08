@@ -101,6 +101,67 @@ namespace psibase::net
    };
    PSIO_REFLECT(BlockMessage, block)
 
+   // A block in the parts its first node deflated
+   // (doc/consensus/block-sections.md, section 12). Nothing of it is
+   // signed: ids, hashes and signatures are over the block's own bytes.
+   struct BlockPartsMessage
+   {
+      static constexpr unsigned type = 47;
+      // The Block in the stored block form (section 11)
+      std::vector<char> block;
+      // SignedBlock.signature
+      std::vector<char> signature;
+      // SignedBlock.auxConsensusData
+      std::optional<std::vector<char>> auxConsensusData;
+      std::string                      to_string() const
+      {
+         std::string result = "block parts:";
+         try
+         {
+            BlockInfo info{storedHeader(block)};
+            result += " num=" + std::to_string(info.header.blockNum) +
+                      " id=" + loggers::to_string(info.blockId);
+         }
+         catch (...)
+         {
+         }
+         result += " bytes=" + std::to_string(block.size());
+         if (auxConsensusData)
+            result += " auxConsensusData";
+         return result;
+      }
+   };
+   PSIO_REFLECT(BlockPartsMessage, block, signature, auxConsensusData)
+
+   // The most the parts of a block may say they are when inflated: the
+   // most a frame may be, so the most a BlockMessage could have carried
+   // (W5)
+   inline constexpr std::size_t maxBlockPartsInflated = 16 * 1024 * 1024;
+
+   /// The block of a BlockPartsMessage, by W5's steps 1 to 3. Step 4 is
+   /// the block's own arrival.
+   inline SignedBlock blockOfParts(const BlockPartsMessage& msg,
+                                   std::size_t              limit = maxBlockPartsInflated)
+   {
+      SignedBlock result;
+      try
+      {
+         result.block = fromStoredWithin(msg.block, limit);
+      }
+      catch (std::exception& e)
+      {
+         std::string_view why{e.what()};
+         if (why.starts_with(notAStoredBlock))
+            why.remove_prefix(notAStoredBlock.size());
+         else
+            why = ": it is not read";
+         throw std::runtime_error("block parts are not a block" + std::string(why));
+      }
+      result.signature        = msg.signature;
+      result.auxConsensusData = msg.auxConsensusData;
+      return result;
+   }
+
    struct StateChecksumMessage
    {
       static const unsigned    type = 42;
@@ -286,6 +347,11 @@ namespace psibase::net
          peer_id id;
          bool    closed  = false;
          bool    sending = false;
+         // What the peer's InitMessage said
+         // (doc/consensus/block-sections.md, sections 4 and 12). Until
+         // it has: blocks whole, as BlockMessage.
+         bool hasProofs  = true;
+         bool wantsParts = false;
 
          ConnectionState state;
       };
@@ -701,6 +767,7 @@ namespace psibase::net
 
       using message_type = std::variant<HelloRequest,
                                         BlockMessage,
+                                        BlockPartsMessage,
                                         StateChecksumMessage,
                                         BlockHeaderMessage,
                                         SnapshotPartMessage,
@@ -2013,9 +2080,32 @@ namespace psibase::net
             auto next_block_id = chain().get_block_id(state.last_sent.num() + 1);
             assert(next_block_id != Checksum256());
             state.last_sent = {next_block_id, state.last_sent.num() + 1};
-            auto next_block = chain().get(next_block_id);
-
-            network().async_send(peer.id, BlockMessage{*next_block}, send_handler(peer));
+            // W2: what is sent is what the peer asked. This node has the
+            // proofs sections, so every peer is sent blocks.
+            if (peer.wantsParts)
+            {
+               auto              next_block = chain().get(next_block_id);
+               auto              row        = chain().getStored(next_block_id);
+               BlockPartsMessage msg;
+               // To a peer without the proofs sections the proofs part
+               // is 00 and the other parts are the same bytes
+               msg.block     = peer.hasProofs ? *row : storedWithoutProofs(*row);
+               msg.signature = (*next_block)->signature().unpack();
+               msg.auxConsensusData = (*next_block)->auxConsensusData().unpack();
+               network().async_send(peer.id, msg, send_handler(peer));
+            }
+            else if (peer.hasProofs)
+            {
+               auto next_block = chain().get(next_block_id);
+               network().async_send(peer.id, BlockMessage{*next_block}, send_handler(peer));
+            }
+            else
+            {
+               auto next_block = chain().get(next_block_id);
+               auto block      = (*next_block)->unpack();
+               block.block.proofs.reset();
+               network().async_send(peer.id, BlockMessage{block}, send_handler(peer));
+            }
             peer.sending = true;
             consensus().post_send_block(peer.id, state.last_sent.id());
          }
@@ -2092,9 +2182,38 @@ namespace psibase::net
          consensus().post_send_block(peer.id, xid.id());
       }
 
+      void set_block_form(peer_id peer, bool proofs, bool compressed)
+      {
+         auto& connection      = get_connection(peer);
+         connection.hasProofs  = proofs;
+         connection.wantsParts = compressed;
+      }
+
+      void recv(peer_id origin, const BlockPartsMessage& request)
+      {
+         if constexpr (requires { network().asks_compressed(); })
+         {
+            if (!network().asks_compressed())
+               throw std::runtime_error("block parts were not asked for");
+         }
+         // W5, 1 to 3: nothing of the parts is believed
+         SignedBlock block = blockOfParts(request);
+         // W6: of a block this node has, the parts are dropped. W4:
+         // otherwise they are kept as they came.
+         recv_block(origin, psio::shared_pssz<SignedBlock>{block},
+                    std::make_shared<const std::vector<char>>(request.block));
+      }
+
       void recv(peer_id origin, const BlockMessage& request)
       {
-         if (auto [state, inserted] = chain().insert(request.block); inserted)
+         recv_block(origin, request.block, nullptr);
+      }
+
+      void recv_block(peer_id                                   origin,
+                      const psio::shared_pssz<SignedBlock>&     block,
+                      std::shared_ptr<const std::vector<char>>  row)
+      {
+         if (auto [state, inserted] = chain().insert(block, std::move(row)); inserted)
          {
             try
             {
@@ -2114,9 +2233,9 @@ namespace psibase::net
             // The same block, with a proof of irreversibility that the
             // copy held here lacks (gofractally/psibase#2469)
             const bool proof =
-                request.block->auxConsensusData() && chain().lacksProof(state->blockId());
+                block->auxConsensusData() && chain().lacksProof(state->blockId());
             if (proof)
-               consensus().on_block_proof(state, request.block);
+               consensus().on_block_proof(state, block);
             auto& connection = get_connection(origin);
             update_last_received(connection, state->xid());
             if (proof)
