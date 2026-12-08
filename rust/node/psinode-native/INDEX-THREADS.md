@@ -301,16 +301,16 @@ index_threads -- --ignored --nocapture` (`measure_the_join`): 40 blocks of
 | On index threads, 4 requests (three threads; one request in four fails) | 13,026 | 31,440 us | 74,538 us | 55,208 us |
 
 - An index event costs about 10 us here: as much as the transaction that
-  made it. Nearly all of it is making a new instance of the service for the
-  event.
+  made it. Where the time goes was not measured; a new instance of the
+  service for every event is the likely part.
 - So the index threads cannot keep up with the chain thread in this test,
   and most of the work is still left at the join: with one request a
   transaction the chain thread waits 2.3 ms a block of 500 instead of
   5.0 ms. The gain is the work done while transactions ran, no more.
 - The test's 4 requests go 2 to thread 1, 1 to thread 2, 1 to thread 3, so
   the join waits for thread 1.
-- A block without index requests and without history events: the join is
-  four loads of an atomic and no wait.
+- A block without index requests and without history events: no thread
+  was given the block, so the join waits for nothing. Not measured apart.
 
 **A live node.** `../psinode/live/index_threads_live.py`. The transfer load
 could **not** be run: the services of the only C++ build I was allowed to
