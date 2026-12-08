@@ -72,13 +72,29 @@ another byte follows, in its shortest form (unsigned LEB128).
 | Remove | `03`, key length, key |
 | Part | `04`, key length, key, value length, runs (section 3) |
 
-1. **Covered databases:** `service` (0) and `native` (2). Not `writeOnly`
-   (the history index is each node's own), not the block log and its
-   proofs, not the node-local databases. (The design also covers the state
-   of index threads; no node has an index thread whose state is part of
-   consensus.)
-2. Databases are in ascending order of their numbers. A database with no
-   row in the delta has no database record.
+1. **The database's number** is the delta's own, not the number
+   services use for a database:
+
+   | Number | Database | In the Rust node |
+   |---|---|---|
+   | 0 | `native` state | `DbId::Native` |
+   | 1 | `service` state | `DbId::Service` |
+   | 2 | `events0` | `DbId::WriteOnly` |
+   | 3, 4, 5 | `events1`, `events2`, `events3` | no such database yet |
+
+   One function each way holds this
+   (`state_delta.rs`: `number_of`, `database_of`, `is_defined`). A
+   reader refuses a delta with any other number.
+2. Databases are in ascending order of these numbers, so `native` comes
+   before `service`. A database with no row in the delta has no database
+   record.
+2a. **What a block's delta holds today:** the writes to `native` and
+   `service` only. No index database is in a block's delta yet
+   (`events0` in this node is the history index, each node's own). A
+   delta that holds an events database is read and merged like any
+   other; a node that applies it (section 5, section 12) refuses it:
+   `state delta: database N (eventsM) is in the delta and this node
+   cannot apply an events database yet`.
 3. The rows of a database are in ascending order of their keys, compared
    as unsigned bytes; a shorter key that is the beginning of a longer one
    comes first. One record a key.
@@ -363,7 +379,7 @@ refused merge has no output.
 
 1. **Inputs.** Each input is a delta as section 2 defines one; an input
    that is not refuses the merge: another magic or version, a range that
-   ends before it begins, a database whose number is not 0 or 2,
+   ends before it begins, a database whose number is greater than 5,
    databases or keys out of order, a database record with no row record
    after it (before the next database record or the end), a row before
    any database record, a length not in its shortest form, runs that are
@@ -624,6 +640,10 @@ a head whose delta it cannot name if no block follows.
 | `psinode-rs-delta-bench --mode set` | Not a test: the time to join from a set and the tail |
 
 ## 13. Measured: merging and joining from a set
+
+(Measured before the databases were renumbered in section 2. The
+renumbering moves the `native` rows of a delta before its `service`
+rows and changes no size.)
 
 The bench chain of section 9 (blocks 2 to 335, 111.3 MB of block deltas),
 release build, one thread, store sync `none`, on a machine under heavy

@@ -425,13 +425,15 @@ fn make(shared: &crate::db::SharedDatabase, job: Job) -> Result<Option<(Made, Ve
         crate::db::read_write_log(&segment, |database, key, value| {
             writes += 1;
             written_bytes += (key.len() + value.map_or(0, <[u8]>::len)) as u64;
-            let database = database as u32;
+            // The rows are kept, and so written, by the database's number
+            // in the delta (`state_delta::number_of`): native before service.
+            let db = DbId::from_u32(database as u32).expect("a database the log's writer knows");
+            let database = state_delta::number_of(db).expect("the log holds writes to covered databases only");
             // A row written again: its last record stands.
             if let Some(row) = rows.get_mut(&(database, key.to_vec())) {
                 row.after = value.map(<[u8]>::to_vec);
                 return;
             }
-            let db = DbId::from_u32(database).expect("a database the log's writer knows");
             match before.kv_get_raw(db, key) {
                 Ok(value_before) => {
                     rows.insert((database, key.to_vec()), Row { before: value_before, after: value.map(<[u8]>::to_vec) });
@@ -478,10 +480,18 @@ pub fn apply(database: &Database, bytes: &[u8]) -> Result<Applied> {
     let malformed = |e: state_delta::Malformed| Error::msg(e.to_string());
     let mut reader = Reader::new(bytes).map_err(malformed)?;
     let mut applied = Applied { first_block: reader.first_block, last_block: reader.last_block, records: [0; 3] };
+    // The reader has refused every number the form does not define. Of
+    // those it defines this node applies native and service: an events
+    // database (2 to 5) is refused here, since `events0` in this node is
+    // the history index, each node's own, and it has no `events1` to
+    // `events3`.
     let covered = |database: u32| {
-        DbId::from_u32(database)
-            .filter(|db| state_delta::is_covered(*db))
-            .ok_or_else(|| Error::msg(format!("state delta: database {database} is not a covered database")))
+        state_delta::database_of(database).filter(|db| state_delta::is_covered(*db)).ok_or_else(|| {
+            Error::msg(format!(
+                "state delta: database {database} (events{}) is in the delta and this node cannot apply an events database yet",
+                database.saturating_sub(state_delta::EVENTS0)
+            ))
+        })
     };
     while let Some(record) = reader.next().map_err(malformed)? {
         match record {

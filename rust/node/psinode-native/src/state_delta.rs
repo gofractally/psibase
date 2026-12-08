@@ -38,23 +38,61 @@ pub const TAG_PART: u8 = 4;
 /// record are a function of the two values.
 pub const PART_GAP: usize = 2;
 
-/// The covered databases, in the order of their numbers: `service` (0) and
-/// `native` (2). (The state of index threads is covered by the design; the
-/// node has no index thread whose state is part of consensus. The history
-/// index, `writeOnly`, is each node's own.)
-pub const COVERED: [DbId; 2] = [DbId::Service, DbId::Native];
+/// The number of a database in a delta. The one place the node's
+/// databases and the canonical form meet:
+///
+/// | Number | Database | `DbId` |
+/// |---|---|---|
+/// | 0 | `native` state | `Native` |
+/// | 1 | `service` state | `Service` |
+/// | 2 | `events0` | `WriteOnly` |
+/// | 3, 4, 5 | `events1`, `events2`, `events3` | none: this node has no such database |
+///
+/// The database records of a delta are in ascending order of these
+/// numbers: `native` comes before `service`.
+pub const NATIVE: u32 = 0;
+pub const SERVICE: u32 = 1;
+pub const EVENTS0: u32 = 2;
+/// The last number a reader accepts (`events3`).
+pub const LAST_DATABASE: u32 = 5;
 
+/// The canonical number of a database of the node. `None`: it is in no delta.
+pub fn number_of(db: DbId) -> Option<u32> {
+    match db {
+        DbId::Native => Some(NATIVE),
+        DbId::Service => Some(SERVICE),
+        DbId::WriteOnly => Some(EVENTS0),
+        _ => None,
+    }
+}
+
+/// The node's database of a canonical number. `None`: the form defines
+/// the number and this node has no such database (`events1` to
+/// `events3`), or the form does not define it ([`is_defined`]).
+pub fn database_of(number: u32) -> Option<DbId> {
+    match number {
+        NATIVE => Some(DbId::Native),
+        SERVICE => Some(DbId::Service),
+        EVENTS0 => Some(DbId::WriteOnly),
+        _ => None,
+    }
+}
+
+/// Whether the form defines this number: 0 to 5. A reader refuses a
+/// delta with any other.
+pub fn is_defined(number: u32) -> bool {
+    number <= LAST_DATABASE
+}
+
+/// The databases whose writes a block's delta holds in this node:
+/// `native` and `service`. (No index database is in a block's delta yet:
+/// `events0` here is the history index, each node's own.)
 pub fn is_covered(db: DbId) -> bool {
     matches!(db, DbId::Service | DbId::Native)
 }
 
-/// Whether `database` is the number of a covered database.
-pub fn is_covered_number(database: u32) -> bool {
-    database == DbId::Service as u32 || database == DbId::Native as u32
-}
-
 pub(crate) const NO_ROW: &str = "a database record with no row after it";
-pub(crate) const NOT_COVERED: &str = "a database that is not a covered database";
+pub(crate) const NOT_COVERED: &str = "a database number this version does not define";
 
 /// A length: an unsigned integer, seven bits a byte, the low bits first,
 /// the high bit of a byte set when another follows, in its shortest form.
@@ -407,7 +445,7 @@ impl<'a> Reader<'a> {
                     if self.no_row {
                         return Err(Malformed(NO_ROW));
                     }
-                    if !is_covered_number(database) {
+                    if !is_defined(database) {
                         return Err(Malformed(NOT_COVERED));
                     }
                     if self.database.is_some_and(|d| d >= database) {
@@ -663,7 +701,13 @@ mod tests {
         assert!(read_all(&with(&[1, 0, 0, 0, 0, 9, 0])).is_err(), "an unknown record");
         assert!(read_all(&with(&[1, 0, 0, 0, 0, 0])).is_err(), "a database record with no row");
         assert!(read_all(&with(&[1, 0, 0, 0, 0, 1, 2, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "a database record with no row");
-        assert!(read_all(&with(&[1, 1, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "a database that is not covered");
+        assert!(read_all(&with(&[1, 6, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "a database number that is not defined");
+        assert_eq!(read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'a', 0, 1, 1, 0, 0, 0, 2, 1, b'a', 0, 1, 5, 0, 0, 0, 3, 1, b'a', 0])), Ok(3));
+        assert_eq!((number_of(DbId::Native), number_of(DbId::Service), number_of(DbId::WriteOnly), number_of(DbId::BlockLog)), (Some(0), Some(1), Some(2), None));
+        for n in 0..8 {
+            assert_eq!(is_defined(n), n <= 5);
+            assert_eq!(database_of(n).and_then(number_of), (n <= 2).then_some(n));
+        }
         assert_eq!(read_all(&with(&[1, 2, 0, 0, 0, 2, 1, b'a', 0, 0])), Ok(1));
         let mut other = with(&[0]);
         other[4] = 2;
@@ -757,27 +801,27 @@ mod tests {
         big_after[2999] ^= 0x80;
         let cases: Vec<(&str, u32, Vec<Row>)> = vec![
             ("empty", 2, vec![]),
-            ("put: a row that was not there", 3, vec![row(0, b"key", None, Some(b"value"))]),
-            ("remove: a row that was there", 4, vec![row(0, b"key", Some(b"value"), None)]),
-            ("remove: a row made and removed in the block", 5, vec![row(0, b"key", None, None)]),
-            ("part: one byte of sixteen", 6, vec![row(0, b"balance", Some(&balance_before), Some(&balance_after))]),
-            ("part: a row written with the value it had", 7, vec![row(2, b"same", Some(&balance_before), Some(&balance_before))]),
-            ("put: every byte changed, the part would be longer", 8, vec![row(0, b"k", Some(&[1, 2, 3, 4]), Some(&[0xfe, 0xfd, 0xfc, 0xfb]))]),
-            ("put: the part would be as long as the put", 9, vec![row(0, b"k", Some(&[1, 2]), Some(&[1, 2]))]),
-            ("put: the length changed", 10, vec![row(0, b"k", Some(&[0; 20]), Some(&[0; 21]))]),
-            ("put: an empty value over an empty value", 11, vec![row(0, b"k", Some(&[]), Some(&[]))]),
-            ("part: gaps of two and of three zero bytes, counts of two bytes", 12, vec![row(0, b"big", Some(&big_before), Some(&big_after))]),
+            ("put: a row that was not there", 3, vec![row(SERVICE, b"key", None, Some(b"value"))]),
+            ("remove: a row that was there", 4, vec![row(SERVICE, b"key", Some(b"value"), None)]),
+            ("remove: a row made and removed in the block", 5, vec![row(SERVICE, b"key", None, None)]),
+            ("part: one byte of sixteen", 6, vec![row(SERVICE, b"balance", Some(&balance_before), Some(&balance_after))]),
+            ("part: a row written with the value it had", 7, vec![row(NATIVE, b"same", Some(&balance_before), Some(&balance_before))]),
+            ("put: every byte changed, the part would be longer", 8, vec![row(SERVICE, b"k", Some(&[1, 2, 3, 4]), Some(&[0xfe, 0xfd, 0xfc, 0xfb]))]),
+            ("put: the part would be as long as the put", 9, vec![row(SERVICE, b"k", Some(&[1, 2]), Some(&[1, 2]))]),
+            ("put: the length changed", 10, vec![row(SERVICE, b"k", Some(&[0; 20]), Some(&[0; 21]))]),
+            ("put: an empty value over an empty value", 11, vec![row(SERVICE, b"k", Some(&[]), Some(&[]))]),
+            ("part: gaps of two and of three zero bytes, counts of two bytes", 12, vec![row(SERVICE, b"big", Some(&big_before), Some(&big_after))]),
             (
-                "order: two databases, keys as unsigned bytes, the empty key first",
+                "order: native (0) before service (1), keys as unsigned bytes, the empty key first",
                 13,
                 vec![
-                    row(0, b"", None, Some(b"empty key")),
-                    row(0, &[0], None, Some(b"zero")),
-                    row(0, &[0, 0], Some(b"x"), None),
-                    row(0, &[0x7f], None, Some(b"")),
-                    row(0, &[0x80], Some(&balance_before), Some(&balance_after)),
-                    row(0, &[0xff, 0xff], None, Some(b"last")),
-                    row(2, &[0x01], None, Some(b"native")),
+                    row(NATIVE, &[0x01], None, Some(b"native")),
+                    row(SERVICE, b"", None, Some(b"empty key")),
+                    row(SERVICE, &[0], None, Some(b"zero")),
+                    row(SERVICE, &[0, 0], Some(b"x"), None),
+                    row(SERVICE, &[0x7f], None, Some(b"")),
+                    row(SERVICE, &[0x80], Some(&balance_before), Some(&balance_after)),
+                    row(SERVICE, &[0xff, 0xff], None, Some(b"last")),
                 ],
             ),
         ];
@@ -786,7 +830,7 @@ mod tests {
         out.push_str("  \"definition\": \"doc/consensus/state-deltas.md\",\n");
         out.push_str(&format!("  \"magic\": \"{}\",\n", hex(&MAGIC)));
         out.push_str(&format!("  \"version\": {VERSION},\n"));
-        out.push_str("  \"note\": \"bytes are lower-case hex; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta\",\n");
+        out.push_str("  \"note\": \"bytes are lower-case hex; database is the number in the delta: 0 native, 1 service, 2 to 5 events0 to events3; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta\",\n");
         out.push_str("  \"vectors\": [\n");
         let opt = |v: &Option<Vec<u8>>| v.as_ref().map_or("null".to_string(), |v| format!("\"{}\"", hex(v)));
         for (i, (name, block, rows)) in cases.iter().enumerate() {
