@@ -9,7 +9,6 @@ fn start_session(user: &str, app: &str, token: &str) {
     HostAccounts::set_current_user(user, app);
 }
 
-/// Logs `user` into `app` with its cached query token; never mints.
 pub(crate) fn resume(user: &str, app: &str) -> Result<(), Error> {
     let Some(token) = HostAuth::get_active_query_token(app, user) else {
         return Err(SessionExpired(user).into());
@@ -26,9 +25,6 @@ pub(crate) fn login(user: &str, app: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Clears the current user and the session cookie for `app`. The cached
-/// token and the connection stay, so a later direct login resumes without
-/// a prompt until the token expires.
 pub(crate) fn logout(app: &str) {
     if HostAccounts::get_current_user(app).is_some() {
         HostAuth::clear_cookie(app);
