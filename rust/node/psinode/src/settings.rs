@@ -50,8 +50,9 @@ pub const IMPLEMENTED: [&str; 20] = [
 ];
 
 /// The options of `psinode-rs` only (`options::rust_only_options`).
-const RUST_ONLY: [&str; 8] = [
+const RUST_ONLY: [&str; 9] = [
     "artifacts",
+    "block-compression",
     "block-log-compression",
     "block-proofs",
     "dump-dbs",
@@ -105,6 +106,8 @@ pub struct Settings {
     pub without_proofs: bool,
     /// `block-log-compression = off`
     pub block_log_plain: bool,
+    /// `block-compression = off`
+    pub blocks_uncompressed: bool,
     /// T23: `producer` (a name that is no account name is no producer, as
     /// in the C++: the null account)
     pub producer: psibase::AccountNumber,
@@ -306,6 +309,7 @@ impl Settings {
             stop_at_block: options.rust.stop_at_block,
             without_proofs: options.rust.without_proofs,
             block_log_plain: options.rust.block_log_plain,
+            blocks_uncompressed: options.rust.blocks_uncompressed,
             producer: startup.config.host.producer,
             proof_timeout_ms: options.proof_timeout_ms,
             confirm_retention: (options.rust.confirm_retention != 0)

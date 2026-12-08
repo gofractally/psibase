@@ -12,7 +12,7 @@ macro_rules! counters {
 counters!(
     WRITTEN, WRITE_NANOS, WRITE_LONGEST, WRITTEN_BYTES, WORKER_ROWS, WORKER_NANOS, WORKER_LONGEST, REPLACED,
     REPLACED_BEFORE, REPLACED_AFTER, REPLACE_NANOS, LAG_SUM, LAG_MAX, NOT_SHRUNK, DROPPED_FORK, DROPPED_FULL,
-    DROPPED_SHUTDOWN, REQUEUED
+    DROPPED_SHUTDOWN, REQUEUED, KEPT, KEPT_BYTES, KEPT_NANOS
 );
 
 #[derive(Debug, Clone, Copy)]
@@ -30,6 +30,14 @@ pub(crate) fn written(elapsed: Duration, bytes: usize) {
     WRITE_NANOS.fetch_add(nanos, Relaxed);
     WRITE_LONGEST.fetch_max(nanos, Relaxed);
     WRITTEN_BYTES.fetch_add(bytes as u64, Relaxed);
+}
+
+/// The block thread wrote a block's row once, in the form it came in from
+/// a peer or the worker had made for a peer already.
+pub(crate) fn written_as_kept(elapsed: Duration, bytes: usize) {
+    KEPT.fetch_add(1, Relaxed);
+    KEPT_NANOS.fetch_add(elapsed.as_nanos() as u64, Relaxed);
+    KEPT_BYTES.fetch_add(bytes as u64, Relaxed);
 }
 
 pub(crate) fn worker(elapsed: Duration) {
@@ -70,7 +78,7 @@ pub(crate) fn dropped(why: Dropped) {
 pub fn summary() -> Option<String> {
     let get = |c: &AtomicU64| c.load(Relaxed);
     let written = get(&WRITTEN);
-    if written == 0 && get(&REQUEUED) == 0 {
+    if written == 0 && get(&REQUEUED) == 0 && get(&KEPT) == 0 {
         return None;
     }
     let per = |nanos: u64, n: u64| nanos as f64 / 1e3 / n.max(1) as f64;
@@ -78,11 +86,13 @@ pub fn summary() -> Option<String> {
         "Block log: {} rows written as they are ({} bytes) in {:.1} us a block on the block thread (the longest {} us); \
          the worker compressed {} in {:.1} us a block (the longest {} us); \
          {} replaced ({} bytes to {}, {:.1} us a block on the block thread, {:.1} blocks later on average, at most {}); \
-         {} left because nothing shrinks; dropped: {} for a fork or a missing row, {} for a full queue, {} at the stop; {} looked at again at the start",
+         {} left because nothing shrinks; dropped: {} for a fork or a missing row, {} for a full queue, {} at the stop; {} looked at again at the start; \
+         {} rows written once as they came or were sent ({} bytes, {:.1} us a block)",
         written, get(&WRITTEN_BYTES), per(get(&WRITE_NANOS), written), get(&WRITE_LONGEST) / 1000,
         get(&WORKER_ROWS), per(get(&WORKER_NANOS), get(&WORKER_ROWS)), get(&WORKER_LONGEST) / 1000,
         get(&REPLACED), get(&REPLACED_BEFORE), get(&REPLACED_AFTER), per(get(&REPLACE_NANOS), get(&REPLACED)),
         get(&LAG_SUM) as f64 / get(&REPLACED).max(1) as f64, get(&LAG_MAX),
         get(&NOT_SHRUNK), get(&DROPPED_FORK), get(&DROPPED_FULL), get(&DROPPED_SHUTDOWN), get(&REQUEUED),
+        get(&KEPT), get(&KEPT_BYTES), per(get(&KEPT_NANOS), get(&KEPT)),
     ))
 }

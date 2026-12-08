@@ -20,7 +20,7 @@ use psibase::{
     BlockHashes, BlockHeader, BlockTime, Claim, MethodNumber, SignedBlock, SignedTransaction,
     Tapos, Transaction,
 };
-use psinode_net::{InitMessage, Message};
+use psinode_net::{BlockMessage, InitMessage, Message};
 use serde_json::{json, Value};
 
 fn path() -> std::path::PathBuf {
@@ -232,13 +232,14 @@ fn made() -> Value {
             })
         })
         .collect();
-    let init: Vec<Value> = [true, false]
+    let init: Vec<Value> = [(true, true), (true, false), (false, true), (false, false)]
         .into_iter()
-        .map(|proofs| {
-            let message = Message::Init(InitMessage { version: 1, proofs });
+        .map(|(proofs, compressed)| {
+            let message = Message::Init(InitMessage { version: 2, proofs, compressed });
             json!({
-                "version": 1,
+                "version": 2,
                 "proofs": proofs,
+                "compressed": compressed,
                 "frame": hex(&message.encode()),
                 "log": message.to_log_string(),
             })
@@ -270,7 +271,49 @@ fn made() -> Value {
         { "why": "another form", "row": hex(&other_form) },
         { "why": "empty", "row": "" },
     ]);
-    json!({ "blocks": blocks, "init": init, "initBefore": "010400000000", "stored": stored, "notStored": not_stored })
+    // The same block as a peer that asked for compressed blocks is sent
+    // it (section 12), and as any other peer is.
+    let signed = SignedBlock { block: repeating.clone(), signature: vec![0x51; 64], auxConsensusData: None };
+    let parts = |row: &[u8]| {
+        Message::BlockParts(psinode_net::BlockPartsMessage {
+            block: row.to_vec(),
+            signature: signed.signature.clone(),
+            auxConsensusData: signed.auxConsensusData.clone(),
+        })
+    };
+    let said: usize = psibase::stored_parts(&row).unwrap().iter().map(|(_, n)| n).sum();
+    // The transactions part says it inflates to 4 GiB less one.
+    let mut bomb = row.clone();
+    let at = 1 + 4 + psibase::stored_header_bytes(&row).unwrap().len() + 32;
+    assert_eq!(bomb[at], psibase::PART_DEFLATE);
+    bomb[at + 1..at + 5].copy_from_slice(&u32::MAX.to_le_bytes());
+    // It says one byte more than its stream holds.
+    let mut one_more = row.clone();
+    let n = u32::from_le_bytes(row[at + 1..at + 5].try_into().unwrap());
+    one_more[at + 1..at + 5].copy_from_slice(&(n + 1).to_le_bytes());
+    let block_parts = json!({
+        "signedBlock": hex(&psio::to_pssz(&signed)),
+        "blockMessage": hex(&Message::Block(BlockMessage { block: psio::pssz::Nested::new(&signed).unwrap() }).encode()),
+        "frame": hex(&parts(&row).encode()),
+        "frameWithoutProofs": hex(&parts(&psibase::stored_without_proofs(&row).unwrap()).encode()),
+        "framePlain": hex(&parts(&plain).encode()),
+        "inflated": said,
+        "refused": [
+            { "why": "its parts say they are longer than a block may be", "limit": 16 * 1024 * 1024, "frame": hex(&parts(&bomb).encode()) },
+            { "why": "its parts say they are longer than a block may be", "limit": said - 1, "frame": hex(&parts(&row).encode()) },
+            { "why": "a part does not decompress to the length it says", "limit": 16 * 1024 * 1024, "frame": hex(&parts(&one_more).encode()) },
+            { "why": "it ends in a part", "limit": 16 * 1024 * 1024, "frame": hex(&parts(&cut).encode()) },
+            { "why": "it has bytes after its last part", "limit": 16 * 1024 * 1024, "frame": hex(&parts(&longer).encode()) },
+        ],
+    });
+    json!({
+        "blocks": blocks,
+        "init": init,
+        "initBefore": ["010400000000", "01050100000001", "01050100000000"],
+        "stored": stored,
+        "notStored": not_stored,
+        "blockParts": block_parts,
+    })
 }
 
 #[test]
@@ -445,21 +488,53 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
 
     // The first message of a connection.
     let init = file["init"].as_array().unwrap();
-    assert_eq!(init.len(), 2);
+    assert_eq!(init.len(), 4);
     for case in init {
         let message = Message::Init(InitMessage {
             version: case["version"].as_u64().unwrap() as u32,
             proofs: case["proofs"].as_bool().unwrap(),
+            compressed: case["compressed"].as_bool().unwrap(),
         });
+        assert_eq!(case["version"].as_u64(), Some(u64::from(psinode_net::PROTOCOL_VERSION)));
         assert_eq!(hex(&message.encode()), text(&case["frame"]));
         assert_eq!(message.to_log_string(), text(&case["log"]));
         assert_eq!(psinode_net::decode_native(&bytes(&case["frame"])), Ok(Some(message)));
     }
     // The message as it was before (version 0, without `proofs`) is not
     // one of this protocol: it does not decode.
-    let before = bytes(&file["initBefore"]);
-    assert_eq!(before, [1, 4, 0, 0, 0, 0]);
-    assert!(psinode_net::decode_native(&before).is_err());
+    // Nor the one of version 1 (with `proofs`, without `compressed`).
+    let before = list_of(&file["initBefore"]);
+    assert_eq!(before, [vec![1, 4, 0, 0, 0, 0], vec![1, 5, 1, 0, 0, 0, 1], vec![1, 5, 1, 0, 0, 0, 0]]);
+    for frame in &before {
+        assert!(psinode_net::decode_native(frame).is_err());
+    }
+
+    // A block in compressed parts: the same signed block as the block
+    // message's, whatever form its parts are in.
+    let parts = &file["blockParts"];
+    let signed: SignedBlock = psio::from_pssz(&bytes(&parts["signedBlock"])).unwrap();
+    let Ok(Some(Message::Block(as_it_is))) = psinode_net::decode_native(&bytes(&parts["blockMessage"])) else { panic!("a block message") };
+    assert_eq!(as_it_is.block.bytes(), bytes(&parts["signedBlock"]));
+    let limit = parts["inflated"].as_u64().unwrap() as usize;
+    for (name, block) in [("frame", signed.block.clone()), ("framePlain", signed.block.clone()), ("frameWithoutProofs", signed.block.clone().without_proofs())] {
+        let frame = bytes(&parts[name]);
+        assert_eq!(frame[0], 47, "{name}");
+        let Ok(Some(Message::BlockParts(message))) = psinode_net::decode_native(&frame) else { panic!("{name}") };
+        assert_eq!(Message::BlockParts(message.clone()).encode(), frame, "{name}");
+        assert_eq!(psibase::from_stored_within(&message.block, limit).unwrap(), block, "{name}");
+        assert_eq!(message.signature, signed.signature, "{name}");
+        assert_eq!(message.auxConsensusData, signed.auxConsensusData, "{name}");
+        // The same id, and the body is the header's (R7).
+        assert_eq!(psibase::block_id(&psibase::stored_header(&message.block).unwrap()), psibase::block_id(&signed.block.header));
+    }
+    assert!(bytes(&parts["frame"]).len() < bytes(&parts["blockMessage"]).len() / 2);
+    let refused = parts["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 5);
+    for case in refused {
+        let Ok(Some(Message::BlockParts(message))) = psinode_net::decode_native(&bytes(&case["frame"])) else { panic!("a frame") };
+        let error = psibase::from_stored_within(&message.block, case["limit"].as_u64().unwrap() as usize).expect_err(&text(&case["why"]));
+        assert_eq!(error.0, text(&case["why"]));
+    }
 
     // A stored block with deflated parts: any reader gets the block from
     // the row; the row's bytes are this writer's.

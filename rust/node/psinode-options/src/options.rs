@@ -663,8 +663,12 @@ pub const BLOCK_PROOFS: &str = "block-proofs";
 /// block log (`psinode_native::block_compressor`). As `block-proofs`: the
 /// command line and the config file.
 pub const BLOCK_LOG_COMPRESSION: &str = "block-log-compression";
+/// `block-compression`: whether the node asks its peers for blocks in
+/// compressed parts (doc/consensus/block-sections.md, section 12). As
+/// `block-proofs`: the command line and the config file.
+pub const BLOCK_COMPRESSION: &str = "block-compression";
 /// The options of [`block_proofs_options`]
-pub const BLOCK_OPTIONS: [&str; 2] = [BLOCK_LOG_COMPRESSION, BLOCK_PROOFS];
+pub const BLOCK_OPTIONS: [&str; 3] = [BLOCK_COMPRESSION, BLOCK_LOG_COMPRESSION, BLOCK_PROOFS];
 
 pub fn block_proofs_options() -> OptionsDescription {
     let mut d = OptionsDescription::new("psinode-rs only: blocks");
@@ -673,6 +677,14 @@ pub fn block_proofs_options() -> OptionsDescription {
         "",
         with_default(value("keep|none", validate_block_proofs), "keep", "keep"),
         "keep: this node is sent every block with the proofs of its transactions, verifies them and passes them on. none: it asks its peers for blocks without them and takes the producers' word that the transactions were signed; it still verifies each block's signature and executes each block. A node with a producer's name or a signing key is not run with none",
+    );
+    o.exact_only = true;
+    d.add(o);
+    let mut o = option(
+        BLOCK_COMPRESSION,
+        "",
+        with_default(value("on|off", validate_on_off), "on", "on"),
+        "on: this node asks its peers to send it blocks in compressed parts, and stores and passes on the parts as they came. off: it asks for blocks as they are. Either way it sends each peer what that peer asked for",
     );
     o.exact_only = true;
     d.add(o);
@@ -936,6 +948,9 @@ pub struct RustOnly {
     /// `--block-log-compression off`: the rows of the block log stay as
     /// they are written
     pub block_log_plain: bool,
+    /// `--block-compression off`: the node asks its peers for blocks as
+    /// they are
+    pub blocks_uncompressed: bool,
     /// [`thread_options`]
     pub threads: ThreadOptions,
 }
@@ -978,6 +993,7 @@ impl Default for RustOnly {
             confirm_retention: 30 * 24 * 60 * 60,
             without_proofs: false,
             block_log_plain: false,
+            blocks_uncompressed: false,
             threads: ThreadOptions::default(),
         }
     }
@@ -1244,6 +1260,7 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             "confirm-retention" => out.rust.confirm_retention = cast(name, 64),
             "block-proofs" => out.rust.without_proofs = text(name) == "none",
             "block-log-compression" => out.rust.block_log_plain = text(name) == "off",
+            "block-compression" => out.rust.blocks_uncompressed = text(name) == "off",
             "query-threads" => out.rust.threads.query_threads = cast(name, 32) as u32,
             "query-inline-budget" => out.rust.threads.query_inline_budget_us = cast(name, 64),
             "query-queue-size" => out.rust.threads.query_queue_size = cast(name, 32) as u32,

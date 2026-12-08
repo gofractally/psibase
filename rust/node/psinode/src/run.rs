@@ -363,6 +363,9 @@ async fn event_loop(
     if settings.without_proofs {
         net = net.without_proofs();
     }
+    if settings.blocks_uncompressed {
+        net = net.uncompressed();
+    }
     // With node-local services the peers are x-peers': x-admin gives it
     // the `peer` options of the configuration document, it dials them
     // (`socketOpen`) and takes the ones that dial in (`/p2p`), and hands
@@ -377,6 +380,28 @@ async fn event_loop(
     // The subsystems, and the queue through which they reach the node.
     let (tasks_tx, mut tasks_rx) = mpsc::channel::<NodeTask>(NODE_CALLS);
     let handle = NodeHandle { tasks: tasks_tx };
+    // The worker that compresses blocks tells the loop when a block's
+    // parts are done: the peers that wait for them are sent the block
+    // (one call for all that is done by the time it runs).
+    if let Some(compressor) = &*node.chain.system_context().block_compressor.borrow() {
+        let tasks = handle.tasks.clone();
+        let told = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        compressor.set_waker(Box::new(move || {
+            if told.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return;
+            }
+            let done = told.clone();
+            let task: NodeTask = Box::new(move |node: &mut Node| {
+                done.store(false, std::sync::atomic::Ordering::Release);
+                if let Err(e) = node.rows_ready() {
+                    log::warn!(target: "p2p", "Sending compressed blocks: {e:?}");
+                }
+            });
+            if tasks.blocking_send(task).is_err() {
+                told.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }));
+    }
     let mut running: Vec<(&'static str, Box<dyn Running>)> = Vec::new();
     for subsystem in subsystems {
         let name = subsystem.name();
@@ -661,6 +686,9 @@ async fn event_loop(
                         Some((peer, ok)) = sent_rx.recv() => {
                             let _ = node.on_sent(peer, ok);
                         }
+                        // (The last block's compressed parts are done: a
+                        // peer that asked for them is sent it now.)
+                        Some(task) = tasks_rx.recv() => task(node),
                     }
                     drain_actions(node, &peers, &mut service_peers, &sent_tx);
                 }
@@ -685,6 +713,9 @@ async fn event_loop(
     log::info!(target: "p2p", "Blocks: {} sent in {} bytes, {} received in {} bytes{}",
         node.stats.blocks_sent, node.block_bytes_sent, node.stats.blocks_received, node.block_bytes_received,
         if node.keeps_proofs() { "" } else { " (without proofs)" });
+    log::info!(target: "p2p", "Blocks in compressed parts: {} sent, {} received; {} sends waited for the parts, {} us each on average, {} us the longest",
+        node.block_parts_sent, node.block_parts_received, node.row_waits,
+        node.row_wait_time.as_micros() / u128::from(node.row_waits.max(1)), node.row_wait_longest.as_micros());
     // What putting blocks in the block log cost (their stored form is
     // made on this thread).
     if let Some(summary) = psinode_native::block_store_stats::summary() {
@@ -1068,11 +1099,17 @@ fn run_node(
     // The rows of the block log are compressed behind the block thread;
     // the last of them that a stop left as they were written are looked
     // at again.
-    if !settings.block_log_plain {
-        let compressor = psinode_native::block_compressor::BlockCompressor::start().map_err(|e| e.to_string())?;
+    // The same worker compresses blocks for the peers that ask for them
+    // compressed, once for both uses; with `block-log-compression = off`
+    // it does only that.
+    {
+        let mut compressor = psinode_native::block_compressor::BlockCompressor::start().map_err(|e| e.to_string())?;
+        compressor.rows = !settings.block_log_plain;
         let database = psinode_native::db::Database::new(shared.clone(), chain.get_head_revision());
         let session = database.start_read().map_err(|e| e.to_string())?;
-        compressor.requeue(&database, chain.get_head().blockNum).map_err(|e| e.to_string())?;
+        if compressor.rows {
+            compressor.requeue(&database, chain.get_head().blockNum).map_err(|e| e.to_string())?;
+        }
         drop(session);
         *chain.system_context().block_compressor.borrow_mut() = Some(compressor);
     }
@@ -1093,6 +1130,9 @@ fn run_node(
     }
     if settings.without_proofs {
         node.without_proofs();
+    }
+    if settings.blocks_uncompressed {
+        node.uncompressed();
     }
     #[cfg(feature = "embedding")]
     {

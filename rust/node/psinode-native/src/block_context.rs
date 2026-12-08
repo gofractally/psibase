@@ -917,11 +917,29 @@ impl BlockContext {
         // with every part as it is: this thread does not compress. The
         // worker does, afterwards, and rows it has finished are replaced
         // here, in this block's commit (`block_compressor`).
+        // A block that came in compressed parts, or that a peer's sender
+        // had compressed already, has its row: it is written once, as it
+        // is kept (the same bytes that are sent on).
         let stored = std::time::Instant::now();
-        let row = std::sync::Arc::new(psibase::to_stored_with(&current, None));
+        let kept = self
+            .system_context
+            .block_compressor
+            .borrow()
+            .as_ref()
+            .and_then(|compressor| compressor.row(&block_id))
+            .filter(|row| {
+                psibase::stored_parts(row).is_ok_and(|parts| (parts[2].0 != psibase::PART_ABSENT) == current.proofs.is_some())
+                    && psibase::stored_header(row).is_ok_and(|header| header == current.header)
+            });
+        let was_kept = kept.is_some();
+        let row = kept.unwrap_or_else(|| std::sync::Arc::new(psibase::to_stored_with(&current, None)));
         self.db
             .kv_put_raw(DbId::BlockLog, &psio::to_key(&current.header.blockNum), &row)?;
-        crate::block_store_stats::written(stored.elapsed(), row.len());
+        if was_kept {
+            crate::block_store_stats::written_as_kept(stored.elapsed(), row.len());
+        } else {
+            crate::block_store_stats::written(stored.elapsed(), row.len());
+        }
         self.replace_compressed_rows(current.header.blockNum)?;
         let proof = prover.prove(&BlockSignatureInfo::new(&block_id).data, claim)?;
         self.db
@@ -979,7 +997,7 @@ impl BlockContext {
         // The block is written: its row goes to the worker (the buffer is
         // shared with it, not copied).
         if let Some(compressor) = &*self.system_context.block_compressor.borrow() {
-            if crate::block_compressor::wants_compressing(&row) {
+            if compressor.rows && !was_kept && crate::block_compressor::wants_compressing(&row) {
                 compressor.submit(block_num, block_id, row);
             }
         }
@@ -1003,7 +1021,7 @@ impl BlockContext {
             match replace(existing.as_deref(), &done) {
                 Replace::Yes => {
                     let row = done.row.as_ref().expect("a row to store");
-                    self.db.kv_put_raw(DbId::BlockLog, &key, row)?;
+                    self.db.kv_put_raw(DbId::BlockLog, &key, &row[..])?;
                     stats::replaced(done.before, row.len(), now.saturating_sub(done.num), started.elapsed());
                 }
                 Replace::NotShrunk => stats::not_shrunk(),

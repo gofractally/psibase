@@ -163,29 +163,38 @@ The first message of a peer connection says it:
 
 ```
 InitMessage {
-    version: u32      // 1
-    proofs:  bool
+    version:    u32      // 2
+    proofs:     bool
+    compressed: bool
 }
 ```
 
-Native type 1, as before; the protocol version is 1. Its log text is
-`init: version=V proofs=true|false`. The frame is the type byte and the
-PSSZ of the record, seven bytes:
+Native type 1, as before; the protocol version is 2. Its log text is
+`init: version=V proofs=true|false compressed=true|false`. The frame is
+the type byte and the PSSZ of the record, eight bytes:
 
 ```
-01  05  01 00 00 00  01      proofs = true
-01  05  01 00 00 00  00      proofs = false
+01  06  02 00 00 00  01  01      proofs = true,  compressed = true
+01  06  02 00 00 00  01  00      proofs = true,  compressed = false
+01  06  02 00 00 00  00  01      proofs = false, compressed = true
+01  06  02 00 00 00  00  00      proofs = false, compressed = false
+    |   |            |   compressed
     |   |            proofs
     |   version, least significant byte first
     the size of the record's fixed part
 ```
 
-The frame as it was before was `01 04 00 00 00 00` (version 0, no
-`proofs`). A node that receives an `InitMessage`
-of another version closes the connection with the close code `error`, as
-before. The message of version 0 was one member shorter, so a node of
-version 0 fails to decode this one and a node of version 1 fails to decode
-that one: each closes the connection, and neither sends the other a block.
+The frames as they were before are `01 04 00 00 00 00` (version 0, no
+`proofs`) and `01 05 01 00 00 00 01|00` (version 1, `proofs`, no
+`compressed`). A node that receives an `InitMessage` of another version
+closes the connection with the close code `error`, as before. The earlier
+messages were shorter, so a node of an earlier version fails to decode
+this one and a node of this version fails to decode theirs: each closes
+the connection, and neither sends the other a block.
+
+`compressed` is section 12: what form the node asks to be sent blocks in.
+It changes nothing of what follows here, which is about which sections a
+block is sent with.
 
 `proofs = true`: the node has the proofs sections. It is sent blocks with
 the section, and the blocks it sends have it.
@@ -363,16 +372,20 @@ hex; `time` is decimal text, in microseconds.
 | `block`, `signedBlock` | the PSSZ of the `Block` and of the `SignedBlock`, with the proofs section |
 | `blockWithoutProofs`, `signedBlockWithoutProofs` | the same without it |
 
-`init`: the two `InitMessage` frames, `proofs` true and false: `version`,
-`proofs`, `frame` (the type byte, then the PSSZ) and `log`.
+`init`: the four `InitMessage` frames, `proofs` and `compressed` each true
+and false: `version`, `proofs`, `compressed`, `frame` (the type byte, then
+the PSSZ) and `log`.
 
 A reader builds each block from `transactions` and the header's members,
 finds the two preimages, the three hashes, the header, the id and the four
 encodings, decodes each encoding and encodes it back to the same bytes, and
 finds that the block without its proofs section has the same id.
 
-`initBefore`: the frame of the `InitMessage` as it was before
-(`01 04 00 00 00 00`). A reader finds that it does not decode.
+`initBefore`: the frames of the `InitMessage` as it was before
+(`01 04 00 00 00 00`, version 0; `01 05 01 00 00 00 01` and `... 00`,
+version 1). A reader finds that none of them decodes.
+
+`blockParts`: section 12's vectors.
 
 The Rust reader is `rust/node/psinode-net/tests/block_sections.rs`, which
 also writes the file:
@@ -436,13 +449,15 @@ V: block 4 (`the first block`).
 **R4. "Without proofs" is the second member of `InitMessage`.** Native
 type 1, the first frame of every peer connection in each direction: an
 existing message with one more member, and the protocol version raised
-from 0 to 1. Nothing is on the WebSocket upgrade and there is no new type
+from 0 to 1. (Section 12 added a third member, `compressed`, and raised it
+to 2: the frames are section 4's.) Nothing is on the WebSocket upgrade and there is no new type
 number. A node of the protocol before and a node of this one each fail to
 decode the other's first frame (and would refuse the version if they did)
 and close the connection; no block passes between them. The rest is
 section 4.
-V: `init` (`01050100000001`, `01050100000000`), `initBefore`
-(`010400000000`, which does not decode).
+V: `init` (`0106020000000101`, `0106020000000100`, `0106020000000001`,
+`0106020000000000`), `initBefore` (`010400000000`, `01050100000001`,
+`01050100000000`, none of which decodes).
 
 **R5. Services see the stored block.** The block a service can read is the
 row of the block log (`DbId::blockLog`, key the block number), and the row
@@ -812,14 +827,15 @@ its choice and can change without anything else changing.
 its node at any time.** The Rust node does: it writes a block's row with
 every part as it is (`01`) in the block's own commit, a worker thread
 deflates it afterwards, and the row is replaced in the commit of a later
-block (usually the next). A row may also stay as it was written for good
+block (usually the next). A block that came from a peer in compressed
+parts (section 12) is written once, in those parts. A row may also stay as it was written for good
 (the node stopped first, the worker was behind, nothing shrank). So a
 reader reads a row each time it wants the block and keeps nothing that
 depends on which form it found: not the row's length, not an offset into
 it past the header (S2 holds in every form). The block read is the same
 block either way. With `block-log-compression = off` (command line or
-config file, the Rust node only) no row is rewritten and every part stays
-`01`. The design and its bounds are in `rust/node/psinode-native/NOTES.md`,
+config file, the Rust node only) no row is rewritten, and the rows of the
+blocks the node made or was sent as they are stay `01`. The design and its bounds are in `rust/node/psinode-native/NOTES.md`,
 "The block log is compressed behind the block thread".
 
 Measured with the node's own code (`block_sections_measure`, the same 214
@@ -934,3 +950,107 @@ time. On the boot blocks (service code and site files) deflate is the
 slowest and the largest of the three by a little; those are fifteen blocks
 of a chain's life. As everywhere in section 10, the bench repeats itself
 more than a chain would.
+
+## 12. Blocks sent in compressed parts (not consensus; the peer protocol)
+
+A block's parts are compressed once, by the node that first has the
+block, and go from node to node and into each node's block log as those
+bytes. A node inflates a block to check and execute it; it does not
+compress a block it was sent compressed. Ids, hashes and signatures are
+over what sections 1 and 2 define, as before: nothing here is signed.
+
+```
+BlockPartsMessage {              native type 47
+    block:            bytes      Block in the stored block form (section 11):
+                                 01, the header, proofHash, three parts
+    signature:        bytes      SignedBlock.signature
+    auxConsensusData: bytes?     SignedBlock.auxConsensusData
+}
+```
+
+The frame is the type byte `2f` and the PSSZ of the record. Its log text
+is `block parts: num=N id=ID bytes=B` (`B`: the length of `block`), with
+` auxConsensusData` after it when that member is present. `BlockMessage`
+(type 34) is unchanged, to the byte: a block that is not sent in parts is
+sent as it was.
+
+**W1. What is asked.** `InitMessage.compressed = true`: the node asks to
+be sent every block as `BlockPartsMessage`. `false`: as `BlockMessage`.
+What a node says is the same on all its connections and for as long as it
+runs. The Rust node says `true` unless it is run with
+`block-compression = off` (command line or config file, as
+`block-proofs`).
+
+**W2. What is sent is what the peer asked**, whatever the sender itself
+asked: `BlockPartsMessage` to a peer that said `true`, `BlockMessage` to a
+peer that said `false`, never the other. A node that said `false` and
+receives a `BlockPartsMessage` refuses it (`block parts were not asked
+for`) and closes the connection. Which sections a block is sent with is
+section 4's table in both forms: to a peer that said `proofs = false` the
+proofs part is `00` (the row of section 11 with its last part replaced by
+`00`; the other parts are the same bytes), and a sender without the proofs
+sections sends a peer that said `proofs = true` nothing.
+
+**W3. A sender waits for the compressed parts.** To a peer that asked for
+them, a block is not sent before its parts are in the form the sender
+keeps them in: compressed, or as they are because the compressor found
+that they do not shrink (S6: a part of 64 bytes or less, a part that
+does not get 5 bytes shorter, a long part that the probe gives up on).
+There is no limit of time after which the block goes as it is. The wait
+holds only that peer's blocks: other peers, other messages to that peer,
+the thread that executes blocks and the consensus timers do not wait.
+Blocks to one peer stay in order.
+
+**W4. The parts are kept as they came.** A node that takes a block from a
+`BlockPartsMessage` keeps `block`'s bytes: they are the row it writes to
+its block log, once, in the block's own commit (section 11: no second
+write for such a block), and they are what it sends to its own peers that
+asked for compressed blocks. It does not inflate and compress again, and
+it does not compress a part that came as it is (`01`): the sender's word
+that it does not shrink is taken. For a peer that asked for blocks as
+they are, it sends the `BlockMessage` of the block it inflated. So of two
+nodes that got a block over different paths from its producer, both have
+the producer's parts.
+
+**W5. What a receiver checks, in this order**, and it is the whole of the
+defence: a node trusts nothing about the parts.
+
+1. `block` is read as a stored block's outline (S1, S5: the form byte,
+   the header's length, 32 bytes, three parts, nothing after) without
+   inflating anything. The lengths the three parts say they have when
+   inflated (`n`; of an absent part, 0) are added. If the sum is more than
+   16 MiB (16,777,216: the most a frame may be, so the most a
+   `BlockMessage` could have carried) the block is refused.
+2. Each deflated part is inflated, to exactly the `n` it says and with all
+   of its `m` bytes used (S5). No buffer of `n` bytes is made on the part's
+   word: output is taken up to `n + 1` bytes and no further.
+3. The parts are read as the PSSZ of their members, and the three sections
+   must be of one length (R6).
+4. The block they make is taken as any block is: its body is held to its
+   header's `trxHash` before anything else (R7), then section 3.
+
+A block that fails 1 to 3 is refused with `block parts are not a block: `
+and the reason (the texts of S5; for 1, `its parts say they are longer
+than a block may be`), and the connection is closed, as for any block that
+is refused. Until 4 has passed nothing of the parts is kept, stored or
+sent on. Section 5's rule for the proofs holds: a node that said
+`proofs = true` refuses a block whose proofs part is `00`.
+
+**W6. A node that receives a block it has** drops the parts and keeps
+what it had.
+
+**W7. Where the first compression happens.** The node that produces a
+block, or takes it from a `BlockMessage` (its peer did not have it
+compressed, or the node itself asked for blocks as they are), compresses
+it once, off the thread that executes blocks, for both uses: its block log
+(section 11: the row is written as it is and replaced) and its peers. In
+the Rust node that is one worker and one result for each block, keyed by
+the block's id. For a block that is only in the block log, the row there
+is what is sent if it is compressed or has nothing to compress; else the
+worker makes it first (W3 holds).
+
+Vectors (`blockParts` in the vector file): one signed block as its
+`BlockMessage` frame and as `BlockPartsMessage` frames with deflated
+parts, with the parts as they are, and without proofs; five frames that
+are refused, each with the limit it is refused under and the reason.
+

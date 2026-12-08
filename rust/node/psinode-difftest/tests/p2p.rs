@@ -780,7 +780,7 @@ fn framing_rules() {
         decode_frame(&[200]),
         Err(DecodeError::UnknownService(200))
     ));
-    let init = Message::Init(InitMessage { version: 1, proofs: true });
+    let init = Message::Init(InitMessage { version: 2, proofs: true, compressed: false });
     let frame = init.encode();
     assert_eq!(frame[0], 1);
     assert_eq!(decode_frame(&frame), Ok(Frame::Native(init)));

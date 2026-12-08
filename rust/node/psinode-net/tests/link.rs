@@ -203,7 +203,7 @@ fn manager(link: LinkConfig) -> (PeerManager, PeerEvents) {
 }
 
 fn init() -> Vec<u8> {
-    Message::Init(InitMessage { version: 1, proofs: true }).encode()
+    Message::Init(InitMessage { version: 2, proofs: true, compressed: true }).encode()
 }
 
 fn hello(num: u32) -> Message {
@@ -454,7 +454,7 @@ fn messages_flow_in_order_and_a_local_close_is_clean() {
         match net.next_event().await {
             Some(NetEvent::Message { peer: from, message: Message::Init(init) }) => {
                 assert_eq!(from, peer);
-                assert_eq!(init, InitMessage { version: 1, proofs: true });
+                assert_eq!(init, InitMessage { version: 2, proofs: true, compressed: true });
             }
             other => panic!("{:?}", other),
         }
@@ -758,7 +758,7 @@ fn a_malformed_message_disconnects_as_the_cpp_node_does() {
             // A block message with junk for a body.
             (vec![34u8, 0xff, 0xff, 0xff, 0xff, 0xff], true),
             // Another protocol version.
-            (Message::Init(InitMessage { version: 0, proofs: true }).encode(), true),
+            (Message::Init(InitMessage { version: 0, proofs: true, compressed: true }).encode(), true),
             // A type nobody handles: ignored.
             (vec![7u8, 1, 2, 3], false),
             // ProducerMessage belongs to direct routing: ignored by psinode.

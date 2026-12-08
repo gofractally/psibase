@@ -1495,6 +1495,28 @@ impl ForkDb {
         Ok(None)
     }
 
+    /// Block `id` as the block log has it, if it is there (on the head's
+    /// chain, written): its row as it is, nothing inflated, with its
+    /// signature and its consensus data.
+    #[allow(clippy::type_complexity)]
+    pub fn get_stored(&self, id: &Checksum256) -> Result<Option<(Vec<u8>, Vec<u8>, Option<Vec<u8>>)>> {
+        let Some(revision) = self.head_state().revision.clone() else {
+            return Ok(None);
+        };
+        let db = Database::new(self.system_context.shared_database.clone(), revision);
+        let _session = db.start_read()?;
+        let block_num = get_block_num(id);
+        let Some(row) = db.kv_get_raw(DbId::BlockLog, &psio::to_key(&block_num))? else {
+            return Ok(None);
+        };
+        match psibase::stored_header(&row) {
+            Ok(header) if psibase::block_id(&header) == *id => {}
+            _ => return Ok(None),
+        }
+        let proof = db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &block_num)?.unwrap_or_default();
+        Ok(Some((row, proof, self.get_block_data(id)?)))
+    }
+
     /// \pre A fork switch is not required
     /// The zero id if there is no such block.
     pub fn get_block_id(&self, num: BlockNum) -> Result<Checksum256> {
