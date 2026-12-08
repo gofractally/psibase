@@ -15,20 +15,29 @@
 //! this chain's producers endorsed for the chain it is from (there is at
 //! most one, for good), and sends to a chain only if there is one.
 //!
-//! RECEIVING. `relay` calls nobody and keeps no message. Whoever carries
-//! a message's proof calls the bridge's own [`receive`] in the transaction
-//! that carries it; the bridge has `relay` accept it there (proven, not
-//! expired, not processed before) and acts on what `relay` hands back and
-//! on nothing its caller says. A message the bridge will not act on is
-//! REFUSED: the transaction fails, relay's mark with it, and only that
-//! caller is affected. It can be tried again until it expires.
+//! RECEIVING. `relay` calls nobody and never sees a message's body: it
+//! is given the body's hash, and proves a fixed RECORD that names the
+//! hash. Whoever carries a record's proof calls the bridge's own
+//! [`receive`] with the record and the body; the bridge has `relay`
+//! accept the record there (proven, not expired, not processed before),
+//! checks ITSELF that the body hashes to what the record names, and acts
+//! on the body and on nothing its caller says. A message the bridge will
+//! not act on is REFUSED: the transaction fails, relay's mark with it,
+//! and only that caller is affected. It can be tried again until it
+//! expires.
 //!
 //! EXPIRY AND THE WAY BACK. A message not received by its expiry can be
 //! VOIDED on the chain it was for, by anyone, for a while after; that
-//! chain's relay then sends home a NOTICE that carries the voided
-//! message's payload. Receiving the notice ([`receive`] again) gives the
-//! SENDER the amount back at once: from the vault for a `Lock`, from the
-//! pool for a `Return`.
+//! chain's relay then sends home a NOTICE naming the voided message's
+//! number and body hash. Receiving the notice ([`receive`] again) RECORDS
+//! the void; [`refund`], with the voided message's body, then gives its
+//! SENDER the amount back: from the vault for a `Lock`, by giving the
+//! wrapped token out again for a `Return`.
+//!
+//! THE BODY IS THE BRIDGE'S TO KEEP AVAILABLE: it is in the `sent` event,
+//! on the sender's device and in the link the sender hands on, and it
+//! can be rebuilt from what the sender knows. Without it a transfer can
+//! be neither received nor refunded.
 //!
 //! THE INVARIANT, for a home token and one foreign chain B:
 //!
@@ -153,25 +162,42 @@ pub struct Look {
     pub frozen: bool,
 }
 
-/// A message relay accepted and hands over.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A record relay accepted: who it is from, and the hash its body must have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Received {
     pub from_chain: ChainId,
     pub from_service: Account,
-    pub payload: Vec<u8>,
+    pub body_hash: [u8; 32],
 }
 
-/// What became of a `receive`. Anything else is a refusal.
+/// A message of this chain's bridge that the chain it was for VOIDED: it
+/// was not received there by its expiry, and never will be. Keyed by the
+/// CHANNEL the notice was accepted on and the message's number: a notice
+/// forged on another channel of that chain is another row, and cannot
+/// stand in the true one's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoidedRow {
+    /// The chain that voided: the one the message was for.
+    pub chain: ChainId,
+    /// The voided message's body hash.
+    pub hash: [u8; 32],
+    /// Its sender was given the amount back.
+    pub paid: bool,
+}
+
+/// What became of a `receive` or a `refund`. Anything else is a refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// Nothing was done, and nothing was wrong: relay had processed the
-    /// message already, or the notice is of a void already refunded.
+    /// record already, the notice is of a void already recorded, or the
+    /// refund was made before.
     Nothing = 0,
     /// A transfer: minted or released into the receiver's deposit.
     Applied = 1,
-    /// A notice: the amount of a voided transfer went back into its
-    /// sender's deposit.
-    Refunded = 2,
+    /// A notice: the void is recorded, and its sender can be refunded.
+    Voided = 2,
+    /// The amount of a voided transfer went back into its sender's deposit.
+    Refunded = 3,
 }
 
 /// Why the bridge refuses a message. One number each, for the pages.
@@ -206,10 +232,17 @@ pub mod reason {
     /// A notice, where taking a voided transfer back is switched off
     /// ([`super::REFUNDS_VOIDED`]), or one that is not a notice's bytes.
     pub const NO_REFUNDS: u8 = 16;
-    /// A notice whose message names nobody who sent it.
+    /// `refund`: the voided transfer names nobody who sent it.
     pub const NO_SENDER: u8 = 17;
-    /// A notice of a message this chain's bridge could not have sent there.
+    /// `refund`: not a transfer this chain's bridge could have sent there.
     pub const NOT_OURS: u8 = 18;
+    /// The body is not the one the proven record names.
+    pub const NOT_THE_BODY: u8 = 19;
+    /// `refund`: no notice says that transfer was voided on that channel.
+    pub const NOT_VOIDED: u8 = 20;
+    /// `refund`: the one who sent the voided transfer is not an account
+    /// here now.
+    pub const SENDER_GONE: u8 = 21;
 
     /// The reason in plain words.
     pub const fn words(reason: u8) -> &'static str {
@@ -231,15 +264,18 @@ pub mod reason {
             NO_ACCOUNT => "its receiver is not an account here",
             NO_REFUNDS => "this bridge does not take voided transfers back",
             NO_SENDER => "the voided transfer does not say who sent it",
+            NOT_THE_BODY => "this is not the body the proven record names",
+            NOT_VOIDED => "nothing says that transfer was not received: no notice of its void was received on that channel",
             NOT_OURS => "the voided transfer is not one this chain's bridge sent to that chain",
+            SENDER_GONE => "the one who sent the voided transfer is not an account here",
             _ => "unknown",
         }
     }
 }
 
 /// WHETHER THE SENDER OF A VOIDED TRANSFER IS GIVEN IT BACK. The one
-/// switch: `false`, and a notice is refused, so nothing is refunded. See
-/// [`notice`], the one function that reads it.
+/// switch: `false`, and a notice is refused, so no void is recorded and
+/// nothing can be refunded. See [`notice`], the one function that reads it.
 pub const REFUNDS_VOIDED: bool = true;
 
 /// The fewest days a transfer may be given to be received in.
@@ -299,15 +335,19 @@ pub enum Event {
     /// A message left: `locked` says whether a home token was locked (a
     /// `Lock`) or a wrapped one taken back (a `Return`). `token` is the
     /// local token.
-    Sent { seq: u64, to_chain: ChainId, token: Tid, amount: Amount, sender: Account, receiver: Account, locked: bool },
+    /// `body`: the message's body, whose hash relay was given. Whoever
+    /// carries the message needs it.
+    Sent { seq: u64, to_chain: ChainId, token: Tid, amount: Amount, sender: Account, receiver: Account, locked: bool, body: Vec<u8> },
     /// A message was applied: `minted` says whether a wrapped token was
     /// given out (a `Lock`) or a home token released (a `Return`).
     Arrived { from_chain: ChainId, token: Tid, amount: Amount, receiver: Account, minted: bool },
     /// The first `Lock` of a home token made its wrapped token.
     WrappedCreated { wrapped: Wrapped },
-    /// A notice was received: this chain's message `seq` to `to_chain`
-    /// was voided there, and its amount went back into its sender's deposit.
-    Refunded { to_chain: ChainId, seq: u64, token: Tid, amount: Amount, sender: Account },
+    /// A notice was received on `channel`: this chain's message `seq` to
+    /// `to_chain` was voided there. Its sender can be refunded.
+    Voided { channel: ChannelId, seq: u64, to_chain: ChainId },
+    /// A voided transfer went back into its sender's deposit.
+    Refunded { channel: ChannelId, seq: u64, to_chain: ChainId, token: Tid, amount: Amount, sender: Account },
 }
 
 /// What the rules need: the bridge's own rows, relay, the accounts
@@ -316,6 +356,8 @@ pub trait Chain {
     /// The bridge's own account, and relay's.
     fn bridge(&self) -> Account;
     fn relay(&self) -> Account;
+    /// sha-256.
+    fn hash(&self, bytes: &[u8]) -> [u8; 32];
 
     // The bridge's own tables.
     fn wrapped(&self, home_chain: &ChainId, home_token: Tid) -> Option<Tid>;
@@ -324,11 +366,11 @@ pub trait Chain {
     /// The chain a vault's tag was first used for.
     fn vault_chain(&self, tag: u128) -> Option<ChainId>;
     fn set_vault_chain(&mut self, tag: u128, chain: &ChainId);
-    /// Whether this chain's message `seq` to `to_chain` was voided there
-    /// and refunded here. Kept for good: a notice can be sent again at
-    /// any time.
-    fn refunded(&self, to_chain: &ChainId, seq: u64) -> bool;
-    fn set_refunded(&mut self, to_chain: &ChainId, seq: u64);
+    /// The void recorded from a notice accepted on `channel` for this
+    /// chain's message `seq`. Kept for good: a notice can be sent again
+    /// at any time.
+    fn voided(&self, channel: &ChannelId, seq: u64) -> Option<VoidedRow>;
+    fn put_voided(&mut self, channel: &ChannelId, seq: u64, row: &VoidedRow);
     fn emit(&mut self, event: Event);
 
     // Relay.
@@ -339,14 +381,14 @@ pub trait Chain {
     /// `relay.listen`: the bridge declares the one channel it accepts
     /// messages of a chain on. Again with the same channel: nothing.
     fn listen(&mut self, chain: &ChainId, channel: &ChannelId) -> Result<()>;
-    /// `relay.accept` of the message this action was called with, with its
+    /// `relay.accept` of the RECORD this action was called with, with its
     /// claims: proven on `channel`, not expired, for the bridge. `None`:
     /// processed already (accepted or voided). Anything else relay
     /// refuses itself, which fails the transaction.
     fn relay_accept(&mut self, channel: &ChannelId) -> Option<Received>;
-    /// Sends `payload` to the bridge of `to_chain`, to be received within
-    /// `days`; the message's number.
-    fn relay_send(&mut self, to_chain: &ChainId, payload: &[u8], days: u16) -> Result<u64>;
+    /// Has relay send a record naming `body_hash` to the bridge of
+    /// `to_chain`, to be received within `days`; the message's number.
+    fn relay_send(&mut self, to_chain: &ChainId, body_hash: &[u8; 32], days: u16) -> Result<u64>;
 
     /// Whether an account exists: the test the token ledger applies
     /// before it holds anything for one.
@@ -436,9 +478,11 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
             (BridgePayload::Lock(lock), true)
         }
     };
-    let bytes = payload::pack(&payload).ok_or(Error::PayloadTooLong)?;
-    let seq = c.relay_send(to_chain, &bytes, days)?;
-    c.emit(Event::Sent { seq, to_chain: *to_chain, token, amount, sender, receiver, locked });
+    // Relay is given the body's hash and proves that; the body itself
+    // goes out in the event, for whoever carries the message.
+    let body = payload::pack(&payload).ok_or(Error::PayloadTooLong)?;
+    let seq = c.relay_send(to_chain, &c.hash(&body), days)?;
+    c.emit(Event::Sent { seq, to_chain: *to_chain, token, amount, sender, receiver, locked, body });
     Ok(seq)
 }
 
@@ -470,7 +514,7 @@ pub fn judge<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Resul
         // never be one.
         None => {
             return Ok(match payload.first() {
-                Some(alternative) if *alternative >= payload::ALTERNATIVES && payload.len() <= payload::MAX_PAYLOAD => Verdict::Refuse(reason::UNKNOWN_ALTERNATIVE),
+                Some(alternative) if *alternative >= payload::ALTERNATIVES => Verdict::Refuse(reason::UNKNOWN_ALTERNATIVE),
                 _ => Verdict::Refuse(reason::MALFORMED),
             })
         }
@@ -564,37 +608,56 @@ fn give_out<C: Chain>(c: &mut C, local: Tid, to: &Addr, from_pool: Amount, to_mi
     Ok(())
 }
 
-/// A NOTICE from the relay of `from_chain`: this chain's message `seq`
-/// to that chain was not received there by its expiry, was voided, and
-/// never will be received. The notice carries that message's payload, and
-/// THE SENDER IS GIVEN THE AMOUNT BACK, into its deposit: what was locked
-/// for that chain comes out of its vault; a wrapped token that was taken
-/// back comes out of the pool. Once: a row is kept for good for each
-/// message refunded, since a notice can be sent again at any time, and a
-/// second one does nothing. The one place that reads [`REFUNDS_VOIDED`].
-///
-/// Relay voids a message only on its proof, and sends the notice to the
-/// service that sent it: so the payload is one this bridge sent to that
-/// chain. What is checked here again costs nothing and bounds what a
-/// faulty chain's forged notice can take: what is in ITS vault.
-///
-/// If the refund cannot be made now (the issuer froze the vault), the
-/// notice is refused; it can be sent and carried again later.
-fn notice<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Result<Outcome> {
+/// A NOTICE from the relay of `from_chain`, accepted on `channel`: this
+/// chain's message `seq` to that chain was not received there by its
+/// expiry, was voided, and never will be received. RECORDED, under the
+/// channel and the number; a second notice of the same void does nothing.
+/// The one place that reads [`REFUNDS_VOIDED`].
+fn notice<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, body: &[u8]) -> Result<Outcome> {
     require(REFUNDS_VOIDED, Error::Refused(reason::NO_REFUNDS))?;
-    let voided = payload::unpack_voided(payload).ok_or(Error::Refused(reason::MALFORMED))?;
-    if c.refunded(from_chain, voided.seq) {
+    let voided = payload::unpack_voided(body).ok_or(Error::Refused(reason::MALFORMED))?;
+    if c.voided(channel, voided.seq).is_some() {
         return Ok(Outcome::Nothing);
     }
-    let (here, bridge) = (c.chain_id(), c.bridge());
-    let message = payload::unpack(&voided.payload).ok_or(Error::Refused(reason::MALFORMED))?;
+    c.put_voided(channel, voided.seq, &VoidedRow { chain: *from_chain, hash: voided.bodyHash, paid: false });
+    c.emit(Event::Voided { channel: *channel, seq: voided.seq, to_chain: *from_chain });
+    Ok(Outcome::Voided)
+}
+
+/// REFUND: gives the sender of a voided transfer its amount back, into
+/// its deposit: what was locked for that chain comes out of its vault; a
+/// wrapped token that was taken back is given out again, from the pool
+/// and minted where the pool has since been given to others (the
+/// original is still locked at home). ANYONE may call, with `body`: the
+/// voided message's body. No proof is carried: the void was proven when
+/// its notice was received, and the body must hash to what the notice
+/// named.
+///
+/// `channel`: the one the notice was accepted on, which must be the
+/// channel the bridge accepts for that chain; a row recorded under any
+/// other pays nothing. Once: the row is marked paid, for good. Refused
+/// while it cannot be paid (the issuer froze the vault); nothing is lost.
+///
+/// Relay voids a message only on its proof, and sends the notice to the
+/// service that sent it: so the body is one this bridge sent to that
+/// chain. What is checked here again costs nothing and bounds what a
+/// faulty chain's forged notice can take: what is in ITS vault.
+pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -> Result<Outcome> {
+    let row = c.voided(channel, seq).ok_or(Error::Refused(reason::NOT_VOIDED))?;
+    require(c.endorsed(&row.chain) == Some(*channel), Error::Refused(reason::WRONG_CHANNEL))?;
+    if row.paid {
+        return Ok(Outcome::Nothing);
+    }
+    require(c.hash(body) == row.hash, Error::Refused(reason::NOT_THE_BODY))?;
+    let (here, bridge, to_chain) = (c.chain_id(), c.bridge(), row.chain);
+    let message = payload::unpack(body).ok_or(Error::Refused(reason::MALFORMED))?;
     let (amount, sender) = match &message {
         BridgePayload::Lock(m) => (m.amount, m.sender),
         BridgePayload::Return(m) => (m.amount, m.sender),
     };
     require(amount > 0, Error::Refused(reason::ZERO_AMOUNT))?;
     let sender = sender.filter(|sender| *sender != 0).ok_or(Error::Refused(reason::NO_SENDER))?;
-    require(c.account_exists(sender), Error::Refused(reason::NO_ACCOUNT))?;
+    require(c.account_exists(sender), Error::Refused(reason::SENDER_GONE))?;
     let to = deposit(bridge, sender);
     let token = match message {
         // LOCKED HERE and never given out there: a token of this chain,
@@ -602,8 +665,8 @@ fn notice<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Result<O
         BridgePayload::Lock(lock) => {
             let token = lock.token.token;
             require(lock.token.home == here && c.home(token).is_none() && c.token(token).is_some(), Error::Refused(reason::NOT_OURS))?;
-            require(c.vault_chain(vault_tag(from_chain)) == Some(*from_chain), Error::Refused(reason::VAULT_SHORT))?;
-            let from = vault(bridge, from_chain);
+            require(c.vault_chain(vault_tag(&to_chain)) == Some(to_chain), Error::Refused(reason::VAULT_SHORT))?;
+            let from = vault(bridge, &to_chain);
             let locked = c.look(token, &from)?;
             require(locked.amount >= amount, Error::Refused(reason::VAULT_SHORT))?;
             require(!locked.frozen && !c.look(token, &to)?.frozen, Error::Refused(reason::FROZEN))?;
@@ -611,12 +674,10 @@ fn notice<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Result<O
             token
         }
         // TAKEN BACK HERE and never released there: a wrapped token whose
-        // home is the chain that voided. It is given out again as an
-        // arrival is: from the pool, and minted where the pool has since
-        // been given to others (the original is still locked at home).
+        // home is the chain that voided.
         BridgePayload::Return(ret) => {
-            require(ret.token.home == *from_chain, Error::Refused(reason::NOT_OURS))?;
-            let local = c.wrapped(from_chain, ret.token.token).ok_or(Error::Refused(reason::NOT_OURS))?;
+            require(ret.token.home == to_chain, Error::Refused(reason::NOT_OURS))?;
+            let local = c.wrapped(&to_chain, ret.token.token).ok_or(Error::Refused(reason::NOT_OURS))?;
             let info = c.token(local).ok_or(Error::Refused(reason::NOT_OURS))?;
             let from_pool = c.look(local, &pool(bridge))?.amount.min(amount);
             let to_mint = amount - from_pool;
@@ -625,8 +686,8 @@ fn notice<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Result<O
             local
         }
     };
-    c.set_refunded(from_chain, voided.seq);
-    c.emit(Event::Refunded { to_chain: *from_chain, seq: voided.seq, token, amount, sender });
+    c.put_voided(channel, seq, &VoidedRow { paid: true, ..row });
+    c.emit(Event::Refunded { channel: *channel, seq, to_chain, token, amount, sender });
     Ok(Outcome::Refunded)
 }
 
@@ -639,14 +700,15 @@ pub fn listen<C: Chain>(c: &mut C, chain: &ChainId) -> Result<ChannelId> {
     Ok(channel)
 }
 
-/// RECEIVE: has relay accept the message this action was called with, on
-/// `channel`, and acts on it. ANYONE may call. `from_chain`: the chain
-/// the message says it is from (relay proves it, or refuses).
+/// RECEIVE: has relay accept the record this action was called with, on
+/// `channel`, checks `body` against it, and acts on the body. ANYONE may
+/// call. `from_chain`: the chain the record says it is from (relay
+/// proves it, or refuses).
 ///
 /// `Nothing`: relay had processed it already; nothing is done and nothing
 /// fails, so that whoever comes second loses nothing else of their
 /// transaction. A message the bridge will not act on is refused.
-pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId) -> Result<Outcome> {
+pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, body: &[u8]) -> Result<Outcome> {
     let here = c.chain_id();
     require(*from_chain != here, Error::Refused(reason::WRONG_CHANNEL))?;
     // ONLY ON THE ENDORSED CHANNEL of the chain it is from. On two
@@ -654,16 +716,22 @@ pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId) -
     // wrapped token could be made and sent home for a true `Return`.
     let accepted = listen(c, from_chain)?;
     require(accepted == *channel, Error::Refused(reason::WRONG_CHANNEL))?;
+    // NOTHING IS WRITTEN BEFORE THIS POINT for a message on any other
+    // channel: a notice forged on a false channel records nothing.
     let Some(message) = c.relay_accept(channel) else { return Ok(Outcome::Nothing) };
     require(message.from_chain == *from_chain, Error::Refused(reason::WRONG_CHANNEL))?;
+    // RELAY PROVED A HASH. That these bytes are the body it names is the
+    // bridge's own check: without it anybody could bring a body of their
+    // choosing beside a true record.
+    require(c.hash(body) == message.body_hash, Error::Refused(reason::NOT_THE_BODY))?;
     let bridge = c.bridge();
     // Only the sending chain's relay can send as `relay`: a notice.
     if message.from_service == c.relay() {
-        return notice(c, from_chain, &message.payload);
+        return notice(c, channel, from_chain, body);
     }
     // Any other service of the sending chain could otherwise mint.
     require(message.from_service == bridge, Error::Refused(reason::NOT_BRIDGE))?;
-    match judge(c, from_chain, &message.payload)? {
+    match judge(c, from_chain, body)? {
         Verdict::Refuse(reason) => Err(Error::Refused(reason)),
         Verdict::Mint { lock, local, from_pool, to_mint } => {
             let local = match local {

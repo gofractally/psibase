@@ -54,29 +54,23 @@ pub enum BridgePayload {
 /// is its alternative's number.
 pub const ALTERNATIVES: u8 = 2;
 
-/// The relay's limit for a payload.
-pub const MAX_PAYLOAD: usize = 1024;
-
 /// The validated write: the bytes leave the service.
 pub fn pack(payload: &BridgePayload) -> Option<Vec<u8>> {
-    psio::try_to_pssz(payload).ok().filter(|bytes| bytes.len() <= MAX_PAYLOAD)
+    psio::try_to_pssz(payload).ok()
 }
 
 /// The checked read: nothing from another chain is read unvalidated.
 pub fn unpack(bytes: &[u8]) -> Option<BridgePayload> {
-    if bytes.len() > MAX_PAYLOAD {
-        return None;
-    }
     psio::from_pssz::<BridgePayload>(bytes).ok()
 }
 
-/// A NOTICE's payload, as relay declares it (`relay_core::Voided`): the
+/// A NOTICE's body, as relay declares it (`relay_core::Voided`): the
 /// number of the voided message among those from its chain to the chain
-/// that voided it, and that message's payload, unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+/// that voided it, and that message's body hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct Voided {
     pub seq: u64,
-    pub payload: Vec<u8>,
+    pub bodyHash: [u8; 32],
 }
 
 pub fn unpack_voided(bytes: &[u8]) -> Option<Voided> {

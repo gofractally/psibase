@@ -1,12 +1,13 @@
 //! Several chains in memory, each with THE REAL TOKEN RULE
 //! (`tokens-core`'s ledger), the bridge's rows, and a relay reduced to
-//! what the bridge asks of it: a clock; numbered messages that expire;
-//! channels of which the producers endorse at most one a chain, once; the
-//! one channel a chain the bridge DECLARED it listens on; a mark for each
-//! message PROCESSED (accepted or voided), by sending chain and number;
-//! and the notices it sends home when it voids. Relay keeps no message
-//! and calls nobody: whoever carries a message calls the bridge's own
-//! `receive`, which has relay accept it.
+//! what the bridge asks of it: a clock; numbered RECORDS that expire,
+//! each naming the hash of a body relay never sees; channels of which the
+//! producers endorse at most one a chain, once; the one channel a chain
+//! the bridge DECLARED it listens on; a mark for each record PROCESSED
+//! (accepted or voided), by channel and number; and the notices it sends
+//! home when it voids. Relay keeps no body and calls nobody: whoever
+//! carries a record brings its body and calls the bridge's own `receive`,
+//! which has relay accept the record and checks the body itself.
 
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +21,10 @@ pub const USERS: [Account; 4] = [10, 11, 12, 13];
 /// An account no chain has.
 pub const NOBODY: Account = 99;
 
-/// A relay message, as it lies in the sending chain's event log.
+/// A relay RECORD, as it lies in the sending chain's event log, and
+/// beside it the BODY, where a carrier finds it: the bridge's `sent`
+/// event for a transfer; for a notice, what anybody can rebuild from the
+/// voided record. Relay proves and reads the record alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Msg {
     pub from_chain: ChainId,
@@ -30,7 +34,26 @@ pub struct Msg {
     pub to_service: Account,
     /// When it can no longer be accepted: seconds, by the receiving chain's clock.
     pub expires: i64,
-    pub payload: Vec<u8>,
+    pub body_hash: [u8; 32],
+    /// NOT PART OF THE RECORD: the body, as the sender's log has it.
+    pub body: Vec<u8>,
+}
+
+/// THE HASH, in this model: one fixed function, for sending, checking and
+/// notices alike. (Not sha256: the rule asks only that it is one function
+/// and that different bodies have different hashes.)
+pub fn hash(bytes: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for lane in 0..4u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (lane.wrapping_mul(0x9e37_79b9_7f4a_7c15)) ^ bytes.len() as u64;
+        for byte in bytes {
+            h = (h ^ *byte as u64 ^ lane).wrapping_mul(0x0000_0100_0000_01b3);
+            h ^= h >> 29;
+        }
+        h = (h ^ (h >> 32)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        out[lane as usize * 8..][..8].copy_from_slice(&(h ^ (h >> 33)).to_le_bytes());
+    }
+    out
 }
 
 /// A day, and relay's bounds: a message lives 1 to 22 days; after it
@@ -100,19 +123,21 @@ pub struct Node {
     /// THE CHANNEL THE BRIDGE DECLARED for each chain (`relay.listen`):
     /// one a chain, for good.
     pub listening: BTreeMap<ChainId, ChannelId>,
-    /// WHAT WAS PROCESSED, by sending chain and number: across all the
-    /// channels of a chain. A message is accepted once or voided once.
-    pub processed: BTreeMap<(ChainId, u64), Mark>,
-    /// What relay voided here: (sending chain, number) -> the service
-    /// that sent it and its payload, for the notices.
-    pub voids: BTreeMap<(ChainId, u64), (Account, Vec<u8>)>,
-    /// The message the running action was called with (`relay_accept`
+    /// WHAT WAS PROCESSED, by channel and number. A record is accepted
+    /// once or voided once. (A service listens on one channel a chain:
+    /// no record is processed on two.)
+    pub processed: BTreeMap<(ChannelId, u64), Mark>,
+    /// What relay voided here: (channel, number) -> the service that sent
+    /// it and its body hash, for the notices. No body: relay has none.
+    pub voids: BTreeMap<(ChannelId, u64), (Account, [u8; 32])>,
+    /// The record the running action was called with (`relay_accept`
     /// takes it), and why relay refused it, if it did.
     offered: Option<Msg>,
     pub relay_said: Option<RelayNo>,
     // The bridge's own.
-    /// This chain's messages whose void was refunded: (the chain it was for, number).
-    pub refunded: BTreeSet<(ChainId, u64)>,
+    /// This chain's transfers that were voided where they were for:
+    /// (the channel the notice was accepted on, number).
+    pub voided: BTreeMap<(ChannelId, u64), VoidedRow>,
     /// THE MODEL'S RECORD, for the invariant: the messages the bridge
     /// here APPLIED, by sending chain and number.
     pub applied: BTreeSet<(ChainId, u64)>,
@@ -145,13 +170,26 @@ impl Chain for Node {
     fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
         assert!(self.vaults.insert(tag, *chain).is_none(), "a vault's chain is recorded once");
     }
-    fn refunded(&self, to_chain: &ChainId, seq: u64) -> bool {
-        self.refunded.contains(&(*to_chain, seq))
+    fn hash(&self, bytes: &[u8]) -> [u8; 32] {
+        hash(bytes)
     }
-    fn set_refunded(&mut self, to_chain: &ChainId, seq: u64) {
-        assert!(self.refunded.insert((*to_chain, seq)), "a void is refunded once");
+    fn voided(&self, channel: &ChannelId, seq: u64) -> Option<VoidedRow> {
+        self.voided.get(&(*channel, seq)).copied()
+    }
+    fn put_voided(&mut self, channel: &ChannelId, seq: u64, row: &VoidedRow) {
+        if let Some(old) = self.voided.insert((*channel, seq), *row) {
+            // A row is written twice only to mark it paid, once.
+            assert!(!old.paid && row.paid && old.chain == row.chain && old.hash == row.hash, "a void is recorded once and refunded once");
+        }
     }
     fn emit(&mut self, event: Event) {
+        // THE BODY IS IN THE SENDER'S LOG, in the bridge's own event:
+        // the model lays it beside the record relay just numbered.
+        if let Event::Sent { seq, to_chain, body, .. } = &event {
+            let record = self.outbox.iter_mut().find(|m| m.to_chain == *to_chain && m.seq == *seq).expect("relay numbered it");
+            assert!(record.from_service == BRIDGE && record.body.is_empty() && record.body_hash == hash(body), "the event has the body whose hash relay was given");
+            record.body = body.clone();
+        }
         self.events.push(event);
     }
     fn chain_id(&mut self) -> ChainId {
@@ -179,7 +217,7 @@ impl Chain for Node {
         }
     }
     /// `relay.accept`: for the bridge, on the channel it declared for the
-    /// message's chain, not expired; `None` if processed already. What
+    /// record's chain, not expired; `None` if processed already. What
     /// relay refuses fails the transaction: the model notes why
     /// (`relay_said`) and `Node::receive` rolls everything back.
     fn relay_accept(&mut self, channel: &ChannelId) -> Option<Received> {
@@ -191,26 +229,26 @@ impl Chain for Node {
         if self.listening.get(&msg.from_chain) != Some(channel) {
             return refuse(self, RelayNo::NotDeclared);
         }
-        if self.processed.contains_key(&(msg.from_chain, msg.seq)) {
+        if self.processed.contains_key(&(*channel, msg.seq)) {
             return None;
         }
         if self.now >= msg.expires {
             return refuse(self, RelayNo::Expired);
         }
-        self.processed.insert((msg.from_chain, msg.seq), Mark::Accepted);
-        Some(Received { from_chain: msg.from_chain, from_service: msg.from_service, payload: msg.payload })
+        self.processed.insert((*channel, msg.seq), Mark::Accepted);
+        Some(Received { from_chain: msg.from_chain, from_service: msg.from_service, body_hash: msg.body_hash })
     }
     fn account_exists(&mut self, account: Account) -> bool {
         // The very set the token rule asks (`MemLedger::account_exists`).
         self.l.accounts.contains(&account)
     }
-    fn relay_send(&mut self, to_chain: &ChainId, payload: &[u8], days: u16) -> Result<u64> {
+    fn relay_send(&mut self, to_chain: &ChainId, body_hash: &[u8; 32], days: u16) -> Result<u64> {
         if !(1..=MAX_DAYS).contains(&days) {
             self.relay_said = Some(RelayNo::Days);
             return Err(RELAY_REFUSED);
         }
         // `from_service` is relay's caller, never the caller's word.
-        Ok(self.emit_message(to_chain, BRIDGE, BRIDGE, days, payload.to_vec()))
+        Ok(self.emit_message(to_chain, BRIDGE, BRIDGE, days, *body_hash, Vec::new()))
     }
     fn token(&mut self, token: Tid) -> Option<TokenInfo> {
         use tokens_core::ledger::Ledger;
@@ -266,7 +304,7 @@ impl Node {
             voids: BTreeMap::new(),
             offered: None,
             relay_said: None,
-            refunded: BTreeSet::new(),
+            voided: BTreeMap::new(),
             applied: BTreeSet::new(),
         }
     }
@@ -321,12 +359,12 @@ impl Node {
         })
     }
 
-    /// Relay numbers a message and puts it in this chain's log.
-    fn emit_message(&mut self, to_chain: &ChainId, from_service: Account, to_service: Account, days: u16, payload: Vec<u8>) -> u64 {
+    /// Relay numbers a record and puts it in this chain's log.
+    fn emit_message(&mut self, to_chain: &ChainId, from_service: Account, to_service: Account, days: u16, body_hash: [u8; 32], body: Vec<u8>) -> u64 {
         let next = self.next_seq.entry(*to_chain).or_insert(0);
         let seq = *next;
         *next += 1;
-        self.outbox.push(Msg { from_chain: self.id, to_chain: *to_chain, seq, from_service, to_service, expires: self.now + days as i64 * DAY, payload });
+        self.outbox.push(Msg { from_chain: self.id, to_chain: *to_chain, seq, from_service, to_service, expires: self.now + days as i64 * DAY, body_hash, body });
         seq
     }
 
@@ -341,7 +379,7 @@ impl Node {
             && self.listening == other.listening
             && self.processed == other.processed
             && self.voids == other.voids
-            && self.refunded == other.refunded
+            && self.voided == other.voided
             && self.applied == other.applied
     }
 
@@ -368,20 +406,22 @@ impl Node {
         Ok(())
     }
 
-    /// WHOEVER CARRIES A MESSAGE CALLS THE BRIDGE'S `receive` with it and
-    /// its proof on `channel`, as one transaction. A FORGED message (a
-    /// faulty chain's producers') is one a test hands here though no
-    /// bridge sent it: relay takes it as proven, as it would that chain's
-    /// proof. On any refusal, relay's or the bridge's, nothing is kept:
-    /// relay's mark included.
-    pub fn receive(&mut self, msg: &Msg, channel: &ChannelId) -> core::result::Result<Outcome, No> {
+    /// WHOEVER CARRIES A RECORD CALLS THE BRIDGE'S `receive` with it, its
+    /// proof on `channel`, and `body`: the bytes the carrier says it
+    /// names (`msg.body` is not read here: relay has no body, and the
+    /// bridge has only what it is called with). One transaction. A FORGED
+    /// record (a faulty chain's producers') is one a test hands here
+    /// though no bridge sent it: relay takes it as proven, as it would
+    /// that chain's proof. On any refusal, relay's or the bridge's,
+    /// nothing is kept: relay's mark included.
+    pub fn receive(&mut self, msg: &Msg, channel: &ChannelId, body: &[u8]) -> core::result::Result<Outcome, No> {
         self.proven_here(msg, channel).map_err(No::Relay)?;
         // (Only `bridge` is installed in the model.)
         assert_eq!(msg.to_service, BRIDGE);
         let before = self.clone();
         self.offered = Some(msg.clone());
         self.relay_said = None;
-        let done = receive(self, channel, &msg.from_chain);
+        let done = receive(self, channel, &msg.from_chain, body);
         self.offered = None;
         let refusal = match (self.relay_said.take(), done) {
             (Some(why), _) => No::Relay(why),
@@ -403,11 +443,22 @@ impl Node {
         self.tx(|n| listen(n, chain))
     }
 
-    /// RELAY'S `void`, by anyone: a message for a service on this chain
-    /// that expired, proven on the channel that service declared, within
-    /// the window after its expiry; not processed; not a notice. Marks it
-    /// and sends home a NOTICE with its payload. Answers the notice's
-    /// place in this chain's log.
+    /// THE BRIDGE'S `refund`, by anyone, as one transaction: `body` is
+    /// what the caller says the voided transfer's body was.
+    pub fn refund(&mut self, channel: &ChannelId, seq: u64, body: &[u8]) -> Result<Outcome> {
+        self.tx(|n| refund(n, channel, seq, body))
+    }
+
+    /// Whether this chain's transfer `seq` to `chain` was refunded.
+    pub fn refunded(&self, chain: &ChainId, seq: u64) -> bool {
+        self.voided.iter().any(|((_, n), row)| *n == seq && row.chain == *chain && row.paid)
+    }
+
+    /// RELAY'S `void`, by anyone: a RECORD (no body) for a service on
+    /// this chain that expired, proven on the channel that service
+    /// declared, within the window after its expiry; not processed; not a
+    /// notice. Marks it and sends home a NOTICE naming its number and its
+    /// body hash. Answers the notice's place in this chain's log.
     pub fn void(&mut self, msg: &Msg, channel: &ChannelId) -> core::result::Result<usize, RelayNo> {
         self.proven_here(msg, channel)?;
         if self.listening.get(&msg.from_chain) != Some(channel) {
@@ -416,7 +467,7 @@ impl Node {
         if msg.from_service == RELAY {
             return Err(RelayNo::IsANotice);
         }
-        if self.processed.contains_key(&(msg.from_chain, msg.seq)) {
+        if self.processed.contains_key(&(*channel, msg.seq)) {
             return Err(RelayNo::Processed);
         }
         if self.now < msg.expires {
@@ -425,17 +476,18 @@ impl Node {
         if self.now >= msg.expires + VOID_WINDOW {
             return Err(RelayNo::WindowPassed);
         }
-        self.processed.insert((msg.from_chain, msg.seq), Mark::Voided);
-        self.voids.insert((msg.from_chain, msg.seq), (msg.from_service, msg.payload.clone()));
-        self.notify(&msg.from_chain, msg.seq)
+        self.processed.insert((*channel, msg.seq), Mark::Voided);
+        self.voids.insert((*channel, msg.seq), (msg.from_service, msg.body_hash));
+        self.notify(channel, msg.seq)
     }
 
     /// RELAY'S `notify`, by anyone, at any time: the notice of a void
     /// made here, again. Each is a message of its own, living 22 days.
-    pub fn notify(&mut self, from_chain: &ChainId, seq: u64) -> core::result::Result<usize, RelayNo> {
-        let (sender, voided) = self.voids.get(&(*from_chain, seq)).cloned().ok_or(RelayNo::NotVoided)?;
-        let notice = payload::pack_voided(&payload::Voided { seq, payload: voided });
-        self.emit_message(from_chain, RELAY, sender, MAX_DAYS, notice);
+    pub fn notify(&mut self, channel: &ChannelId, seq: u64) -> core::result::Result<usize, RelayNo> {
+        let (sender, body_hash) = self.voids.get(&(*channel, seq)).copied().ok_or(RelayNo::NotVoided)?;
+        let from_chain = self.channels[channel].0;
+        let notice = payload::pack_voided(&payload::Voided { seq, bodyHash: body_hash });
+        self.emit_message(&from_chain, RELAY, sender, MAX_DAYS, hash(&notice), notice);
         Ok(self.outbox.len() - 1)
     }
 
@@ -541,9 +593,9 @@ impl World {
         }
     }
 
-    /// Message `index` of chain `from`'s log is CARRIED to chain `to`:
-    /// its bridge's `receive` is called with it, proven on `to`'s channel
-    /// 0 for `from`.
+    /// Record `index` of chain `from`'s log is CARRIED to chain `to` WITH
+    /// ITS BODY from that log: its bridge's `receive` is called with
+    /// both, the record proven on `to`'s channel 0 for `from`.
     pub fn receive(&mut self, from: usize, index: usize, to: usize) -> core::result::Result<Outcome, No> {
         self.receive_over(from, index, to, &channel_id(to, from, 0))
     }
@@ -551,7 +603,13 @@ impl World {
     /// The same, proven on a channel of the carrier's choosing.
     pub fn receive_over(&mut self, from: usize, index: usize, to: usize, channel: &ChannelId) -> core::result::Result<Outcome, No> {
         let msg = self.nodes[from].outbox[index].clone();
-        self.nodes[to].receive(&msg, channel)
+        self.nodes[to].receive(&msg, channel, &msg.body)
+    }
+
+    /// The same, with a body of the carrier's choosing.
+    pub fn receive_with(&mut self, from: usize, index: usize, to: usize, body: &[u8]) -> core::result::Result<Outcome, No> {
+        let msg = self.nodes[from].outbox[index].clone();
+        self.nodes[to].receive(&msg, &channel_id(to, from, 0), body)
     }
 
     /// Message `index` of chain `from`'s log is VOIDED on chain `to`, on
@@ -563,19 +621,19 @@ impl World {
 
     /// Whether a transfer is still ON ITS WAY: from when it is sent until
     /// it is applied where it is for, or refunded where it came from.
-    /// Expired and not voided, voided and not yet refunded, its notice
-    /// not yet carried: all on its way.
+    /// Expired and not voided, voided and its notice not yet carried, the
+    /// void recorded at home and not yet refunded: all on its way.
     pub fn on_its_way(&self, msg: &Msg) -> bool {
         let (from, to) = (&self.nodes[self.index_of(&msg.from_chain)], &self.nodes[self.index_of(&msg.to_chain)]);
-        !to.applied.contains(&(msg.from_chain, msg.seq)) && !from.refunded.contains(&(msg.to_chain, msg.seq))
+        !to.applied.contains(&(msg.from_chain, msg.seq)) && !from.refunded(&msg.to_chain, msg.seq)
     }
 
     /// Carries every message of `from` for `to` that relay there has not
     /// processed; what became of each.
     pub fn carry_all(&mut self, from: usize, to: usize) -> Vec<core::result::Result<Outcome, No>> {
         let id = self.nodes[to].id;
-        let from_id = self.nodes[from].id;
-        let pending: Vec<usize> = self.nodes[from].outbox.iter().enumerate().filter(|(_, m)| m.to_chain == id && !self.nodes[to].processed.contains_key(&(from_id, m.seq))).map(|(i, _)| i).collect();
+        let channel = channel_id(to, from, 0);
+        let pending: Vec<usize> = self.nodes[from].outbox.iter().enumerate().filter(|(_, m)| m.to_chain == id && !self.nodes[to].processed.contains_key(&(channel, m.seq))).map(|(i, _)| i).collect();
         pending.into_iter().map(|i| self.receive(from, i, to)).collect()
     }
 
@@ -593,7 +651,7 @@ impl World {
         let supply = self.wrapped_on(b, home, token).map_or(0, |w| f.supply(w));
         let mut to_b = 0;
         for m in h.outbox.iter().filter(|m| m.to_chain == f.id && m.from_service == BRIDGE && self.on_its_way(m)) {
-            if let Some(BridgePayload::Lock(lock)) = payload::unpack(&m.payload) {
+            if let Some(BridgePayload::Lock(lock)) = payload::unpack(&m.body) {
                 if lock.token.token == token {
                     to_b += lock.amount;
                 }
@@ -601,7 +659,7 @@ impl World {
         }
         let mut from_b = 0;
         for m in f.outbox.iter().filter(|m| m.to_chain == h.id && m.from_service == BRIDGE && self.on_its_way(m)) {
-            if let Some(BridgePayload::Return(ret)) = payload::unpack(&m.payload) {
+            if let Some(BridgePayload::Return(ret)) = payload::unpack(&m.body) {
                 if ret.token.home == h.id && ret.token.token == token {
                     from_b += ret.amount;
                 }

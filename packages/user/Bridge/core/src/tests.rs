@@ -1,9 +1,12 @@
 //! The bridge's rules over the real token rule, on several chains at
-//! once, with a relay that keeps no message and calls nobody: whoever
-//! carries a message calls the bridge's `receive`, which has relay accept
-//! it, and applies it or REFUSES it (nothing is kept then, and it can be
-//! tried again until it expires). A message that expired can be voided
-//! where it was for, and its notice, carried home, refunds its sender.
+//! once, with a relay that NEVER SEES A BODY and calls nobody: it numbers
+//! and proves records, each naming a body's hash. Whoever carries a
+//! record brings its body and calls the bridge's `receive`, which has
+//! relay accept the record, checks the body against it, and applies it
+//! or REFUSES it (nothing is kept then, and it can be tried again until
+//! it expires). A record that expired can be voided where it was for; its
+//! notice, carried home, is recorded there; and `refund`, by anyone who
+//! brings the voided transfer's body, gives its sender the amount back.
 //! `World::check` is THE INVARIANT (vault for B = wrapped supply on B + on
 //! its way to B + on its way from B, for every home token and every
 //! foreign chain; a transfer is on its way until it is applied or
@@ -44,23 +47,56 @@ fn return_bytes(home: usize, token: Tid, amount: Amount, receiver: Account) -> V
     ret(home, token, amount, receiver, Some(BOB))
 }
 
-/// A message a faulty chain's producers forged: proven, and never sent
-/// by any honest bridge. It does not expire soon.
-fn forged(from: usize, to: usize, seq: u64, payload: Vec<u8>) -> Msg {
-    Msg { from_chain: chain_id(from), to_chain: chain_id(to), seq, from_service: BRIDGE, to_service: BRIDGE, expires: i64::MAX / 2, payload }
+/// THE BODY REBUILT FROM WHAT THE SENDER KNOWS, with no log at all: a
+/// Lock's from the home chain, the token, the token's precision and
+/// maximum AS THE LEDGER HAS THEM, the amount, the receiver and the sender.
+fn lock_rebuilt(home: &Node, token: Tid, amount: Amount, receiver: Account, sender: Account) -> Vec<u8> {
+    use tokens_core::ledger::Ledger;
+    let info = home.l.token(token).unwrap();
+    payload::pack(&BridgePayload::Lock(Lock { token: TokenRef { home: home.id, token }, precision: info.precision, maxIssued: info.max_issued, amount, receiver, sender: Some(sender) })).unwrap()
 }
 
-/// A notice a faulty chain's producers forged: that this chain's message
-/// `seq` to them, with this payload, was voided there.
-fn forged_notice(from: usize, to: usize, seq: u64, voided_seq: u64, voided: Vec<u8>) -> Msg {
-    Msg { from_service: RELAY, ..forged(from, to, seq, payload::pack_voided(&payload::Voided { seq: voided_seq, payload: voided })) }
+/// A Return's: the home chain, the home token, the amount, the receiver, the sender.
+fn return_rebuilt(home: ChainId, home_token: Tid, amount: Amount, receiver: Account, sender: Account) -> Vec<u8> {
+    payload::pack(&BridgePayload::Return(Return { token: TokenRef { home, token: home_token }, amount, receiver, sender: Some(sender) })).unwrap()
+}
+
+/// A record a faulty chain's producers forged, with its body: proven, and
+/// never sent by any honest bridge. It does not expire soon.
+fn forged(from: usize, to: usize, seq: u64, body: Vec<u8>) -> Msg {
+    Msg { from_chain: chain_id(from), to_chain: chain_id(to), seq, from_service: BRIDGE, to_service: BRIDGE, expires: i64::MAX / 2, body_hash: hash(&body), body }
+}
+
+/// A notice a faulty chain's producers forged: that this chain's record
+/// `voided_seq` to them, naming this body hash, was voided there.
+fn forged_notice(from: usize, to: usize, seq: u64, voided_seq: u64, body_hash: [u8; 32]) -> Msg {
+    Msg { from_service: RELAY, ..forged(from, to, seq, payload::pack_voided(&payload::Voided { seq: voided_seq, bodyHash: body_hash })) }
+}
+
+/// A record offered to the bridge with the body that lies beside it.
+fn offer(w: &mut World, on: usize, msg: &Msg, channel: &ChannelId) -> core::result::Result<Outcome, No> {
+    w.nodes[on].receive(msg, channel, &msg.body)
 }
 
 /// The bridge refuses, with this reason; and NOTHING OF THE NODE CHANGED.
 #[track_caller]
 fn refused(w: &mut World, on: usize, msg: &Msg, channel: &ChannelId, why: u8) {
+    refused_with(w, on, msg, channel, &msg.body, why)
+}
+
+/// The same, of a record offered with a body of the carrier's choosing.
+#[track_caller]
+fn refused_with(w: &mut World, on: usize, msg: &Msg, channel: &ChannelId, body: &[u8], why: u8) {
     let before = w.nodes[on].clone();
-    assert_eq!(w.nodes[on].receive(msg, channel), Err(No::Bridge(Error::Refused(why))), "{}", reason::words(why));
+    assert_eq!(w.nodes[on].receive(msg, channel, body), Err(No::Bridge(Error::Refused(why))), "{}", reason::words(why));
+    assert!(w.nodes[on].same(&before), "a refusal keeps nothing");
+}
+
+/// `refund` is refused, with this reason; and NOTHING OF THE NODE CHANGED.
+#[track_caller]
+fn no_refund(w: &mut World, on: usize, channel: &ChannelId, seq: u64, body: &[u8], why: u8) {
+    let before = w.nodes[on].clone();
+    assert_eq!(w.nodes[on].refund(channel, seq, body), Err(Error::Refused(why)), "{}", reason::words(why));
     assert!(w.nodes[on].same(&before), "a refusal keeps nothing");
 }
 
@@ -83,15 +119,18 @@ fn to_a_foreign_chain_and_back() {
     assert_eq!(w.nodes[A].l.at(t, &deposit(BRIDGE, ALICE)), 0);
     assert_eq!(w.quantities(A, t, B), (1000, 0, 1000, 0));
     w.check();
-    // The message says who sent it, and expires a day on.
+    // The record says who sent it, expires a day on, and names the hash
+    // of the body; the body is in the bridge's own event.
     let sent = w.nodes[A].outbox[0].clone();
     assert_eq!((sent.from_service, sent.to_service, sent.expires), (BRIDGE, BRIDGE, w.nodes[A].now + DAY));
-    assert_eq!(payload::unpack(&sent.payload), Some(BridgePayload::Lock(Lock { token: TokenRef { home: chain_id(A), token: t }, precision: 2, maxIssued: SUPPLY, amount: 1000, receiver: BOB, sender: Some(ALICE) })));
+    assert_eq!(sent.body_hash, hash(&sent.body));
+    assert!(matches!(w.nodes[A].events.last(), Some(Event::Sent { seq: 0, body, .. }) if *body == sent.body));
+    assert_eq!(payload::unpack(&sent.body), Some(BridgePayload::Lock(Lock { token: TokenRef { home: chain_id(A), token: t }, precision: 2, maxIssued: SUPPLY, amount: 1000, receiver: BOB, sender: Some(ALICE) })));
 
     // Carried to B: the bridge's `receive`, in the carrier's transaction.
     // Into bob's deposit, not his balance.
     assert_eq!(w.receive(A, 0, B), Ok(Outcome::Applied));
-    assert_eq!(w.nodes[B].processed[&(chain_id(A), 0)], Mark::Accepted);
+    assert_eq!(w.nodes[B].processed[&(channel_id(B, A, 0), 0)], Mark::Accepted);
     let wt = w.wrapped_on(B, A, t).unwrap();
     assert_eq!(w.quantities(A, t, B), (1000, 1000, 0, 0));
     assert_eq!(w.nodes[B].l.at(wt, &deposit(BRIDGE, BOB)), 1000);
@@ -200,23 +239,23 @@ fn rule_a_message_is_accepted_only_from_the_bridge_of_the_sending_chain() {
     refused(&mut w, B, &msg, &channel, reason::NOT_BRIDGE);
     assert_eq!(reason::words(reason::NOT_BRIDGE), "a message is accepted only from the bridge of the sending chain");
     assert_eq!(w.wrapped_on(B, A, t), None);
-    assert!(!w.nodes[B].processed.contains_key(&(chain_id(A), 100)), "relay's mark went with the refusal");
+    assert!(!w.nodes[B].processed.contains_key(&(channel, 100)), "relay's mark went with the refusal");
     w.check();
 }
 
 #[test]
-fn rule_a_payload_that_is_not_a_bridge_message_is_refused() {
+fn rule_a_body_that_is_not_a_bridge_message_is_refused() {
     let mut w = all_endorsed(2);
     let channel = channel_id(B, A, 0);
     // Bytes that say they are a Lock or a Return and are not; nothing at
-    // all; more than a payload can be.
-    for (i, bytes) in [vec![], vec![0], vec![1, 0x34], vec![0, 0x3d, 1, 2, 3], vec![0; 2000], vec![7; 2000]].into_iter().enumerate() {
+    // all; a great many. (Each is the body its forged record names.)
+    for (i, bytes) in [vec![], vec![0], vec![1, 0x34], vec![0, 0x3d, 1, 2, 3], vec![0; 2000], vec![1; 2000]].into_iter().enumerate() {
         refused(&mut w, B, &forged(A, B, 100 + i as u64, bytes), &channel, reason::MALFORMED);
     }
     assert_eq!(reason::words(reason::MALFORMED), "this is not a bridge message");
     // An alternative this version does not know: refused too, and it can
     // be tried again (by a version that knows it) until it expires.
-    for (i, bytes) in [vec![2], vec![7], vec![2, 0, 0, 0, 0], vec![0xff; 40]].into_iter().enumerate() {
+    for (i, bytes) in [vec![2], vec![7], vec![2, 0, 0, 0, 0], vec![0xff; 40], vec![7; 2000]].into_iter().enumerate() {
         refused(&mut w, B, &forged(A, B, 200 + i as u64, bytes), &channel, reason::UNKNOWN_ALTERNATIVE);
     }
     assert_eq!(reason::words(reason::UNKNOWN_ALTERNATIVE), "this version of the bridge cannot read it");
@@ -300,7 +339,7 @@ fn rule_a_return_from_b_is_paid_from_the_vault_for_b_and_no_other() {
     w.check();
 
     // All that was sent to B: that much B's producers can take, and no more.
-    assert_eq!(w.nodes[A].receive(&forged(B, A, 102, return_bytes(A, t, 300, BOB)), &from_b), Ok(Outcome::Applied));
+    assert_eq!(offer(&mut w, A, &forged(B, A, 102, return_bytes(A, t, 300, BOB)), &from_b), Ok(Outcome::Applied));
     refused(&mut w, A, &forged(B, A, 103, return_bytes(A, t, 1, BOB)), &from_b, reason::VAULT_SHORT);
     assert_eq!(locked(&w), (0, 5000));
     assert_eq!(w.nodes[A].l.at(t, &deposit(BRIDGE, BOB)), 300);
@@ -309,7 +348,7 @@ fn rule_a_return_from_b_is_paid_from_the_vault_for_b_and_no_other() {
     assert_eq!(vault, supply + to_c + from_c_);
     // And B cannot have its forgery proven over the channel for C: that is
     // relay's refusal, the channel being of another chain.
-    assert_eq!(w.nodes[A].receive(&forged(B, A, 104, return_bytes(A, t, 1, BOB)), &from_c), Err(No::Relay(RelayNo::NotThatChainsChannel)));
+    assert_eq!(offer(&mut w, A, &forged(B, A, 104, return_bytes(A, t, 1, BOB)), &from_c), Err(No::Relay(RelayNo::NotThatChainsChannel)));
 }
 
 #[test]
@@ -632,8 +671,8 @@ fn attack_one_message_proven_on_two_channels_of_one_chain_id_counts_once() {
     refused(&mut w, B, &locks[1], &second, reason::WRONG_CHANNEL);
     assert_eq!(w.nodes[B].supply(wt), 530);
     assert_eq!(w.nodes[B].wrapped.len(), 1);
-    // Relay's mark is by the sending chain and the number, whatever the channel.
-    assert_eq!(w.nodes[B].processed.keys().copied().collect::<Vec<_>>(), [(chain_id(A), 0), (chain_id(A), 1)]);
+    // Relay's marks are under the one channel the bridge listens on for that chain.
+    assert_eq!(w.nodes[B].processed.keys().copied().collect::<Vec<_>>(), [(first, 0), (first, 1)]);
     w.check();
 
     // The same for a Return at home: released once, on the endorsed channel.
@@ -672,8 +711,12 @@ fn a_chain_whose_id_shares_a_vaults_16_bytes_is_refused() {
     // "voided" Lock refunded out of it.
     let msg = Msg { from_chain: twin, ..forged(C, A, 100, return_bytes(A, t, 900, BOB)) };
     refused(&mut w, A, &msg, &channel_id(A, C, 0), reason::VAULT_TAKEN);
-    let notice = Msg { from_chain: twin, ..forged_notice(C, A, 101, 0, lock_bytes(A, t, 900, BOB)) };
-    refused(&mut w, A, &notice, &channel_id(A, C, 0), reason::VAULT_SHORT);
+    // (The twin's notice is recorded, as any proven notice is: under the
+    // twin's channel. Its refund finds the vault another chain's.)
+    let body = w.nodes[A].outbox[0].body.clone();
+    let notice = Msg { from_chain: twin, ..forged_notice(C, A, 101, 0, hash(&body)) };
+    assert_eq!(offer(&mut w, A, &notice, &channel_id(A, C, 0)), Ok(Outcome::Voided));
+    no_refund(&mut w, A, &channel_id(A, C, 0), 0, &body, reason::VAULT_SHORT);
     assert_eq!(w.nodes[A].locked(t, &chain_id(B)), 900);
     // B's own Return is paid. A wrapped token is keyed by the whole chain
     // id, so the twin's tokens arriving on A are their own.
@@ -779,38 +822,156 @@ fn a_transfer_is_received_until_the_second_before_it_expires_and_never_after() {
     assert_eq!(w.nodes[A].l.own(ALICE, t), 100_000 - 201, "what was refused took nothing");
 }
 
+// ---- the body: relay proves a hash, and the bridge checks the bytes ----
+
+/// A transfer's body with something in it changed.
+fn altered(body: &[u8], change: impl Fn(&mut BridgePayload)) -> Vec<u8> {
+    let mut message = payload::unpack(body).unwrap();
+    change(&mut message);
+    payload::pack(&message).unwrap()
+}
+
+/// A Lock's body with one member changed.
+fn other_lock(body: &[u8], change: impl Fn(&mut Lock)) -> Vec<u8> {
+    altered(body, |message| match message {
+        BridgePayload::Lock(lock) => change(lock),
+        BridgePayload::Return(_) => panic!("a Lock"),
+    })
+}
+
+#[test]
+fn a_body_that_does_not_hash_to_the_record_is_refused() {
+    let mut w = all_endorsed(2);
+    let t = w.home_token(A);
+    w.nodes[A].deposit_and_send(ALICE, t, 1000, &chain_id(B), BOB).unwrap();
+    let record = w.nodes[A].outbox[0].clone();
+    let on_b = channel_id(B, A, 0);
+    let mallory = USERS[3];
+    // A TRUE RECORD, really proven, and beside it a body of the carrier's
+    // choosing: a larger amount; another receiver; one byte changed;
+    // a byte more; a byte less; nothing.
+    let mut one_byte = record.body.clone();
+    *one_byte.last_mut().unwrap() ^= 1;
+    let mut longer = record.body.clone();
+    longer.push(0);
+    let others = [
+        other_lock(&record.body, |l| l.amount = 100_000),
+        other_lock(&record.body, |l| l.receiver = mallory),
+        other_lock(&record.body, |l| l.sender = Some(mallory)),
+        one_byte,
+        longer,
+        record.body[..record.body.len() - 1].to_vec(),
+        vec![],
+    ];
+    for other in &others {
+        refused_with(&mut w, B, &record, &on_b, other, reason::NOT_THE_BODY);
+        assert!(w.nodes[B].processed.is_empty(), "relay's mark went with the refusal");
+        assert!(w.nodes[B].wrapped.is_empty());
+        assert_eq!(w.quantities(A, t, B), (1000, 0, 1000, 0));
+        w.check();
+    }
+    assert_eq!(reason::words(reason::NOT_THE_BODY), "this is not the body the proven record names");
+    // THE SAME RECORD WITH ITS TRUE BODY is then received.
+    assert_eq!(w.receive(A, 0, B), Ok(Outcome::Applied));
+    let wt = w.wrapped_on(B, A, t).unwrap();
+    assert_eq!((w.nodes[B].l.at(wt, &deposit(BRIDGE, BOB)), w.nodes[B].l.at(wt, &deposit(BRIDGE, mallory))), (1000, 0));
+    assert_eq!(w.quantities(A, t, B), (1000, 1000, 0, 0));
+    w.check();
+    // (Once relay has processed the record, any body beside it answers
+    // Nothing: nothing is done, and nothing is read.)
+    assert_eq!(w.receive_with(A, 0, B, &others[0]), Ok(Outcome::Nothing));
+
+    // THE SAME FOR A NOTICE: a true notice record with a body naming
+    // another number, or another hash, records nothing.
+    w.nodes[A].deposit_and_send(ALICE, t, 50, &chain_id(B), BOB).unwrap();
+    w.nodes[A].deposit_and_send(ALICE, t, 60, &chain_id(B), BOB).unwrap();
+    w.pass(DAY);
+    let notice = w.void(A, 1, B).unwrap();
+    let n = w.nodes[B].outbox[notice].clone();
+    let on_a = channel_id(A, B, 0);
+    for other in [payload::Voided { seq: 2, bodyHash: w.nodes[A].outbox[1].body_hash }, payload::Voided { seq: 1, bodyHash: w.nodes[A].outbox[2].body_hash }] {
+        refused_with(&mut w, A, &n, &on_a, &payload::pack_voided(&other), reason::NOT_THE_BODY);
+    }
+    assert!(w.nodes[A].voided.is_empty());
+    assert_eq!(w.receive(B, notice, A), Ok(Outcome::Voided));
+    w.check();
+}
+
+#[test]
+fn without_its_body_a_transfer_is_neither_received_nor_refunded_and_stays_on_its_way() {
+    let mut w = all_endorsed(2);
+    let t = w.home_token(A);
+    w.nodes[A].deposit_and_send(ALICE, t, 1000, &chain_id(B), BOB).unwrap();
+    let record = w.nodes[A].outbox[0].clone();
+    // NOBODY BRINGS THE BODY. There is no call without one: with no bytes,
+    // or with the record's hash in their place, it is not received.
+    refused_with(&mut w, B, &record, &channel_id(B, A, 0), &[], reason::NOT_THE_BODY);
+    refused_with(&mut w, B, &record, &channel_id(B, A, 0), &record.body_hash, reason::NOT_THE_BODY);
+    // It expires, and is voided: relay needs no body for that. The notice
+    // comes home and is recorded.
+    w.pass(DAY);
+    w.nodes[B].listen(&chain_id(A)).unwrap();
+    let notice = w.void(A, 0, B).unwrap();
+    assert_eq!(w.receive(B, notice, A), Ok(Outcome::Voided));
+    // NOR REFUNDED with any other bytes: none; the hash; the notice's own body.
+    let on_a = channel_id(A, B, 0);
+    let notice_body = w.nodes[B].outbox[notice].body.clone();
+    for bytes in [&[][..], &record.body_hash[..], &notice_body[..]] {
+        no_refund(&mut w, A, &on_a, 0, bytes, reason::NOT_THE_BODY);
+    }
+    // The amount stays locked, on its way, until somebody brings the body.
+    assert_eq!(w.quantities(A, t, B), (1000, 0, 1000, 0));
+    assert_eq!(w.nodes[A].voided[&(on_a, 0)].paid, false);
+    w.check();
+}
+
 // ---- voided, and refunded ----
 
 #[test]
-fn a_lock_not_received_in_time_is_voided_and_its_sender_refunded_from_the_vault() {
+fn a_lock_not_received_in_time_is_voided_its_notice_recorded_at_home_and_its_sender_refunded_from_the_vault() {
     let mut w = all_endorsed(2);
     let t = w.home_token(A);
     w.nodes[A].deposit_and_send(ALICE, t, 1000, &chain_id(B), BOB).unwrap();
     assert_eq!((w.nodes[A].l.own(ALICE, t), w.quantities(A, t, B)), (99_000, (1000, 0, 1000, 0)));
+    let body = w.nodes[A].outbox[0].body.clone();
     // Nobody carries it. A day on it has expired.
     w.pass(DAY);
     assert_eq!(w.receive(A, 0, B), Err(No::Relay(RelayNo::Expired)));
     // The bridge on B has had nothing to do with A: it has declared no
     // channel, and relay voids only on the channel the service declared.
     assert_eq!(w.void(A, 0, B), Err(RelayNo::NotDeclared));
-    // Anybody has it declare, and voids.
+    // Anybody has it declare, and voids: with the record alone.
     w.nodes[B].listen(&chain_id(A)).unwrap();
     let notice = w.void(A, 0, B).unwrap();
-    assert_eq!(w.nodes[B].processed[&(chain_id(A), 0)], Mark::Voided);
-    // VOIDED, the amount is still locked and still on its way: the vault
-    // falls only at the refund.
+    assert_eq!(w.nodes[B].processed[&(channel_id(B, A, 0), 0)], Mark::Voided);
+    assert_eq!(w.nodes[B].voids[&(channel_id(B, A, 0), 0)], (BRIDGE, hash(&body)), "relay kept who sent it and its body hash: no body");
+    // VOIDED, the amount is still locked and still on its way.
     assert_eq!(w.quantities(A, t, B), (1000, 0, 1000, 0));
     w.check();
-    // The notice: relay's own message home, with the voided message's payload.
+    // The notice: relay's own record home, whose body is the voided
+    // record's number and its body hash.
     let n = w.nodes[B].outbox[notice].clone();
     assert_eq!((n.from_service, n.to_service, n.to_chain, n.expires), (RELAY, BRIDGE, chain_id(A), w.nodes[B].now + 22 * DAY));
-    assert_eq!(payload::unpack_voided(&n.payload), Some(payload::Voided { seq: 0, payload: w.nodes[A].outbox[0].payload.clone() }));
+    assert_eq!(payload::unpack_voided(&n.body), Some(payload::Voided { seq: 0, bodyHash: hash(&body) }));
+    assert_eq!(n.body_hash, hash(&n.body));
 
-    // Carried home by bob (anybody): THE SENDER is refunded, into her deposit.
-    assert_eq!(w.receive(B, notice, A), Ok(Outcome::Refunded));
+    // Carried home (by anybody): THE VOID IS RECORDED, under the channel
+    // it was accepted on. Nothing is paid yet: it is still on its way.
+    let on_a = channel_id(A, B, 0);
+    assert_eq!(w.receive(B, notice, A), Ok(Outcome::Voided));
+    assert_eq!(w.nodes[A].voided, [((on_a, 0), VoidedRow { chain: chain_id(B), hash: hash(&body), paid: false })].into());
+    assert_eq!(w.nodes[A].events.last(), Some(&Event::Voided { channel: on_a, seq: 0, to_chain: chain_id(B) }));
+    assert_eq!(w.nodes[A].l.at(t, &deposit(BRIDGE, ALICE)), 0);
+    assert_eq!(w.quantities(A, t, B), (1000, 0, 1000, 0));
+    w.check();
+
+    // REFUND, by anybody who brings the body (the model's call names no
+    // caller: the rule asks for none): THE SENDER has it, in her deposit.
+    assert_eq!(w.nodes[A].refund(&on_a, 0, &body), Ok(Outcome::Refunded));
     assert_eq!(w.nodes[A].l.at(t, &deposit(BRIDGE, ALICE)), 1000);
     assert_eq!(w.nodes[A].l.at(t, &deposit(BRIDGE, BOB)), 0);
-    assert_eq!(w.nodes[A].events.last(), Some(&Event::Refunded { to_chain: chain_id(B), seq: 0, token: t, amount: 1000, sender: ALICE }));
+    assert_eq!(w.nodes[A].events.last(), Some(&Event::Refunded { channel: on_a, seq: 0, to_chain: chain_id(B), token: t, amount: 1000, sender: ALICE }));
+    assert_eq!(w.nodes[A].voided[&(on_a, 0)].paid, true);
     assert_eq!(w.quantities(A, t, B), (0, 0, 0, 0));
     w.check();
     assert_eq!(w.nodes[A].take_out(ALICE, t), Ok(1000));
@@ -836,17 +997,23 @@ fn a_return_not_received_in_time_is_voided_and_its_sender_given_the_wrapped_toke
     let wt = w.wrapped_on(B, A, t).unwrap();
     // Bob sends 300 home; nobody carries it.
     w.nodes[B].tx(|n| send(n, BOB, wt, 300, &chain_id(A), ALICE, 2)).unwrap();
+    let body = w.nodes[B].outbox[0].body.clone();
     assert_eq!((w.nodes[B].l.at(wt, &pool(BRIDGE)), w.quantities(A, t, B)), (300, (1000, 700, 0, 300)));
     w.pass(2 * DAY);
     // (A's bridge sent to B: it is listening already.)
     let notice = w.void(B, 0, A).unwrap();
     assert_eq!(w.quantities(A, t, B), (1000, 700, 0, 300));
     w.check();
-    // The notice, carried to B: out of the pool, into BOB's deposit. Nothing is minted.
-    assert_eq!(w.receive(A, notice, B), Ok(Outcome::Refunded));
+    // The notice, carried to B, is recorded; nothing moves.
+    let on_b = channel_id(B, A, 0);
+    assert_eq!(w.receive(A, notice, B), Ok(Outcome::Voided));
+    assert_eq!((w.nodes[B].l.at(wt, &pool(BRIDGE)), w.quantities(A, t, B)), (300, (1000, 700, 0, 300)));
+    w.check();
+    // The refund: out of the pool, into BOB's deposit. Nothing is minted.
+    assert_eq!(w.nodes[B].refund(&on_b, 0, &body), Ok(Outcome::Refunded));
     assert_eq!((w.nodes[B].l.at(wt, &pool(BRIDGE)), issued(&w.nodes[B], wt)), (0, 1000));
     assert_eq!(w.nodes[B].l.at(wt, &deposit(BRIDGE, BOB)), 1000);
-    assert_eq!(w.nodes[B].events.last(), Some(&Event::Refunded { to_chain: chain_id(A), seq: 0, token: wt, amount: 300, sender: BOB }));
+    assert_eq!(w.nodes[B].events.last(), Some(&Event::Refunded { channel: on_b, seq: 0, to_chain: chain_id(A), token: wt, amount: 300, sender: BOB }));
     // Nothing was released at home.
     assert_eq!((w.nodes[A].locked(t, &chain_id(B)), w.nodes[A].l.at(t, &deposit(BRIDGE, ALICE))), (1000, 0));
     assert_eq!(w.quantities(A, t, B), (1000, 1000, 0, 0));
@@ -862,6 +1029,7 @@ fn a_voided_return_is_refunded_by_minting_what_the_pool_has_since_given_to_other
     let wt = w.wrapped_on(B, A, t).unwrap();
     // 1. Bob sends 300 home: it goes into the pool on B. Nobody carries it.
     w.nodes[B].tx(|n| send(n, BOB, wt, 300, &chain_id(A), ALICE, 2)).unwrap();
+    let body = w.nodes[B].outbox[0].body.clone();
     assert_eq!((w.nodes[B].l.at(wt, &pool(BRIDGE)), issued(&w.nodes[B], wt)), (300, 1000));
     // 2. A Lock of 250 arrives on B and is PAID OUT OF THAT POOL.
     w.nodes[A].deposit_and_send(ALICE, t, 250, &chain_id(B), USERS[2]).unwrap();
@@ -869,13 +1037,15 @@ fn a_voided_return_is_refunded_by_minting_what_the_pool_has_since_given_to_other
     assert_eq!((w.nodes[B].l.at(wt, &pool(BRIDGE)), issued(&w.nodes[B], wt)), (50, 1000));
     assert_eq!(w.quantities(A, t, B), (1250, 950, 0, 300));
     w.check();
-    // 3. The Return expires and is voided at home.
+    // 3. The Return expires and is voided at home; its notice is recorded on B.
     w.pass(2 * DAY);
     let notice = w.void(B, 0, A).unwrap();
     w.check();
+    assert_eq!(w.receive(A, notice, B), Ok(Outcome::Voided));
+    w.check();
     // ITS REFUND STILL SUCCEEDS: the 50 the pool has, and 250 MINTED (the
     // original is still locked at home for it).
-    assert_eq!(w.receive(A, notice, B), Ok(Outcome::Refunded));
+    assert_eq!(w.nodes[B].refund(&channel_id(B, A, 0), 0, &body), Ok(Outcome::Refunded));
     assert_eq!((w.nodes[B].l.at(wt, &pool(BRIDGE)), issued(&w.nodes[B], wt)), (0, 1250));
     assert_eq!(w.nodes[B].l.at(wt, &deposit(BRIDGE, BOB)), 1000);
     assert_eq!(w.quantities(A, t, B), (1250, 1250, 0, 0));
@@ -884,26 +1054,41 @@ fn a_voided_return_is_refunded_by_minting_what_the_pool_has_since_given_to_other
 }
 
 #[test]
-fn two_notices_of_one_void_refund_once() {
+fn two_notices_of_one_void_record_once_and_one_refund_pays() {
     let mut w = all_endorsed(2);
     let t = w.home_token(A);
     w.nodes[A].deposit_and_send(ALICE, t, 1000, &chain_id(B), BOB).unwrap();
+    let body = w.nodes[A].outbox[0].body.clone();
     w.pass(DAY);
     w.nodes[B].listen(&chain_id(A)).unwrap();
+    let (on_a, on_b) = (channel_id(A, B, 0), channel_id(B, A, 0));
     let first = w.void(A, 0, B).unwrap();
-    // Anybody has relay send the notice again, at any time: another message.
-    let second = w.nodes[B].notify(&chain_id(A), 0).unwrap();
-    let third = w.nodes[B].notify(&chain_id(A), 0).unwrap();
+    // Anybody has relay send the notice again, at any time: another
+    // record, with the same body. By channel and number.
+    let second = w.nodes[B].notify(&on_b, 0).unwrap();
+    let third = w.nodes[B].notify(&on_b, 0).unwrap();
     assert_eq!(w.nodes[B].outbox.iter().map(|m| (m.seq, m.from_service)).collect::<Vec<_>>(), [(0, RELAY), (1, RELAY), (2, RELAY)]);
-    assert_eq!(w.nodes[B].notify(&chain_id(A), 7), Err(RelayNo::NotVoided));
-    // The second arrives first: refunded. The others: nothing, and nothing fails.
-    assert_eq!(w.receive(B, second, A), Ok(Outcome::Refunded));
+    assert!(w.nodes[B].outbox.iter().all(|m| m.body == w.nodes[B].outbox[0].body));
+    assert_eq!(w.nodes[B].notify(&on_b, 7), Err(RelayNo::NotVoided));
+    assert_eq!(w.nodes[B].notify(&channel_id(B, A, 1), 0), Err(RelayNo::NotVoided));
+    // The second arrives first: recorded. The others: nothing, and nothing fails.
+    assert_eq!(w.receive(B, second, A), Ok(Outcome::Voided));
     w.check();
+    let recorded = w.nodes[A].voided.clone();
     for other in [first, third] {
-        let before = w.nodes[A].clone();
         assert_eq!(w.receive(B, other, A), Ok(Outcome::Nothing));
-        assert_eq!(w.nodes[A].l.state, before.l.state);
     }
+    assert_eq!(w.nodes[A].voided, recorded);
+    assert_eq!(w.nodes[A].events.iter().filter(|e| matches!(e, Event::Voided { .. })).count(), 1);
+    // ONE REFUND PAYS. A second answers Nothing, and nothing fails; so
+    // does a notice that comes after.
+    assert_eq!(w.nodes[A].refund(&on_a, 0, &body), Ok(Outcome::Refunded));
+    let before = w.nodes[A].clone();
+    assert_eq!(w.nodes[A].refund(&on_a, 0, &body), Ok(Outcome::Nothing));
+    assert!(w.nodes[A].same(&before));
+    let fourth = w.nodes[B].notify(&on_b, 0).unwrap();
+    assert_eq!(w.receive(B, fourth, A), Ok(Outcome::Nothing));
+    assert_eq!(w.nodes[A].refund(&on_a, 0, &body), Ok(Outcome::Nothing));
     assert_eq!(w.nodes[A].l.at(t, &deposit(BRIDGE, ALICE)), 1000);
     assert_eq!(w.nodes[A].events.iter().filter(|e| matches!(e, Event::Refunded { .. })).count(), 1);
     assert_eq!(w.quantities(A, t, B), (0, 0, 0, 0));
@@ -911,36 +1096,220 @@ fn two_notices_of_one_void_refund_once() {
 }
 
 #[test]
-fn a_notice_that_cannot_be_refunded_now_is_refused_and_sent_again_later() {
+fn refund_is_refused_before_a_notice_with_another_body_and_while_it_cannot_be_paid_then_pays_the_sender_once() {
     let mut w = all_endorsed(2);
     let t = freezable(&mut w);
+    let on_a = channel_id(A, B, 0);
     w.nodes[A].deposit_and_send(ALICE, t, 1000, &chain_id(B), BOB).unwrap();
+    let body = w.nodes[A].outbox[0].body.clone();
+
+    // BEFORE ANY NOTICE: while it can still be received; expired; voided
+    // on B, its notice not yet home.
+    no_refund(&mut w, A, &on_a, 0, &body, reason::NOT_VOIDED);
+    w.pass(DAY);
+    no_refund(&mut w, A, &on_a, 0, &body, reason::NOT_VOIDED);
+    w.nodes[B].listen(&chain_id(A)).unwrap();
+    let notice = w.void(A, 0, B).unwrap();
+    no_refund(&mut w, A, &on_a, 0, &body, reason::NOT_VOIDED);
+    assert_eq!(reason::words(reason::NOT_VOIDED), "nothing says that transfer was not received: no notice of its void was received on that channel");
+    assert_eq!(w.receive(B, notice, A), Ok(Outcome::Voided));
+    // Another number; the other channel of that chain.
+    no_refund(&mut w, A, &on_a, 1, &body, reason::NOT_VOIDED);
+    no_refund(&mut w, A, &channel_id(A, B, 1), 0, &body, reason::NOT_VOIDED);
+
+    // ANOTHER BODY, or the true one altered in one member.
+    let mallory = USERS[3];
+    let notice_body = w.nodes[B].outbox[notice].body.clone();
+    let mut longer = body.clone();
+    longer.push(0);
+    let others = [
+        other_lock(&body, |l| l.amount = 1001),
+        other_lock(&body, |l| l.amount = 999),
+        other_lock(&body, |l| l.receiver = mallory),
+        other_lock(&body, |l| l.sender = Some(mallory)),
+        other_lock(&body, |l| l.sender = None),
+        other_lock(&body, |l| l.token.token += 1),
+        other_lock(&body, |l| l.token.home = chain_id(B)),
+        other_lock(&body, |l| l.precision = 3),
+        other_lock(&body, |l| l.maxIssued += 1),
+        ret(A, t, 1000, BOB, Some(ALICE)),
+        lock(A, t, 1, mallory, Some(mallory)),
+        longer,
+        body[..body.len() - 1].to_vec(),
+        notice_body,
+        vec![],
+    ];
+    for other in &others {
+        no_refund(&mut w, A, &on_a, 0, other, reason::NOT_THE_BODY);
+    }
+
+    // THE VAULT IS FROZEN by the token's issuer: refused; nothing is lost.
+    let the_vault = vault(BRIDGE, &chain_id(B));
+    w.nodes[A].freeze(t, &the_vault, true).unwrap();
+    no_refund(&mut w, A, &on_a, 0, &body, reason::FROZEN);
+    w.nodes[A].freeze(t, &the_vault, false).unwrap();
+    // THE SENDER'S DEPOSIT is frozen (it holds something).
+    w.nodes[A].pay(ALICE, t, Addr::own(ALICE), deposit(BRIDGE, ALICE), 1).unwrap();
+    w.nodes[A].freeze(t, &deposit(BRIDGE, ALICE), true).unwrap();
+    no_refund(&mut w, A, &on_a, 0, &body, reason::FROZEN);
+    w.nodes[A].freeze(t, &deposit(BRIDGE, ALICE), false).unwrap();
+    // THE SENDER IS NOT AN ACCOUNT now.
+    w.nodes[A].l.accounts.remove(&ALICE);
+    no_refund(&mut w, A, &on_a, 0, &body, reason::SENDER_GONE);
+    w.nodes[A].l.accounts.insert(ALICE);
+    // Weeks on, all of it still stands: the row does not expire.
+    w.pass(60 * DAY);
+    assert_eq!(w.nodes[A].voided[&(on_a, 0)], VoidedRow { chain: chain_id(B), hash: hash(&body), paid: false });
+    assert_eq!(w.quantities(A, t, B), (1000, 0, 1000, 0));
+    w.check();
+
+    // THEN MADE: to THE SENDER (her deposit had 1), whoever calls.
+    assert_eq!(w.nodes[A].refund(&on_a, 0, &body), Ok(Outcome::Refunded));
+    assert_eq!((w.nodes[A].l.at(t, &deposit(BRIDGE, ALICE)), w.nodes[A].l.at(t, &deposit(BRIDGE, BOB)), w.nodes[A].l.at(t, &deposit(BRIDGE, mallory))), (1001, 0, 0));
+    assert_eq!(w.quantities(A, t, B), (0, 0, 0, 0));
+    w.check();
+    // A SECOND answers Nothing, whatever is brought; nothing is paid twice.
+    let before = w.nodes[A].clone();
+    for bytes in [&body, &others[0], &others[14]] {
+        assert_eq!(w.nodes[A].refund(&on_a, 0, bytes), Ok(Outcome::Nothing));
+        assert!(w.nodes[A].same(&before));
+    }
+}
+
+#[test]
+fn a_notice_that_expired_unreceived_is_sent_again_and_is_never_voided() {
+    let mut w = all_endorsed(2);
+    let t = w.home_token(A);
+    w.nodes[A].deposit_and_send(ALICE, t, 1000, &chain_id(B), BOB).unwrap();
+    let body = w.nodes[A].outbox[0].body.clone();
     w.pass(DAY);
     w.nodes[B].listen(&chain_id(A)).unwrap();
     let notice = w.void(A, 0, B).unwrap();
     let the_notice = w.nodes[B].outbox[notice].clone();
-    let on_a = channel_id(A, B, 0);
-
-    // THE VAULT IS FROZEN by the token's issuer: the notice is refused, and nothing is kept.
-    let the_vault = vault(BRIDGE, &chain_id(B));
-    w.nodes[A].freeze(t, &the_vault, true).unwrap();
-    refused(&mut w, A, &the_notice, &on_a, reason::FROZEN);
-    assert!(w.nodes[A].refunded.is_empty() && !w.nodes[A].processed.contains_key(&(chain_id(B), the_notice.seq)));
-    assert_eq!(w.quantities(A, t, B), (1000, 0, 1000, 0));
-    w.check();
-    // THE SENDER'S ACCOUNT is gone: refused for that.
-    w.nodes[A].freeze(t, &the_vault, false).unwrap();
-    w.nodes[A].l.accounts.remove(&ALICE);
-    refused(&mut w, A, &the_notice, &on_a, reason::NO_ACCOUNT);
-    // Weeks pass: that notice has expired (a notice is never voided).
+    let (on_a, on_b) = (channel_id(A, B, 0), channel_id(B, A, 0));
+    // Weeks pass before anybody carries it: that notice has expired.
     w.pass(23 * DAY);
     assert_eq!(w.receive(B, notice, A), Err(No::Relay(RelayNo::Expired)));
     assert_eq!(w.nodes[A].void(&the_notice, &on_a), Err(RelayNo::IsANotice));
-    w.nodes[A].l.accounts.insert(ALICE);
-    // Anybody has relay send it AGAIN; carried home (by anybody), it refunds THE SENDER.
-    let again = w.nodes[B].notify(&chain_id(A), 0).unwrap();
-    assert_eq!(w.receive(B, again, A), Ok(Outcome::Refunded));
+    assert!(w.nodes[A].voided.is_empty());
+    // Anybody has relay send it AGAIN; carried home, it is recorded, and the refund is made.
+    let again = w.nodes[B].notify(&on_b, 0).unwrap();
+    assert_eq!(w.receive(B, again, A), Ok(Outcome::Voided));
+    assert_eq!(w.nodes[A].refund(&on_a, 0, &body), Ok(Outcome::Refunded));
     assert_eq!(w.nodes[A].l.at(t, &deposit(BRIDGE, ALICE)), 1000);
+    assert_eq!(w.quantities(A, t, B), (0, 0, 0, 0));
+    w.check();
+}
+
+#[test]
+fn the_body_is_rebuilt_from_what_the_sender_knows_and_refunds() {
+    let mut w = all_endorsed(2);
+    let t = w.home_token(A);
+    let (on_a, on_b) = (channel_id(A, B, 0), channel_id(B, A, 0));
+    w.nodes[A].deposit_and_send(ALICE, t, 1000, &chain_id(B), BOB).unwrap();
+    w.carry_all(A, B);
+    let wt = w.wrapped_on(B, A, t).unwrap();
+
+    // A LOCK: alice sent 777 of her token to bob on B. It was voided.
+    w.nodes[A].deposit_and_send(ALICE, t, 777, &chain_id(B), BOB).unwrap();
+    // A RETURN: bob sent 300 of the wrapped token home, to alice. Voided too.
+    w.nodes[B].tx(|n| send(n, BOB, wt, 300, &chain_id(A), ALICE, 1)).unwrap();
+    w.pass(DAY);
+    let notice = w.void(A, 1, B).unwrap();
+    assert_eq!(w.receive(B, notice, A), Ok(Outcome::Voided));
+    let notice = w.void(B, 0, A).unwrap();
+    assert_eq!(w.receive(A, notice, B), Ok(Outcome::Voided));
+    assert_eq!(w.quantities(A, t, B), (1777, 700, 777, 300));
+    w.check();
+    // NO LOG AT ALL: every event and every body is gone from both chains.
+    for node in &mut w.nodes {
+        node.events.clear();
+    }
+    let (kept_a, kept_b) = (w.nodes[A].outbox[1].body.clone(), w.nodes[B].outbox[0].body.clone());
+
+    // The Lock's body, from the home chain, the token, its precision and
+    // maximum as the ledger has them, the amount, the receiver, the sender.
+    // A WRONG AMOUNT or A WRONG RECEIVER entered: refused, and nothing is harmed.
+    for wrong in [lock_rebuilt(&w.nodes[A], t, 778, BOB, ALICE), lock_rebuilt(&w.nodes[A], t, 777, ALICE, ALICE), lock_rebuilt(&w.nodes[A], t, 777, BOB, BOB)] {
+        no_refund(&mut w, A, &on_a, 1, &wrong, reason::NOT_THE_BODY);
+    }
+    let rebuilt = lock_rebuilt(&w.nodes[A], t, 777, BOB, ALICE);
+    assert_eq!(rebuilt, kept_a, "byte for byte what was sent");
+    assert_eq!(w.nodes[A].refund(&on_a, 1, &rebuilt), Ok(Outcome::Refunded));
+    assert_eq!(w.nodes[A].l.at(t, &deposit(BRIDGE, ALICE)), 777);
+    w.check();
+
+    // The Return's, from the home chain, the HOME token, the amount, the
+    // receiver, the sender.
+    for wrong in [return_rebuilt(chain_id(A), t, 301, ALICE, BOB), return_rebuilt(chain_id(A), t, 300, BOB, BOB), return_rebuilt(chain_id(A), t + 7, 300, ALICE, BOB), return_rebuilt(chain_id(B), t, 300, ALICE, BOB)] {
+        no_refund(&mut w, B, &on_b, 0, &wrong, reason::NOT_THE_BODY);
+    }
+    let rebuilt = return_rebuilt(chain_id(A), t, 300, ALICE, BOB);
+    assert_eq!(rebuilt, kept_b);
+    assert_eq!(w.nodes[B].refund(&on_b, 0, &rebuilt), Ok(Outcome::Refunded));
+    assert_eq!(w.nodes[B].l.at(wt, &deposit(BRIDGE, BOB)), 1000);
+    assert_eq!(w.quantities(A, t, B), (1000, 1000, 0, 0));
+    w.check();
+}
+
+#[test]
+fn attack_a_notice_forged_on_a_false_channel_cannot_take_the_true_voids_place() {
+    // A holds two channels for chain B's id: channel 0, endorsed, of B's
+    // true producers; channel 1, MALLORY'S, with producers that are hers.
+    let mut w = all_endorsed(2);
+    let t = w.home_token(A);
+    let mallory = USERS[3];
+    let (endorsed, hers) = (channel_id(A, B, 0), channel_id(A, B, 1));
+    // Alice's Lock, message 0 for B, is not received, and is voided there.
+    w.nodes[A].deposit_and_send(ALICE, t, 1000, &chain_id(B), BOB).unwrap();
+    let body = w.nodes[A].outbox[0].body.clone();
+    w.pass(DAY);
+    w.nodes[B].listen(&chain_id(A)).unwrap();
+    let notice = w.void(A, 0, B).unwrap();
+
+    // BEFORE THE TRUE NOTICE IS HOME, mallory has hers proven on her
+    // channel: that message 0 was voided, naming THE HASH OF A BODY OF
+    // HERS (the same amount, refunded to her). Were it recorded where the
+    // true one goes, she would be paid and alice never.
+    let her_body = other_lock(&body, |l| l.sender = Some(mallory));
+    let her_notice = forged_notice(B, A, 500, 0, hash(&her_body));
+    refused(&mut w, A, &her_notice, &hers, reason::WRONG_CHANNEL);
+    // REFUSED BEFORE ANYTHING IS WRITTEN: no row, under either channel.
+    assert!(w.nodes[A].voided.is_empty() && w.nodes[A].processed.is_empty());
+    no_refund(&mut w, A, &hers, 0, &her_body, reason::NOT_VOIDED);
+    no_refund(&mut w, A, &endorsed, 0, &her_body, reason::NOT_VOIDED);
+
+    // The true notice, on the endorsed channel, is recorded.
+    assert_eq!(w.receive(B, notice, A), Ok(Outcome::Voided));
+    assert_eq!(w.nodes[A].voided.keys().copied().collect::<Vec<_>>(), [(endorsed, 0)]);
+    // Hers again, after: still refused, still nothing under her channel.
+    refused(&mut w, A, &her_notice, &hers, reason::WRONG_CHANNEL);
+    // `refund` naming her channel is refused, with either body; and her
+    // body is not the one the true row names.
+    no_refund(&mut w, A, &hers, 0, &her_body, reason::NOT_VOIDED);
+    no_refund(&mut w, A, &hers, 0, &body, reason::NOT_VOIDED);
+    no_refund(&mut w, A, &endorsed, 0, &her_body, reason::NOT_THE_BODY);
+
+    // AND WERE A ROW UNDER HER CHANNEL THERE ALL THE SAME (put straight
+    // into the table here: no call writes it), `refund` on it pays
+    // nothing: it is not the channel the bridge accepts for that chain.
+    for seq in [0, 9] {
+        w.nodes[A].voided.insert((hers, seq), VoidedRow { chain: chain_id(B), hash: hash(&her_body), paid: false });
+    }
+    for seq in [0, 9] {
+        no_refund(&mut w, A, &hers, seq, &her_body, reason::WRONG_CHANNEL);
+        no_refund(&mut w, A, &hers, seq, &body, reason::WRONG_CHANNEL);
+    }
+    assert_eq!((w.nodes[A].l.at(t, &deposit(BRIDGE, mallory)), w.nodes[A].locked(t, &chain_id(B))), (0, 1000));
+    // Her rows are not the model's to account for: taken out again.
+    for seq in [0, 9] {
+        w.nodes[A].voided.remove(&(hers, seq));
+    }
+    w.check();
+
+    // THE TRUE REFUND IS MADE: to alice.
+    assert_eq!(w.nodes[A].refund(&endorsed, 0, &body), Ok(Outcome::Refunded));
+    assert_eq!((w.nodes[A].l.at(t, &deposit(BRIDGE, ALICE)), w.nodes[A].l.at(t, &deposit(BRIDGE, mallory))), (1000, 0));
     assert_eq!(w.quantities(A, t, B), (0, 0, 0, 0));
     w.check();
 }
@@ -1010,34 +1379,69 @@ fn a_forged_notice_takes_at_most_what_is_in_the_vault_for_the_chain_that_forged_
     // applied on B, and bob has the wrapped token. B's producers say it
     // was voided. A's bridge cannot know better: ALICE IS REFUNDED, though
     // the wrapped tokens exist.
-    let real = w.nodes[A].outbox[0].payload.clone();
-    assert_eq!(w.nodes[A].receive(&forged_notice(B, A, 100, 0, real), &from_b), Ok(Outcome::Refunded));
+    let real = w.nodes[A].outbox[0].body.clone();
+    assert_eq!(offer(&mut w, A, &forged_notice(B, A, 100, 0, hash(&real)), &from_b), Ok(Outcome::Voided));
+    assert_eq!(w.nodes[A].refund(&from_b, 0, &real), Ok(Outcome::Refunded));
     assert_eq!(w.nodes[A].l.at(t, &deposit(BRIDGE, ALICE)), 300);
     assert_eq!((locked(&w), w.nodes[B].supply(wt)), ((0, 5000), 300), "the vault for B is empty behind 300 wrapped on B");
-    // That is all of it: it was B's to ruin. Nothing more comes out for B,
-    // whatever its producers say, and the vault for C is untouched.
-    // A notice for a message this bridge NEVER SENT (a number it has not reached):
-    refused(&mut w, A, &forged_notice(B, A, 101, 77, lock(A, t, 1, mallory, Some(mallory))), &from_b, reason::VAULT_SHORT);
-    refused(&mut w, A, &forged_notice(B, A, 102, 78, lock(A, t, 5000, mallory, Some(mallory))), &from_b, reason::VAULT_SHORT);
+
+    // That is all of it: it was B's to ruin. A NOTICE NAMING THE HASH OF A
+    // BODY THIS BRIDGE NEVER SENT (a number it has not reached) is
+    // recorded, as any proven notice is: the bridge keeps no record of
+    // what it sent. Its refund finds the vault for B empty, whatever the
+    // vault for C holds.
+    let (one, much) = (lock(A, t, 1, mallory, Some(mallory)), lock(A, t, 5000, mallory, Some(mallory)));
+    assert_eq!(offer(&mut w, A, &forged_notice(B, A, 101, 77, hash(&one)), &from_b), Ok(Outcome::Voided));
+    assert_eq!(offer(&mut w, A, &forged_notice(B, A, 102, 78, hash(&much)), &from_b), Ok(Outcome::Voided));
+    no_refund(&mut w, A, &from_b, 77, &one, reason::VAULT_SHORT);
+    no_refund(&mut w, A, &from_b, 78, &much, reason::VAULT_SHORT);
     assert_eq!(locked(&w), (0, 5000));
     assert_eq!(w.nodes[A].l.at(t, &deposit(BRIDGE, mallory)), 0);
     // Chain C's side of the invariant still holds.
     let (vault, supply, to_c, from_c) = w.quantities(A, t, C);
     assert_eq!((vault, supply + to_c + from_c), (5000, 5000));
-    // And B's notice cannot be proven on the channel for C.
-    assert_eq!(w.nodes[A].receive(&forged_notice(B, A, 103, 79, lock(A, t, 1, mallory, Some(mallory))), &channel_id(A, C, 0)), Err(No::Relay(RelayNo::NotThatChainsChannel)));
+    // B's notice cannot be proven on the channel for C; and a refund
+    // naming the channel for C finds no such void.
+    assert_eq!(offer(&mut w, A, &forged_notice(B, A, 103, 79, hash(&one)), &channel_id(A, C, 0)), Err(No::Relay(RelayNo::NotThatChainsChannel)));
+    no_refund(&mut w, A, &channel_id(A, C, 0), 78, &much, reason::NOT_VOIDED);
 
-    // WHILE THE VAULT FOR B HOLDS SOMETHING, a notice for a message never
-    // sent pays out of it, to whoever it names: the bridge keeps no record
-    // of what it sent, and takes relay's word that the notice is of a
-    // message of its own. Still at most what was sent to B.
+    // WHILE THE VAULT FOR B HOLDS SOMETHING, such a refund pays out of
+    // it, to whoever the body names. Still at most what was sent to B.
     w.nodes[A].deposit_and_send(ALICE, t, 40, &chain_id(B), BOB).unwrap();
-    assert_eq!(w.nodes[A].receive(&forged_notice(B, A, 104, 80, lock(A, t, 40, mallory, Some(mallory))), &from_b), Ok(Outcome::Refunded));
+    assert_eq!(w.nodes[A].refund(&from_b, 77, &one), Ok(Outcome::Refunded));
+    let rest = lock(A, t, 39, mallory, Some(mallory));
+    assert_eq!(offer(&mut w, A, &forged_notice(B, A, 104, 80, hash(&rest)), &from_b), Ok(Outcome::Voided));
+    assert_eq!(w.nodes[A].refund(&from_b, 80, &rest), Ok(Outcome::Refunded));
     assert_eq!((w.nodes[A].l.at(t, &deposit(BRIDGE, mallory)), locked(&w)), (40, (0, 5000)));
+    no_refund(&mut w, A, &from_b, 78, &much, reason::VAULT_SHORT);
+    let (vault, supply, to_c, from_c) = w.quantities(A, t, C);
+    assert_eq!((vault, supply + to_c + from_c), (5000, 5000));
 }
 
 #[test]
-fn a_notice_of_a_message_this_bridge_could_not_have_sent_there_is_refused() {
+fn a_faulty_chains_notice_naming_a_false_hash_for_a_true_message_bars_its_refund() {
+    // WHAT THE ROW'S KEY COSTS, pinned: chain B's producers (and only
+    // they: it is on the endorsed channel) say alice's Lock 0 was voided,
+    // naming a hash that is not its body's. The first notice of a number
+    // is the one recorded: a true notice after it answers Nothing, and
+    // alice's true body is not the one the row names. No body hashes to
+    // it: nobody is paid. (No more than B's producers can do by never
+    // voiding at all: it stays locked, on its way.)
+    let mut w = all_endorsed(2);
+    let t = w.home_token(A);
+    w.nodes[A].deposit_and_send(ALICE, t, 1000, &chain_id(B), BOB).unwrap();
+    let body = w.nodes[A].outbox[0].body.clone();
+    let from_b = channel_id(A, B, 0);
+    assert_eq!(offer(&mut w, A, &forged_notice(B, A, 100, 0, [0x5a; 32]), &from_b), Ok(Outcome::Voided));
+    assert_eq!(offer(&mut w, A, &forged_notice(B, A, 101, 0, hash(&body)), &from_b), Ok(Outcome::Nothing));
+    no_refund(&mut w, A, &from_b, 0, &body, reason::NOT_THE_BODY);
+    assert_eq!(w.nodes[A].voided[&(from_b, 0)], VoidedRow { chain: chain_id(B), hash: [0x5a; 32], paid: false });
+    assert_eq!(w.quantities(A, t, B), (1000, 0, 1000, 0));
+    w.check();
+}
+
+#[test]
+fn a_refund_of_a_transfer_this_bridge_could_not_have_sent_there_is_refused() {
     let mut w = all_endorsed(3);
     let t = w.home_token(A);
     let u = w.home_token(B);
@@ -1061,33 +1465,42 @@ fn a_notice_of_a_message_this_bridge_could_not_have_sent_there_is_refused() {
         // It names nobody who sent it; nobody that is an account; nothing.
         (lock(A, t, 5, BOB, None), reason::NO_SENDER),
         (lock(A, t, 5, BOB, Some(0)), reason::NO_SENDER),
-        (lock(A, t, 5, BOB, Some(NOBODY)), reason::NO_ACCOUNT),
+        (lock(A, t, 5, BOB, Some(NOBODY)), reason::SENDER_GONE),
         (lock(A, t, 0, BOB, Some(ALICE)), reason::ZERO_AMOUNT),
         // More than the vault for that chain holds.
         (lock(A, t, 1001, BOB, Some(ALICE)), reason::VAULT_SHORT),
         // More of the wrapped token than can ever be issued.
         (ret(B, u, SUPPLY, BOB, Some(ALICE)), reason::PAST_MAXIMUM),
-        // Not a message; not a notice.
+        // Not a transfer at all.
         (vec![0, 1, 2], reason::MALFORMED),
+        (vec![], reason::MALFORMED),
     ];
+    // B's producers say each was voided: every notice is recorded, and
+    // every refund refused.
     for (i, (voided, why)) in cases.into_iter().enumerate() {
-        refused(&mut w, A, &forged_notice(B, A, 100 + i as u64, 50 + i as u64, voided), &from_b, why);
+        let seq = 50 + i as u64;
+        assert_eq!(offer(&mut w, A, &forged_notice(B, A, 100 + i as u64, seq, hash(&voided)), &from_b), Ok(Outcome::Voided));
+        no_refund(&mut w, A, &from_b, seq, &voided, why);
     }
+    // A notice that is not one.
     refused(&mut w, A, &Msg { from_service: RELAY, ..forged(B, A, 200, vec![1, 2, 3]) }, &from_b, reason::MALFORMED);
+    refused(&mut w, A, &Msg { from_service: RELAY, ..forged(B, A, 201, lock(A, t, 5, BOB, Some(ALICE))) }, &from_b, reason::MALFORMED);
     assert_eq!(reason::words(reason::NOT_OURS), "the voided transfer is not one this chain's bridge sent to that chain");
     assert_eq!(reason::words(reason::NO_SENDER), "the voided transfer does not say who sent it");
-    assert!(w.nodes[A].refunded.is_empty());
+    assert!(w.nodes[A].voided.values().all(|row| !row.paid));
     w.check();
     // A Return of B's token that its producers say was voided: the wrapped
     // token is given out to its "sender" (B's own token: theirs to ruin).
-    assert_eq!(w.nodes[A].receive(&forged_notice(B, A, 300, 90, ret(B, u, 7, ALICE, Some(BOB))), &from_b), Ok(Outcome::Refunded));
+    let theirs = ret(B, u, 7, ALICE, Some(BOB));
+    assert_eq!(offer(&mut w, A, &forged_notice(B, A, 300, 90, hash(&theirs)), &from_b), Ok(Outcome::Voided));
+    assert_eq!(w.nodes[A].refund(&from_b, 90, &theirs), Ok(Outcome::Refunded));
     assert_eq!(w.nodes[A].l.at(wu, &deposit(BRIDGE, BOB)), 7);
 }
 
 // ---- the bytes ----
 
 #[test]
-fn the_payloads_bytes() {
+fn the_bodies_bytes() {
     let token = TokenRef { home: [0xaa; 32], token: 7 };
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let lock = |sender| BridgePayload::Lock(Lock { token, precision: 4, maxIssued: 1_000_000, amount: 10_0000, receiver: 0x0102030405060708, sender });
@@ -1104,7 +1517,6 @@ fn the_payloads_bytes() {
     assert_eq!(hex(&payload::pack(&all[3].1).unwrap()), RETURN_BEFORE_SENDER);
     for (_, p) in all {
         let bytes = payload::pack(&p).unwrap();
-        assert!(bytes.len() <= 255, "{}", bytes.len());
         assert_eq!(payload::unpack(&bytes), Some(p));
     }
     // An alternative this bridge does not know is not read.
@@ -1112,18 +1524,25 @@ fn the_payloads_bytes() {
     unknown[0] = 2;
     assert_eq!(payload::unpack(&unknown), None);
 
-    // A NOTICE's payload: the voided message's number, and its payload.
-    let notice = payload::Voided { seq: 42, payload: payload::pack(&ret(Some(0x1112131415161718))).unwrap() };
+    // A NOTICE's body: the voided record's number, and its body hash:
+    // 40 bytes, after the one that says so. 41 in all.
+    let notice = payload::Voided { seq: 42, bodyHash: [0xbb; 32] };
     let bytes = payload::pack_voided(&notice);
     println!("a notice: {}", hex(&bytes));
     assert_eq!(hex(&bytes), NOTICE);
+    assert_eq!(bytes.len(), 41);
     assert_eq!(payload::unpack_voided(&bytes), Some(notice));
-    // (A notice cut short is a notice of a payload cut short, which is no message.)
-    let cut = payload::unpack_voided(&bytes[..bytes.len() - 1]).unwrap();
-    assert_eq!(payload::unpack(&cut.payload), None);
+    // Cut short, or a byte more: not a notice.
+    assert_eq!(payload::unpack_voided(&bytes[..40]), None);
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert_eq!(payload::unpack_voided(&longer), None);
+    // And a transfer's body is not a notice's, nor a notice's a transfer's.
+    assert_eq!(payload::unpack_voided(&payload::pack(&ret(Some(1))).unwrap()), None);
+    assert_eq!(payload::unpack(&bytes), None);
 }
 
-/// What the payloads were BEFORE `sender` was added (pinned then): an
+/// What the bodies were BEFORE `sender` was added (pinned then): an
 /// absent trailing optional adds nothing to them, and the old bytes are
 /// read as a message with no sender.
 const LOCK_BEFORE_SENDER: &str = "003daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a0860100000000000807060504030201";
@@ -1132,8 +1551,8 @@ const RETURN_BEFORE_SENDER: &str = "0134aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 // members in order; a sender that is there: its offset, then its number.
 const LOCK_WITH_SENDER: &str = "003eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a08601000000000008070605040302013e1817161514131211";
 const RETURN_WITH_SENDER: &str = "0135aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07000000409c0000000000000807060504030201351817161514131211";
-// The two members' fixed part (the number, the payload's offset), then the payload with its length.
-const NOTICE: &str = "0c0000002a000000000000000c0000000135aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07000000409c0000000000000807060504030201351817161514131211";
+// The fixed size in one byte (40), the number, the 32 bytes of the hash.
+const NOTICE: &str = "282a00000000000000bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 // ---- random runs ----
 
@@ -1169,17 +1588,53 @@ fn no(refusal: &No) -> String {
     }
 }
 
-/// WHAT AN HONEST RUN'S BRIDGE MAY REFUSE A MESSAGE FOR: the channel is
+/// WHAT AN HONEST RUN'S BRIDGE MAY REFUSE A RECORD FOR: the channel is
 /// not the endorsed one (a carrier's choice), no channel is endorsed yet,
-/// the receiver (or, for a notice, the sender) is not an account now, the
-/// issuer has frozen the vault or the deposit. Never because a vault is
-/// short, a token's issuance is used up, or a message is not what an
-/// honest bridge sends.
-fn honest(refusal: &No) {
+/// the receiver is not an account now, the issuer has frozen the vault or
+/// the deposit; and, only when the carrier brought ANOTHER BODY, that it
+/// is not the body. Never because a vault is short, a token's issuance is
+/// used up, or a message is not what an honest bridge sends.
+fn honest(refusal: &No, true_body: bool) {
     if let No::Bridge(error) = refusal {
-        let fine = matches!(error, Error::NoEndorsedChannel | Error::Refused(reason::WRONG_CHANNEL | reason::NO_ACCOUNT | reason::FROZEN));
+        let fine = matches!(error, Error::NoEndorsedChannel | Error::Refused(reason::WRONG_CHANNEL | reason::NO_ACCOUNT | reason::FROZEN)) || (!true_body && *error == Error::Refused(reason::NOT_THE_BODY));
         assert!(fine, "between honest chains the bridge refused: {}", error.message());
     }
+}
+
+/// A TRANSFER'S BODY REBUILT from the bridge's `sent` event WITHOUT ITS
+/// `body`: what the sender knows (the chain, the token, the amount, the
+/// receiver, itself), and what the ledger has of the token.
+fn rebuilt_from_what_was_sent(node: &Node, to_chain: &ChainId, seq: u64) -> Vec<u8> {
+    let sent = node.events.iter().find(|e| matches!(e, Event::Sent { seq: s, to_chain: c, .. } if *s == seq && c == to_chain)).expect("it was sent");
+    let Event::Sent { token, amount, sender, receiver, locked, .. } = sent else { unreachable!() };
+    if *locked {
+        lock_rebuilt(node, *token, *amount, *receiver, *sender)
+    } else {
+        let home = node.homes[token];
+        return_rebuilt(home.home_chain, home.home_token, *amount, *receiver, *sender)
+    }
+}
+
+/// Bytes that are not `body`: one byte of it changed, nothing, a byte
+/// more, or its amount one more.
+fn another_body(r: &mut Rng, body: &[u8]) -> Vec<u8> {
+    let mut other = body.to_vec();
+    match r.below(4) {
+        0 if !other.is_empty() => {
+            let at = r.below(other.len());
+            other[at] ^= 1 << r.below(8);
+        }
+        1 => other.clear(),
+        2 if payload::unpack(body).is_some() => {
+            other = altered(body, |message| match message {
+                BridgePayload::Lock(m) => m.amount += 1,
+                BridgePayload::Return(m) => m.amount += 1,
+            })
+        }
+        _ => other.push(0),
+    }
+    assert_ne!(other, body);
+    other
 }
 
 /// Five HONEST chains, the last with an id ground to share its first 16
@@ -1187,10 +1642,12 @@ fn honest(refusal: &No) {
 /// is endorsed at the start; producers endorse channel 0 as the run goes
 /// (and try to endorse a second, which relay refuses). THE CLOCK GOES ON:
 /// transfers are given 1 to 22 days and expire. Carriers carry any
-/// message to any chain on either channel, in any order, again and again;
-/// anybody voids, in and out of the window, transfers and notices,
-/// received or not; anybody has a notice sent again, and the bridge
-/// declare. Accounts come and go; an issuer freezes and unfreezes. Each
+/// record to any chain on either channel, in any order, again and again,
+/// with its body or with another; anybody voids, in and out of the
+/// window, transfers and notices, received or not; anybody has a notice
+/// sent again, the bridge declare, and a void refunded: with the body
+/// from the log, with one rebuilt from what the sender knows, with
+/// another, on either channel. Accounts come and go; an issuer freezes and unfreezes. Each
 /// chain has a token that can be frozen and one that cannot, ALL OF EACH
 /// ISSUED: a wrapped token's maximum is what its original has in use.
 ///
@@ -1255,21 +1712,27 @@ fn random_run(seed: u64, steps: usize, counts: &mut Counts) -> (u32, u32, Amount
                 let v = (r.below(4) == 0) as u8;
                 let before = w.nodes[to].clone();
                 let kind = if msg.from_service == RELAY { "a notice" } else { "a transfer" };
-                match w.receive_over(from, index, to, &channel_id(to, from, v)) {
+                // One time in six the carrier brings ANOTHER BODY.
+                let true_body = r.below(6) != 0;
+                let body = if true_body { msg.body.clone() } else { another_body(&mut r, &msg.body) };
+                let with = if true_body { "" } else { " with another body" };
+                match w.nodes[to].receive(&msg, &channel_id(to, from, v), &body) {
                     Ok(outcome) => {
                         assert_eq!(v, 0, "acted on a channel that is not endorsed");
-                        count(counts, format!("{kind} carried: {outcome:?}"));
+                        // Another body does nothing: at most relay says the record was processed.
+                        assert!(true_body || outcome == Outcome::Nothing, "acted on a body the record does not name");
+                        count(counts, format!("{kind} carried{with}: {outcome:?}"));
                     }
                     Err(refusal) => {
-                        honest(&refusal);
+                        honest(&refusal, true_body);
                         assert!(w.nodes[to].same(&before), "a refused receive changed something");
-                        count(counts, format!("{kind} carried: {}", no(&refusal)));
+                        count(counts, format!("{kind} carried{with}: {}", no(&refusal)));
                     }
                 }
             }
             // Anybody asks relay to void a message, any message, where it
             // is for: expired or not, received or not, a notice or not.
-            45..=54 => {
+            45..=51 => {
                 let from = r.below(N);
                 if w.nodes[from].outbox.is_empty() {
                     continue;
@@ -1288,14 +1751,69 @@ fn random_run(seed: u64, steps: usize, counts: &mut Counts) -> (u32, u32, Amount
             }
             // Anybody has relay send a notice again.
             55..=57 => {
-                let voids: Vec<(ChainId, u64)> = w.nodes[chain].voids.keys().copied().collect();
+                let voids: Vec<(ChannelId, u64)> = w.nodes[chain].voids.keys().copied().collect();
                 if voids.is_empty() {
-                    assert_eq!(w.nodes[chain].notify(&chain_id((chain + 1) % N), 3), Err(RelayNo::NotVoided));
+                    assert_eq!(w.nodes[chain].notify(&channel_id(chain, (chain + 1) % N, 0), 3), Err(RelayNo::NotVoided));
                     continue;
                 }
-                let (of, seq) = r.pick(&voids);
-                w.nodes[chain].notify(&of, seq).unwrap();
+                let (on, seq) = r.pick(&voids);
+                w.nodes[chain].notify(&on, seq).unwrap();
                 count(counts, "a notice sent again");
+            }
+            // ANYBODY HAS A VOID REFUNDED: one recorded here, mostly; with
+            // the body from the log, one rebuilt, or another; sometimes
+            // naming the other channel, or a number nothing is recorded for.
+            52..=54 => {
+                let rows: Vec<((ChannelId, u64), VoidedRow)> = w.nodes[chain].voided.iter().map(|(k, row)| (*k, *row)).collect();
+                let before = w.nodes[chain].clone();
+                if rows.is_empty() || r.below(8) == 0 {
+                    let of = (chain + 1 + r.below(N - 1)) % N;
+                    let seq = 1000 + r.below(5) as u64;
+                    assert_eq!(w.nodes[chain].refund(&channel_id(chain, of, r.below(2) as u8), seq, &[]), Err(Error::Refused(reason::NOT_VOIDED)));
+                    assert!(w.nodes[chain].same(&before));
+                    count(counts, "refund refused: no notice of that void");
+                    continue;
+                }
+                let ((channel, seq), row) = r.pick(&rows);
+                let of = w.index_of(&row.chain);
+                assert_eq!(channel, channel_id(chain, of, 0), "a void was recorded under a channel that is not endorsed");
+                let logged = w.nodes[chain].outbox.iter().find(|m| m.to_chain == row.chain && m.seq == seq && m.from_service == BRIDGE).expect("a void of a transfer that was sent").body.clone();
+                let rebuilt = rebuilt_from_what_was_sent(&w.nodes[chain], &row.chain, seq);
+                assert_eq!(rebuilt, logged, "what the sender knows gives the body, byte for byte");
+                assert_eq!(hash(&logged), row.hash);
+                let (how, body) = match r.below(4) {
+                    0 => ("another body", another_body(&mut r, &logged)),
+                    1 => ("the body from the log", logged),
+                    _ => ("the body rebuilt", rebuilt),
+                };
+                // One time in eight on the other channel of that chain.
+                if r.below(8) == 0 {
+                    assert_eq!(w.nodes[chain].refund(&channel_id(chain, of, 1), seq, &body), Err(Error::Refused(reason::NOT_VOIDED)));
+                    assert!(w.nodes[chain].same(&before));
+                    count(counts, "refund refused: on the other channel");
+                    continue;
+                }
+                match w.nodes[chain].refund(&channel, seq, &body) {
+                    Ok(Outcome::Refunded) => {
+                        assert!(!row.paid && how != "another body");
+                        count(counts, format!("refunded, with {how}"));
+                    }
+                    Ok(Outcome::Nothing) => {
+                        assert!(row.paid && w.nodes[chain].same(&before));
+                        count(counts, "refund: Nothing (made before)");
+                    }
+                    Ok(other) => panic!("refund: {other:?}"),
+                    Err(Error::Refused(why)) => {
+                        assert!(!row.paid && w.nodes[chain].same(&before), "a refused refund changed something");
+                        match why {
+                            reason::NOT_THE_BODY => assert_eq!(how, "another body"),
+                            reason::SENDER_GONE | reason::FROZEN => assert_ne!(how, "another body"),
+                            _ => panic!("between honest chains a refund was refused: {}", reason::words(why)),
+                        }
+                        count(counts, format!("refund refused: {}", reason::words(why)));
+                    }
+                    Err(e) => panic!("refund: {e:?}"),
+                }
             }
             // Anybody has the bridge declare the channel it listens on.
             58..=59 => {
@@ -1400,9 +1918,9 @@ fn random_run(seed: u64, steps: usize, counts: &mut Counts) -> (u32, u32, Amount
 
     // THE END: every channel 0 endorsed, every bridge listening, every
     // account back, nothing frozen. Then, as time goes on for a month:
-    // everything that can still be received is carried; what expires is
-    // voided within its window; every void's notice is sent again and
-    // carried home.
+    // everything that can still be received is carried with its body;
+    // what expires is voided within its window; every void's notice is
+    // sent again and carried home, and its refund made.
     let pairs: Vec<(usize, usize)> = (0..N).flat_map(|a| (0..N).map(move |b| (a, b))).filter(|(a, b)| a != b).collect();
     for &(a, b) in &pairs {
         w.nodes[a].endorse(&channel_id(a, b, 0));
@@ -1418,11 +1936,11 @@ fn random_run(seed: u64, steps: usize, counts: &mut Counts) -> (u32, u32, Amount
     for _half_day in 0..70 {
         for &(from, to) in &pairs {
             let to_id = w.nodes[to].id;
-            let from_id = w.nodes[from].id;
+            let (on_to, on_from) = (channel_id(to, from, 0), channel_id(from, to, 0));
             // Transfers of `from` for `to` that relay there has not processed.
             for index in 0..w.nodes[from].outbox.len() {
                 let msg = w.nodes[from].outbox[index].clone();
-                if msg.to_chain != to_id || msg.from_service != BRIDGE || w.nodes[to].processed.contains_key(&(from_id, msg.seq)) {
+                if msg.to_chain != to_id || msg.from_service != BRIDGE || w.nodes[to].processed.contains_key(&(on_to, msg.seq)) {
                     continue;
                 }
                 let now = w.nodes[to].now;
@@ -1438,13 +1956,17 @@ fn random_run(seed: u64, steps: usize, counts: &mut Counts) -> (u32, u32, Amount
             }
             // Every void made on `to` of a message of `from`, not yet
             // refunded there: its notice again, and carried home.
-            let voids: Vec<u64> = w.nodes[to].voids.keys().filter(|(of, _)| *of == from_id).map(|(_, seq)| *seq).collect();
+            let voids: Vec<u64> = w.nodes[to].voids.keys().filter(|(on, _)| *on == on_to).map(|(_, seq)| *seq).collect();
             for seq in voids {
-                if w.nodes[from].refunded.contains(&(to_id, seq)) {
+                if w.nodes[from].refunded(&to_id, seq) {
                     continue;
                 }
-                let notice = w.nodes[to].notify(&from_id, seq).unwrap();
-                assert_eq!(w.receive(to, notice, from), Ok(Outcome::Refunded));
+                if !w.nodes[from].voided.contains_key(&(on_from, seq)) {
+                    let notice = w.nodes[to].notify(&on_to, seq).unwrap();
+                    assert_eq!(w.receive(to, notice, from), Ok(Outcome::Voided));
+                }
+                let body = rebuilt_from_what_was_sent(&w.nodes[from], &to_id, seq);
+                assert_eq!(w.nodes[from].refund(&on_from, seq, &body), Ok(Outcome::Refunded));
             }
         }
         w.check();
@@ -1454,25 +1976,34 @@ fn random_run(seed: u64, steps: usize, counts: &mut Counts) -> (u32, u32, Amount
     // not voided within its window: that stays locked (or in the pool),
     // on its way, for good.
     let (mut transfers, mut lost, mut lost_amount) = (0, 0, 0);
-    for node in &w.nodes {
+    for (from, node) in w.nodes.iter().enumerate() {
         for msg in node.outbox.iter().filter(|m| m.from_service == BRIDGE) {
             transfers += 1;
-            let to = &w.nodes[w.index_of(&msg.to_chain)];
+            let to_index = w.index_of(&msg.to_chain);
+            let to = &w.nodes[to_index];
             let applied = to.applied.contains(&(msg.from_chain, msg.seq));
-            let refunded = node.refunded.contains(&(msg.to_chain, msg.seq));
+            let refunded = node.refunded(&msg.to_chain, msg.seq);
             assert!(!(applied && refunded), "applied AND refunded: {msg:?}");
             if applied || refunded {
                 count(counts, if applied { "in the end: applied" } else { "in the end: refunded" });
                 continue;
             }
-            assert!(!to.processed.contains_key(&(msg.from_chain, msg.seq)), "processed, and neither applied nor refunded: {msg:?}");
+            assert!(!to.processed.contains_key(&(channel_id(to_index, from, 0), msg.seq)), "processed, and neither applied nor refunded: {msg:?}");
             assert!(to.now >= msg.expires + VOID_WINDOW, "neither applied nor refunded, and not past its window: {msg:?}");
             count(counts, "in the end: LOST (expired, and not voided within its window)");
             lost += 1;
-            lost_amount += match payload::unpack(&msg.payload).unwrap() {
+            lost_amount += match payload::unpack(&msg.body).unwrap() {
                 BridgePayload::Lock(m) => m.amount,
                 BridgePayload::Return(m) => m.amount,
             };
+        }
+    }
+    // Nothing was ever recorded under a channel that is not endorsed,
+    // and every void recorded was refunded.
+    for (n, node) in w.nodes.iter().enumerate() {
+        for ((channel, _), row) in &node.voided {
+            assert_eq!(*channel, channel_id(n, w.index_of(&row.chain), 0));
+            assert!(row.paid);
         }
     }
     // The invariant, with what is on its way being exactly what was lost.
@@ -1513,7 +2044,12 @@ fn the_invariant_holds_over_long_random_runs_of_honest_chains() {
         "a transfer carried: relay refused: Expired",
         "a transfer carried: relay refused: NotForThisChain",
         "a transfer carried: bridge refused: its receiver is not an account here",
-        "a notice carried: Refunded",
+        "a transfer carried with another body: Nothing",
+        "a transfer carried with another body: bridge refused: this is not the body the proven record names",
+        "a notice carried: Voided",
+        "a notice carried: Nothing",
+        "refund: Nothing (made before)",
+        "refund refused: no notice of that void",
         "voided",
         "void refused: NotExpired",
         "void refused: Processed",
@@ -1537,9 +2073,13 @@ fn the_invariant_holds_over_long_random_runs_of_honest_chains() {
     }
     // What is rarer, but must have happened.
     for what in [
-        "a notice carried: Nothing",
-        "a notice carried: bridge refused: the token's issuer has frozen it",
-        "a notice carried: bridge refused: its receiver is not an account here",
+        "a notice carried with another body: bridge refused: this is not the body the proven record names",
+        "refunded, with the body rebuilt",
+        "refunded, with the body from the log",
+        "refund refused: this is not the body the proven record names",
+        "refund refused: on the other channel",
+        "refund refused: the token's issuer has frozen it",
+        "refund refused: the one who sent the voided transfer is not an account here",
         "a transfer carried: bridge refused: the token's issuer has frozen it",
         "void refused: WindowPassed",
         "void refused: NotDeclared",
