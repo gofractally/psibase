@@ -786,6 +786,24 @@ pub fn execute_block_state(
     // as it is executed). If the block fails, the hub is told.
     stream_ui_events: bool,
 ) -> std::result::Result<ExecutedBlock, BlockFailure> {
+    execute_checked_block_state(system_context, writer, prev, state, block, store_revision, verify_signature, stream_ui_events, false)
+}
+
+/// [`execute_block_state`], with `body_checked`: the caller has held this
+/// very body to the header's `trxHash` (`ForkDb::insert`), and the body
+/// is not hashed again.
+#[allow(clippy::too_many_arguments)]
+fn execute_checked_block_state(
+    system_context: &Rc<SystemContext>,
+    writer: &WriterPtr,
+    prev: &BlockHeaderState,
+    mut state: BlockHeaderState,
+    block: &SignedBlock,
+    store_revision: bool,
+    verify_signature: bool,
+    stream_ui_events: bool,
+    body_checked: bool,
+) -> std::result::Result<ExecutedBlock, BlockFailure> {
     let mut traces = Vec::new();
     let result = (|| -> Result<ExecutedBlock> {
         let Some(prev_revision) = &prev.revision else {
@@ -808,6 +826,9 @@ pub fn execute_block_state(
         // what it executes and writes to the block log, and the block as
         // it was received stays with the fork database for its peers.
         ctx.start_block(block.block.clone())?;
+        if body_checked {
+            ctx.body_was_checked(block.block.header.trxHash);
+        }
         let proof_traces =
             validate_transaction_signatures(system_context, &ctx, &block.block, prev_revision)?;
         let executed = ctx.exec_all_in_block();
@@ -915,13 +936,23 @@ impl BlockHeaderState {
 pub struct StoredBlock {
     pub packed: Rc<Vec<u8>>,
     pub block: Rc<SignedBlock>,
+    /// The body of this very block (these sections, in memory since) was
+    /// held to its header's `trxHash` when it arrived
+    /// (doc/consensus/block-sections.md, R7). Executing it does not hash
+    /// the body again. False for a block read from the block log.
+    pub body_checked: bool,
 }
+
+/// What a block whose body is not the one its header names is refused
+/// with (doc/consensus/block-sections.md, R7).
+pub const BODY_IS_NOT_THE_HEADERS: &str = "block body does not match trxHash";
 
 impl StoredBlock {
     pub fn from_block(block: SignedBlock) -> StoredBlock {
         StoredBlock {
             packed: Rc::new(psio::to_pssz(&block)),
             block: Rc::new(block),
+            body_checked: false,
         }
     }
 }
@@ -1037,6 +1068,9 @@ pub struct ForkDb {
     pub follows: bool,
     /// Counters, for the status report and the tests.
     pub signatures_verified: u64,
+    /// Received blocks whose body was held to the header's `trxHash` as
+    /// they arrived (R7)
+    pub bodies_checked: u64,
     pub signatures_by_link: u64,
     /// Blocks executed without their state being stored, for the status
     /// report and the tests.
@@ -1143,6 +1177,7 @@ impl ForkDb {
             signature_settled: BTreeSet::new(),
             follows: false,
             signatures_verified: 0,
+            bodies_checked: 0,
             signatures_by_link: 0,
             blocks_not_stored: 0,
             execute_time: std::time::Duration::ZERO,
@@ -1340,6 +1375,13 @@ impl ForkDb {
             if block.block.proofs.is_none() && self.system_context.verifies_transaction_proofs() {
                 return Err(Error::msg(format!("{text}: block has no proofs section")));
             }
+            // The body is the one the header names (R7): before the
+            // signature is verified, and before anything of the block is
+            // kept, executed or passed on.
+            if !psibase::body_matches_header(&block.block) {
+                return Err(Error::msg(format!("{text}: {BODY_IS_NOT_THE_HEADERS}")));
+            }
+            self.bodies_checked += 1;
             // Catch-up: a block of the past whose header changes nothing of
             // the consensus (the producers and their keys) is taken on its
             // hash link for now. Before it is executed, `verify_path`
@@ -1359,6 +1401,7 @@ impl ForkDb {
             StoredBlock {
                 packed,
                 block: Rc::new(block),
+                body_checked: self.test_executor.is_none(),
             },
         );
         let mut state = BlockHeaderState::next(&self.system_context, &self.writer, prev, info, None)?;
@@ -1863,7 +1906,7 @@ impl ForkDb {
                 state.revision = Some(revision.for_block(id));
                 state
             }),
-            None => execute_block_state(
+            None => execute_checked_block_state(
                 &self.system_context,
                 &self.writer,
                 &prev_state,
@@ -1874,6 +1917,7 @@ impl ForkDb {
                 // it inserts and again here.)
                 !(self.catch_up && self.signature_settled.contains(id)),
                 self.stream_executed,
+                stored.body_checked,
             )
             .map(|executed| {
                 // For execute_fork, which makes the block the head

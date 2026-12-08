@@ -187,6 +187,9 @@ pub struct BlockContext {
     /// The block was received (`start_block`): its `proofHash` is the
     /// sender's and is held to the proofs, where they are there.
     received: Cell<bool>,
+    /// The received block's body was held to this `trxHash` before it was
+    /// given here ([`Self::body_was_checked`]): the hashes are not fed.
+    checked_trx_hash: Cell<Option<Checksum256>>,
     /// C++ `indexing`: the block's history events are indexed when it is
     /// complete (`begin_indexing`).
     indexing: Cell<bool>,
@@ -277,6 +280,7 @@ impl BlockContext {
             transactions_applied: Cell::new(0),
             hashes: RefCell::new(psibase::BlockHashes::default()),
             received: Cell::new(false),
+            checked_trx_hash: Cell::new(None),
             indexing: Cell::new(false),
             store_revision: Cell::new(true),
             indexer_finished: Cell::new(false),
@@ -861,7 +865,12 @@ impl BlockContext {
         current
             .check_sections()
             .map_err(|e| Error::msg(e.to_string()))?;
-        let trx_hash = {
+        let trx_hash = if let Some(checked) = self.checked_trx_hash.get() {
+            // The sections were hashed when the block arrived, and are
+            // the ones that were executed here: `proofHash` is the
+            // block's and `trxHash` the header's.
+            checked
+        } else {
             let hashes = self.hashes.borrow();
             if current.proofs.is_some() {
                 let proof_hash = hashes.proof_hash();
@@ -1169,15 +1178,28 @@ impl BlockContext {
     /// failed, was deferred or was undone is in neither.
     fn append(&self, trx: SignedTransaction) {
         let mut current = self.current.borrow_mut();
-        let mut hashes = self.hashes.borrow_mut();
-        hashes.push_transaction(
-            trx.transaction.bytes(),
-            trx.subjectiveData.as_deref().unwrap_or_default(),
-        );
-        if current.proofs.is_some() {
-            hashes.push_proofs(&trx.proofs);
+        if self.checked_trx_hash.get().is_none() {
+            let mut hashes = self.hashes.borrow_mut();
+            hashes.push_transaction(
+                trx.transaction.bytes(),
+                trx.subjectiveData.as_deref().unwrap_or_default(),
+            );
+            if current.proofs.is_some() {
+                hashes.push_proofs(&trx.proofs);
+            }
         }
         current.push(trx);
+    }
+
+    /// For a received block (`start_block`) whose sections the caller has
+    /// held to the header's `trxHash` already, with `proofHash` and the
+    /// proofs section (`psibase::body_matches_header`): executing it
+    /// hashes nothing of the body a second time. Every transaction of the
+    /// sections is executed or the block fails, so the body in the block
+    /// that is written is the body that was checked.
+    pub fn body_was_checked(&self, trx_hash: Checksum256) {
+        debug_assert!(self.received.get());
+        self.checked_trx_hash.set(Some(trx_hash));
     }
 
     /// What a transaction counts for against maxBlockSize: its packed size
