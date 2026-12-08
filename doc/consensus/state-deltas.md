@@ -11,7 +11,9 @@ with the header member. The design and its reasons are in
 
 **State:** a prototype in the Rust node. The C++ node has no state deltas:
 a block of one node is not a block of the other while this stands. The
-vectors are `vectors/state-deltas.json`.
+vectors are `vectors/state-deltas.json`. The header with this member and
+`trxHash` (block sections), its id and its vectors are in `header-v2.md`,
+with the one list of what the C++ node builds.
 
 ## 1. The header member
 
@@ -29,6 +31,8 @@ StateDeltaRef {
 
 1. `previousDelta` is the last member of the header, a trailing optional:
    a header without it has the bytes it had before the member existed.
+   (A header with it has a place for `authCode` whether or not that
+   member is there: `header-v2.md`, section 1.)
    `StateDeltaRef` is a fixed struct of 40 bytes.
 2. It is part of the block id: the id is the hash of the header without
    `authCode`, and `previousDelta` stays.

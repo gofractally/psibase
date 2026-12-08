@@ -1,0 +1,347 @@
+# The block header with `trxHash` and `previousDelta`
+
+Two changes to a block's header were built apart and are one definition
+here: block sections (`block-sections.md`: `trxHash` in place of the
+Merkle root of transactions, the body in three sections, the stored block)
+and state deltas (`state-deltas.md`: `previousDelta`, the canonical bytes,
+merging). This file is what the two have in common: the header, the id,
+where a header is held and in which bytes, what the C++ node has to build,
+and what had to change in either piece of work for both to stand in one
+node. The detail of each stays in its own file.
+
+**State:** the Rust node implements it (branch `claude/rs-header-v2`). The
+C++ node has `trxMerkleRoot` and no `previousDelta`: no block of one node is
+a block of the other until it has both. There are no chains of an earlier
+form to carry over: a node accepts this header and no other.
+
+The vectors are `vectors/block-header-v2.json`.
+
+## 1. The header
+
+```
+BlockHeader {
+    previous:        Checksum256
+    blockNum:        BlockNum                          // u32
+    time:            BlockTime                         // i64, microseconds
+    producer:        AccountNumber                     // u64
+    term:            TermNum                           // u32
+    commitNum:       BlockNum
+    consensusState:  Checksum256
+    trxHash:         Checksum256                       // was trxMerkleRoot
+    eventMerkleRoot: Checksum256
+    newConsensus:    optional<Consensus>
+    authCode:        optional<vector<BlockHeaderCode>>
+    previousDelta:   optional<StateDeltaRef>           // new, last
+}
+
+StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
+    id:   Checksum256
+    size: uint64
+}
+```
+
+1. The members before `newConsensus` are the ones the header had, in the
+   order and of the sizes they had: 156 bytes of fixed part. `trxHash` is
+   where `trxMerkleRoot` was (bytes 92 to 124 of the fixed part) and as
+   long.
+2. `trxHash = SHA-256(executionHash ‖ proofHash)`, 64 bytes hashed
+   (`block-sections.md`, section 2).
+3. `previousDelta` names the state delta of the block before
+   (`state-deltas.md`, sections 1 and 4): absent in a chain's first block
+   (block 2), present in every other block of a node that has state
+   deltas.
+4. The bytes are the PSSZ of the record, with the rule for trailing
+   optionals: the optionals that are absent *at the end* are left out, and
+   the four-byte fixed size that begins the record says how many places
+   are there. So:
+
+   | `newConsensus` | `authCode` | `previousDelta` | Fixed part |
+   |---|---|---|---|
+   | absent | absent | absent | 156 (`9c 00 00 00`): the bytes of a header before either change, with `trxHash` in the place of the root |
+   | present | absent | absent | 160 |
+   | any | present | absent | 164 |
+   | any | any | present | 168 |
+
+   With `previousDelta` present, an absent `authCode` is no longer at the
+   end: its place is in the fixed part and one byte `00` is written for it
+   where the place points; a present `authCode` is `01` and then the
+   vector. An absent `newConsensus` before a present member takes a place
+   and no bytes. The 40 bytes of the `StateDeltaRef` (the id, then the
+   size least significant byte first) are the header's last. The vectors
+   hold each case; a twin is read against them, not against this
+   paragraph.
+
+## 2. The id
+
+```
+hashed = PSSZ(header with authCode absent, every other member as it is)
+id     = SHA-256(hashed), then blockNum, most significant byte first,
+         written over the first four bytes
+```
+
+`previousDelta` is in the hash. `newConsensus` is in the hash. `authCode`
+is not: a header with it and the same header without it have one id. The
+body is in the id only through `trxHash`; the state before the block is in
+it through `previousDelta`.
+
+"With `authCode` absent" is not "the header's bytes with the code cut
+out": with `previousDelta` present the hashed bytes hold the place of
+`authCode` and the byte `00` (section 1, rule 4). A twin packs the header
+again with the member absent.
+
+The producer signs what it signed before: the 36 bytes `00 ce a8 42` and
+the id (`BlockSignatureInfo`).
+
+Rust: `psibase::block_id`, `BlockInfo::make_block_id`
+(`rust/psibase/src/block_id.rs`).
+
+## 3. Vectors
+
+`vectors/block-header-v2.json`, made and read by
+`rust/node/psinode-net/tests/block_header_v2.rs`
+(`PSIBASE_WRITE_BLOCK_HEADER_V2_VECTORS=1` writes it). Each case has
+`members` (what the header holds), `header` (its PSSZ), `hashed` (the bytes
+the id is the hash of) and `id`:
+
+| Case | Block | `newConsensus` | `authCode` | `previousDelta` | |
+|---|---|---|---|---|---|
+| `neither` | 2 | | | | a first block; `hashed` is `header` |
+| `authCode` | 7 | | yes | | `hashed` is 160 bytes: no place for either |
+| `previousDelta` | 7 | | | yes | `hashed` is `header`, with `00` for `authCode` |
+| `both` | 7 | | yes | yes | the id and `hashed` of `previousDelta` |
+| `newConsensus` | 7 | yes | | | |
+| `newConsensusAndPreviousDelta` | 7 | yes | | yes | |
+| `all` | 7 | yes | yes | yes | the id of `newConsensusAndPreviousDelta` |
+
+The cases of block 7 differ in nothing but the three members. The test
+holds every case to section 2 from the file's bytes alone, then requires
+the node's functions to agree. `rust/node/psinode/tests/light_records.rs`
+(`the_worked_examples_of_the_write_up`) reads the same file: what a light
+record holds for each header is `hashed`.
+
+The vectors of the two pieces of work are unchanged by the combination:
+`block-sections.json` (its headers have no `previousDelta`, which is then
+left out: the same bytes and ids), `state-deltas.json` and
+`state-delta-merge.json` (no header is in them).
+
+## 4. Where a header is held or sent, and in which bytes
+
+| Where | Bytes | `authCode` |
+|---|---|---|
+| The status row (`native`, `StatusRow::current` and `StatusRow::head`) | PSSZ of the header, inside the row. It is state: in the state checksum, and in the block's own state delta (the row written in block N holds header N, which names the delta of N − 1) | `head`: absent (the block context clears it before it writes the row) |
+| The block log (`DbId::blockLog`, key the block number) | the stored block (`block-sections.md`, section 11): `01`, `le32(n)`, then the PSSZ of the header at bytes 5 to 5 + n, plain in every form of the row | as the block has it |
+| `BlockMessage` (34), `BlockHeaderMessage`, the snapshot messages | PSSZ of `SignedBlock`; a header message has `Block::header_only` (empty sections, `proofHash` zero, `proofs` absent) | as the block has it |
+| `BlockPartsMessage` (47) | the stored block form | as the block has it |
+| The node's light records (`DbId` 96 `blockConfirm`, 97 `producerChange`, 98 `firstBlock`; `rust/node/psinode-native/LIGHT-RECORDS.md`) and what a snapshot's headers derive for them | `hashed` of section 2: `startHeader`, `commitHeader`, `endHeader`, `finality.headers`, the row of `firstBlock`. `previousDelta` is kept. A reader refuses a header with `authCode` | absent |
+| A snapshot file | rows of the block log as the PSSZ of `Block` (not the stored form), header-only without `--blocks` | as the block has it |
+| The `db` service (`blockHeader`, `blockHeaders`: `BlockHeaderRead.header`) | the header's bytes as they lie in the block log row (S2) | as the block has it |
+| State deltas for a joiner (`/native/admin/rs/state-delta/<N>/next-header`, the delta message of the stream) | `hashed` of block N + 1 | absent |
+| What a producer signs | the id | not in it |
+
+A reader that takes members by their place in the first 156 bytes of the
+fixed part (the `Relay` service's `read_header`) reads every form above
+unchanged.
+
+## 5. What a node does with the two members
+
+In the order a received block meets them:
+
+1. When the block arrives (`ForkDb::insert`): the body is held to
+   `trxHash` (`block-sections.md`, R7), before anything is executed. The
+   header's id is over `previousDelta` already; nothing checks the member
+   here.
+2. When the block is executed, before it starts
+   (`execute_checked_block_state`): on a node that has state deltas, the
+   header's `previousDelta` is compared with the node's own delta of the
+   block before (`state-deltas.md`, section 1, rule 5), and the block is
+   refused if they differ. The body is not hashed a second time.
+3. A producer sets `previousDelta` when it starts the block and `trxHash`
+   when it finishes it.
+
+A node without proofs sections (`block-proofs = none`) makes and checks
+state deltas as any node does: no proof is read by a transaction, so the
+delta does not depend on the section.
+
+The databases do not meet. A delta numbers the databases it holds itself
+(0 `native`, 1 `service`, 2 to 5 `events0` to `events3`) and holds the
+writes to `native` and `service` only. The block log (and so the rewriting
+of a row in a later block's commit, when its compressed form is ready) is
+in no delta, and neither are the light records, which are not written
+through a block's session at all; 96 to 98 are not numbers of the delta
+form (`state_delta.rs`, test `what_is_not_a_delta_is_refused`).
+
+## 6. What the C++ node builds
+
+One list; the section named has the rule and its vectors.
+
+**The header (this file).**
+
+- `BlockHeader`: `trxMerkleRoot` renamed `trxHash`; `previousDelta`,
+  `optional<StateDeltaRef>`, after `authCode`; `StateDeltaRef`.
+  `BlockInfo::makeBlockId` keeps `previousDelta`. Vectors:
+  `block-header-v2.json`.
+- `libraries/psibase/common/tests/rust-twins.json` has none of
+  `BlockHeader`, `Block`, `SignedBlock`, `StateDeltaRef`, `StatusRow`,
+  `BlockInfo` today, so `psio_twins` does not hold either node to these
+  types. They are added there with the twin.
+- The light records: the same rule, the member kept
+  (`LIGHT-RECORDS.md`, "A header without `authCode`").
+
+**Block sections (`block-sections.md`).**
+
+- `Block`: `transactions`, `subjectiveData`, `proofHash`, `proofs`
+  (section 1); `executionHash`, `proofHash`, `trxHash` (section 2); the
+  checks R1 to R7 (section 9), R7 at arrival.
+- `InitMessage` version 2 with `proofs` and `compressed` (section 4), and
+  what is sent to whom; a node without proofs never signs (section 5).
+- The stored block, S1 to S7 (section 11): every write and read of the
+  block log, the snapshot file kept as PSSZ.
+- `BlockPartsMessage`, type 47, W1 to W7 (section 12).
+- Section 7 (asking for a section afterwards) is specified and built by
+  neither node.
+- Vectors: `block-sections.json`. `peer-messages.json` is made by C++
+  nodes and has the frames from before (`InitMessage` version 0, blocks
+  with the root): `golden_frames_round_trip` and `simplest_frames_by_hand`
+  of `rust/node/psinode-net/tests/golden.rs` fail against it until it is
+  made again. So does `a_file_whose_rows_do_not_match_its_checksum_is_refused`
+  of `rust/node/psinode/tests/snapshot.rs`, against the stored snapshot
+  fixture (`rust/node/psinode-difftest/fixtures/single/`), whose blocks
+  are of the form before.
+
+**State deltas (`state-deltas.md`).**
+
+- The canonical bytes and which record a row has (sections 2 and 3); the
+  id, the file's of the profile `unixfs-v1-2025` (section 4). Vectors:
+  `state-deltas.json`.
+- Making a block's delta, naming it in the next header, refusing a block
+  whose header names another (section 1); the head's delta after a stop
+  (section 6).
+- Joining by deltas (section 5).
+- Merging, which deltas are merged and when, the delta set (sections 10
+  and 11). Vectors: `state-delta-merge.json`.
+- Not consensus, each node's own: how deltas are served and fetched, the
+  merge thread and its files (sections 5 "How a node gets them", 12).
+
+**Services (owned by neither node's agent; listed in section 8).**
+
+## 7. What combining changed in either piece of work
+
+Nothing of what a node accepts or computes under either definition
+changed. What did:
+
+1. **Readers of the block log in the state-delta code read the stored
+   block.** They read a row as the PSSZ of `Block`, which a row no longer
+   is: the merge thread (the id of block N from the header of N + 1), the
+   delta stream, `/native/admin/rs/state-delta/<N>/block` and
+   `/next-header`, and `psinode-rs-delta-bench`. They now read the header
+   from the row (`Database::get_block_header`, nothing inflated) or the
+   block (`get_block`). What they answer is the same bytes as before:
+   `<N>/block` is still the PSSZ of the `Block`.
+2. **The light records read the stored block.** `block_time_micros` read
+   a row as the PSSZ of `Block`; it reads the row's header. The
+   header-only blocks the records' checks build are
+   `Block::header_only`.
+3. **A light record's header is `hashed` with `previousDelta` in it.** No
+   code changed (`light_header_bytes` drops `authCode` and nothing else),
+   but what `LIGHT-RECORDS.md` said did: "absent, `authCode` takes no
+   bytes" holds only for a header without `previousDelta`, which is the
+   first block's alone. A reader of the records that is not built with
+   this header (a service compiled against a `BlockHeader` without the
+   member) does not read them.
+4. **The block context keeps its header after its block is finished.**
+   Block sections moved the finished block out of the context
+   (`ForkDb::finish_block`, to save a copy of the body), leaving an empty
+   header there; the test of a replaced producer change
+   (`tests/replaced_change.rs`) reads the header from the context after
+   the fork database has refused the block. The body is still moved; the
+   header is copied and stays.
+5. **Where the head moves, both happen, the delta first.** Push levels
+   hold what `onBlock` answered until the block is the head
+   (`release_block_hold`); state deltas put a block's delta in its file
+   before a received block becomes the head (`set_head_executed`, which
+   waits for the delta thread). At the two places a received block
+   becomes the head the order is: the delta's file, the head, the held
+   replies. So on a node that has state deltas a held reply of a
+   received block also waits for that block's delta to be written; push
+   levels alone did not wait for it. A block the node produced does not
+   wait (its state before is kept beside the head instead), and its
+   replies go as before. The hold still wraps `onBlock` alone in
+   `BlockContext::write_revision`: the compressed rows are replaced
+   before it, and the delta thread is told the block is closed after the
+   revision is made.
+6. **Test executors write stored blocks.** The scripts of
+   `tests/light_records.rs` and `tests/bft_producer.rs` wrote the PSSZ of
+   a block to the block log; they call `Database::put_block`.
+7. **`psinode-rs --help`** has 17 options of its own (6, the 3 of block
+   sections, 8 thread options with `confirm-retention`); `tests/cli.rs`
+   counts them.
+
+8. **A program built with the header as it was reads less than block
+   sections promised.** Block sections kept the header's layout so that a
+   reader compiled before (a service that reads the status row) reads
+   every member it knows and packs the header back to the same bytes.
+   With `previousDelta` present it still reads every member it knows
+   (`trxHash` as `trxMerkleRoot`), but what it packs again has lost the
+   member: its bytes, and an id computed from them, are not the block's
+   (`rust/psibase/src/block_id.rs`,
+   `a_reader_of_the_header_as_it_was_finds_its_members`).
+
+Stale in `block-sections.md`, written before the `db` service read
+headers: the table of R5 says `packages/system/Db/src/Db.cpp` passes rows
+on and need not change. It now finds the header inside the row itself
+(section 8).
+
+## 8. Services: what does not work on a chain of this form
+
+Not changed here (the services under `packages/` are another agent's).
+
+1. **`db`: `blockHeader` and `blockHeaders` fail on every block.**
+   `Db.cpp` finds the header with `blockLogHeaderSlice`
+   (`packages/system/Db/include/services/system/BlockLogRow.hpp`), which
+   reads a row as the PSSZ of `Block`: fixed size at byte 0, the header's
+   and the transactions' offsets at bytes 4 and 8. A stored row begins
+   `01`, `le32(n)`, the header: the three numbers it reads are not those,
+   and it aborts with `block log row is not a block` or returns bytes
+   that are not the header. The file has the fix written and not called:
+   the body of `blockLogHeaderSlice` becomes
+   `return storedRowHeaderSlice(prefix, rowSize);` and
+   `blockLogHeaderPrefix` becomes `storedRowHeaderPrefix` (5). `idOf` then
+   works as it is (`previous` of the next row's header, or the status
+   row). `blockRange` reads keys only and works now.
+2. **Everything that reads headers through `db` fails with it:**
+   Explorer's block list and block pages (`Explorer.cpp`), the `Merkle`
+   query service (`header_of`), and what is built on them.
+3. **C++ services and tests decode `BlockHeader` and `Block` with the
+   C++ `block.hpp`**, which has neither member: `Explorer.cpp`
+   (`psio::from_pssz<BlockHeader>` of what `db` returns; a header with
+   `previousDelta` has a fixed part of 168 bytes), `Db.cpp` (`idOf`'s last
+   resort), `Explorer-test.cpp`, `Db-test.cpp` and
+   `packages/psibase_tests/test/test_subjective.cpp` (`kvGet<Block>` of
+   the block log, which is a stored row). They follow the C++ twin.
+4. **`trxMerkleRoot` by name:** Explorer's GraphQL and UI
+   (`plugin/src/block_log.rs`, `ui/src/lib/types.ts`,
+   `ui/src/pages/block-detail.tsx`, `test/Explorer-test.cpp`), a comment
+   and two tests of `packages/user/Relay/core`. The Rust services are
+   built against `rust/psibase`: `Relay/core/src/tests.rs` (two
+   `BlockHeader` literals, also without `previousDelta`) does not compile
+   until it is changed; `packages/user/Relay/testing/src/lib.rs` reads
+   the block log as the PSSZ of `Block`.
+5. **`Merkle` and `Relay` hold headers as `hashed`** (`Merkle/core`:
+   `BlockHeader { authCode: None, ..header }`, and it refuses bytes that
+   do not pack back the same). Built against this tree's `rust/psibase`
+   they have the member and need no change; a module built before does
+   not read a header with `previousDelta`.
+
+## 9. Not verified
+
+- The two together on running nodes. The tests run are the cargo tests
+  of both pieces of work and of the light records, the hold and the fork
+  database; no node was started, so the row compressor and the delta
+  thread have not run in one process, and no chain was booted (the
+  services of section 8 would have to be changed first for Explorer to
+  be looked at). `rust/node/psinode/live/state_deltas_live.py`,
+  `state_deltas_restart_live.py`, `state_delta_merge_live.py` and
+  `programs/psinode/tests/test_block_proofs.py` are the live checks.
+- A node that joined by deltas has no block log below where it joined,
+  and so no row in `firstBlock` and no producer change records from
+  before: neither piece of work says what its light records are.
