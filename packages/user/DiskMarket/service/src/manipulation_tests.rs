@@ -9,8 +9,11 @@
 //! What is asserted is what the design promises whatever the numbers: a
 //! reservation gives back no more than nine tenths of what it cost, and
 //! the claim gains no more than the cap allows. Whether the attack pays
-//! depends on the size of the pool against the cost of moving the
-//! curve; the test prints it and the report says it.
+//! depends on how much LONG can be held against the cost of moving the
+//! curve: with the surge fee off and a position large enough it does
+//! (the third case prints one), which is the open point of the design
+//! ("whether open interest is capped against the cost of moving the
+//! curve"); no cap is built in this stage.
 
 #![allow(non_snake_case)]
 
@@ -87,7 +90,7 @@ fn billing(chain: &Chain, surge: bool) -> u32 {
     let params = if surge { params } else { DiskParams { surge_target_rate: 1 << 50, acct_factor_ppm: 0, ..params } };
     chain.propose::<VServer>(PRODUCER_ACCOUNT, VServer::SERVICE).set_disk_params(DiskParams { index_window_blocks: WINDOW, ..params }).get().unwrap();
     // Their balances, to deposit at the market.
-    send(chain, token, ISSUER, Address::own(LP), 1_000_000_000_0000, 0);
+    send(chain, token, ISSUER, Address::own(LP), 8_000_000_000_0000, 0);
     send(chain, token, ISSUER, Address::own(MALLORY), 1_000_000_000_0000, 0);
     token
 }
@@ -126,7 +129,7 @@ fn attack(chain: &Chain, surge: bool, pool_mb: u64, hold_mb: u64, times: u64) ->
     let price_before = market(chain).pool_tokens as u128 * UNIT as u128 / market(chain).pool_long as u128;
 
     // Mallory buys LONG.
-    send(chain, token, MALLORY, funds_of(MALLORY), 100_000_000_0000, FUNDS_TERMS);
+    send(chain, token, MALLORY, funds_of(MALLORY), 500_000_000_0000, FUNDS_TERMS);
     let long_cost = Wrapper::push_from(chain, MALLORY).buy_long(hold_mb * UNIT, u64::MAX).get().unwrap();
     let long_bound = hold_mb * period.k - long_cost;
 
@@ -176,7 +179,8 @@ fn attack(chain: &Chain, surge: bool, pool_mb: u64, hold_mb: u64, times: u64) ->
     println!("  the claim came back as {}: {} (the most the cap allows: +{})", t(long_back), signed(long_back, long_cost), t(long_bound));
     println!("  the reservation: paid {}, given back {}: {} ({}% of what was paid is lost)", t(disk_paid), t(disk_back), signed(disk_back, disk_paid), (disk_paid - disk_back) as u128 * 100 / disk_paid as u128);
     let (gain, cost) = (long_back as i128 - long_cost as i128, disk_paid as i128 - disk_back as i128);
-    println!("  NET: {} tokens ({}). Reservation cost for each token the claim gained: {:.1}", (gain - cost) / 10_000, if gain > cost { "THE ATTACK PAID" } else { "the attack lost" }, cost as f64 / gain.max(1) as f64);
+    let ratio = if gain > 0 { format!("The reservation cost {:.1} tokens for each token the claim gained.", cost as f64 / gain as f64) } else { "The claim gained nothing.".to_string() };
+    println!("  NET: {} tokens ({}). {ratio}", (gain - cost) / 10_000, if gain > cost { "THE ATTACK PAID" } else { "the attack lost" });
     Outcome { long_cost, long_back, long_bound, disk_paid, disk_back }
 }
 
@@ -208,6 +212,17 @@ fn holding_long_and_reserving_disk_with_the_surge_fee_off(chain: Chain) -> Resul
 #[psibase::test_case(packages("DiskMarket", "VirtualServer", "StagedTx"))]
 fn holding_long_and_reserving_disk_with_the_surge_fee_on(chain: Chain) -> Result<(), psibase::Error> {
     let o = attack(&chain, true, 1_000, 100, 2);
+    promised(&o);
+    Ok(())
+}
+
+/// With the surge fee off, the reservation loses its tenth and no more,
+/// whatever the claim is worth: a position large enough gains more than
+/// that. Printed, not judged: there is no cap on open interest in this
+/// stage.
+#[psibase::test_case(packages("DiskMarket", "VirtualServer", "StagedTx"))]
+fn holding_a_large_long_and_reserving_disk_with_the_surge_fee_off(chain: Chain) -> Result<(), psibase::Error> {
+    let o = attack(&chain, false, 20_000, 2_000, 2);
     promised(&o);
     Ok(())
 }

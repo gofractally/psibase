@@ -159,6 +159,13 @@ fn the_account_name_and_the_addresses(chain: Chain) -> Result<(), psibase::Error
     assert_eq!(MARKET.to_string(), "diskmarket");
     assert_eq!(Wrapper::SERVICE, MARKET);
     assert_eq!((crate::FUNDS_TERMS, crate::BOOK_TERMS), (0x23, 0x21));
+    // The client plugin packs an action's arguments as a tuple, and an
+    // account as its number: the same bytes as the service's own packing.
+    assert_eq!(Wrapper::pack().buy_long(7, 9).rawData.to_vec(), psio::to_pssz(&(7u64, 9u64)));
+    assert_eq!(Wrapper::pack().fund(7, 0).rawData.to_vec(), psio::to_pssz(&(7u64, 0u64)));
+    assert_eq!(Wrapper::pack().make(7).rawData.to_vec(), psio::to_pssz(&(7u64,)));
+    assert_eq!(Wrapper::pack().roll(ALICE).rawData.to_vec(), psio::to_pssz(&(ALICE.value,)));
+    assert_eq!(Wrapper::pack().start().rawData.to_vec(), psio::to_pssz(&()));
     let f = setup(&chain)?;
     assert_eq!(f.period().number, 1);
     assert_eq!(f.period().token, f.token);
