@@ -107,6 +107,60 @@ TEST_CASE("state deltas: every header names the delta of the block before", "[de
    }
    // (the boot block's delta has the services)
    CHECK(withRows >= 1);
+
+   // Section 5, rule 3: the deltas alone, applied in order to a database
+   // with no state, give the state of the head, row for row. So a delta
+   // holds every change its block made to `native` and `service`.
+   {
+      TempDatabase scratch;
+      auto         system = scratch.getSystemContext();
+      auto         writer = system->sharedDatabase.createWriter();
+      Database     joined{system->sharedDatabase, system->sharedDatabase.emptyRevision()};
+      auto         session = joined.startWrite(writer);
+      std::uint64_t parts = 0, removes = 0;
+      for (BlockNum num = 2; num <= last; ++num)
+      {
+         auto id   = nodes[0].chain().get_block_id(num);
+         auto file = fileOf(nodes[0].chain(), id);
+         REQUIRE(file);
+         auto applied = state_delta::apply(joined, *file);
+         CHECK(applied.first == num);
+         removes += applied.records[1];
+         parts += applied.records[2];
+      }
+      // (most blocks change a few bytes of the status row)
+      CHECK(parts > 60);
+      Database state{nodes.nodes[0]->system->sharedDatabase, final_state->revision};
+      auto     reading = state.startRead();
+      for (auto db : {DbId::native, DbId::service})
+      {
+         std::vector<char> key;
+         std::size_t       rows = 0;
+         while (true)
+         {
+            auto mine   = joined.kvGreaterEqualRaw(db, key, 0);
+            auto theirs = state.kvGreaterEqualRaw(db, key, 0);
+            REQUIRE(mine.has_value() == theirs.has_value());
+            if (!mine)
+               break;
+            REQUIRE(std::ranges::equal(mine->key, theirs->key));
+            REQUIRE(std::ranges::equal(mine->value, theirs->value));
+            key.assign(mine->key.begin(), mine->key.end());
+            key.push_back(0);
+            ++rows;
+         }
+         INFO("database " << int(db));
+         // (this chain is thin: its boot installs nothing in `service`,
+         // so the rows compared are the native ones)
+         if (db == DbId::native)
+            CHECK(rows >= 3);
+      }
+      // the state says which block it is the state of (rule 4)
+      auto status = joined.kvGet<StatusRow>(StatusRow::db, statusKey());
+      REQUIRE(status);
+      REQUIRE(status->head);
+      CHECK(status->head->blockId == final_state->blockId());
+   }
 }
 
 TEST_CASE("state deltas: a block whose header names another delta is refused", "[deltas]")

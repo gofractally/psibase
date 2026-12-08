@@ -25,6 +25,11 @@
 #include <string>
 #include <vector>
 
+namespace psibase
+{
+   class Database;
+}
+
 namespace psibase::state_delta
 {
    struct Fault : std::runtime_error
@@ -138,6 +143,22 @@ namespace psibase::state_delta
    };
    // `changes` in the order of the delta.
    Bytes blockDelta(std::uint32_t block, std::span<const Change> changes);
+
+   // ---- applying (section 5, rule 3) ----
+
+   struct Applied
+   {
+      std::uint32_t first = 0, last = 0;
+      // Records by kind: put, remove, part
+      std::uint64_t records[3] = {};
+   };
+   // Applies a delta to the open write session of `database`, in native
+   // code: a put record writes the row, a remove record removes it if it
+   // is there, a part record reads the row, changes it and writes it.
+   // Nothing is kept unless the caller makes a revision of the session;
+   // a delta that is refused part way (Fault) leaves a session the
+   // caller must abandon.
+   Applied apply(Database& database, View delta);
 
    // ---- the id ----
 
