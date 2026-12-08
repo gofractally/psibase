@@ -161,17 +161,6 @@ pub mod tables {
         }
     }
 
-    /// The channel of the delivery in progress: present only while a
-    /// receiving service's `onMessage` runs.
-    #[table(name = "DeliveringTable", index = 4)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Delivering {
-        pub channel: ChannelId,
-    }
-    impl Delivering {
-        #[primary_key]
-        fn pk(&self) {}
-    }
 }
 
 /// One message as a carrier hands it to `deliver`: the key of its merkle
@@ -189,16 +178,16 @@ pub struct Carried {
 #[allow(non_snake_case, unused_variables)]
 pub mod receiver {
     use psibase::AccountNumber;
-    use relay_core::ChainId;
+    use relay_core::{ChainId, ChannelId};
 
-    /// A proven message. `payload` is the bytes as sent; the receiver
-    /// validates them as its own type. The receiver MUST check that its
-    /// caller (`get_sender()`) is `relay`, and that `fromChain` and
-    /// `fromService` are ones it accepts. `relay.delivering()` gives the
-    /// channel the message was proven on. If this fails, the delivery is
-    /// undone and can be made again.
+    /// A proven message. `channel` is the channel it was proven on;
+    /// `payload` is the bytes as sent, which the receiver validates as its
+    /// own type. The receiver MUST check that its caller (`get_sender()`)
+    /// is `relay`, that `channel` is the one channel of `fromChain` it
+    /// accepts, and that `fromService` is one it accepts. If this fails,
+    /// the delivery is undone and can be made again.
     #[action]
-    fn onMessage(fromChain: ChainId, fromService: AccountNumber, payload: Vec<u8>) {
+    fn onMessage(channel: ChannelId, fromChain: ChainId, fromService: AccountNumber, payload: Vec<u8>) {
         unimplemented!()
     }
 }
@@ -312,8 +301,11 @@ pub mod service {
     }
 
     /// MARKS THE CHANNEL SERVICES USE BY DEFAULT for its chain id. Only
-    /// this chain's producers may. A channel that trusts any one producer
-    /// is never endorsed (RL-O14).
+    /// this chain's producers may. Once for a chain id: a second is
+    /// refused, and an endorsement is not withdrawn (a move would let
+    /// every message delivered on the first channel be delivered again on
+    /// the second to every service that follows the endorsement). A
+    /// channel that trusts any one producer is never endorsed (RL-O14).
     #[action]
     fn endorse(channel: ChannelId) {
         if get_sender() != producers::PRODUCER_ACCOUNT_STRONG {
@@ -326,11 +318,8 @@ pub mod service {
         if row.anyOneProducer {
             abort_message("a channel that trusts any one producer of the other chain is never endorsed");
         }
-        for mut other in channels_of(&row.chain) {
-            if other.endorsed && other.channel != channel {
-                other.endorsed = false;
-                table.put(&other).unwrap();
-            }
+        if channels_of(&row.chain).iter().any(|other| other.endorsed) {
+            abort_message("a channel of that chain is already endorsed");
         }
         row.endorsed = true;
         table.put(&row).unwrap();
@@ -361,84 +350,85 @@ pub mod service {
         seq
     }
 
-    /// TAKES A CHECKPOINT of `fromChain`. Anyone may call. The
-    /// transaction carries a `CheckpointClaim` for that chain, which
-    /// `verify-relay` has checked against its proof. `relay` requires
-    /// that the claim starts from the consensus it holds for a channel of
-    /// that chain, and saves the range root. One already held is skipped.
+    /// TAKES A CHECKPOINT on a channel. Anyone may call. The transaction
+    /// carries a `CheckpointClaim` for the channel's chain, which
+    /// `verify-rly` has checked against its proof. `relay` requires that
+    /// the claim starts from the consensus the channel holds, saves the
+    /// range root, and takes the claim's `toConsensus` and count of
+    /// changes as held. One already held is skipped.
     #[action]
-    fn checkpoint(fromChain: ChainId) {
+    fn checkpoint(channel: ChannelId) {
+        let table = ChainTable::read_write();
+        let Some(mut row) = table.get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
         let mut found = false;
         for claim in claims() {
             let RelayClaim::Checkpoint(claim) = claim else { continue };
-            if claim.chain != fromChain {
+            if claim.chain != row.chain {
                 continue;
             }
             found = true;
-            let Some(channel) = channels_of(&fromChain).into_iter().find(|channel| channel.consensus == claim.fromConsensus) else {
-                abort_message("the checkpoint does not start from the consensus held for that chain");
-            };
-            // No change of producers is followed yet.
-            if claim.changes != 0 || claim.toConsensus != channel.consensus {
-                abort_message("the checkpoint names another consensus than the one held: a change of producers is not followed yet");
+            let held = CheckpointTable::read_write();
+            if let Some(saved) = held.get_index_pk().get(&(channel, claim.checkpoint)) {
+                if saved.rangeRoot != claim.rangeRoot {
+                    abort_message("another range root is held for that checkpoint");
+                }
+                continue;
             }
-            if claim.rangeRoot == [0u8; 32] {
-                abort_message("the checkpoint has no merkle event under it");
+            // The claim starts from the consensus held; or it followed no
+            // change and names the consensus held.
+            if claim.fromConsensus != row.consensus {
+                abort_message("the checkpoint does not start from the consensus held for that channel");
             }
-            require_verifiers(&channel.verifiers);
-            let table = CheckpointTable::read_write();
-            match table.get_index_pk().get(&(channel.channel, claim.checkpoint)) {
-                Some(held) if held.rangeRoot == claim.rangeRoot => {}
-                Some(_) => abort_message("another range root is held for that checkpoint"),
-                None => table.put(&Checkpoint { channel: channel.channel, checkpoint: claim.checkpoint, rangeRoot: claim.rangeRoot }).unwrap(),
+            require_verifiers(&row.verifiers);
+            if claim.changes != 0 {
+                row.consensus = claim.toConsensus;
+                row.changes += claim.changes;
+                table.put(&row).unwrap();
+            } else if claim.toConsensus != row.consensus {
+                abort_message("a checkpoint that followed no change of producers must end at the consensus it starts from");
             }
+            held.put(&Checkpoint { channel, checkpoint: claim.checkpoint, rangeRoot: claim.rangeRoot }).unwrap();
         }
         if !found {
-            abort_message("the transaction carries no checkpoint claim for that chain");
+            abort_message("the transaction carries no checkpoint claim for that channel's chain");
         }
     }
 
-    /// The claim and channel a delivery stands on: an `EventsClaim` of
-    /// this transaction for the chain and checkpoint, naming the range
-    /// root a channel of that chain holds for the checkpoint.
-    fn proven(fromChain: &ChainId, checkpoint: u32) -> (Channel, EventsClaim) {
-        let claims: Vec<EventsClaim> = claims()
-            .into_iter()
-            .filter_map(|claim| match claim {
-                RelayClaim::Events(claim) if claim.chain == *fromChain && claim.checkpoint == checkpoint => Some(claim),
-                _ => None,
-            })
-            .collect();
-        if claims.is_empty() {
-            abort_message("the transaction carries no events claim for that chain and checkpoint");
-        }
-        let held = CheckpointTable::read();
-        for channel in channels_of(fromChain) {
-            if let Some(saved) = held.get_index_pk().get(&(channel.channel, checkpoint)) {
-                if let Some(claim) = claims.iter().find(|claim| claim.rangeRoot == saved.rangeRoot) {
-                    return (channel, claim.clone());
+    /// The claim a delivery stands on: an `EventsClaim` of this
+    /// transaction for the channel's chain and the checkpoint, naming the
+    /// range root the channel holds for it.
+    fn proven(channel: &Channel, checkpoint: u32) -> EventsClaim {
+        let Some(saved) = CheckpointTable::read().get_index_pk().get(&(channel.channel, checkpoint)) else {
+            abort_message("that checkpoint is not held on the channel: post the checkpoint first");
+        };
+        for claim in claims() {
+            if let RelayClaim::Events(claim) = claim {
+                if claim.chain == channel.chain && claim.checkpoint == checkpoint && claim.rangeRoot == saved.rangeRoot {
+                    return claim;
                 }
             }
         }
-        abort_message("the events claim does not name a range root held for that chain and checkpoint: post the checkpoint first")
+        abort_message("the transaction carries no events claim that names the range root held for that checkpoint")
     }
 
-    /// DELIVERS MESSAGES from `fromChain`. Anyone may call. The
-    /// transaction carries an `EventsClaim` for that chain and
-    /// checkpoint, which `verify-relay` has checked against its proof.
+    /// DELIVERS MESSAGES proven on a channel. Anyone may call. The
+    /// transaction carries an `EventsClaim` for the channel's chain and
+    /// the checkpoint, which `verify-rly` has checked against its proof.
     /// `relay` requires that the claim names the range root it saved,
     /// computes each message's leaf itself (emitter `relay`, the key of
     /// its `toChain` and `seq`, its bytes) and requires it among the
     /// claim's leaves. A message for another chain is refused. One
-    /// already delivered is skipped. The delivery is recorded, then the
-    /// receiving service is called; if that fails the transaction fails
-    /// and the record is undone with it.
+    /// already delivered on the channel is skipped. The delivery is
+    /// recorded, then the receiving service is called; if that fails the
+    /// transaction fails and the record is undone with it.
     #[action]
-    fn deliver(fromChain: ChainId, checkpoint: u32, messages: Vec<Carried>) {
-        if DeliveringTable::read().get_index_pk().get(&()).is_some() {
-            abort_message("a delivery is in progress");
-        }
-        let (channel, claim) = proven(&fromChain, checkpoint);
+    fn deliver(channel: ChannelId, checkpoint: u32, messages: Vec<Carried>) {
+        let Some(row) = ChainTable::read().get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        let claim = proven(&row, checkpoint);
         let here = own_chain();
         for carried in messages {
             // Validated before any member is read: the bytes come from
@@ -449,8 +439,8 @@ pub mod service {
             if message.payload.len() > MAX_PAYLOAD {
                 abort_message("a message's bytes are not a message");
             }
-            if message.fromChain != fromChain {
-                abort_message("a message is not from the chain named");
+            if message.fromChain != row.chain {
+                abort_message("a message is not from the channel's chain");
             }
             if message.toChain != here {
                 abort_message("a message is for another chain");
@@ -465,7 +455,7 @@ pub mod service {
             }
 
             let table = DeliveredTable::read_write();
-            let mut record = table.get_index_pk().get(&channel.channel).unwrap_or(Delivered { channel: channel.channel, mark: 0, bits: Vec::new() });
+            let mut record = table.get_index_pk().get(&channel).unwrap_or(Delivered { channel, mark: 0, bits: Vec::new() });
             if record.has(message.seq) {
                 continue;
             }
@@ -475,9 +465,7 @@ pub mod service {
             // Mark, then call.
             record.set(message.seq);
             table.put(&record).unwrap();
-            DeliveringTable::read_write().put(&Delivering { channel: channel.channel }).unwrap();
-            crate::Receiver::call_to(message.toService).onMessage(fromChain, message.fromService, message.payload);
-            DeliveringTable::read_write().erase(&());
+            crate::Receiver::call_to(message.toService).onMessage(channel, row.chain, message.fromService, message.payload);
         }
     }
 
@@ -499,16 +487,6 @@ pub mod service {
         }
         if !any {
             abort_message("the caller registered no channel of that chain");
-        }
-    }
-
-    /// THE CHANNEL THE MESSAGE BEING DELIVERED WAS PROVEN ON. For a
-    /// receiving service, inside its `onMessage`; fails anywhere else.
-    #[action]
-    fn delivering() -> ChannelId {
-        match DeliveringTable::read().get_index_pk().get(&()) {
-            Some(row) => row.channel,
-            None => abort_message("no delivery is in progress"),
         }
     }
 

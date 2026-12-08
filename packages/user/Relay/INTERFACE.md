@@ -71,18 +71,24 @@ is no trait. `relay` calls it; nothing else should be able to.
 ```rust
 // Rust: declared in the `relay` crate as relay::receiver (wrapper relay::Receiver)
 #[action]
-fn onMessage(fromChain: ChainId, fromService: AccountNumber, payload: Vec<u8>)
+fn onMessage(channel: ChannelId, fromChain: ChainId, fromService: AccountNumber, payload: Vec<u8>)
 ```
 
 ```cpp
-void onMessage(ChainId fromChain, psibase::AccountNumber fromService, std::vector<char> payload);
+void onMessage(ChannelId channel, ChainId fromChain, psibase::AccountNumber fromService, std::vector<char> payload);
 ```
+
+**A receiving service accepts messages from a chain on exactly one
+channel of it: the endorsed one, unless it has a reason of its own.**
+`relay` records a delivery per channel, so a message proven on two
+channels of one chain id reaches `onMessage` once on each. A service that
+accepts two channels of one chain acts twice.
 
 | The receiver must | Why |
 |---|---|
 | Check `get_sender() == relay` (the account `relay`) | Anyone can call an action |
+| Check `channel` is the one channel of `fromChain` it accepts: `relay.endorsed(fromChain) == Some(channel)`, or one it was explicitly told to accept | `fromChain` alone does not say whose producers proved the message |
 | Check `fromService` is one it accepts | Any service on the sending chain can send |
-| Check the channel: `relay.delivering()` | `fromChain` alone does not say whose producers proved the message |
 | Validate `payload` as its own type before reading it | It comes from another chain |
 
 If `onMessage` fails, the whole transaction fails, the delivery record is
@@ -94,13 +100,11 @@ delivered at most once on a channel.
 | Action | Returns | |
 |---|---|---|
 | `chainId()` | `ChainId` | This chain's id |
-| `delivering()` | `ChannelId` | The channel the message being delivered was proven on. Valid only inside `onMessage`; fails anywhere else |
 | `endorsed(chain: ChainId)` | `Option<ChannelId>` | The channel this chain's producers endorsed for that chain id, if any |
 | `channel(id: ChannelId)` | `Option<Channel>` | The channel, if there is one |
 
-`relay` allows calls back into it while it delivers (`delivering`,
-`channel`, `endorsed`, `send`). `deliver` itself is refused inside a
-delivery.
+`relay` allows calls back into it while it delivers (`channel`,
+`endorsed`, `chainId`, `send`).
 
 ```rust
 pub struct Channel {            // relay::tables::Channel
@@ -122,20 +126,20 @@ pub struct Channel {            // relay::tables::Channel
 A service cannot read `relay`'s tables directly (a service reads only its
 own account's rows): it uses the actions above.
 
-**Which channel a service should accept.** relay.md: a service uses the
-endorsed channel of a chain, unless a user explicitly chooses another. So
-in `onMessage`: accept when `relay.endorsed(fromChain) == Some(relay.delivering())`,
-or when the channel is one the service was explicitly told to accept. A
-channel with `anyOneProducer` is never endorsed.
+**Endorsement.** This chain's producers endorse at most one channel per
+chain id, once: a second `endorse` for the same chain id is refused, and
+there is no withdrawal. So `endorsed(chain)` goes from none to one channel
+and never changes after. A channel with `anyOneProducer` is never
+endorsed.
 
 ## Actions for carriers and people
 
 | Action | Who | |
 |---|---|---|
 | `register(chainId, name, producers, changes, endpoints) -> ChannelId` | Anyone | Adds a channel. `producers`: the pssz bytes of the other chain's `JointConsensus` |
-| `endorse(channel)` | This chain's producers (`producers+3`) | Marks the channel services use by default for its chain id |
-| `checkpoint(fromChain)` | Anyone | The transaction carries a `CheckpointClaim`. Saves its range root. One already held is skipped |
-| `deliver(fromChain, checkpoint, messages)` | Anyone | The transaction carries an `EventsClaim`. `messages`: each `{ key, message }`, the event's key and bytes on the sending chain. One already delivered is skipped |
+| `endorse(channel)` | This chain's producers (`producers+3`) | Marks the channel services use by default for its chain id. Once per chain id |
+| `checkpoint(channel)` | Anyone | The transaction carries a `CheckpointClaim` for the channel's chain. Saves its range root. One already held is skipped |
+| `deliver(channel, checkpoint, messages)` | Anyone | The transaction carries an `EventsClaim` for the channel's chain and the checkpoint. `messages`: each `{ key, message }`, the event's key and bytes on the sending chain. One already delivered is skipped |
 | `setEndpoints(chainId, endpoints)` | The channel's registrant | Changes the advisory addresses |
 
 A claim is `Claim { service: verify-rly, rawData: pssz(RelayClaim) }`
@@ -153,7 +157,8 @@ Hashes and chain ids are hex; a `seq` is decimal text.
 | `chains { channel chain start name consensus changes endorsed anyOneProducer descentProven endpoints registrant nextSeq }` | The registered channels |
 | `knownSet(chain, channel) { channel consensus changes }` | The consensus held for a chain, and the changes followed |
 | `hasCheckpoint(chain, number, channel)` | Whether that checkpoint's range root is held |
-| `delivered(fromChain, seq, channel)` | Whether the message has been delivered |
+| `delivered(channel, seq)` | Whether the message has been delivered on the channel |
+| `endorsed(chain)` | The endorsed channel of a chain, if any |
 | `nextSeq(fromChain, channel)` | The first number not delivered: what a carrier fetches next |
 | `sent(toChain)` | How many messages this chain has sent to that chain |
 
@@ -169,16 +174,16 @@ process: a real `send` on one, a real proof, a real `checkpoint` and
 `deliver` on the other. It is being built; this section will name the
 function when it is pushed. Until then a service's own tests can stand in
 for `relay` with a test service that offers `send`, `chainId`,
-`delivering`, `endorsed` and `channel` with the signatures above.
+`endorsed` and `channel` with the signatures above, and calls
+`onMessage` with a channel.
 
 ## Differences from relay.md
 
 | | relay.md | Here | Why |
 |---|---|---|---|
-| The `Delivered` record | Keyed by chain id | Keyed by channel | Two channels of one chain id are two sets of producers. A false one must not be able to mark a number delivered for the true one |
 | The verify service's account | `verify-relay` | `verify-rly` | `verify-relay` is not a valid account name: it does not fit an account number |
 | Telling the two claims apart | Not said | `rawData` is the pssz of `variant<CheckpointClaim, EventsClaim>` | A claim must say which it is |
 | `EventPath` | `event`, `partition`, `siblings` | And `count`: the leaves in the partition's tree | The tree's root does not commit to the number of leaves (events.md PB-E-O30, open), and a path cannot be folded without it. A wrong count makes the path fail |
-| `delivering`, `endorsed`, `channel`, `chainId` | Not there | Actions | `onMessage` does not name the channel, and a service cannot read `relay`'s tables |
+| `endorsed`, `channel`, `chainId` | `endorsed` is a query | Also actions | A service cannot read `relay`'s tables |
 | A channel's row | Name, consensus, changes, endorsed, addresses | And `anyOneProducer`, `descentProven`, `registrant`, `verifiers` | The marks relay.md asks for (RL-O14, RL-O13), who may change the addresses, and the verify services' code hashes the consensus names |
 | How far ahead a message may be delivered | No bound | Less than 65,536 past the first number not delivered | It bounds the delivery record's row |

@@ -138,12 +138,18 @@ mod service {
             Ok(CheckpointTable::with_service(relay::SERVICE).get_index_pk().get(&(row.channel, number)).is_some())
         }
 
-        /// Whether the message has been delivered. `seq` is a decimal
-        /// number, as text.
-        async fn delivered(&self, from_chain: String, seq: String, channel: Option<String>) -> async_graphql::Result<bool> {
-            let row = picked(&from_chain, &channel)?;
+        /// Whether the message has been delivered on the channel (hex).
+        /// `seq` is a decimal number, as text.
+        async fn delivered(&self, channel: String, seq: String) -> async_graphql::Result<bool> {
+            let id = unhex32(&channel).ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
             let seq: u64 = seq.parse().map_err(|_| async_graphql::Error::new("seq is a number"))?;
-            Ok(DeliveredTable::with_service(relay::SERVICE).get_index_pk().get(&row.channel).is_some_and(|record| record.has(seq)))
+            Ok(DeliveredTable::with_service(relay::SERVICE).get_index_pk().get(&id).is_some_and(|record| record.has(seq)))
+        }
+
+        /// The channel (hex) this chain's producers endorsed for a chain,
+        /// if any.
+        async fn endorsed(&self, chain: String) -> async_graphql::Result<Option<String>> {
+            Ok(channels_of(&chain_of(&chain)?).into_iter().find(|row| row.endorsed).map(|row| hex(&row.channel)))
         }
 
         /// The first message number from that chain not delivered here
