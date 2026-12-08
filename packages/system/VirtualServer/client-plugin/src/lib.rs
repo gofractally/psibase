@@ -230,6 +230,8 @@ pub fn record_of(charge: &Charge, time: u64) -> disk::Record {
     disk::Record {
         block: charge.block,
         time,
+        added: charge.disk_added,
+        removed: charge.disk_removed,
         from_reserve: charge.disk_from_reserve,
         from_market: charge.disk_from_market,
         bought: charge.disk_bought,
@@ -290,6 +292,14 @@ interface! {
         /// answered to anybody, signed in or not. `billing` false: the
         /// network does not bill, and nothing has a price.
         fn overview() -> disk::Overview;
+        /// The overview as of a later block than `block` (some blocks on:
+        /// the node holds the question until it has that block, and the
+        /// client asks nothing meanwhile). For a view that is open to keep
+        /// its figures up while the service says nothing each block (its
+        /// `Summary` event is specified and not emitted yet,
+        /// gofractally/psibase#2451): it asks again with the block of each
+        /// answer, and stops when it is closed.
+        fn overview_after(block: u32) -> disk::Overview;
         /// The bars every chart draws over a range of `days` (7, 30, 90 or
         /// 365: 84 bars of 2 hours, 90 of 8 hours, 90 of a day, 92 of 4
         /// days), oldest first, the last one the bar still open: each
@@ -456,6 +466,11 @@ struct Held {
 thread_local! {
     static HELD: RefCell<Held> = RefCell::new(Held::default());
 }
+
+/// How many blocks on from what a view shows the overview is read again
+/// for it (`overview_after`): the figures move a little each block, and a
+/// question every block would be one a second from every open view.
+const BLOCKS_ON: u32 = 5;
 
 /// The network's billing is set up once: asked again after five minutes.
 const BILLING_FRESH_MS: u64 = 300_000;
@@ -809,6 +824,18 @@ impl ApiHandler for Vserver {
         }
         start();
         let (overview, scale) = disk::overview_of(&data(&host::query(disk::OVERVIEW_QUERY).await?)?)?;
+        HELD.with(|h| h.borrow_mut().scale = Some((scale, overview.cpu_usage_pct.clone(), overview.net_usage_pct.clone())));
+        Ok(overview)
+    }
+
+    async fn overview_after(&self, block: u32) -> Result<disk::Overview> {
+        let (enabled, token) = billing().await?;
+        if token.is_none() || !enabled {
+            return Ok(disk::Overview::default());
+        }
+        let answer = host::read_at(disk::OVERVIEW_QUERY, block.saturating_add(BLOCKS_ON)).await?;
+        let text = String::from_utf8(answer.body).map_err(|_| Error::new("the resource service's answer is not text"))?;
+        let (overview, scale) = disk::overview_of(&data(&text)?)?;
         HELD.with(|h| h.borrow_mut().scale = Some((scale, overview.cpu_usage_pct.clone(), overview.net_usage_pct.clone())));
         Ok(overview)
     }

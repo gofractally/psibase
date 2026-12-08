@@ -4,7 +4,12 @@
 // without asking again by the plugin's two events while the page is open:
 // `network`, the network's figures of each new block (the tiles, and the
 // open bar of every chart), and `billed`, the account's disk and fuel
-// after each transaction it paid for. Nothing is kept beyond the page.
+// after each transaction it paid for. Until the service says the network's
+// figures each block (gofractally/psibase#2451), the page asks the plugin
+// for them as of a later block than it shows (`overview_after`): the node
+// holds that question until it has the block, so one question is open at a
+// time and none is asked while the page is hidden. Nothing is kept beyond
+// the page.
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -84,6 +89,19 @@ export const withOpenBar = (bars: Bar[], now: Overview): Bar[] => {
     return [...bars.slice(0, -1), next];
 };
 
+/** The network's part with its figures as of a later block: the tiles, and the open bar. */
+const following = (was: Network | null, overview: Overview): Network | null =>
+    was?.overview.value?.billing
+        ? {
+              ...was,
+              overview: { value: overview, problem: null },
+              bars: was.bars.value ? { value: withOpenBar(was.bars.value, overview), problem: null } : was.bars,
+          }
+        : was;
+
+/** The least time between two questions for the network's figures. */
+const PACE_MS = 3000;
+
 /** The holding with what a billing event says of the account's disk after a transaction. */
 const withLive = (holding: Holding, live: Live): Holding => ({
     ...holding,
@@ -110,6 +128,8 @@ export const useResources = (plugin: ResourcesPlugin, days: number) => {
     const [seen, setSeen] = useState<Move[]>([]);
     /** The latest reading of each part: an answer to an earlier one is dropped. */
     const reading = useRef({ network: 0, own: 0 });
+    /** The service said a block's figures itself: the page need not ask for them. */
+    const told = useRef(false);
 
     /** Signed in: the account; nobody: ""; not known yet: undefined. */
     const user = state.status === "starting" ? undefined : state.user;
@@ -118,17 +138,10 @@ export const useResources = (plugin: ResourcesPlugin, days: number) => {
         const stops = [
             plugin.on("disk_changed", () => setChanges((n) => n + 1)),
             // A new block: the tiles, and the open bar of every chart.
-            plugin.on("network", ({ overview }) =>
-                setNetwork((was) =>
-                    was?.overview.value?.billing
-                        ? {
-                              ...was,
-                              overview: { value: overview, problem: null },
-                              bars: was.bars.value ? { value: withOpenBar(was.bars.value, overview), problem: null } : was.bars,
-                          }
-                        : was,
-                ),
-            ),
+            plugin.on("network", ({ overview }) => {
+                told.current = true;
+                setNetwork((was) => following(was, overview));
+            }),
             // A transaction the account paid for: its disk and fuel after it.
             plugin.on("billed", ({ live }) => {
                 setOwn((was) =>
@@ -168,6 +181,51 @@ export const useResources = (plugin: ResourcesPlugin, days: number) => {
     }, [plugin, user, days, session, changes]);
 
     const bills = network?.overview.value?.billing === true;
+    // The network's figures as of later blocks, one question at a time, for
+    // as long as the page is shown and the service does not say them itself.
+    const reads = `${session}/${changes}/${days}`;
+    useEffect(() => {
+        if (!bills) return;
+        let over = false;
+        let block = 0;
+        setNetwork((was) => {
+            block = was?.overview.value?.block ?? 0;
+            return was;
+        });
+        const shown = () =>
+            new Promise<void>((resolve) => {
+                if (document.visibilityState !== "hidden") return resolve();
+                const again = () => {
+                    if (document.visibilityState === "hidden") return;
+                    document.removeEventListener("visibilitychange", again);
+                    resolve();
+                };
+                document.addEventListener("visibilitychange", again);
+            });
+        void (async () => {
+            while (!over && !told.current) {
+                await shown();
+                const asked = Date.now();
+                let next: Overview;
+                try {
+                    next = await plugin.call("overview_after", { block });
+                } catch {
+                    // The figures stay as they were read; "read again" asks anew.
+                    return;
+                }
+                if (over || told.current || !next.billing) return;
+                block = Math.max(block, next.block);
+                setNetwork((was) => following(was, next));
+                // (A node that does not hold the question answers at once: not asked more than once in a while.)
+                const wait = PACE_MS - (Date.now() - asked);
+                if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+            }
+        })();
+        return () => {
+            over = true;
+        };
+    }, [plugin, bills, reads]);
+
     useEffect(() => {
         if (!user || !bills) return;
         const mine = ++reading.current.own;

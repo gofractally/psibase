@@ -190,6 +190,8 @@ type None = Record<string, never>;
 
 export type Methods = {
     overview: { args: None; result: Overview };
+    /** The overview as of some blocks after `block`: answered when the node has that block. */
+    overview_after: { args: { block: number }; result: Overview };
     bars: { args: { days: number }; result: Bar[] };
     params: { args: None; result: Param[] };
     holding: { args: None; result: Holding };

@@ -36,6 +36,16 @@ pub fn disk(bytes: u64) -> String {
     }
 }
 
+/// A small amount of disk as a row of the history says what one transaction
+/// stored and removed: in bytes ("1,870 B") under a tenth of a megabyte,
+/// where megabytes would hide the sum the row is; as `disk` says it above.
+pub fn small(bytes: u64) -> String {
+    match bytes < MB / 10 {
+        true => format!("{} B", group(&bytes.to_string())),
+        false => disk(bytes),
+    }
+}
+
 /// A change of disk with its sign: "+40.0 MB", "-23.4 MB".
 pub fn disk_change(bytes: u64, grows: bool) -> String {
     format!("{}{}", if grows { "+" } else { "-" }, disk(bytes))
@@ -682,6 +692,9 @@ pub fn quote_of(bytes: u64, data: &Value) -> Result<Quote> {
 pub struct Record {
     pub block: u32,
     pub time: u64,
+    /// The billed bytes the transaction's writes added, and removed.
+    pub added: u64,
+    pub removed: u64,
     pub from_reserve: u64,
     pub from_market: u64,
     pub bought: u64,
@@ -751,7 +764,7 @@ pub fn history_query(account: &str, count: u32, before: &str) -> String {
         false => format!(r#", before: "{}""#, before.replace(['"', '\\'], "")),
     };
     format!(
-        r#"query {{ billingToken {{ precision symbol }} diskHistory(account: "{account}", last: {count}{before}) {{ pageInfo {{ hasPreviousPage startCursor }} edges {{ cursor node {{ block time diskFromReserve diskFromMarket diskBought diskSold diskFreed diskPooled diskRedeemed diskCurve diskSurge diskCost reserved paid costBasis costInUse }} }} }} }}"#
+        r#"query {{ billingToken {{ precision symbol }} diskHistory(account: "{account}", last: {count}{before}) {{ pageInfo {{ hasPreviousPage startCursor }} edges {{ cursor node {{ block time diskAdded diskRemoved diskFromReserve diskFromMarket diskBought diskSold diskFreed diskPooled diskRedeemed diskCurve diskSurge diskCost reserved paid costBasis costInUse }} }} }} }}"#
     )
 }
 
@@ -773,21 +786,77 @@ pub fn seconds_of(value: &Value) -> u64 {
     (days * 86_400 + h * 3_600 + min * 60 + s).max(0) as u64
 }
 
+/// What the transaction did, in a sentence: what it stored and removed,
+/// then what became of it. "Stored 1,870 B, removed 256 B: 1,614 B bought,
+/// 0.2023 PSI"; "Stored 1,024 B, removed 1,614 B: 590 B returned to your
+/// reserved disk". The surge is said apart from the curve's price.
+pub fn sentence(r: &Record, token: &Token) -> String {
+    let mut did = Vec::new();
+    if r.added > 0 {
+        did.push(format!("stored {}", small(r.added)));
+    }
+    if r.removed > 0 {
+        did.push(format!("removed {}", small(r.removed)));
+    }
+    if r.bought > 0 {
+        did.push(format!("reserved {}", small(r.bought)));
+    }
+    if r.sold > 0 {
+        did.push(format!("gave back {}", small(r.sold)));
+    }
+    let mut came = Vec::new();
+    if r.from_reserve > 0 {
+        came.push(format!("{} from your reserved disk", small(r.from_reserve)));
+    }
+    if r.from_market > 0 {
+        came.push(format!("{} bought", small(r.from_market)));
+    }
+    if r.freed > 0 {
+        came.push(format!("{} returned to your reserved disk", small(r.freed)));
+    }
+    if r.redeemed > 0 {
+        came.push(format!("{} of your share of freed disk became reserved", small(r.redeemed)));
+    }
+    match r.cost {
+        0 => {}
+        cost if cost > 0 && (r.curve > 0 || r.surge > 0) => came.push(format!("{} (curve {} + surge {})", token.amount(cost), token.amount(r.curve), token.amount(r.surge))),
+        cost if cost > 0 => came.push(token.amount(cost)),
+        cost => came.push(format!("{} paid into your fuel", token.amount(-cost))),
+    }
+    let mut said = did.join(", ");
+    if !came.is_empty() {
+        said = match said.is_empty() {
+            true => came.join(", "),
+            false => format!("{said}: {}", came.join(", ")),
+        };
+    }
+    if r.pooled > 0 {
+        let were = if r.pooled == 1 { "was" } else { "were" };
+        said = format!("{said}{}{} {were} not yours: shared among accounts that paid for disk", if said.is_empty() { "" } else { ". " }, small(r.pooled));
+    }
+    // (A sentence starts with a capital.)
+    let mut letters = said.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => said,
+    }
+}
+
 /// The record as a view lists it.
 pub fn move_of(r: &Record, token: &Token) -> Move {
-    // Each thing the transaction did: its kind, its name, the bytes, and
-    // what is said of it.
-    let parts: Vec<(&str, &str, u64, &str)> = [
-        ("reserve", "Reserve", r.bought, "from the curve"),
-        ("giveBack", "Give back", r.sold, "paid into your fuel"),
-        ("useReserved", "Use", r.from_reserve, "from your reservation"),
-        ("useMarket", "Use", r.from_market, "beyond your reservation, from the market"),
-        ("free", "Free", r.freed, "returned to your reserved disk at what it cost you"),
-        ("pooled", "To the pool", r.pooled, "you removed rows you had not paid for: the disk is shared among all accounts"),
-        ("redeemed", "From the pool", r.redeemed, "your share of freed disk became reserved, at what your disk in use cost you"),
+    // Each thing the transaction did to the account's disk: its kind and its name.
+    let parts: Vec<(&str, &str)> = [
+        ("reserve", "Reserve", r.bought),
+        ("giveBack", "Give back", r.sold),
+        ("useReserved", "Use", r.from_reserve),
+        ("useMarket", "Use", r.from_market),
+        ("free", "Free", r.freed),
+        ("pooled", "To the pool", r.pooled),
+        ("redeemed", "From the pool", r.redeemed),
     ]
     .into_iter()
     .filter(|part| part.2 > 0)
+    .map(|part| (part.0, part.1))
     .collect();
     let mut action: Vec<&str> = Vec::new();
     for part in &parts {
@@ -803,13 +872,6 @@ pub fn move_of(r: &Record, token: &Token) -> Move {
         },
         change => disk_change(change.unsigned_abs() as u64, change > 0),
     };
-    let mut detail = match parts.as_slice() {
-        [one] => one.3.to_string(),
-        many => many.iter().map(|part| format!("{} {}: {}", part.1.to_lowercase(), disk(part.2), part.3)).collect::<Vec<_>>().join("; "),
-    };
-    if r.curve > 0 || r.surge > 0 {
-        detail = format!("{detail}; curve {} + surge {}", token.amount(r.curve), token.amount(r.surge));
-    }
     Move {
         block: r.block,
         time: r.time,
@@ -820,7 +882,7 @@ pub fn move_of(r: &Record, token: &Token) -> Move {
         reserved_text: disk(r.reserved),
         in_use_text: disk(r.paid),
         avg_cost_text: if r.reserved == 0 { String::new() } else { token.per(r.cost_basis * MB as i128 / r.reserved as i128, "MB") },
-        detail,
+        detail: sentence(r, token),
         reserved: r.reserved,
         in_use: r.paid,
     }
@@ -831,6 +893,8 @@ fn record_of(node: &Value, token: &Token) -> Result<Record> {
     Ok(Record {
         block: number(&node["block"]) as u32,
         time: seconds_of(&node["time"]),
+        added: number(&node["diskAdded"]),
+        removed: number(&node["diskRemoved"]),
         from_reserve: number(&node["diskFromReserve"]),
         from_market: number(&node["diskFromMarket"]),
         bought: number(&node["diskBought"]),
@@ -1220,8 +1284,9 @@ mod tests {
     }
 
     /// A kept record: (from reserve, from market, bought, sold, freed, pooled, redeemed), then tokens, then the disk after.
+    /// What its writes added and removed is what those say: stored is what was used, removed what was freed and pooled.
     fn node(moved: [u64; 7], curve: &str, surge: &str, cost: &str, reserved: u64, paid: u64, basis: &str, time: u64) -> Value {
-        json!({ "cursor": format!("c{time}"), "node": { "block": time / 10, "time": time,
+        json!({ "cursor": format!("c{time}"), "node": { "block": time / 10, "time": time, "diskAdded": moved[0] + moved[1], "diskRemoved": moved[4] + moved[5],
             "diskFromReserve": moved[0], "diskFromMarket": moved[1], "diskBought": moved[2], "diskSold": moved[3], "diskFreed": moved[4], "diskPooled": moved[5], "diskRedeemed": moved[6],
             "diskCurve": curve, "diskSurge": surge, "diskCost": cost, "reserved": reserved, "paid": paid, "costBasis": basis, "costInUse": "0" } })
     }
@@ -1258,19 +1323,35 @@ mod tests {
         let reserve = &h.rows[6];
         assert_eq!((reserve.reserved_text.as_str(), reserve.in_use_text.as_str(), reserve.avg_cost_text.as_str()), ("256.0 MB", "0.0 MB", "8.5624 PSI / MB"));
         // The surge is said apart from the curve's price.
-        assert_eq!(reserve.detail, "from the curve; curve 2,191.9900 PSI + surge 12.0000 PSI");
-        assert_eq!(h.rows[5].detail, "from your reservation");
+        assert_eq!(reserve.detail, "Reserved 256.0 MB: 2,203.9900 PSI (curve 2,191.9900 PSI + surge 12.0000 PSI)");
+        assert_eq!(h.rows[5].detail, "Stored 22.8 MB: 22.8 MB from your reserved disk");
         // A free: no tokens, and no price of the day.
-        assert_eq!(h.rows[4].detail, "returned to your reserved disk at what it cost you");
-        assert_eq!(h.rows[3].detail, "paid into your fuel");
-        assert_eq!(h.rows[2].detail, "beyond your reservation, from the market; curve 74.0000 PSI + surge 1.0000 PSI");
+        assert_eq!(h.rows[4].detail, "Removed 40.0 MB: 40.0 MB returned to your reserved disk");
+        assert_eq!(h.rows[3].detail, "Gave back 100.0 MB: 753.2200 PSI paid into your fuel");
+        assert_eq!(h.rows[2].detail, "Stored 5.0 MB: 5.0 MB bought, 75.0000 PSI (curve 74.0000 PSI + surge 1.0000 PSI)");
         assert_eq!(h.rows[2].avg_cost_text, "");
         // Two things in one transaction: each is said.
-        assert_eq!(h.rows[0].detail, "use 1.0 MB: from your reservation; free 3.0 MB: returned to your reserved disk at what it cost you");
-        assert!(h.rows[1].detail.contains("to the pool 3.0 MB: you removed rows you had not paid for") && h.rows[1].detail.contains("from the pool 12.0 MB: your share of freed disk became reserved"));
+        assert_eq!(h.rows[0].detail, "Stored 1.0 MB, removed 3.0 MB: 1.0 MB from your reserved disk, 3.0 MB returned to your reserved disk");
+        assert_eq!(h.rows[1].detail, "Removed 3.0 MB: 12.0 MB of your share of freed disk became reserved. 3.0 MB were not yours: shared among accounts that paid for disk");
         // An account that keeps no history has none.
         let none = json!({ "billingToken": psi(), "diskHistory": { "pageInfo": { "hasPreviousPage": false }, "edges": [] } });
         assert_eq!(history_of(&none).unwrap(), History::default());
+    }
+
+    #[test]
+    fn a_row_of_small_writes_says_the_sum_it_is() {
+        let token = Token { decimals: 4, symbol: "PSI".to_string() };
+        // The net of what was stored and removed is what was bought, or what returned.
+        let bought = Record { added: 1_870, removed: 256, from_market: 1_614, curve: 2_023, cost: 2_023, ..Record::default() };
+        assert_eq!(sentence(&bought, &token), "Stored 1,870 B, removed 256 B: 1,614 B bought, 0.2023 PSI (curve 0.2023 PSI + surge 0.0000 PSI)");
+        let returned = Record { added: 1_024, removed: 1_614, freed: 590, ..Record::default() };
+        assert_eq!(sentence(&returned, &token), "Stored 1,024 B, removed 1,614 B: 590 B returned to your reserved disk");
+        let shared = Record { removed: 846, freed: 590, pooled: 256, ..Record::default() };
+        assert_eq!(sentence(&shared, &token), "Removed 846 B: 590 B returned to your reserved disk. 256 B were not yours: shared among accounts that paid for disk");
+        assert_eq!(sentence(&Record { removed: 256, pooled: 256, ..Record::default() }, &token), "Removed 256 B. 256 B were not yours: shared among accounts that paid for disk");
+        // A tenth of a megabyte and more is said in megabytes.
+        assert_eq!((small(99_999), small(100_000), small(0)), ("99,999 B".to_string(), "0.1 MB".to_string(), "0 B".to_string()));
+        assert_eq!(sentence(&Record::default(), &token), "");
     }
 
     #[test]

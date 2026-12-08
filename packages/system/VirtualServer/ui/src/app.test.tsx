@@ -296,7 +296,22 @@ describe("while the page is open", () => {
         // A closed bar did not.
         await key(find("spot-chart"), "ArrowLeft");
         expect(said("spot-figures")).toBe("3 Dec at the end 16.65");
-        expect(plugin.calls.length).toBe(asked);
+        expect(plugin.calls.slice(asked).filter((call) => call.method !== "overview_after")).toEqual([]);
+    });
+
+    it("asks for the network's figures as of a later block while the service does not say them, one question at a time", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        // One question is open, for a block after the one shown.
+        expect(plugin.made("overview_after")).toEqual([{ block: 1_796_000 }]);
+        const asked = plugin.calls.length;
+        await act(async () => plugin.laterBlock({ spot: 17.5 }));
+        await settle();
+        expect(said("tile-spot")).toContain("17.5000");
+        expect(said("spot-figures")).toBe("4 Dec at the end 17.50");
+        expect(said("again")).toBe("block 1796005 · read again");
+        // Nothing else was read for it, and the next question waits its turn.
+        expect(plugin.calls.slice(asked).filter((call) => call.method !== "overview_after")).toEqual([]);
     });
 
     it("follows the account's own transactions: its disk and fuel, with nothing of them asked again", async () => {
@@ -312,7 +327,7 @@ describe("while the page is open", () => {
         expect(rows()[0]).toContain("-9.8 MB");
         expect(rows()[0]).toContain("from your reservation");
         // Nothing of the account was read again; only the form's quote, which is for the reservation as it now is.
-        expect(plugin.calls.slice(asked).map((call) => call.method)).toEqual(["quote"]);
+        expect(plugin.calls.slice(asked).map((call) => call.method).filter((method) => method !== "overview_after")).toEqual(["quote"]);
     });
 });
 

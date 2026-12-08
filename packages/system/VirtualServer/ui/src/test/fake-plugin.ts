@@ -54,6 +54,8 @@ export class FakePlugin implements ResourcesPlugin {
     barsKept = 400;
     /** Whether the network keeps the account's history (its own choice). */
     historyOn = true;
+    /** The page's open question for the network's figures as of a later block, if one is. */
+    held: ((overview: Overview) => void) | null = null;
     private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
     private stateHandlers: ((state: ClientPluginState) => void)[] = [];
 
@@ -105,6 +107,13 @@ export class FakePlugin implements ResourcesPlugin {
     block(change: Partial<Pick<FakePlugin, "spot" | "surgePpm" | "inUse" | "networkReserved" | "pool">>) {
         Object.assign(this, change);
         this.emit("network", { overview: { ...this.overview(), block: 1_796_001 } });
+    }
+    /** A later block is there: the page's open question for the network's figures is answered. */
+    laterBlock(change: Partial<Pick<FakePlugin, "spot" | "surgePpm" | "inUse" | "networkReserved" | "pool">>) {
+        Object.assign(this, change);
+        const answer = this.held;
+        this.held = null;
+        answer?.({ ...this.overview(), block: 1_796_005 });
     }
     /** A transaction of the account's, as the service says it to its payer. */
     billed(row: Move) {
@@ -346,6 +355,8 @@ export class FakePlugin implements ResourcesPlugin {
     async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]> {
         this.calls.push({ method, args: args as Record<string, unknown> });
         if (this.failing[method]) throw new Error(this.failing[method]);
+        // Held by the node until it has the block: answered by `laterBlock`.
+        if (method === "overview_after") return new Promise<Overview>((resolve) => (this.held = resolve)) as Promise<Methods[K]["result"]>;
         const answer = (): unknown => {
             switch (method) {
                 case "overview":
