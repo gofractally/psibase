@@ -1,76 +1,78 @@
 # The merkle service's interface
 
-gofractally/psibase#2447. What a caller needs; the reasons are in
-[`DESIGN.md`](DESIGN.md), the bytes of a receipt in
-[`RECEIPT-FORMAT.md`](RECEIPT-FORMAT.md).
+gofractally/psibase#2447. What a caller needs. Why: [`DESIGN.md`](DESIGN.md).
+The bytes: [`RECEIPT-FORMAT.md`](RECEIPT-FORMAT.md).
 
 ## For the C++ emitter (`MerkleEventProxy`, `Actor.hpp`)
 
-1. **Account and method, on the wire:** service `merkle`
-   (`AccountNumber{"merkle"}`), method `emit` (`MethodNumber{"emit"}`).
-2. **Arguments,** packed as the action's argument record, in this order:
+1. **On the wire:** service `merkle`, method `emit`.
+2. **Arguments,** in this order:
 
    | | C++ type | |
    |---|---|---|
-   | `type` | `psibase::MethodNumber` | the event's name, as a number (what `events.event` took as `type`) |
-   | `data` | `std::vector<char>` | the event's packed arguments (what `events.event` took as `rawData`) |
-   | `parties` | `std::vector<psibase::AccountNumber>` | the accounts that may fetch the receipt; at most 16 |
+   | `thread` | `std::uint8_t` | the partition; there is one: `0` |
+   | `key` | `std::vector<char>` | the sender's name for the event, at most 32 bytes |
+   | `value` | `std::vector<char>` | the event's packed bytes |
+   | `days` | `std::uint16_t` | how long the proof is kept, 1 to 30 |
 
-   So `psio::packed(std::tuple{methodNumber, packedArgs, std::vector<AccountNumber>{}})`:
-   the old call without its first member (`EventDb::merkleEvent`) and with
-   `parties` added at the end.
-3. **Returns** `std::uint64_t` (`psibase::EventNumber`): the event's number,
-   as `events.event` did. The chain's merkle events are counted from 1.
-4. **Parties from the C++ proxy: none** (an empty vector). The proxy does
-   not know who an event concerns. An event emitted with no parties is under
-   the header's root and provable like any other; only nobody can fetch its
-   receipt from a node's query. A C++ service that wants its users to get
-   receipts calls `merkle.emit` itself with the accounts, as Tokens does.
-   (The Rust emitter the service macro generates gives the readers of the
-   event's first argument when that is an `Audience`, the convention history
-   events have, and none otherwise.)
+   Returns `std::uint32_t`: the leaf's place in the block's tree, from 0.
+   Provisional (events.md PB-E-O34): not a lasting name for the event, and
+   not the chain-wide number `events.event` returned.
+3. **The key the proxy passes** for an event a service declares in its
+   `Events::Merkle`: the event's `MethodNumber`, 8 bytes, little-endian (its
+   packed bytes). `thread` 0, `value` the packed arguments as before, `days`
+   1. So: `psio::packed(std::tuple{std::uint8_t{0}, keyBytes, packedArgs, std::uint16_t{1}})`,
+   called as the emitting service (the leaf's emitter is `getSender()` as
+   `merkle` sees it). Proposed, not decided (PB-E-O33). **The consequence:**
+   every event of that name from that service is listed, with its value and
+   proof, to anyone who asks `r-merkle`. The generated emitter therefore
+   suits only events meant for everyone. A service whose event is for its
+   parties, or that names its events itself, calls `merkle.emit` with its
+   own key. The Rust service macro's emitter does exactly the same.
+4. **The leaf's bytes.** `Leaf { AccountNumber emitter; std::vector<char> key; std::vector<char> value; }`,
+   reflected in that order; `leaf hash = sha256(00 || pssz(Leaf))`, which is
+   `psibase::Merkle::hash_leaf(leaf)`. Worked example: emitter `tokens`,
+   key the six bytes `proven`, value `01 02 03`:
 
-As a C++ declaration:
+   ```
+   pssz(Leaf) = 10000000                 fixed part is 16 bytes
+                00342d8afa07a40d         emitter (tokens), u64 little-endian
+                10000000                 where key starts, from the end of the first word
+                16000000                 where value starts
+                70726f76656e             key
+                010203                   value
+   leaf hash  = 85a6f444544431c29ea225a29e1f4534d8a9087d5cfd352a382301c2a32eeebd
+   ```
+
+   (`merkle-core`'s test `the_worked_example` pins both.)
 
 ```cpp
 struct Merkle
 {
    static constexpr auto service = psibase::AccountNumber{"merkle"};
-   void          init();
-   std::uint64_t emit(psibase::MethodNumber               type,
-                      std::vector<char>                   data,
-                      std::vector<psibase::AccountNumber> parties);
+   std::uint32_t emit(std::uint8_t thread, std::vector<char> key, std::vector<char> value, std::uint16_t days);
 };
-PSIO_REFLECT(Merkle, method(init), method(emit, type, data, parties))
+PSIO_REFLECT(Merkle, method(emit, thread, key, value, days))
 ```
-
-The leaf's emitter is `getSender()` as `merkle` sees it: the proxy must make
-the call as the emitting service, as it does today.
 
 `events.event` refuses `EventDb::merkleEvent` ("a merkle event is emitted
 with merkle.emit"). `events.merkleLeaf(leaf) -> u32` is for `merkle` only.
 
-## `merkle` (actions)
+## What `emit` does
+
+- Refuses a thread other than 0, a key over 32 bytes, days outside 1 to 30.
+- First drops up to two events whose expiry has passed, earliest first.
+- Appends the leaf's hash to the block's tree; keeps the event under
+  (emitter, key, block number, place) with its expiry: this block's time
+  plus `days`.
+- An event is as public as its key: whoever can name the emitter and the key
+  is given the value and the proof.
+
+## `r-merkle` (queries; anyone, no account)
 
 | | |
 |---|---|
-| `init()` | makes the row that numbers events; run at install |
-| `emit(type, data, parties) -> u64` | above |
-
-## `r-merkle` (queries)
-
-GraphQL on `merkle`'s host:
-
-| | Who | |
-|---|---|---|
-| `block(number) { number count root }` | anyone | how many merkle events the block has, and their root |
-| `receipt(id)` | the signed-in account, if a party | the receipt's JSON text |
-| `myReceipts(before, limit) { id block service type }` | the signed-in account | its own receipts, newest first |
-
-Actions, for the emitting service's own query service (the sender must be
-`service` or its registered query service):
-
-| | |
-|---|---|
-| `receiptFor(service, id, account) -> string?` | the receipt of `service`'s event `id` for `account`, a party |
-| `receiptsOf(service, account, before, limit) -> [ReceiptRef]` | `account`'s receipts of `service`'s events, newest first |
+| `block(number) { number count root leaves { emitter hash } }` | a block's merkle events: how many, their root, and of each its emitter and leaf hash. Never a key or a value |
+| `proof(emitter, key)` | the receipt (JSON text) of the latest event under the key; `key` is hex |
+| `proofAt(emitter, key, block, event)` | the same for one exact event |
+| `events(emitter, key) { block event }` | what is kept under a key, oldest first (the last 100) |

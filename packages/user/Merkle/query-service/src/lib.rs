@@ -1,111 +1,132 @@
-//! The merkle service's queries (gofractally/psibase#2447, `../DESIGN.md`).
+//! The merkle service's queries (gofractally/psibase#2447, `../DESIGN.md`;
+//! the design book's events page, "The index of proof inputs").
 //!
-//! DEFAULT DENY. A receipt is given to an account the event names as a
-//! party, and to nobody else: to the account signed in on this service's
-//! own host, or through the emitting service's own query service, which
-//! says which account asks (`receiptFor`). Anyone is told how many merkle
-//! events a block has and their root, which is in the block's header
-//! anyway. Nothing here lists events to somebody who is not a party to
-//! them.
+//! A merkle event is public by declaration: its sender chose to emit it
+//! (privacy page). Anyone who knows an event's emitter and key is given
+//! its proof. Nothing here lists events by account.
 
-use merkle::tables::{BlockRow, BlockTable, ByPartyTable, LeafRow, LeafTable};
+use merkle::tables::{BlockTable, ByKeyTable, EventRow, EventTable, HashTable};
 use merkle_core::{leaf_hash, Leaf, Receipt};
 use psibase::{AccountNumber, Block, Checksum256, DbId, KvHandle, KvMode, StatusRow, Table};
 
-/// The most receipts one answer lists.
+/// What a query says of an event whose proof was dropped at its expiry.
+pub const EXPIRED: &str = "this event's proof has expired: it was kept for the days its sender stated, and this node no longer has it";
+
+/// The most events one answer names.
 pub const MAX_LIST: usize = 100;
 
-/// The header the node sets on a request it passes on from another app's
-/// host (gofractally/psibase#2328).
-pub const VIA_HEADER: &str = "X-Psibase-Via";
-
-/// A receipt as a list shows it: enough to choose one, nothing it proves.
-#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-pub struct ReceiptRef {
-    pub id: u64,
+/// One event kept under a key: its full name (PB-E19).
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct EventName {
     pub block: u32,
-    pub service: AccountNumber,
-    pub r#type: String,
+    pub event: u32,
 }
 
-/// What anyone may know of a block's merkle events.
+/// A block's merkle events: how many, and their root.
 #[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
 pub struct BlockEvents {
     pub number: u32,
-    /// How many merkle events the block has.
     pub count: u32,
-    /// Their root, in hex: the `eventMerkleRoot` of the block's header.
+    /// Hex: the `eventMerkleRoot` of the block's header.
     pub root: String,
+    /// Of each event, in order: who emitted it and its leaf's hash.
+    /// Never its key or its value: an event is as public as its key.
+    pub leaves: Vec<LeafSeen>,
 }
 
-fn leaves() -> LeafTable {
-    LeafTable::with_service(merkle::SERVICE)
+/// What anyone may see of a merkle event without naming its key.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct LeafSeen {
+    pub emitter: AccountNumber,
+    /// Hex.
+    pub hash: String,
 }
 
-fn status() -> StatusRow {
-    let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-    psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap()
+fn events() -> EventTable {
+    EventTable::with_service(merkle::SERVICE)
 }
 
-fn block_row(block: u32) -> Option<BlockRow> {
-    BlockTable::with_service(merkle::SERVICE).get_index_pk().get(&block)
+fn count_in(block: u32) -> u32 {
+    BlockTable::with_service(merkle::SERVICE).get_index_pk().get(&block).map_or(0, |row| row.count)
 }
 
-/// The hashes of a block's merkle events, in order.
-fn block_hashes(row: &BlockRow) -> Option<Vec<Checksum256>> {
-    let table = leaves();
+/// The emitters and leaf hashes of a block's merkle events, in order.
+fn block_leaves(block: u32, count: u32) -> Option<Vec<(AccountNumber, Checksum256)>> {
+    let table = HashTable::with_service(merkle::SERVICE);
     let index = table.get_index_pk();
-    (row.first..row.first + row.count as u64).map(|id| index.get(&id).map(|leaf| leaf_hash(&as_leaf(&leaf)))).collect()
+    (0..count).map(|event| index.get(&(block, event)).map(|row| (row.emitter, row.hash))).collect()
 }
 
-fn as_leaf(row: &LeafRow) -> Leaf {
-    Leaf { id: row.id, service: row.service, r#type: row.r#type, data: row.data.clone() }
+fn block_hashes(block: u32, count: u32) -> Option<Vec<Checksum256>> {
+    Some(block_leaves(block, count)?.into_iter().map(|(_, hash)| hash).collect())
+}
+
+fn as_leaf(row: &EventRow) -> Leaf {
+    Leaf { emitter: row.emitter, key: row.key.clone(), value: row.value.clone() }
 }
 
 pub fn block_events(number: u32) -> BlockEvents {
-    let hex = |hash: &Checksum256| hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    match block_row(number).and_then(|row| Some((row.count, block_hashes(&row)?))) {
-        Some((count, hashes)) => BlockEvents { number, count, root: hex(&merkle_core::root(&hashes)) },
-        None => BlockEvents { number, count: 0, root: hex(&[0u8; 32]) },
+    let count = count_in(number);
+    let leaves = block_leaves(number, count).unwrap_or_default();
+    let hashes: Vec<Checksum256> = leaves.iter().map(|(_, hash)| *hash).collect();
+    let root = merkle_core::partition_root(count as u64, merkle_core::root(&hashes));
+    BlockEvents {
+        number,
+        count,
+        root: merkle_core::hex(&root),
+        leaves: leaves.into_iter().map(|(emitter, hash)| LeafSeen { emitter, hash: merkle_core::hex(&hash) }).collect(),
     }
 }
 
-/// THE RECEIPT OF ONE EVENT, for `account` if it is a party to it. `Err`
-/// says why not, in words for a person. The block must be published: a
-/// query reads the head, so that is every event a query can see.
-pub fn receipt(id: u64, account: AccountNumber) -> Result<String, String> {
-    const NONE: &str = "there is no receipt with this number for this account";
-    // (One answer for "no such event" and "not yours": who is not a party
-    // is not told that the event exists.)
-    let row = leaves().get_index_pk().get(&id).filter(|row| row.parties.contains(&account)).ok_or(NONE)?;
-    let in_block = block_row(row.block).ok_or("the block's events are not kept on this node")?;
-    let hashes = block_hashes(&in_block).ok_or("the block's events are not kept on this node")?;
+/// The events kept under (emitter, key), oldest first; the last 100.
+pub fn events_under(emitter: AccountNumber, key: &[u8]) -> Vec<EventName> {
+    let mut names: Vec<EventName> = ByKeyTable::with_service(merkle::SERVICE)
+        .get_index_pk()
+        .range((emitter, key.to_vec(), 0, 0)..=(emitter, key.to_vec(), u32::MAX, u32::MAX))
+        .rev()
+        .take(MAX_LIST)
+        .map(|row| EventName { block: row.block, event: row.event })
+        .collect();
+    names.reverse();
+    names
+}
+
+/// THE PROOF OF ONE EVENT, as a receipt's text: the event at
+/// (`block`, `event`) if it is under (emitter, key). `Err` says why not,
+/// in words for a person. A query reads the head, so the block is
+/// published.
+pub fn proof_at(emitter: AccountNumber, key: &[u8], block: u32, event: u32) -> Result<String, String> {
+    const KEPT: &str = "the block's events are not kept on this node";
+    let Some(row) = events().get_index_pk().get(&(block, event)) else {
+        // The leaf's hash outlives the event: it says an event was here.
+        return Err(match HashTable::with_service(merkle::SERVICE).get_index_pk().get(&(block, event)) {
+            Some(hash) if hash.emitter == emitter => EXPIRED.into(),
+            _ => "there is no such event under this emitter and key".into(),
+        });
+    };
+    if row.emitter != emitter || row.key != key {
+        return Err("there is no such event under this emitter and key".into());
+    }
+    if leaf_hash(&as_leaf(&row)) != HashTable::with_service(merkle::SERVICE).get_index_pk().get(&(block, event)).map_or([0u8; 32], |hash| hash.hash) {
+        return Err(KEPT.into());
+    }
+    let count = count_in(block);
+    let hashes = block_hashes(block, count).ok_or(KEPT)?;
     let log = KvHandle::new(DbId::BlockLog, &[], KvMode::Read);
-    let block = psibase::kv_get::<Block, _>(&log, &row.block).ok().flatten().ok_or("the block is not in this node's block log")?;
-    if merkle_core::root(&hashes) != block.header.eventMerkleRoot {
+    let in_log = psibase::kv_get::<Block, _>(&log, &block).ok().flatten().ok_or("the block is not in this node's block log")?;
+    if merkle_core::partition_root(count as u64, merkle_core::root(&hashes)) != in_log.header.eventMerkleRoot {
         return Err("the block's header does not carry the root of the events kept for it".into());
     }
-    let path = merkle_core::path(&hashes, row.index as usize).ok_or("the block's events are not kept on this node")?;
-    Ok(Receipt::new(&status().chainId, &block.header, &as_leaf(&row), row.index, in_block.count, &path).to_json())
+    let path = merkle_core::path(&hashes, event as usize).ok_or(KEPT)?;
+    let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+    let chain = psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap().chainId;
+    Ok(Receipt::new(&chain, &in_log.header, &as_leaf(&row), event, count, &path).to_json())
 }
 
-/// The receipts `account` is a party to, newest first: those with a
-/// number below `before` (0: from the newest), at most `limit` (100 at
-/// most); of one emitting service, or of all.
-pub fn receipts_of(account: AccountNumber, service: Option<AccountNumber>, before: u64, limit: u32) -> Vec<ReceiptRef> {
-    let limit = (limit as usize).min(MAX_LIST);
-    let upper = if before == 0 { u64::MAX } else { before - 1 };
-    let table = leaves();
-    let index = table.get_index_pk();
-    ByPartyTable::with_service(merkle::SERVICE)
-        .get_index_pk()
-        .range((account, 0)..=(account, upper))
-        .rev()
-        .filter_map(|party| index.get(&party.id))
-        .filter(|row| service.is_none_or(|service| row.service == service))
-        .take(limit)
-        .map(|row| ReceiptRef { id: row.id, block: row.block, service: row.service, r#type: row.r#type.to_string() })
-        .collect()
+/// The proof of the latest event under (emitter, key).
+pub fn proof(emitter: AccountNumber, key: &[u8]) -> Result<String, String> {
+    let latest = events_under(emitter, key).pop().ok_or("there is no event under this emitter and key")?;
+    proof_at(emitter, key, latest.block, latest.event)
 }
 
 #[psibase::service(name = "r-merkle")]
@@ -113,17 +134,12 @@ pub fn receipts_of(account: AccountNumber, service: Option<AccountNumber>, befor
 mod service {
     use super::*;
     use async_graphql::*;
-    use psibase::services::http_server;
     use psibase::*;
 
-    struct Query {
-        user: Option<AccountNumber>,
-    }
+    struct Query;
 
-    impl Query {
-        fn signed_in(&self) -> async_graphql::Result<AccountNumber> {
-            self.user.ok_or_else(|| async_graphql::Error::new("sign in to see your receipts"))
-        }
+    fn key_of(hex: &str) -> async_graphql::Result<Vec<u8>> {
+        merkle_core::unhex(hex).filter(|key| key.len() <= merkle_core::MAX_KEY).ok_or_else(|| async_graphql::Error::new("a key is hex, at most 32 bytes"))
     }
 
     #[Object]
@@ -133,60 +149,26 @@ mod service {
             block_events(number)
         }
 
-        /// The receipt of one event the signed-in account is a party to:
-        /// the text of the file.
-        async fn receipt(&self, id: u64) -> async_graphql::Result<String> {
-            receipt(id, self.signed_in()?).map_err(async_graphql::Error::new)
+        /// The proof of the latest event under (emitter, key): the text
+        /// of a receipt. `key` is hex.
+        async fn proof(&self, emitter: AccountNumber, key: String) -> async_graphql::Result<String> {
+            proof(emitter, &key_of(&key)?).map_err(async_graphql::Error::new)
         }
 
-        /// The signed-in account's own receipts, newest first.
-        async fn my_receipts(&self, before: Option<u64>, limit: Option<u32>) -> async_graphql::Result<Vec<ReceiptRef>> {
-            Ok(receipts_of(self.signed_in()?, None, before.unwrap_or(0), limit.unwrap_or(20)))
+        /// The same for one exact event.
+        async fn proof_at(&self, emitter: AccountNumber, key: String, block: u32, event: u32) -> async_graphql::Result<String> {
+            proof_at(emitter, &key_of(&key)?, block, event).map_err(async_graphql::Error::new)
         }
-    }
 
-    /// The service the sender answers for: itself, or the service whose
-    /// registered query service it is.
-    fn emitter_asking(service: AccountNumber) {
-        let sender = get_sender();
-        if sender != service && http_server::Wrapper::call().getServer(service) != Some(sender) {
-            abort_message("only the emitting service or its query service asks for its events' receipts");
+        /// The block and event numbers kept under a key, oldest first
+        /// (the last 100).
+        async fn events(&self, emitter: AccountNumber, key: String) -> async_graphql::Result<Vec<EventName>> {
+            Ok(events_under(emitter, &key_of(&key)?))
         }
     }
 
-    /// FOR THE EMITTING SERVICE'S OWN QUERY SERVICE: the receipt of event
-    /// `id`, which `service` emitted, for `account`, a party to it. The
-    /// sender must be `service` or its registered query service; it says
-    /// who is asking, as it is the one that knows who is signed in on its
-    /// host. None when there is no such event of that service for that
-    /// account.
     #[action]
-    fn receiptFor(service: AccountNumber, id: u64, account: AccountNumber) -> Option<String> {
-        emitter_asking(service);
-        leaves().get_index_pk().get(&id).filter(|row| row.service == service)?;
-        receipt(id, account).ok()
-    }
-
-    /// For the same senders: the receipts of `service`'s events that
-    /// `account` is a party to, newest first, below `before` (0: from the
-    /// newest), at most `limit` (100 at most).
-    #[action]
-    fn receiptsOf(service: AccountNumber, account: AccountNumber, before: u64, limit: u32) -> Vec<ReceiptRef> {
-        emitter_asking(service);
-        receipts_of(account, Some(service), before, limit)
-    }
-
-    #[action]
-    #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        assert_eq!(get_sender(), http_server::SERVICE, "permission denied: only 'http-server' may call serveSys");
-        // The session of this service's own host, and of no other: not of
-        // an account this server is reused by, nor of another app's page
-        // asking through the node (gofractally/psibase#2328).
-        let root = http_server::Wrapper::call().rootHost(request.host.clone());
-        let root = root.to_string_lossy();
-        let via = request.headers.iter().any(|header| header.matches(VIA_HEADER));
-        let user = (!via && request.host.eq_ignore_ascii_case(&format!("merkle.{root}"))).then_some(user).flatten();
-        None.or_else(|| serve_graphql(&request, Query { user })).or_else(|| serve_graphiql(&request))
+    fn serveSys(request: HttpRequest) -> Option<HttpReply> {
+        None.or_else(|| serve_graphql(&request, Query)).or_else(|| serve_graphiql(&request))
     }
 }

@@ -320,28 +320,18 @@ impl Ledger for Chain {
         }
     }
     fn prove(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8]) {
-        // A merkle event: consensus, in the block's event tree, provable
-        // to another chain. It goes to the merkle service
-        // (gofractally/psibase#2447), with the accounts that may fetch its
-        // receipt: the parties to both addresses and whoever sent the
-        // transfer.
-        let n = AccountNumber::new;
-        let parties = vec![n(from.trustee), n(from.beneficiary), n(to.trustee), n(to.beneficiary), psibase::get_sender()];
-        let event = crate::service::psio_merkle_events::args::proven {
-            token_id: token,
-            a: n(from.trustee),
-            b: n(from.beneficiary),
-            c: n(to.trustee),
-            d: n(to.beneficiary),
-            from_kind: from.kind,
-            to_kind: to.kind,
-            from_tag: crate::tag_text(from.tag),
-            to_tag: crate::tag_text(to.tag),
-            amount,
-            memo: memo.to_string(),
-            data: data.to_vec(),
-        };
-        psibase::services::merkle::Wrapper::call().emit(psibase::MethodNumber::from("proven"), psio::to_pssz(&event), parties);
+        // NO MERKLE EVENT IS EMITTED YET (gofractally/psibase#2447). A
+        // merkle event is as public as its key: whoever can name the key
+        // is given the value and the proof by the merkle service. A
+        // transfer is for its parties, so its key must be one only they
+        // can compute and its value must not be guessable from the
+        // transfer's facts. Nothing a transfer carries today gives that
+        // (it needs an unguessable value the sender's wallet makes and the
+        // receiver is handed in the transfer's own event). Until it does,
+        // a transfer that asks to be proven is recorded as every transfer
+        // is and is under no event root: a leaking receipt is worse than
+        // none. The flags and standing orders are kept as they are.
+        let _ = (token, from, to, amount, memo, data);
     }
 }
 

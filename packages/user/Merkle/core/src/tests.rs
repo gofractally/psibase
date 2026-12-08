@@ -1,8 +1,9 @@
 use super::*;
 use psibase::{account, sha256, BlockHeader};
 
+/// The `id`-th leaf of the test trees (from 1).
 fn leaf(id: u64) -> Leaf {
-    Leaf { id, service: account!("tokens"), r#type: MethodNumber::from("proven"), data: vec![id as u8; (id % 5) as usize] }
+    Leaf { emitter: account!("tokens"), key: id.to_le_bytes()[..(id % 9) as usize].to_vec(), value: vec![id as u8; (id % 5) as usize] }
 }
 
 fn hashes(n: u64) -> Vec<Checksum256> {
@@ -33,17 +34,19 @@ fn the_root_is_the_incremental_trees() {
     }
 }
 
-/// THE EVENT A CHAIN BOOTED FROM HEAD HASHED, before this service
-/// existed: a transfer pushed with `PROVE` was the chain's first merkle
-/// event, alone in block 64, whose header's `eventMerkleRoot` was this.
-/// The leaf here is byte for byte what `events` hashed.
+/// THE WORKED EXAMPLE of `../RECEIPT-FORMAT.md`: the leaf's bytes and
+/// its hash.
 #[test]
-fn the_leaf_is_what_the_events_service_hashed() {
-    let data = unhex("3E00000001000000007185B64F77D70B007185B64F77D70B007185B64F77D70B0024867FB2021B0D00013E0000003E00000011270000000000005E0000006D00000034656638656330363064633561383238663739653362353839356531303734647265636569707420636865636B2031").unwrap();
-    let live = Leaf { id: 1, service: account!("tokens"), r#type: MethodNumber::from("proven"), data };
-    assert_eq!(hex(&leaf_hash(&live)), "6499c28b620e4761607434771566b247a0582910d2ee204c58d990574deebbd4");
-    // One leaf: the root is the leaf's hash.
-    assert_eq!(root(&[leaf_hash(&live)]), leaf_hash(&live));
+fn the_worked_example() {
+    let example = Leaf { emitter: account!("tokens"), key: b"proven".to_vec(), value: vec![1, 2, 3] };
+    let packed = psio::to_pssz(&example);
+    // [fixed size 16][emitter][offset of key][offset of value][key][value]
+    assert_eq!(hex(&packed), "1000000000342d8afa07a40d100000001600000070726f76656e010203");
+    assert_eq!(hex(&leaf_hash(&example)), "85a6f444544431c29ea225a29e1f4534d8a9087d5cfd352a382301c2a32eeebd");
+    let mut preimage = vec![0u8];
+    preimage.extend_from_slice(&packed);
+    assert_eq!(leaf_hash(&example), sha256(&preimage));
+    assert_eq!(psio::from_pssz::<Leaf>(&packed).unwrap(), example);
 }
 
 #[test]
@@ -89,6 +92,7 @@ fn a_receipt_verifies_for_0_1_2_3_and_many_events() {
             let receipt = receipt_of(n, index, 12);
             let proven = verify(&receipt).unwrap_or_else(|e| panic!("{index} of {n}: {e}"));
             assert_eq!(proven.leaf, leaf(index as u64 + 1));
+            assert_eq!(receipt.event as usize, index);
             assert_eq!(proven.block, 12);
             // The file reads back as itself.
             assert_eq!(Receipt::from_json(&receipt.to_json()), Ok(receipt));
@@ -105,19 +109,19 @@ fn a_tampered_receipt_does_not_verify() {
         f(&mut r);
         verify(&r).err()
     };
-    // The leaf: its data, its emitter, its type, its number.
-    assert_eq!(change(&|r| r.event.data = "00".into()), Some(Invalid::Root));
-    assert_eq!(change(&|r| r.event.service = "nft".into()), Some(Invalid::Root));
-    assert_eq!(change(&|r| r.event.r#type = "minted".into()), Some(Invalid::Root));
-    assert_eq!(change(&|r| r.event.id += 1), Some(Invalid::Root));
+    // The leaf: its value, its emitter, its key.
+    assert_eq!(change(&|r| r.leaf.value = "00".into()), Some(Invalid::Root));
+    assert_eq!(change(&|r| r.leaf.emitter = "nft".into()), Some(Invalid::Root));
+    assert_eq!(change(&|r| r.leaf.key = "07".into()), Some(Invalid::Root));
+    assert!(matches!(change(&|r| r.leaf.key = "00".repeat(33)), Some(Invalid::Malformed(_))));
     // The path: a hash changed, one dropped, one added, two swapped.
     assert_eq!(change(&|r| r.path[0] = hex(&[5; 32])), Some(Invalid::Root));
     assert_eq!(change(&|r| { r.path.pop(); }), Some(Invalid::Path));
     assert_eq!(change(&|r| r.path.push(hex(&[5; 32]))), Some(Invalid::Path));
     assert_eq!(change(&|r| r.path.swap(0, 1)), Some(Invalid::Root));
     // The position.
-    assert_eq!(change(&|r| r.index = 3), Some(Invalid::Root));
-    assert_eq!(change(&|r| r.index = 5), Some(Invalid::Path));
+    assert_eq!(change(&|r| r.event = 3), Some(Invalid::Root));
+    assert_eq!(change(&|r| r.event = 5), Some(Invalid::Path));
     assert_eq!(change(&|r| r.count = 4), Some(Invalid::Path));
     assert_eq!(change(&|r| r.count = 2), Some(Invalid::Path));
     // The wrong block: another block's header (whose root is its own), a
@@ -138,8 +142,9 @@ fn a_tampered_receipt_does_not_verify() {
 }
 
 /// THE COUNT IS NOT IN THE ROOT (`../RECEIPT-FORMAT.md`, "Position"): the
-/// third of three leaves has the path of the second of two. What names an
-/// event is the `id` in its leaf.
+/// third of three leaves has the path of the second of two. Recorded as a
+/// fact of the tree as built; whether the root should commit to the count
+/// is not decided.
 #[test]
 fn a_path_alone_does_not_prove_a_position() {
     let all = hashes(3);
@@ -164,7 +169,7 @@ fn the_published_vectors_are_these() {
         trees.push(serde_json::json!({
             "count": n,
             "leaves": (1..=n).map(|id| { let l = leaf(id); serde_json::json!({
-                "id": l.id, "service": l.service.to_string(), "type": l.r#type.to_string(), "data": hex(&l.data),
+                "emitter": l.emitter.to_string(), "key": hex(&l.key), "value": hex(&l.value),
                 "packed": hex(&psio::to_pssz(&l)), "hash": hex(&leaf_hash(&l)) }) }).collect::<Vec<_>>(),
             "root": hex(&root(&all)),
             "paths": (0..n as usize).map(|i| path(&all, i).unwrap().iter().map(|h| hex(h)).collect::<Vec<_>>()).collect::<Vec<_>>(),
@@ -172,19 +177,16 @@ fn the_published_vectors_are_these() {
     }
     let good = receipt_of(5, 2, 12);
     let mut bad_leaf = good.clone();
-    bad_leaf.event.data = "00".into();
+    bad_leaf.leaf.value = "00".into();
     let mut bad_place = good.clone();
-    bad_place.index = 3;
+    bad_place.event = 3;
     let vectors = serde_json::json!({
-        "description": "Merkle receipts (packages/user/Merkle/RECEIPT-FORMAT.md). trees: for each count, the leaves in order (packed: the pssz bytes of the leaf record; hash: sha256(00 || packed)), the root, and each leaf's path from the leaf up. live: a leaf and the eventMerkleRoot a chain booted from head put in the header of the block it was alone in. receipts: files and whether they verify.",
+        "description": "Merkle receipts (packages/user/Merkle/RECEIPT-FORMAT.md). trees: for each count, the leaves in order (packed: the pssz bytes of the leaf record; hash: sha256(00 || packed)), the root, and each leaf's path from the leaf up. receipts: files and whether they verify.",
         "trees": trees,
-        "live": { "id": 1, "service": "tokens", "type": "proven",
-            "data": "3e00000001000000007185b64f77d70b007185b64f77d70b007185b64f77d70b0024867fb2021b0d00013e0000003e00000011270000000000005e0000006d00000034656638656330363064633561383238663739653362353839356531303734647265636569707420636865636b2031",
-            "root": "6499c28b620e4761607434771566b247a0582910d2ee204c58d990574deebbd4" },
         "receipts": [
             { "verifies": true, "receipt": good },
-            { "verifies": false, "why": "the event's data was changed", "receipt": bad_leaf },
-            { "verifies": false, "why": "the index was changed", "receipt": bad_place },
+            { "verifies": false, "why": "the leaf's value was changed", "receipt": bad_leaf },
+            { "verifies": false, "why": "the event number was changed", "receipt": bad_place },
         ],
     });
     let text = serde_json::to_string_pretty(&vectors).unwrap() + "\n";

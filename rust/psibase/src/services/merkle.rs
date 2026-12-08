@@ -6,18 +6,15 @@ use crate as psibase;
 #[crate::service(name = "merkle", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use crate::{AccountNumber, MethodNumber};
-
+    /// Emits a merkle event of the calling service: `thread` the
+    /// partition (0), `key` the sender's name for the event (at most 32
+    /// bytes), `value` its packed bytes, `days` how long its proof is kept
+    /// (1 to 30). The leaf is (the caller, key, value). Whoever can name
+    /// the emitter and the key is given the value and the proof. Returns
+    /// the leaf's place in the block's tree, from 0 (provisional: not a
+    /// lasting name for the event).
     #[action]
-    fn init() {
-        unimplemented!()
-    }
-
-    /// Emits a merkle event of the calling service: `type` is the event's
-    /// name, `data` its packed arguments, `parties` the accounts that may
-    /// fetch its receipt (at most 16). Returns the event's number.
-    #[action]
-    fn emit(r#type: MethodNumber, data: Vec<u8>, parties: Vec<AccountNumber>) -> u64 {
+    fn emit(thread: u8, key: Vec<u8>, value: Vec<u8>, days: u16) -> u32 {
         unimplemented!()
     }
 }

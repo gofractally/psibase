@@ -5,7 +5,7 @@
 //! [`path`]; a wallet, another chain's relay and the tests check one with
 //! [`verify`].
 
-use psibase::{AccountNumber, BlockHeader, Checksum256, Merkle, MethodNumber};
+use psibase::{AccountNumber, BlockHeader, Checksum256, Merkle};
 use serde::{Deserialize, Serialize};
 
 /// The name of the receipt's layout, in every receipt.
@@ -15,17 +15,20 @@ pub const FORMAT: &str = "psibase-merkle-receipt/1";
 /// at most 32 hashes.
 pub const MAX_PATH: usize = 32;
 
-/// ONE MERKLE EVENT, as it is hashed into its block's tree: the record the
-/// `events` service hashed before this service existed, unchanged
-/// (`EventRecord` in `EventsTables.hpp`). `service` is the emitter, set by
-/// the merkle service from who called it; `id` counts the chain's merkle
-/// events from 1.
+/// The longest key an event may have (events.md PB-E-O28: proposed, not
+/// approved; provisional here).
+pub const MAX_KEY: usize = 32;
+
+/// ONE MERKLE EVENT, as it is hashed into its block's tree (events.md
+/// PB-E18): the emitting account, set by the merkle service from who
+/// called it; the key the sender names the event by; the value, the
+/// event's packed bytes. Nothing else: no number, no block, no gas. The
+/// sender can compute the leaf before it emits.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct Leaf {
-    pub id: u64,
-    pub service: AccountNumber,
-    pub r#type: MethodNumber,
-    pub data: Vec<u8>,
+    pub emitter: AccountNumber,
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
 }
 
 /// `sha256(00 || pssz(leaf))`.
@@ -43,6 +46,18 @@ pub fn root(leaves: &[Checksum256]) -> Checksum256 {
             Merkle::combine(&root(&leaves[..left]), &root(&leaves[left..]))
         }
     }
+}
+
+/// THE ROOT A HEADER CARRIES for a partition whose tree has `count`
+/// leaves and root `tree_root`. Today it is the tree's root as it is, and
+/// so does not commit to the count (a path then fits more than one
+/// place: `tests::a_path_alone_does_not_prove_a_position`). The proposal
+/// that it should (events.md PB-E-O30: `sha256(02 || count as u32
+/// little-endian || tree root)`) is not decided; adopting it is this
+/// function, and nothing else in a receipt changes: the count is already
+/// in it.
+pub fn partition_root(_count: u64, tree_root: Checksum256) -> Checksum256 {
+    tree_root
 }
 
 /// Where a tree of `n` leaves (n at least 2) divides: the largest power of
@@ -113,7 +128,7 @@ pub fn root_from_path(leaf: Checksum256, index: u64, count: u64, path: &[Checksu
     Some(hash)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -123,7 +138,7 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();
     if text.len() % 2 != 0 {
         return None;
@@ -141,14 +156,14 @@ fn unhex32(text: &str) -> Option<Checksum256> {
     unhex(text)?.try_into().ok()
 }
 
-/// The event of a receipt, as its file writes it.
+/// The leaf of a receipt, as its file writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventJson {
-    pub id: u64,
-    pub service: String,
-    pub r#type: String,
-    /// Hex: the event's packed arguments.
-    pub data: String,
+pub struct LeafJson {
+    pub emitter: String,
+    /// Hex.
+    pub key: String,
+    /// Hex: the event's packed bytes.
+    pub value: String,
 }
 
 /// The block of a receipt, as its file writes it.
@@ -162,7 +177,7 @@ pub struct BlockJson {
     pub header: String,
 }
 
-/// A RECEIPT, as the file a person keeps: proof that `event` is in `block`.
+/// A RECEIPT, as the file a person keeps: proof that `leaf` is in `block`.
 /// (`../RECEIPT-FORMAT.md`.)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
@@ -171,9 +186,9 @@ pub struct Receipt {
     /// Told, not proven by the receipt.
     pub chain: String,
     pub block: BlockJson,
-    pub event: EventJson,
+    pub leaf: LeafJson,
     /// The event's place among its block's merkle events, from 0.
-    pub index: u32,
+    pub event: u32,
     /// How many merkle events the block has.
     pub count: u32,
     /// Hex, 32 bytes each: the siblings, from the leaf up.
@@ -215,7 +230,7 @@ pub struct Proven {
 
 impl Receipt {
     /// Puts a receipt together from its parts. `header` is the block's.
-    pub fn new(chain: &Checksum256, header: &BlockHeader, leaf: &Leaf, index: u32, count: u32, path: &[Checksum256]) -> Receipt {
+    pub fn new(chain: &Checksum256, header: &BlockHeader, leaf: &Leaf, event: u32, count: u32, path: &[Checksum256]) -> Receipt {
         let header = BlockHeader { authCode: None, ..header.clone() };
         Receipt {
             format: FORMAT.into(),
@@ -225,13 +240,8 @@ impl Receipt {
                 id: hex(&psibase::block_id(&header)),
                 header: hex(&psio::to_pssz(&header)),
             },
-            event: EventJson {
-                id: leaf.id,
-                service: leaf.service.to_string(),
-                r#type: leaf.r#type.to_string(),
-                data: hex(&leaf.data),
-            },
-            index,
+            leaf: LeafJson { emitter: leaf.emitter.to_string(), key: hex(&leaf.key), value: hex(&leaf.value) },
+            event,
             count,
             path: path.iter().map(|hash| hex(hash)).collect(),
         }
@@ -255,14 +265,10 @@ pub fn verify(receipt: &Receipt) -> Result<Proven, Invalid> {
     if receipt.format != FORMAT {
         return Err(Invalid::Malformed("an unknown format"));
     }
-    let service = AccountNumber::from_exact(&receipt.event.service).map_err(|_| Invalid::Malformed("the service is not an account name"))?;
-    // A name is written one way: the way its number reads.
-    let r#type = MethodNumber::from(receipt.event.r#type.as_str());
-    if r#type.to_string() != receipt.event.r#type {
-        return Err(Invalid::Malformed("the type is not an event name"));
-    }
-    let data = unhex(&receipt.event.data).ok_or(Invalid::Malformed("the data is not hex"))?;
-    let leaf = Leaf { id: receipt.event.id, service, r#type, data };
+    let emitter = AccountNumber::from_exact(&receipt.leaf.emitter).map_err(|_| Invalid::Malformed("the emitter is not an account name"))?;
+    let key = unhex(&receipt.leaf.key).filter(|key| key.len() <= MAX_KEY).ok_or(Invalid::Malformed("the key is not hex of at most 32 bytes"))?;
+    let value = unhex(&receipt.leaf.value).ok_or(Invalid::Malformed("the value is not hex"))?;
+    let leaf = Leaf { emitter, key, value };
     let path: Vec<Checksum256> =
         receipt.path.iter().map(|hash| unhex32(hash)).collect::<Option<_>>().ok_or(Invalid::Malformed("a hash of the path is not 32 bytes of hex"))?;
     let stated_id = unhex32(&receipt.block.id).ok_or(Invalid::Malformed("the block id is not 32 bytes of hex"))?;
@@ -273,8 +279,8 @@ pub fn verify(receipt: &Receipt) -> Result<Proven, Invalid> {
         return Err(Invalid::Malformed("the header is not packed the one way a block id is made from"));
     }
 
-    let folded = root_from_path(leaf_hash(&leaf), receipt.index as u64, receipt.count as u64, &path).ok_or(Invalid::Path)?;
-    if folded != header.eventMerkleRoot {
+    let folded = root_from_path(leaf_hash(&leaf), receipt.event as u64, receipt.count as u64, &path).ok_or(Invalid::Path)?;
+    if partition_root(receipt.count as u64, folded) != header.eventMerkleRoot {
         return Err(Invalid::Root);
     }
     if header.blockNum != receipt.block.number || psibase::block_id(&header) != stated_id {
