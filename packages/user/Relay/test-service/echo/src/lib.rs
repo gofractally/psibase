@@ -1,7 +1,8 @@
-//! A test service for relay (gofractally/psibase#2448): it sends a
-//! message, and keeps every message it takes out of relay's inbox. A
-//! payload that begins with `fail` is refused, to show a receiver that
-//! fails.
+//! A test service for relay (gofractally/psibase#2448), and THE EXAMPLE
+//! OF A RECEIVING SERVICE: it sends a message, and its one receiving
+//! action, `receive`, accepts a message from relay in the transaction
+//! that carries the proof, and keeps it. A payload that begins with
+//! `fail` is refused, to show a receiver that fails.
 #![allow(non_snake_case)]
 
 #[psibase::service_tables]
@@ -17,6 +18,9 @@ pub mod tables {
         pub channel: Checksum256,
         pub fromChain: Checksum256,
         pub fromService: AccountNumber,
+        /// It is a notice of a void: a message from relay itself, whose
+        /// payload is a `relay::Voided`.
+        pub notice: bool,
         pub payload: Vec<u8>,
     }
 }
@@ -27,11 +31,13 @@ pub mod service {
     use crate::tables::*;
     use psibase::services::merkle;
     use psibase::*;
+    use relay::core::{CheckpointClaim, EventsClaim, Message};
 
-    /// Sends `payload` to `toService` on `toChain` through relay.
+    /// Sends `payload` to `toService` on `toChain` through relay, to live
+    /// `days` days.
     #[action]
-    fn send(toChain: Checksum256, toService: AccountNumber, payload: Vec<u8>) -> u64 {
-        relay::Wrapper::call().send(toChain, toService, payload, 1)
+    fn send(toChain: Checksum256, toService: AccountNumber, payload: Vec<u8>, days: u16) -> u64 {
+        relay::Wrapper::call().send(toChain, toService, payload, days)
     }
 
     /// Emits a merkle event of its own with any key and value: what a
@@ -41,29 +47,38 @@ pub mod service {
         merkle::Wrapper::call().emit(0, key, value, 1)
     }
 
-    /// RECEIVES message `seq` of a channel: takes it out of relay's
-    /// inbox and keeps it. Anyone may call. False: there is nothing to
-    /// take (not delivered, taken already, or not for this service). A
-    /// payload that begins with `fail` is refused: the action fails, and
-    /// the message is in the inbox as before.
+    /// Declares, at relay, the channel this service listens on for a
+    /// chain.
     #[action]
-    fn receive(channel: Checksum256, seq: u64) -> bool {
-        let Some(message) = relay::Wrapper::call().take(channel, seq) else {
+    fn listen(fromChain: Checksum256, channel: Checksum256) {
+        relay::Wrapper::call().listen(fromChain, channel);
+    }
+
+    /// RECEIVES A MESSAGE: THE ONE SHAPE EVERY RECEIVING SERVICE HAS, so
+    /// that a carrier can call any of them. Anyone may call, in a
+    /// transaction that carries the claims' digests and proofs. It hands
+    /// what it was given to `relay.accept`, which answers the message
+    /// only if it is proven, is for this service, has not expired and
+    /// has not been processed.
+    ///
+    /// False: it was processed already; nothing is done. A payload that
+    /// begins with `fail` is refused: the action fails, the transaction
+    /// is undone, and the message can be received later with the same
+    /// proof. A notice of a void (a message from `relay`) is kept like
+    /// any other, marked.
+    #[action]
+    fn receive(channel: Checksum256, checkpoint: Option<CheckpointClaim>, events: EventsClaim, message: Message) -> bool {
+        let Some(message) = relay::Wrapper::call().accept(channel, checkpoint, events, message) else {
             return false;
         };
-        if message.payload.starts_with(b"fail") {
+        let notice = message.fromService == relay::SERVICE;
+        if !notice && message.payload.starts_with(b"fail") {
             abort_message("this message is refused by its receiver");
         }
         let table = ReceivedTable::read_write();
         let number = table.get_index_pk().iter().count() as u32;
-        table.put(&Received { number, channel, fromChain: message.fromChain, fromService: message.fromService, payload: message.payload }).unwrap();
+        table.put(&Received { number, channel, fromChain: message.fromChain, fromService: message.fromService, notice, payload: message.payload }).unwrap();
         true
-    }
-
-    /// Sets this service's own inbox limit at relay.
-    #[action]
-    fn setLimit(limit: u32) {
-        relay::Wrapper::call().setInboxLimit(limit);
     }
 
     /// How many messages were received.

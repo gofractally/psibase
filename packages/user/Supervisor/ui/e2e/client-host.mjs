@@ -1401,6 +1401,158 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return why;
             });
 
+            // A HOST OUTSIDE THE NETWORK (gofractally/psibase#2456; ../../OUTSIDE-HOSTS.md): the test plugin's
+            // `outside(host, method, path, content_type, body)` asks the host for one request; `outside_through(to,
+            // host, path)` has the plugin of `to` ask. The outside host is a server this script starts: another
+            // SITE than the network's (`outside.localhost`; run this against a network under another domain, such
+            // as <name>.lvh.me), https with a certificate of the developer CA that signs names under .localhost
+            // (OUTSIDE_CA, default ~/.psibase-dev-ca: each developer CA is constrained to its own domain). Without
+            // that CA's key: one SKIP line.
+            const ca = process.env.OUTSIDE_CA ?? path.join(os.homedir(), ".psibase-dev-ca");
+            if (!fs.existsSync(path.join(ca, "ca.key"))) {
+                console.log(`SKIP OUTSIDE: the steps of a request to a host outside the network were not run: no developer CA for .localhost in ${ca} (OUTSIDE_CA)`);
+            } else {
+                const https = await import("node:https");
+                const dir = fs.mkdtempSync(path.join(os.tmpdir(), "client-host-outside-"));
+                const cnf = path.join(dir, "leaf.cnf");
+                fs.writeFileSync(cnf, "[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = outside.localhost\n[v3_leaf]\nbasicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = DNS:outside.localhost\n");
+                execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", path.join(dir, "key.pem")]);
+                const csr = execFileSync("openssl", ["req", "-new", "-key", path.join(dir, "key.pem"), "-config", cnf]);
+                execFileSync("openssl", ["x509", "-req", "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "ca.srl"), "-CAcreateserial", "-days", "2", "-extfile", cnf, "-extensions", "v3_leaf", "-out", path.join(dir, "cert.pem")], { input: csr, stdio: ["pipe", "pipe", "pipe"] });
+                /** Every request the outside host got: its method, path, headers and body. */
+                const got = [];
+                const server = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFileSync(path.join(dir, "cert.pem")) }, (req, res) => {
+                    const parts = [];
+                    req.on("data", (d) => parts.push(d));
+                    req.on("end", () => {
+                        const body = Buffer.concat(parts);
+                        got.push({ method: req.method, path: req.url, headers: req.headers, body: body.toString() });
+                        const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "GET, POST" };
+                        if (req.method === "OPTIONS") return void res.writeHead(204, cors).end();
+                        if (req.url === "/redirect") return void res.writeHead(302, { ...cors, Location: "/proof" }).end();
+                        if (req.url === "/big") return void res.writeHead(200, { ...cors, "Content-Type": "application/octet-stream" }).end(Buffer.alloc((1 << 20) + 1, 0x78));
+                        if (req.url === "/closed") return void res.writeHead(200, { "Content-Type": "text/plain" }).end("not for other origins");
+                        if (req.url === "/echo") return void res.writeHead(200, { ...cors, "Content-Type": req.headers["content-type"] ?? "", "Set-Cookie": "outside=1; Secure; SameSite=None" }).end(body);
+                        res.writeHead(200, { ...cors, "Content-Type": "application/json" }).end(JSON.stringify({ proof: "of block 7" }));
+                    });
+                });
+                await new Promise((listening) => server.listen(0, "127.0.0.1", listening));
+                const OUT = `outside.localhost:${server.address().port}`;
+                /** The `/host.html` frame of a tab: the context a developer's console and this test fill the list from. */
+                const hostFrame = (tab) => tab.frames().find((f) => f.url().startsWith(`https://supervisor.${root}/host.html`));
+                const allow = (tab, app, via, host, allowed = true) => hostFrame(tab).evaluate(([user, app, via, host, allowed]) => globalThis.outsideHosts.set(user, app, via, host, allowed), [A, app, via, host, allowed]);
+                const listed = (tab) => hostFrame(tab).evaluate((user) => globalThis.outsideHosts.list(user), A).then((rows) => rows.map((r) => `${r.app} ${r.via} ${r.host}`));
+                const outside = (tab, pathOf, method = "GET", contentType = "", body = "", host = OUT) =>
+                    tab.evaluate(([host, method, path, content_type, body]) => window.plugin.call("outside", { host, method, path, content_type, body }), [host, method, pathOf, contentType, body]).then(pair);
+                try {
+                    await step(`OUTSIDE: a host that is not on the user's list is refused with a kind of its own that names the app and the host, and nothing reaches it`, async () => {
+                        expect((await listed(shopTab)).length === 0, `the list is not empty: ${JSON.stringify(await listed(shopTab))}`);
+                        const [made, why] = await outside(shopTab, "/proof");
+                        expect(!made && why.startsWith(`not-allowed: ${SHOP} may not contact ${OUT}: it is not on your list of outside hosts.`), `the call ${made ? "was made" : "failed with"}: ${why}`);
+                        expect(why.includes("It can send that host anything it knows about you here.") && why.includes("the Origin header"), `the refusal does not say what allowing means: ${why}`);
+                        expect(got.length === 0, `the outside host was reached: ${JSON.stringify(got)}`);
+                        return why;
+                    });
+                    await step("OUTSIDE: the list is not an app's to fill: its page cannot reach it, and the plugin has no call for it", async () => {
+                        expect((await shopTab.evaluate(() => typeof globalThis.outsideHosts)) === "undefined", "the app's page has an object named outsideHosts");
+                        // (The frame is of another origin: the page cannot read into it.)
+                        const reached = await shopTab.evaluate(() => {
+                            try {
+                                return [...document.querySelectorAll("iframe")].some((f) => !!f.contentWindow?.outsideHosts);
+                            } catch (e) {
+                                return `refused: ${e.name}`;
+                            }
+                        });
+                        expect(reached === "refused: SecurityError" || reached === false, `the page reached into the supervisor's frame: ${reached}`);
+                        return `from the app's page: ${reached}`;
+                    });
+                    await step(`OUTSIDE: once the user's list has it (filled from the supervisor's own frame), the request is made: status, content type and bytes come back, and what the outside host got carries no cookie, no Authorization, no header of this network and no referrer`, async () => {
+                        await allow(shopTab, SHOP, SHOP, OUT);
+                        expect(JSON.stringify(await listed(shopTab)) === JSON.stringify([`${SHOP} ${SHOP} ${OUT}`]), `the list is ${JSON.stringify(await listed(shopTab))}`);
+                        const [made, answer] = await outside(shopTab, "/proof?block=7");
+                        expect(made && answer === `200 application/json {"proof":"of block 7"}`, `the call ${made ? "answered" : "failed with"}: ${answer}`);
+                        const seen = got.filter((g) => g.method === "GET");
+                        expect(seen.length === 1 && seen[0].path === "/proof?block=7", `the outside host got ${JSON.stringify(got.map((g) => `${g.method} ${g.path}`))}`);
+                        const h = seen[0].headers;
+                        for (const name of ["cookie", "authorization", "referer", "psibase-at-least-block", "x-psibase-local"]) expect(h[name] === undefined, `the request carried ${name}: ${h[name]}`);
+                        expect(Object.keys(h).every((name) => !name.startsWith("psibase") && !name.startsWith("x-psibase")), `the request's headers: ${Object.keys(h).join(", ")}`);
+                        expect(h.origin === `https://supervisor.${root}`, `the Origin was ${h.origin}`);
+                        // A POST: its body and content type arrive; a cookie the outside host sets is not sent back.
+                        const [posted, echoed] = await outside(shopTab, "/echo", "POST", "text/plain", "a proof to carry");
+                        expect(posted && echoed === "200 text/plain a proof to carry", `the POST ${posted ? "answered" : "failed with"}: ${echoed}`);
+                        await outside(shopTab, "/proof");
+                        const last = got[got.length - 1];
+                        expect(last.headers.cookie === undefined, `the cookie the outside host set came back: ${last.headers.cookie}`);
+                        return `${answer}; Origin ${h.origin}; headers ${Object.keys(h).sort().join(", ")}`;
+                    });
+                    await step("OUTSIDE: a redirect is not followed, an answer over 1 MiB is refused, and a host that does not let this network read its answer is said as unreachable", async () => {
+                        const before = got.length;
+                        const [followed, redirect] = await outside(shopTab, "/redirect");
+                        expect(!followed && redirect === `host: ${OUT} redirected: a redirect is not followed`, `the redirect: ${followed} ${redirect}`);
+                        expect(got.slice(before).every((g) => g.path !== "/proof"), "the redirect was followed");
+                        const [took, big] = await outside(shopTab, "/big");
+                        expect(!took && big === `host: ${OUT} answered more than 1048576 bytes`, `the long answer: ${took} ${big.slice(0, 200)}`);
+                        const [read, closed] = await outside(shopTab, "/closed");
+                        expect(!read && closed === `host: ${OUT} could not be reached, or does not let this network read its answer`, `the answer with no allowance for this origin: ${read} ${closed}`);
+                        return `${redirect} | ${big} | ${closed}`;
+                    });
+                    await step(`OUTSIDE: another app's list does not apply. ${OTHER}'s page, with the same plugin, is refused; ${OTHER}'s page through ${SHOP}'s plugin is refused in words that name both, until the user allows that pairing`, async () => {
+                        expect(!!otherTab, `the page of ${OTHER} was not opened`);
+                        const before = got.length;
+                        const [own, whyOwn] = await outside(otherTab, "/proof");
+                        expect(!own && whyOwn.startsWith(`not-allowed: ${OTHER} may not contact ${OUT}`), `${OTHER}'s own plugin: ${own} ${whyOwn}`);
+                        const through = () => otherTab.evaluate(([to, host]) => window.plugin.call("outside_through", { to, host, path: "/proof?through" }), [SHOP, OUT]).then(pair);
+                        const [passed, why] = await through();
+                        expect(!passed && why.startsWith(`not-allowed: ${OTHER}, through ${SHOP}, may not contact ${OUT}`), `through the shop's plugin: ${passed} ${why}`);
+                        expect(got.length === before, "the outside host was reached");
+                        // Another port of the same host is another host.
+                        const [port, whyPort] = await outside(shopTab, "/proof", "GET", "", "", "outside.localhost:1");
+                        expect(!port && whyPort.startsWith(`not-allowed: ${SHOP} may not contact outside.localhost:1`), `another port: ${port} ${whyPort}`);
+                        await allow(otherTab, OTHER, SHOP, OUT);
+                        const [now, answer] = await through();
+                        expect(now && answer.startsWith("200 application/json"), `the pairing, allowed: ${now} ${answer}`);
+                        // ...and that allowed nothing for the other app's own plugin.
+                        expect(!(await outside(otherTab, "/proof"))[0], `${OTHER}'s own plugin was served on the pairing's allowance`);
+                        return `${whyOwn.split(":").slice(0, 2).join(":")} | ${why.split(":").slice(0, 2).join(":")} | allowed: ${answer}`;
+                    });
+                    await step("OUTSIDE: the host's own page stays closed. A script in /host.html cannot connect to the outside host (its policy has no https:), and /outside.html reads the list itself: handed a host that is not on it, it sends nothing", async () => {
+                        const before = got.length;
+                        const direct = await hostFrame(shopTab).evaluate((url) => fetch(url).then(() => "reached", (e) => `refused: ${e.name}`), `https://${OUT}/proof?direct`);
+                        expect(direct === "refused: TypeError", `a fetch from /host.html: ${direct}`);
+                        const child = shopTab.frames().find((f) => f.url() === `https://supervisor.${root}/outside.html`);
+                        expect(!!child, `no /outside.html frame under the shop's page: ${shopTab.frames().map((f) => f.url()).join(", ")}`);
+                        // Asked as its parent asks it, for a pairing the user never allowed.
+                        const said = await hostFrame(shopTab).evaluate(
+                            ([user, chain, host]) =>
+                                new Promise((resolve) => {
+                                    const frame = [...document.querySelectorAll("iframe")].find((f) => f.src.endsWith("/outside.html"));
+                                    const heard = (e) => {
+                                        if (e.source !== frame.contentWindow || e.data?.n !== 987654) return;
+                                        removeEventListener("message", heard);
+                                        resolve(e.data.ok ? "made" : e.data.error);
+                                    };
+                                    addEventListener("message", heard);
+                                    frame.contentWindow.postMessage({ psibaseOutside: 1, n: 987654, chain, user, app: "tokens", via: "tokens", request: { host, method: "GET", path: "/proof?unlisted", contentType: "", body: new Uint8Array() } }, location.origin);
+                                }),
+                            [A, chain, OUT],
+                        );
+                        expect(String(said).startsWith(`not-allowed: tokens may not contact ${OUT}`), `/outside.html, asked for a host that is not on the list: ${said}`);
+                        expect(got.length === before, `the outside host was reached: ${JSON.stringify(got.slice(before).map((g) => g.path))}`);
+                        return `from /host.html: ${direct}; /outside.html: ${String(said).split(":").slice(0, 2).join(":")}`;
+                    });
+                    await step("OUTSIDE: taken off the list, the host is refused again", async () => {
+                        await allow(shopTab, SHOP, SHOP, OUT, false);
+                        const [made, why] = await outside(shopTab, "/proof");
+                        expect(!made && why.startsWith(`not-allowed: ${SHOP} may not contact ${OUT}`), `after its removal: ${made} ${why}`);
+                        return JSON.stringify(await listed(shopTab));
+                    });
+                } finally {
+                    server.closeAllConnections?.();
+                    await new Promise((closed) => server.close(closed));
+                    fs.rmSync(dir, { recursive: true, force: true });
+                }
+            }
+
             await step("STANDING: clearHostState() removes the record of a permission the user really gave, and the payment is refused afterwards", async () => {
                 await grant();
                 expect((await vouches()).includes(RECORD), "the permission was not recorded");

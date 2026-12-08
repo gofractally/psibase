@@ -25,6 +25,7 @@ const connect = serveHost(
                 sibling: (app, path) => hello.siblingTemplate.replace(APP_PLACEHOLDER, app).replace(/\/$/, "") + path,
                 submit: services.submit,
                 refused: services.refused,
+                outside: services.outside,
                 log: (line) => console.debug(`client host (worker): ${line}`),
             }),
         ),

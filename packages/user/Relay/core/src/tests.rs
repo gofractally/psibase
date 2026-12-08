@@ -677,3 +677,39 @@ mod line {
         assert!(!accepted(Some(ChangeFinality { blockNum: 10, headers: Vec::new(), confirm: both })));
     }
 }
+
+/// A CLAIM'S DIGEST is over the variant's bytes, which begin with the
+/// kind: never over the bare claim. And a transaction carries a claim
+/// only as a claim for `verify-rly` with exactly those 32 bytes.
+#[test]
+fn a_claim_is_the_digest_of_its_variant() {
+    let checkpoint = CheckpointClaim { chain: [1; 32], fromConsensus: [2; 32], toConsensus: [2; 32], changes: 0, checkpoint: 128, rangeRoot: [3; 32] };
+    let events = EventsClaim { chain: [1; 32], checkpoint: 128, rangeRoot: [3; 32], leaves: vec![[4; 32]] };
+    let descent = DescentClaim { chain: [1; 32], consensus: [2; 32], changes: 1, anyOneProducer: false, verifiers: Vec::new() };
+    let claims = [RelayClaim::Checkpoint(checkpoint.clone()), RelayClaim::Events(events), RelayClaim::Descent(descent)];
+    // The kind is the first byte hashed.
+    let kinds: Vec<u8> = claims.iter().map(|claim| psio::to_pssz(claim)[0]).collect();
+    assert_eq!(kinds, vec![0, 1, 2]);
+    let claim = &claims[0];
+    assert_eq!(claim.digest(), psibase::sha256(&psio::to_pssz(claim)));
+    assert_ne!(claim.digest(), psibase::sha256(&psio::to_pssz(&checkpoint)), "not the hash of the bare claim");
+    let carried = claim.to_claim();
+    assert_eq!((carried.service, carried.rawData.len()), (VERIFY_RELAY, 32));
+
+    assert!(claim.is_among(&[claims[1].to_claim(), carried.clone()]));
+    assert!(!claim.is_among(&[]));
+    assert!(!claim.is_among(&[claims[1].to_claim(), claims[2].to_claim()]));
+    // The same bytes under another verify service.
+    let under_another = psibase::Claim { service: psibase::account!("verify-k1"), rawData: carried.rawData.clone() };
+    assert!(!claim.is_among(&[under_another]));
+    // The claim's own bytes, or the digest with a byte more.
+    assert!(!claim.is_among(&[psibase::Claim { service: VERIFY_RELAY, rawData: psio::to_pssz(claim).into() }]));
+    let mut longer = carried.rawData.to_vec();
+    longer.push(0);
+    assert!(!claim.is_among(&[psibase::Claim { service: VERIFY_RELAY, rawData: longer.into() }]));
+    // What goes beside the transaction holds the claim and reads back.
+    let proof = RelayProof::Events(EventsProof::default());
+    let packed = ClaimProof::pack(&claims[1], &proof);
+    let read: ClaimProof = psio::from_pssz(&packed).unwrap();
+    assert_eq!((read.claim.digest(), read.proof), (claims[1].digest(), proof));
+}

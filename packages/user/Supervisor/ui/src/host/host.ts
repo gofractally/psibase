@@ -43,6 +43,8 @@ import { FLOOR_STATED_MS } from "./floor-record";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
 import type { VouchStore } from "./vouches";
+import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
+import type { OutsideStore } from "./outside-store";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -210,6 +212,16 @@ export type HostDeps = {
     tables: TableStore;
     /** The host's record of standing permissions it saw the user give. */
     vouches: VouchStore;
+    /** The user's list of outside hosts (outside-store.ts). */
+    outsideStore: OutsideStore;
+    /**
+     * Has a request to a host outside the network made (outside.ts), through
+     * the `/host.html` frame of `channel`: the page that asked. `via`: the
+     * app whose plugin asks. Only called for a host on the user's list (the
+     * page that makes the request reads the list again). Rejects with a
+     * failure's text.
+     */
+    outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
     /** Whether an app's plugin subscribed the last time it ran here (subscribed.ts). */
     subscribed: SubscribedStore;
     /**
@@ -717,6 +729,49 @@ export class ClientHost {
                             // `Applied { id, block }`: the block is published; its number is what `submit` hands on (the reply's block id is not carried here).
                             return { id, block: number ? { number, id: "" } : null };
                         }),
+                );
+            }
+            // A REQUEST TO A HOST OUTSIDE THE NETWORK (gofractally/psibase#2456; ../../../OUTSIDE-HOSTS.md).
+            // THE RULE, as every host keeps it:
+            //   - only inside a call a PAGE started (`pageThatAsked`: that page's call, still open, at the
+            //     root). A subscription's update, a timer and an event have no page at their root: refused;
+            //   - the host must be on the USER's list for (the page's app, the app whose plugin asks, the
+            //     host), exactly as written. The plugin's app is the broker's word (`call.app`), the page's
+            //     app is the host's own knowledge of who made the call at the root;
+            //   - not on the list: refused, with a kind of its own that says the three. This host has no
+            //     surface of its own to ask on, and never asks through a page; the list is the user's
+            //     screen's to fill. (clpsi asks in its terminal and remembers.)
+            // The request itself is outside.ts: no credential and no header of this network, no redirect
+            // followed, a capped answer, a time. It is made by `/outside.html`, a child of the asking page's
+            // `/host.html` frame and the one page whose policy allows it (../outside-frame.ts), which reads
+            // the list again itself.
+            case "outside": {
+                if (call.notification) return;
+                const page = pageThatAsked(this.open, call.root, call.origin);
+                if (typeof page === "string") return this.fail(id, failure("host", `an outside host is contacted only for what a page asked: ${page}`));
+                if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
+                const asked = (args.request ?? {}) as { method?: unknown; path?: unknown; content_type?: unknown; body?: unknown };
+                const bytes = typeof asked.body === "string" ? fromHex(asked.body) : Array.isArray(asked.body) ? Uint8Array.from(asked.body as number[]) : new Uint8Array();
+                const request: OutsideRequest = {
+                    host: String(args.host ?? ""),
+                    method: String(asked.method ?? ""),
+                    path: String(asked.path ?? ""),
+                    contentType: String(asked.content_type ?? ""),
+                    body: bytes,
+                };
+                const fault = requestFault(request);
+                if (fault) return this.fail(id, failure("host", fault));
+                const { chain, user, outsideStore } = this.deps;
+                return void settle(
+                    outsideStore.has(chain, user, page.app, call.app, request.host).then((allowed) => {
+                        if (!allowed)
+                            throw new Error(
+                                failure(NOT_ALLOWED, `${allowanceText(page.app, call.app, request.host, "may not contact")}: it is not on your list of outside hosts. ${ALLOWING_MEANS}`),
+                            );
+                        // (The page may have gone while the list was read: nobody is asking any more.)
+                        if (!this.channels.has(page)) throw new Error(failure("host", "the page that asked for this is gone"));
+                        return this.deps.outside(request, page, call.app).then((answer) => ({ status: answer.status, content_type: answer.contentType, body: toHex(answer.body) }));
+                    }),
                 );
             }
             case "vouch":

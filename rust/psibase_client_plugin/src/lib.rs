@@ -143,10 +143,15 @@ pub mod kind {
     /// the removal stands. Saying the same command again tells the host
     /// again, and succeeds when the host has heard.
     pub const UNVOUCH_FAILED: &str = "unvouch-failed";
+    /// A request to a host outside the network was refused because that
+    /// host is not on the user's list for this app and plugin
+    /// ([`crate::host::outside`]). The text names the app, the plugin and
+    /// the host: the user adds it in the client's own screen, or not.
+    pub const NOT_ALLOWED: &str = "not-allowed";
 
     pub const ALL: &[&str] = &[
         DECLINED, CHAIN, UNKNOWN_OUTCOME, INSTANCE_ENDED, NOT_SIGNED_IN, HOST, NEEDS_USER, NO_PLACE, LOST, TOO_SLOW, RESET, REFUSED, KEY_REPLACED, OUT_OF_FUEL,
-        UNVOUCH_FAILED,
+        UNVOUCH_FAILED, NOT_ALLOWED,
     ];
 }
 

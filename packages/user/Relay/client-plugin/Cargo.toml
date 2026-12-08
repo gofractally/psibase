@@ -1,6 +1,6 @@
 [package]
 name = "relay-client-plugin"
-description = "The relay app's client plugin (/client-plugin.wasm): how far a message between chains is, as this chain can tell"
+description = "The relay app's client plugin (/client-plugin.wasm): how far a message between chains is, and its carrying, with the proofs fetched from a provider the user entered"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
@@ -15,5 +15,6 @@ psio.workspace = true
 psibase.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 relay-client-api = { path = "api", version = "0.29.0" }
+relay-core = { path = "../core", version = "0.29.0" }
 serde.workspace = true
 serde_json.workspace = true

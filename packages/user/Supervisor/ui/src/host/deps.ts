@@ -11,6 +11,9 @@ import type { HostDeps, SubmitRequest, Submitted } from "./host";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbVouches, memoryVouches } from "./vouches";
+import { idbOutside, memoryOutside } from "./outside-store";
+import type { OutsideRequest, OutsideResponse } from "./outside";
+import type { Channel } from "./host";
 import { compileResponse } from "./wasm-module";
 
 export type Environment = {
@@ -26,6 +29,8 @@ export type Environment = {
     submit(request: SubmitRequest): Promise<Submitted>;
     /** The node no longer takes the token. */
     refused?(): void;
+    /** A request to a host outside the network, for the plugin of `via`, made through the `/host.html` frame of `channel` (outside.ts). */
+    outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
     log(line: string): void;
 };
 
@@ -144,6 +149,9 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         // (No IndexedDB: nothing is vouched in this context, and nothing under a standing permission is signed.)
         vouches: typeof indexedDB !== "undefined" ? idbVouches(indexedDB) : memoryVouches(),
         subscribed: typeof indexedDB !== "undefined" ? idbSubscribed(indexedDB, chain) : memorySubscribed(),
+        // (No IndexedDB: no host is on the list in this context, and none is contacted.)
+        outsideStore: typeof indexedDB !== "undefined" ? idbOutside(indexedDB) : memoryOutside(),
+        outside: env.outside,
         now: () => Date.now(),
         setTimeout: (run, ms) => setTimeout(run, ms),
         clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),

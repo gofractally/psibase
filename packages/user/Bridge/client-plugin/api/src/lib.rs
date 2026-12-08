@@ -53,7 +53,7 @@ pub mod state {
     pub use relay_client_api::state::{NOT_SENT, SENT};
     /// The receiving chain, asked, has not been given it (it may not have
     /// been sent, or not carried yet) / has received it.
-    pub use relay_client_api::state::{NOT_RECEIVED, RECEIVED};
+    pub use relay_client_api::state::{NOT_RECEIVED, TAKEN as RECEIVED};
     /// The relay app could not be asked, or could not say (`problem`
     /// says why: no channel for that chain here, say).
     pub const UNKNOWN: &str = "unknown";

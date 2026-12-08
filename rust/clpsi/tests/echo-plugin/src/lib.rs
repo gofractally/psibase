@@ -116,6 +116,15 @@ interface! {
         /// opened: the handle is 0). Whether it went on, and the other
         /// plugin's words if it did not.
         fn peek_assign(to: String, token: u32, name: String) -> (bool, String);
+        /// One request to a host outside the network (`host::outside`),
+        /// from wherever this was called: whether the host made it, and
+        /// then `<status> <content type> <the body as text>`; otherwise
+        /// the host's words.
+        fn outside(host: String, method: String, path: String, content_type: String, body: String) -> (bool, String);
+        /// Has ANOTHER app's plugin (`to`, this same test plugin under
+        /// another account) make the request: a plugin of one app asking
+        /// on a chain of requests another app's page started.
+        fn outside_through(to: String, host: String, path: String) -> (bool, String);
     }
 }
 
@@ -308,6 +317,15 @@ impl ApiHandler for Echo {
     async fn shout(&self, text: String, times: u32) -> Result<()> {
         events::api::Proxy(Notify::views()).echoed(text, times);
         Ok(())
+    }
+    async fn outside(&self, host: String, method: String, path: String, content_type: String, body: String) -> Result<(bool, String)> {
+        match host::outside(host, host::OutsideRequest { method, path, content_type, body: body.into_bytes() }).await {
+            Ok(answer) => Ok((true, format!("{} {} {}", answer.status, answer.content_type, String::from_utf8_lossy(&answer.body)))),
+            Err(error) => Ok((false, error.message().to_string())),
+        }
+    }
+    async fn outside_through(&self, to: String, host: String, path: String) -> Result<(bool, String)> {
+        api::Proxy(Remote::to(&to)).outside(host, "GET".to_string(), path, String::new(), String::new()).await
     }
     async fn ask(&self, title: String, choices: Vec<String>) -> Result<String> {
         let index = host::ask(host::Question { title, text: String::new(), choices: choices.clone() }).await?;
