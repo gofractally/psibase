@@ -548,6 +548,15 @@ fn check_handle_read(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
     check_db_access(Some(bucket.db), true, false, db_mode).map_err(Error::msg)
 }
 
+/// The table of failed events of an `events` database is the node's: it
+/// says what the block's record says, whatever a service would have it say.
+fn check_not_failed_events_table(db: DbId, key: &[u8]) -> Result<()> {
+    check(
+        db.events_thread().is_none() || !key.starts_with(&psio::to_key(&nt::failed_index_event_prefix())),
+        "the table of failed events is written by the node only",
+    )
+}
+
 /// A write through an open handle (gofractally/psibase#2416).
 #[inline]
 fn check_handle_write(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
@@ -710,6 +719,7 @@ fn kv_put_impl(
                 "value is too big",
             )?;
         }
+        check_not_failed_events_table(bucket_db, &full_key)?;
         let w = get_db_write(bucket_db, &db_mode).map_err(Error::msg)?;
         if w.chargeable {
             // Storage billing (doc/consensus/storage-billing.md): the two
@@ -783,6 +793,7 @@ fn kv_remove_impl(
         let key = memory.slice(key).map_err(|e| Error::msg(e.to_string()))?;
         let full_key = bucket.key(key);
         let bucket_db = bucket.db;
+        check_not_failed_events_table(bucket_db, &full_key)?;
         let w = get_db_write(bucket_db, &db_mode).map_err(Error::msg)?;
         if w.refundable {
             if let Some(existing) = database.kv_get_raw(bucket_db, &full_key)? {

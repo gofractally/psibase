@@ -63,6 +63,9 @@ enum Load {
     Three,
     /// A request to `idxa` alone, with a key of this many bytes.
     Key(u32),
+    /// A request to `idxforge` on thread 1, which writes to the table of
+    /// failed events.
+    Forge,
     /// Two requests to `idxmem` on thread 2 and one to `idxmemf` on
     /// thread 3, which keep counters in their memory. A transaction with
     /// an action fails after it has made them.
@@ -81,6 +84,7 @@ fn transact(load: Load) -> Vec<u8> {
     let second = 1_000_000_000u64;
     let a = match load {
         Load::Memory => request(second, 2, "idxmem", (32, 2), (40, 5)),
+        Load::Forge => request(second, 1, "idxforge", (32, 2), (40, 5)),
         Load::Key(len) => request(second, 1, "idxa", (1024, len), (40, 5)),
         _ => request(second, 1, "idxa", (32, 2), (40, 5)),
     };
@@ -90,7 +94,7 @@ fn transact(load: Load) -> Vec<u8> {
         rest += &format!("(drop {})\n", request(second, 3, "idxmemf", (48, 1), (40, 5)));
         // (a transaction without actions is far smaller)
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_)) {
+    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         if load != Load::Three {
@@ -243,17 +247,55 @@ fn failing(db: DbId) -> Vec<u8> {
     .unwrap()
 }
 
-/// An index service that never ends.
-fn slow() -> Vec<u8> {
-    wat::parse_str(
+/// An index service that stores a row and then never ends.
+fn slow(db: DbId) -> Vec<u8> {
+    wat::parse_str(format!(
         r#"
 (module
+  {IMPORTS}
+  (memory (export "memory") 1)
+  (data (i32.const 16) "y")
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (call $kvPut (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3))
+      (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))
+    (loop $forever (br $forever))))
+"#,
+        db = db as u32,
+    ))
+    .unwrap()
+}
+
+/// An index service that writes a row of its own to the table of failed
+/// events (the key is three zero bytes: the table's prefix).
+fn forging(db: DbId) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"
+(module
+  {IMPORTS}
   (memory (export "memory") 1)
   (func (export "start") (param i64))
-  (func (export "called") (param i64 i64) (loop $forever (br $forever))))
+  (func (export "called") (param i64 i64)
+    (call $kvPut (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3))
+      (i32.const 2000) (i32.const 3) (i32.const 2000) (i32.const 1))))
 "#,
-    )
+        db = db as u32,
+    ))
     .unwrap()
+}
+
+/// The table of failed events of an `events` database: for each row the
+/// block, the event's number and the index service it was for.
+fn failed_events(rows: &Map) -> Vec<(u32, u32, AccountNumber)> {
+    let prefix = psio::to_key(&psibase::failed_index_event_prefix());
+    rows.iter()
+        .filter(|(key, _)| key.starts_with(&prefix))
+        .map(|(key, value)| {
+            let row: psibase::FailedIndexEventRow = psio::from_pssz(value).unwrap();
+            assert_eq!(*key, psio::to_key(&row.key()));
+            (row.blockNum, row.eventNum, row.service)
+        })
+        .collect()
 }
 
 fn signed(transaction: Transaction) -> SignedTransaction {
@@ -287,7 +329,8 @@ fn genesis(load: Load) -> SignedTransaction {
             service("idxb", privileged, store(DbId::Events2, false)),
             service("idxfail", privileged, failing(DbId::Events1)),
             service("idxroot", privileged | CodeRow::INDEX_CANNOT_FAIL, store(DbId::Events3, true)),
-            service("idxslow", privileged, slow()),
+            service("idxslow", privileged, slow(DbId::Events2)),
+            service("idxforge", privileged, forging(DbId::Events1)),
             service("idxmem", privileged, remembering(DbId::Events2, None)),
             service("idxmemf", privileged, remembering(DbId::Events3, Some(3))),
         ],
@@ -551,7 +594,12 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
         let a = stored(&events[0]);
         assert_eq!(a.len() as u32, done);
         assert!(!events[0].contains_key(&b"x"[..]), "a failed event left a row");
-        assert_eq!(events[0].len() as u32, done + 1);
+        // The table of failed events: a row for each event the blocks'
+        // records mark, in the database the event was for, and no other
+        let failed: Vec<_> = (0..done).map(|i| (3 + i / PER_BLOCK, 4 * (i % PER_BLOCK) + 2, account("idxfail"))).collect();
+        assert_eq!(failed_events(&events[0]), failed);
+        assert!(failed_events(&events[1]).is_empty() && failed_events(&events[2]).is_empty());
+        assert_eq!(events[0].len() as u32, done + 1 + done);
         for (i, given) in a.iter().enumerate() {
             let i = i as u32;
             assert_eq!(given.0, psibase::TRANSACTION_SERVICE);
@@ -661,12 +709,24 @@ fn a_block_whose_record_is_not_valid_is_refused() {
     // An event of the service that cannot fail (event 3) marked
     let error = follower("record-cannot-fail").apply(&with_record(Some(vec![12, 0, 0b11, 0b0100_1100, 0b0100]))).unwrap_err();
     assert!(error.contains("cannot fail"), "{error}");
+    // An event that fails here and that the record does not mark (event
+    // 2, `idxfail`'s): the node cannot have the index the block's producer
+    // says it has
+    let error = follower("record-unmarked").apply(&with_record(Some(vec![12, 0, 0b11, 0b0100_0000, 0b0100]))).unwrap_err();
+    assert!(
+        error.contains("event 2 of the block is not in its record of failed events and failed in index service idxfail here"),
+        "{error}"
+    );
     // A producer may mark an event that would have fit (event 0): every
     // node follows it, and reaches another block than the honest one
     let mut marked = follower("record-marked");
     let marked_id = marked.apply(&with_record(Some(vec![12, 0, 0b11, 0b0100_0101, 0b0100]))).unwrap();
     assert_ne!(marked_id, id);
     assert_eq!(stored(&marked.rows(DbId::Events1)).len(), 2);
+    assert_eq!(
+        failed_events(&marked.rows(DbId::Events1)).iter().map(|row| row.1).collect::<Vec<_>>(),
+        [0, 2, 6, 10]
+    );
 
     // A record on a block without index requests
     let (genesis_one, _) = {
@@ -743,6 +803,65 @@ fn the_node_that_produces_bounds_an_event_and_every_other_follows_its_word() {
     assert_eq!(follower.apply(&block).unwrap(), id);
     assert_eq!(follower.events(), producer.events());
     assert_eq!(inline.events(), producer.events());
+    // What `idxslow` wrote before it ran out of time is gone, and each of
+    // its events is in the table of failed events of its database
+    let events2 = follower.rows(DbId::Events2);
+    assert!(!events2.contains_key(&b"y"[..]));
+    assert_eq!(failed_events(&events2), [(3, 4, account("idxslow")), (3, 9, account("idxslow"))]);
+    assert_eq!(
+        failed_events(&follower.rows(DbId::Events1)),
+        [(3, 2, account("idxfail")), (3, 7, account("idxfail"))]
+    );
+}
+
+/// A node that follows does not decide: an event the block's record marks
+/// is not run although it would succeed here, the service's memory is as
+/// new for its next event, and the event is in the table of failed events.
+/// Two nodes that follow the same block agree.
+#[test]
+fn a_marked_event_is_not_run_and_the_next_begins_with_new_memory() {
+    let mut producer = Node::new("marked-producer", Mode::Threads);
+    let (genesis_block, _) = producer.produce_genesis(Load::Memory);
+    let (block, id) = producer.produce(5);
+    // Events 3k and 3k+1 to `idxmem`, 3k+2 to `idxmemf`; only event 8
+    // failed where the block was produced
+    assert_eq!(record_of(&block).unwrap(), (15, vec![8]));
+    assert_eq!(block.transactions[0].subjectiveData.as_ref().unwrap().last().unwrap(), &[15, 0, 0b10, 0b1]);
+    // The same block with event 3 marked as well (`idxmem`'s third)
+    let mut marked = block.clone();
+    *marked.transactions[0].subjectiveData.as_mut().unwrap().last_mut().unwrap() = vec![15, 0, 0b11, 0b1000, 0b1];
+    assert_eq!(record_of(&marked).unwrap(), (15, vec![3, 8]));
+
+    let mut on_threads = Node::new("marked-threads", Mode::Threads);
+    let mut on_chain_thread = Node::new("marked-inline", Mode::Inline);
+    for node in [&mut on_threads, &mut on_chain_thread] {
+        node.apply(&genesis_block).unwrap();
+        assert_ne!(node.apply(&marked).unwrap(), id);
+    }
+    assert_eq!(on_threads.events(), on_chain_thread.events());
+    let events2 = on_threads.rows(DbId::Events2);
+    // `idxmem` counted two events, was not given the third, and counted
+    // the seven after it from 1: nine rows where the producer has ten
+    assert_eq!(
+        remembered(&events2),
+        [(1, 1), (2, 2)].into_iter().chain((1..=7).map(|n| (n, n))).collect::<Vec<_>>()
+    );
+    assert_eq!(remembered(&producer.rows(DbId::Events2)).len(), 10);
+    assert_eq!(failed_events(&events2), [(3, 3, account("idxmem"))]);
+    assert_eq!(failed_events(&on_threads.rows(DbId::Events3)), [(3, 8, account("idxmemf"))]);
+}
+
+/// The table of failed events is the node's: a service's write to it is
+/// refused (and the event that tried is itself a failed event).
+#[test]
+fn a_service_cannot_write_the_table_of_failed_events() {
+    let mut node = Node::new("forge", Mode::Threads);
+    node.produce_genesis(Load::Forge);
+    let (block, _) = node.produce(1);
+    assert_eq!(record_of(&block).unwrap(), (1, vec![0]));
+    let events1 = node.rows(DbId::Events1);
+    assert_eq!(failed_events(&events1), [(3, 0, account("idxforge"))]);
+    assert_eq!(events1.len(), 1);
 }
 
 /// An index service's instance lives for one block: what it keeps in its
@@ -932,12 +1051,13 @@ fn measure_the_join() {
             let after = node.threads().stats();
             let blocks = (after.blocks - before.blocks) as f64;
             println!(
-                "; join {:7.0} us a block (max {} us); waited for the lag bound {:7.0} us a block; index work {:7.0} us a block, {:5.2} us an event; {} requests, {} failed, {} instances, {} transactions queued at most",
+                "; join {:7.0} us a block (max {} us); waited for the lag bound {:7.0} us a block; index work {:7.0} us a block, {:5.2} us an event, of which {:5.2} us its database transaction; {} requests, {} failed, {} instances, {} transactions queued at most",
                 (after.join_ns - before.join_ns) as f64 / 1e3 / blocks,
                 after.join_max_ns / 1000,
                 (after.lag_wait_ns - before.lag_wait_ns) as f64 / 1e3 / blocks,
                 (after.busy_ns - before.busy_ns) as f64 / 1e3 / blocks,
                 (after.busy_ns - before.busy_ns) as f64 / 1e3 / (after.requests - before.requests) as f64,
+                (after.transaction_ns - before.transaction_ns) as f64 / 1e3 / (after.requests - before.requests) as f64,
                 after.requests - before.requests,
                 after.failed - before.failed,
                 after.instances - before.instances,

@@ -530,6 +530,9 @@ pub struct PartitionResult {
     /// The most transactions whose events were the thread's to do at one
     /// time (the lag bound: 1 on a thread).
     pub queued: u32,
+    /// Time spent opening and committing the events' database
+    /// transactions.
+    pub transaction: Duration,
     /// Instances of index services made for the block (one for a service
     /// and one more for each of its events that failed before its last).
     pub instances: u32,
@@ -550,6 +553,31 @@ pub enum Spawn {
     /// On the chain thread, at the join (the first phase). `history`: the
     /// history index stays with `SystemContext::event_indexer`.
     Inline(Box<dyn Fn() -> Result<SystemContext>>),
+}
+
+/// The row of an index request that was not indexed, in the table of
+/// failed events of the database it was for
+/// (`psibase::FailedIndexEventRow`). In a database transaction of its own:
+/// the event's is gone.
+fn log_failed(
+    block: &BlockContext,
+    writer: &crate::db::WriterPtr,
+    db: DbId,
+    block_num: BlockNum,
+    request: &IndexRequest,
+) -> Result<()> {
+    let row = nt::FailedIndexEventRow {
+        blockNum: block_num,
+        eventNum: request.event_num,
+        service: request.service,
+        emitter: request.emitter,
+        key: request.key.clone(),
+        gas: request.gas,
+    };
+    let session = block.db.start_write(writer.clone())?;
+    block.db.kv_put(db, &row.key(), &row)?;
+    session.commit()?;
+    Ok(())
 }
 
 /// The state an index thread keeps from block to block: its system
@@ -592,6 +620,7 @@ impl Partition {
             failed: 0,
             busy: Duration::ZERO,
             queued: 0,
+            transaction: Duration::ZERO,
             instances: 0,
         };
         let outcome = (|| -> Result<()> {
@@ -638,6 +667,8 @@ impl Partition {
                     // Where the block was produced the service ran into
                     // the failure and its instance was dropped there.
                     running.remove(&request.service);
+                    log_failed(&block, &writer, db, shared.block_num, request)?;
+                    wrote = true;
                     out.failed += 1;
                 } else {
                     block.index_cannot_fail.set(cannot_fail);
@@ -658,7 +689,12 @@ impl Partition {
                         }
                     };
                     let result = (|| -> Result<()> {
+                        // The event's own database transaction: kept if
+                        // the event succeeds, gone with everything the
+                        // event wrote if it does not.
+                        let opening = Instant::now();
                         let session = block.db.start_write(writer.clone())?;
+                        out.transaction += opening.elapsed();
                         // Nothing counts gas yet: the node that produces
                         // bounds the event by time, and its verdict is
                         // recorded for every other node.
@@ -679,7 +715,9 @@ impl Partition {
                             )),
                         };
                         tc.exec_again(limit, action)?;
+                        let closing = Instant::now();
                         session.commit()?;
+                        out.transaction += closing.elapsed();
                         Ok(())
                     })();
                     match result {
@@ -700,11 +738,25 @@ impl Partition {
                                     "Block {}: index service {} cannot fail and failed on event {}: {e}",
                                     shared.block_num, request.service, request.event_num);
                             } else if shared.producing {
-                                shared.failed.set(request.event_num);
-                            } else {
-                                log::error!(target: "psinode",
-                                    "Block {}: event {} failed in index service {} here and not where the block was produced: {e}",
+                                // This node's word, which every other
+                                // follows: the bit in the block, and the
+                                // row every node derives from the bit.
+                                // (Why it failed is this node's alone and
+                                // goes to its log.)
+                                log::debug!(target: "psinode",
+                                    "Block {}: event {} failed in index service {}: {e}",
                                     shared.block_num, request.event_num, request.service);
+                                shared.failed.set(request.event_num);
+                                log_failed(&block, &writer, db, shared.block_num, request)?;
+                                wrote = true;
+                            } else {
+                                // The block says the event was indexed and
+                                // this node cannot index it: it cannot
+                                // have the index the block's producer has.
+                                out.invalid.get_or_insert_with(|| format!(
+                                    "event {} of the block is not in its record of failed events and failed in index service {} here: {e}",
+                                    request.event_num, request.service
+                                ));
                             }
                         }
                     }
@@ -766,6 +818,7 @@ impl Partition {
             // is one call)
             busy: began.elapsed(),
             queued: 0,
+            transaction: Duration::ZERO,
             instances: 1,
         }
     }
@@ -823,6 +876,9 @@ pub struct IndexStats {
     pub max_queued: u32,
     /// Instances of index services made.
     pub instances: u64,
+    /// Time the index threads spent opening and committing the database
+    /// transaction of each event (part of `busy_ns`).
+    pub transaction_ns: u64,
 }
 
 /// The index threads of a node: in the chain thread's system context.
@@ -1137,6 +1193,7 @@ impl BlockIndex {
         for result in results {
             stats.busy_ns += result.busy.as_nanos() as u64;
             stats.max_queued = stats.max_queued.max(result.queued);
+            stats.transaction_ns += result.transaction.as_nanos() as u64;
             if !(history && result.thread == 0) {
                 stats.instances += u64::from(result.instances);
             }

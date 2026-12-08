@@ -292,6 +292,14 @@ once. It happens once a block for a service, and once more after each
 failed event: never for an event. Its cost is in
 [Measurements](#measurements).
 
+**Is this "a reset, not a re-instantiation"?** Not in the strict sense,
+and it cannot be with this engine. What is not done again: reading the
+code, admitting it, compiling it. What is done again: a store and an
+instance object are made for the module, in the pool slot the old one
+left, and `start` runs. If the reset must keep the very same instance
+object, the engine needs a new entry point that puts back the globals a
+module does not export and the size of its memory; wasmtime has none.
+
 **What is not kept.** The handles a service opened with `kvOpen` are kept
 with its instance. A handle another service exported to it is good for the
 event it was given in.
@@ -306,8 +314,47 @@ last event it finished (`BlockShared::progress`).
 
 | On the node that produces the block | On every other node |
 |---|---|
-| Any failure of the service on an event marks the event: out of time, a trap, an abort, no such service | The bit is read before the event is run. Set: the event is not run. Clear: the event is run with no limit |
-| The limit is time, not gas: nothing in the node counts gas. An event gets `gas` nanoseconds (`IndexThreads::ns_per_gas`, 1) | If an event the producer left clear fails here, its writes are undone, an error is logged, and the block is still accepted |
+| It decides, by itself: any failure of the service on an event marks the event. A trap, an abort, no such service, or out of time | It never decides. The bit is read before the event is run |
+| Its limit is time, a wall clock, which is fine here because only this node uses it. Nothing in the node counts gas. An event gets `gas` nanoseconds (`IndexThreads::ns_per_gas`, 1) | Bit set: the event is not run, although it might succeed here. The service's instance is dropped, as on the producer. The event's row is written to the table of failed events |
+| Why an event failed stays in this node's log (debug level). It is not in the block and not in any database | Bit clear: the event is run with no limit and must succeed |
+| | Bit clear and the event fails here (a trap the producer did not record): **the block is refused** with "event N of the block is not in its record of failed events and failed in index service S here". The node cannot have the index the producer says it has |
+
+Each event runs in a database transaction of its own on the thread's
+`events` database (a nested write session). It is committed when the event
+succeeds. When the event fails, or is marked, nothing of it is in the
+database: tested with a service that writes a row and traps, and one that
+writes a row and never ends.
+
+**A service that cannot fail** (`CodeRow::INDEX_CANNOT_FAIL`) is outside
+all of this, as before:
+
+- The producer gives its events no limit, so it cannot fail one by its own
+  judgement, and never marks one.
+- A block whose record marks one of its events is refused.
+- If it traps, that is the same on every node: the event's writes are
+  undone, its instance is dropped, an error is logged, the bit stays
+  clear, there is no row in the table of failed events, and the block goes
+  on. This is the one case where an event that is not marked may fail on a
+  node that follows.
+
+## The table of failed events
+
+Every `events` database has a table the node writes (PB-I8, in part).
+
+| | |
+|---|---|
+| Where | In the `events` database of the thread the request was for. `psibase::FailedIndexEventRow`, `psibase::failed_index_event_key` |
+| Key | `(table: u16 = 0, index: u8 = 0, blockNum: u32, eventNum: u32)` in key order: the two zero bytes of the table, one zero byte, then block number and event number, big-endian. A scan gives the rows in block and event order |
+| Value | `{ blockNum: u32, eventNum: u32, service, emitter, key: bytes, gas: u64 }`: the index service the request was for, the service that made it, the request's key and its stated gas |
+| What is not in it | Why the event failed. The block's record has one bit an event and no reason, and the producer's reason is its own. No text made on a node is in the database |
+| Rows | Exactly one for each bit set in the record of a block. Every node derives them from the record, so they are the same on every node. Tested on a producer, a follower on threads, a follower on the chain thread, and a restarted node |
+| When | In a database transaction of its own, after the event's own was rolled back (producer) or in place of running the event (follower) |
+| Who may write | The node only. A service's put or remove under the table's prefix in an `events` database is refused ("the table of failed events is written by the node only"). Tested |
+| Who may read | Whoever may read the database: the index service on its thread at once, anything on the chain thread one block late |
+| Not built | Removing rows after a time set by consensus (PB-I8). The table only grows |
+
+This is **in addition** to the record in the block. The record is what
+makes nodes agree; the table is how a service learns of it.
 
 **In the block (PB-E11).** `count` in 16 bits, little-endian, then one bit
 an event for exactly `count` events, as 64-bit words, zero-compressed with
@@ -407,7 +454,8 @@ a node that follows (PB-E15).
 
 | Case | Handled | How |
 |---|---|---|
-| A service fails or runs out of its limit on an event | Yes | Writes undone, bit set, block goes on. Tested, with a service that never ends |
+| A service fails or runs out of its limit on an event | Yes | Writes undone, instance dropped, bit set, a row in the table of failed events, block goes on. Tested, with a service that never ends |
+| An event fails on a node that follows and the record does not mark it | Yes | The block is refused on that node. Tested |
 | Replay gives what production gave | Yes | The record is followed. Tested: same ids and same rows on a producer, a follower on threads and a follower on the chain thread |
 | A producer marks an event that would have fit | Yes | Every node follows it (PB-E-O12). Tested |
 | Fork switch | Yes | The parts are under each block's id. Tested with two blocks on one parent |
@@ -488,6 +536,31 @@ What they say:
   the block, and that event fails. It opens once and keeps the handle in a
   global; the test services do.
 
+*The database transaction of each event* (measured after the table of
+failed events was added; two more runs, with the machine's load average
+between 75 and 290):
+
+| | Run 3 | Run 4 |
+|---|---|---|
+| Opening and committing an event's database transaction, on the chain thread | 0.25 to 0.29 us | 0.22 to 0.26 us |
+| The same on an index thread | 0.43 to 1.10 us | 0.40 to 0.76 us |
+| The whole event, on the chain thread, nothing failing | 4.2 to 5.5 us | 4.0 to 4.4 us |
+| 3 requests, none fails, on index threads: transactions a second | 3,874 | 16,646 |
+| 1 request, on index threads: transactions a second | 38,412 | 40,401 |
+
+- **The database transaction is about a twentieth of an event**: a quarter
+  of a microsecond in four to five. There is no "before" without it: every
+  event has had its own since the first commit of the branch. The number
+  is the time inside `start_write` and `commit` (`IndexStats::transaction_ns`).
+- A failed event now also writes its row to the table of failed events,
+  in a second database transaction.
+- The runs on index threads fell with the machine's load (3,874 against
+  41,705 for the same test an hour apart). With the lag bound the chain
+  thread and an index thread hand over at every transaction, and on a
+  machine with more runnable threads than cores each hand-over waits for
+  the scheduler. **These numbers do not say what the lag bound costs on
+  an idle machine.** They need to be taken again there.
+
 **A live node.** `../psinode/live/index_threads_live.py`. The transfer load
 could **not** be run: the services of the only C++ build I was allowed to
 use (6 December) have a token service without the `transfer` action that
@@ -529,10 +602,18 @@ the same. This is the only live run of `x-index` on thread 0.
 5. **Any failure on the producer marks the event,** not only running out of
    gas: a trap, an abort, a service that does not exist. The page speaks
    only of gas. A set bit then always means "not indexed", for every cause.
-6. **A node that follows runs a clear event with no limit.** PB-E-O12
-   proposes the stated gas plus an ample bound, to stop a runaway. Not
-   built: without counted gas the bound would be a clock.
+6. **A node that follows runs a clear event with no limit, and refuses
+   the block if the event fails.** PB-E-O12 proposes the stated gas plus
+   an ample bound, to stop a runaway, and that a difference is "logged
+   loudly and nothing more". The bound is not built (without counted gas
+   it would be a clock). The refusal is the owner's word through the
+   coordinator and differs from the page: the page should be changed or
+   the code.
 7. **The record is in the first transaction's subjective data**
+   (exactly: the last entry of `block.transactions[0].subjectiveData`,
+   after the entries that transaction itself recorded; two bytes of count,
+   little-endian, then the bits as 64-bit words packed as Cap'n Proto
+   packs zeros, in the one canonical form)
    (PB-E-O7 is open; it recommends a field of the block folded into the
    transaction chain). Chosen because it adds no field, the header already
    commits to it, and a block without index requests keeps its bytes. The
@@ -549,7 +630,8 @@ the same. This is the only live run of `x-index` on thread 0.
    so it must store the edge with every event (or the node must tell it
    when the block ends: not built).
 10. **A cannot-fail service that fails anyway** (a trap): its writes are
-    undone, the bit stays clear, an error is logged, and every node does
+    undone, its instance is dropped, the bit stays clear, there is no row
+    in the table of failed events, an error is logged, and every node does
     the same, since a trap does not depend on the node. The page does not
     say.
 11. **The name `indexEvent`.** The page's `emitEvent(gas, thread, service,
@@ -570,8 +652,8 @@ the same. This is the only live run of `x-index` on thread 0.
     module cache of its own, sharing the node's directory of compiled
     code). The pages do not speak of it.
 17. **Not built:** charging and the block bill (PB-E2, PB-I4 to PB-I8,
-    PB-I11, PB-I12), the capacity of a thread and "block full" (PB-I6), the
-    failed-events table a service can read (PB-I8), expiry (PB-I13,
+    PB-I11, PB-I12), the capacity of a thread and "block full" (PB-I6),
+    removing rows of the failed-events table after a time (PB-I8), expiry (PB-I13,
     PB-E16), the merkle service itself (PB-E8, PB-E18, PB-E20), the UI
     event thread, state deltas and snapshots of the `events` databases.
 18. **Who may read an `events` database** is the handle rule every
