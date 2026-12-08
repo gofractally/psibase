@@ -242,14 +242,15 @@ fn a_block_starts_without_a_merkle_service_that_asked(chain: psibase::Chain) -> 
 }
 
 /// WHAT THE CALL AT THE START OF A BLOCK COSTS, on a quiet chain: the time
-/// of 2,000 empty blocks with the merkle service called at each start, and
-/// of 2,000 with it asked to be called no more. Printed, not held to a
-/// number: the tester's clock is the machine's.
+/// of an empty block with the merkle service called at its start, and
+/// with it asked to be called no more, in turns (seven rounds of 500
+/// blocks each way), so that the machine's other work falls on both.
+/// Printed, not held to a number: the tester's clock is the machine's.
 #[psibase::test_case(packages("Merkle"))]
 fn the_cost_of_the_call_at_block_start(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let mut chain = chain;
     chain.set_auto_block_start(false);
-    let blocks = 2_000u32;
+    let blocks = 500u32;
     let run = |chain: &psibase::Chain| {
         let started = std::time::Instant::now();
         for _ in 0..blocks {
@@ -257,15 +258,38 @@ fn the_cost_of_the_call_at_block_start(chain: psibase::Chain) -> Result<(), psib
         }
         started.elapsed().as_micros() as f64 / blocks as f64
     };
-    // Warm, then with the call.
+    let ask = |chain: &psibase::Chain, enable: bool| {
+        psibase::services::events::Wrapper::push_from(chain, Wrapper::SERVICE).callAtBlockStart(enable).get().unwrap();
+        chain.start_block();
+    };
+    // The call is made on this chain: an event, and the checkpoint after
+    // it (a multiple of 128) carries the range-root leaf.
+    chain.new_account(ALICE)?;
+    chain.start_block();
+    emit(&chain, ALICE, b"k", b"v");
+    chain.start_block();
+    let checkpoint = (head(&chain).blockNum / 128 + 1) * 128;
+    while head(&chain).blockNum < checkpoint {
+        chain.start_block();
+    }
+    assert_ne!(head(&chain).eventMerkleRoot, [0u8; 32], "the checkpoint block has its range-root leaf");
     run(&chain);
-    let with = run(&chain);
-    psibase::services::events::Wrapper::push_from(&chain, Wrapper::SERVICE).callAtBlockStart(false).get()?;
-    chain.start_block();
-    let without = run(&chain);
-    psibase::services::events::Wrapper::push_from(&chain, Wrapper::SERVICE).callAtBlockStart(true).get()?;
-    chain.start_block();
-    let again = run(&chain);
-    println!("BLOCK START: {with:.1} us a block with merkle.blockStart, {without:.1} us without, {again:.1} us with it again ({blocks} empty blocks each)");
+    let (mut with, mut without) = (Vec::new(), Vec::new());
+    for _ in 0..7 {
+        with.push(run(&chain));
+        ask(&chain, false);
+        without.push(run(&chain));
+        ask(&chain, true);
+    }
+    let summary = |times: &mut Vec<f64>| {
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (times[0], times[times.len() / 2])
+    };
+    let ((with_least, with_middle), (without_least, without_middle)) = (summary(&mut with), summary(&mut without));
+    println!(
+        "BLOCK START, microseconds an empty block: with merkle.blockStart least {with_least:.1} middle {with_middle:.1}; without least {without_least:.1} middle {without_middle:.1}; the call costs {:.1} (least) {:.1} (middle)",
+        with_least - without_least,
+        with_middle - without_middle
+    );
     Ok(())
 }

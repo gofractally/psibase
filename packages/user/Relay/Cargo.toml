@@ -16,6 +16,8 @@ services = ["relay", "verify-relay"]
 Accounts = "0.29.0"
 HttpServer = "0.29.0"
 Merkle = "0.29.0"
+# The client plugin is a file of the relay account's site.
+Sites = "0.29.0"
 Transact = "0.29.0"
 VerifyK1 = "0.29.0"
 
