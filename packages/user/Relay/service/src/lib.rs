@@ -192,6 +192,25 @@ pub mod outcome {
     /// LEFT OUT: the inbox of the service it is for, on this channel, is
     /// full. Not marked, not kept: the same proof delivers it later.
     pub const INBOX_FULL: u8 = 2;
+
+    /// What `deliver` answered in a transaction's trace: one outcome for
+    /// each message of each `deliver` in it, in order. What a carrier
+    /// reads after it posts.
+    pub fn of(trace: &psibase::TransactionTrace) -> Vec<u8> {
+        fn within(action: &psibase::ActionTrace, out: &mut Vec<u8>) {
+            if action.action.service == crate::SERVICE && action.action.method == psibase::MethodNumber::from("deliver") {
+                out.extend(psio::from_pssz::<Vec<u8>>(&action.raw_retval).unwrap_or_default());
+            }
+            for inner in &action.inner_traces {
+                if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                    within(inner, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        trace.action_traces.iter().for_each(|action| within(action, &mut out));
+        out
+    }
 }
 
 /// One message as a carrier hands it to `deliver`: the key of its merkle

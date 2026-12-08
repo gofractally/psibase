@@ -6,12 +6,22 @@
 //!     carry <url of the sending chain> <url of the receiving chain> --as <account on the receiving chain>
 //!
 //! IT KEEPS NO STATE. Each round it asks the receiving chain what it
-//! holds (the channel for the sending chain, the consensus held, the
-//! first message number not delivered, the checkpoints held), computes
-//! the keys of the next messages, fetches their proofs from the sending
+//! holds (the channel for the sending chain, the consensus held, which
+//! message numbers are not delivered, the checkpoints held), computes
+//! the keys of those messages, fetches their proofs from the sending
 //! chain's `merkle+1`, and posts `checkpoint` (if the receiving chain
 //! lacks it) and `deliver` in one transaction. Each proof travels as a
 //! claim of the transaction with its claim proof beside it.
+//!
+//! IT DELIVERS AND CALLS NOBODY. A delivered message waits in relay's
+//! inbox for the service it is for, which takes it in an action of its
+//! own; the carrier never calls that service. Messages are carried in
+//! any order: one that cannot be carried holds back no other.
+//!
+//! A FULL INBOX. A service's inbox on a channel holds a limited number
+//! of messages. The carrier asks before it pays, and reads what
+//! `deliver` answered: a message for a full inbox is not delivered, the
+//! carrier says so, and (without `--once`) tries again later.
 //!
 //! IT IS NOT TRUSTED and trusts no node: whatever it is given is checked
 //! on the receiving chain. A checkpoint is carried only once the sending
@@ -97,7 +107,7 @@ impl Node {
 
     /// Pushes a transaction and waits for its trace. `Err` carries the
     /// chain's own words when it refused.
-    async fn push(&self, signed: &SignedTransaction) -> anyhow::Result<()> {
+    async fn push(&self, signed: &SignedTransaction) -> anyhow::Result<Value> {
         let url = self.service("transact", "/push_transaction")?;
         let reply = self.client.post(url.clone()).header("Content-Type", "application/octet-stream").header("Accept", "application/json").body(psio::to_pssz(signed)).send().await?;
         let status = reply.status();
@@ -105,7 +115,7 @@ impl Node {
         let trace: Value = serde_json::from_str(&text).map_err(|_| anyhow!("{url} answered {status}: {text}"))?;
         match trace["error"].as_str() {
             Some(error) if !error.is_empty() => bail!("the receiving chain refused: {error}"),
-            _ => Ok(()),
+            _ => Ok(trace),
         }
     }
 
@@ -145,7 +155,7 @@ impl Carrier {
     /// One transaction on the receiving chain: the relay claims with
     /// their proofs, then the account's own key and signature if it has
     /// one.
-    async fn post(&self, proofs: Vec<(Vec<u8>, Vec<u8>)>, actions: Vec<Action>) -> anyhow::Result<()> {
+    async fn post(&self, proofs: Vec<(Vec<u8>, Vec<u8>)>, actions: Vec<Action>) -> anyhow::Result<Value> {
         let mut claims: Vec<psibase::Claim> = proofs.iter().map(|(claim, _)| psibase::Claim { service: relay_core::VERIFY_RELAY, rawData: claim.clone().into() }).collect();
         let mut carried: Vec<Vec<u8>> = proofs.into_iter().map(|(_, proof)| proof).collect();
         if let Some(key) = &self.key {
@@ -191,6 +201,13 @@ impl Carrier {
         Ok(())
     }
 
+    /// How many messages wait in a service's inbox on the channel, and
+    /// the most that may.
+    async fn inbox(&self, channel: &ChannelId, service: AccountNumber) -> anyhow::Result<(u64, u64)> {
+        let reply = self.to.query("relay", &format!("inbox(channel: \"{}\", service: \"{service}\") {{ waiting limit }}", hex(channel))).await?;
+        Ok((reply["inbox"]["waiting"].as_u64().unwrap_or(0), reply["inbox"]["limit"].as_u64().unwrap_or(0)))
+    }
+
     /// One round. Returns how many messages were delivered and whether
     /// more are known to be waiting.
     async fn round(&self, args: &Args) -> anyhow::Result<(usize, bool)> {
@@ -209,15 +226,18 @@ impl Carrier {
         }
         let row = row.ok_or_else(|| anyhow!("the receiving chain has no such channel"))?;
         let channel: ChannelId = hash(&row["channel"], "channel")?;
-        let next: u64 = text(&row["nextSeq"], "nextSeq")?.parse()?;
         let changes = row["changes"].as_u64().unwrap_or(0);
         let sent: u64 = text(&self.from.query("relay", &format!("sent(toChain: \"{}\")", hex(&to_chain))).await?["sent"], "sent")?.parse()?;
-        if next >= sent {
+        // WHICH NUMBERS THE RECEIVING CHAIN LACKS: any of them, in any
+        // order. (At most 100 are named; the rest in later rounds.)
+        let lacking = self.to.query("relay", &format!("notDelivered(channel: \"{}\", below: \"{sent}\")", hex(&channel))).await?;
+        let lacking: Vec<u64> = lacking["notDelivered"].as_array().map(|seqs| seqs.iter().filter_map(|seq| seq.as_str()?.parse().ok()).collect()).unwrap_or_default();
+        if lacking.is_empty() {
             return Ok((0, false));
         }
 
-        // The keys of the next messages: computed, not looked for.
-        let keys: Vec<String> = (next..sent.min(next + 20)).map(|seq| format!("\"{}\"", hex(&message_key(&to_chain, seq)))).collect();
+        // Their keys: computed, not looked for.
+        let keys: Vec<String> = lacking.iter().take(20).map(|seq| format!("\"{}\"", hex(&message_key(&to_chain, *seq)))).collect();
         let proofs = self
             .from
             .query(
@@ -230,11 +250,40 @@ impl Carrier {
             .await?;
         let proofs = &proofs["proofs"];
         let mut delivered = 0;
+        let mut full = 0;
         for proven in proofs["proven"].as_array().cloned().unwrap_or_default() {
             let checkpoint = proven["checkpoint"].as_u64().unwrap_or(0) as u32;
             // NOT CARRIED BEFORE THE SENDING CHAIN SAYS IT IS IRREVERSIBLE.
             if irreversible < checkpoint {
                 println!("block {}: its checkpoint {checkpoint} is not irreversible yet (the sending chain's irreversible block is {irreversible})", proven["block"]);
+                continue;
+            }
+            // THE MESSAGES OF THIS BLOCK THE RECEIVING CHAIN LACKS, less
+            // those whose service's inbox is full: asked before paying.
+            let mut messages = Vec::new();
+            let mut services = Vec::new();
+            for key in proven["keys"].as_array().cloned().unwrap_or_default() {
+                let found = proofs["found"].as_array().and_then(|found| found.iter().find(|event| event["key"] == key)).ok_or_else(|| anyhow!("the sending chain's node proved an event it did not give"))?;
+                let message = bytes(&found["value"], "value")?;
+                let Ok(read) = psio::from_pssz::<relay_core::Message>(&message) else {
+                    println!("the sending chain's node gave bytes that are not a message: left out");
+                    continue;
+                };
+                if !lacking.contains(&read.seq) {
+                    continue;
+                }
+                let (waiting, limit) = self.inbox(&channel, read.toService).await?;
+                // (Counting what this very delivery adds for the service.)
+                let adding = services.iter().filter(|service| **service == read.toService).count() as u64;
+                if waiting + adding >= limit {
+                    println!("message {} for {}: the receiver's inbox is full: {waiting} waiting of limit {limit}", read.seq, read.toService);
+                    full += 1;
+                    continue;
+                }
+                services.push(read.toService);
+                messages.push((read.seq, read.toService, Carried { key: bytes(&key, "key")?, message }));
+            }
+            if messages.is_empty() {
                 continue;
             }
             let mut carried = Vec::new();
@@ -251,17 +300,33 @@ impl Carrier {
                 carried.push((bytes(&fetched["checkpoint"]["claim"], "claim")?, bytes(&fetched["checkpoint"]["proof"], "proof")?));
                 actions.push(relay::Wrapper::pack_from(self.account).checkpoint(channel));
             }
-            let mut messages = Vec::new();
-            for key in proven["keys"].as_array().cloned().unwrap_or_default() {
-                let found = proofs["found"].as_array().and_then(|found| found.iter().find(|event| event["key"] == key)).ok_or_else(|| anyhow!("the sending chain's node proved an event it did not give"))?;
-                messages.push(Carried { key: bytes(&key, "key")?, message: bytes(&found["value"], "value")? });
-            }
-            let count = messages.len();
             carried.push((bytes(&proven["claim"], "claim")?, bytes(&proven["proof"], "proof")?));
-            actions.push(relay::Wrapper::pack_from(self.account).deliver(channel, checkpoint, messages));
-            self.post(carried, actions).await?;
+            actions.push(relay::Wrapper::pack_from(self.account).deliver(channel, checkpoint, messages.iter().map(|(_, _, message)| message.clone()).collect()));
+            let trace = self.post(carried, actions).await?;
+            // WHAT BECAME OF EACH: the chain's own answer, message by
+            // message. A message that was left out is not done.
+            let trace: psibase::TransactionTrace = serde_json::from_value(trace).context("the receiving chain's answer is not a trace")?;
+            let outcomes = relay::outcome::of(&trace);
+            if outcomes.len() != messages.len() {
+                bail!("the receiving chain did not say what became of each message");
+            }
+            let mut count = 0;
+            for ((seq, service, _), outcome) in messages.iter().zip(outcomes) {
+                match outcome {
+                    relay::outcome::DELIVERED => count += 1,
+                    relay::outcome::ALREADY => {}
+                    _ => {
+                        let (waiting, limit) = self.inbox(&channel, *service).await?;
+                        println!("message {seq} for {service}: the receiver's inbox is full: {waiting} waiting of limit {limit}");
+                        full += 1;
+                    }
+                }
+            }
             println!("delivered {count} message(s) of block {} under checkpoint {checkpoint}", proven["block"]);
             delivered += count;
+        }
+        if full > 0 && !args.once {
+            println!("{full} message(s) wait for room in an inbox: trying again later");
         }
         for waiting in proofs["waiting"].as_array().cloned().unwrap_or_default() {
             println!("waiting: {} (checkpoint {})", waiting["why"].as_str().unwrap_or(""), waiting["checkpoint"]);

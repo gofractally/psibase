@@ -60,16 +60,10 @@ pub mod service {
         true
     }
 
-    /// Asks relay for a message as ANOTHER caller would: what `take`
-    /// gives this service for a channel and number, without keeping it.
-    /// For tests of who may take what.
+    /// Sets this service's own inbox limit at relay.
     #[action]
-    fn peekTake(channel: Checksum256, seq: u64) -> bool {
-        let taken = relay::Wrapper::call().take(channel, seq).is_some();
-        if taken {
-            abort_message("taken: undone by this failure");
-        }
-        false
+    fn setLimit(limit: u32) {
+        relay::Wrapper::call().setInboxLimit(limit);
     }
 
     /// How many messages were received.

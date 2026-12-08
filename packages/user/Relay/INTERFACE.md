@@ -323,7 +323,7 @@ knows, and does not guess the rest:
 | `waiting`, `ready` | Never answered. A caller's view must handle `not-received` and `sent` |
 | `ready_at_block`, `from_service`, `payload` | Always 0 and empty |
 | Which channel | The endorsed channel of the chain, else its only one. Several and none endorsed: refused in words |
-| `carry` | Submits nothing. A message already delivered here: answers. Otherwise it fails with words that say this page cannot carry yet and give the carrier program's command for the channel: `carry <a stored address of the sending chain> <the address of this network> --as <the account> --channel <hex> --once` |
+| `carry` | Submits nothing. A message already delivered here: answers. Otherwise it fails with words that say this page cannot carry yet and give the carrier program's command for the channel: `carry <the address of a node of the sending chain> <the address of this network> --as <the account> --channel <hex> --once` |
 
 ### How a page's carrier would reach the other chain
 
@@ -375,11 +375,12 @@ channel of the chain, else its only channel. Once a message is taken,
 
 ## Testing a service that uses relay
 
-A test cannot make `relay` call `onMessage` without a proof, and a test
-service that calls `onMessage` is not `relay`. The crate `relay-testing`
-(`packages/user/Relay/testing`) carries real messages between tester
-chains in one test process: a real `send`, the real proofs as claims of
-the transaction checked by `verify-rly`, a real `checkpoint` and `deliver`.
+A test cannot put a message in `relay`'s inbox without a proof. The crate
+`relay-testing` (`packages/user/Relay/testing`) carries real messages
+between tester chains in one test process: a real `send`, the real proofs
+as claims of the transaction checked by `verify-rly`, a real `checkpoint`
+and `deliver`. The message is then in your service's inbox on the other
+chain, and the test pushes your service's own action, which calls `take`.
 
 ```toml
 [dev-dependencies]
@@ -407,7 +408,9 @@ fn it_crosses(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     my_service::Wrapper::push_from(&a.chain, ALICE).send_it(b.id).get()?;
     let block = a.head();                         // a pusher finishes its block: the message's block is the head
     a.produce_to(a.checkpoint_after(block));      // the message's checkpoint: every 4 blocks here
-    let delivered = carry(&a, &b, a_on_b, ALICE)?; // the numbers delivered; your onMessage has run on b
+    let delivered = carry(&a, &b, a_on_b, ALICE)?; // the numbers delivered: each waits in its service's inbox on b
+    // An action of yours that calls relay.take(a_on_b, seq), pushed as usual:
+    assert!(my_service::Wrapper::push_from(&b.chain, ALICE).receive(a_on_b, delivered[0]).get()?);
     Ok(())
 }
 ```
@@ -419,7 +422,8 @@ fn it_crosses(_chain: psibase::Chain) -> Result<(), psibase::Error> {
 | `a.new_account(name)` | An account that accepts any sender. Use this, not `a.chain.new_account`: see the next row |
 | `a.as_producers(actions)` | A transaction signed with the producer's key. On these chains the producer has a key, so the chain's own accounts answer to it: anything sent by `producers`, `producers+3` (`relay.endorse`), `accounts`, `merkle` or `setcode` goes through this |
 | `register(on, of, by) -> ChannelId` | `of` is registered on `on` with its proof of descent |
-| `carry(from, to, channel, by) -> Vec<u64>` | Everything provable and not delivered. A message whose checkpoint block has not been produced is left: `from.produce_to(from.checkpoint_after(block))` |
+| `carry(from, to, channel, by) -> Vec<u64>` | Delivers everything provable and not delivered, and calls no service. A message whose checkpoint block has not been produced is left: `from.produce_to(from.checkpoint_after(block))`. So is one whose service's inbox is full |
+| `outcomes(&trace) -> Vec<u8>` | What `deliver` answered in a posted transaction, message by message (`relay::outcome`) |
 | `a.messages(to, seqs)`, `a.checkpoint(number, held)`, `a.descent()`, `b.post(proofs, actions)` | The pieces, to alter a proof and see it refused (`test-service/echo/src/tests.rs`) |
 
 A tester chain does not sign. The commits and block signatures a producer

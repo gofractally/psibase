@@ -4030,8 +4030,6 @@ dependencies = [
  "merkle-core",
  "psibase",
  "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
  "psio",
  "serde",
  "serde_json",
