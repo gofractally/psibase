@@ -97,7 +97,11 @@ TEST_CASE("the header of a row is read without its body")
    {
       auto garbage = *row;
       std::fill(garbage.begin() + body, garbage.end(), fill);
-      REQUIRE(garbage != *row);
+      // (In parentheses, so that the two rows are not printed: ctest runs
+      // this with -s, which prints both sides of every comparison, and
+      // printing bytes by the hundred thousand ends the run with
+      // std::length_error.)
+      REQUIRE((garbage != *row));
       CHECK(blockLogHeaderBytes(garbage) == header);
    }
    // ... and with nothing behind it at all
@@ -236,7 +240,10 @@ TEST_CASE("the header of every block of a chain")
       largest     = std::max(largest, row->size());
       auto stored = storedBlock(t, num);
       auto header = blockLogHeaderBytes(*row);
-      CHECK(header == psio::to_pssz(stored.header));
+      // (In parentheses, not printed: the header of a block that changes
+      // the consensus carries the code of the services that verify
+      // signatures.)
+      CHECK((header == psio::to_pssz(stored.header)));
       // found from the row's first bytes and its length, and nothing else
       auto slice = blockLogHeaderSlice(std::span<const char>{*row}.first(blockLogHeaderPrefix),
                                        row->size());
