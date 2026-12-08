@@ -1519,14 +1519,14 @@ namespace psibase
                {
                   begin(token, c.blockNum, c.previous);
                   if (flags & eventsSkipped)
-                     cur.lost = true;
+                     cur.holed = true;
                }
                break;
             case EventRecord::transactionEnd:
                if (!resync)
                {
                   if ((flags & eventsSkipped) && cur.active && cur.token == token)
-                     cur.lost = true;
+                     cur.holed = true;
                   flush(c.timeMs);
                   forgetExpired();
                }
@@ -1612,8 +1612,10 @@ namespace psibase
       // Its start was not seen (it went by while nothing was known)
       const bool missed = (flags & eventsStarted) && !(cur.active && cur.token == token);
       begin(token, c.blockNum, c.previous);
-      if (missed || (flags & eventsSkipped))
+      if (missed)
          cur.lost = true;
+      if (flags & eventsSkipped)
+         cur.holed = true;
       flush(c.timeMs);
       // Not the block after the last finished one
       const bool fork = haveLast && c.previous != lastId;
@@ -1633,7 +1635,7 @@ namespace psibase
          // The head moved under a block that was being streamed
          cur.lost = true;
       }
-      if (cur.lost)
+      if (cur.lost || cur.holed)
       {
          // Part of it reached nobody: everyone reads again, now that the
          // block is in what they read
@@ -1682,7 +1684,9 @@ namespace psibase
 
    void UiEventHub::deliverNow(StreamedBlock&& p)
    {
-      p.first = cur.delivered == 0;
+      // (the first part of a block that has a hole before it is not the
+      // block's beginning: nobody is given the block from it as whole)
+      p.first = cur.delivered == 0 && !cur.holed;
       if (!dispatcher.deliver(p))
       {
          cur.lost = true;

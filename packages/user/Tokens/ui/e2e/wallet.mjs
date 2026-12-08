@@ -7,6 +7,10 @@
 //   node wallet.mjs [port] [nameA] [nameB]
 //
 // Environment:
+//   PSIBASE   the psibase client, and
+//   CHAIN_DIR the node's directory (its socket): BOTH ARE NEEDED; without
+//             them the script says which is missing and does not start
+//             (chain-cli.mjs has their defaults)
 //   SHOTS     where screenshots go (default /tmp/tokens-shots)
 //   HISTORY_N how many extra transfers are made so that History has a
 //             second page (default 24; 0 skips the pagination check)
@@ -19,7 +23,7 @@ import path from "node:path";
 const pwHome =
     process.env.PLAYWRIGHT_CORE ??
     path.join(os.homedir(), "psibase-page-load/tools/page-load");
-import { findCli } from "./chain-cli.mjs";
+import { requireCli } from "./chain-cli.mjs";
 import { act, heldBy, heldFor, noRows, openRow, rowButton, rowFigureIs, rows } from "./groups.mjs";
 import { WAITING_LINE, claimWelcome, welcomeWaits } from "./welcome.mjs";
 
@@ -49,8 +53,10 @@ const DESK = { width: 1280, height: 1000 };
 const PHONE = { width: 390, height: 844 };
 const VIEW = process.env.VIEW === "phone" ? PHONE : DESK;
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
-// The command line, for what no page does; `null` if it cannot be found.
-const cli = findCli(port);
+// The command line, for what no page does: the set-up (the network's
+// token, fuel for the two accounts) and the custodian's steps. Without it
+// the script does not start (PSIBASE, CHAIN_DIR: chain-cli.mjs).
+const cli = requireCli(port);
 const APP = `https://tokens.${root}`;
 const shots = process.env.SHOTS ?? "/tmp/tokens-shots";
 fs.mkdirSync(shots, { recursive: true });
@@ -477,7 +483,7 @@ await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => {
 // accepts nothing for them (gofractally/psibase#2404): the 100.0000 wait,
 // held by genesis, their own balance is 0.0000, and they have not accepted
 // the token. The fuel is held by vserver and needs no acceptance.
-const PSI = cli?.networkToken() || 0;
+const PSI = cli.networkToken() || 0;
 /** An amount of a token with 4 decimal places as the wallet writes it, to its smallest unit and back. */
 const units4 = (text) => Number(text.replace(/[^\d]/g, ""));
 const amount4 = (units) => {
@@ -1211,9 +1217,7 @@ const ORDER_PJSON = "c0006f72646572276974656d73b501020303006e6f74659074776f206f6
 const custodian = `tkc${rand()}`;
 const pushed = (actions, service, method) => cli.pushed(actions, service, method);
 const cliAccount = (name) => cli.account(name);
-if (!cli) {
-    console.log("SKIP 3f.2-3f.6, 3s.1-3s.9 a custodian holds tokens for B, and tokens with symbols: no psibase client or no socket of the node (set PSIBASE and CHAIN_DIR)");
-} else {
+{
     const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens", method, data }]);
     // Every movement the custodian makes carries an order as `data`: the
     // canonical pjson of {"order":7,"items":[1,2,3],"note":"two of each"}
@@ -1710,7 +1714,7 @@ await step("3j.1", "the plugin's helpers: B's balances with what is needed to sh
 // account, where the custodian takes deposits from third parties (the
 // custodian of the steps above offers its locked holding so). It is how
 // one account buys another fuel.
-if (cli) {
+{
     await step("3j.2", `the plugin's deposit-for: B puts 0.25 into what ${custodian} holds for A; it leaves B's balance and is A's there; into a holding that takes no third-party deposits it is refused`, b, async (page) => {
         const heldForA = () => Number(pushed([{ sender: custodian, service: "tokens", method: "getEscrow", data: { token_id: token, address: escrow(custodian, A, LOCKED) } }], "tokens", "getEscrow")?.amount?.value ?? -1);
         const before = heldForA();

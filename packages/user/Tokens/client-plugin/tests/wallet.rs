@@ -725,6 +725,36 @@ fn an_app_withdraws_into_its_transaction_only_from_what_it_holds_for_the_user_it
     }
 }
 
+#[test]
+fn an_app_adds_the_users_acceptance_of_a_token_to_its_transaction() {
+    use psibase::ServiceWrapper;
+    let subscription = start();
+    answer(subscription, 40);
+    // Beside `deposit_into` and `withdraw_from`: the user's own `accept`,
+    // into the transaction the caller opened. Nothing is sent, nobody is asked.
+    broker::request(plugin, "shop", 41, "accept_into", psio::to_pssz(&(81u64, 1u32)));
+    let out = sent();
+    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "nothing is sent and nobody is asked: {out:?}");
+    let add = one(out, "tx_add");
+    assert_eq!(add.to, HOST);
+    broker::reply(plugin, add.request, OK, Vec::new());
+    let add = psio::from_pssz::<args::tx_add>(&add.body).unwrap();
+    assert_eq!(add.handle, 81, "into the transaction the caller opened");
+    assert_eq!(add.actions.len(), 1, "the acceptance, and nothing that moves anything");
+    assert_eq!(add.actions[0].method, "accept");
+    assert_eq!(add.actions[0].data, tokens::Wrapper::pack().accept(1).rawData.to_vec());
+    let out = sent();
+    let reply = out.iter().find(|e| e.in_reply_to == Some(41)).unwrap();
+    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
+    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "{out:?}");
+
+    // Refused before anything is added: the wallet's own view, which is no app.
+    broker::request(plugin, VIEW, 42, "accept_into", psio::to_pssz(&(82u64, 1u32)));
+    let out = sent();
+    assert!(out.iter().all(|e| e.method != "tx_add"), "{out:?}");
+    assert_eq!(out.iter().find(|e| e.in_reply_to == Some(42)).unwrap().method, ERROR);
+}
+
 // ---------------------------------------------------------------------
 // Other apps' requests that the user decides: the request table's rules.
 
