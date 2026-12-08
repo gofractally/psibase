@@ -391,8 +391,11 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
         Box::new(move |node: &HttpNode| {
             let head = node.system.shared_database.get_head();
             match build_state_checksum(&node.system, &head) {
+                // (`blockId`: the block whose state this is, the published
+                // head; the status can be at another block for a moment)
                 Ok(checksum) => format!(
-                    "{{\"serviceRoot\":\"{}\",\"nativeRoot\":\"{}\"}}",
+                    "{{\"blockId\":\"{}\",\"serviceRoot\":\"{}\",\"nativeRoot\":\"{}\"}}",
+                    head.block_id().map(psio::hex::to_hex).unwrap_or_default(),
                     psio::hex::to_hex(checksum.serviceRoot),
                     psio::hex::to_hex(checksum.nativeRoot)
                 ),
@@ -401,7 +404,18 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
             .into_bytes()
         })
     }));
+    http.extra_streams.push((
+        crate::delta_stream::STATE_DELTA_STREAM_TARGET,
+        crate::delta_stream::http_delta_stream(
+            system.shared_database.share(),
+            psinode_native::state_deltas::directory_of(&system.shared_database.directory()),
+        ),
+    ));
     http.extra_get_under.push((STATE_DELTA_TARGET, Box::new(|node: &HttpNode, rest: &[u8]| serve_state_delta(node, rest))));
+    http.extra_get.push((
+        crate::delta_stream::STATE_DELTA_STREAMS_TARGET,
+        Box::new(|_: &HttpNode| crate::delta_stream::streams_status()),
+    ));
     http.extra_get.push((SOCKETS_TARGET, {
         Box::new(move |node: &HttpNode| {
             let (sockets, websockets, clients) = node.socket_counts();
