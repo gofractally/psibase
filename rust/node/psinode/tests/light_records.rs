@@ -16,8 +16,8 @@ mod common;
 use common::{open, Harness};
 use psibase::{
     AccountNumber, BftConsensus, Block, BlockHeader, BlockInfo, CftConsensus, Checksum256, Claim,
-    Consensus, ConsensusData, DbId, JointConsensus, PendingConsensus, Producer, ProducerChangeRecord,
-    SignedBlock, StateSignature, StatusRow,
+    Consensus, ConsensusData, DbId, JointConsensus, PendingConsensus, Producer, ProducerChangeFinality,
+    ProducerChangeRecord, SignedBlock, StateSignature, StatusRow,
 };
 use psinode_native::db::Database;
 use psinode_native::fork_db::{
@@ -138,6 +138,7 @@ struct Next<'a> {
     new_consensus: Option<Consensus>,
     aux: Option<Vec<u8>>,
     signature: &'a [u8],
+    auth_code: Option<Vec<psibase::BlockHeaderCode>>,
 }
 
 fn commit(commit: u32) -> Next<'static> {
@@ -146,6 +147,7 @@ fn commit(commit: u32) -> Next<'static> {
         new_consensus: None,
         aux: None,
         signature: &[],
+        auth_code: None,
     }
 }
 
@@ -174,6 +176,16 @@ impl Script {
 
     /// Makes the next block of producer `a` and sends it to the node.
     fn block(&mut self, next: Next<'_>) -> SignedBlock {
+        let num = self.num + 1;
+        match self.try_block(next) {
+            Ok(block) => block,
+            Err(e) => panic!("block {num}: {e}"),
+        }
+    }
+
+    /// As [`Script::block`]; the error is what the node refused the block
+    /// for (the script is then at its end: the peer is disconnected).
+    fn try_block(&mut self, next: Next<'_>) -> Result<SignedBlock, String> {
         if let Some(pending) = &self.joint.next {
             if pending.blockNum <= self.previous_commit {
                 self.joint.current = self.joint.next.take().unwrap().consensus;
@@ -197,6 +209,7 @@ impl Script {
                     commitNum: next.commit,
                     consensusState: consensus_state_hash(&self.joint),
                     newConsensus: next.new_consensus,
+                    authCode: next.auth_code,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -212,18 +225,17 @@ impl Script {
                 }),
             )
             .unwrap();
-        assert!(
-            self.harness.disconnected.is_empty(),
-            "block {}: {:?}",
-            self.num,
-            self.harness.node.stats.last_peer_error
-        );
+        if !self.harness.disconnected.is_empty() {
+            return Err(format!("{:?}", self.harness.node.stats.last_peer_error));
+        }
         let id = psibase::block_id(&block.block.header);
-        assert_eq!(*self.harness.node.chain.get_head_state().block_id(), id, "block {} is not the head", self.num);
+        if *self.harness.node.chain.get_head_state().block_id() != id {
+            return Err(format!("block {} is not the head", self.num));
+        }
         self.previous = id;
         self.previous_commit = next.commit;
         self.blocks.push(block.clone());
-        block
+        Ok(block)
     }
 
     fn header(&self, num: u32) -> &BlockHeader {
@@ -464,13 +476,16 @@ fn old_confirms_are_pruned_and_the_confirm_of_a_producer_change_is_kept() {
     // The blocks are a second apart; block 24 is the newest irreversible
     // block; five seconds are kept.
     let s = bft_chain(Some(Duration::from_secs(5)), 25);
-    assert_eq!(s.keys(DbId::BlockConfirm), [6, 19, 20, 21, 22, 23, 24]);
-    // (3 and 4, and 7 to 18)
-    assert_eq!(s.harness.node.chain.confirms_pruned, 2 + 12);
+    // (3 and 7: what the `finality` parts of the two changes rest on.)
+    assert_eq!(s.keys(DbId::BlockConfirm), [3, 6, 7, 19, 20, 21, 22, 23, 24]);
+    // (4, and 8 to 18)
+    assert_eq!(s.harness.node.chain.confirms_pruned, 1 + 11);
+    assert_eq!(s.change(2).finality.unwrap().blockNum, 3);
+    assert_eq!(s.change(5).finality.unwrap().blockNum, 7);
     // The record still has its own copy, and it is the row that was kept.
     let record = s.change(5);
     assert_eq!(record.commit, 6);
-    assert_eq!(s.rows(DbId::BlockConfirm)[0].1, record.proof);
+    assert_eq!(s.rows(DbId::BlockConfirm)[1].1, record.proof);
     assert_eq!(s.keys(DbId::ProducerChange), [2, 5]);
     assert_eq!(s.keys(DbId::FirstBlock), [2]);
 
@@ -485,8 +500,11 @@ fn old_confirms_are_pruned_and_the_confirm_of_a_producer_change_is_kept() {
 /// block log (the header alone, the signature, and the confirm it holds
 /// for the block).
 fn headers_for_a_new_node(source: &Script) -> Vec<SignedBlock> {
-    [2u32, 5, 6, 7]
-        .iter()
+    headers_of(source, &[2, 5, 6, 7])
+}
+
+fn headers_of(source: &Script, nums: &[u32]) -> Vec<SignedBlock> {
+    nums.iter()
         .map(|num| {
             let stored = source.harness.node.chain.get_block_by_num(*num).unwrap().unwrap();
             SignedBlock {
@@ -594,8 +612,22 @@ fn a_node_that_joins_from_a_snapshot_has_the_first_block_and_the_producer_change
     // was sent block 7, recorded the confirm block 7 carried, of block 6.
     let changes = chain.light_records(DbId::ProducerChange).unwrap();
     assert_eq!(changes.iter().map(|(num, _)| *num).collect::<Vec<_>>(), [2, 5]);
-    assert_eq!(changes[0], source.rows(DbId::ProducerChange)[0]);
+    // (Without the `finality` part: the headers that come with a snapshot
+    // end at the change.)
+    let without_finality = |rows: Vec<(u32, Vec<u8>)>| -> Vec<(u32, Vec<u8>)> {
+        rows.into_iter()
+            .map(|(num, bytes)| {
+                let mut record: ProducerChangeRecord = psio::from_pssz(&bytes).unwrap();
+                record.finality = None;
+                (num, psio::to_pssz(&record))
+            })
+            .collect()
+    };
+    let source_changes = without_finality(source.rows(DbId::ProducerChange));
+    assert_ne!(source_changes, source.rows(DbId::ProducerChange));
+    assert_eq!(changes[0], source_changes[0]);
     let record: ProducerChangeRecord = psio::from_pssz(&changes[1].1).unwrap();
+    assert_eq!(record.finality, None);
     check_producer_change_shape(&record).unwrap();
     let theirs = source.change(5);
     assert_eq!((record.start, record.commit, record.end), (5, 7, 7));
@@ -613,14 +645,14 @@ fn a_node_that_joins_from_a_snapshot_has_the_first_block_and_the_producer_change
     as_sent[3].auxConsensusData = source.blocks[7 - 2].auxConsensusData.clone();
     let (_dir, chain, result) = join(&source, &as_sent, 10);
     result.unwrap();
-    assert_eq!(chain.light_records(DbId::ProducerChange).unwrap(), source.rows(DbId::ProducerChange));
+    assert_eq!(chain.light_records(DbId::ProducerChange).unwrap(), source_changes);
     assert_eq!(chain.light_records(DbId::BlockConfirm).unwrap(), [(6, theirs.proof.clone())]);
 
     // After a restart the records are there.
     drop(chain);
     let (system_context, _shared) = open(_dir.path(), OpenMode::ReadWrite);
     let chain = ForkDb::new(system_context).unwrap();
-    assert_eq!(chain.light_records(DbId::ProducerChange).unwrap(), source.rows(DbId::ProducerChange));
+    assert_eq!(chain.light_records(DbId::ProducerChange).unwrap(), source_changes);
     assert_eq!(chain.light_records(DbId::FirstBlock).unwrap(), source.rows(DbId::FirstBlock));
 }
 
@@ -675,6 +707,363 @@ fn a_changed_header_or_confirm_is_refused_and_nothing_is_recorded() {
     let (_dir, chain, result) = join(&source, &[], 10);
     assert!(result.is_err());
     nothing_recorded(&chain);
+}
+
+/// The `finality` part of a producer change record: the first confirm the
+/// node holds of a block at or after the end of the change.
+#[test]
+fn the_first_confirm_at_or_after_the_end_is_added_to_the_record() {
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    // The end block itself (7) is confirmed, by both sets: block 8 carried
+    // the confirm. No headers are needed.
+    let s = bft_chain(None, 12);
+    let record = s.change(5);
+    assert_eq!(
+        record.finality,
+        Some(ProducerChangeFinality {
+            blockNum: 7,
+            headers: Vec::new(),
+            confirm: confirm(7, &old, Some(&new)),
+        })
+    );
+    assert_eq!(s.harness.node.chain.producer_change_finalities_recorded, 2);
+    // The chain's first change, out of the set with no producers, ends at
+    // block 2, which nobody confirms: the first confirm is of block 3, by
+    // the new set alone, and the header of block 3 leads to it.
+    let first = s.change(2);
+    assert_eq!(
+        first.finality,
+        Some(ProducerChangeFinality {
+            blockNum: 3,
+            headers: vec![light_header_bytes(s.header(3))],
+            confirm: confirm(3, &old, None),
+        })
+    );
+    // A later confirm changes nothing: the part is written once.
+    assert_eq!(s.keys(DbId::ProducerChange), [2, 5]);
+
+    // The end block is never confirmed itself: block 8 carries nothing
+    // and block 9 carries the confirm of block 8, by the new set alone.
+    let mut s = bft_chain_to_the_end(Some(Duration::from_secs(5)));
+    assert_eq!(s.chain().commit_index(), 6);
+    assert!(s.harness.node.chain.light_record(DbId::ProducerChange, 5).unwrap().is_none());
+    s.block(commit(6));
+    assert_eq!(s.chain().commit_index(), 6);
+    s.block(Next {
+        aux: Some(confirm(8, &new, None)),
+        ..commit(8)
+    });
+    assert_eq!(s.chain().commit_index(), 8);
+    let record = s.change(5);
+    assert_eq!((record.start, record.commit, record.end), (5, 6, 7));
+    let finality = record.finality.clone().unwrap();
+    assert_eq!(finality.blockNum, 8);
+    assert_eq!(finality.headers, [light_header_bytes(s.header(8))]);
+    assert_eq!(finality.confirm, confirm(8, &new, None));
+    // The header leads from the end block to the confirmed block.
+    let end = read_light_header(&record.endHeader).unwrap();
+    let confirmed = read_light_header(&finality.headers[0]).unwrap();
+    assert_eq!(confirmed.header.previous, end.blockId);
+    assert_eq!(confirmed.blockId, psibase::block_id(s.header(8)));
+    // The confirm is kept when the others of its age go.
+    for num in 10..=25 {
+        s.block(Next {
+            aux: Some(confirm(num - 1, &new, None)),
+            ..commit(num - 1)
+        });
+    }
+    assert_eq!(s.keys(DbId::BlockConfirm), [3, 6, 8, 19, 20, 21, 22, 23, 24]);
+    assert_eq!(s.change(5), record);
+    s.no_errors();
+
+}
+
+/// The chain of [`bft_chain`] up to block 7, the end of the change.
+fn bft_chain_to_the_end(retention: Option<Duration>) -> Script {
+    let mut s = Script::new();
+    s.chain().set_confirm_retention(retention);
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    s.block(Next {
+        new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
+        ..commit(2)
+    });
+    s.block(commit(2));
+    s.block(Next {
+        aux: Some(confirm(3, &old, None)),
+        ..commit(3)
+    });
+    s.block(Next {
+        aux: Some(confirm(4, &old, None)),
+        new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
+        ..commit(4)
+    });
+    s.block(commit(4));
+    s.block(Next {
+        aux: Some(confirm(6, &old, Some(&new))),
+        ..commit(5)
+    });
+    s
+}
+
+/// A confirm that does not hold a quorum does not become the `finality`
+/// part, and a part that is not what it says is refused by the check a
+/// reader can make.
+#[test]
+fn a_confirm_without_a_quorum_is_not_the_finality_of_a_change() {
+    let new = ["a", "b", "e"];
+    let mut s = bft_chain_to_the_end(None);
+    s.block(commit(6));
+    s.block(commit(6));
+    assert_eq!(s.chain().commit_index(), 6);
+    // What the node holds for block 8 is not a quorum's. (The consensus
+    // code stores only what it has verified; this is put there.)
+    let id8 = psibase::block_id(s.header(8));
+    s.chain().set_block_data(&id8, confirm(8, &["a", "b"], None)).unwrap();
+    // Block 10 carries the confirm of block 9: 7, 8 and 9 are irreversible.
+    s.block(Next {
+        aux: Some(confirm(9, &new, None)),
+        ..commit(9)
+    });
+    assert_eq!(s.chain().commit_index(), 9);
+    let chain = &s.harness.node.chain;
+    assert_eq!(chain.light_record_errors, 1);
+    assert!(
+        chain.last_light_record_error.as_deref().unwrap().contains("Not enough confirmations"),
+        "{:?}",
+        chain.last_light_record_error
+    );
+    // The record got the next confirm that passed: of block 9.
+    let record = s.change(5);
+    let finality = record.finality.clone().unwrap();
+    assert_eq!(finality.blockNum, 9);
+    assert_eq!(finality.headers, [light_header_bytes(s.header(8)), light_header_bytes(s.header(9))]);
+    assert_eq!(finality.confirm, confirm(9, &new, None));
+
+    // The check of the node on a confirm, as it is run before the part
+    // is written.
+    let state = chain.get_state(&psibase::block_id(s.header(9))).cloned().unwrap();
+    let verify = |bytes: Vec<u8>| psinode::snapshot::verify_block_confirm(chain, &state, &bytes).map_err(|e| e.to_string());
+    verify(confirm(9, &new, None)).unwrap();
+    assert!(verify(confirm(9, &["a", "b"], None)).unwrap_err().contains("Not enough confirmations"));
+    assert!(verify(confirm(9, &["a", "b", "x"], None)).unwrap_err().contains("Not a valid producer"));
+    assert!(verify(confirm(8, &new, None)).unwrap_err().contains("another block"));
+    assert!(verify(confirm(9, &new, Some(&new))).unwrap_err().contains("Unexpected nextCommits"));
+
+    // What a reader checks without knowing any producer.
+    let refused = |change: &dyn Fn(&mut ProducerChangeFinality), why: &str| {
+        let mut changed = record.clone();
+        change(changed.finality.as_mut().unwrap());
+        let error = check_producer_change_shape(&changed).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    };
+    refused(&|f| f.headers.swap(0, 1), "not a chain from its end");
+    refused(&|f| { f.headers.remove(0); }, "does not hold the headers");
+    refused(&|f| f.blockNum = 8, "does not hold the headers");
+    refused(&|f| f.confirm = confirm(8, &new, None), "is not of its block");
+    refused(
+        &|f| {
+            let mut header = read_light_header(&f.headers[0]).unwrap().header;
+            header.time = psibase::BlockTime::from_ticks(1);
+            f.headers[0] = light_header_bytes(&header);
+        },
+        "not a chain from its end",
+    );
+    refused(&|f| f.blockNum = 6, "does not hold the headers");
+}
+
+// ---- A pending change of the producers that is replaced ----
+//
+// While a change is pending, a change of a verify service's code or of the
+// proof wasm configuration announces the consensus again, with the new
+// services, and starts the joint period again at that block
+// (`block_context.rs`, `update_auth_services`). The two tests below show
+// what the node does with such a chain today. They fix nothing.
+
+fn with_wasm_config(mut consensus: Consensus, memories: u32) -> Consensus {
+    consensus.wasmConfig.numExecutionMemories = memories;
+    consensus
+}
+
+fn verify_service(name: &str, code: &[u8]) -> (psibase::BlockHeaderAuthAccount, psibase::BlockHeaderCode) {
+    (
+        psibase::BlockHeaderAuthAccount {
+            codeNum: account(name),
+            codeHash: psibase::sha256(code),
+            vmType: 0,
+            vmVersion: 0,
+        },
+        psibase::BlockHeaderCode {
+            vmType: 0,
+            vmVersion: 0,
+            code: code.to_vec(),
+        },
+    )
+}
+
+/// The BFT chain of the other tests with the change announced twice: by
+/// block 5, and again by block 6 with another proof wasm configuration.
+/// The joint period is measured from block 6: block 8 is the first whose
+/// commitNum reaches 6.
+fn replaced_chain() -> Script {
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    let mut s = Script::new();
+    s.chain().set_confirm_retention(None);
+    s.block(Next {
+        new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
+        ..commit(2)
+    });
+    s.block(commit(2));
+    s.block(Next {
+        aux: Some(confirm(3, &old, None)),
+        ..commit(3)
+    });
+    s.block(Next {
+        aux: Some(confirm(4, &old, None)),
+        new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
+        ..commit(4)
+    });
+    // The same producers again, announced by block 6. (The header carries
+    // `authCode`, with no code: none is new.)
+    s.block(Next {
+        aux: Some(confirm(5, &old, Some(&new))),
+        new_consensus: Some(with_wasm_config(consensus(true, &["a", "b", "c", "e"]), 7)),
+        auth_code: Some(Vec::new()),
+        ..commit(5)
+    });
+    // Block 7 commits 5, the first announcement: with one announcement it
+    // would end the change. It does not: the second is at 6.
+    s.block(Next {
+        aux: Some(confirm(6, &old, Some(&new))),
+        ..commit(5)
+    });
+    s.block(Next {
+        aux: Some(confirm(7, &old, Some(&new))),
+        ..commit(6)
+    });
+    s.block(Next {
+        aux: Some(confirm(8, &old, Some(&new))),
+        ..commit(8)
+    });
+    for num in 10..=12 {
+        s.block(Next {
+            aux: Some(confirm(num - 1, &new, None)),
+            ..commit(num - 1)
+        });
+    }
+    s
+}
+
+/// Hazard 1: the light validator refuses a second `newConsensus` while a
+/// change is pending ("Already in joint consensus"). Outcome:
+///
+/// * a node that follows the chain block by block accepts the replaced
+///   change, and records it from the second announcement;
+/// * a node that joins from a snapshot is refused if it is sent both
+///   announcements, and joins if it is sent the second one alone, which is
+///   what a sender sends for a change that has ended (the consensus change
+///   row has the second announcement as its start, `block_context.rs`
+///   `write_revision`; the scripted chain has no such row, so the list of
+///   headers is put together here by that rule).
+#[test]
+fn a_replaced_change_and_the_light_validator() {
+    let source = replaced_chain();
+    source.no_errors();
+    assert_eq!(source.harness.node.chain.commit_index(), 11);
+    // The record: from the second announcement, 6, to block 8.
+    assert_eq!(source.keys(DbId::ProducerChange), [2, 6]);
+    let record = source.change(6);
+    assert_eq!((record.start, record.commit, record.end), (6, 7, 8));
+    assert_eq!(
+        read_light_header(&record.startHeader).unwrap().header.newConsensus,
+        Some(with_wasm_config(consensus(true, &["a", "b", "c", "e"]), 7))
+    );
+    // Block 8 is still under both sets, block 9 under the new one.
+    assert_eq!(source.header(8).consensusState, source.header(6).consensusState);
+    assert_ne!(source.header(9).consensusState, source.header(8).consensusState);
+    assert_ne!(source.header(6).consensusState, source.header(5).consensusState);
+
+    // Both announcements: refused at the second.
+    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 5, 6, 7, 8]), 10);
+    let error = result.expect_err("both announcements");
+    assert!(error.contains("Already in joint consensus"), "{error}");
+    nothing_recorded(&chain);
+    // Every header from the first announcement on: the same.
+    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 5, 6]), 10);
+    let error = result.expect_err("both announcements");
+    assert!(error.contains("Already in joint consensus"), "{error}");
+    nothing_recorded(&chain);
+
+    // The second announcement alone, the block its end commits and its
+    // end: accepted, and the record is the source's (without the
+    // `finality` part).
+    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 6, 7, 8]), 10);
+    result.unwrap();
+    let changes = chain.light_records(DbId::ProducerChange).unwrap();
+    assert_eq!(changes.iter().map(|(num, _)| *num).collect::<Vec<_>>(), [2, 6]);
+    let joined: ProducerChangeRecord = psio::from_pssz(&changes[1].1).unwrap();
+    assert_eq!((joined.start, joined.end), (6, 8));
+    assert_eq!(joined.startHeader, record.startHeader);
+    assert_eq!(joined.endHeader, record.endHeader);
+}
+
+/// Hazard 2: `BlockHeaderState::next` works out the verify services after
+/// a second announcement from the services of the *current* producers,
+/// while the producer that made the block listed in `authCode` only the
+/// code that is new against the *pending* consensus
+/// (`update_auth_services`: `current_auth_services` is the pending
+/// consensus's). Outcome: when the first announcement brought in a verify
+/// service, the header of the second one, as a producer makes it, is
+/// refused ("Missing required code") by a node that follows the chain.
+#[test]
+fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
+    let (x, x_code) = verify_service("verify-x", b"code of x");
+    let (y, y_code) = verify_service("verify-y", b"code of y");
+    let with_services = |services: &[&psibase::BlockHeaderAuthAccount]| {
+        let mut consensus = consensus(false, &["a", "b", "c"]);
+        consensus.services = services.iter().map(|s| (*s).clone()).collect();
+        consensus.services.sort_by_key(|s| s.codeNum);
+        consensus
+    };
+    // A CFT chain of one producer; block 4 announces {a, b, c} with the
+    // verify service x and carries its code. `second`: what block 5 then
+    // announces and carries. Block 5 commits 3: the change is pending.
+    let run = |second: Consensus, code: Vec<psibase::BlockHeaderCode>| -> Result<(), String> {
+        let mut s = Script::new();
+        s.block(Next {
+            new_consensus: Some(consensus(false, &["a"])),
+            ..commit(2)
+        });
+        s.block(commit(2));
+        s.block(Next {
+            new_consensus: Some(with_services(&[&x])),
+            auth_code: Some(vec![x_code.clone()]),
+            ..commit(3)
+        });
+        s.try_block(Next {
+            new_consensus: Some(second),
+            auth_code: Some(code),
+            ..commit(3)
+        })
+        .map(|_| ())
+    };
+
+    // As a producer makes it: y is new against the pending consensus, so
+    // the header carries the code of y alone.
+    let error = run(with_services(&[&x, &y]), vec![y_code.clone()]).expect_err("the code of y alone");
+    assert!(error.contains("Missing required code"), "{error}");
+    // The same for a change of the proof wasm configuration alone: no
+    // code is new against the pending consensus.
+    let error = run(with_wasm_config(with_services(&[&x]), 7), Vec::new()).expect_err("no code");
+    assert!(error.contains("Missing required code"), "{error}");
+    // What the check wants is the code of every service that the current
+    // producers do not have: a header no producer makes.
+    run(with_services(&[&x, &y]), vec![x_code.clone(), y_code.clone()]).unwrap();
+    // A second announcement that drops x again passes: nothing is new
+    // against the current producers.
+    run(with_wasm_config(with_services(&[]), 7), Vec::new()).unwrap();
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -781,6 +1170,7 @@ fn the_worked_examples_of_the_write_up() {
         endHeader: vec![0x07; 1],
         proofKind: ProducerChangeRecord::BLOCK_CONFIRM,
         proof: vec![0xcc; 4],
+        finality: None,
     };
     assert_eq!(
         hex(&psio::to_pssz(&record)),
@@ -791,6 +1181,31 @@ fn the_worked_examples_of_the_write_up() {
         )
     );
     assert_eq!(psio::from_pssz::<ProducerChangeRecord>(&psio::to_pssz(&record)).unwrap(), record);
+    // The same record with the optional `finality` part.
+    let with_finality = ProducerChangeRecord {
+        finality: Some(ProducerChangeFinality {
+            blockNum: 9,
+            headers: vec![vec![0x08; 2], vec![0x09; 1]],
+            confirm: vec![0xdd; 3],
+        }),
+        ..record.clone()
+    };
+    // The fixed part is four bytes longer (the offset of the new part),
+    // so the four offsets before it are each four more than without it.
+    assert_eq!(
+        hex(&psio::to_pssz(&with_finality)),
+        concat!(
+            "21000000", "05000000", "06000000", "07000000",
+            "21000000", "24000000", "26000000", "01", "27000000", "2b000000",
+            "050505", "0606", "07", "cccccccc",
+            // ProducerChangeFinality
+            "0c000000", "09000000", "0c000000", "17000000",
+            // headers: two offsets from the start of the list, the bytes
+            "08000000", "0a000000", "0808", "09",
+            "dddddd",
+        )
+    );
+    assert_eq!(psio::from_pssz::<ProducerChangeRecord>(&psio::to_pssz(&with_finality)).unwrap(), with_finality);
     // What a commit is a signature of: the type byte 39, then the message.
     let signed = psinode_net::commit_signed_bytes(&psibase::block_id(&header), account("a"), &Claim::default());
     assert_eq!(signed[0], 0x27);

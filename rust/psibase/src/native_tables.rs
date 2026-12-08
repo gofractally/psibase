@@ -445,6 +445,7 @@ impl ConsensusChangeRow {
 ///   set is BFT; `proof` is the `BlockConfirm` of block `commit`, with
 ///   `commits` by a quorum of the outgoing set and `nextCommits` by a
 ///   quorum of the new set.
+/// * `finality`: optional, may be absent. See [`ProducerChangeFinality`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct ProducerChangeRecord {
     pub start: BlockNum,
@@ -455,6 +456,30 @@ pub struct ProducerChangeRecord {
     pub endHeader: Vec<u8>,
     pub proofKind: u8,
     pub proof: Vec<u8>,
+    pub finality: Option<ProducerChangeFinality>,
+}
+
+/// The optional last part of a [`ProducerChangeRecord`]: what shows that
+/// the `end` block of the change, or a block after it, is irreversible.
+/// Added to the record when the node first holds a `BlockConfirm` of a
+/// block at or after `end`; absent until then, and for good on a node that
+/// never holds one (the new set is CFT; the node joined from a snapshot).
+///
+/// * `blockNum`: the block the confirm is of, `end` or later.
+/// * `headers`: the headers of the blocks `end + 1 ..= blockNum`, in
+///   order, each as the record's other headers (without `authCode`): each
+///   names the id of the one before it as `previous`, the first the id of
+///   `endHeader`. Empty when `blockNum` is `end`.
+/// * `confirm`: the `BlockConfirm` of block `blockNum`. Of `end` itself:
+///   `commits` by a quorum of the outgoing set and `nextCommits` by a
+///   quorum of the new set. Of a later block: `commits` by a quorum of the
+///   new set alone (with `nextCommits` by a quorum of the set a further
+///   change announced in `headers`, if there is one).
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct ProducerChangeFinality {
+    pub blockNum: BlockNum,
+    pub headers: Vec<Vec<u8>>,
+    pub confirm: Vec<u8>,
 }
 
 impl ProducerChangeRecord {

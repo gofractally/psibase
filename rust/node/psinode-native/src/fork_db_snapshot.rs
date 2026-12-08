@@ -488,6 +488,8 @@ impl ForkDb {
             endHeader: header_of(end.header.blockNum)?,
             proofKind: proof_kind,
             proof,
+            // (The headers a snapshot comes with end at the change.)
+            finality: None,
         };
         check_producer_change_shape(&record)?;
         if record.proofKind == psibase::ProducerChangeRecord::BLOCK_CONFIRM {
