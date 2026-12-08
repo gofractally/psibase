@@ -298,6 +298,12 @@ namespace psibase::http
           [self = std::move(self)]
           {
              self->_stopping = true;
+             // (the connection closes when that answer has been written)
+             if (auto end = std::move(self->end_held_request))
+             {
+                self->end_held_request = nullptr;
+                end();
+             }
              self->close_if_idle();
           });
    }

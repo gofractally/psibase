@@ -1942,9 +1942,9 @@ namespace psibase::net
       void async_shutdown(bool clean = true)
       {
          // A leader that is told to stop ends at a block and not in the
-         // middle of one: a transaction that was answered "applied" was
-         // executed in the open block, and the queue it came from does not
-         // outlive the process. An open block that
+         // middle of one: the transactions of the open block came from a
+         // queue that does not outlive the process, and their callers wait
+         // for the block (gofractally/psibase#2419). An open block that
          // holds transactions is finished now, before its time is up, and
          // goes to the peers the ordinary way; an empty one is abandoned.
          // (The block that start_leader opens after it is empty and is

@@ -1393,6 +1393,7 @@ namespace psibase
                   return false;
                }
                systemContext->sharedDatabase.setHead(*writer, nextState->revision);
+               releaseHeldSends(nextState);
                publishHealthHead(nextState);
                publishUiEvents(nextState);
                prev = nextState;
@@ -1435,6 +1436,29 @@ namespace psibase
             else
                hub->headChanged(state->blockNum(), state->blockId());
          }
+      }
+      // `state` was just published as the head. What services sent from
+      // the block callback of a block on its chain was kept until now
+      // (Sockets::holdForBlock) and is sent; what was kept for another
+      // block at or below it is lost (gofractally/psibase#2419).
+      void releaseHeldSends(const BlockHeaderState* state)
+      {
+         releaseHeldSends(state->blockNum(), state->blockId());
+      }
+      void releaseHeldSends(BlockNum headNum, const Checksum256& headId)
+      {
+         auto& sockets = systemContext->sockets;
+         if (!sockets || !sockets->blockHoldSize())
+            return;
+         sockets->releaseBlockHold(*writer, headNum,
+                                   [&](BlockNum num)
+                                   {
+                                      if (num == headNum)
+                                         return headId;
+                                      auto iter = byBlocknumIndex.find(num);
+                                      return iter == byBlocknumIndex.end() ? Checksum256{}
+                                                                           : iter->second;
+                                   });
       }
       // The head is `head`, however it got there
       void uiEventsHeadIs()
@@ -1617,6 +1641,7 @@ namespace psibase
          }
          systemContext->sharedDatabase.setHead(*writer, revision);
          head = &pos->second;
+         releaseHeldSends(head);
          uiEventsHeadIs();
          // Do not call commit(). It tries to step forward over blocks that
          // we don't have.
@@ -2668,6 +2693,7 @@ namespace psibase
             auto [revision, id] =
                 blockContext->writeRevision(prover, *claim, head->getNextAuthRevision());
             systemContext->sharedDatabase.setHead(*writer, revision);
+            releaseHeldSends(blockContext->current.header.blockNum, id);
             assert(head->blockId() == blockContext->current.header.previous);
             if (auto events = blockContext->takeUiEvents(id))
             {
