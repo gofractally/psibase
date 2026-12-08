@@ -221,6 +221,11 @@ fn a_block_starts_without_a_merkle_service_that_asked(chain: psibase::Chain) -> 
         0x07, 0x12, 0x02, 0x05, b's', b't', b'a', b'r', b't', 0x00, 0x00, 0x06, b'c', b'a', b'l', b'l', b'e', b'd', 0x00, 0x01, // exports
         0x0a, 0x08, 0x02, 0x02, 0x00, 0x0b, 0x03, 0x00, 0x00, 0x0b, // bodies
     ];
+    chain.new_account(ALICE)?;
+    // The chain of this test has the merkle service installed, and it
+    // asked. It asks to be called no more: the state of a chain whose
+    // merkle service never asked.
+    psibase::services::events::Wrapper::push_from(&chain, Wrapper::SERVICE).callAtBlockStart(false).get()?;
     chain.deploy_service(Wrapper::SERVICE, &fails)?;
     // It does fail when called.
     assert!(Wrapper::push_from(&chain, ALICE).emit(0, vec![], vec![], 1).get().is_err());
