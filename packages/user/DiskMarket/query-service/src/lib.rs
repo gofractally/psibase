@@ -217,7 +217,9 @@ mod service {
         /// Fees the pool kept in the last 30 days: `feesEarned` less what
         /// it stood at in the newest stored `marked` event that is 30
         /// days old or older (all of it while the market is younger).
+        #[graphql(name = "fees30d")]
         fees_30d: String,
+        #[graphql(name = "fees30dUnits")]
         fees_30d_units: String,
         /// Settlement payments holders have not collected.
         owed: String,
@@ -803,8 +805,8 @@ mod service {
                         time: n("time") as u32,
                         block: n("block") as u32,
                         period: n("period") as u32,
-                        index: s.tokens(n("index")),
-                        index_units: n("index").to_string(),
+                        index: s.tokens(n("disk_index")),
+                        index_units: n("disk_index").to_string(),
                         cap: s.tokens(k),
                         cap_units: k.to_string(),
                         long_price: s.tokens(price),
@@ -814,7 +816,7 @@ mod service {
                         pool_tokens_units: m.pool_tokens.to_string(),
                         pool_long_units: m.pool_long.to_string(),
                         pool_short_units: m.pool_short.to_string(),
-                        pool_value_units: m.value(k, n("index")).to_string(),
+                        pool_value_units: m.value(k, n("disk_index")).to_string(),
                         pairs_units: m.pairs.to_string(),
                         shares: m.shares.to_string(),
                         fees_units: n("fees").to_string(),

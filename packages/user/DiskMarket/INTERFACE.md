@@ -198,11 +198,11 @@ through `history`, by the account.
 `short` and `shares` are the account's after it; `period` is the period it
 happened in (for 11 and 12: the period that was settled).
 
-`marked(block: u32, time: u32, period: u32, index: u64, k: u64, price: u64, pairs: u64, pool_tokens: u64, pool_long: u64, pool_short: u64, shares: u64, fees: u64)`:
+`marked(block: u32, time: u32, period: u32, disk_index: u64, k: u64, price: u64, pairs: u64, pool_tokens: u64, pool_long: u64, pool_short: u64, shares: u64, fees: u64)`:
 the market after every action that changed the pool, and after a settlement.
 The chart's series.
 
-`settled(period: u32, block: u32, time: u32, index: u64, k: u64, k_next: u64, pairs_before: u64, pairs_after: u64, paid: u64, pool_tokens: u64, pool_long: u64, pool_short: u64)`:
+`settled(period: u32, block: u32, time: u32, disk_index: u64, k: u64, k_next: u64, pairs_before: u64, pairs_after: u64, paid: u64, pool_tokens: u64, pool_long: u64, pool_short: u64)`:
 a period ended. `paid` is what holders other than the pool are owed in tokens.
 
 ## Queries (GraphQL, `diskmarket`)

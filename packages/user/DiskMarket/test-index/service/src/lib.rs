@@ -28,7 +28,8 @@ pub mod service {
     use psibase::*;
 
     fn row() -> Set {
-        SetTable::new().get_index_pk().get(&()).unwrap_or_default()
+        // (Read only: the market's queries ask this too.)
+        SetTable::read().get_index_pk().get(&()).unwrap_or_default()
     }
 
     /// The billing token and the fee receiver.

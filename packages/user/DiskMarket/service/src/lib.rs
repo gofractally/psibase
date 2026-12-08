@@ -8,7 +8,7 @@ pub mod chain;
 #[cfg(test)]
 mod manipulation_tests;
 #[cfg(test)]
-mod tests;
+mod market_tests;
 
 use psibase::services::tokens::{Address, BENEFICIARY_WITHDRAWS, KEEP_ZERO, KIND_FIRST_FREE, TRUSTEE_WITHDRAWS};
 use psibase::AccountNumber;
@@ -301,17 +301,17 @@ pub mod service {
 
     #[action]
     fn get_params() -> Params {
-        ParamsTable::new().get_index_pk().get(&()).unwrap_or_default()
+        ParamsTable::read().get_index_pk().get(&()).unwrap_or_default()
     }
 
     #[action]
     fn get_period() -> Period {
-        PeriodTable::new().get_index_pk().get(&()).unwrap_or_default()
+        PeriodTable::read().get_index_pk().get(&()).unwrap_or_default()
     }
 
     #[action]
     fn get_market() -> Market {
-        MarketTable::new().get_index_pk().get(&()).unwrap_or_default()
+        MarketTable::read().get_index_pk().get(&()).unwrap_or_default()
     }
 
     /// An account's holdings, as stored: for the account and for this
@@ -322,7 +322,7 @@ pub mod service {
         if sender != account && sender != get_service() {
             abort_message("an account's holdings are told to that account");
         }
-        PositionTable::new().get_index_pk().get(&account).unwrap_or(Position { account, ..Position::default() })
+        PositionTable::read().get_index_pk().get(&account).unwrap_or(Position { account, ..Position::default() })
     }
 
     /// A change to an account's holdings. `kind`: `disk_market_core::cost::kind`.
@@ -330,10 +330,12 @@ pub mod service {
     pub fn moved(account: AccountNumber, kind: u8, units: u64, tokens: u64, fee: u64, price: u64, long: u64, short: u64, shares: u64, period: u32, block: u32, time: u32) {}
 
     /// The market after an action that changed the pool, and after a settlement.
+    /// (`disk_index`, not `index`: a stored event's fields are the columns
+    /// of a table, and `index` is a word of SQL.)
     #[event(history)]
-    pub fn marked(block: u32, time: u32, period: u32, index: u64, k: u64, price: u64, pairs: u64, pool_tokens: u64, pool_long: u64, pool_short: u64, shares: u64, fees: u64) {}
+    pub fn marked(block: u32, time: u32, period: u32, disk_index: u64, k: u64, price: u64, pairs: u64, pool_tokens: u64, pool_long: u64, pool_short: u64, shares: u64, fees: u64) {}
 
     /// A period ended.
     #[event(history)]
-    pub fn settled(period: u32, block: u32, time: u32, index: u64, k: u64, k_next: u64, pairs_before: u64, pairs_after: u64, paid: u64, pool_tokens: u64, pool_long: u64, pool_short: u64) {}
+    pub fn settled(period: u32, block: u32, time: u32, disk_index: u64, k: u64, k_next: u64, pairs_before: u64, pairs_after: u64, paid: u64, pool_tokens: u64, pool_long: u64, pool_short: u64) {}
 }

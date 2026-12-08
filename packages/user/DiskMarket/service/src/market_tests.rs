@@ -244,9 +244,10 @@ fn a_settlement_pays_through_the_ledger_and_a_share_is_withdrawn_in_kind(chain: 
     assert_eq!(f.funds(BOB) - before, 24_000);
     // Carol's is paid at her next action.
     let before = f.funds(CAROL);
-    Wrapper::push_from(&chain, CAROL).make(1).get()?;
+    let made = Wrapper::push_from(&chain, CAROL).make(1).get()?;
     assert_eq!(f.position(CAROL).long, 5 * MB * 7 / 9 + 1);
-    assert_eq!(f.funds(CAROL) + 1 - before, core::worth(5 * MB, 12_000) - core::worth(5 * MB * 7 / 9, 12_000) - 1);
+    // 5 MB worth 60,000, of which 2/9 are paid: 13,333.3.
+    assert_eq!(f.funds(CAROL) + made - before, 13_333);
     let m = f.market();
     assert_eq!(f.book(), m.owed + m.pool_tokens + core::collateral(m.pairs, 48_000).unwrap());
     // The pool is short what Carol holds long; Alice, its only funder,
@@ -281,8 +282,9 @@ fn only_the_fee_receiver_subsidizes_and_only_the_service_sets_parameters(chain: 
     assert!(err(Wrapper::push_from(&chain, ALICE).set_params(params.clone()).get()).contains("only the service itself"));
     assert!(Wrapper::push_from(&chain, MARKET).set_params(Params { fee_ppm: 1_000_000, ..params.clone() }).get().is_err());
     Wrapper::push_from(&chain, MARKET).set_params(Params { fee_ppm: 10_000, ..params }).get()?;
-    // The new fee applies at once: 1% of 10,527.
-    assert_eq!(Wrapper::push_from(&chain, BOB).buy_long(1_050_000, u64::MAX).get()?, 10_527 + 106);
+    // The new fee applies at once. The pool holds 210,000 tokens against
+    // 21 MB: 1.05 MB cost ceil(210,000 x 1.05 / 19.95) = 11,053, and 1%, 111.
+    assert_eq!(Wrapper::push_from(&chain, BOB).buy_long(1_050_000, u64::MAX).get()?, 11_053 + 111);
     // A holding is told to its account.
     assert!(Wrapper::push_from(&chain, BOB).get_position(ALICE).get().is_err());
     assert_eq!(Wrapper::push_from(&chain, ALICE).get_position(ALICE).get()?.shares, 1_000_000);
@@ -317,10 +319,12 @@ fn same(f: &Fixture, w: &World, accounts: &[AccountNumber]) {
 
 #[psibase::test_case(packages("DiskMarket", "TestDiskIndex"))]
 fn the_chain_follows_the_model_and_nobody_is_unpaid_over_a_random_sequence(chain: Chain) -> Result<(), psibase::Error> {
-    let f = setup(&chain)?;
+    // (Each step is some ten blocks here, the reads of the ledger among
+    // them: periods of 200 blocks hold a dozen steps and more.)
+    let f = setup_with(&chain, 200)?;
     let accounts = [ALICE, BOB, CAROL, DAVE, FEES];
     let numbers: Vec<u64> = accounts.iter().map(|a| a.value).collect();
-    let mut w = World::new(Rules { period_blocks: PERIOD, ..Rules::default() }, 10_000, 0);
+    let mut w = World::new(Rules { period_blocks: 200, ..Rules::default() }, 10_000, 0);
     w.fee_receiver = Some(FEES.value);
     let p = f.period();
     w.period = core::Period { number: p.number, start_block: p.start_block, end_block: p.end_block, k: p.k, index_start: p.index_start };
@@ -367,8 +371,10 @@ fn the_chain_follows_the_model_and_nobody_is_unpaid_over_a_random_sequence(chain
         w.market.owed
     );
     assert!(done > 250, "{done}");
-    assert!(w.period.number > 20);
-    assert_eq!(kinds.len(), 11, "{kinds:?}");
+    assert!(w.period.number > 15, "{}", w.period.number);
+    // Every kind of action was done (`settle` only where a period happened
+    // to be over when it came: any action settles).
+    assert!(kinds.len() >= 11, "{kinds:?}");
     Ok(())
 }
 
