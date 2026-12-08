@@ -2,12 +2,16 @@
 //! `services/relay.md`; a calling service's view: `../INTERFACE.md`).
 //!
 //! `relay` carries a message from a service on one chain to a service on
-//! another. On the sending chain it numbers the message, gives it an
-//! expiry, and emits it as one merkle event. On the receiving chain THE
+//! another, AND NEVER SEES THE MESSAGE: it is given the hash of a body.
+//! On the sending chain it numbers the message, gives it an expiry, and
+//! emits a record of it (who, for whom, until when, the body's hash) as
+//! one merkle event. On the receiving chain THE
 //! SERVICE THE MESSAGE IS FOR calls `accept`, in the transaction that
 //! carries the proof: `relay` checks the proof's claims, that the
 //! message has not expired and has not been processed, records that it
-//! now has, and answers. `relay` calls no service and keeps no message.
+//! now has, and answers. The receiving service is handed the body by its
+//! caller and checks it against the record's hash itself. `relay` calls
+//! no service and keeps no message.
 //! A message that expires unaccepted can be voided, once, in a window
 //! after its expiry, and the sending service is told.
 //!
@@ -24,7 +28,7 @@
 #![allow(non_snake_case)]
 
 pub use relay_core as core;
-pub use relay_core::{ChainId, ChannelId, Message, Voided, CLOCK_MARGIN, MAX_DAYS, MAX_PAYLOAD, PROOF_DAYS, VOID_WINDOW};
+pub use relay_core::{ChainId, ChannelId, Record, Voided, CLOCK_MARGIN, MAX_DAYS, PROOF_DAYS, VOID_WINDOW};
 
 /// How long a checkpoint's range root is kept, in seconds, from when it
 /// was saved: as long as any message under it can still be accepted or
@@ -117,50 +121,49 @@ pub mod tables {
         }
     }
 
-    /// A MESSAGE THAT HAS BEEN PROCESSED: accepted, or voided. One record
-    /// for a message of a chain, WHICHEVER CHANNEL proved it: the same
-    /// message is never processed twice. It holds the message's expiry
-    /// and nothing else. Dropped once `expires + VOID_WINDOW` has passed
-    /// (after which the message can be neither accepted nor voided), two
-    /// for each one written.
+    /// A MESSAGE THAT HAS BEEN PROCESSED: accepted, or voided. UNDER THE
+    /// CHANNEL IT WAS PROCESSED ON, which is the one channel it counts
+    /// on: the declared channel of the service it is for. What any other
+    /// channel of the same chain records touches nothing here. It holds
+    /// the message's expiry and nothing else. Dropped once
+    /// `expires + VOID_WINDOW` has passed (after which the message can
+    /// be neither accepted nor voided), two for each one written.
     #[table(name = "ProcessedTable", index = 3)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Processed {
-        /// The chain the message is from.
-        pub chain: ChainId,
+        pub channel: ChannelId,
         pub seq: u64,
         pub expires: i64,
     }
     impl Processed {
         #[primary_key]
-        fn pk(&self) -> (ChainId, u64) {
-            (self.chain, self.seq)
+        fn pk(&self) -> (ChannelId, u64) {
+            (self.channel, self.seq)
         }
 
         #[secondary_key(1)]
-        fn by_expiry(&self) -> (i64, ChainId, u64) {
-            (self.expires, self.chain, self.seq)
+        fn by_expiry(&self) -> (i64, ChannelId, u64) {
+            (self.expires, self.channel, self.seq)
         }
     }
 
-    /// A MESSAGE THAT WAS VOIDED HERE, kept for good: what `notify` needs
-    /// to tell the sending service again. Its key is 40 bytes and its
-    /// value 40.
+    /// A MESSAGE THAT WAS VOIDED HERE, kept for good: what `notify`
+    /// needs to tell its sender again. Its key is 40 bytes and its value
+    /// 40.
     #[table(name = "VoidedTable", index = 4)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct VoidedRow {
-        /// The chain the message was from.
-        pub chain: ChainId,
+        pub channel: ChannelId,
         pub seq: u64,
-        /// The service that sent it there: who is told.
+        /// The service that sent it, on the channel's chain: who is told.
         pub fromService: AccountNumber,
-        /// SHA-256 of the message's bytes.
-        pub hash: Checksum256,
+        /// The voided message's body hash.
+        pub bodyHash: Checksum256,
     }
     impl VoidedRow {
         #[primary_key]
-        fn pk(&self) -> (ChainId, u64) {
-            (self.chain, self.seq)
+        fn pk(&self) -> (ChannelId, u64) {
+            (self.channel, self.seq)
         }
     }
 
@@ -189,7 +192,7 @@ pub mod service {
     use crate::{CHECKPOINT_LIFE, DROPPED_FOR_ONE};
     use psibase::services::{merkle, producers, transact};
     use psibase::*;
-    use relay_core::{channel_id, message_key, message_leaf, ChainId, ChannelId, CheckpointClaim, DescentClaim, EventsClaim, Message, RelayClaim, Voided, CLOCK_MARGIN, MAX_DAYS, MAX_PAYLOAD, PROOF_DAYS, RELAY, VOID_WINDOW};
+    use relay_core::{channel_id, message_key, message_leaf, ChainId, ChannelId, CheckpointClaim, DescentClaim, EventsClaim, Record, RelayClaim, Voided, CLOCK_MARGIN, MAX_DAYS, PROOF_DAYS, RELAY, VOID_WINDOW};
 
     fn own_chain() -> ChainId {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
@@ -358,32 +361,42 @@ pub mod service {
         table.put(&Listen { service: get_sender(), chain: fromChain, channel }).unwrap();
     }
 
+    /// THE ONE CHANNEL A MESSAGE COUNTS ON: the channel the service it
+    /// is for has declared for the chain it is from. (The one place that
+    /// says so: `accept`, `void` and `notify` ask here.)
+    fn counts_on(service: AccountNumber, fromChain: &ChainId) -> Option<ChannelId> {
+        ListenTable::read().get_index_pk().get(&(service, *fromChain)).map(|row| row.channel)
+    }
+
     /// The channel `service` listens on for `fromChain`, if it has
     /// declared one.
     #[action]
     fn listening(service: AccountNumber, fromChain: ChainId) -> Option<ChannelId> {
-        ListenTable::read().get_index_pk().get(&(service, fromChain)).map(|row| row.channel)
+        counts_on(service, &fromChain)
     }
 
-    /// The message as `send` and `notify` emit it.
-    fn emit(toChain: ChainId, fromService: AccountNumber, toService: AccountNumber, payload: Vec<u8>, days: u16) -> u64 {
+    /// The record of a message, as `send` and a notice emit it.
+    fn emit(toChain: ChainId, fromService: AccountNumber, toService: AccountNumber, bodyHash: Checksum256, days: u16) -> u64 {
         let table = SentTable::read_write();
         let seq = table.get_index_pk().get(&toChain).map_or(0, |row| row.next);
         table.put(&Sent { chain: toChain, next: seq + 1 }).unwrap();
         let expires = now() + days as i64 * 86_400;
-        let message = Message { fromChain: own_chain(), toChain, seq, fromService, toService, expires, payload };
+        let record = Record { fromChain: own_chain(), toChain, seq, fromService, toService, expires, bodyHash };
         // The proof is kept past the expiry by the void window and the
         // clock margin: a void in its window can still be proven.
         let keep = days + ((VOID_WINDOW + CLOCK_MARGIN) / 86_400) as u16;
-        merkle::Wrapper::call().emit(0, message_key(&toChain, seq), psio::to_pssz(&message), keep.min(PROOF_DAYS));
+        merkle::Wrapper::call().emit(0, message_key(&toChain, seq), psio::to_pssz(&record), keep.min(PROOF_DAYS));
         seq
     }
 
     /// SENDS A MESSAGE to `toService` on the chain `toChain`. Any service
-    /// may call. `fromService` is the caller. `payload`: at most 1024
-    /// bytes. `days`: how long the message lives, 1 to 22: it EXPIRES at
+    /// may call. `bodyHash`: the SHA-256 of the message's body. THE BODY
+    /// ITSELF IS NOT GIVEN: relay asserts that the caller sent a message
+    /// with that hash, to that service, until that time, and nothing
+    /// else. The sending service keeps the body where a carrier can get
+    /// it. `days`: how long the message lives, 1 to 22: it EXPIRES at
     /// this chain's block time plus the days, and the expiry is in the
-    /// message. Returns the message's number among those from this chain
+    /// record. Returns the message's number among those from this chain
     /// to `toChain`, from 0.
     ///
     /// Until it expires (by the receiving chain's clock) the service it
@@ -394,12 +407,9 @@ pub mod service {
     /// Sending needs no channel and no registration: a message is tied to
     /// a channel only where a receiving chain proves it on one.
     #[action]
-    fn send(toChain: ChainId, toService: AccountNumber, payload: Vec<u8>, days: u16) -> u64 {
+    fn send(toChain: ChainId, toService: AccountNumber, bodyHash: Checksum256, days: u16) -> u64 {
         if toChain == own_chain() {
             abort_message("a message is for another chain");
-        }
-        if payload.len() > MAX_PAYLOAD {
-            abort_message("a payload is at most 1024 bytes");
         }
         if !(1..=MAX_DAYS).contains(&days) {
             abort_message("a message lives 1 to 22 days");
@@ -407,7 +417,20 @@ pub mod service {
         if get_sender() == RELAY {
             abort_message("relay sends no message of this kind to itself");
         }
-        emit(toChain, get_sender(), toService, payload, days)
+        emit(toChain, get_sender(), toService, bodyHash, days)
+    }
+
+    /// TAKES A CHECKPOINT on a channel, with no message: how a channel's
+    /// held consensus is brought current with its chain's changes of
+    /// producers when nothing is being accepted. Anyone may call.
+    /// `claim`: as in `accept`; the transaction carries its digest.
+    /// `relay` requires that the claim starts from the consensus the
+    /// channel holds, keeps the range root, and takes the claim's
+    /// `toConsensus` and count of changes as held. One already held is
+    /// skipped.
+    #[action]
+    fn checkpoint(channel: ChannelId, claim: CheckpointClaim) {
+        take_checkpoint(channel, claim, now());
     }
 
     /// Drops up to two processed records whose message can no longer be
@@ -416,7 +439,7 @@ pub mod service {
         let table = ProcessedTable::read_write();
         let expired: Vec<Processed> = table.get_index_by_expiry().range((i64::MIN, [0u8; 32], 0)..(now - VOID_WINDOW + 1, [0u8; 32], 0)).take(DROPPED_FOR_ONE).collect();
         for row in expired {
-            table.erase(&(row.chain, row.seq));
+            table.erase(&(row.channel, row.seq));
         }
     }
 
@@ -465,21 +488,21 @@ pub mod service {
         held.put(&Checkpoint { channel, checkpoint: claim.checkpoint, rangeRoot: claim.rangeRoot, drop: now + CHECKPOINT_LIFE }).unwrap();
     }
 
-    /// THE ONE CHECK OF A MESSAGE AGAINST ITS PROOF, the same for
+    /// THE ONE CHECK OF A RECORD AGAINST ITS PROOF, the same for
     /// `accept` and for `void`: the channel is the one the service the
     /// message is for listens on for the message's chain; the checkpoint
     /// claim, if given, is taken; the events claim is the transaction's,
     /// is of the channel's chain, and names the range root held for its
-    /// checkpoint; the message is from that chain, for this chain; and
+    /// checkpoint; the record is from that chain, for this chain; and
     /// its leaf, computed here from its bytes (emitter `relay`, the key
-    /// of its `toChain` and `seq`, the pssz of the whole message), is
+    /// of its `toChain` and `seq`, the pssz of the whole record), is
     /// among the claim's leaves.
-    fn proven(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, message: &Message, now: i64) {
+    fn proven(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, message: &Record, now: i64) {
         let Some(row) = ChainTable::read().get_index_pk().get(&channel) else {
             abort_message("there is no such channel");
         };
-        match ListenTable::read().get_index_pk().get(&(message.toService, row.chain)) {
-            Some(declared) if declared.channel == channel => {}
+        match counts_on(message.toService, &row.chain) {
+            Some(declared) if declared == channel => {}
             Some(_) => abort_message("the service the message is for listens to that chain on another channel"),
             None => abort_message("the service the message is for has declared no channel for that chain"),
         }
@@ -499,9 +522,6 @@ pub mod service {
         if !carried(&RelayClaim::Events(events)) {
             abort_message("the transaction carries no events claim that is the one given");
         }
-        if message.payload.len() > MAX_PAYLOAD {
-            abort_message("a message's payload is at most 1024 bytes");
-        }
         if message.fromChain != row.chain {
             abort_message("a message is not from the channel's chain");
         }
@@ -518,53 +538,65 @@ pub mod service {
     /// an action of its own, in the transaction that carries the proof.
     ///
     /// `channel`: the channel the caller listens on for the message's
-    /// chain (`listen`). `events`: the claim that the message's leaf is
+    /// chain (`listen`). `events`: the claim that the record's leaf is
     /// under a checkpoint's range root. `checkpoint`: the claim of that
     /// checkpoint; not needed when its range root is already held here
-    /// (somebody's earlier `accept` or `void` under the same checkpoint
-    /// left it). Each claim's digest is a claim of the transaction for
-    /// `verify-rly`. `message`: the message itself.
+    /// (somebody's earlier `accept`, `void` or `checkpoint` left it).
+    /// Each claim's digest is a claim of the transaction for
+    /// `verify-rly`. `record`: the message's record.
     ///
-    /// ANSWERS THE MESSAGE, and records that it is processed, when: the
-    /// caller is `message.toService`; the proof holds (`proven` above);
-    /// this chain's block time is before `message.expires`; and it has
+    /// ANSWERS THE RECORD, and records that it is processed, when: the
+    /// caller is `record.toService`; the proof holds (`proven` above);
+    /// this chain's block time is before `record.expires`; and it has
     /// not been processed. ANSWERS NOTHING, and changes nothing, when it
     /// has been processed already (accepted or voided): that is not a
     /// failure, so a transaction that receives and then does more goes
-    /// through when somebody received a block earlier.
+    /// through when somebody received a block earlier. "Nothing" means
+    /// only that: the caller and the proof were checked first, and a
+    /// record is held for this message under this channel. It is never
+    /// the answer to a check that failed.
     ///
     /// FAILS for a wrong caller, a wrong channel, a claim that is missing
-    /// or is not the transaction's, a message that is not proven, and a
+    /// or is not the transaction's, a record that is not proven, and a
     /// message that has expired.
+    ///
+    /// THE BODY IS THE CALLER'S TO CHECK. What is answered says that the
+    /// sending service sent a message with the body hash `bodyHash`. The
+    /// caller was handed a body by whoever called it: it must require
+    /// that the SHA-256 of that body is `record.bodyHash` before it acts
+    /// on a byte of it. A service that does not acts on whatever it was
+    /// handed, with a true record beside it.
     ///
     /// NOTHING ELSE IS DONE: no service is called, nothing of the message
     /// is kept. If the caller's action fails after this, its transaction
     /// is undone and the message is as it was, to be accepted later with
     /// the same proof. Nobody else's message is touched either way.
     #[action]
-    fn accept(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, message: Message) -> Option<Message> {
-        if get_sender() != message.toService {
+    fn accept(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record) -> Option<Record> {
+        if get_sender() != record.toService {
             abort_message("only the service a message is for accepts it");
         }
         let now = now();
-        proven(channel, checkpoint, events, &message, now);
+        proven(channel, checkpoint, events, &record, now);
+        // NOTHING IS ANSWERED ONLY HERE: every check has passed, and a
+        // record is held for this message under this channel, its own.
         let table = ProcessedTable::read_write();
-        if table.get_index_pk().get(&(message.fromChain, message.seq)).is_some() {
+        if table.get_index_pk().get(&(channel, record.seq)).is_some() {
             return None;
         }
-        if now >= message.expires {
+        if now >= record.expires {
             abort_message("the message has expired: it can no longer be accepted");
         }
         drop_processed(now);
-        table.put(&Processed { chain: message.fromChain, seq: message.seq, expires: message.expires }).unwrap();
-        Some(message)
+        table.put(&Processed { channel, seq: record.seq, expires: record.expires }).unwrap();
+        Some(record)
     }
 
     /// VOIDS A MESSAGE THAT EXPIRED UNACCEPTED, and tells the service
     /// that sent it. Anyone may call: it is not the receiving service's
-    /// to refuse.
+    /// to refuse. No body is needed.
     ///
-    /// The message is checked against its proof EXACTLY AS `accept`
+    /// The record is checked against its proof EXACTLY AS `accept`
     /// checks it (`proven` above), on the channel the service it is for
     /// listens on: a void is made only of a message the other chain's
     /// `relay` really sent, and only where that service would have
@@ -572,63 +604,71 @@ pub mod service {
     /// has nothing voided.
     ///
     /// ALLOWED ONLY IN THE WINDOW: this chain's block time is at or after
-    /// `message.expires` and before `message.expires + VOID_WINDOW`.
+    /// `record.expires` and before `record.expires + VOID_WINDOW`.
     /// REFUSED if the message has been processed (accepted, or voided
-    /// already). A notice (a message from `relay`) is never voided.
+    /// already). A notice (a record from `relay`) is never voided.
     ///
-    /// It records the message as processed, keeps for good that it was
-    /// voided, and sends the notice: see `notify`.
+    /// It records the message as processed, keeps for good who sent it
+    /// and its body hash, and sends the notice: see `notify`.
     #[action]
-    fn void(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, message: Message) {
-        if message.fromService == RELAY {
+    fn void(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record) {
+        if record.fromService == RELAY {
             abort_message("a notice is not voided");
         }
         let now = now();
-        proven(channel, checkpoint, events, &message, now);
-        if now < message.expires {
+        proven(channel, checkpoint, events, &record, now);
+        if now < record.expires {
             abort_message("the message has not expired: the service it is for can still accept it");
         }
-        if now >= message.expires + VOID_WINDOW {
+        if now >= record.expires + VOID_WINDOW {
             abort_message("the time in which the message could be voided has passed");
         }
         let table = ProcessedTable::read_write();
-        if table.get_index_pk().get(&(message.fromChain, message.seq)).is_some() {
+        if table.get_index_pk().get(&(channel, record.seq)).is_some() {
             abort_message("the message has been processed: it was accepted, or voided already");
         }
         drop_processed(now);
-        table.put(&Processed { chain: message.fromChain, seq: message.seq, expires: message.expires }).unwrap();
-        let hash = sha256(&psio::to_pssz(&message));
-        VoidedTable::read_write().put(&VoidedRow { chain: message.fromChain, seq: message.seq, fromService: message.fromService, hash }).unwrap();
-        tell(message.fromChain, message.seq);
+        table.put(&Processed { channel, seq: record.seq, expires: record.expires }).unwrap();
+        let row = VoidedRow { channel, seq: record.seq, fromService: record.fromService, bodyHash: record.bodyHash };
+        VoidedTable::read_write().put(&row).unwrap();
+        tell(record.fromChain, &row);
     }
 
-    fn tell(chain: ChainId, seq: u64) {
-        let Some(row) = VoidedTable::read().get_index_pk().get(&(chain, seq)) else {
-            abort_message("no such message was voided here");
-        };
-        emit(chain, RELAY, row.fromService, psio::to_pssz(&Voided { seq, hash: row.hash }), MAX_DAYS);
+    /// Sends the notice of a voided message to the service that sent it.
+    fn tell(chain: ChainId, voided: &VoidedRow) {
+        let body = Voided { seq: voided.seq, bodyHash: voided.bodyHash }.body();
+        emit(chain, RELAY, voided.fromService, sha256(&body), MAX_DAYS);
     }
 
     /// SENDS THE NOTICE OF A VOID AGAIN. Anyone may call, at any time: a
     /// notice is an ordinary message with an expiry of its own (22
     /// days), and one that expired uncarried is simply sent again.
+    /// `channel`: the channel the message was voided on; `seq`: its
+    /// number.
     ///
-    /// THE NOTICE: a message whose `fromService` is `relay`. That member
+    /// THE NOTICE: a record whose `fromService` is `relay`. That member
     /// is set by the sending chain's `relay` from its caller and never by
     /// the caller, and `relay` sends in its own name only here: so NO
-    /// SERVICE CAN SEND A MESSAGE THAT READS AS A NOTICE. It goes to the service that sent the
-    /// voided message, on the chain it was sent from. Its payload is the
-    /// pssz of `Voided { seq, hash }`: the voided message's number among
-    /// those from that chain to this one, and the SHA-256 of its bytes
-    /// (the pssz of the whole message, every member). The chain that
-    /// voided it is the notice's `fromChain`. It is accepted like any
-    /// message, and is never voided itself.
+    /// SERVICE CAN SEND A MESSAGE THAT READS AS A NOTICE. It goes to the
+    /// service that sent the voided message, on the chain it was sent
+    /// from. Its body, which relay does not hold and anyone rebuilds, is
+    /// the pssz of `Voided { seq, bodyHash }`: the voided message's
+    /// number among those from that chain to this one, and its body
+    /// hash; the notice's own `bodyHash` is the SHA-256 of those 40
+    /// bytes. The chain that voided is the notice's `fromChain`. It is
+    /// accepted like any message, and is never voided itself.
     ///
     /// The same void can be told more than once: THE SERVICE THAT IS
     /// TOLD keeps its own record of what it has undone.
     #[action]
-    fn notify(fromChain: ChainId, seq: u64) {
-        tell(fromChain, seq);
+    fn notify(channel: ChannelId, seq: u64) {
+        let Some(row) = VoidedTable::read().get_index_pk().get(&(channel, seq)) else {
+            abort_message("no such message was voided on that channel");
+        };
+        let Some(of) = ChainTable::read().get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        tell(of.chain, &row);
     }
 
     /// The channel this chain's producers endorsed for `chain`, if any.

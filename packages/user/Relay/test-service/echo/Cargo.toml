@@ -6,8 +6,18 @@ rust-version.workspace = true
 edition.workspace = true
 publish = false
 
+# THE SENDING SERVICE KEEPS THE BODY: relay is given only its hash. This
+# service answers `relayBody(toChain, seq)` to anyone, with no session,
+# which is where a carrier gets the body of a message it carries.
+[package.metadata.psibase]
+server = "rly-echo"
+postinstall = [
+    { sender = "rly-echo", service = "http", method = "setPublic", data = { isPublic = true } },
+]
+
 [dependencies]
 relay = { path = "../../service", version = "0.29.0" }
+async-graphql.workspace = true
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true

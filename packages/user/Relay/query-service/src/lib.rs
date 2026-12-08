@@ -154,10 +154,12 @@ mod service {
             Ok(CheckpointTable::with_service(relay::SERVICE).get_index_pk().get(&(row.channel, number)).is_some())
         }
 
-        /// One message from a chain (hex), by its number (decimal text):
-        /// whether it has been processed here, and whether it was voided.
-        async fn processed(&self, chain: String, seq: String) -> async_graphql::Result<ProcessedSeen> {
-            let chain = chain_of(&chain)?;
+        /// One message on a channel (hex), by its number (decimal text):
+        /// whether it has been processed there, and whether it was
+        /// voided. The channel is the one its service listens on: a
+        /// message counts on no other.
+        async fn processed(&self, channel: String, seq: String) -> async_graphql::Result<ProcessedSeen> {
+            let chain = unhex32(&channel).ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
             let seq: u64 = seq.parse().map_err(|_| async_graphql::Error::new("seq is a number"))?;
             let record = ProcessedTable::with_service(relay::SERVICE).get_index_pk().get(&(chain, seq));
             let voided = VoidedTable::with_service(relay::SERVICE).get_index_pk().get(&(chain, seq)).is_some();

@@ -416,7 +416,9 @@ impl ApiHandler for Bridge {
         // The carrying is the relay app's. Where it cannot (a page cannot
         // carry yet), its sentence is the answer, unchanged: it names the
         // carrier program's command. Nothing is submitted here.
-        the_carrier().carry(from_chain.clone(), seq).await?;
+        // (The relay app no longer carries: a receiving app's own action
+        // receives. This page's receiving is rebuilt with the bridge's.)
+        Err::<(), Error>(Error::new("This page cannot receive yet: receiving is being rebuilt."))?;
         // Delivered here already. It is no longer waiting; what arrived
         // is in its receiver's deposit.
         Table::<Given>::new().erase(&(from_chain, seq)).await?;
