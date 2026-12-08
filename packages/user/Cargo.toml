@@ -120,6 +120,7 @@ members = [
     "Nft/service",
     "Nft/plugin",
     "Nft/query-service",
+    "Bridge/core",
 ]
 
 exclude = [
