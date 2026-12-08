@@ -1,186 +1,148 @@
-//! # Capacity-limit pricing
+//! # Capacity-limit pricing: the disk curve
 //!
-//! Resources in this category are limited by **total consumed capacity** relative to a maximum
-//! (e.g. objective storage bytes). This module implements that pricing with a constant-product curve
-//! between:
-//! - a **reserve token** (the unit used to pay for access to the resource), and
-//! - a **remaining resource capacity**
+//! Disk is limited by **total capacity**, and priced by how much is left,
+//! with a constant-product curve between the billing token and the bytes
+//! left (gofractally/psibase#2445; the design book's
+//! `services/virtual-server.md`, "The curve" and "Bytes nobody paid for").
 //!
-//! The relay is configured so that the entire resource capacity can be consumed (i.e. the pool can
-//! reach 0 remaining capacity) when a fixed budget of reserve tokens is sold into the pool.
+//! ## The curve
 //!
-//! Offsets to the normal hyperbola are used in this design to avoid the price->infinity
-//! behavior of the vanilla $x y = k$ curve.
+//! - `x`: the **collateral**: billing tokens the curve holds
+//! - `y`: bytes left
+//! - `x_max`: the budget, the most tokens that can ever be paid in
+//! - `y_max`: total capacity
+//! - `D`: shape. `x0 = x_max / D` and `y0 = y_max / D` are offsets that keep
+//!   the price finite at both ends
 //!
-//! ## System goals
+//! `(x + x0) * (y + y0) = k`.
 //!
-//! 1. **Full resource consumption**
-//! * Full consumption of the resource supply corresponds to the pool reaching $y = 0$.
-//! * Selling the configured reserve-token budget into the pool is required.
-//! * According to this system's perspective, full utilization of the resource is theoretically possible.
-//!   But any necessary external uses for the reserve token imply that full utilization is impossible.
+//! ## The state is `x` and `y`; `k` follows from them
 //!
-//! 2. **Support resource-capacity increases**
-//! * $y_{\max}$ must be increasable dynamically to allow capacity upgrades.
-//! * Capacity decrease need not be supported.
+//! The collateral is NOT derived from the bytes in use. It is what was
+//! paid in for bytes taken, less what was paid out for bytes returned. A
+//! paid byte moves `x` and `y` together along the curve. A byte nobody
+//! paid for (the first block's rows, the system's own writes, anything
+//! stored while billing is off) moves `y` alone, and the curve is then
+//! taken to pass through the new point: `k` is `(x + x0) * (y + y0)` of
+//! the state as it is, at every movement. So the price rises when unpaid
+//! bytes are stored, and nothing is owed that is not held: what the curve
+//! releases for bytes returned is measured from the collateral it holds
+//! and never passes it (VS-R29).
 //!
-//! 3. **Support reserve-token supply decreases**
-//! * When the reserve-token supply drops (e.g. burns), $x_{\max}$ must be reducible without changing
-//!   $y_{\max}$.
-//!
-//! ## Solution
-//!
-//! **Real pool reserves** are distinguished from **virtual reserves**.
-//!
-//! Let:
-//!
-//! - $x$: pool reserve of **real** reserve tokens
-//! - $y$: pool reserve of **real** remaining capacity
-//! - $x_{\max}$: total reserve-token budget that may be sold into the relay
-//! - $y_{\max}$: total resource capacity
-//! - $x_0$: an offset of **virtual** reserve tokens that cannot be withdrawn
-//! - $y_0$: an offset of **virtual** resource capacity that cannot be withdrawn
-//!
-//! Interpretation:
-//!
-//! - At initialization, all resource capacity is held by the pool: $(x, y) = (0, y_{\max})$.
-//! - As the resource is consumed, $x$ increases and $y$ decreases.
-//! - Full consumption corresponds to $(x, y) = (x_{\max}, 0)$.
-//!
-//! ## Collateralization
-//!
-//! The curve math in this module calculates a quantity of reserve tokens that would be necessary
-//! collateral for the current utilization of the resource. Whether the curve is in fact actually
-//! collateralized is outside of this module's scope.
+//! Rounding always favours the curve: a price is rounded up, a release
+//! down.
 
 use crate::math_utils::PPM;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use async_graphql::ComplexObject;
 use psibase::services::token_types::{Decimal, Precision, Quantity};
+use psibase::services::virtual_server::DISK_PRICE_BYTES;
 use psibase::*;
 
-/// This is a constant product curve, where the fundamental equation is XY = k. In this case,
-/// we derive X = (x+x0) and Y = (y+y0) where x0 and y0 are virtual offsets.
+/// `a * b / d`, rounded down; where the product does not fit 128 bits it
+/// is taken in two parts. Saturates at `u128::MAX`.
+pub(crate) fn mul_div(a: u128, b: u128, d: u128) -> u128 {
+    if d == 0 {
+        return u128::MAX;
+    }
+    if let Some(product) = a.checked_mul(b) {
+        return product / d;
+    }
+    // a = q*d + r: a*b/d = q*b + r*b/d
+    let (q, r) = (a / d, a % d);
+    let whole = q.checked_mul(b);
+    let part = match r.checked_mul(b) {
+        Some(product) => Some(product / d),
+        // r < d and b are both large: divide b first (this is far outside
+        // any figure the service meets)
+        None => (b / d).checked_mul(r),
+    };
+    match (whole, part) {
+        (Some(whole), Some(part)) => whole.saturating_add(part),
+        _ => u128::MAX,
+    }
+}
+
+/// A point of the curve: the state `(x, y)` with the offsets.
 ///
-/// Evaluating k = XY at each endpoint and equating yields:
-/// x0(y_max+y0) = y0(x_max + x0)
-///
-/// Algebraically simplifying yields:
-/// x_max / x0 = y_max / y0
-///
-/// We refer to this single constant as the "shape parameter", or `D`. D controls how "aggressive"
-/// pricing is near the endpoints. Smaller D means larger offsets (flatter), larger D means
-/// smaller offsets (steeper).
+/// `X = x + x0`, `Y = y + y0`, and `k = X * Y` of this very point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Curve {
+    /// Collateral held
+    pub(crate) x: u64,
+    /// Bytes left
+    pub(crate) y: u64,
     pub(crate) x0: u64,
     pub(crate) y0: u64,
-    pub(crate) k: u128,
     max_reserve: u64,
 }
 
 #[allow(non_snake_case)]
-pub(crate) struct CurvePosition {
-    pub(crate) reserves: u64,
-
-    X: u128,
-    Y: u128,
-    k: u128,
-    max_reserve: u64,
-}
-
 impl Curve {
-    /// All parameters can be expressed in terms of x_max, y_max, and D.
-    /// x0 = x_max / D
-    /// y0 = y_max / D
-    /// k = (x_max + x0) * y0
-    ///
-    /// Substituting yields:
-    /// k = (x_max * y_max)(D+1) / D^2
-    pub(crate) fn new(max_reserve: u64, max_capacity: u64, curve_d: u64) -> Self {
-        let xm = max_reserve as u128;
-        let ym = max_capacity as u128;
-        let d = curve_d as u128;
-
-        // For `xm * ym * (d + 1)` to stay within u128: callers must construct `Curve`
-        // only from params that were passed through `check_curve_params`, which bounds
-        // `max_reserve * max_capacity * (curve_d + 1)`.
-        //
-        // Flooring x0/y0 and ceiling k all bias `pos_from_remaining_capacity`'s
-        // `ceil(k / (remaining_capacity + y0)) - x0` upward, keeping the pool capitalized.
+    pub(crate) fn new(collateral: u64, remaining: u64, max_reserve: u64, max_capacity: u64, curve_d: u64) -> Self {
         Curve {
-            x0: (max_reserve / curve_d),
-            y0: (max_capacity / curve_d),
-            k: (xm * ym * (d + 1)).div_ceil(d * d),
+            x: collateral,
+            y: remaining,
+            x0: max_reserve / curve_d,
+            y0: max_capacity / curve_d,
             max_reserve,
         }
     }
 
-    /// Positions the curve by solving for reserves from remaining capacity.
-    /// reserves = ceil(k / (remaining_capacity + y0)) - x0
-    ///
-    /// Rounds the required reserves up, keeping the pool fully capitalized.
-    pub(crate) fn pos_from_remaining_capacity(&self, remaining_capacity: u64) -> CurvePosition {
-        let Y = remaining_capacity as u128 + self.y0 as u128;
-        // True reserves never exceed `max_reserve`; clamp so the upward rounding
-        // bias can't push past it and wrap the `as u64` cast.
-        let reserves = (self.k.div_ceil(Y) - self.x0 as u128).min(self.max_reserve as u128) as u64;
-        CurvePosition {
-            reserves,
-            X: reserves as u128 + self.x0 as u128,
-            Y,
-            k: self.k,
-            max_reserve: self.max_reserve,
+    fn X(&self) -> u128 {
+        self.x as u128 + self.x0 as u128
+    }
+
+    fn Y(&self) -> u128 {
+        self.y as u128 + self.y0 as u128
+    }
+
+    /// `ceil(X * Y / to)`: where `X` stands when `Y` has moved to `to`.
+    fn x_at(&self, to: u128) -> u128 {
+        let (x, y) = (self.X(), self.Y());
+        match x.checked_mul(y) {
+            Some(k) => k.div_ceil(to),
+            // (Only with parameters `validate_curve_params` refuses.)
+            None => mul_div(x, y, to).saturating_add(1),
         }
     }
-}
 
-impl CurvePosition {
-    // Cost of consuming `amount` units of capacity.
-    // delta_x = ceil(k / (Y - delta_y)) - X
-    pub(crate) fn cost_of(&self, amount_consumed: u64) -> u64 {
-        if amount_consumed == 0 {
+    /// The curve's price of taking `amount` bytes: the rise in `X` that
+    /// keeps `k`, rounded up. The caller has seen that `amount <= y`.
+    pub(crate) fn cost_of(&self, amount: u64) -> u64 {
+        if amount == 0 {
             return 0;
         }
-        let dy = amount_consumed as u128;
-
-        assert!(self.Y > dy, "Insufficient capacity");
-
-        let new_Y = self.Y - dy;
-        let required_X = self.k.div_ceil(new_Y);
-        let dx = required_X
-            .checked_sub(self.X)
-            .expect("Excess reserve detected");
-
-        // Cap the charge at the remaining reserve budget. Without this, cost
-        // overflows u64 when `max_reserve == u64::MAX` and remaining capacity
-        // is near zero (due to ceil(k) bias).
-        let dx = dx.min((self.max_reserve - self.reserves) as u128);
-
-        // `dx <= max_reserve <= u64::MAX` after the cap so this cannot fail
-        u64::try_from(dx).expect("cost exceeds u64")
+        let to = self.Y() - (amount as u128).min(self.y as u128);
+        let dx = self.x_at(to).saturating_sub(self.X());
+        // Never past the budget (the rounding could, at the very end).
+        let room = self.max_reserve.saturating_sub(self.x) as u128;
+        dx.min(room).min(u64::MAX as u128) as u64
     }
 
-    // Gross refund for freeing `amount` units of capacity.
-    // delta_x = X - ceil(k / (Y + delta_y))
-    pub(crate) fn refund_of(&self, amount_freed: u64) -> u64 {
-        if amount_freed == 0 {
+    /// What the curve releases for `amount` bytes returned: the fall in
+    /// `X` that keeps `k`, rounded down, AND NEVER MORE THAN THE
+    /// COLLATERAL HELD.
+    pub(crate) fn release_of(&self, amount: u64) -> u64 {
+        if amount == 0 {
             return 0;
         }
-        let dy = amount_freed as u128;
-
-        let new_Y = self.Y + dy;
-
-        // Required reserve at the higher (freed) capacity level
-        let new_X = self.k.div_ceil(new_Y);
-        let dx = self.X.saturating_sub(new_X);
-
-        dx as u64
+        let to = self.Y() + amount as u128;
+        let dx = self.X().saturating_sub(self.x_at(to));
+        dx.min(self.x as u128) as u64
     }
 
-    // Spot price: X / Y
+    /// The spot price: tokens per MB (`DISK_PRICE_BYTES`), `X / Y` scaled.
     pub(crate) fn spot_price(&self) -> u64 {
-        (self.X / self.Y).min(u64::MAX as u128) as u64
+        mul_div(self.X(), DISK_PRICE_BYTES as u128, self.Y()).min(u64::MAX as u128) as u64
+    }
+
+    /// `amount` bytes at `ppm` parts per million of the spot price,
+    /// rounded down: `amount * X / Y * ppm / 1000000`.
+    pub(crate) fn value_at_spot(&self, amount: u64, ppm: u32) -> u64 {
+        let at_spot = mul_div(amount as u128, self.X(), self.Y());
+        mul_div(at_spot, ppm as u128, PPM).min(u64::MAX as u128) as u64
     }
 }
 
@@ -196,27 +158,24 @@ pub(crate) fn validate_curve_params(
     if max_capacity == 0 {
         return Err("max_capacity must be > 0");
     }
-    // `curve_d` divides into the offsets; zero would divide by zero in `Curve::new`.
+    // `curve_d` divides into the offsets; zero would divide by zero.
     if curve_d == 0 {
         return Err("curve_d must be > 0");
     }
-    // Keeps `x0 = max_reserve / curve_d >= 1`; with `x0 = 0` the curve never reaches
-    // `reserves = 0` at full capacity
+    // Keeps `x0 = max_reserve / curve_d >= 1`: with `x0 = 0` and no
+    // collateral the price is nothing.
     if max_reserve < curve_d {
         return Err("max_reserve must be >= curve_d");
     }
-    // Keeps `y0 = max_capacity / curve_d >= 1`; with `y0 = 0`, `Y` reaches 0 at the
-    // full-consumption endpoint and `k / Y` divides by zero.
+    // Keeps `y0 = max_capacity / curve_d >= 1`; with `y0 = 0`, `Y` reaches 0 when
+    // the last byte is taken and `k / Y` divides by zero.
     if max_capacity < curve_d {
         return Err("max_capacity must be >= curve_d");
     }
-    // `Curve::new`'s `k` numerator `max_reserve * max_capacity * (curve_d + 1)` must fit
-    // u128, otherwise the constant-product computation silently overflows.
-    let fits_u128 = (max_reserve as u128)
-        .checked_mul(max_capacity as u128)
-        .and_then(|v| v.checked_mul(curve_d as u128 + 1))
-        .is_some();
-    if !fits_u128 {
+    // `k = X * Y` at its largest, `(x_max + x0) * (y_max + y0)`, must fit u128.
+    let x = max_reserve as u128 + (max_reserve / curve_d) as u128;
+    let y = max_capacity as u128 + (max_capacity / curve_d) as u128;
+    if x.checked_mul(y).is_none() {
         return Err("curve parameters too large: pricing math would overflow");
     }
 
@@ -242,52 +201,29 @@ impl CapacityPricing {
     /// the row in the database, because this writes the whole row as the
     /// caller holds it. So in that span: no call to another service that
     /// could come back into this one and update the row.
-    fn save(&self) {
+    ///
+    /// [DB WRITE] No allocation: the row exists and its fields are fixed-size.
+    pub(crate) fn put(&self) {
         crate::db::write::<CapacityPricingTable, _>().put(self).unwrap();
     }
 
-    fn curve(&self) -> Curve {
-        Curve::new(self.max_reserve, self.max_capacity, self.curve_d)
+    pub(crate) fn curve(&self) -> Curve {
+        Curve::new(self.collateral, self.remaining_capacity, self.max_reserve, self.max_capacity, self.curve_d)
     }
 
-    /// Reserve token backing required in the relay for the current curve position.
-    pub(crate) fn required_reserve(&self) -> u64 {
-        self.curve()
-            .pos_from_remaining_capacity(self.remaining_capacity)
-            .reserves
-    }
-
-    fn cost_of(&self, amount_consumed: u64) -> u64 {
-        if amount_consumed > self.remaining_capacity {
-            abort_message(&format!("Insufficient {} capacity", self.resource().name()));
-        }
-
-        self.curve()
-            .pos_from_remaining_capacity(self.remaining_capacity)
-            .cost_of(amount_consumed)
-    }
-
-    fn refund_of(&self, amount_freed: u64) -> u64 {
-        let gross = self
-            .curve()
-            .pos_from_remaining_capacity(self.remaining_capacity)
-            .refund_of(amount_freed);
-        let fee = (gross as u128 * self.fee_ppm as u128 / PPM) as u64;
-        gross - fee
-    }
-
-    pub fn initialize(resource: ResourceType, max_capacity: u64, curve_d: u64, fee_ppm: u32) {
-        // Since reducing the reserve (burning) is supported, we can initialize
-        //   the reserve now at u64::MAX and then reduce it later (if needed) when
+    pub fn initialize(
+        resource: ResourceType,
+        max_capacity: u64,
+        curve_d: u64,
+        give_back_fee_ppm: u32,
+        freed_value_ppm: u32,
+    ) {
+        // Since reducing the budget (burning) is supported, we can initialize
+        //   it now at u64::MAX and then reduce it later (if needed) when
         //   the billing token's supply is known.
         let max_reserve = u64::MAX;
 
-        assert!(fee_ppm <= PPM as u32, "fee_ppm must be <= 1,000,000");
         check_curve_params(max_reserve, max_capacity, curve_d);
-
-        // Settlement settles the resources listed in `CAPACITY_LIMITED`, by
-        // key: one that is priced here and not listed there would never be
-        // settled.
         assert!(
             ResourceType::CAPACITY_LIMITED.contains(&resource),
             "{} is not listed as a capacity-limited resource",
@@ -309,8 +245,11 @@ impl CapacityPricing {
                 max_reserve,
                 max_capacity,
                 curve_d,
-                fee_ppm,
                 collateral: 0,
+                reserved: 0,
+                unpaid: 0,
+                give_back_fee_ppm,
+                freed_value_ppm,
             })
             .unwrap();
     }
@@ -324,95 +263,72 @@ impl CapacityPricing {
         Self::get(resource).expect("Capacity pricing not initialized")
     }
 
-    /// The reserve tokens actually held against the curve
-    fn actual_relay_balance(&self) -> u64 {
-        self.collateral
+    /// Bytes stored: all there is, less what is left and what is reserved.
+    pub fn used(&self) -> u64 {
+        (self.max_capacity - self.remaining_capacity).saturating_sub(self.reserved)
     }
 
-    /// Signed relay discrepancy: the required reserve minus the actual relay
-    /// balance.
-    ///
-    /// Returns a positive value if there is a shortfall (tokens owed to the relay),
-    /// or returns a negative value if there is an excess (tokens beyond what the
-    /// curve expects).
-    pub(crate) fn relay_net(&self) -> i128 {
-        self.required_reserve() as i128 - self.actual_relay_balance() as i128
-    }
-
-    pub fn get_cost(&self, amount_consumed: u64) -> Quantity {
-        Quantity::new(self.cost_of(amount_consumed))
-    }
-
-    pub fn refund_quote(&self, amount_freed: u64) -> Quantity {
-        Quantity::new(self.refund_of(amount_freed))
-    }
-
-    pub fn consume(&mut self, amount_consumed: u64) -> u64 {
-        let resource = self.resource();
-        assert!(
-            amount_consumed <= self.remaining_capacity,
-            "Insufficient {} capacity",
-            resource.name(),
-        );
-        let cost = self
-            .curve()
-            .pos_from_remaining_capacity(self.remaining_capacity)
-            .cost_of(amount_consumed);
-        self.remaining_capacity -= amount_consumed;
-        self.save();
-        cost
-    }
-
-    /// Writes the row as the caller holds it (see `save`): for settlement,
-    /// which changes the row in steps and writes it once.
-    pub(crate) fn put(&self) {
-        self.save();
-    }
-
-    /// A payer's net increase of `amount` bytes: moves the curve and
-    /// returns the cost. The row is NOT written (`put`). Aborts when the
-    /// capacity does not hold it: the transaction does not fit.
-    pub(crate) fn charge(&mut self, amount: u64) -> u64 {
+    /// The curve's price of `amount` bytes now. Aborts when that many are
+    /// not left.
+    pub(crate) fn cost_of(&self, amount: u64) -> u64 {
         if amount > self.remaining_capacity {
             abort_message(&format!("Insufficient {} capacity", self.resource().name()));
         }
-        let cost = self
-            .curve()
-            .pos_from_remaining_capacity(self.remaining_capacity)
-            .cost_of(amount);
+        self.curve().cost_of(amount)
+    }
+
+    /// What the curve would release for `amount` bytes returned now.
+    pub(crate) fn release_of(&self, amount: u64) -> u64 {
+        let amount = amount.min(self.max_capacity - self.remaining_capacity);
+        self.curve().release_of(amount)
+    }
+
+    /// The curve's price alone, with no surge fee.
+    pub fn curve_cost(&self, amount: u64) -> Quantity {
+        Quantity::new(self.cost_of(amount))
+    }
+
+    pub fn spot(&self) -> u64 {
+        self.curve().spot_price()
+    }
+
+    /// A PAID TAKE: `amount` bytes leave the curve and their price joins
+    /// its collateral. Returns the price. The row is NOT written (`put`).
+    /// Aborts when the capacity does not hold them: the transaction does
+    /// not fit.
+    pub(crate) fn take(&mut self, amount: u64) -> u64 {
+        let cost = self.cost_of(amount);
         self.remaining_capacity -= amount;
+        self.collateral += cost;
         cost
     }
 
-    /// A payer's net decrease of `amount` bytes: moves the curve and
-    /// returns `(refund, fee)`, the gross refund split by `fee_ppm`. The
-    /// row is NOT written (`put`). No more than is consumed is released:
-    /// rows written under larger cost parameters than those they are
-    /// removed under (or the other way) can free bytes the curve never
-    /// counted.
-    pub(crate) fn release(&mut self, amount: u64) -> (u64, u64) {
+    /// A PAID RETURN: `amount` bytes come back to the curve and what it
+    /// releases for them leaves its collateral. Returns `(bytes returned,
+    /// released)`. No more bytes come back than are out. The row is NOT
+    /// written (`put`).
+    pub(crate) fn give_back(&mut self, amount: u64) -> (u64, u64) {
         let amount = amount.min(self.max_capacity - self.remaining_capacity);
-        let gross = self
-            .curve()
-            .pos_from_remaining_capacity(self.remaining_capacity)
-            .refund_of(amount);
+        let released = self.curve().release_of(amount);
         self.remaining_capacity += amount;
-        let fee = (gross as u128 * self.fee_ppm as u128 / PPM) as u64;
-        (gross - fee, fee)
+        self.collateral -= released;
+        (amount, released)
     }
 
-    /// What nobody is charged for (the system's own writes, a transaction
-    /// without a payer): the curve moves by `net` bytes, within what it
-    /// has, and nothing is charged or refunded. The row is NOT written
-    /// (`put`). It never aborts: it runs at the start of every block.
+    /// BYTES NOBODY PAYS FOR (the system's own writes, a transaction
+    /// without a payer): the bytes left move by `net`, within what there
+    /// is, and the collateral does not. The count of unpaid bytes follows.
+    /// The row is NOT written (`put`). It never aborts: it runs at the
+    /// start of every block.
     pub(crate) fn account(&mut self, net: i128) {
         if net > 0 {
             let amount = u64::try_from(net).unwrap_or(u64::MAX).min(self.remaining_capacity);
             self.remaining_capacity -= amount;
+            self.unpaid = self.unpaid.saturating_add(amount);
         } else if net < 0 {
-            let consumed = self.max_capacity - self.remaining_capacity;
-            let amount = u64::try_from(-net).unwrap_or(u64::MAX).min(consumed);
+            let amount = u64::try_from(-net).unwrap_or(u64::MAX).min(self.used());
             self.remaining_capacity += amount;
+            self.unpaid = self.unpaid.saturating_sub(amount);
         }
     }
 
@@ -424,25 +340,15 @@ impl CapacityPricing {
         check_curve_params(self.max_reserve, new_max_capacity, self.curve_d);
         let delta = new_max_capacity - self.max_capacity;
         if delta > 0 {
-            self.increase_capacity(delta);
+            // New capacity is bytes left. What is held does not change.
+            self.max_capacity += delta;
+            self.remaining_capacity += delta;
+            self.put();
         }
     }
 
-    fn increase_capacity(&mut self, delta_bytes: u64) {
-        assert!(delta_bytes > 0, "invalid capacity increase");
-
-        let old_reserve = self.required_reserve();
-
-        self.max_capacity += delta_bytes;
-        self.remaining_capacity += delta_bytes;
-
-        assert!(
-            self.required_reserve() <= old_reserve,
-            "required reserve rose after capacity increase",
-        );
-        self.save();
-    }
-
+    /// Lowers the budget. The offset `x0` falls with it, and so does the
+    /// price; what is held does not change.
     pub fn reduce_reserve_budget(&mut self, delta_supply: u64) {
         assert!(delta_supply > 0, "invalid reserve budget decrease");
         let new_max_reserve = self
@@ -450,60 +356,12 @@ impl CapacityPricing {
             .checked_sub(delta_supply)
             .expect("reserve budget decrease exceeds max_reserve");
         check_curve_params(new_max_reserve, self.max_capacity, self.curve_d);
-
-        let old_reserve = self.required_reserve();
-
-        self.max_reserve -= delta_supply;
-
-        // ceil so pool requires >= ideal reserve, meaning we remove less
-        let to_remove = old_reserve.saturating_sub(self.required_reserve());
-        self.save();
-
-        let consumed = self.max_capacity - self.remaining_capacity;
         assert!(
-            consumed == 0 || to_remove > 0,
-            "reserve budget decrease freed no reserves",
+            new_max_reserve >= self.collateral,
+            "the budget cannot be lowered under the collateral held",
         );
-    }
-
-    /// Settles the relay for one transaction, and returns what is left for the
-    /// fee receiver. `self` is the row as it is in the database now: the
-    /// caller reads it and settles it with nothing in between.
-    ///
-    /// `relay_delta` is what the transaction's payers were charged for the
-    /// resource less what they were refunded and what was taken as fees
-    /// (positive = into the relay); `fee` is the fees taken. The relay's
-    /// collateral is a number in this row: the tokens rest in this service's own
-    /// balance, where the payers' charges arrive, so settling moves none. First
-    /// the delta is applied; then the drift (the required reserve less what is
-    /// then held) is settled out of `fee`: a shortfall takes what it can of the
-    /// fee, an excess is released and joins it.
-    ///
-    /// [DB WRITE] No allocation: the row exists and its fields are fixed-size.
-    pub(crate) fn settle(self, relay_delta: i128, fee: u64) -> u64 {
-        let mut pricing = self;
-        let held = pricing.collateral as i128 + relay_delta;
-        if held < 0 {
-            abort_message("relay collateral underflow");
-        }
-        let drift = pricing.required_reserve() as i128 - held;
-        let available = fee as i128;
-
-        let (relay_move, remaining): (i128, i128) = if drift > 0 {
-            let covered = drift.min(available);
-            (covered, available - covered)
-        } else {
-            (drift, available - drift)
-        };
-
-        let collateral = (held + relay_move) as u64;
-        if collateral != pricing.collateral {
-            pricing.collateral = collateral;
-            crate::db::write::<CapacityPricingTable, _>()
-                .put(&pricing)
-                .unwrap();
-        }
-        remaining as u64
+        self.max_reserve = new_max_reserve;
+        self.put();
     }
 
     pub fn utilization_ppm(&self) -> u32 {
@@ -517,56 +375,35 @@ impl CapacityPricing {
 
 /// Returns the system-token precision, or precision 0 if billing has not yet
 /// been initialized (in which case decimals fall back to displaying raw values).
-fn sys_token_precision() -> Precision {
+pub(crate) fn sys_token_precision() -> Precision {
     BillingConfig::get()
         .map(|_| BillingConfig::precision())
         .unwrap_or_else(|| Precision::new(0).unwrap())
 }
 
-fn sys_decimal(value: u64) -> Decimal {
+pub(crate) fn sys_decimal(value: u64) -> Decimal {
     Decimal::new(Quantity::new(value), sys_token_precision())
 }
 
 #[ComplexObject]
 impl CapacityPricing {
-    /// Reserve tokens required by the current curve position, denominated in the billing token.
-    pub async fn reserve(&self) -> Decimal {
-        sys_decimal(self.required_reserve())
-    }
-
-    /// Max reserve tokens that may be sold into the relay, denominated in the billing token.
+    /// The budget: the most tokens that can ever be paid in, denominated in the billing token.
     pub async fn max_reserve(&self) -> Decimal {
         sys_decimal(self.max_reserve)
     }
 
-    /// Spot price, denominated in the billing token.
+    /// The billing tokens the curve holds for bytes taken from it.
+    pub async fn collateral(&self) -> Decimal {
+        sys_decimal(self.collateral)
+    }
+
+    /// Spot price per MB (1,000,000 bytes), denominated in the billing token.
     pub async fn spot_price(&self) -> Decimal {
-        let price = self
-            .curve()
-            .pos_from_remaining_capacity(self.remaining_capacity)
-            .spot_price();
-        sys_decimal(price)
+        sys_decimal(self.curve().spot_price())
     }
 
     pub async fn utilization_pct(&self) -> String {
         let ppm = self.utilization_ppm() as u64;
         Decimal::new(ppm.into(), Precision::new(4).unwrap()).to_string()
-    }
-
-    pub async fn fee_pct(&self) -> String {
-        let ppm = self.fee_ppm as u64;
-        Decimal::new(ppm.into(), Precision::new(4).unwrap()).to_string()
-    }
-
-    /// Reserve tokens owed to the relay but not yet deposited,
-    /// denominated in the billing token.
-    pub async fn relay_shortfall(&self) -> Decimal {
-        sys_decimal(self.relay_net().max(0) as u64)
-    }
-
-    /// Reserve tokens in the relay beyond what the curve expects,
-    /// denominated in the billing token.
-    pub async fn relay_excess(&self) -> Decimal {
-        sys_decimal((-self.relay_net()).max(0) as u64)
     }
 }

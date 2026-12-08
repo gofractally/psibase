@@ -226,7 +226,15 @@ pub mod tables {
         pub billable_unit: u64,
     }
 
-    /// Capacity-limited pricing state
+    /// Capacity-limited pricing state: the curve disk is bought from and
+    /// given back to (gofractally/psibase#2445).
+    ///
+    /// THE CURVE'S STATE IS TWO FIGURES: `collateral`, the billing tokens
+    /// it holds (what was paid in for bytes less what was paid out for
+    /// bytes returned), and `remaining_capacity`, the bytes left. A paid
+    /// byte moves both along the curve; a byte nobody paid for moves the
+    /// bytes left alone, and the curve is taken to pass through the new
+    /// point. Nothing is ever owed that is not held.
     #[table(name = "CapacityPricingTable", index = 7)]
     #[derive(
         Debug,
@@ -245,24 +253,33 @@ pub mod tables {
         #[primary_key]
         pub resource_id: u8,
 
-        /// Remaining billable resource capacity
+        /// Bytes left: neither stored nor reserved
         pub remaining_capacity: u64,
-        /// Max reserve tokens that may be sold into the relay (e.g. max issued supply)
+        /// The budget: the most tokens that can ever be paid in (e.g. max issued supply)
         #[graphql(skip)]
         pub max_reserve: u64,
         /// Total resource capacity
         pub max_capacity: u64,
         /// Curve / virtual-offset parameter
         pub curve_d: u64,
-        /// Fee on refunds, parts per million: for disk, the network's
-        /// storage refund fee (`set_storage_refund_fee`)
-        pub fee_ppm: u32,
-        /// The reserve tokens actually held against the curve: what payers have
-        /// been charged for this resource, less what was refunded and what was
-        /// released as fees. The tokens themselves rest in this service's own
-        /// balance; this is how many of them are the relay's.
+        /// The billing tokens the curve holds. The tokens themselves rest
+        /// in this service's own balance; this is how many of them are
+        /// the curve's.
         #[graphql(skip)]
         pub collateral: u64,
+        /// Bytes allocated and not stored: what accounts hold reserved
+        /// and unused, all accounts together, and what the pool of freed
+        /// bytes holds
+        pub reserved: u64,
+        /// Bytes stored that nobody paid for: the first block's rows, the
+        /// system's own writes, anything stored while billing is off
+        pub unpaid: u64,
+        /// The fee on giving reserved bytes back, in parts per million of
+        /// their share of the cost basis
+        pub give_back_fee_ppm: u32,
+        /// What freed bytes are valued at in the reservation they return
+        /// to, in parts per million of the spot price
+        pub freed_value_ppm: u32,
     }
 
     /// A producer that accepts payment for resources through a node-local app.
@@ -328,11 +345,127 @@ pub mod tables {
             (self.account, self.reserve.clone())
         }
     }
+
+    /// An account's disk (gofractally/psibase#2445): one row per account
+    /// that has ever used, freed, reserved or given back. 60 bytes of
+    /// figures beside the account.
+    #[table(name = "DiskAccountTable", index = 11)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct DiskAccountRow {
+        #[primary_key]
+        pub account: AccountNumber,
+        /// Bytes paid for and not used
+        pub reserved: u64,
+        /// The net bytes of stored rows the account itself paid for
+        pub paid: u64,
+        /// The billing tokens the reservation stands for
+        pub cost_basis: u64,
+        /// The pool's running figure (`DiskPool::figure`) as it was when
+        /// `accrued` was last brought up to date
+        pub reading: u128,
+        /// Bytes of the pool of freed bytes accrued to the account and not
+        /// yet redeemed, as of `reading`
+        pub accrued: u64,
+        /// The account's own average of bytes taken from the market, as
+        /// of `last_block`
+        pub taken: u64,
+        pub last_block: u32,
+    }
+
+    /// THE POOL OF FREED BYTES (gofractally/psibase#2445): bytes removed
+    /// in a transaction whose payer had not paid for them. They are the
+    /// credits of the accounts whose rows another's transaction removed;
+    /// which accounts cannot be known, so each deposit is divided, when it
+    /// is made, among all accounts in proportion to their bytes paid for.
+    /// The bytes stay allocated: the curve is not touched.
+    #[table(name = "DiskPoolTable", index = 14)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct DiskPool {
+        /// Bytes held (B): accrued to accounts and not yet redeemed, or
+        /// not yet divided
+        pub bytes: u64,
+        /// Their basis in billing tokens (T): what the bytes were valued
+        /// at when they were deposited
+        pub basis: u64,
+        /// The sum of every account's bytes paid for
+        pub sum_paid: u64,
+        /// The running figure: pool bytes per byte paid for, summed over
+        /// the deposits, times 2^64
+        pub figure: u128,
+        /// Bytes deposited and not yet divided: what a division left over
+        /// (under a byte per deposit), carried into the next
+        pub undivided: u64,
+    }
+    impl DiskPool {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// The network's rate of taking disk and the fee that follows it, the
+    /// running sum of the index, and the parameters of both
+    /// (gofractally/psibase#2445). One row: read when bytes are taken
+    /// from or returned to the market, written then and once a block.
+    #[table(name = "DiskSurgeTable", index = 12)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct DiskSurge {
+        /// The block being built
+        pub block: u32,
+        /// Net bytes taken from the market in this block: reserved and
+        /// used beyond reservations, less given back and returned
+        pub taken: i64,
+        /// The average of that over the last `blocks_avg` blocks
+        pub avg_taken: u64,
+        /// The surge multiplier as the controller had it at the start of
+        /// this block; `SURGE_FLOOR`: no fee
+        pub multiplier: u64,
+        /// The controller's id in `diff-adj`
+        pub diff_adjust_id: u32,
+        /// The sum, over the blocks so far, of the spot price per MB at
+        /// each block's start, modulo 2^64
+        pub cumulative: u64,
+
+        // Parameters (`DiskParams`)
+        pub target_rate: u64,
+        pub blocks_avg: u32,
+        pub idle_ppm: u32,
+        pub congested_ppm: u32,
+        pub doubling_sec: u32,
+        pub halving_sec: u32,
+        pub acct_window_blocks: u32,
+        pub acct_allowance: u64,
+        pub acct_factor_ppm: u32,
+        pub index_window_blocks: u32,
+    }
+    impl DiskSurge {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A point of the index's running sum.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct IndexPoint {
+        pub block: u32,
+        pub cumulative: u64,
+    }
+
+    /// The running sum of the index at points across its window, oldest
+    /// first: one is added every sixteenth of the window, and those older
+    /// than the window go. Written only then.
+    #[table(name = "IndexPointsTable", index = 13)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct IndexPoints {
+        pub points: Vec<IndexPoint>,
+    }
+    impl IndexPoints {
+        #[primary_key]
+        fn pk(&self) {}
+    }
 }
 
 mod billing_config;
 pub(crate) mod credit;
 pub(crate) mod capacity_limit_pricing;
+pub(crate) mod disk;
 mod network_specs;
 mod network_variables;
 mod rate_limit_pricing;

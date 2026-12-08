@@ -152,9 +152,12 @@ pub struct BufferConfig {
 /// * A root action that removes more than it stores FREES disk: up to the
 ///   payer's bytes paid for, the bytes return to the payer's reservation,
 ///   valued at half the spot price. No tokens are paid.
-/// * Bytes a root action removes beyond its payer's bytes paid for are no
-///   account's: they return to the curve, and what it releases for them
-///   is the fee receiver's.
+/// * Bytes a root action removes beyond its payer's bytes paid for go to
+///   the POOL OF FREED BYTES: they are the credits of the accounts whose
+///   rows another's transaction removed. Each deposit is divided among
+///   all accounts in proportion to their bytes paid for, and an account's
+///   share becomes its reserved disk at the start of its next
+///   transaction, coming off its bytes paid for.
 /// * `sell_disk` gives reserved bytes back: the account is paid the lesser
 ///   of their share of the cost basis less a tenth and what the curve
 ///   releases, never the market price.
@@ -549,8 +552,8 @@ mod service {
     /// order: what that action and everything it called stored, as the
     /// node counted it between two readings `transact` took. Each entry's
     /// bytes are applied in order. Of the bytes removed, those up to the
-    /// payer's bytes paid for are the payer's own and the rest return to
-    /// the market. The bytes added less the payer's own removed are then
+    /// payer's bytes paid for are the payer's own and the rest go to the
+    /// pool of freed bytes. The bytes added less the payer's own removed are then
     /// a USE of disk if above zero, first from the payer's reservation
     /// and then from the market (the curve's price and the surge fee), or
     /// a FREE into the payer's reservation if below, which pays no
@@ -663,11 +666,14 @@ mod service {
     /// figures are billed bytes; prices are in the billing token's
     /// smallest unit per MB (1,000,000 bytes).
     ///
+    /// * `cpu_price`, `net_price`: the price of one billable unit of CPU
+    ///   time and of network, in the billing token's smallest unit;
     /// * `disk_used`: bytes stored, the unpaid ones among them;
     /// * `disk_reserved`: bytes accounts hold reserved and unused;
+    /// * `disk_pool`: bytes in the pool of freed bytes;
     /// * `disk_unpaid`: bytes stored that nobody paid for;
     /// * `disk_capacity`: all there is. What is left is the capacity less
-    ///   the used and the reserved;
+    ///   the used, the reserved and the pool's;
     /// * `spot_price`: the curve's price of the next byte;
     /// * `surge_fee`: the network surge fee on a byte taken from the
     ///   market, `spot_price * surge_ppm / 1000000`;
@@ -679,8 +685,11 @@ mod service {
         net_usage_ppm: u32,
         cpu_usage_ppm: u32,
         disk_usage_ppm: u32,
+        cpu_price: u64,
+        net_price: u64,
         disk_used: u64,
         disk_reserved: u64,
+        disk_pool: u64,
         disk_unpaid: u64,
         disk_capacity: u64,
         spot_price: u64,
@@ -693,7 +702,7 @@ mod service {
     /// One movement of an account's disk (gofractally/psibase#2445).
     /// `kind` is one of [`super::DISK_RESERVE`], [`super::DISK_USE_RESERVED`],
     /// [`super::DISK_USE_MARKET`], [`super::DISK_FREE`], [`super::DISK_GIVE_BACK`],
-    /// [`super::DISK_RETURNED`].
+    /// [`super::DISK_POOLED`], [`super::DISK_REDEEMED`], [`super::DISK_RETURNED`].
     ///
     /// * `bytes`: the billed bytes moved;
     /// * `tokens`: what the account paid (positive) or was paid
@@ -702,15 +711,20 @@ mod service {
     ///   give-back paid; 0 for a use from the reservation and for a free;
     /// * `curve`: the curve's part: its price for bytes taken, what it
     ///   released for bytes given back (of which the account got
-    ///   `-tokens` and the fee receiver the rest) or returned (all of it
-    ///   the fee receiver's);
+    ///   `-tokens` and the fee receiver the rest) or returned to the
+    ///   market (all of it the fee receiver's);
     /// * `net_surge`, `acct_surge`: the network's and the account's own
     ///   surge fee. Never returned, in no cost basis;
     /// * `basis_delta`: the change of the reservation's cost basis: for a
-    ///   free, the value the freed bytes were given;
+    ///   free, the value the freed bytes were given; for a redemption,
+    ///   the bytes' share of the pool's basis. For bytes pooled: the
+    ///   value they entered the pool at (the account's own basis does not
+    ///   change);
     /// * `reserved`, `paid`, `cost_basis`: the account's reservation, its
     ///   bytes paid for and its cost basis after;
-    /// * `spot_price`: the curve's price after, per MB.
+    /// * `spot_price`: the curve's price after, per MB;
+    /// * `block_num`, `time_sec`: the block it happened in and that
+    ///   block's time, in seconds since 1970.
     #[event(history)]
     fn disk_moved(
         account: AccountNumber,
@@ -725,6 +739,8 @@ mod service {
         paid: u64,
         cost_basis: u64,
         spot_price: u64,
+        block_num: u32,
+        time_sec: u32,
     ) {
     }
 
@@ -822,9 +838,18 @@ pub const DISK_FREE: u8 = 4;
 /// Reserved bytes given back to the market (`sell_disk`).
 pub const DISK_GIVE_BACK: u8 = 5;
 /// Bytes a root action removed beyond what its payer had paid for: they
-/// return to the market, and what the curve releases for them is the fee
-/// receiver's. The payer is credited nothing.
-pub const DISK_RETURNED: u8 = 6;
+/// go to the pool of freed bytes, valued at a share of the spot price,
+/// and are divided among all accounts in proportion to their bytes paid
+/// for. The payer is credited nothing but its own share.
+pub const DISK_POOLED: u8 = 6;
+/// Bytes of the pool accrued to the account, made its reserved bytes at
+/// the start of a transaction it pays for, with their share of the
+/// pool's basis; as many come off its bytes paid for.
+pub const DISK_REDEEMED: u8 = 7;
+/// Bytes that were no account's while no account had paid for any byte:
+/// returned to the market, and what the curve released for them is the
+/// fee receiver's.
+pub const DISK_RETURNED: u8 = 8;
 
 /// The bytes a disk price is quoted for: every price of disk this service
 /// tells (spot price, surge fee, index) is the billing token's smallest
@@ -860,6 +885,10 @@ pub struct DiskAccount {
     /// for and that are still stored. A free credits the account's
     /// reservation up to this figure and no further.
     pub paid: u64,
+    /// Bytes of the pool of freed bytes accrued to the account and not
+    /// yet redeemed. They become reserved bytes, up to `paid`, at the
+    /// start of the next transaction the account pays for.
+    pub accrued: u64,
     /// The billing tokens the reservation stands for, in the token's
     /// smallest unit. A give-back pays a share of it, less the fee.
     pub cost_basis: u64,

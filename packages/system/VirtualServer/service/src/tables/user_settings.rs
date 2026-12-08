@@ -24,7 +24,7 @@ const LARGE_TX_MULTIPLIER: u8 = 10;
 
 fn simple_action_cost() -> u64 {
     let disk = CapacityPricing::get_assert(ResourceType::Disk)
-        .get_cost(SIMPLE_ACTION_REQ.disk)
+        .curve_cost(SIMPLE_ACTION_REQ.disk)
         .value;
     let net = SIMPLE_ACTION_REQ.net * RateLimitPricing::get_assert(ResourceType::Net).price();
     let cpu = SIMPLE_ACTION_REQ.cpu * RateLimitPricing::get_assert(ResourceType::Cpu).price();
