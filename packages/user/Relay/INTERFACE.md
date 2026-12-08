@@ -206,6 +206,27 @@ producer has no key signs nothing and cannot be registered.
 | `checkpoint(number, changesKnown) { claim proof }` | One checkpoint's claim and proof | Built on the node's records |
 | `producerChanges(from)`, and `descent { claim proof }` (the registration's claim and proof, put together) | What registering the chain needs | Built on the node's records |
 
+`checkpoint`, `descent`, `producerChanges` and the `checkpoints` of
+`proofs` need a node that keeps the records below: on a node that does
+not (the C++ node and the C++ tester today), a query that reads one
+fails. A carrier that names a checkpoint as held is not given its proof,
+and the events' part of `proofs` is then chain state alone.
+
+### The start of a block
+
+The range tree grows by one leaf a block. The chain calls the `events`
+service at the start of every block; `events` calls `blockStart` on the
+service that asked it to (`events.callAtBlockStart`, from the `merkle`
+account alone), which the merkle package does when it is installed. A
+block cannot start if that call fails.
+
+| Rule | |
+|---|---|
+| Only a service that asked is called | A merkle service without `blockStart` never asks. An `events` service that is ahead of it calls nothing, and the chain's blocks start as before |
+| A merkle service that has asked must keep `blockStart` | Replacing it with code that lacks the action, while it is registered, stops the chain. It asks to be called no more (`callAtBlockStart(false)`) before such a change |
+| `blockStart` cannot fail on any state | It requires no row to exist or to be well formed, no number can overflow, and a row it cannot read is treated as absent |
+| Cost | At a block's start `events` reads one more row of its own. `merkle.blockStart` reads three rows (the status row, the range length, the range now growing) and in a range with no merkle event writes nothing |
+
 ### What the node must make readable
 
 `merkle+1` builds a checkpoint's proof and a registration's proof from the
