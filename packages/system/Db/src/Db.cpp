@@ -91,7 +91,13 @@ UniqueKvHandle Db::open(DbId db, psio::pssz_view<std::vector<char>> prefixView, 
    }
    else if (db == DbId::blockLog)
    {
-      if (sender == Explorer::service || isPrivileged(sender))
+      // `merkle+1`, the merkle service's query service, as well
+      // (gofractally/psibase#2447): a trusted system utility: it puts a
+      // block's header in a proof; it reads the header and nothing else of
+      // the row. (To be removed again when this service has a read of a
+      // block's header that any service may call.)
+      if (sender == Explorer::service || sender == AccountNumber{"merkle+1"} ||
+          isPrivileged(sender))
       {
          if (isWrite(mode))
          {

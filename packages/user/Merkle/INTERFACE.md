@@ -75,5 +75,5 @@ with merkle.emit"). `events.merkleLeaf(leaf) -> u32` is for `merkle` only.
 | `block(number) { number count root leaves { emitter hash } }` | a block's merkle events: how many, their root, each leaf's emitter and hash |
 | `blockEvents(block) { event emitter key value hash expires }` | a block's merkle events in full, in order (key, value, hash in hex): for an explorer |
 | `proof(emitter, key)` | the receipt (JSON text) of the latest event under the key; `key` is hex |
-| `proofAt(emitter, key, block, event)` | the same for one exact event. Today a proof is made only for an event of the newest block (the query service cannot read an older block's header yet: DESIGN.md, development state) |
+| `proofAt(emitter, key, block, event)` | the same for one exact event |
 | `events(emitter, key) { block event }` | what is kept under a key, oldest first (the last 100) |

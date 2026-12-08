@@ -141,17 +141,18 @@ with queries that then require a login.
   - *Must not fail:* a merkle event is never left out of the root (PB-E12).
   - Queries then read that database (as history queries read the history
     index's) and the block log for the header.
-- **A proof is made for an event of the newest block only.** A receipt
-  carries its block's header, and the query service can read only the
-  newest block's (the status row's head). Every block's header is in the
-  block log, which the `db` service opens for `explorer` alone
-  (`packages/system/Db/src/Db.cpp`). That rule is not relaxed here and not
-  gone around. Until `merkle+1` is given a way to read a header by number
-  (a line in that rule, or a query of `explorer`'s that another service may
-  call), `proofAt` for an older block answers that it cannot, in words; the
-  event, its leaf hash and the block's root are still served
-  (`events`, `blockEvents`, `block`), so a caller that has the header from
-  elsewhere has every other part.
+- **Where a proof's header comes from.** A receipt carries its block's
+  header. `merkle+1` reads it from the block log, which the `db` service
+  opens for it as a trusted system utility (the owner's word; one allowance
+  in `packages/system/Db/src/Db.cpp`, beside the block-log rule). One
+  function (`header_of` in the query service) takes the header out of the
+  row and nothing else leaves it; a test checks that no query returns
+  anything of a block's body. When `db` has its read of a header by number
+  that any service may call (`blockHeader`, on the Explorer branch), that
+  function calls it and the allowance is removed.
+- **Receipts are built only in queries** (`merkle+1`, answering a request),
+  never inside a transaction: the block log cannot be read in one, and the
+  service that runs in transactions reads nothing back.
 - Not built: gas and the price per day; the record of failures; partitions;
   the range tree and checkpoints; the wallet's receipt; Explorer's view.
 

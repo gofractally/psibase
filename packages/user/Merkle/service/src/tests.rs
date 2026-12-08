@@ -106,10 +106,21 @@ fn a_proof_is_found_by_emitter_and_key(chain: psibase::Chain) -> Result<(), psib
     let latest = receipt(&query(&chain, &format!("proof(emitter: \"alice\", key: \"{key}\")")), "proof");
     let proven = verify(&latest).unwrap();
     assert_eq!((proven.leaf.value.as_slice(), proven.block, latest.event, latest.count), (b"closed".as_slice(), second, 0, 1));
-    // AN OLDER BLOCK'S EVENT: found, and not provable here yet. The query
-    // service reads the newest block's header only (the block log is
-    // `explorer`'s to open): it says so.
-    assert_eq!(refused(&format!("proofAt(emitter: \"alice\", key: \"{key}\", block: {first}, event: 2)")), r_merkle::NO_HEADER);
+    // AN OLDER BLOCK'S EVENT: proven against that block's header, which
+    // is not the head's.
+    let exact = receipt(&query(&chain, &format!("proofAt(emitter: \"alice\", key: \"{key}\", block: {first}, event: 2)")), "proofAt");
+    let proven = verify(&exact).unwrap();
+    assert_eq!((proven.leaf.value.as_slice(), proven.block, exact.event, exact.count), (b"filled".as_slice(), first, 2, 3));
+    assert_ne!(proven.header, head(&chain));
+    // NOTHING OF A BLOCK'S BODY comes out of any query: a receipt's
+    // header is the block's header alone (it packs to exactly what the
+    // receipt carries, and has no transactions), and the service's schema
+    // has no field that could hold one.
+    assert_eq!(merkle_core::unhex(&exact.block.header).unwrap(), psio::to_pssz(&proven.header));
+    let fields = query(&chain, "__schema { types { name fields { name } } }").to_string();
+    for body in ["transactions", "actions", "signedTransaction", "subjectiveData", "proofs"] {
+        assert!(!fields.contains(body), "{body}");
+    }
     assert_eq!(refused(&format!("proof(emitter: \"bob\", key: \"{key}\")")), "there is no event under this emitter and key");
     assert_eq!(refused(&format!("proof(emitter: \"alice\", key: \"{}\")", hex(b"order-8"))), "there is no event under this emitter and key");
     // An event that exists, asked for under a key that is not its own.
