@@ -264,7 +264,7 @@ await step("a file of 3 MiB: the strip shows it going and finishing", async () =
             execFileSync(path.join(import.meta.dirname, "../../live/fuel.sh"), [process.env.BUILD, process.env.CHAIN_DIR, A], { encoding: "utf8" });
             await page.waitForTimeout(1500);
             await strip.locator("button", { hasText: "Continue" }).click();
-        } else check(!/Could not finish/.test(text), text);
+        } else check(!(/Could not finish/.test(text) && /Continue/.test(text)), text); // (failed AGAIN: Continue is offered again. The words of the first failure may still show while the upload is going.)
         await page.waitForTimeout(250);
     }
     await shot("3-big-done");
@@ -297,7 +297,7 @@ await step("a text file of 3 MiB is stored compressed (more than 1 MiB of it), a
             execFileSync(path.join(import.meta.dirname, "../../live/fuel.sh"), [process.env.BUILD, process.env.CHAIN_DIR, A], { encoding: "utf8" });
             await page.waitForTimeout(1500);
             await strip.locator("button", { hasText: "Continue" }).click();
-        } else check(!/Could not finish/.test(text), text);
+        } else check(!(/Could not finish/.test(text) && /Continue/.test(text)), text); // (failed AGAIN: Continue is offered again. The words of the first failure may still show while the upload is going.)
         await page.waitForTimeout(250);
     }
     const done = (await strip.innerText()).replace(/\s+/g, " ");
