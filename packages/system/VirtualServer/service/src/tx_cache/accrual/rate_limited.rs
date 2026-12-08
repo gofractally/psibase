@@ -3,7 +3,6 @@
 use super::is_system_user;
 use crate::resource_type::ResourceType;
 use crate::tx_cache::{balance_cache, drain_cache, with_cache};
-use psibase::services::token_types::TID;
 use psibase::AccountNumber;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,7 +18,7 @@ thread_local! {
 }
 
 pub fn consume(
-    token: TID,
+    token: psibase::services::token_types::TID,
     resource: ResourceType,
     user: AccountNumber,
     sub: Option<String>,
@@ -31,9 +30,7 @@ pub fn consume(
     if is_system_user(user) {
         psibase::abort_message("System user consumes rate-limited resources!");
     }
-    // Network and CPU are billed between actions, where the payer's fuel
-    // can be read: a payer who cannot pay is stopped here.
-    balance_cache::charge_checked(token, resource, user, sub, cost);
+    balance_cache::charge_rate(token, resource, user, sub, cost);
     with_cache(&STATE, |m| m.entry(resource).or_default().fee += cost);
 }
 

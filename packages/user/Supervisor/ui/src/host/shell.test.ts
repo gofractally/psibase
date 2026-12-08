@@ -75,7 +75,7 @@ describe("THE CHECK for the terminal page", () => {
     });
     it("REFUSED: a standing permission, evidence, a confirmation, another sender", async () => {
         expect(await check([act("tokens")], { shell: "cli", page: "shop", under: "tokens" }, { cli: "alice", tokens: "alice" })).toMatch(/a standing permission is not used from the terminal page/);
-        const evidence = [{ verifyService: "verify-x", claim: Uint8Array.of(1), proof: Uint8Array.of(2) }];
+        const evidence = [{ verifyService: "verify-x", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "tokens" }];
         expect(await check([act("tokens")], { shell: "cli", evidence }, { cli: "alice" })).toMatch(/evidence: .* not from the terminal page/);
         expect(await check([act("tokens")], { shell: "cli", confirm: true }, { cli: "alice" })).toMatch(/^declined/);
         const result = await checkHostTransaction(packed([act("tokens")], "bob"), claims({ shell: "cli" }), stores({ cli: "alice" }));

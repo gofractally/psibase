@@ -1049,11 +1049,28 @@ TEST_CASE("Test transaction size")
          CHECK(argumentBytes(trace) >= 2 * size);
          CHECK(Result<void>(std::move(trace)).succeeded());
       }
-      SECTION("8000 small actions: the client gets the trace")
+      // THE SIZE OF A TRACE OF SMALL ACTIONS, measured here with `nop`
+      // actions of 8 bytes of arguments (the packed trace, as
+      // `psio::to_pssz` gives it): 2,450 bytes, and 446 for each root
+      // action. Of the 446: 64 are the action's own trace; 32 are its
+      // entry in the argument of the resource service's `finishTx` (one
+      // `StorageUsage`, four counts of 8 bytes, for every root action,
+      // whether or not it stored anything: gofractally/psibase#2445; that
+      // argument was one entry for the whole transaction before: 8000
+      // actions then made 3,314,354 bytes and now make 3,570,450, which is
+      // why the count here was 8000 and no longer is); the rest is what
+      // `transact` records for each action it runs. r-transact sends a trace of up to 3,407,872 bytes (3.25 MiB)
+      // whole. So 7300 actions make 3,258,250 bytes: above 3 MiB and under
+      // that limit; 7800 make 3,481,250: just over it. A CHANGE TO WHAT A
+      // TRACE HOLDS FOR EACH ACTION MOVES THESE: when one of the two
+      // sections below fails, measure the trace again (its size for two
+      // counts gives the bytes an action), choose the counts anew and
+      // correct the figures here. The limit is not what changes.
+      SECTION("7300 small actions: the client gets the trace")
       {
-         // A trace of 3.2 MiB whose JSON text is 2.3 times its bytes
-         // (7.7 MB): member names, not hex.
-         std::size_t count = 8000;
+         // A trace of 3.1 MiB whose JSON text is 2.3 times its bytes:
+         // member names, not hex.
+         std::size_t count = 7300;
          auto        trace = awaitTrace(
              t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
                             PsszBody{makeManyActionsTransaction(t, alice, count, 8)}));
@@ -1070,7 +1087,19 @@ TEST_CASE("Test transaction size")
          for (const auto& at : trace.actionTraces)
             visit(at);
          CHECK(called == count);
-         CHECK(psio::to_pssz(trace).size() > 3 * MiB);
+         auto size = psio::to_pssz(trace).size();
+         CHECK(size > 3 * MiB);
+         CHECK(size < 13 * MiB / 4);
+         CHECK(Result<void>(std::move(trace)).succeeded());
+      }
+      SECTION("7800 small actions, just over what is sent whole: the client gets the outcome")
+      {
+         auto reply = awaitReply(
+             t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
+                            PsszBody{makeManyActionsTransaction(t, alice, 7800, 8)}));
+         CHECK(reply.status == HttpStatus::ok);
+         auto trace = traceOf(unpackReply<PushReply>(std::move(reply)));
+         CHECK(isReduced(trace));
          CHECK(Result<void>(std::move(trace)).succeeded());
       }
       SECTION("12000 small actions: the client gets the outcome")

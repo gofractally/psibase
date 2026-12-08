@@ -1,10 +1,10 @@
 use crate::events;
 use crate::fuel;
 use crate::resource_type::ResourceType;
+use crate::tables::disk::{self, Disk};
 use crate::tables::tables::{BillingConfig, CapacityPricing, FeesOwed, FeesOwedTable};
 use crate::tx_cache::{accrual, balance_cache, billable};
 use psibase::{AccountNumber, StorageUsage, Table};
-use std::collections::HashMap;
 
 impl FeesOwed {
     /// The row of fees owed to `receiver`, created empty. `init_billing` does
@@ -75,74 +75,71 @@ pub fn objective_net(usage: &StorageUsage) -> i128 {
     usage.objectiveAdded as i128 - usage.objectiveRemoved as i128
 }
 
-/// THE ONE STORAGE SETTLEMENT OF A TRANSACTION (gofractally/psibase#2437).
+/// THE STORAGE SETTLEMENT OF A TRANSACTION (gofractally/psibase#2437,
+/// gofractally/psibase#2445).
 ///
-/// `storage` is what the transaction's own actions stored and `system`
-/// what the system's bookkeeping stored in it, both as the node counted
-/// them (`Transact` reads the counters and subtracts; nothing is told
-/// write by write).
+/// `storage` has what each ROOT ACTION of the transaction stored, in
+/// order, and `system` what the system's bookkeeping stored in it, all as
+/// the node counted them (`Transact` reads the counters and subtracts;
+/// nothing is told write by write).
 ///
-/// * The payer is charged for the NET of objective bytes: added less
-///   removed. Positive: one charge on the capacity curve. Negative: one
-///   refund from the curve, less the refund fee (`fee_ppm`, a setting:
-///   `set_storage_refund_fee`; it
-///   applies to a transaction's net decrease and to nothing else). Zero:
-///   nothing, however much was written and freed on the way.
-/// * The curve moves once, by that net and the system's.
+/// * Each root action is settled in turn for the payer
+///   (`Disk::settle_root_action`): of the bytes it removed, those up to
+///   the payer's bytes paid for are the payer's own and the rest return
+///   to the market; the bytes it added less the payer's own removed are a
+///   use of disk (reservation first, then the market) or a free into the
+///   payer's reservation.
+/// * What the market charged is added to the payer's account, once, for
+///   the sum.
+/// * The system's bytes move the bytes left alone: nobody pays for them.
 /// * The write-only bytes are recorded for the payer's billing event.
 ///   They are not charged: the write-only database has no price yet.
 /// * With no payer (a transaction of the boot, or billing not enabled)
-///   everything is accounted on the curve alone.
+///   everything is bytes nobody paid for.
 ///
 /// The charge is added to the payer's account without asking whether it
 /// can pay; `reconcile`, which follows, takes its escrow if its credit
 /// does not cover the transaction and refuses the transaction if that is
 /// not enough.
-pub fn settle_storage(storage: &StorageUsage, system: &StorageUsage) {
+pub fn settle_storage(storage: &[StorageUsage], system: &StorageUsage) {
     let Some(mut pricing) = CapacityPricing::get(ResourceType::Disk) else {
         return;
     };
-    let before = pricing.remaining_capacity;
-    let payer = BillingConfig::get_enabled().and_then(|_| billable::billed());
-    let net = objective_net(storage);
+    let whole = disk::total(storage);
+    let payer = BillingConfig::get_enabled()
+        .and_then(|_| billable::billed())
+        .filter(|(user, _)| *user != AccountNumber::new(0));
     let Some((user, sub)) = payer else {
-        pricing.account(net + objective_net(system));
-        if pricing.remaining_capacity != before {
+        let before = (pricing.remaining_capacity, pricing.unpaid);
+        pricing.account(objective_net(&whole) + objective_net(system));
+        if (pricing.remaining_capacity, pricing.unpaid) != before {
             pricing.put();
         }
         return;
     };
 
-    // The payer's net first, at the price the curve had when the
-    // transaction began to be settled (what `diskCost` and `diskRefund`
-    // quote); then the system's, which nobody pays.
-    let (charge, refund) = if net > 0 {
-        (pricing.charge(u64::try_from(net).unwrap_or(u64::MAX)), None)
-    } else if net < 0 {
-        (0, Some(pricing.release(u64::try_from(-net).unwrap_or(u64::MAX))))
-    } else {
-        (0, None)
-    };
-    pricing.account(objective_net(system));
-    if pricing.remaining_capacity != before {
-        // [DB WRITE] No allocation: the row exists and its fields are
-        // fixed-size. (And it is written after the reading `Transact`
-        // took of the transaction's storage: it is nobody's charge.)
-        pricing.put();
+    let mut disk = Disk::open(pricing, false);
+    let mut charge: u64 = 0;
+    for part in storage {
+        charge = charge.saturating_add(disk.settle_root_action(user, part.objectiveAdded, part.objectiveRemoved));
     }
+    // The system's, which nobody pays, after the payer's: the payer is
+    // charged at the price the curve had when the transaction began to
+    // be settled (what `diskQuote` quotes).
+    disk.pricing.account(objective_net(system));
+    // [DB WRITE] Rows that exist and keep their size, and at most one new
+    // disk account row; all after the reading `Transact` took of the
+    // transaction's storage: nobody's charge.
+    disk.close();
 
     if charge > 0 {
-        accrual::capacity_limited::consume(ResourceType::Disk, user, sub.clone(), charge);
+        balance_cache::charge(user, sub.clone(), charge);
     }
-    if let Some((refund, fee)) = refund {
-        // `pricing` is the row as it was just written.
-        accrual::capacity_limited::free(&pricing, user, sub.clone(), refund, fee);
-    }
-    balance_cache::stored(user, sub, storage);
+    balance_cache::stored(user, sub, &whole);
 }
 
-/// What the system stored outside any transaction (the start of a block):
-/// on the curve alone.
+/// What the system stored after settlement, or outside any transaction:
+/// bytes nobody paid for.
 pub fn account_system_storage(net: i128) {
     if net == 0 {
         return;
@@ -150,9 +147,9 @@ pub fn account_system_storage(net: i128) {
     let Some(mut pricing) = CapacityPricing::get(ResourceType::Disk) else {
         return;
     };
-    let before = pricing.remaining_capacity;
+    let before = (pricing.remaining_capacity, pricing.unpaid);
     pricing.account(net);
-    if pricing.remaining_capacity != before {
+    if (pricing.remaining_capacity, pricing.unpaid) != before {
         pricing.put();
     }
 }
@@ -167,8 +164,8 @@ pub fn account_system_storage(net: i128) {
 /// Everything else is bookkeeping in this service's own rows, because the
 /// tokens it concerns are already in this service's balance, where an
 /// escrow's contents arrive when it is taken: how much of that balance is
-/// each payer's unspent credit (its `Credit` row), how much is each
-/// relay's collateral (a number in the resource's pricing row) and how
+/// each payer's unspent credit (its `Credit` row), how much is the disk
+/// curve's collateral (a number in its pricing row) and how
 /// much is owed to the fee receiver (a number in its `FeesOwed` row, paid
 /// out by `pay_fees`). The three always add up to the balance.
 ///
@@ -184,10 +181,10 @@ pub fn account_system_storage(net: i128) {
 /// reserve's row freed) are a row each.
 pub fn reconcile() {
     let config = BillingConfig::get_enabled();
-    // 1. Each payer's net, off its credit. The accounts of the resources
-    //    are closed after it: taking an escrow may free a reserve's row.
+    // 1. Each payer's net, off its fuel. The accounts of the resources
+    //    are closed after it: a refill may free a reserve's row.
     let settled = balance_cache::settle(config.as_ref());
-    let capacity_accruals = accrual::capacity_limited::drain();
+    let disk_fees = disk::drain_fees();
     let rate_accruals = accrual::rate_limited::drain();
 
     let Some(config) = config else {
@@ -201,23 +198,11 @@ pub fn reconcile() {
         + settled.history_fees
         - settled.discounts;
 
-    // 3. Capacity-limited resources: the relay's collateral follows what was
-    //    charged and refunded; its drift is settled out of the relay's own
-    //    fee, and the leftovers go to the fee receiver.
-    let accrued: HashMap<ResourceType, (i128, u64)> = capacity_accruals
-        .into_iter()
-        .map(|(r, c)| (r, (c.relay_delta, c.fee)))
-        .collect();
-    //    Every capacity-limited resource has one pricing row, under its own
-    //    id, so each is fetched by that key and settled as read. The row is
-    //    read here, as `settle_storage` wrote it.
-    for resource in ResourceType::CAPACITY_LIMITED {
-        let Some(pricing) = CapacityPricing::get(resource) else {
-            continue;
-        };
-        let (relay_delta, fee) = accrued.get(&resource).copied().unwrap_or((0, 0));
-        to_fee_receiver += pricing.settle(relay_delta, fee);
-    }
+    // 3. Disk: the curve's collateral is a figure in its row, moved as
+    //    bytes were taken and returned. What the fee receiver gets of disk
+    //    is the surge fees and what the curve released beyond what
+    //    accounts were paid.
+    to_fee_receiver += disk_fees;
 
     // 4. What is owed to the fee receiver grows; `pay_fees` pays it out.
     FeesOwed::add(config.fee_receiver, to_fee_receiver);

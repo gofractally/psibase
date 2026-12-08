@@ -5,6 +5,7 @@ use std::thread::LocalKey;
 
 pub mod billable;
 
+pub mod account;
 pub mod accrual;
 pub mod balance_cache;
 

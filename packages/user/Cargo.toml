@@ -54,6 +54,7 @@ members = [
     "Relay/verify",
     "Relay/test-service",
     "Relay/test-service/echo",
+    "Relay/test-service/echo-plugin",
     "Relay/testing",
     "Relay/client-plugin",
     "Relay/client-plugin/api",

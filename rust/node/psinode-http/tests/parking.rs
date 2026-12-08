@@ -248,6 +248,12 @@ fn a_query_waits_for_the_block_it_names() {
             "sessionLimit": 1, "noSession": 2, "tooFar": 1
         })
     );
+    // The failed callbacks are there by kind (the process's counts: no
+    // callback of this chain fails).
+    assert_eq!(
+        perf["callbackFailures"],
+        serde_json::json!({"onTransaction": 0, "onBlock": 0, "callback": 0})
+    );
     // And the node's thread, which stands for the one that executes
     // blocks here, served none of the queries: the status and the perf
     // figures are the two requests it had.

@@ -85,7 +85,12 @@ const made = (reachable = true) => {
 };
 const OWN = { app: "bridge", origin: "bridge", root: 7 };
 /** A submit as the broker's JSON has it: bytes in hex text, the evidence's member as Rust names it. */
-const deposit = (evidence: unknown) => ({ actions: [{ service: "bridge", method: "deposit", data: "010203" }], evidence });
+/** The broker's `submit` for bridge's own transaction; every piece is said to be bridge's own unless `by` says otherwise. */
+const deposit = (evidence: unknown, by?: unknown) => ({
+    actions: [{ service: "bridge", method: "deposit", data: "010203" }],
+    evidence,
+    evidence_by: by !== undefined ? by : Array.isArray(evidence) ? evidence.map(() => "bridge") : evidence === null ? null : undefined,
+});
 
 describe("the broker asks which verify services an app's plugin may name (`verifiers`)", () => {
     /** The broker's own call: a notification from "host", stamped with the app whose list it needs. */
@@ -161,10 +166,28 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
         expect((await h.answerTo(id))?.method).toBe("ok");
         expect(h.submitted).toHaveLength(1);
         expect(h.submitted[0].evidence).toEqual([
-            { verifyService: "bridgev", claim: Uint8Array.of(7, 7), proof: Uint8Array.of(9, 9, 9) },
-            { verifyService: "bridge", claim: Uint8Array.of(4, 5), proof: new Uint8Array(0) },
+            { verifyService: "bridgev", claim: Uint8Array.of(7, 7), proof: Uint8Array.of(9, 9, 9), by: "bridge" },
+            { verifyService: "bridge", claim: Uint8Array.of(4, 5), proof: new Uint8Array(0), by: "bridge" },
         ]);
         expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg"]);
+    });
+    it("who attached each piece is the broker's word (`evidence_by`), as long as the evidence: missing, shorter or not names, the evidence cannot be read and nothing is handed on", async () => {
+        const evidence = [{ verify_service: "bridgev", claim: "0707", proof: "090909" }, { verify_service: "bridge", claim: [4, 5], proof: [] }];
+        for (const by of [null, [], ["bridge"], ["bridge", 7], "bridge"]) {
+            const h = made();
+            h.page("bridge", 7);
+            const answer = await h.answerTo(h.call("submit", OWN, deposit(evidence, by)));
+            expect(answer?.method, JSON.stringify(by)).toBe("error");
+            expect(answer?.json, JSON.stringify(by)).toMatch(/evidence: the broker's evidence cannot be read/);
+            expect(h.submitted, JSON.stringify(by)).toHaveLength(0);
+        }
+        // A piece said to be ANOTHER app's is checked against THAT app's list: the chain is asked about it, not about the page's.
+        const h = made();
+        h.page("bridge", 7);
+        const answer = await h.answerTo(h.call("submit", OWN, deposit([{ verify_service: "bridgev", claim: "07", proof: "09" }], ["shop"])));
+        expect(answer?.method).toBe("error");
+        expect(answer?.json).toMatch(/bridgev is not a verify service of shop's|which verify services are shop's/);
+        expect(h.submitted).toHaveLength(0);
     });
     it("without evidence (none, or the broker's `null`) nothing of the list is asked and none is handed on", async () => {
         for (const evidence of [undefined, null, []]) {

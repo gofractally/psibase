@@ -1,0 +1,118 @@
+/* The charts' own colours: four series in a fixed order (in use, reserved,
+   the system's, the pool's), stepped for each surface. Text on a chart wears the page's
+   text colours, never a series colour. */
+.vz-root {
+    --vz-1: #2a78d6;
+    --vz-2: #eb6834;
+    --vz-3: #1baf7a;
+    --vz-4: #6250d6;
+}
+.dark .vz-root {
+    --vz-1: #3987e5;
+    --vz-2: #d95926;
+    --vz-3: #199e70;
+    --vz-4: #9085e9;
+}
+.vz {
+    display: block;
+    width: 100%;
+    height: auto;
+    touch-action: pan-y;
+}
+.vz text {
+    fill: var(--muted-foreground);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+}
+@media (max-width: 640px) {
+    .vz text {
+        font-size: 13px;
+    }
+}
+.vz .grid {
+    stroke: var(--border);
+    stroke-width: 1;
+}
+.vz .ref {
+    stroke: var(--muted-foreground);
+    stroke-width: 1;
+    stroke-dasharray: 4 4;
+}
+.vz .cross {
+    stroke: var(--muted-foreground);
+    stroke-width: 1;
+}
+.vz .line {
+    fill: none;
+    stroke-width: 2;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+}
+.vz .area {
+    stroke: var(--card);
+    stroke-width: 2;
+    fill-opacity: 0.3;
+}
+.vz .dot {
+    stroke: var(--card);
+    stroke-width: 2;
+}
+.vz .s1 {
+    stroke: var(--vz-1);
+}
+.vz .s2 {
+    stroke: var(--vz-2);
+}
+.vz .s3 {
+    stroke: var(--vz-3);
+}
+.vz .f1 {
+    fill: var(--vz-1);
+}
+.vz .f2 {
+    fill: var(--vz-2);
+}
+.vz .f3 {
+    fill: var(--vz-3);
+}
+.vz .s4 {
+    stroke: var(--vz-4);
+}
+.vz .f4 {
+    fill: var(--vz-4);
+}
+.vz .wick,
+.vz .body {
+    stroke: var(--vz-1);
+    stroke-width: 1.2;
+}
+.vz .body.up {
+    fill: var(--vz-1);
+}
+.vz .body.down {
+    fill: var(--card);
+}
+.vz-sw {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    margin-right: 5px;
+    vertical-align: -1px;
+}
+.vz-sw.k1 {
+    background: var(--vz-1);
+}
+.vz-sw.k2 {
+    background: var(--vz-2);
+}
+.vz-sw.k3 {
+    background: var(--vz-3);
+}
+.vz-sw.k4 {
+    background: var(--vz-4);
+}
+.vz-sw.hollow {
+    background: var(--card);
+    border: 1.5px solid var(--vz-1);
+}

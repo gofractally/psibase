@@ -3,14 +3,19 @@
 #
 #   two-chains.sh <build-dir> <work-dir>
 #
-# Boots chain A at https://chaina.lvh.me:8823 and chain B at
-# https://chainb.lvh.me:8825, each one psinode-rs with one producer `prod`
+# Boots chain A at https://rlya.lvh.me:8827 and chain B at
+# https://rlyb.lvh.me:8829 (HOST_A, PORT_A, HOST_B, PORT_B name others),
+# each one psinode-rs with one producer `prod`
 # that SIGNS: the node is given a new secp256k1 key (--key) and the chain is
 # booted with it (--block-key), so the first producers have a key and the
 # chain can be proven to another. Each chain is DevDefault with Merkle,
 # Relay and RelayTest; is moved to BFT with its one producer (a chain is
 # proven only under BFT); and has its range length set to RANGE blocks
 # (default 8), so that a message's checkpoint comes within seconds.
+#
+# What is NOT done here, since each needs the other chain: registering a
+# chain on the other, and a receiving service declaring the channel it
+# listens on (`relay.listen`). live/run.sh does both.
 #
 # REFUSES a chain directory that exists and is not empty, and a port in use.
 # Both nodes keep running. Their PIDs are printed and are in
@@ -128,8 +133,8 @@ walk(json.load(sys.stdin))' > "$dir/psi-token" || true
 
 for name in $CHAINS; do
     case $name in
-        a) boot a chaina.lvh.me 8823 ;;
-        b) boot b chainb.lvh.me 8825 ;;
+        a) boot a "${HOST_A:-rlya.lvh.me}" "${PORT_A:-8827}" ;;
+        b) boot b "${HOST_B:-rlyb.lvh.me}" "${PORT_B:-8829}" ;;
         *) echo "there is no chain $name: a or b" >&2; exit 2 ;;
     esac
 done

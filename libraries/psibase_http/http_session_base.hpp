@@ -109,6 +109,14 @@ namespace psibase::http
       // threads run until the idle timer of every open connection has
       // fired, and the node's exit waits for them.
       static void close(std::shared_ptr<http_session_base>&& self, bool restart);
+      // A request that a service holds (its call returned without an
+      // answer, and it has not been answered since): gives it the node's
+      // answer, `wait_ended`. Called when the server stops, so that the
+      // request is answered and not cut (gofractally/psibase#2419,
+      // packages/system/Transact/PUSH-LEVELS.md, N5). Belongs to the
+      // session's strand, like the rest of its state.
+      std::function<void()> end_held_request;
+      bool                  stopping() const { return _stopping; }
 
       bool pause_read = false;
 

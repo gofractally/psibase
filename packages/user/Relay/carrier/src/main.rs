@@ -61,6 +61,11 @@ struct Args {
     /// The first message number to look at
     #[arg(long, default_value_t = 0)]
     from_seq: u64,
+    /// TO SHOW A REFUSAL, not to carry: `wrong-body` posts each receive with a byte added
+    /// to the body, which the receiving service refuses; `void-early` posts a void of a
+    /// message that has not expired, which relay refuses
+    #[arg(long)]
+    demonstrate: Option<String>,
     /// Register the sending chain on the receiving chain first, if it has no channel there,
     /// with the proof that its producers descend from its chain id. This is a decision to
     /// trust that chain's producers
@@ -302,13 +307,14 @@ impl Carrier<'_> {
                 round.finished.push(seq);
                 continue;
             }
-            let expired = now >= record.expires;
+            let early = args.demonstrate.as_deref() == Some("void-early") && !notice;
+            let expired = now >= record.expires || early;
             if expired && notice {
                 println!("notice {seq} for {service}: it expired before it was carried; relay.notify on the sending chain sends it again");
                 round.finished.push(seq);
                 continue;
             }
-            if expired && !args.void {
+            if expired && !args.void && !early {
                 println!("message {seq} for {service}: it expired unaccepted; --void voids it and carries the notice to its sender");
                 continue;
             }
@@ -364,11 +370,14 @@ impl Carrier<'_> {
                 continue;
             }
             // A RECEIVE: the service's own action, with the body.
-            let Some(body) = self.body(&record).await? else {
+            let Some(mut body) = self.body(&record).await? else {
                 println!("message {seq} for {service}: no body with the record's hash is to be had from its sender {}: it cannot be received until there is", record.fromService);
                 round.more = true;
                 continue;
             };
+            if args.demonstrate.as_deref() == Some("wrong-body") {
+                body.push(0);
+            }
             let action = Action {
                 sender: self.account,
                 service,

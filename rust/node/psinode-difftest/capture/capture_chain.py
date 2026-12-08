@@ -665,27 +665,17 @@ class Capture:
             installed = self.step('install a package', install)
             if installed:
                 self.steps[-1]['package'] = installed
-            # A push returns when the transaction has run on the node's
-            # head state, which can be a block before it is in the chain: a
-            # step that needs the one before it is retried.
-            def retry(fn, tries=5):
-                last = None
-                for _ in range(tries):
-                    try:
-                        return fn()
-                    except psinode.TransactionError as e:
-                        last = e
-                        time.sleep(1.2)
-                raise last
             # TestUsers gave alice and bob token 1. A second token of alice's.
             self.step('alice creates a token',
                       lambda: a.push_action('alice', SERVICE, 'create',
                                             {'precision': 4, 'max_issued': {'value': 1000000000000}}))
 
-            self.step('first transfer', lambda: retry(lambda: a.push_action(
-                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 10000, 'first'))))
-            self.step('bob can send', lambda: retry(lambda: a.push_action(
-                'bob', SERVICE, 'transfer', transfer_args('bob', 'alice', 1, 10000, 'first back'))))
+            # (A push is answered when its block is the head, on both
+            # nodes: the next step sees what the one before it did.)
+            self.step('first transfer', lambda: a.push_action(
+                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 10000, 'first')))
+            self.step('bob can send', lambda: a.push_action(
+                'bob', SERVICE, 'transfer', transfer_args('bob', 'alice', 1, 10000, 'first back')))
         self.transfers(a, self.args.transfers, suffix)
 
     def raw_action(self, a, sender, service, method, data=b'', claims=[], proofs=None, name=None, fails=False):

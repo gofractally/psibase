@@ -282,12 +282,12 @@ fn set_provider(chain: String, root: String);    // empty root: removes it
 | What comes back | NOT TRUSTED. An answer that is another chain's, another message's record than the one asked for, or a claim about another chain is refused in words and nothing is attached |
 | Failure kinds | `not-allowed`, `no-provider`, `no-channel` (the calling app's service has declared no channel for that chain), `not-ready` |
 
-WHAT IT NEEDS OF THE HOST, not there yet: attaching evidence to a
-transaction another plugin opened. The plugin calls it as the host's
-builder named it, `tx_prove(handle, evidence)`
-(`packages/user/Supervisor/EVIDENCE-QUESTIONS.md`, section D), declared in
-`client-plugin/src/joined.rs` and played in the tests until the plugin
-library has it.
+The evidence is attached with the plugin library's
+`SharedTransaction::evidence` (the host call `tx_prove`): each piece is
+stamped by the broker with relay's app, and its verify service is checked
+against relay's own package. A transaction with evidence is signed only
+as the page's own app's, so the caller's transaction holds the caller's
+own actions and nothing else.
 
 ## Queries
 

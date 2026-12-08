@@ -47,9 +47,16 @@
 // every piece: it is within the contract's bounds (EVIDENCE BOUNDS below:
 // the broker checked them, and they are checked here again from the bytes
 // that will be signed); and its verify service is on THE HOST'S list for
-// the page's app (`stores.verifiers`: read from the chain with nothing the
-// plugin said; ./verifiers.ts) and is not one of the chain's KEY VERIFIERS,
-// whatever that list says. No list (it could not be read, or this place
+// THE APP WHOSE PLUGIN ATTACHED IT (`by`; `stores.verifiers`: read from the
+// chain with nothing the plugin said; ./verifiers.ts) and is not one of the
+// chain's KEY VERIFIERS, whatever that list says. `by` is the page's own app
+// for the plugin's own `submit_with`; for a piece another app's plugin
+// attached to the page's app's shared transaction (`tx_prove`) it is that
+// plugin's app: it brings only what its own package's verify service
+// checks, into a transaction whose ACTIONS are still all the page's own app's
+// (OWN, judged as ever). A piece adds no action, so it changes nothing about
+// whether the user is asked; a transaction that also holds another app's
+// action is not OWN, and with evidence it is refused. No list (it could not be read, or this place
 // has none): every evidence is refused. The claim and the proof are the
 // plugin's bytes: nothing here reads them. THE PIECES ARE COPIED FIRST,
 // before anything is awaited, and every test and every later use is of the
@@ -110,9 +117,12 @@ import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actio
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
  * psibase_client_plugin::host::Evidence): the verify service by its name,
- * the claim, the proof.
+ * the claim, the proof; and `by`, the app whose plugin attached the piece
+ * (`Submit.evidence_by`: the submitting plugin's own app for `submit_with`,
+ * the attaching plugin's for `tx_prove`). `by` is the broker's word, as
+ * `under` and `opener` are.
  */
-export type Evidence = { verifyService: string; claim: Uint8Array; proof: Uint8Array };
+export type Evidence = { verifyService: string; claim: Uint8Array; proof: Uint8Array; by: string };
 
 // EVIDENCE BOUNDS: psibase_client_plugin::host `MAX_EVIDENCE`, `MAX_PROOF`,
 // `MAX_PROOFS_TOTAL`, `MAX_CLAIM` (rust/psibase_client_plugin/src/host.rs,
@@ -323,7 +333,10 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (typeof verifyService !== "string") return no("evidence: a verify service is not an account");
             if (!(piece.claim instanceof Uint8Array) || !(piece.proof instanceof Uint8Array)) return no("evidence: a claim and a proof are bytes");
             if (piece.proof.length > MAX_PROOF) return no(`evidence: a proof is at most ${MAX_PROOF} bytes`);
-            evidence.push({ verifyService, claim: piece.claim.slice(), proof: piece.proof.slice() });
+            // WHOSE the piece is: the app whose plugin attached it. Not said: refused, not guessed.
+            const by: unknown = piece?.by;
+            if (typeof by !== "string" || !isApp(by)) return no("evidence: who attached a piece is not said");
+            evidence.push({ verifyService, claim: piece.claim.slice(), proof: piece.proof.slice(), by });
         }
         const sender = user ? accountNumber(user) : undefined;
         if (sender === undefined) return no("nobody is signed in");
@@ -377,10 +390,20 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             const services = evidence.map((piece) => accountNumber(piece.verifyService));
             if (services.some((s) => s === undefined)) return no("evidence: a verify service is not an account");
             if (evidence.some((piece) => keyVerifier(piece.verifyService))) return no("evidence: a key verifier checks signatures, not evidence");
-            const allowed = stores.verifiers ? await stores.verifiers(page) : undefined;
-            if (!Array.isArray(allowed)) return no(`evidence: the network could not be asked which verify services are ${page}'s`);
-            const refused = evidence.find((piece) => !allowed.includes(piece.verifyService));
-            if (refused) return no(`evidence: ${refused.verifyService} is not a verify service of ${page}'s`);
+            // WHOSE LIST: the app whose plugin ATTACHED the piece (`by`), which is the page's own app for
+            // `submit_with` and may be another's for a piece attached to a shared transaction (`tx_prove`:
+            // bridge's page, bridge's action, relay's plugin attaching relay's own package's verifier). The
+            // ACTIONS were judged above against the page, as always. Each list is read once.
+            const lists = new Map<string, string[] | undefined>();
+            for (const piece of evidence) {
+                if (!lists.has(piece.by)) {
+                    const list = stores.verifiers ? await stores.verifiers(piece.by) : undefined;
+                    lists.set(piece.by, Array.isArray(list) ? list : undefined);
+                }
+                const allowed = lists.get(piece.by);
+                if (!allowed) return no(`evidence: the network could not be asked which verify services are ${piece.by}'s`);
+                if (!allowed.includes(piece.verifyService)) return no(`evidence: ${piece.verifyService} is not a verify service of ${piece.by}'s`);
+            }
             return {
                 ok: true,
                 checked: {

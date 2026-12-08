@@ -277,6 +277,82 @@ impl NodeCounters {
     }
 }
 
+/// A kind of callback of a notify row (`BlockContext::notify`), as the
+/// log names it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CallbackKind {
+    OnTransaction,
+    OnBlock,
+    Other,
+}
+
+impl CallbackKind {
+    /// The name in the log line and in `/native/admin/perf`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            CallbackKind::OnTransaction => "onTransaction",
+            CallbackKind::OnBlock => "onBlock",
+            CallbackKind::Other => "callback",
+        }
+    }
+}
+
+/// Callbacks that failed since the process started, by kind: the count of
+/// the "<kind> failed: ..." lines of the log. Nothing else sees a
+/// callback's failure (the block goes on), so the totals are shown on
+/// `/native/admin/perf`. Not part of [`NodeSlot`]: a callback runs on
+/// whichever thread executes the block or the trial run, and a failure is
+/// rare, so these are added to atomically.
+#[derive(Default)]
+pub struct CallbackFailures {
+    on_transaction: AtomicU64,
+    on_block: AtomicU64,
+    other: AtomicU64,
+}
+
+/// What is read of [`CallbackFailures`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct CallbackFailureTotals {
+    pub on_transaction: u64,
+    pub on_block: u64,
+    pub other: u64,
+}
+
+impl CallbackFailures {
+    pub const fn new() -> CallbackFailures {
+        CallbackFailures {
+            on_transaction: AtomicU64::new(0),
+            on_block: AtomicU64::new(0),
+            other: AtomicU64::new(0),
+        }
+    }
+
+    /// A callback of this kind failed.
+    pub fn failed(&self, kind: CallbackKind) {
+        let counter = match kind {
+            CallbackKind::OnTransaction => &self.on_transaction,
+            CallbackKind::OnBlock => &self.on_block,
+            CallbackKind::Other => &self.other,
+        };
+        counter.fetch_add(1, Relaxed);
+    }
+
+    pub fn totals(&self) -> CallbackFailureTotals {
+        CallbackFailureTotals {
+            on_transaction: self.on_transaction.load(Relaxed),
+            on_block: self.on_block.load(Relaxed),
+            other: self.other.load(Relaxed),
+        }
+    }
+}
+
+static CALLBACK_FAILURES: CallbackFailures = CallbackFailures::new();
+
+/// The process's counts of failed callbacks.
+pub fn callback_failures() -> &'static CallbackFailures {
+    &CALLBACK_FAILURES
+}
+
 static NODE: NodeCounters = NodeCounters::new();
 
 /// The process's node-thread counters. A process runs one node.
@@ -287,6 +363,23 @@ pub fn node() -> &'static NodeCounters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_callback_is_counted_under_its_kind() {
+        let c = CallbackFailures::new();
+        assert_eq!(c.totals(), CallbackFailureTotals::default());
+        c.failed(CallbackKind::OnTransaction);
+        c.failed(CallbackKind::OnTransaction);
+        c.failed(CallbackKind::OnBlock);
+        c.failed(CallbackKind::Other);
+        c.failed(CallbackKind::Other);
+        c.failed(CallbackKind::Other);
+        assert_eq!(c.totals(), CallbackFailureTotals { on_transaction: 2, on_block: 1, other: 3 });
+        assert_eq!(
+            [CallbackKind::OnTransaction, CallbackKind::OnBlock, CallbackKind::Other].map(CallbackKind::name),
+            ["onTransaction", "onBlock", "callback"]
+        );
+    }
 
     #[test]
     fn the_two_writers_share_no_line() {

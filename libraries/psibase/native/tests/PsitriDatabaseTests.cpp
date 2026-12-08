@@ -2088,3 +2088,112 @@ TEST_CASE("a tree committed by another thread's own session is stored in a revis
       checkBlock(shared, four, {"one", "two-b", "three", "four"}, {"two-a"});
    }
 }
+
+namespace
+{
+   // A socket that records what it is sent and with which block
+   struct HeldSocket : AutoCloseSocket
+   {
+      std::vector<std::string>*  log;
+      std::string                name;
+      explicit HeldSocket(std::vector<std::string>* log, std::string name)
+          : log(log), name(std::move(name))
+      {
+      }
+      void send(Writer&, std::span<const char>, std::uint32_t) override {}
+      void sendAt(Writer&, std::span<const char> data, std::uint32_t, const HeadBlock* head) override
+      {
+         auto stamp = head ? (*head)() : std::optional<BlockStamp>{};
+         log->push_back(name + ":" + std::string(data.begin(), data.end()) + "@" +
+                        (stamp ? std::to_string(stamp->blockNum) : std::string("-")));
+      }
+      void       sendLost(Writer&) override { log->push_back(name + ":lost"); }
+      SocketInfo info() const override { return HttpSocketInfo{}; }
+      void onClose(const std::optional<std::string>&) noexcept override
+      {
+         log->push_back(name + ":closed");
+      }
+   };
+}  // namespace
+
+TEST_CASE("what is sent in the callback of a block waits for the block to be the head",
+          "[storage][psitri][sockets]")
+{
+   // gofractally/psibase#2419, packages/system/Transact/PUSH-LEVELS.md N1/N3
+   SharedDatabase shared(directory("hold"), config, psibase::storage::open_mode::create_new);
+   auto           writer  = shared.createWriter();
+   auto           sockets = std::make_shared<Sockets>(shared);
+   std::vector<std::string> log;
+   auto a = std::make_shared<HeldSocket>(&log, "a");
+   auto b = std::make_shared<HeldSocket>(&log, "b");
+   auto c = std::make_shared<HeldSocket>(&log, "c");
+   for (auto& socket : {a, b, c})
+      sockets->add(*writer, socket);
+   auto send = [&](const std::shared_ptr<HeldSocket>& socket, std::string_view text, BlockNum head)
+   {
+      HeadBlock at = [&] { return std::optional{BlockStamp{head, blockId(head, 1)}}; };
+      REQUIRE(sockets->send(*writer, socket->id, std::span<const char>{text.data(), text.size()}, 0,
+                            &at) == 0);
+   };
+   auto idOn = [](std::uint8_t fork)
+   { return [fork](BlockNum num) { return blockId(num, fork); }; };
+   using Log = std::vector<std::string>;
+
+   // Outside the callback of a block nothing is kept
+   send(a, "now", 4);
+   CHECK(log == Log{"a:now@4"});
+   log.clear();
+
+   // In it everything is, in order; and a socket that the service lets go
+   // of when it has answered is not closed before it was sent to
+   sockets->holdForBlock(5, blockId(5, 1));
+   send(a, "one", 5);
+   send(b, "two", 5);
+   send(a, "three", 5);
+   {
+      SocketAutoCloseSet owner;
+      const auto flags = static_cast<std::uint32_t>(SocketFlags::autoClose) |
+                         static_cast<std::uint32_t>(SocketFlags::lockClose);
+      REQUIRE(sockets->setFlags(b->id, flags, flags, &owner, nullptr) == 0);
+      owner.close(*writer, *sockets);
+   }
+   sockets->endBlockHold();
+   // Another thread's sends are not this block's
+   std::thread([&] { send(c, "other thread", 4); }).join();
+   CHECK(log == Log{"c:other thread@4"});
+   log.clear();
+   CHECK(sockets->blockHoldSize() == 3);
+
+   // A head below the block: they stay
+   sockets->releaseBlockHold(*writer, 4, idOn(1));
+   CHECK(log.empty());
+   // The block is the head: sent in the order given, stamped with it, and
+   // the socket that was let go of closes after its reply
+   sockets->releaseBlockHold(*writer, 5, idOn(1));
+   CHECK(log == Log{"a:one@5", "b:two@5", "b:closed", "a:three@5"});
+   CHECK(sockets->blockHoldSize() == 0);
+   log.clear();
+
+   // Another block is published at that number: each socket is told once,
+   // in place of what it was sent; what was said in a later block stays
+   sockets->holdForBlock(6, blockId(6, 1));
+   send(a, "x", 6);
+   send(a, "y", 6);
+   send(c, "z", 6);
+   sockets->endBlockHold();
+   sockets->holdForBlock(8, blockId(8, 2));
+   send(c, "later", 8);
+   sockets->endBlockHold();
+   sockets->releaseBlockHold(*writer, 7, idOn(2));
+   CHECK(log == Log{"a:lost", "c:lost"});
+   CHECK(sockets->blockHoldSize() == 1);
+   log.clear();
+   sockets->releaseBlockHold(*writer, 8, idOn(2));
+   CHECK(log == Log{"c:later@8"});
+
+   // What is still kept when the node stops goes with the sockets
+   sockets->holdForBlock(9, blockId(9, 2));
+   send(a, "never", 9);
+   sockets->endBlockHold();
+   sockets->shutdown();
+}

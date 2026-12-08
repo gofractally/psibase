@@ -22,7 +22,6 @@
 pub use relay_client_api as api;
 
 mod other;
-pub mod joined;
 mod query;
 
 use api::{failure, state, ApiHandler, Carried, Proven};
@@ -226,7 +225,10 @@ impl ApiHandler for Relay {
         let fetched = fetch(&from_chain, seq, Some(&caller()?)).await?;
         // The evidence goes on the caller's transaction, in relay's name:
         // each claim's digest for relay's own verifier, with its proof.
-        joined::attach(tx, fetched.evidence.clone()).await?;
+        let joined = host::join_transaction(tx);
+        for piece in &fetched.evidence {
+            joined.evidence(piece.verify_service.clone(), piece.claim.clone(), piece.proof.clone()).await?;
+        }
         let channel = fetched.channel_id.to_vec();
         Ok(Proven {
             state: fetched.state.to_string(),

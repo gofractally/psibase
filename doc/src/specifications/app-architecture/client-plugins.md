@@ -178,12 +178,33 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
    allowed verifiers of every key type (`KeyType::allowed_verifiers`,
    `rust/psibase/src/verifier.rs`; a test in `clpsi` holds the two together). A new key
    type is added to it in the same change as its verifier.
-2. **Only on the app's own transaction, started in its own view.** `submit_with` is the only
-   door: a shared transaction (`tx_open` / `tx_add`) carries none, a transaction under a
-   standing permission carries none, and a transaction with evidence that would need the
-   user's word (another app's view started it) is refused, not asked about. Evidence
-   authorizes nothing by itself and names no sender: it is consumed only by an action that
-   recomputes the claim and requires it.
+2. **Only on a transaction that needs no question: the view that started it is the opener's
+   app's, and every action is the opener's app's.** A transaction under a standing
+   permission carries none, and one with evidence that would need the user's word (another
+   app's view started it, or it holds another app's action) is refused, not asked about.
+   Evidence authorizes nothing by itself and names no sender: it is consumed only by an
+   action that recomputes the claim and requires it. There are two doors:
+   - `submit_with`: the plugin's own transaction of its own service's actions, with its own
+     evidence.
+   - **`SharedTransaction::evidence(verify_service, claim, proof)`** (the host call
+     `tx_prove`): a piece ATTACHED to a shared transaction, and no action with it. Who may
+     attach is who may add (`tx_add`): the opener, or a plugin serving a request the opener
+     made for that transaction; the handle alone is not enough. **Each piece is the
+     attaching plugin's**: the broker stamps it with that plugin's app (`Submit.evidence_by`;
+     a plugin cannot say whose a piece is) and rule 1 is applied for THAT app, so a plugin
+     that was handed a transaction brings only what its own package's verify service checks,
+     and the opener cannot name the other package's verifier itself. This is how one app's
+     action carries a proof another app's verify service checks: bridge's plugin opens its
+     transaction with `bridge.receive(...)` and hands it to relay's plugin, which attaches
+     `verify-rly`'s claim, as an exchange hands its transaction to the wallet for a deposit.
+   - **Attached evidence needs no question**, because it adds no action: the transaction is
+     still only the page's own app's actions, which are signed unasked with or without a
+     proof.
+   - **Attached evidence and another app's ACTION cannot share one transaction.** A joiner
+     that adds an action (the wallet's `deposit_into`, `accept_into`) makes the transaction
+     cross apps: it then has to be confirmed or be under a standing permission, and with
+     evidence it is refused. An app that needs both does them in two transactions.
+   The bounds of rule 3 are the transaction's, over everybody who attaches.
 3. **Bounds, in the contract, checked by the broker and again by the host before it signs:**
    at most 8 pieces in a transaction; a proof at most 1 MiB; the proofs of one transaction at
    most 1 MiB together; a claim 1 to 64 bytes (`host::MAX_EVIDENCE`, `MAX_PROOF`,
@@ -218,17 +239,19 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
 ### Fuel
 
 *What storage costs* is asked of the same plugin by any other: `vserver`'s client plugin has
-`disk_cost(bytes)` and `disk_refund(bytes)`, which answer the price now, written with the
-billing token's decimals and symbol (`0.0153 PSI`), of a transaction's net increase or
-decrease of that many billed bytes of objective storage. A plugin can query only its own
-service, so this is how one shows a price before the user stores something. A transaction is
-charged once, for the net of the rows it adds and removes, and a row is billed
-`rowOverhead + max(key + value, minObject)`, 128 each unless the chain says otherwise (the
-resource service's `storageCost` query; `StorageCost::row_cost` in
-`psibase::services::virtual_server`; gofractally/psibase#2437). Freeing storage always returns
-the price of the freed bytes now less the network's refund fee: a setting of the chain's
-resource service (`set_storage_refund_fee`, half unless set), which `disk_refund` already
-takes off and `disk_refund_fee_ppm()` says.
+`disk_cost(bytes)`, which answers the price now, written with the billing token's decimals
+and symbol (`0.0153 PSI`), of taking that many billed bytes of objective storage from the
+market. A plugin can query only its own service, so this is how one shows a price before the
+user stores something. A transaction is charged once, for the net of the rows it adds and
+removes, and a row is billed `rowOverhead + max(key + value, minObject)`, 128 each unless the
+chain says otherwise (the resource service's `storageCost` query; `StorageCost::row_cost` in
+`psibase::services::virtual_server`; gofractally/psibase#2437). Bytes an account stores are
+taken from its reservation first and cost nothing then; freeing storage pays no tokens: the
+bytes return to the account's reservation (gofractally/psibase#2445). The same plugin's
+`quote(bytes)` says the price in its three parts (the curve's, the network's surge, the
+account's own surge) and what giving reserved disk back pays; `overview()`, `holding()`,
+`history()`, `reserve(bytes)` and `give_back(bytes)` are what `vserver`'s page and terminal
+view show and do (`packages/system/VirtualServer/client-plugin/README.md`).
 
 A network bills every transaction to the account that sends it, from that account's fuel
 (tokens the resource service holds for it). Keeping it up is client work, and it is the
