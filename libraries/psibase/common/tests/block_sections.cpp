@@ -4,8 +4,10 @@
 // and reads.
 
 #include <psibase/block.hpp>
+#include <psibase/blockStore.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <fstream>
 #include <psio/pssz.hpp>
 #include <rapidjson/document.h>
@@ -164,5 +166,119 @@ TEST_CASE("block sections: the vectors", "[block][block-sections]")
       altered = bare;
       altered.proofHash[0] ^= 1;
       CHECK(!altered.bodyMatchesHeader());
+   }
+}
+
+// The stored block (section 11, S1 to S5)
+TEST_CASE("block sections: the stored block", "[block][block-sections][stored]")
+{
+   using Catch::Matchers::StartsWith;
+   auto doc = loadVectors();
+   auto same = [](const Block& a, const Block& b) { return psio::to_pssz(a) == psio::to_pssz(b); };
+
+   for (const auto& c : doc["blocks"].GetArray())
+   {
+      INFO("block: " << c["name"].GetString());
+      const auto packed  = unhex(c["block"]);
+      const auto plain   = unhex(c["storedPlain"]);
+      const auto without = unhex(c["storedPlainWithoutProofs"]);
+      auto       block   = psio::from_pssz<Block>(std::span<const char>{packed});
+      auto       bare    = block;
+      bare.proofs.reset();
+
+      // A writer that compresses nothing writes exactly these bytes
+      CHECK(toStored(block, std::nullopt) == plain);
+      CHECK(toStored(bare, std::nullopt) == without);
+      CHECK(storedWithoutProofs(plain) == without);
+      CHECK(storedWithoutProofs(without) == without);
+      // and any reader gets the block back, and the header from byte 5 on
+      CHECK(psio::to_pssz(fromStored(plain)) == packed);
+      CHECK(psio::to_pssz(fromStored(without)) == unhex(c["blockWithoutProofs"]));
+      auto header = storedHeaderBytes(plain);
+      CHECK(header.data() == plain.data() + 5);
+      CHECK(std::vector<char>(header.begin(), header.end()) == unhex(c["header"]));
+      CHECK(psio::to_pssz(storedHeader(without)) == unhex(c["header"]));
+      auto parts = storedParts(plain);
+      CHECK(parts[0].kind == storedPartPlain);
+      CHECK(parts[1].kind == storedPartPlain);
+      CHECK(parts[2].kind == storedPartPlain);
+      CHECK(storedParts(without)[2] == StoredPart{});
+      // This library's own choice, whatever it is, reads back the same
+      CHECK(same(fromStored(toStored(block)), block));
+      CHECK(same(fromStored(toStored(block, 9)), block));
+      CHECK(same(fromStored(toStored(bare)), bare));
+   }
+
+   // A block whose parts deflate
+   {
+      const auto& c        = doc["stored"];
+      const auto  packed   = unhex(c["block"]);
+      const auto  row      = unhex(c["row"]);
+      const auto  rowPlain = unhex(c["rowPlain"]);
+      auto        block    = psio::from_pssz<Block>(std::span<const char>{packed});
+      // The Rust library's row: 02, 02, 01
+      auto parts = storedParts(row);
+      CHECK(parts[0].kind == storedPartDeflate);
+      CHECK(parts[1].kind == storedPartDeflate);
+      CHECK(parts[2].kind == storedPartPlain);
+      CHECK(psio::to_pssz(fromStored(row)) == packed);
+      CHECK(psio::to_pssz(fromStored(rowPlain)) == packed);
+      CHECK(toStored(block, std::nullopt) == rowPlain);
+      auto plainParts = storedParts(rowPlain);
+      for (int i = 0; i < 3; ++i)
+         CHECK(plainParts[i].size == parts[i].size);
+      CHECK(fromStoredWithin(row, parts[0].size + parts[1].size + parts[2].size).header.blockNum ==
+            block.header.blockNum);
+      CHECK_THROWS_WITH(
+          fromStoredWithin(row, parts[0].size + parts[1].size + parts[2].size - 1),
+          StartsWith("block log row is not a stored block: its parts say they are longer"));
+
+      // This library's row need not be the same bytes (S4); it is shorter
+      // than the plain one and reads back the same, from either start
+      auto mine = toStored(block);
+      CHECK(mine.size() < rowPlain.size());
+      CHECK(storedParts(mine)[0].kind == storedPartDeflate);
+      CHECK(storedParts(mine)[2].kind == storedPartPlain);
+      CHECK(psio::to_pssz(fromStored(mine)) == packed);
+      auto later = compressStored(rowPlain);
+      REQUIRE(later.has_value());
+      CHECK(*later == mine);
+      CHECK(!compressStored(mine).has_value());
+      CHECK(!compressStored(row).has_value());
+      auto headerOfRow = storedHeaderBytes(row);
+      CHECK(headerOfRow.data() == row.data() + 5);
+
+      // S5: a deflated part that is not exactly what it says
+      std::size_t at = 5 + headerOfRow.size() + 32;
+      REQUIRE(row[at] == 2);
+      auto wrong = row;
+      wrong[at + 1] ^= 1;  // n: one byte more or fewer than the stream holds
+      CHECK_THROWS_WITH(fromStored(wrong),
+                        StartsWith("block log row is not a stored block: a part does not"));
+      wrong = row;
+      wrong[at] = 3;
+      CHECK_THROWS_WITH(fromStored(wrong),
+                        StartsWith("block log row is not a stored block: a part of an unknown kind"));
+      // the three sections differ in length
+      auto shorter = block;
+      shorter.subjectiveData.pop_back();
+      CHECK_THROWS_WITH(fromStored(toStored(shorter)),
+                        StartsWith("block log row is not a stored block: its parts differ"));
+      // no transactions part
+      wrong = std::vector<char>(row.begin(), row.begin() + at);
+      wrong.push_back(0);
+      wrong.insert(wrong.end(), rowPlain.end() - 1, rowPlain.end());
+      CHECK_THROWS_WITH(fromStored(wrong), StartsWith("block log row is not a stored block: "));
+   }
+
+   // Rows a reader refuses
+   const auto& refused = doc["notStored"];
+   REQUIRE(refused.Size() == 5);
+   for (const auto& c : refused.GetArray())
+   {
+      INFO("not stored: " << c["why"].GetString());
+      const auto row = unhex(c["row"]);
+      CHECK_THROWS_WITH(fromStored(row), StartsWith("block log row is not a stored block: "));
+      CHECK_THROWS_WITH(storedParts(row), StartsWith("block log row is not a stored block: "));
    }
 }
