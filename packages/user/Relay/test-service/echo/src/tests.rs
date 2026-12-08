@@ -127,8 +127,14 @@ fn a_message_is_delivered_once(_chain: psibase::Chain) -> Result<(), psibase::Er
     let waiting = b.query(relay::SERVICE, &format!("message(channel: \"{}\", service: \"rly-echo\", seq: \"0\") {{ state fromService payload }}", relay_core::hex(&a_on_b)));
     assert_eq!(waiting["message"], serde_json::json!({ "state": "waiting", "fromService": "rly-echo", "payload": relay_core::hex(b"hello from a") }));
 
+    // The same for an asker that does not know which service it is for.
+    let at = |seq: u64| b.query(relay::SERVICE, &format!("messageAt(channel: \"{}\", seq: \"{seq}\") {{ state toService fromService payload }}", relay_core::hex(&a_on_b)))["messageAt"].clone();
+    assert_eq!(at(0), serde_json::json!({ "state": "waiting", "toService": "rly-echo", "fromService": "rly-echo", "payload": relay_core::hex(b"hello from a") }));
+    assert_eq!(at(1)["state"], "not-delivered");
+
     // TAKEN, by the service it is for, in an action of its own.
     assert!(receive(&b, a_on_b, 0)?);
+    assert_eq!(at(0), serde_json::json!({ "state": "taken", "toService": null, "fromService": null, "payload": null }));
     let got = received(&b);
     assert_eq!(got.len(), 1);
     assert_eq!((got[0].channel, got[0].fromChain, got[0].fromService, got[0].payload.as_slice()), (a_on_b, a.id, ECHO, b"hello from a".as_slice()));

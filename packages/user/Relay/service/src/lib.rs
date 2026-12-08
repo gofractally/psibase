@@ -16,7 +16,7 @@
 #![allow(non_snake_case)]
 
 pub use relay_core as core;
-pub use relay_core::{ChainId, ChannelId, Message, MAX_PAYLOAD};
+pub use relay_core::{Carried, ChainId, ChannelId, Message, MAX_PAYLOAD};
 
 /// How many messages may wait in one service's inbox on one channel,
 /// unless the service has set its own limit: at 1,088 bytes a row at
@@ -211,14 +211,6 @@ pub mod outcome {
         trace.action_traces.iter().for_each(|action| within(action, &mut out));
         out
     }
-}
-
-/// One message as a carrier hands it to `deliver`: the key of its merkle
-/// event on the sending chain, and its bytes as emitted there.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-pub struct Carried {
-    pub key: Vec<u8>,
-    pub message: Vec<u8>,
 }
 
 /// A message as the service it is for takes it out of the inbox.

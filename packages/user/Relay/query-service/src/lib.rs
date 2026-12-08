@@ -100,6 +100,18 @@ pub struct MessageSeen {
     pub payload: Option<String>,
 }
 
+/// One message of a channel, whichever service it is for.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct MessageAt {
+    /// "not-delivered", "waiting" or "taken", as `MessageSeen`.
+    pub state: String,
+    /// With "waiting": the service it is for, the service that sent it,
+    /// and its bytes (hex).
+    pub to_service: Option<psibase::AccountNumber>,
+    pub from_service: Option<psibase::AccountNumber>,
+    pub payload: Option<String>,
+}
+
 /// A service's inbox on a channel: how full it is, and what waits.
 #[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
 pub struct InboxSeen {
@@ -249,6 +261,37 @@ mod service {
                 Some(row) => MessageSeen { state: "waiting".to_string(), from_service: Some(row.fromService), payload: Some(hex(&row.payload)) },
                 None => said("taken"),
             })
+        }
+
+        /// ONE MESSAGE, when the asker does not know which service it is
+        /// for: not delivered, waiting (with the service it is for, who
+        /// sent it and its bytes), or taken. The inboxes of the channel
+        /// that hold something are looked through, at most 500 of them:
+        /// beyond that it is refused, and `message` is asked with the
+        /// service's name.
+        async fn message_at(&self, channel: String, seq: String) -> async_graphql::Result<MessageAt> {
+            let id = unhex32(&channel).ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
+            let seq: u64 = seq.parse().map_err(|_| async_graphql::Error::new("seq is a number"))?;
+            let said = |state: &str| MessageAt { state: state.to_string(), to_service: None, from_service: None, payload: None };
+            if !is_delivered(&id, seq) {
+                return Ok(said("not-delivered"));
+            }
+            let inbox = InboxTable::with_service(relay::SERVICE);
+            let inbox = inbox.get_index_pk();
+            let mut looked = 0;
+            for waiting in WaitingTable::with_service(relay::SERVICE).get_index_pk().range((id, AccountNumber::new(0))..=(id, AccountNumber::new(u64::MAX))) {
+                if waiting.count == 0 {
+                    continue;
+                }
+                looked += 1;
+                if looked > 500 {
+                    return Err(async_graphql::Error::new("more than 500 services have messages waiting on that channel: ask `message` with the service's name"));
+                }
+                if let Some(row) = inbox.get(&(id, waiting.toService, seq)) {
+                    return Ok(MessageAt { state: "waiting".to_string(), to_service: Some(row.toService), from_service: Some(row.fromService), payload: Some(hex(&row.payload)) });
+                }
+            }
+            Ok(said("taken"))
         }
 
         /// A SERVICE'S INBOX ON A CHANNEL: how many messages wait, the

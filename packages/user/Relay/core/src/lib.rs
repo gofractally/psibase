@@ -34,6 +34,14 @@ pub const VERIFY_RELAY: AccountNumber = AccountNumber::new(psibase::account_raw!
 /// The longest payload (relay.md RL-O7).
 pub const MAX_PAYLOAD: usize = 1024;
 
+/// One message as a carrier hands it to `relay.deliver`: the key of its
+/// merkle event on the sending chain, and its bytes as emitted there.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct Carried {
+    pub key: Vec<u8>,
+    pub message: Vec<u8>,
+}
+
 /// ONE MESSAGE (relay.md "A message"). Its pssz bytes are the value of
 /// one merkle event emitted by `relay`.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]

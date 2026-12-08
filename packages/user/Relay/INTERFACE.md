@@ -305,48 +305,50 @@ app's plugin asks through the broker.
 ```rust
 fn carried(from_chain: String, to_chain: String, seq: u64) -> Carried;  // { state, ready_at_block, from_service, payload }
 fn carry(from_chain: String, seq: u64);
+fn provider(chain: String) -> String;            // the root host entered for the chain; empty: none
+fn set_provider(chain: String, root: String);    // empty root: removes it
 ```
 
-**It is a partial.** A client plugin asks its own service on its own
-chain and nothing else. A message's proof, its payload and whether its
-block is final are on the sending chain; whether it was delivered is on
-the receiving chain. So the plugin says only what the chain it is on
-knows, and does not guess the rest:
+It asks the chain it is on through its own service, and THE OTHER CHAIN
+through the host's `outside` call (gofractally/psibase#2456,
+`packages/user/Supervisor/OUTSIDE-HOSTS.md`), at a provider the user
+entered.
 
-| Asked on | `state` it answers | It cannot say |
+| | |
+|---|---|
+| A provider | The root host of a network that runs the other chain (`example.org`, `example.org:8443`), typed by the user once per chain. A name, not a link and not a number address. Kept by the plugin on the device, for the signed-in user and FOR THE APP WHOSE PAGE ENTERED IT: another app's page neither sees nor changes it. `relay` on the chain keeps no address |
+| The hosts asked | TWO: `relay.<root>` and `merkle.<root>`. The user's list of outside hosts matches a host exactly, so each is its own entry, for (the app whose page asks, `relay`, the host): for the bridge's page, (`bridge`, `relay`, `relay.<root>`) and (`bridge`, `relay`, `merkle.<root>`) |
+| A host not on the list | The call fails with `not-allowed: <host> is not on your list of outside hosts for <app> through relay…`, which names the host and says there are two. Nothing is contacted |
+| How it asks | `GET /graphql?query=…`: no header of the plugin's, no body, so no preflight. The other chain's `relay+1` and `merkle+1` answer any origin with no session |
+| What comes back | NOT TRUSTED. It is parsed; an answer that is another chain's, another message than the one asked for, or a claim about another chain is refused in words. What passes is shown as that chain's word (`not-sent`, `waiting`, `ready`, and the sender and payload beside them) or handed to this chain as evidence, which `verify-rly` and `relay` check. No answer chooses a host, an account or an action |
+
+`carried`, by where it is asked:
+
+| Asked on | No provider of the other chain | With one |
 |---|---|---|
-| The receiving chain | `received`, or `not-received` (the message may not have been sent, may be waiting, or may be ready) | Whether it was sent, waiting or ready; who sent it; its payload |
-| The sending chain | `not-sent`, or `sent` | Whether it was received, waiting or ready; its payload |
+| The receiving chain | `delivered` (in the inbox; with the sender and payload, which this chain proved), `taken`, or `not-received` | `delivered`, `taken`, `not-sent`, `waiting` (with `ready_at_block`: the checkpoint block of the sending chain that must be final), `ready` |
+| The sending chain | `not-sent`, or `sent` | `not-sent`, `sent`, `delivered`, `taken` (the receiving chain's word) |
+
+On the sending chain it does not tell `waiting` from `ready`: that is this
+chain's `merkle+1` to say, and a plugin asks only its own service.
+
+`carry(from_chain, seq)`, on the receiving chain:
 
 | | |
 |---|---|
-| `waiting`, `ready` | Never answered. A caller's view must handle `not-received` and `sent` |
-| `ready_at_block`, `from_service`, `payload` | Always 0 and empty |
-| Which channel | The endorsed channel of the chain, else its only one. Several and none endorsed: refused in words |
-| `carry` | Submits nothing. A message already delivered here: answers. Otherwise it fails with words that say this page cannot carry yet and give the carrier program's command for the channel: `carry <the address of a node of the sending chain> <the address of this network> --as <the account> --channel <hex> --once` |
+| What it submits | ONE transaction of relay's own actions, shown to the user: `checkpoint` (if this chain lacks the checkpoint) and `deliver` with the one message, each claim and proof as evidence for `verify-rly`. Never an action of the service the message is for: the message then waits in the inbox, and taking it is the caller's to arrange |
+| A chain with no channel here | The same transaction begins with `register`, with the proof that the chain's producers descend from its chain id. THAT IS THE DECISION TO TRUST THAT CHAIN'S PRODUCERS, and the user makes it by approving the transaction |
+| Already delivered | Answers; nothing is asked of anybody and nothing is sent |
+| `no-provider: …` | No provider of that chain is entered |
+| `not-ready: …` | Not sent, or its checkpoint block is not final yet (the words say which block) |
+| `inbox-full: the receiver's inbox is full: N waiting of limit L …` | Asked before the transaction, so nothing is paid for. If the inbox fills between the look and the transaction, the transaction is applied, `deliver` leaves the message out, and the same failure is answered. The host tells a plugin that a transaction was applied, not what an action returned: the plugin asks this chain whether the message is marked |
 
-### How a page's carrier would reach the other chain
-
-FACTS.
-
-| | |
-|---|---|
-| The client host | Gives a plugin queries of its own service on its own network, transactions of its own service, tables, files. No call takes a host name: it has no reach to another network (`rust/psibase_client_plugin/src/host.rs`) |
-| The supervisor's pages | `connect-src 'self' blob: {{root}} *.{{root}} ws://x-events.{{root}} wss://x-events.{{root}}` (`packages/user/Supervisor/postinstall.json`): the browser blocks a fetch to another network's host. The policy is a fixed text given at install: it cannot follow relay's stored endpoints |
-| The other chain's node | Answers `relay+1` and `merkle+1` to any origin (`Access-Control-Allow-Origin: *`), with no session |
-| The node | Can make outward requests for a node-local service (`x-http.sendRequest`; `packages/local/XProxy` uses it for origin servers its admin names) |
-
-PROPOSED, not built, the owner's to decide.
+NOT YET POSSIBLE ON A REAL HOST, two things outside this package:
 
 | | |
 |---|---|
-| The user's own node fetches | A node-local service with one route: a GraphQL POST for `relay` or `merkle` of a chain id, sent to a stored address of that chain's ENDORSED channel, with the content type and body and nothing else (no cookie, no token, no session, no redirect followed), the answer capped at 1 MiB. Refused to a visitor with no session, and rate-limited. The supervisor's policy does not change |
-| The host call on it | `other_chain_query(chain, service, request) -> bytes`, for the relay app's plugin alone, and only inside a call a page started |
-| What comes back | Untrusted bytes. The plugin takes claims and proofs out of them and submits them in relay's own transaction (`submit_with`); `verify-rly` and `relay` check them on chain. A lying address can make a delivery fail or wait. It cannot deliver, alter or repeat a message |
-| Not proposed | Widening the supervisor's `connect-src`; a general fetch in the host |
-
-Until then the carrier program (`carrier/`) carries, from a person's
-machine, on any channel.
+| The `outside` call | Declared in `client-plugin/src/outside.rs` as OUTSIDE-HOSTS.md has it, and played in the tests. The host's own is being built (#2456) |
+| A claim's size | The plugin library refuses evidence whose claim is over 64 bytes (`host::MAX_CLAIM`). Relay's claims are larger: a checkpoint claim about 140 bytes, an events claim 68 and 32 for each message, a descent claim 69 and 40 for each verify service. `submit_with` refuses them until that bound is raised |
 
 ## Queries
 
@@ -361,6 +363,7 @@ Hashes and chain ids are hex; a `seq` is decimal text.
 | `hasCheckpoint(chain, number, channel)` | Whether that checkpoint's range root is held |
 | `delivered(channel, seq)` | Whether the message has been delivered on the channel: proven here once, in the inbox or taken |
 | `message(channel, service, seq) { state fromService payload }` | One message, for the service it is for: `not-delivered`; `waiting` (in the inbox, with who sent it and its bytes); `taken` |
+| `messageAt(channel, seq) { state toService fromService payload }` | The same, for an asker that does not know which service the message is for: with `waiting`, the service it is for as well. It looks through the inboxes of the channel that hold something, at most 500; beyond that it is refused and `message` is asked |
 | `taken(channel, service, seq)` | Delivered, and no longer in that service's inbox |
 | `inbox(channel, service, first) { waiting limit full messages { seq fromService payload } }` | A service's inbox on a channel: how many wait, the limit, and the waiting messages from number `first` on, lowest first, 50 at a time (ask again from the last number plus one). A carrier asks before it pays for a delivery that would be left out; a page says the receiver's inbox is full |
 | `notDelivered(channel, first, below)` | The numbers from `first` on and below `below` that are not delivered, lowest first, at most 100: what a carrier carries, `below` being how many the other chain has sent |
@@ -458,5 +461,5 @@ bytes, for the chain's real headers.
 | `lines(chain)` | A query | Not built | The same |
 | `channel`, `chainId` | Queries | Also actions | A service cannot read `relay`'s tables |
 | A channel's row | Name, consensus, changes | And `endorsed`, `anyOneProducer`, `descentProven`, `verifiers` | The marks, and the verify services the producers' keys name |
-| `message`, `taken`, `notDelivered`, `nextSeq` | Not there | Queries | A page tells a waiting message from a taken one; a carrier asks what is missing |
+| `message`, `messageAt`, `taken`, `notDelivered`, `nextSeq` | Not there | Queries | A page tells a waiting message from a taken one; a carrier asks what is missing |
 | Verify services across a change of producers | Checked by the local service of the same name and code | A change after which the producers' keys use a service, or a version of one, the set before did not is refused | A claim does not carry the list. Open on the page (RL-O33) |
