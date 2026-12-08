@@ -806,9 +806,21 @@ the proofs always `01` (signatures do not compress: section 10). A part
 longer than 1 MiB is probed first (three pieces of 16 KiB, from its start,
 middle and end, deflated at level 1) and stored as it is unless they
 shrink by a tenth. This is
-its choice and can change without anything else changing. It is done in
-`psibase::to_stored`, on the thread that executes blocks, when the block
-is written (`BlockContext::write_revision`).
+its choice and can change without anything else changing.
+
+**A row may be rewritten in place, in another form of the same block, by
+its node at any time.** The Rust node does: it writes a block's row with
+every part as it is (`01`) in the block's own commit, a worker thread
+deflates it afterwards, and the row is replaced in the commit of a later
+block (usually the next). A row may also stay as it was written for good
+(the node stopped first, the worker was behind, nothing shrank). So a
+reader reads a row each time it wants the block and keeps nothing that
+depends on which form it found: not the row's length, not an offset into
+it past the header (S2 holds in every form). The block read is the same
+block either way. With `block-log-compression = off` (command line or
+config file, the Rust node only) no row is rewritten and every part stays
+`01`. The design and its bounds are in `rust/node/psinode-native/NOTES.md`,
+"The block log is compressed behind the block thread".
 
 Measured with the node's own code (`block_sections_measure`, the same 214
 blocks; a block is 1,360 transfers on average):
@@ -841,7 +853,23 @@ for parts above 1 MiB was measured and not taken: on the boot blocks 24 ms
 a block against 46, for rows of 63.7 % against 55.1 % (16 % longer), which
 is more than a few percent. So: for blocks of transfers the cost on the
 block thread is a third of what the hashes cost; a block of megabytes that
-compresses still costs tens of milliseconds there.
+compresses still costs tens of milliseconds there. (All of the above is
+with the row deflated on the block thread, as it first was.)
+
+With the row written as it is and deflated on the worker (same tool, same
+blocks): the block thread makes the row in 46 us a transfer block where it
+spent 398; 237 us a boot block where it spent 31,762; 93 us a block of
+incompressible payloads where it spent 1,351. The worker spends what the
+block thread did (334 us, 33 ms, 1.7 ms a block). The rows end the same
+size. What it costs is writing: each block's bytes are written once as
+they are and once deflated, 1.25 times the block for transfers and 1.55
+times for the boot blocks, where the block thread deflating wrote 0.25 and
+0.55. In the live run (boot blocks and a few transactions, 21 blocks,
+37.5 MB): 0.9 to 1.6 ms a block on the block thread to make and put the
+row (the longest 5 to 10 ms, the 11 MB block) and 0.2 to 0.7 ms a block to
+put the replacement, against 22 to 26 ms and 116 to 119 ms before; rows
+replaced one block later on average, two at most; 51.5 MB written for
+20.5 MB of rows.
 
 **S7. Where blocks cross between nodes they are not rows.** Checked in the
 Rust node; each must hold in the C++ node too.

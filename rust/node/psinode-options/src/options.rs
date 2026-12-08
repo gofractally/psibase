@@ -63,6 +63,10 @@ fn validate_u64(s: &str) -> Result<(), Invalid> {
     lexical_cast_unsigned(s, 64).map(|_| ()).ok_or_else(|| value_error(s))
 }
 
+fn validate_on_off(s: &str) -> Result<(), Invalid> {
+    matches!(s, "on" | "off").then_some(()).ok_or_else(|| value_error(s))
+}
+
 fn validate_block_proofs(s: &str) -> Result<(), Invalid> {
     matches!(s, "keep" | "none").then_some(()).ok_or_else(|| value_error(s))
 }
@@ -655,6 +659,12 @@ pub fn rust_only_options() -> OptionsDescription {
 /// too and kept when the node rewrites the file; the command line wins.
 /// Not in the host configuration document the services read.
 pub const BLOCK_PROOFS: &str = "block-proofs";
+/// `block-log-compression`: whether the node compresses the rows of its
+/// block log (`psinode_native::block_compressor`). As `block-proofs`: the
+/// command line and the config file.
+pub const BLOCK_LOG_COMPRESSION: &str = "block-log-compression";
+/// The options of [`block_proofs_options`]
+pub const BLOCK_OPTIONS: [&str; 2] = [BLOCK_LOG_COMPRESSION, BLOCK_PROOFS];
 
 pub fn block_proofs_options() -> OptionsDescription {
     let mut d = OptionsDescription::new("psinode-rs only: blocks");
@@ -663,6 +673,14 @@ pub fn block_proofs_options() -> OptionsDescription {
         "",
         with_default(value("keep|none", validate_block_proofs), "keep", "keep"),
         "keep: this node is sent every block with the proofs of its transactions, verifies them and passes them on. none: it asks its peers for blocks without them and takes the producers' word that the transactions were signed; it still verifies each block's signature and executes each block. A node with a producer's name or a signing key is not run with none",
+    );
+    o.exact_only = true;
+    d.add(o);
+    let mut o = option(
+        BLOCK_LOG_COMPRESSION,
+        "",
+        with_default(value("on|off", validate_on_off), "on", "on"),
+        "on: the rows of the block log are compressed, by a thread of their own, after each block is written. off: they stay as they are written",
     );
     o.exact_only = true;
     d.add(o);
@@ -915,6 +933,9 @@ pub struct RustOnly {
     /// `--block-proofs none`: the node takes blocks without their proofs
     /// sections (doc/consensus/block-sections.md, section 4)
     pub without_proofs: bool,
+    /// `--block-log-compression off`: the rows of the block log stay as
+    /// they are written
+    pub block_log_plain: bool,
     /// [`thread_options`]
     pub threads: ThreadOptions,
 }
@@ -956,6 +977,7 @@ impl Default for RustOnly {
             stop_at_block: None,
             confirm_retention: 30 * 24 * 60 * 60,
             without_proofs: false,
+            block_log_plain: false,
             threads: ThreadOptions::default(),
         }
     }
@@ -1221,6 +1243,7 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             "stop-at-block" => out.rust.stop_at_block = Some(cast(name, 32) as u32),
             "confirm-retention" => out.rust.confirm_retention = cast(name, 64),
             "block-proofs" => out.rust.without_proofs = text(name) == "none",
+            "block-log-compression" => out.rust.block_log_plain = text(name) == "off",
             "query-threads" => out.rust.threads.query_threads = cast(name, 32) as u32,
             "query-inline-budget" => out.rust.threads.query_inline_budget_us = cast(name, 64),
             "query-queue-size" => out.rust.threads.query_queue_size = cast(name, 32) as u32,
@@ -1709,7 +1732,7 @@ mod tests {
         assert!(config_file_options()
             .options
             .iter()
-            .all(|o| !o.exact_only || o.long_name == BLOCK_PROOFS || THREAD_OPTIONS.iter().any(|name| o.long_name == *name)));
+            .all(|o| !o.exact_only || BLOCK_OPTIONS.contains(&o.long_name) || THREAD_OPTIONS.iter().any(|name| o.long_name == *name)));
     }
 
     #[test]

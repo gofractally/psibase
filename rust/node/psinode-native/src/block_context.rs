@@ -913,11 +913,16 @@ impl BlockContext {
 
         self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
 
-        // The block log holds the block in its stored form (compressed
-        // here, on the thread that executes blocks).
+        // The block log holds the block in its stored form, written here
+        // with every part as it is: this thread does not compress. The
+        // worker does, afterwards, and rows it has finished are replaced
+        // here, in this block's commit (`block_compressor`).
         let stored = std::time::Instant::now();
-        self.db.put_block(&current)?;
-        crate::block_store_stats::record(stored.elapsed());
+        let row = std::sync::Arc::new(psibase::to_stored_with(&current, None));
+        self.db
+            .kv_put_raw(DbId::BlockLog, &psio::to_key(&current.header.blockNum), &row)?;
+        crate::block_store_stats::written(stored.elapsed(), row.len());
+        self.replace_compressed_rows(current.header.blockNum)?;
         let proof = prover.prove(&BlockSignatureInfo::new(&block_id).data, claim)?;
         self.db
             .kv_put(DbId::BlockProof, &current.header.blockNum, &proof)?;
@@ -966,11 +971,47 @@ impl BlockContext {
         let Some(session) = self.session.borrow_mut().take() else {
             return Err(Error::msg("Session ended; can not create revision"));
         };
-        if self.store_revision.get() {
-            Ok((session.write_revision(&block_id)?, block_id))
+        let revision = if self.store_revision.get() {
+            session.write_revision(&block_id)?
         } else {
-            Ok((session.finish_revision(&block_id)?, block_id))
+            session.finish_revision(&block_id)?
+        };
+        // The block is written: its row goes to the worker (the buffer is
+        // shared with it, not copied).
+        if let Some(compressor) = &*self.system_context.block_compressor.borrow() {
+            if crate::block_compressor::wants_compressing(&row) {
+                compressor.submit(block_num, block_id, row);
+            }
         }
+        Ok((revision, block_id))
+    }
+
+    /// Replaces, in the revision being written, the rows the worker has
+    /// finished: each only if the row at its number here is that block's,
+    /// still as it was written (`block_compressor::replace`). Never waits.
+    fn replace_compressed_rows(&self, now: BlockNum) -> Result<()> {
+        use crate::block_compressor::{replace, Replace};
+        use crate::block_store_stats as stats;
+        let compressor = self.system_context.block_compressor.borrow();
+        let Some(compressor) = &*compressor else {
+            return Ok(());
+        };
+        while let Some(done) = compressor.finished() {
+            let started = std::time::Instant::now();
+            let key = psio::to_key(&done.num);
+            let existing = self.db.kv_get_raw(DbId::BlockLog, &key)?;
+            match replace(existing.as_deref(), &done) {
+                Replace::Yes => {
+                    let row = done.row.as_ref().expect("a row to store");
+                    self.db.kv_put_raw(DbId::BlockLog, &key, row)?;
+                    stats::replaced(done.before, row.len(), now.saturating_sub(done.num), started.elapsed());
+                }
+                Replace::NotShrunk => stats::not_shrunk(),
+                Replace::AlreadyCompressed => {}
+                Replace::Missing | Replace::AnotherBlock => stats::dropped(stats::Dropped::Fork),
+            }
+        }
+        Ok(())
     }
 
     /// C++ `beginIndexing` (a tester calls it itself, once the block is

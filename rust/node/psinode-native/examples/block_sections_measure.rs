@@ -77,6 +77,9 @@ struct Totals {
     stored_full: u64,
     stored_stripped: u64,
     store: Duration,
+    store_plain: Duration,
+    recompress: Duration,
+    plain_row: u64,
     load: Duration,
     by_level: [(u64, Duration); 2],
 }
@@ -186,6 +189,12 @@ fn main() {
         // proofs, and the time to make it and to read it back.
         let mut row = Vec::new();
         t.store = fastest(&mut || row = psibase::to_stored(std::hint::black_box(&block)));
+        let mut plain = Vec::new();
+        t.store_plain = fastest(&mut || plain = psibase::to_stored_with(std::hint::black_box(&block), None));
+        t.plain_row = plain.len() as u64;
+        t.recompress = fastest(&mut || {
+            std::hint::black_box(psibase::compress_stored(std::hint::black_box(&plain)).ok());
+        });
         t.load = fastest(&mut || assert!(psibase::from_stored(std::hint::black_box(&row)).is_ok()));
         t.stored_full = row.len() as u64;
         // Every part at one level, without the writer's own choices.
@@ -228,6 +237,9 @@ fn main() {
             total.stored_stripped += t.stored_stripped;
             total.store += t.store;
             total.load += t.load;
+            total.store_plain += t.store_plain;
+            total.recompress += t.recompress;
+            total.plain_row += t.plain_row;
             for i in 0..2 {
                 total.by_level[i].0 += t.by_level[i].0;
                 total.by_level[i].1 += t.by_level[i].1;
@@ -264,6 +276,8 @@ fn main() {
         for (i, level) in [1, 3].into_iter().enumerate() {
             println!("  every part at deflate {level}      {:>9.2} us per block  {:>12} bytes ({:.1} % of the block)", micros(t.by_level[i].1, t.blocks), t.by_level[i].0, 100.0 * t.by_level[i].0 as f64 / t.full as f64);
         }
+        println!("block to its row as it is      {:>9.2} us per block  {:>12} bytes (the block thread)", micros(t.store_plain, t.blocks), t.plain_row);
+        println!("that row to the deflated row   {:>9.2} us per block  (the worker)", micros(t.recompress, t.blocks));
         println!("row to its block (inflate)     {:>9.2} us per block  {:>7.3} us per transaction", micros(t.load, t.blocks), micros(t.load, t.transactions));
         println!("SHA-256 of the packed block    {:>9.2} us per block", micros(t.hash_of_wire, t.blocks));
     }
