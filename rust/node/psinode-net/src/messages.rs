@@ -84,11 +84,23 @@ macro_rules! needs_signature {
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct InitMessage {
     pub version: u32,
+    /// Whether the node has the proofs sections of blocks
+    /// (doc/consensus/block-sections.md, section 4). `true`: it is sent
+    /// blocks with the section and sends them with it. `false`: it is sent
+    /// blocks without the section, and sends blocks, which it has without
+    /// it, only to a peer that says `false` too.
+    pub proofs: bool,
 }
-net_message!(InitMessage, 1, |self| format!("init: version={}", self.version));
+net_message!(InitMessage, 1, |self| format!(
+    "init: version={} proofs={}",
+    self.version, self.proofs
+));
 
-/// The only protocol version (C++ `routing_base::protocol_version`).
-pub const PROTOCOL_VERSION: u32 = 0;
+/// The only protocol version (C++ `routing_base::protocol_version`): 1
+/// since blocks have sections and `InitMessage` has `proofs`. A node of
+/// version 0 does not decode this message (it is a byte longer) and a node
+/// of this version does not decode that one: each drops the connection.
+pub const PROTOCOL_VERSION: u32 = 1;
 
 // ---------------------------------------------------------------------------
 // SignedMessage.hpp

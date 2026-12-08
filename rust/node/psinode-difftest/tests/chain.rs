@@ -150,14 +150,13 @@ fn blocks_decode_link_and_hash() {
                 assert_eq!(get_block_num(&next.header.previous), *num);
                 total_links += 1;
             }
-            // (b) the transaction Merkle root.
+            // (b) the hashes of the block's body.
             if is_light(&path) && block.transactions.is_empty() {
                 header_only += 1;
             } else {
-                assert_eq!(
-                    trx_merkle_root(&block.transactions).unwrap(),
-                    block.header.trxMerkleRoot,
-                    "{}: trxMerkleRoot of block {}",
+                assert!(
+                    psibase::body_matches_header(block),
+                    "{}: trxHash and proofHash of block {}",
                     name,
                     num
                 );
@@ -166,9 +165,8 @@ fn blocks_decode_link_and_hash() {
             for (i, signed) in block.transactions.iter().enumerate() {
                 total_trx += 1;
                 let what = format!("{} block {} transaction {}", name, num, i);
-                let trx: Transaction = round_trip(&what, signed.transaction.bytes());
+                let trx: Transaction = round_trip(&what, signed.bytes());
                 total_actions += trx.actions.len();
-                assert!(signed.subjectiveData.is_some(), "{}", what);
             }
             with_auth_code += block.header.authCode.is_some() as u32;
             with_new_consensus += block.header.newConsensus.is_some() as u32;

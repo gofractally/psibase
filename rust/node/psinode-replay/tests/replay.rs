@@ -541,7 +541,7 @@ fn mutated_blocks_are_rejected() {
         match change {
             0 => block.block.header.term += 1,
             1 => block.block.header.commitNum = block.block.header.commitNum.wrapping_sub(1),
-            2 => block.block.header.trxMerkleRoot[5] ^= 1,
+            2 => block.block.header.trxHash[5] ^= 1,
             _ => {
                 block.block.header.time += psibase::MicroSeconds::from_ticks(1)
             }
@@ -609,7 +609,7 @@ fn mutated_blocks_are_rejected() {
     let Some((&target, good)) = chain
         .blocks
         .iter()
-        .find(|(_, b)| b.block.transactions.iter().any(|t| !t.proofs.is_empty()))
+        .find(|(_, b)| b.block.proofs.iter().flatten().any(|p| !p.is_empty()))
     else {
         panic!("no signed transaction in the single chain");
     };
@@ -617,21 +617,22 @@ fn mutated_blocks_are_rejected() {
     let replayer = replayer_at(&chain, &scratch, target);
     let index = good
         .block
-        .transactions
+        .proofs
         .iter()
-        .position(|t| !t.proofs.is_empty())
+        .flatten()
+        .position(|p| !p.is_empty())
         .unwrap();
     let mut proof_checks = 0;
     for (byte, bit) in [(0usize, 0u8), (20, 5), (63, 7)] {
         let mut block = good.clone();
-        block.block.transactions[index].proofs[0][byte] ^= 1 << bit;
+        block.block.proofs.as_mut().unwrap()[index][0][byte] ^= 1 << bit;
         let error = rejected(&replayer, &block, "flipped proof bit");
         assert!(error.contains("verify"), "proof bit {byte}.{bit}: {error}");
         proof_checks += 1;
     }
     {
         let mut block = good.clone();
-        block.block.transactions[index].proofs.clear();
+        block.block.proofs.as_mut().unwrap()[index].clear();
         let error = rejected(&replayer, &block, "proof removed");
         assert_eq!(error, "proofs and claims must have same size");
         proof_checks += 1;

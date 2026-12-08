@@ -487,7 +487,7 @@ fn every_native_type_is_covered() {
 fn simplest_frames_by_hand() {
     let frames = frames();
     // type 1; an extensible record: fixed size 4 in one byte... as captured.
-    let init = Message::Init(InitMessage { version: 0 }).encode();
+    let init = Message::Init(InitMessage { version: 0, proofs: true }).encode();
     let captured = frames.iter().find(|f| f.message == "InitMessage").unwrap();
     assert_eq!(init, captured.frame);
     let routes = Message::RequestRoutes(RequestRoutesMessage {}).encode();

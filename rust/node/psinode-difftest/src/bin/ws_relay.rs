@@ -203,13 +203,13 @@ fn corrupt_once(frame: &[u8], pending: &Corruptions) -> Option<(Vec<u8>, String)
         "producer" => signed.block.header.producer = "nosuchprod".parse().expect("a name"),
         "transaction" | "startblock" => {
             let trx = signed.block.transactions.last_mut()?;
-            let mut inner: psibase::Transaction = trx.transaction.decode().ok()?;
+            let mut inner: psibase::Transaction = trx.decode().ok()?;
             let action = inner.actions.last_mut()?;
             match action.rawData.last_mut() {
                 Some(byte) => *byte ^= 1,
                 None => action.rawData.push(1),
             }
-            trx.transaction = psio::pssz::Nested::unchecked(psio::to_pssz(&inner));
+            *trx = psio::pssz::Nested::unchecked(psio::to_pssz(&inner));
         }
         _ => return None,
     }

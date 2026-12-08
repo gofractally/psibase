@@ -980,16 +980,18 @@ pub struct HubHooks {
 
 /// What an embedded follower says to whatever would make a producer of it.
 pub const EMBEDDED_FOLLOWER: &str =
-    "this node follows a chain for a program that links it: it takes no producer's name, key or state";
+    "this node only follows its chain (for a program that links it, or without the proofs sections of its blocks): it takes no producer's name, key or state";
 
 impl crate::node::Node {
     /// Whether this node is an embedded follower that has come to be in a
     /// producer's state all the same: nothing leads there (it has no name,
     /// no key and no way to get either), so this is a fault, and the run
     /// loop stops the node on it.
-    /// Makes an embedded follower of this node, for good. For
-    /// `run::run_embedded` (and the tests of what such a node refuses).
-    #[cfg(feature = "embedding")]
+    /// Makes a follower of this node, for good: it never takes a
+    /// producer's name, a key or a producer's state, and signs nothing.
+    /// For `run::run_embedded`, for a node that takes blocks without
+    /// their proofs sections (`Node::without_proofs`), and the tests of
+    /// what such a node refuses.
     pub fn follow_only(&mut self) {
         self.embedded_follower = true;
     }

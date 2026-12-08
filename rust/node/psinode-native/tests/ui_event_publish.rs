@@ -436,12 +436,21 @@ fn a_block_that_does_not_become_the_head_is_abandoned_by_every_way_it_ends() {
 
     // A received block that fails after some of its transactions were
     // applied: block 3 as it was produced, with one more transaction that
-    // cannot be executed (it has no subjective data)
+    // cannot be in a block (it says not to broadcast it). (There is no
+    // transaction "without subjective data" in a block any more: the
+    // section has an entry for each.)
     let sink = subscriber(&hub, 2);
     assert_eq!(sent(&hub, &sink), ["subscribed 3"]);
     let stored = db.get(produced.block_id()).unwrap().expect("the block");
     let mut block = (*stored.block).clone();
-    block.block.transactions.push(transaction(3));
+    block.block.push(signed(Transaction {
+        tapos: Tapos {
+            flags: Tapos::DO_NOT_BROADCAST_FLAG,
+            ..Default::default()
+        },
+        actions: Vec::new(),
+        claims: Vec::new(),
+    }));
     let state = BlockHeaderState::next(
         &system_context,
         db.writer(),
@@ -453,7 +462,7 @@ fn a_block_that_does_not_become_the_head_is_abandoned_by_every_way_it_ends() {
     let failure = execute_block_state(&system_context, db.writer(), &genesis_state, state, &block, false, false, true)
         .err()
         .expect("the block fails");
-    assert!(failure.error.to_string().contains("Missing subjective data"), "{}", failure.error);
+    assert!(failure.error.to_string().contains("do_not_broadcast"), "{}", failure.error);
     // Its two good transactions were sent as they were applied (after
     // everyone was told that the chain goes another way from block 2: a
     // block 3 was delivered before), and then it was taken back

@@ -220,7 +220,7 @@ impl Script {
         let chain = new_chain(self.dir.path(), mode);
         let skip_wait = self.skip_wait;
         let mut node = Node::new_as(chain, account(name), |node| configure(node, skip_wait)).unwrap();
-        node.connect(PEER).unwrap();
+        node.connect_peer(PEER, true).unwrap();
         self.node = Some(node);
         let genesis = self.genesis.clone();
         self.block(&genesis);
@@ -998,7 +998,7 @@ fn a_producer_that_learns_its_chain_from_peers_waits() {
     let root = id_of(&genesis);
     let start = |mode| {
         let mut node = Node::new_as(new_chain(dir.path(), mode), account("b"), |node| configure(node, false)).unwrap();
-        node.connect(PEER).unwrap();
+        node.connect_peer(PEER, true).unwrap();
         node
     };
     let send = |node: &mut Node, block: &SignedBlock| {
@@ -1155,7 +1155,7 @@ fn the_wait_of_a_producer_without_a_record() {
             node.cft.record.recall_sync_time = Duration::ZERO;
         })
         .unwrap();
-        node.connect(PEER).unwrap();
+        node.connect_peer(PEER, true).unwrap();
         node.recv(
             PEER,
             Message::Block(BlockMessage {
@@ -1186,7 +1186,7 @@ fn the_wait_of_a_producer_without_a_record() {
         };
     })
     .unwrap();
-    node.connect(PEER).unwrap();
+    node.connect_peer(PEER, true).unwrap();
     let mut script = Script {
         dir,
         node: Some(node),

@@ -63,6 +63,10 @@ fn validate_u64(s: &str) -> Result<(), Invalid> {
     lexical_cast_unsigned(s, 64).map(|_| ()).ok_or_else(|| value_error(s))
 }
 
+fn validate_block_proofs(s: &str) -> Result<(), Invalid> {
+    matches!(s, "keep" | "none").then_some(()).ok_or_else(|| value_error(s))
+}
+
 fn validate_u32(s: &str) -> Result<(), Invalid> {
     lexical_cast_unsigned(s, 32).map(|_| ()).ok_or_else(|| value_error(s))
 }
@@ -638,6 +642,11 @@ pub fn rust_only_options() -> OptionsDescription {
         "Base and step of the delay before a lost peer is tried again (30 in the C++ x-peers)",
     );
     add(
+        "block-proofs",
+        with_default(value("keep|none", validate_block_proofs), "keep", "keep"),
+        "keep: this node is sent every block with the proofs of its transactions, verifies them and passes them on. none: it asks its peers for blocks without them and takes the producers' word that the transactions were signed; it still verifies each block's signature and executes each block. A node with a producer's name or a signing key is not run with none",
+    );
+    add(
         "stop-at-block",
         value("n", validate_u32),
         "For tests: stop cleanly when the head reaches this block",
@@ -873,6 +882,9 @@ pub struct RustOnly {
     pub artifacts: Option<String>,
     pub reconnect_seconds: u64,
     pub stop_at_block: Option<u32>,
+    /// `--block-proofs none`: the node takes blocks without their proofs
+    /// sections (doc/consensus/block-sections.md, section 4)
+    pub without_proofs: bool,
     /// [`thread_options`]
     pub threads: ThreadOptions,
 }
@@ -912,6 +924,7 @@ impl Default for RustOnly {
             artifacts: None,
             reconnect_seconds: 30,
             stop_at_block: None,
+            without_proofs: false,
             threads: ThreadOptions::default(),
         }
     }
@@ -1175,6 +1188,7 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             "reconnect-seconds" => out.rust.reconnect_seconds = cast(name, 64),
             "status-interval" => out.rust.status_interval = cast(name, 64),
             "stop-at-block" => out.rust.stop_at_block = Some(cast(name, 32) as u32),
+            "block-proofs" => out.rust.without_proofs = text(name) == "none",
             "query-threads" => out.rust.threads.query_threads = cast(name, 32) as u32,
             "query-inline-budget" => out.rust.threads.query_inline_budget_us = cast(name, 64),
             "query-queue-size" => out.rust.threads.query_queue_size = cast(name, 32) as u32,

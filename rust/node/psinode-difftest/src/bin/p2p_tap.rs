@@ -79,6 +79,7 @@ fn main() -> Result<()> {
 
     let init = Message::Init(InitMessage {
         version: PROTOCOL_VERSION,
+        proofs: true,
     })
     .encode();
     // A node with no chain: block number 1, zero id.

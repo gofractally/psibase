@@ -464,11 +464,11 @@ fn a_block_with_a_changed_transaction_ends_in_a_consensus_failure() {
                 .is_some_and(|p| p.to_string() == "CFT:[a,b,c]");
             if bad.is_none() && three && signed.block.transactions.len() >= 2 {
                 let trx = signed.block.transactions.last_mut().unwrap();
-                let mut inner: psibase::Transaction = trx.transaction.decode().unwrap();
+                let mut inner: psibase::Transaction = trx.decode().unwrap();
                 let data = &mut inner.actions.last_mut().unwrap().rawData;
                 let last = data.len() - 1;
                 data[last] ^= 1;
-                trx.transaction = psio::pssz::Nested::unchecked(psio::to_pssz(&inner));
+                *trx = psio::pssz::Nested::unchecked(psio::to_pssz(&inner));
                 bad = Some((signed.block.header.blockNum, id));
                 message = psinode_net::Message::Block(psinode_net::BlockMessage {
                     block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
@@ -520,8 +520,8 @@ fn blocks_served_from_the_block_log_are_the_blocks_received() {
     let mut originals: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
     let mut served: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
     let mut waiting = false;
-    node.connect(0).unwrap();
-    node.connect(1).unwrap();
+    node.connect_peer(0, true).unwrap();
+    node.connect_peer(1, true).unwrap();
     let pump = |node: &mut psinode::node::Node, served: &mut BTreeMap<u32, Vec<u8>>, waiting: &mut bool, complete: bool| {
         loop {
             while let Some(action) = node.actions.pop_front() {

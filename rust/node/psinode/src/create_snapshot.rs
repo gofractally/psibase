@@ -240,10 +240,7 @@ pub fn header_only(num: BlockNum, bytes: &[u8]) -> Result<(Vec<u8>, Checksum256)
     let block: Block = psio::from_pssz(bytes).map_err(|e| Failed(format!("block {num}: {e}")))?;
     let id = BlockInfo::new(block.header.clone()).blockId;
     // Drop transactions. We don't need them
-    let bytes = psio::to_pssz(&Block {
-        header: block.header,
-        transactions: Vec::new(),
-    });
+    let bytes = psio::to_pssz(&Block::header_only(block.header));
     Ok((bytes, id))
 }
 
@@ -631,7 +628,8 @@ mod tests {
     fn a_header_only_block_keeps_its_id() {
         let mut block = Block::default();
         block.header.blockNum = 7;
-        block.transactions.push(psibase::SignedTransaction::default());
+        block.proofs = Some(Vec::new());
+        block.push(psibase::SignedTransaction::default());
         let id = BlockInfo::new(block.header.clone()).blockId;
         let (bytes, header_id) = header_only(7, &psio::to_pssz(&block)).unwrap();
         assert_eq!(header_id, id);
