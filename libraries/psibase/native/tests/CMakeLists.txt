@@ -29,6 +29,16 @@ target_link_directories(LightRecordsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(LightRecordsTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME LightRecordsTests COMMAND LightRecordsTests)
 
+# State deltas: the canonical form, the merge, the delta set, the schedule
+# (doc/consensus/state-deltas.md and its vectors, which the Rust node reads too).
+add_executable(StateDeltaTests StateDeltaTests.cpp)
+target_compile_definitions(StateDeltaTests PRIVATE
+    PSIBASE_STATE_DELTA_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/state-deltas.json"
+    PSIBASE_STATE_DELTA_MERGE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/state-delta-merge.json")
+target_link_directories(StateDeltaTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(StateDeltaTests PRIVATE psibase Catch2::Catch2WithMain)
+add_test(NAME StateDeltaTests COMMAND StateDeltaTests)
+
 add_executable(MountTests MountTests.cpp)
 target_compile_definitions(MountTests PUBLIC -DCATCH_CONFIG_ENABLE_ALL_STRINGMAKERS=1)
 # The paths both nodes are tested against; the Rust node reads the same file
