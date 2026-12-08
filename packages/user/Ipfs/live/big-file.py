@@ -66,9 +66,9 @@ def cid(codec, digest):
 
 
 def tree(data):
-    """(the file's id, its chunks, the digest of its one node): 2 to 174 chunks."""
+    """(the file's id, its chunks, the digest of its one node): 2 to 1,024 chunks."""
     parts = [data[i:i + CHUNK] for i in range(0, len(data), CHUNK)]
-    assert 2 <= len(parts) <= 174
+    assert 2 <= len(parts) <= 1024
     node = b''
     for p in parts:
         body = b'\x0a\x24' + bytes([1, 0x55, 0x12, 0x20]) + hashlib.sha256(p).digest() + b'\x12\x00\x18' + varint(len(p))

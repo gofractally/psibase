@@ -166,9 +166,10 @@ changes files.
 
 ## Limits the page has to say
 
-- A folder holds as many entries as fit a sum of 262,144 bytes over
-  (name + 36): about 6000 files with short names, 4700 with names of 20
-  bytes. One more is refused by the chain ("a folder is too large …
+- A folder holds as many entries as fit one IPFS directory node of
+  262,144 bytes (a name, 44 bytes, and the size of what it names in 1 to
+  10 bytes, for each entry): about 5000 files with short names, 3900 with
+  names of 20 bytes. One more is refused by the chain ("a folder is too large …
   make folders inside it"); the page says so before sending, from the
   names it is about to add.
 - A name is at most 255 bytes; a path at most 16 names.

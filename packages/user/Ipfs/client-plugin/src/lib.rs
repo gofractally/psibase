@@ -35,8 +35,9 @@ pub const MAX_PIECE: usize = 4 << 20;
 /// How many chunks ahead of the first one not known to be stored the
 /// store is asked about at a time.
 const WINDOW: usize = 64;
-/// The most `mkNode` actions in one transaction.
-const NODES_PER_TRANSACTION: usize = 16;
+/// The most `mkNode` actions in one transaction: 3 nodes are at most
+/// 3,072 children (98 KiB of hashes) for the store to look up.
+const NODES_PER_TRANSACTION: usize = 3;
 /// The most `putFolder` actions in one transaction of a `publish`, and
 /// the most bytes of names and ids they carry together (a quarter of a block).
 const FOLDERS_PER_TRANSACTION: usize = 16;

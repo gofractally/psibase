@@ -12,7 +12,10 @@ Everything else in this package depends on what is written here
 Who decided what. The owner's: a folder is the IPFS folder, stored as
 PSSZ, keyed by its IPFS content id; counts live in rows of their own,
 apart from content; chunks of 1,048,576 bytes; what is named is stored
-whole; `ipfs+1` is the query service; one `move`. Everything else below
+whole; `ipfs+1` is the query service; one `move`; and that ids follow the
+IPFS profile `unixfs-v1-2025` exactly, with nothing kept of the width
+before it (1,024 links a node, a folder measured by its serialized node).
+Everything else below
 about folders (the stored record, the bound, the actions and how counts
 follow an edit, the content type read from the name) is the builder's
 choice where the owner has not spoken, and is marked "(builder's choice)"
@@ -24,27 +27,52 @@ it is the builder's choice.
 ## A file's handle
 
 A file's handle is the content id (CID) that the standard IPFS tools
-compute for the same bytes with these parameters:
+compute for the same bytes under the profile **`unixfs-v1-2025`**
+([IPIP-0499](https://specs.ipfs.tech/ipips/ipip-0499), sections 3.1 and
+4.2). The profile, line by line, and what this store does:
 
-| | |
-|---|---|
-| CID version | 1 |
-| hash | sha2-256 |
-| leaves | raw (`--raw-leaves`: a chunk is hashed as it is, codec `raw` 0x55) |
-| chunker | fixed size, 1,048,576 bytes (`--chunker=size-1048576`; the tools' own default is 262,144) |
-| layout | balanced, at most 174 links a node (the tools' default) |
-| node encoding | dag-pb (codec 0x70) holding a UnixFS `File` |
-| text form | base32, lower case, no padding, prefix `b` (59 characters) |
+| The profile | | Here |
+|---|---|---|
+| CID version | CIDv1 | the same |
+| hash | sha2-256 | the same |
+| chunking | fixed size, 1 MiB (1,048,576 bytes) | the same |
+| DAG layout | balanced | the same |
+| DAG width | 1,024 children a node | the same (`core::MAX_LINKS`, the one place it is set) |
+| leaves | raw (a chunk is hashed as it is, codec `raw` 0x55) | the same |
+| PBNode field order | links first | the same |
+| HAMT directory threshold | 256 KiB (262,144 bytes) of the directory's full serialized dag-pb node ("block-bytes") | the same measure and number, as the bound of a folder |
+| HAMT switch comparison | `>`: a node of exactly 262,144 bytes is still one node | the same: 262,144 is taken, 262,145 is not |
+| HAMT directory fanout | 256 | **not followed: no sharded directory is stored.** A folder over the threshold is REFUSED ("make folders inside it"); the tools would shard it |
+| empty directories | included | the same: an empty folder is a folder ("Empty folders", below) |
+| hidden entities | left out unless asked for | a choice of what an uploader adds, not of how it is hashed: a name that begins with a dot is a name like any other here |
+| symlinks | preserved (a UnixFS node of type Symlink) | **not followed: no symlink entries can be stored.** An entry is a file or a folder |
+| mode, mtime | left out | the same: neither is stored or hashed |
+| node encoding | dag-pb (codec 0x70) holding a UnixFS `File` or `Directory` | the same |
+| text form | (not the profile's) | base32, lower case, no padding, prefix `b` (59 characters) |
 
-    ipfs add --cid-version=1 --raw-leaves --chunker=size-1048576 <file>
+So, stated plainly: for every file, and for every folder this store
+holds, the id is the profile's id. The two things in the profile this
+store cannot do are symlinks (there is no such entry) and sharded
+directories (a folder too large to be one node is refused, never stored
+under another id). Nothing made with another width is accepted or
+converted: there is no code for the earlier 174 links a node.
+
+    ipfs config profile apply unixfs-v1-2025
+    ipfs add <file>
+
+or, with every option that has a flag given as a flag (kubo's own
+defaults are other: 262,144-byte chunks, 174 links, CIDv0):
+
+    ipfs add --cid-version=1 --hash=sha2-256 --raw-leaves --chunker=size-1048576 --max-file-links=1024 <file>
 
 - A file of at most 1,048,576 bytes is ONE chunk, and its handle is the id of
   that raw chunk (`bafkrei…`). The empty file is the empty chunk.
 - A larger file is cut into chunks of exactly 1,048,576 bytes, the last one
   1 to 1,048,576 bytes. Its handle is the id of the root node of a tree over
-  them (`bafybei…`): the chunks are taken 174 at a time under nodes of
-  depth 1, those 174 at a time under nodes of depth 2, and so on until one
-  node is left.
+  them (`bafybei…`): the chunks are taken 1,024 at a time under nodes of
+  depth 1, those 1,024 at a time under nodes of depth 2, and so on until
+  one node is left. (A file of up to 1,024 MiB is one node; of up to
+  1 TiB, a root over at most 1,024 nodes.)
 - A node's bytes (what is hashed), in protobuf wire form:
   for each link, in order, `12 <len> { 0a 24 <the child's 36-byte CID>  12 00  18 <Tsize> }`;
   then `0a <len> { 08 02  18 <file bytes under the node>  (20 <file bytes under link i>)* }`.
@@ -58,58 +86,95 @@ compute for the same bytes with these parameters:
 `vectors/generate.mjs` makes each input (N bytes of a pattern: byte `i` is
 the top byte of `i * 2654435761 mod 2^32`) and asks two real
 implementations for its content id: **kubo 0.43.2** (`ipfs add -n`, the Go
-reference implementation, run offline) and **ipfs-unixfs-importer 17.1.1**
-(the JavaScript one). They agree on all eleven; `vectors/vectors.json` has
-the ids. The sizes are 0, 1, 1000, 1,048,575, 1,048,576 (exactly one
-chunk), 1,048,577 (one chunk and a byte), 2 MiB, 5 MiB + 1, 174 MiB (174
-chunks: one full node), 174 MiB + 1 and 175 MiB (175 chunks: a root over
-two nodes).
+reference implementation, run offline; the npm package `kubo`) and
+**ipfs-unixfs-importer 17.1.1** (the JavaScript one, which Helia uses).
+Neither has the profile as its default, so each is set up for it TWICE and
+every id is computed four times:
 
-- `core` computes the same eleven ids (its unit tests).
-- The service stores six of them through its actions on a simulated chain
-  and the handles it accepts are those ids (0, 1, 1 MiB, 1 MiB + 1,
-  5 MiB + 1 and 175 MiB).
+| | |
+|---|---|
+| kubo, every option | a repository where each `Import.*` option is set one by one (`vectors/setup-explicit.sh`: `CidVersion 1`, `HashFunction sha2-256`, `UnixFSRawLeaves true`, `UnixFSChunker size-1048576`, `UnixFSDAGLayout balanced`, `UnixFSFileMaxLinks 1024`, `UnixFSDirectoryMaxLinks 0`, `UnixFSHAMTDirectoryMaxFanout 256`, `UnixFSHAMTDirectorySizeEstimation block`, `UnixFSHAMTDirectorySizeThreshold 256KiB`, `UnixFSPBNodeFieldOrder links-first`), and `ipfs add -n -Q --cid-version=1 --hash=sha2-256 --raw-leaves --chunker=size-1048576 --max-file-links=1024` (for a folder also `-r -H --empty-dirs=true --max-directory-links=0 --max-hamt-fanout=256`) |
+| kubo, the profile | another repository, `ipfs config profile apply unixfs-v1-2025` and nothing else; `ipfs add -n -Q` (for a folder `-r -H`) |
+| importer, every option | `cidVersion: 1, rawLeaves: true, leafType: 'file', reduceSingleLeafToSelf: true, layout: balanced({ maxChildrenPerNode: 1024 }), chunker: fixedSize({ chunkSize: 1048576 }), fieldOrder: 'links-first', wrapWithDirectory: false`; for a folder also `shardSplitStrategy: 'block-bytes', shardSplitThresholdBytes: 262144, shardFanoutBits: 8` |
+| importer, the profile | `profile: 'unixfs-v1-2025'` (and `wrapWithDirectory: false`) |
+
+(The profile left kubo's `Import` configuration exactly as the options set
+one by one; both are recorded in the vector files, under `options`. The
+importer's width is an option of its LAYOUT: `maxChildrenPerNode` given
+at the top level is ignored, which the generators before this did.)
+
+All four agree on all fourteen; `vectors/vectors.json` has the ids. The
+sizes are 0, 1, 1000, 1,048,575, 1,048,576 (exactly one chunk), 1,048,577
+(one chunk and a byte), 2 MiB, 5 MiB + 1, 174 MiB, 174 MiB + 1 and 175 MiB
+(175 chunks: one node), 1,024 MiB (1,024 chunks: one FULL node),
+1,024 MiB + 1 and 1,025 MiB (1,025 chunks: a root over two nodes).
+
+- `core` computes the same fourteen ids (its unit tests; the inputs are
+  hashed a chunk at a time).
+- The service stores seven of them through its actions on a simulated
+  chain and the handles it accepts are those ids (0, 1, 1 MiB, 1 MiB + 1,
+  5 MiB + 1, 175 MiB and 1,025 MiB: 1,025 chunks on the test chain).
 - The node's bytes above were compared with the block kubo stores for a
   two-chunk file.
 
-Matched exactly: all of the parameters above, to a tree of depth 3. A
-tree of depth 3 starts at 174 × 174 chunks + 1 (about 30 GiB), and is
-verified for three inputs of three levels (about 30 GB each: 30,277
-chunks of zeros, 30,277 and 30,453 chunks of the pattern) in
-`vectors/deep.json` (`vectors/generate-deep.mjs`): kubo 0.43.2 and
-ipfs-unixfs-importer 17.1.1 agree on each, and the same three ids are
-computed by `core`'s `build_tree` (its unit tests) and by `x-ipfs`'s
-uploader.
+**Which ids the profile changed** (from the width of 174 this store had):
+every file of more than 174 chunks, and no other file. In the vectors:
+174 MiB + 1 and 175 MiB have new ids (they were a root over two nodes and
+are one node); the nine sizes up to 174 MiB have the ids they had; the
+three of 1,024 MiB and more are new vectors. Small folders are unchanged;
+see "What was verified (folders)" for the folder bound.
+
+Matched exactly: all of the parameters above, to a tree of TWO levels. A
+tree of three levels starts at 1,024 × 1,024 chunks + 1 (1 TiB and a
+chunk). `vectors/deep.json` (`vectors/generate-deep.mjs`) has three large
+inputs of about 30 GB each (30,277 chunks of zeros, 30,277 and 30,453
+chunks of the pattern: a root over 30 nodes): kubo 0.43.2 and
+ipfs-unixfs-importer 17.1.1, with every option given, agree on each, and
+the same three ids are computed by `core`'s `build_tree` (its unit tests).
+
+**Three levels are covered by construction only.** The tools were not run
+on an input of more than 1 TiB here. `core`'s test builds the least such
+tree (1,048,577 chunks of zeros) and holds its shape (1,024 full nodes
+and a node of one, under a node of 1,024 and a node of one, under a root
+of two); the id it computes,
+`bafybeihridvrm2nvexia4tedgnkw5k4bb3k56ee5v4g62s32fec2j3jodi`, is NOT
+confirmed by either tool. (`generate-deep.mjs three` runs it: hours. When
+`deep.json` has that case, the same test compares the id.)
+
+Not checked: the fixtures the IPIP itself lists (its section 5.3) could
+not be fetched from a public gateway when this was written, so the
+agreement shown here is with the two tools, not with those fixtures.
 
 ### The same as `x-ipfs`, at every size checked
 
 The chunk size is the one the node's file store `x-ipfs` uses
 (`packages/local/XIpfs`, `partSize`), so that one id means one file in
 every tier. Its format (`IpfsFormat.hpp`, `XIpfs.cpp`, `tools/upload.py`)
-was read and its uploader run on the eleven inputs of `vectors.json` and
-the three of `deep.json` (`vectors/xipfs-check.py`; ctest `XIpfs-ids`):
+was read and its uploader is run on the inputs of `vectors.json` and
+`deep.json` (`vectors/xipfs-check.py`; ctest `XIpfs-ids`):
 
 - The same in both: CID version 1, sha2-256, raw leaves, 1,048,576-byte
   chunks with only the last one short, the dag-pb bytes of a node (link:
   `Hash`, empty `Name`, `Tsize`; UnixFS `File` with the file's size and a
-  size for each link), at most 174 links a node and a further level above
-  that, base32 lower case.
-- **For every input its uploader computes the id the IPFS tools and this
-  service compute: 14 of 14**, from the empty file to trees of three
-  levels, with no exception. `x-ipfs` builds the tools' tree and refuses
-  one node over more than 174 parts (gofractally/psibase#2433), so one id
-  means one file in every tier at every size.
+  size for each link), base32 lower case.
+- **The width is `x-ipfs`'s own to follow.** While its uploader builds
+  174 links a node, `XIpfs-ids` says DIFFERENT for every input of more
+  than 174 parts and `same` for the nine up to 174 MiB; when it builds
+  1,024, the check is the statement that one id means one file in every
+  tier at every size (gofractally/psibase#2433).
 
 ### Only this shape is stored
 
 The service makes a node itself from the hashes of its children, so a
 node's hash is true by construction; and it makes only the shape above:
-1 to 174 children, all chunks (depth 1) or all nodes of the depth below,
-every child but the last full (a chunk of 1,048,576 bytes; a node of 174
-full children), no empty chunk under a node. A file's handle may name a
+1 to 1,024 children, all chunks (depth 1) or all nodes of the depth below,
+every child but the last full (a chunk of 1,048,576 bytes; a node of
+1,024 full children), no empty chunk under a node. A file's handle may name a
 chunk, or a node of at least two children. So a handle in a folder is
 always the id the tools compute for the file's bytes, never another valid
-tree over the same bytes. A node's links are stored as PSSZ too (a list
+tree over the same bytes (the tree a width of 174 gives a file of 175
+chunks is refused: its node of 174 is not full; the service's test). A
+node's links are stored as PSSZ too (a list
 of 32-byte hashes), under the node's hash, apart from its count.
 
 ## The chain's limits, and what was chosen from them
@@ -140,25 +205,53 @@ of 32-byte hashes), under the node's hash, apart from its count.
   the bound). The service takes 1 or 2; a client that wants to be gentler
   on a busy network sends 1. (Uploading smaller pieces and merging them
   on chain is a later, open item; nothing here does it.)
-- **A node has at most 174 links**: its links are a row under 6 KiB. A
-  transaction that finishes an upload carries at most 16 `mkNode` actions
-  and the `setPath`.
+- **A node has at most 1,024 links**: its links are a row of at most
+  32,768 bytes (32 a link) under a key of 42. One `mkNode` action carries
+  those hashes, and the service reads each child's small row to build the
+  node: a transaction that finishes an upload carries at most 3 `mkNode`
+  actions (3,072 children at most; with 174 links it was 16 actions,
+  2,784), and the `setPath` goes in the last.
 - **Names and paths**: a name is 1 to 255 bytes of UTF-8 (as most file
   systems have it; a name is no longer part of a key), not `.` or `..`,
   without `/` or control characters; a path has at most 16 names.
-- **A folder's bound** (builder's choice): the sum, over its entries, of
-  the bytes of the name and the 36 bytes of the child's id is at most
-  **262,144**. That is exactly where kubo and the JS importer stop
-  writing a directory as one node and write a sharded one (a HAMT),
-  whose id this store could not give: with 262,144 they make one node,
-  with 262,145 a sharded directory (both in `vectors/folders.json`). So
-  every folder stored here has the id the tools give it, and sharded
-  directories are excluded. In numbers: at most 7084 entries (names of
-  one byte), 6096 with names of 7 bytes, 4681 with names of 20; the
-  largest folder is under 420 KiB as dag-pb and as stored (the vector at
-  the bound: 6096 entries, 310,916 bytes as dag-pb, 365,776 stored),
-  a twentieth of the 8 MiB a value may be and under half of a chunk. A
-  larger folder is refused: make folders inside it.
+- **A folder's bound** (the profile's threshold; that a folder over it is
+  refused is the builder's reading, not yet the owner's word): the
+  folder's ONE directory node, serialized as dag-pb ("The canonical
+  form", below), is at most **262,144 bytes** (`core::MAX_FOLDER_BYTES`,
+  measured by `core::folder_bytes`, which is the length of
+  `core::folder_node` without making it). That is exactly where the tools
+  under the profile stop writing a directory as one node and write a
+  sharded one (a HAMT), whose id this store could not give: at 262,144
+  they make one node, at 262,145 a sharded directory (both in
+  `vectors/folders.json`, with a node of 262,143). So every folder stored
+  here has the id the tools give it, and sharded directories are
+  excluded. A larger folder is refused: make folders inside it.
+  - What an entry adds to the node: `1 + len + 38 (the id) + 1 + len +
+    the name + 1 + Tsize`, where a `len` is one byte under 128 and two
+    above, and `Tsize` is 1 to 10 bytes (one for what is under 128 bytes,
+    two under 16 KiB, three under 2 MiB, four under 256 MiB). A name of 7
+    bytes naming a file of 1 byte: 51. The least: 45 (a name of one byte,
+    an empty file). The node has 4 bytes of its own.
+  - A compressed file counts as its link is named: `app.js.br`, three
+    bytes more than `app.js`.
+  - In numbers: the stored map is bounded at **5,825 entries** (262,140 /
+    45); with distinct names a folder has at most 5,700 (93 names of one
+    byte, the rest of two, each an empty file); 5,139 with names of 7
+    bytes naming files of 1 byte (the vector at the bound); about 3,970
+    with names of 20 bytes naming files of 100 KiB.
+  - Because the measure covers `Tsize`, WHAT an entry names counts, not
+    only its name: a folder at the bound refuses a larger file in place
+    of a smaller one when the size takes a byte more to write, and a
+    change deep in a tree can be refused because a folder ABOVE it,
+    already at its bound, would name a larger tree. (With the measure
+    before the profile, names and ids only, neither could happen.)
+  - **The largest row.** One lookup of a path's name is still one read of
+    one row. A stored entry is its name, 46 bytes and 8 of the map: at
+    most 10 bytes more than its link. So no folder's row is more than
+    262,144 + 10 × 5,825 = 320,394 bytes and 16; the largest that can be
+    made (5,700 entries) is **319,107 bytes**, and the vector at the bound
+    is 313,530 (5,139 entries; 262,144 as dag-pb). That is a 26th of the
+    8 MiB a value may be, and under a third of a chunk.
 - **Events**: each action that changes an account's files emits one
   history event (with the id of the account's top folder after it) and
   one UI event (to that account only). `putChunks`, `mkNode`, `putFolder`
@@ -192,13 +285,45 @@ folder's id is CID version 1, dag-pb (0x70), sha2-256 of these bytes
 (`bafybei…`); the empty folder is
 `bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354`.
 
+### Empty folders
+
+The profile includes empty directories, and so does the store: a folder
+of no entries is a folder like any other. Its node is the four bytes
+`0a 02 08 01`, its id the one above (the id every IPFS tool gives the
+empty directory), its `Tsize` 4.
+
+- It is MADE by `mkdir` at a path, by `putFolder` with no entries, and by
+  naming its id in `setPath` or in a folder that is put; an account whose
+  files are all removed has it as its files.
+- It is STORED once (one row, counted like any folder), NAMED by an entry
+  of kind folder, and LISTED as a folder of no entries, by its path and
+  by its id (`count` 0).
+- A tree built with empty folders in it (`core::build_folders`, its
+  second argument) has the id the tools give the tree with those empty
+  directories (`vectors/folders.json`: "nested folders, an empty one…"),
+  which is another id than the tree without them.
+- What does not carry them: a folder dropped on the Files page or
+  published from a list of files (a browser hands over files, not empty
+  directories), and a package's site (an archive of files). Those trees
+  have the id of the tree without the empty directories, which is the id
+  the tools give with `--empty-dirs=false`.
+
+### Symlinks
+
+The profile preserves a symlink as a UnixFS node of type Symlink. **No
+symlink entries can be stored here**: an entry is a file or a folder, and
+`putFolder` takes only ids of stored files and folders. A directory that
+has a symlink in it therefore has no id in this store; an uploader that
+meets one has to leave it out or store what it points to (either gives
+another id than the tools give the directory with the link in it).
+
 ### The stored form (builder's choice within "PSSZ")
 
 The row under the id's 32-byte digest, in `(ipfs, 102)`, is the PSSZ of
 
     BoundedMap< BoundedRawString<255>,           the name's bytes
                 { id: [u8; 36], size: u64, kind: u8, encoding: u8 },   46 bytes, fixed
-                7084 >
+                5825 >
 
 and nothing else: `id` is the child's CID, `size` its `Tsize`, `kind` 0
 for a file and 1 for a folder, `encoding` 0 for stored bytes that are the
@@ -485,27 +610,49 @@ form, can be put to `x-ipfs` as it is (its largest is under the 2 MiB
 
 ### What was verified, and against what (folders)
 
-`vectors/generate-folders.mjs` builds six trees and asks **kubo 0.43.2**
-(`ipfs add -r -n -Q -H --cid-version=1 --raw-leaves
---chunker=size-1048576`) and **ipfs-unixfs-importer 17.1.1** for the id
-of each; they agree on all six (`vectors/folders.json`): the empty
-folder; one file; eighteen names that need care in sorting (case, dots,
-spaces, a prefix and its extensions, two- three- and four-byte UTF-8);
-nested folders with empty ones, an empty file and a file of two chunks;
-a folder exactly at the bound (6096 entries); and one a byte over it,
-which both tools shard.
+`vectors/generate-folders.mjs` builds eight trees and asks **kubo
+0.43.2** and **ipfs-unixfs-importer 17.1.1** for the id of each, each
+tool set up for the profile twice as for files (the table under "A file's
+handle"; a folder's bound and its measure have no flag in kubo: they are
+the repository's `Import.UnixFSHAMTDirectorySizeThreshold` = `256KiB`
+and `Import.UnixFSHAMTDirectorySizeEstimation` = `block`). All four agree
+on all eight (`vectors/folders.json`):
+
+- the empty folder; one file; eighteen names that need care in sorting
+  (case, dots, spaces, a prefix and its extensions, two- three- and
+  four-byte UTF-8); nested folders with empty ones, an empty file and a
+  file of two chunks. These four have the ids they had before the
+  profile.
+- a folder whose node is **262,143** bytes (5,138 files `f000000`… of one
+  byte and one named by 57 `z`): one node;
+- a folder whose node is exactly **262,144** bytes (the last name 58
+  `z`): one node;
+- a folder whose node would be **262,145** bytes (59 `z`): all four make
+  a sharded directory. Its id in the file is "what the tools do"; here it
+  is refused;
+- the folder that was at the bound before the profile (6,096 entries
+  whose names and ids come to 262,144; its node would be 310,916 bytes):
+  one node then, sharded by all four now, refused here.
+
+The IPIP notes that implementations disagreed at this threshold before
+kubo 0.40 (names and ids against the serialized node; `>=` against `>`):
+the three vectors around 262,144 are the check that these two tools, as
+set up, and this store agree on both.
 
 - Which flags matter to a folder's id: `--cid-version=1` (the id's form);
   `-H` (without it kubo leaves out names that begin with a dot);
-  `--raw-leaves` and `--chunker` only through the ids and sizes of the
-  files inside. Not used and assumed at their defaults: kubo's
-  `Import.UnixFSHAMTDirectorySizeThreshold` (256 KiB, by the sum of name
-  and id lengths) and the importer's `shardSplitThresholdBytes`.
-- `core` computes the same five ids, refuses the sixth and shows that
-  its one-node encoding of it is NOT the tools' id; for the four small
-  cases its bytes equal the block kubo stores, byte for byte.
-- The service, on a simulated chain, stores all five through `putFolder`
-  and answers those ids; the sixth is refused.
+  `--raw-leaves`, `--chunker` and `--max-file-links` only through the ids
+  and sizes of the files inside; the two `Import` options above for
+  where a directory stops being one node.
+- `core` computes the same six ids, refuses the other two and shows that
+  its one-node encoding of each is NOT the tools' id and is more than
+  262,144 bytes; for the four small cases its bytes equal the block kubo
+  stores, byte for byte. `core::folder_bytes` equals the length of the
+  node for each.
+- The service, on a simulated chain, stores all six through `putFolder`
+  and answers those ids; the other two are refused. A folder at the bound
+  refuses one more entry, and a file of 128 bytes in place of one of 1
+  byte (a link one byte longer).
 - Not verified: a case-insensitive file system cannot hold `a` and `A`
   together, so the kubo run has no pair of names differing only in case
   (the JS importer has no such limit; the order is by bytes either way).
@@ -600,7 +747,7 @@ body is the PSSZ of `psibase::HttpRows`:
                 key } ] }  the WHOLE 42-byte key of the chunk's bytes there (above)
 
 - The rows are the file's chunks in order, read from its tree (a node's
-  links 174 at a time, depth first: `read::file_rows`); for each chunk its
+  links 1,024 at a time, depth first: `read::file_rows`); for each chunk its
   small row is read (its tier and size), and none of its bytes.
 - `ipfs+1` holds the record to the store's own rule before giving it out:
   every chunk but the last is 1,048,576 bytes, the last at least one, and
@@ -620,7 +767,7 @@ body is the PSSZ of `psibase::HttpRows`:
   stored size, and the node sends them untouched (its length, ranges and
   `HEAD` are of the stored bytes).
 - The record is 58 bytes for each chunk and 24 more (5 MiB + 1: 372
-  bytes; 175 MiB: 10,174). The node takes at most 65,536 rows (64 GiB, a
+  bytes; 175 MiB: 10,174; 1,025 MiB: 59,474). The node takes at most 65,536 rows (64 GiB, a
   record of 3.6 MiB); a larger file is answered `500
   {"error":"too-many-chunks"}` with where its chunks are listed, and is
   read chunk by chunk.

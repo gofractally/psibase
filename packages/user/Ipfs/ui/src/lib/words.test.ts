@@ -13,6 +13,7 @@ import {
     pathFault,
     placeOf,
     priceOf,
+    linkBytes,
     roomFault,
     siteOf,
     sizeOf,
@@ -91,9 +92,19 @@ describe("names", () => {
         expect(nameFault("x".repeat(256))).toContain("255");
     });
     it("says so before sending when a folder would be too large, or a path too deep", () => {
-        const many = Array.from({ length: 6000 }, (_, i) => `file-${i}.txt`);
+        const many = Array.from({ length: 5000 }, (_, i) => `file-${i}.txt`);
         expect(roomFault([], ["a.txt"])).toBeNull();
+        expect(roomFault(many.slice(0, 4000), ["one-more-with-a-long-name.txt"])).toBeNull();
         expect(roomFault(many, ["one-more-with-a-long-name.txt"])).toContain("too large");
+        // The store's own vectors (vectors/folders.json): 5138 names of 7 bytes
+        // naming 1 byte each and one of 58 are a node of exactly 262,144 bytes.
+        const atTheBound = Array.from({ length: 5138 }, (_, i) => `f${String(i).padStart(6, "0")}`);
+        expect(linkBytes(7)).toBe(51);
+        expect(linkBytes(85)).toBe(129);
+        expect(linkBytes(86)).toBe(131);
+        expect(linkBytes(255)).toBe(301);
+        expect(roomFault(atTheBound, ["z".repeat(58)])).toBeNull();
+        expect(roomFault(atTheBound, ["z".repeat(59)])).toContain("too large");
         expect(pathFault("/a/b/c.txt")).toBeNull();
         expect(pathFault(`/${Array.from({ length: 17 }, () => "d").join("/")}`)).toContain("16 folders");
     });
