@@ -505,13 +505,14 @@ impl BlockContext {
             })();
             if let Err(e) = &result {
                 tc.set_failed();
-                // The C++ logs the trace; nothing else sees the outcome.
-                if std::env::var_os("PSINODE_RS_LOG_CALLBACKS").is_some() {
-                    eprintln!(
-                        "callback {}::{} (notify type {notify_type}) failed: {e}",
-                        entry.service, entry.method
-                    );
-                }
+                // Nothing else sees the outcome (C++ `PSIBASE_LOG(trxLogger,
+                // warning) << "onBlock failed: "` and the like).
+                let what = match notify_type {
+                    nt::notify_type::ACCEPT_BLOCK => "onBlock",
+                    nt::notify_type::ACCEPT_TRANSACTION | nt::notify_type::REJECT_TRANSACTION => "onTransaction",
+                    _ => "callback",
+                };
+                log::warn!(target: "transaction", "{what} failed: {e}");
             }
         }
         self.is_producing.set(old_is_producing);

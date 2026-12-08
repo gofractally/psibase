@@ -75,6 +75,9 @@ namespace psibase
       // would read; 0 when the chain has no block. One lock and no read of
       // the database.
       BlockNum headBlockNum() const;
+      // A row of the state published now, read outside any run (the HTTP
+      // threads send a reply's rows with it). nullopt: no such row.
+      std::optional<std::vector<char>> readRow(DbId db, std::span<const char> key) const;
 
       std::shared_ptr<Sockets> sockets();
       std::shared_ptr<Mount>   mountpoints();

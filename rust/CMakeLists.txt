@@ -446,20 +446,32 @@ add_test(
 # Both run with the node's default delivery, a transaction at a time, and
 # still fail with it (tried when that became the default, after
 # gofractally/psibase#2425).
+#
+# test_slowest_is_shed depends on when the dispatch thread comes to a
+# block, so it passes now and then: it is not an inverted entry (which
+# would then read as a failure of a full run) and is not in the label
+# rust-node. It has the label unstable, and is run by name or by
+# that label by whoever works on gofractally/psibase#2423.
 foreach(case test_first_subscriber_reads_again_once test_slowest_is_shed)
     add_test(
         NAME rust-node-ui-events-${case}
         COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 600 TestUiEvents.${case}
     )
-    set_tests_properties(rust-node-ui-events-${case} PROPERTIES WILL_FAIL TRUE)
 endforeach()
+set_tests_properties(rust-node-ui-events-test_first_subscriber_reads_again_once PROPERTIES WILL_FAIL TRUE)
 set_tests_properties(rust-node-ui-events
     rust-node-ui-events-test_first_subscriber_reads_again_once
-    rust-node-ui-events-test_slowest_is_shed
     PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
     RUN_SERIAL TRUE
     LABELS rust-node
+    TIMEOUT 1800
+)
+set_tests_properties(rust-node-ui-events-test_slowest_is_shed
+    PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS unstable
     TIMEOUT 1800
 )
 
