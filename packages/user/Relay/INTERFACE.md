@@ -136,15 +136,84 @@ endorsed.
 
 | Action | Who | |
 |---|---|---|
-| `register(chainId, name, producers, changes, endpoints) -> ChannelId` | Anyone | Adds a channel. `producers`: the pssz bytes of the other chain's `JointConsensus` |
+| `register(chainId, name, consensus, changes, endpoints) -> ChannelId` | Anyone | Adds a channel. The transaction carries a `DescentClaim` for that chain id, `consensus` (the consensusState now in force there) and `changes` (its count of producer changes since its first block) |
 | `endorse(channel)` | This chain's producers (`producers+3`) | Marks the channel services use by default for its chain id. Once per chain id |
-| `checkpoint(channel)` | Anyone | The transaction carries a `CheckpointClaim` for the channel's chain. Saves its range root. One already held is skipped |
+| `checkpoint(channel)` | Anyone | The transaction carries a `CheckpointClaim` for the channel's chain. Saves its range root, and takes its `toConsensus` and count of changes as held. One already held is skipped |
 | `deliver(channel, checkpoint, messages)` | Anyone | The transaction carries an `EventsClaim` for the channel's chain and the checkpoint. `messages`: each `{ key, message }`, the event's key and bytes on the sending chain. One already delivered is skipped |
 | `setEndpoints(chainId, endpoints)` | The channel's registrant | Changes the advisory addresses |
 
-A claim is `Claim { service: verify-rly, rawData: pssz(RelayClaim) }`
-with `RelayClaim = variant<CheckpointClaim, EventsClaim>`; its claim proof
-is the pssz of a `CheckpointProof` or an `EventsProof` (`relay_core`).
+## Proofs
+
+Every proof travels as a claim of the transaction with its claim proof
+beside it, exactly where a signature travels: never as an action's
+argument. `relay` reads the transaction's claims (through `transact`'s
+`getTransaction`) and nothing of a proof. The node gives each claim and its
+proof to the verify service `verify-rly` before the transaction runs.
+`verify-rly` reads no state.
+
+| | |
+|---|---|
+| A claim | `Claim { service: verify-rly, rawData: pssz(variant<CheckpointClaim, EventsClaim, DescentClaim>) }` |
+| Its claim proof | `pssz(variant<CheckpointProof, EventsProof, DescentProof>)`, of the claim's kind |
+| The types | `relay_core` (`core/src/lib.rs`, `core/src/change.rs`): relay.md's, member for member |
+| A header or a consensus inside a proof | Declared as bytes: the same bytes on the wire as the node's type in that place, read as carried and never encoded again |
+| A message's key | The pssz bytes of (`toChain`, `seq`): 41 bytes: the byte 40, the chain id, the number little-endian |
+| A message's leaf | `sha256(00 ‖ pssz(Leaf{emitter: relay, key, value: the message's bytes}))`, computed by `relay`, never taken from a carrier |
+| The range-root leaf | Emitter `merkle`, key the checkpoint's block number (four bytes, little-endian), value the range root |
+| A commit | A signature over `sha256(byte 39 ‖ pssz(CommitMessage{block_id, producer, signer}))`, with the producer's `auth` key, checked by calling the verify service that key names |
+| A producer with no key (its claim names no service) | Refused wherever a signature is checked: the node accepts any bytes as such a producer's signature |
+
+What `verify-rly` checks is relay.md's two tables, in `relay_core::check_checkpoint`
+and `check_events`, and for a registration `check_descent`. A change of
+producers out of a BFT set is accepted on the commits of both sets for the
+change's LAST block (the first block whose `commitNum` is at or past the
+block that started the change): a confirm on an earlier block of the
+change does not show that the change ended with those producers. A change
+out of a crash-tolerant set is accepted on that block's signature by a
+producer of the set. It rests on the sending chain's BFT safety: see the
+consensus documentation.
+
+### What a channel's proof of descent shows
+
+| It shows | It does not show |
+|---|---|
+| The header given is the chain's first block: its bytes hash to the chain id | That the chain id is the chain a person means: that is the person's choice at registration (RL-R17) |
+| That block names the first producers and their keys | |
+| Each change of producers since, in order, to the consensus registered | That keys of producers long retired have not leaked: with them a false line could be signed from the same first block |
+| A change out of a BFT set: a deciding share of the outgoing set, and of the incoming set, committed the change's last block | |
+| A change out of a crash-tolerant set: ONE producer of that set signed the change's last block | That the block is irreversible: a crash-tolerant set gives no such proof. At that link the descent rests on one producer's word |
+
+Every chain begins crash-tolerant with the producer that booted it, so
+every chain's first change (to BFT) is a link of the last kind: it rests
+on the word of the producer that booted the chain. A chain whose first
+producer has no key signs nothing and cannot be registered.
+
+## The sending chain's side: `merkle+1`
+
+| Query | Gives | State |
+|---|---|---|
+| `identity { chain first consensus consensusState head irreversible range }` | The chain id, the first block's header, the consensus now in force, the head, the irreversible block, the range length | Built |
+| `proofs(relay, keys, changesKnown, checkpointsHeld) { found proven waiting checkpoints checkpointsWaiting }` | For the keys asked: the events, each block's `EventsClaim` and proof with its checkpoint, and each checkpoint's claim and proof | The events part is built. The checkpoints wait on the node (below) |
+| `checkpoint(number, changesKnown) { claim proof }` | One checkpoint's claim and proof | Waits on the node |
+| `producerChanges(from)`, and `descent { claim proof }` (the registration's claim and proof, put together) | What registering the chain needs | Waits on the node |
+
+### What the node must make readable
+
+`merkle+1` builds a checkpoint's proof and a registration's proof from the
+node's own records. It holds the range-root leaf's path (the merkle
+account's rows) and reads headers from the block log. What no query can
+read today:
+
+| What | Keyed by | Value | Kept |
+|---|---|---|---|
+| Confirms | The number of the block confirmed; read in order (the first at or after a checkpoint) | The bytes the node holds: `pssz(BlockConfirm{blockNum, commits, nextCommits?, aggregate?, nextAggregate?})` | For a block at or just after every checkpoint block: about 30 days |
+| Producer changes | The block that started the change; read in order | The numbers, or better the bytes, of the headers that started and ended it, and the confirm of the block that ENDED it with both sets' commits; or, out of a crash-tolerant set, that block's signature | For good |
+| The first block's header | | Its bytes, packed without `authCode` | For good. A node that joined from a snapshot has no block log that old |
+
+The producer's own block signature is not needed for a BFT checkpoint.
+Until these are readable, a checkpoint's proof is put together by whoever
+holds the signatures: in tests, the test (`relay-testing`), which holds
+the producer's key.
 
 ## Queries
 
@@ -168,22 +237,51 @@ its only channel.
 ## Testing a service that uses relay
 
 A test cannot make `relay` call `onMessage` without a proof, and a test
-service that calls `onMessage` is not `relay`. So the Relay package's
-test crate carries a real message between two tester chains in one test
-process: a real `send` on one, a real proof, a real `checkpoint` and
-`deliver` on the other. It is being built; this section will name the
-function when it is pushed. Until then a service's own tests can stand in
-for `relay` with a test service that offers `send`, `chainId`,
-`endorsed` and `channel` with the signatures above, and calls
-`onMessage` with a channel.
+service that calls `onMessage` is not `relay`. The crate `relay-testing`
+(`packages/user/Relay/testing`) carries real messages between tester
+chains in one test process: a real `send`, the real proofs as claims of
+the transaction checked by `verify-rly`, a real `checkpoint` and `deliver`.
+
+```toml
+[dev-dependencies]
+relay-testing = { path = "../../Relay/testing", version = "0.29.0" }
+relay-pkg = { path = "../../Relay", version = "0.29.0" }
+```
+
+```rust
+use relay_testing::{carry, register, TestChain};
+
+#[psibase::test_case(packages("Relay", "MyPackage"))]
+fn it_crosses(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let a = TestChain::boot(1, &["MyPackage"]);   // TestDefault, Merkle, Relay and MyPackage; a keyed producer; BFT
+    let b = TestChain::boot(2, &["MyPackage"]);   // another key: another chain id
+    a.chain.new_account(ALICE)?; b.chain.new_account(ALICE)?;
+    let a_on_b = register(&b, &a, ALICE)?;        // b accepts messages from a: the channel
+    // ... on a.chain: an action of yours that calls relay.send(b.id, ...) ...
+    a.produce_to(a.checkpoint_after(a.head()));   // the message's checkpoint: every 4 blocks here
+    let delivered = carry(&a, &b, a_on_b, ALICE)?; // the numbers delivered; your onMessage has run on b
+    Ok(())
+}
+```
+
+| | |
+|---|---|
+| `TestChain { chain: psibase::Chain, key, id: ChainId }` | `chain` is an ordinary tester chain: push to it as usual |
+| `TestChain::boot(seed, packages)` | A chain of its own, not the test's `chain` argument. Each takes some seconds to boot |
+| `register(on, of, by) -> ChannelId` | `of` is registered on `on` with its proof of descent. Endorse it with `relay::Wrapper::push_from(&on.chain, producers+3).endorse(channel)` |
+| `carry(from, to, channel, by) -> Vec<u64>` | Everything provable and not delivered. A message whose checkpoint block has not been produced is left: `from.produce_to(from.checkpoint_after(block))` |
+| `a.messages(to, seqs)`, `a.checkpoint(number, held)`, `a.descent()`, `b.post(proofs, actions)` | The pieces, to alter a proof and see it refused (`testing/src/tests.rs`) |
+
+A tester chain does not sign. The commits and block signatures a producer
+makes are made by `relay-testing` with the producer's key, over the same
+bytes, for the chain's real headers.
 
 ## Differences from relay.md
 
 | | relay.md | Here | Why |
 |---|---|---|---|
-| The verify service's account | `verify-relay` | `verify-rly` | `verify-relay` is not a valid account name: it does not fit an account number |
-| Telling the two claims apart | Not said | `rawData` is the pssz of `variant<CheckpointClaim, EventsClaim>` | A claim must say which it is |
-| `EventPath` | `event`, `partition`, `siblings` | And `count`: the leaves in the partition's tree | The tree's root does not commit to the number of leaves (events.md PB-E-O30, open), and a path cannot be folded without it. A wrong count makes the path fail |
-| `endorsed`, `channel`, `chainId` | `endorsed` is a query | Also actions | A service cannot read `relay`'s tables |
-| A channel's row | Name, consensus, changes, endorsed, addresses | And `anyOneProducer`, `descentProven`, `registrant`, `verifiers` | The marks relay.md asks for (RL-O14, RL-O13), who may change the addresses, and the verify services' code hashes the consensus names |
+| Registration | `register(chainId, name, producers, changes, endpoints)` checks the chain of changes | `register(chainId, name, consensus, changes, endpoints)`, and the chain of changes is a claim proof: `DescentClaim` / `DescentProof` | `relay` reads claims only |
+| `endorsed`, `channel`, `chainId` | Queries | Also actions | A service cannot read `relay`'s tables |
+| A channel's row | Name, consensus, changes, endorsed, addresses | And `anyOneProducer`, `descentProven`, `registrant`, `verifiers` | The marks relay.md asks for, who may change the addresses, and the verify services the producers' keys name |
+| Verify services across a change of producers | Checked by the local service of the same name and code | A change after which the producers' keys use a service, or a version of one, the set before did not is refused | A claim does not carry the list. Open on the page (RL-O33) |
 | How far ahead a message may be delivered | No bound | Less than 65,536 past the first number not delivered | It bounds the delivery record's row |
