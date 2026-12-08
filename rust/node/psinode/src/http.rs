@@ -1086,10 +1086,10 @@ fn serve_state_delta(node: &HttpNode, rest: &[u8]) -> Option<Vec<u8>> {
     if block {
         return Some(psio::to_pssz(&block_of(number)?));
     }
-    let mut next = block_of(number.checked_add(1)?)?.header;
+    let next = block_of(number.checked_add(1)?)?.header;
     if header {
-        next.authCode = None;
-        return Some(psio::to_pssz(&next));
+        // (the bytes the next block's id is the hash of: header-v2.md, L1)
+        return psibase::header_without_auth_code(&psio::to_pssz(&next)).ok().map(|bytes| bytes.into_owned());
     }
     // (the id of block N is what the next header builds on)
     let directory = psinode_native::state_deltas::directory_of(&shared.directory());

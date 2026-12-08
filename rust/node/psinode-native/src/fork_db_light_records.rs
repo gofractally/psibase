@@ -87,10 +87,13 @@ pub fn confirm_block_num(confirm: &[u8]) -> Option<BlockNum> {
 /// A header as the records hold it: `pssz(BlockHeader)` with `authCode`
 /// absent. The SHA-256 of these bytes, with the block number written over
 /// its first four bytes, is the block's id (`BlockInfo::make_block_id`).
+///
+/// The rule is `psibase::header_without_auth_code`'s
+/// (doc/consensus/header-v2.md, sections 2 and 4, L1).
 pub fn light_header_bytes(header: &BlockHeader) -> Vec<u8> {
-    let mut header = header.clone();
-    header.authCode = None;
-    psio::to_pssz(&header)
+    psibase::header_without_auth_code(&psio::to_pssz(header))
+        .expect("a header this node packed")
+        .into_owned()
 }
 
 /// The header and id of a header a record holds.

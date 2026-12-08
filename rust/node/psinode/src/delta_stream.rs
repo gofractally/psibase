@@ -88,9 +88,10 @@ pub fn delta_frame(block_num: u32, next_header: &BlockHeader, delta: &[u8]) -> R
     let Some(reference) = next_header.previousDelta else {
         return Err(format!("the header of block {} names no state delta", next_header.blockNum));
     };
-    let mut header = next_header.clone();
-    header.authCode = None;
-    let header = psio::to_pssz(&header);
+    // (the bytes the next block's id is the hash of: header-v2.md, L1)
+    let header = psibase::header_without_auth_code(&psio::to_pssz(next_header))
+        .map_err(|e| e.to_string())?
+        .into_owned();
     let mut frame = Vec::with_capacity(49 + header.len() + delta.len());
     frame.push(FRAME_DELTA);
     frame.extend_from_slice(&block_num.to_le_bytes());

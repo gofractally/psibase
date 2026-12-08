@@ -92,8 +92,24 @@ again with the member absent.
 The producer signs what it signed before: the 36 bytes `00 ce a8 42` and
 the id (`BlockSignatureInfo`).
 
-Rust: `psibase::block_id`, `BlockInfo::make_block_id`
-(`rust/psibase/src/block_id.rs`).
+Rust (`rust/psibase/src/block_id.rs`; the SDK, so a wasm service has
+them too):
+
+- `header_without_auth_code(packed: &[u8]) -> Result<Cow<[u8]>, PackedHeaderError>`:
+  `hashed` from a header's packed bytes, without decoding the header and
+  packing it again. It is the one implementation of the rule. Bytes that
+  have no `authCode` already come back borrowed, as they are; bytes that
+  are not a packed header are an error.
+- `packed_header_block_id(packed: &[u8]) -> Result<Checksum256, PackedHeaderError>`:
+  the id, from a header's packed bytes with or without `authCode`.
+  `packed_header_block_num(packed)` is the number it writes over the hash.
+- `block_id(&BlockHeader)` and `BlockInfo::make_block_id` pack the header
+  and call `header_without_auth_code`.
+
+Whoever has a header's bytes and wants `hashed` or the id calls these, and
+does not decode the header, clear `authCode` and pack it again: a program
+built with an earlier `BlockHeader` loses the members it does not know that
+way (section 7, item 8), and the function keeps them.
 
 ## 3. Vectors
 
@@ -137,6 +153,38 @@ left out: the same bytes and ids), `state-deltas.json` and
 | The `db` service (`blockHeader`, `blockHeaders`: `BlockHeaderRead.header`) | the header's bytes as they lie in the block log row (S2) | as the block has it |
 | State deltas for a joiner (`/native/admin/rs/state-delta/<N>/next-header`, the delta message of the stream) | `hashed` of block N + 1 | absent |
 | What a producer signs | the id | not in it |
+
+**L1. A light-record header is exactly `hashed`.** The headers of tables
+97 and 98 (`startHeader`, `commitHeader`, `endHeader`, `finality.headers`;
+the row of `firstBlock`), the headers a snapshot's light records are
+derived from as they are stored, and a delta's next-header are the bytes
+`hashed` of section 2, nothing added or left out. A reader's id for such
+a header is the SHA-256 of the bytes as stored, with the block number
+(bytes 36 to 40 of them, least significant first) written over the first
+four bytes, most significant first. A reader does not decode and pack the
+header to get the id, and refuses a header that has `authCode`. In Rust:
+`packed_header_block_id(stored)`; `header_without_auth_code(stored)`
+returns the stored bytes themselves.
+
+The vectors of L1 are the cases of `block-header-v2.json` as they are:
+`hashed` is what a record holds for the header `header`, and `id` is the
+SHA-256 of `hashed` with the number over it. Held by
+`rust/node/psinode/tests/light_records.rs`:
+`the_worked_examples_of_the_write_up` (every case of the file) and
+`the_headers_the_records_hold_are_the_bytes_hashed_and_hash_to_the_blocks_id`
+(the rows a node wrote, for headers with `previousDelta` and a block that
+has `authCode`).
+
+**A test reads a block's header by number.** The Rust tester has
+`Chain::block_header_bytes(num)` (the header's packed bytes as the block
+has it), `Chain::block_header(num)` (decoded) and
+`Chain::block_header_hashed(num)` (`hashed`), in
+`rust/psibase/src/tester.rs`. They read the block log's row with the
+tester's `kvGet` and take the header with `psibase::stored_header_bytes`
+(S2: bytes 5 to 5 + n of the row), the one function of the SDK that knows
+where the header lies in a row; no host function was added, so the C++
+tester needs none either. A test does not read a row of the block log as
+a `Block`.
 
 A reader that takes members by their place in the first 156 bytes of the
 fixed part (the `Relay` service's `read_header`) reads every form above
@@ -326,11 +374,26 @@ Not changed here (the services under `packages/` are another agent's).
    `BlockHeader` literals, also without `previousDelta`) does not compile
    until it is changed; `packages/user/Relay/testing/src/lib.rs` reads
    the block log as the PSSZ of `Block`.
-5. **`Merkle` and `Relay` hold headers as `hashed`** (`Merkle/core`:
-   `BlockHeader { authCode: None, ..header }`, and it refuses bytes that
-   do not pack back the same). Built against this tree's `rust/psibase`
-   they have the member and need no change; a module built before does
-   not read a header with `previousDelta`.
+5. **`Merkle` and `Relay` hold headers as `hashed`, and make them by
+   decoding and packing again.** They should call
+   `psibase::header_without_auth_code` and `packed_header_block_id`
+   (section 2) on the bytes they have:
+   - the `Merkle` query service (`merkle+1`,
+     `packages/user/Merkle/query-service/src/lib.rs`): `header_of`
+     decodes what `db` returned, and `header_bytes` packs
+     `BlockHeader { authCode: None, ..header }`;
+   - `Merkle` core's receipts (`packages/user/Merkle/core/src/lib.rs`):
+     the same re-encoding where a receipt is made, and where one is
+     checked it decodes the header and refuses bytes that do not pack
+     back the same;
+   - `relay-testing` (`packages/user/Relay/testing/src/lib.rs`): `header`
+     reads the block log as the PSSZ of `Block` (a row is a stored block
+     now) and `header_bytes` packs the header again; `Chain::block_header`
+     and `Chain::block_header_hashed` are what it wants.
+
+   Built against this tree's `rust/psibase` the re-encoding gives the
+   right bytes today; a module built with a `BlockHeader` that lacks a
+   member the header has does not.
 
 ## 9. Not verified
 
