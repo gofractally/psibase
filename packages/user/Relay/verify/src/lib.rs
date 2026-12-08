@@ -1,0 +1,50 @@
+//! `verify-relay` (gofractally/psibase#2448; relay.md "A proof"): checks a
+//! relay claim proof against its claim alone.
+//!
+//! The node runs `verifySys` for every claim of a transaction that names
+//! this service, before the transaction runs, with the claim and the claim
+//! proof beside it. A proof is right or wrong against its claim, anywhere
+//! and at any time: this service reads no state (the node allows a verify
+//! service no database at all). `relay` then needs only the claim.
+//!
+//! A signature of the sending chain is checked by calling the local verify
+//! service its key names (`verify-k1` for a secp256k1 key).
+#![allow(non_snake_case)]
+
+#[psibase::service(name = "verify-rly")]
+#[allow(non_snake_case)]
+pub mod service {
+    use psibase::services::verify_k1;
+    use psibase::*;
+    use relay_core::{check_checkpoint, check_events, CheckpointProof, EventsProof, RelayClaim, VERIFY_RELAY};
+
+    /// Fails unless `proof` proves `claim`. `transactionHash` is not
+    /// used: what a relay claim says does not depend on the transaction
+    /// that carries it.
+    #[action]
+    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) {
+        let _ = transactionHash;
+        if claim.service != VERIFY_RELAY {
+            abort_message("the claim is not one of relay's");
+        }
+        let Ok(relay_claim) = psio::from_pssz::<RelayClaim>(&claim.rawData) else {
+            abort_message("the claim is not one of relay's");
+        };
+        match relay_claim {
+            RelayClaim::Checkpoint(claim) => {
+                let Ok(proof) = psio::from_pssz::<CheckpointProof>(&proof) else {
+                    abort_message("the claim proof is not a checkpoint proof");
+                };
+                let check = check_checkpoint(&claim, &proof).unwrap_or_else(|why| abort_message(why));
+                // Fails the transaction if the signature is not the key's.
+                verify_k1::Wrapper::call_to(check.claim.service).verifySys(check.hash, check.claim, check.signature);
+            }
+            RelayClaim::Events(claim) => {
+                let Ok(proof) = psio::from_pssz::<EventsProof>(&proof) else {
+                    abort_message("the claim proof is not an events proof");
+                };
+                check_events(&claim, &proof).unwrap_or_else(|why| abort_message(why));
+            }
+        }
+    }
+}

@@ -3655,6 +3655,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-relay"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "relay",
+ "relay-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "r-signing"
 version = "0.29.0"
 dependencies = [
@@ -3855,6 +3870,40 @@ dependencies = [
  "serde",
  "serde_json",
  "wit-bindgen-rt",
+]
+
+[[package]]
+name = "relay"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "relay-core",
+ "serde",
+]
+
+[[package]]
+name = "relay-core"
+version = "0.29.0"
+dependencies = [
+ "merkle-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "relay-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-user-workspace-hack",
+ "r-relay",
+ "relay",
+ "verify-relay",
 ]
 
 [[package]]
@@ -5347,6 +5396,19 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "verify-relay"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "relay-core",
+ "serde",
 ]
 
 [[package]]
