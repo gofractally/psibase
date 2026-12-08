@@ -146,11 +146,24 @@ past its expiration it is `expired`.
   neither the service nor the node does anything). A caller that was
   answered `block` and whose block is then undone is told by the event
   socket's `EventsReset`, as for any read.
-* **A node that does not produce**: the push is handed to the producers as
-  today; `acceptTransaction` and `acceptBlock` run when the block arrives,
-  and the request is answered exactly as on a producer. "Refuses at once
-  when it cannot see blocks" waits for #2370 and is not in this landing;
-  until then such a wait ends as `expired`.
+* **A node that does not produce** does not forward. Present behaviour, on
+  both nodes: a transaction pushed to a node that is not a producer is tried
+  there (a failed trial is answered at once, as anywhere) and then kept; it
+  is handed to nobody, so it reaches a block only if it also reaches a
+  producer some other way. The request is answered as on a producer if a
+  block with the transaction arrives (`acceptTransaction` and `acceptBlock`
+  run then), and otherwise ends as `expired` when the transaction's
+  expiration has passed. (`rust/node/psibrowser/src/forward.rs` says the
+  same, and hands the node's transactions to its peers by their own
+  `/push_transaction` for that reason.) **Open question:** whether such a
+  node should forward what it is given to the producers. "Refuses at once
+  when it cannot see blocks" waits for #2370 and is not in this landing.
+* **A producer that applies a kept transaction after its expiration** (seen
+  live: block production stopped while a push waited, and resumed after the
+  expiration): the block's application fails with `transaction has expired`
+  and the reply is `failed` (level `block`, with that error and the block's
+  trace), not `expired`. `expired` is what a request gets when the
+  transaction was never offered to a block.
 
 ### One object, no stream
 
