@@ -524,10 +524,9 @@ fn the_service_does_what_it_did_before_its_reads_were_removed(
         let trace = &new_traces.iter().find(|(n, _)| *n == name).unwrap().1;
         refused_in(trace).unwrap_or_default()
     };
-    // (A charge told by hand for an account that is not the transaction's
-    // payer is refused when the transaction is settled: the escrow is not
-    // read where bandwidth and CPU are charged, gofractally/psibase#2445.)
-    assert_eq!(refused("no fuel: bandwidth"), "finishtx");
+    // (The charge for bandwidth is asked for where it is made; the one
+    // for CPU when the transaction is settled, gofractally/psibase#2445.)
+    assert_eq!(refused("no fuel: bandwidth"), "usenetsys");
     assert_eq!(refused("no fuel: CPU"), "finishtx");
     assert_eq!(refused("too little fuel: CPU again"), "finishtx");
 

@@ -16,6 +16,8 @@
 //!
 //! * at the start of a transaction, when the fuel affords less CPU than
 //!   a block holds (`prepare`);
+//! * at the charge for the transaction's size, when the fuel does not
+//!   cover it (`charge_rate`);
 //! * at settlement, when the fuel does not cover what the transaction
 //!   cost (`settle`);
 //! * when the payer asks (`refresh_res`), or closes a reserve.
@@ -26,11 +28,15 @@
 //!
 //! Charges are added without asking whether the payer can pay; settlement
 //! asks for everything at once and refuses the transaction if the fuel,
-//! refilled, does not cover it. ONE CHARGE IS REFUSED EARLY, with no read
-//! of anything: the charge for the transaction's size, which comes before
-//! its actions run, when the escrow was already taken at this
-//! transaction's start and the fuel still does not cover it (nothing can
-//! have arrived since).
+//! refilled, does not cover it. ONE CHARGE IS ASKED FOR EARLY: the charge
+//! for the transaction's size, which comes before its actions run. A
+//! payer whose fuel on record does not cover it has its escrow read there
+//! (if this transaction's start did not read it) and is refused there if
+//! it still cannot pay: a transaction that cannot pay for its own bytes
+//! is not executed. (The design book's "Fuel" names the start, settlement
+//! and `refresh_res` and no other time: this fourth is kept on purpose,
+//! and costs a read only for a payer whose fuel is under the cost of its
+//! transaction's bytes.)
 //!
 //! WHO PAYS FOR A ROW OF FUEL: nobody. Where a refill makes a row while
 //! the transaction's actions run, the row and the transfer are bracketed
@@ -213,13 +219,17 @@ pub fn charge(account: AccountNumber, sub: Option<String>, cost: u64) {
     });
 }
 
-/// Adds a charge for bandwidth or CPU. The escrow is not read here:
-/// settlement refills and asks for everything at once. The charge for the
-/// transaction's size is refused at once when the escrow was already
-/// taken at this transaction's start and the fuel still does not cover it.
-pub fn charge_rate(resource: ResourceType, account: AccountNumber, sub: Option<String>, cost: u64) {
+/// Adds a charge for bandwidth or CPU.
+///
+/// THE CHARGE FOR THE TRANSACTION'S SIZE IS ASKED FOR AT ONCE: it comes
+/// before the transaction's actions run, and a payer that cannot pay for
+/// its bytes is refused there, so that nothing of it is executed. When
+/// the fuel on record does not cover it and the escrow was not read at
+/// this transaction's start, the escrow is read here, once (a refill).
+/// The CPU charge is not asked for here: settlement asks for everything.
+pub fn charge_rate(token: TID, resource: ResourceType, account: AccountNumber, sub: Option<String>, cost: u64) {
     let payer = (account, sub);
-    let refused = with(|m| {
+    with(|m| {
         let bal = m.entry(payer.clone()).or_default();
         bal.delta -= cost as i128;
         match resource {
@@ -227,9 +237,18 @@ pub fn charge_rate(resource: ResourceType, account: AccountNumber, sub: Option<S
             ResourceType::Cpu => bal.cpu_cost += cost,
             ResourceType::Disk => abort_message("disk is charged at settlement"),
         }
-        resource == ResourceType::Net && bal.looked && !bal.covered()
     });
-    if refused {
+    if resource != ResourceType::Net {
+        return;
+    }
+    load(&payer);
+    if with(|m| m[&payer].covered()) {
+        return;
+    }
+    if !with(|m| m[&payer].looked) {
+        take_escrow(token, &payer);
+    }
+    if !with(|m| m[&payer].covered()) {
         insufficient(payer.0, payer.1);
     }
 }

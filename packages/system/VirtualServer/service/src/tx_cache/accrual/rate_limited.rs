@@ -18,6 +18,7 @@ thread_local! {
 }
 
 pub fn consume(
+    token: psibase::services::token_types::TID,
     resource: ResourceType,
     user: AccountNumber,
     sub: Option<String>,
@@ -29,7 +30,7 @@ pub fn consume(
     if is_system_user(user) {
         psibase::abort_message("System user consumes rate-limited resources!");
     }
-    balance_cache::charge_rate(resource, user, sub, cost);
+    balance_cache::charge_rate(token, resource, user, sub, cost);
     with_cache(&STATE, |m| m.entry(resource).or_default().fee += cost);
 }
 

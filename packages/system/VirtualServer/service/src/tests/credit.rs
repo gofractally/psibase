@@ -238,10 +238,10 @@ fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(chain: Chain) -> Resul
             assert_eq!(called_in(&sent.trace, "setbillableacc", "transfer"), 1);
             at_start = true;
         } else {
-            // It afforded that, and did not cover the transaction: at
-            // settlement.
-            assert_eq!(called_in(&sent.trace, "finishtx", "transfer"), 1);
-            assert!(credit < 2 * cost, "refilled at settlement with a fuel of {credit}");
+            // It afforded that, and did not cover the transaction: where
+            // its size is charged, or when it is settled.
+            assert_eq!(called_in(&sent.trace, "usenetsys", "transfer") + called_in(&sent.trace, "finishtx", "transfer"), 1);
+            assert!(credit < 2 * cost, "refilled with a fuel of {credit} for a cost of {cost}");
         }
         // Her row was there: nothing is written on the system account.
         assert_eq!(system_writes(&sent.trace), Vec::<i64>::new());

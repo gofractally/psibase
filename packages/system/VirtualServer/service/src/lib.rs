@@ -1009,9 +1009,8 @@ mod service {
         let Some(config) = BillingConfig::get_enabled() else {
             return;
         };
-        let _ = config;
         balance_cache::used(user, sub.clone(), resource, amount);
-        accrual::rate_limited::consume(resource, user, sub, raw_cost);
+        accrual::rate_limited::consume(config.token, resource, user, sub, raw_cost);
     }
 
     /// The CPU limit while billing is enabled: what the payer's fuel
