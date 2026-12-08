@@ -1,0 +1,24 @@
+[package]
+name = "bridge-test-pkg"
+description = "For bridge's tests only: a stand-in for relay, on the account relay. Never installed on a chain that has relay."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[package.metadata.psibase]
+package-name = "BridgeTest"
+services = ["bridge-test-relay"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+bridge-test-relay = { path = "relay", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

@@ -920,6 +920,14 @@ cargo_psibase_package(
     DEPENDS ${Escrow_js_DEP}
 )
 
+# The bridge between chains that run psibase (gofractally/psibase#2449): the
+# `bridge` service and its queries. In the package index; in no default set.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Bridge.psi
+    PATH packages/user/Bridge
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
 # Example and test issuer services for the token ledger's issuer overrides (proxied
 # tokens): in the package index, so that a test chain can install them
 # (`psibase install TestIssuers`); in no default set and not installed.
@@ -1923,7 +1931,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Cli Vault BtcWallet Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -1963,6 +1971,7 @@ install(
           ${SERVICE_DIR}/Tokens.psi
           ${SERVICE_DIR}/Ipfs.psi
           ${SERVICE_DIR}/Escrow.psi
+          ${SERVICE_DIR}/Bridge.psi
           ${SERVICE_DIR}/Host.psi
           ${SERVICE_DIR}/HostLoginPrompt.psi
           ${SERVICE_DIR}/HttpServer.psi

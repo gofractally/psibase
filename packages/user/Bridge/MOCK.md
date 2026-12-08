@@ -1,0 +1,103 @@
+# The bridge page: layout to look at before it is built
+
+gofractally/psibase#2449; bridge.md "The user interface". Not built. Each
+chain serves its own page at `bridge.<its domain>`; a page signs only on
+the chain that serves it and reads the other chain's public queries.
+
+Words used: **locked**, **wrapped**, **on its way**, **waiting for you**,
+**receive**. No "lock/mint/burn/release" on the page.
+
+## Step 1, sending chain: Send
+
+```
++--------------------------------------------------------------+
+|  Bridge                                    alice  [account]  |
++--------------------------------------------------------------+
+|  Send to another chain                                       |
+|                                                              |
+|  Token        [ CFE  Coffee            v ]   you have 120.00 |
+|  Amount       [ 10.00                    ]                   |
+|  To chain     [ Chain B (chainb.example) v ]                 |
+|  To account   [ bob                      ]  found on Chain B |
+|                                                              |
+|  Proof kept for [ 7 ] days                  costs 0.0021 PSI |
+|                                                              |
+|  10.00 CFE will be locked here. bob receives 10.00 wrapped   |
+|  CFE on Chain B, which can be sent back at any time.         |
+|                                                              |
+|                                   [ Send 10.00 CFE ]         |
++--------------------------------------------------------------+
+```
+
+- The chain list is the chains this chain's producers have endorsed a
+  channel for. A chain with none is not offered.
+- "found on Chain B" is read from Chain B. If the account is not found
+  there, the button is off and the page says: "There is no account bob on
+  Chain B. A transfer to it could not be received."
+- A token that cannot be sent is listed greyed, with why: "its issuer can
+  still take it back" or "its issuer can still cancel it".
+- A wrapped token offers only its home chain.
+- The button is one transaction: into the deposit, and `send`. For a
+  token never sent before it also opens the token to deposits.
+
+## Step 2, sending chain: On its way
+
+```
++--------------------------------------------------------------+
+|  10.00 CFE to bob on Chain B                                 |
+|                                                              |
+|  (1) Locked here                                    done     |
+|  (2) Waiting for the block to be final      about 1 minute   |
+|  (3) Received on Chain B                         not yet     |
+|                                                              |
+|  Anyone can complete step 3, at any time:                    |
+|  https://bridge.chainb.example/receive?from=<chain>&n=42     |
+|                                    [ Copy link ] [ Open ]    |
++--------------------------------------------------------------+
+```
+
+- (2) becomes "ready" when the proof can be fetched; the link is shown
+  from the start.
+
+## Step 3 and 4, receiving chain: Waiting for you
+
+```
++--------------------------------------------------------------+
+|  Bridge                                      bob  [account]  |
++--------------------------------------------------------------+
+|  Waiting for you                                             |
+|                                                              |
+|  10.00 CFE from alice on Chain A        ready   [ Receive ]  |
+|   3.50 TEA from carol on Chain A   final in 40 s             |
+|                                                              |
+|  Received, not yet in your balance                           |
+|   2.00 wrapped CFE                    [ Take into balance ]  |
++--------------------------------------------------------------+
+```
+
+- Opened with the link, the page shows that one transfer whoever is
+  signed in; "Receive" then delivers it for its receiver.
+- "Receive" is one transaction: `relay.deliver`, and out of the deposit
+  into the balance when the signed-in account is the receiver.
+- The list of transfers waiting for an account is asked of the sending
+  chain (open: BR-O4, it needs an index there).
+
+## Everywhere
+
+```
+|  Your tokens from other chains                               |
+|   12.00 wrapped CFE   home: Chain A, token 7   [ Send back ] |
+|                                                              |
+|  Locked here for other chains                                |
+|   CFE   Chain B  1,240.00                                    |
+```
+
+- A wrapped token is named "wrapped <symbol>" with its home chain beside
+  it (open: BR-O3).
+
+## Open for the owner
+
+- Whether steps 3 and 4 are one screen (as drawn) or two.
+- Whether the page offers the days, or always uses one number.
+- The terminal view has the same four steps as four screens: `send`,
+  `sent`, `waiting`, `receive`.

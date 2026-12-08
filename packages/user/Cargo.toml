@@ -125,7 +125,12 @@ members = [
     "Nft/service",
     "Nft/plugin",
     "Nft/query-service",
+    "Bridge",
     "Bridge/core",
+    "Bridge/service",
+    "Bridge/query-service",
+    "Bridge/test",
+    "Bridge/test/relay",
 ]
 
 exclude = [

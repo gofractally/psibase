@@ -492,6 +492,38 @@ fn attack_one_message_delivered_on_two_channels_of_one_chain_id_counts_once() {
     w.check();
 }
 
+#[test]
+fn a_chain_whose_id_shares_a_vaults_16_bytes_is_refused() {
+    // A vault's tag is the first 16 bytes of a chain id. Chain C's id was
+    // ground to share them with chain B's; A's producers endorsed both.
+    let mut w = all_endorsed(3);
+    let mut twin = chain_id(B);
+    twin[16..].copy_from_slice(&[0x77; 16]);
+    w.rename(C, twin);
+    assert_eq!(vault(BRIDGE, &chain_id(B)), vault(BRIDGE, &twin));
+    let t = w.home_token(A);
+    w.nodes[A].deposit_and_send(ALICE, t, 900, &chain_id(B), BOB).unwrap();
+    // No send to the twin: it would lock into B's vault.
+    let e = w.nodes[A].deposit_and_send(ALICE, t, 5, &twin, BOB).unwrap_err();
+    assert_eq!(text(e), "another chain already uses this vault");
+    assert_eq!(w.nodes[A].l.own(ALICE, t), 99_100);
+    // And the twin's producers cannot have a Return paid out of it.
+    let msg = Msg { from_chain: twin, to_chain: chain_id(A), seq: 0, from_service: BRIDGE, to_service: BRIDGE, payload: return_bytes(A, t, 900, BOB) };
+    assert_eq!(w.nodes[A].deliver(&msg, &channel_id(A, C, 0)), Outcome::Failed(Error::VaultTaken));
+    assert_eq!(w.nodes[A].locked(t, &chain_id(B)), 900);
+    // B's own Return is paid. A wrapped token is keyed by the whole chain
+    // id, so the twin's tokens arriving on A are their own.
+    w.carry_all(A, B);
+    let u = w.home_token(C);
+    let v = w.home_token(B);
+    w.nodes[C].deposit_and_send(ALICE, u, 10, &chain_id(A), BOB).unwrap();
+    w.nodes[B].deposit_and_send(ALICE, v, 20, &chain_id(A), BOB).unwrap();
+    assert_eq!(w.carry_all(C, A), [Outcome::Delivered]);
+    assert_eq!(w.carry_all(B, A), [Outcome::Delivered]);
+    assert_ne!(w.wrapped_on(A, C, u), w.wrapped_on(A, B, v));
+    w.check();
+}
+
 // ---- the bytes ----
 
 #[test]
@@ -558,12 +590,13 @@ struct Seen {
     no_endorsed_channel: u32,
     taken_out: u32,
     forged_refused: u32,
+    vault_taken: u32,
     endorsed: u32,
     endorse_refused: u32,
 }
 
 impl Seen {
-    fn all(&self) -> [(&'static str, u32); 15] {
+    fn all(&self) -> [(&'static str, u32); 16] {
         [
             ("locked", self.locked),
             ("minted", self.minted),
@@ -578,21 +611,27 @@ impl Seen {
             ("send with no endorsed channel, refused", self.no_endorsed_channel),
             ("taken out of a deposit", self.taken_out),
             ("not relay or not bridge, refused", self.forged_refused),
+            ("refused: another chain already uses the vault", self.vault_taken),
             ("a channel endorsed", self.endorsed),
             ("a second endorsement refused", self.endorse_refused),
         ]
     }
 }
 
-/// Four chains, every two with two channels each way. No channel is
+/// Five chains, the last with an id ground to share its first 16 bytes
+/// with chain 0's; every two with two channels each way. No channel is
 /// endorsed at the start; producers endorse channel 0 as the run goes
 /// (and try to endorse a second, which the relay refuses). Carriers
 /// prove messages on either channel, in any order, again and again, and
 /// on chains they are not for.
 fn random_run(seed: u64, steps: usize) -> Seen {
-    const N: usize = 4;
+    const N: usize = 5;
     let mut r = Rng(seed);
     let mut w = World::new(N, |_, _| false);
+    let mut twin = chain_id(0);
+    twin[16..].copy_from_slice(&[0x77; 16]);
+    w.rename(4, twin);
+    let chain_id = |n: usize| if n == 4 { twin } else { chain_id(n) };
     for chain in 0..N {
         w.home_token(chain);
         w.home_token(chain);
@@ -613,6 +652,10 @@ fn random_run(seed: u64, steps: usize) -> Seen {
                 match w.nodes[chain].deposit_and_send(user, token, amount, &chain_id(to), r.pick(&receivers)) {
                     Ok(_) => seen.locked += 1,
                     Err(Error::NoEndorsedChannel) => seen.no_endorsed_channel += 1,
+                    Err(Error::VaultTaken) => {
+                        assert!(to == 0 || to == 4);
+                        seen.vault_taken += 1;
+                    }
                     Err(Error::Token(tokens_core::Error::Insufficient)) => {}
                     Err(e) => panic!("lock: {e:?}"),
                 }
@@ -760,6 +803,7 @@ fn the_invariant_holds_over_long_random_runs() {
         total.no_endorsed_channel += seen.no_endorsed_channel;
         total.taken_out += seen.taken_out;
         total.forged_refused += seen.forged_refused;
+        total.vault_taken += seen.vault_taken;
         total.endorsed += seen.endorsed;
         total.endorse_refused += seen.endorse_refused;
     }

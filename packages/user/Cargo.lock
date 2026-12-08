@@ -510,11 +510,64 @@ dependencies = [
 ]
 
 [[package]]
+name = "bridge"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "bridge-core",
+ "bridge-pkg",
+ "bridge-test-pkg",
+ "bridge-test-relay",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "relay",
+ "serde",
+ "serde_json",
+ "tokens",
+ "tokens-pkg",
+]
+
+[[package]]
 name = "bridge-core"
 version = "0.29.0"
 dependencies = [
  "psio",
  "tokens-core",
+]
+
+[[package]]
+name = "bridge-pkg"
+version = "0.29.0"
+dependencies = [
+ "bridge",
+ "psibase-user-workspace-hack",
+ "r-bridge",
+]
+
+[[package]]
+name = "bridge-test-pkg"
+version = "0.29.0"
+dependencies = [
+ "bridge-test-relay",
+ "psibase-user-workspace-hack",
+]
+
+[[package]]
+name = "bridge-test-relay"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "relay",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3491,6 +3544,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce25767e7b499d1b604768e7cde645d14cc8584231ea6b295e9c9eb22c02e1d1"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "r-bridge"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "bridge",
+ "bridge-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

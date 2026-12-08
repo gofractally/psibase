@@ -45,6 +45,7 @@ pub struct Node {
     pub l: MemLedger,
     pub wrapped: BTreeMap<(ChainId, Tid), Tid>,
     pub homes: BTreeMap<Tid, Wrapped>,
+    pub vaults: BTreeMap<u128, ChainId>,
     pub events: Vec<Event>,
     // The relay.
     /// Each channel, the chain it is a registration of, and whether endorsed.
@@ -77,6 +78,12 @@ impl Chain for Node {
     fn put_wrapped(&mut self, w: &Wrapped) {
         assert!(self.wrapped.insert((w.home_chain, w.home_token), w.local).is_none(), "one wrapped form per chain");
         assert!(self.homes.insert(w.local, *w).is_none());
+    }
+    fn vault_chain(&self, tag: u128) -> Option<ChainId> {
+        self.vaults.get(&tag).copied()
+    }
+    fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
+        assert!(self.vaults.insert(tag, *chain).is_none(), "a vault's chain is recorded once");
     }
     fn emit(&mut self, event: Event) {
         self.events.push(event);
@@ -139,6 +146,7 @@ impl Node {
             l,
             wrapped: BTreeMap::new(),
             homes: BTreeMap::new(),
+            vaults: BTreeMap::new(),
             events: Vec::new(),
             channels: BTreeMap::new(),
             next_seq: BTreeMap::new(),
@@ -220,6 +228,11 @@ impl Node {
 
     /// What is locked of a token of this chain for `chain`.
     pub fn locked(&self, token: Tid, chain: &ChainId) -> Amount {
+        // (A chain whose id shares its first 16 bytes with the vault's
+        // chain has no vault: nothing is locked for it.)
+        if self.vaults.get(&vault_tag(chain)) != Some(chain) {
+            return 0;
+        }
         self.l.at(token, &vault(BRIDGE, chain))
     }
 
@@ -283,6 +296,16 @@ impl World {
         token
     }
 
+    /// Gives chain `n` another id, as every chain that holds a channel for it knows it.
+    pub fn rename(&mut self, n: usize, id: ChainId) {
+        let old = std::mem::replace(&mut self.nodes[n].id, id);
+        for node in &mut self.nodes {
+            for channel in node.channels.values_mut().filter(|c| c.0 == old) {
+                channel.0 = id;
+            }
+        }
+    }
+
     pub fn index_of(&self, chain: &ChainId) -> usize {
         self.nodes.iter().position(|n| n.id == *chain).unwrap()
     }
@@ -308,14 +331,14 @@ impl World {
 
     /// Carries every message of `from` for `to` not yet delivered; what became of each.
     pub fn carry_all(&mut self, from: usize, to: usize) -> Vec<Outcome> {
-        let id = chain_id(to);
+        let id = self.nodes[to].id;
         let pending: Vec<usize> = self.nodes[from].outbox.iter().enumerate().filter(|(_, m)| m.to_chain == id && !self.arrived(m)).map(|(i, _)| i).collect();
         pending.into_iter().map(|i| self.carry(from, i, to)).collect()
     }
 
     /// The wrapped token on chain `on` of token `token` of chain `home`.
     pub fn wrapped_on(&self, on: usize, home: usize, token: Tid) -> Option<Tid> {
-        self.nodes[on].wrapped.get(&(chain_id(home), token)).copied()
+        self.nodes[on].wrapped.get(&(self.nodes[home].id, token)).copied()
     }
 
     /// The four quantities of the invariant, for a token of chain `home`

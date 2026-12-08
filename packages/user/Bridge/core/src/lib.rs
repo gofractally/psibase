@@ -124,6 +124,7 @@ pub enum Error {
     ReturnNotHome,
     NotAHomeToken,
     VaultShort,
+    VaultTaken,
     PayloadTooLong,
 }
 
@@ -156,6 +157,7 @@ impl Error {
             Error::ReturnNotHome => "a wrapped token returns only to its home chain, and this is not it".into(),
             Error::NotAHomeToken => "this chain is not the home of that token".into(),
             Error::VaultShort => "the vault for that chain holds too little".into(),
+            Error::VaultTaken => "another chain already uses this vault".into(),
             Error::PayloadTooLong => "the message is too long".into(),
         }
     }
@@ -188,6 +190,9 @@ pub trait Chain {
     fn wrapped(&self, home_chain: &ChainId, home_token: Tid) -> Option<Tid>;
     fn home(&self, local: Tid) -> Option<Wrapped>;
     fn put_wrapped(&mut self, wrapped: &Wrapped);
+    /// The chain a vault's tag was first used for.
+    fn vault_chain(&self, tag: u128) -> Option<ChainId>;
+    fn set_vault_chain(&mut self, tag: u128, chain: &ChainId);
     fn emit(&mut self, event: Event);
 
     // The relay.
@@ -229,6 +234,22 @@ fn sendable_home_token<C: Chain>(c: &mut C, token: Tid) -> Result<TokenInfo> {
     Ok(info)
 }
 
+/// THE VAULT FOR A CHAIN, which no other chain shares. A vault's tag is
+/// 16 bytes of a 32-byte chain id, and a chain id can be ground: the
+/// bridge records the chain a tag was first used for and refuses any
+/// other chain with the same 16 bytes. `open`: record it if it is new
+/// (a send); otherwise an unused tag is `None` (nothing was ever locked
+/// for that chain).
+fn vault_of<C: Chain>(c: &mut C, chain: &ChainId, open: bool) -> Result<Option<Addr>> {
+    let tag = vault_tag(chain);
+    match c.vault_chain(tag) {
+        Some(used) => require(used == *chain, Error::VaultTaken)?,
+        None if open => c.set_vault_chain(tag, chain),
+        None => return Ok(None),
+    }
+    Ok(Some(vault(c.bridge(), chain)))
+}
+
 /// OPENS A TOKEN OF THIS CHAIN TO DEPOSITS, by anyone, once: the bridge
 /// accepts the token (a trustee holds only a token it accepted) and
 /// offers deposits of it. Refused for a token that could not be sent.
@@ -266,7 +287,8 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
         // A HOME TOKEN IS LOCKED in the vault for that chain.
         None => {
             let info = sendable_home_token(c, token)?;
-            c.transfer(token, &from, &vault(bridge, to_chain), amount, memo::LOCKED, TERMS_VAULT)?;
+            let vault = vault_of(c, to_chain, true)?.ok_or(Error::VaultTaken)?;
+            c.transfer(token, &from, &vault, amount, memo::LOCKED, TERMS_VAULT)?;
             let lock = Lock { token: TokenRef { home: here, token }, precision: info.precision, maxIssued: info.max_issued, amount, receiver };
             (BridgePayload::Lock(lock), true)
         }
@@ -302,6 +324,7 @@ pub fn on_message<C: Chain>(c: &mut C, sender: Account, channel: &ChannelId, fro
         BridgePayload::Lock(lock) => {
             // ONLY FROM THE TOKEN'S HOME CHAIN: one wrapped form per chain.
             require(lock.token.home == *from_chain, Error::LockNotFromHome)?;
+            require(lock.precision <= tokens_core::MAX_PRECISION, Error::BadPayload)?;
             let local = match c.wrapped(from_chain, lock.token.token) {
                 Some(local) => local,
                 None => {
@@ -327,7 +350,7 @@ pub fn on_message<C: Chain>(c: &mut C, sender: Account, channel: &ChannelId, fro
             require(c.home(token).is_none(), Error::NotAHomeToken)?;
             // PAID FROM THE VAULT FOR THE CHAIN IT CAME FROM and from no
             // other: a faulty chain takes at most what was sent to it.
-            let from = vault(bridge, from_chain);
+            let from = vault_of(c, from_chain, false)?.ok_or(Error::VaultShort)?;
             require(c.held(token, &from)? >= amount, Error::VaultShort)?;
             c.transfer(token, &from, &to, amount, memo::RELEASED, 0)?;
             c.emit(Event::Arrived { from_chain: *from_chain, token, amount, receiver, minted: false });
