@@ -262,6 +262,35 @@ namespace
                            {WasmConfigRow{}, WasmConfigRow{32, VMOptions{1, 2, 3, 4}}});
       f.add<ConsensusChangeRow>("ConsensusChangeRow",
                                 {ConsensusChangeRow{}, ConsensusChangeRow{1, 2, 0xfffffffe}});
+      // The block header (doc/consensus/header-v2.md): neither optional
+      // at the end, the code alone, the delta alone (the code's place
+      // stays and holds 00), and both. With it the records that hold a
+      // header.
+      {
+         StateDeltaRef delta{.size = 0x0102030405060708ull};
+         delta.id[0]  = 0xd1;
+         delta.id[31] = 0x1d;
+         f.add<StateDeltaRef>("StateDeltaRef", {StateDeltaRef{}, delta});
+         BlockHeader plain{};
+         plain.blockNum   = 7;
+         plain.producer   = AccountNumber{"prod"};
+         plain.term       = 3;
+         plain.commitNum  = 5;
+         plain.trxHash[0] = 0x7a;
+         auto withCode     = plain;
+         withCode.authCode = std::vector{BlockHeaderCode{1, 2, {0x00, 0x61, 0x73, 0x6d}}};
+         auto withDelta          = plain;
+         withDelta.previousDelta = delta;
+         auto withBoth          = withCode;
+         withBoth.previousDelta = delta;
+         f.add<BlockHeader>("BlockHeader", {BlockHeader{}, plain, withCode, withDelta, withBoth});
+         f.add<BlockInfo>("BlockInfo", {BlockInfo{}, BlockInfo{plain}, BlockInfo{withBoth}});
+         StatusRow status{};
+         status.chainId[0] = 0xc1;
+         status.current    = withDelta;
+         status.head       = BlockInfo{plain};
+         f.add<StatusRow>("StatusRow", {StatusRow{}, status});
+      }
       // The node's records for a light client: one record without the
       // finality part (a fixed part of 29 bytes) and one with it (33).
       f.add<ProducerChangeFinality>(
