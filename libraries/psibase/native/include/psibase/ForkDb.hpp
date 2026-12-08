@@ -943,6 +943,17 @@ namespace psibase
          {
             try
             {
+               // The body is held to the header when the block arrives,
+               // before the signature: it costs less and needs nothing
+               // but the block (doc/consensus/block-sections.md, R7). A
+               // block that fails is not kept, so the same id with its
+               // right body is still taken.
+               {
+                  auto body = b->block().unpack();
+                  // This node verifies proofs
+                  check(body.proofs.has_value(), "block has no proofs section");
+                  check(body.bodyMatchesHeader(), "block body does not match trxHash");
+               }
                validateBlockSignature(prev, info, b->signature());
             }
             catch (...)
@@ -1296,8 +1307,12 @@ namespace psibase
       {
          BlockContext verifyBc(*systemContext, revision);
          verifyBc.start(b.header.time);
-         for (const auto& trx : b.transactions)
+         // A node that verifies proofs needs the section
+         // (doc/consensus/block-sections.md, R7)
+         check(!!b.proofs, "block has no proofs section");
+         for (std::size_t i = 0; i < b.transactions.size(); ++i)
          {
+            const auto trx = b.signedTransaction(i);
             check(trx.proofs.size() == trx.transaction->claims().size(),
                   "proofs and claims must have same size");
             if (!trx.proofs.empty())
