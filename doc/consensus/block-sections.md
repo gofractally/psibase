@@ -844,6 +844,19 @@ A program that reads rows directly from a node's database (a service, the
 tester's `kvGet` of the block log, a tool that opens the store) reads this
 form.
 
+**Vectors** (`vectors/block-sections.json`). Each block of `blocks` has
+`storedPlain` and `storedPlainWithoutProofs`: the block's row and the row
+of the block without proofs, every part `01`. A writer that compresses
+nothing writes exactly these bytes, and any reader gets `block` (or
+`blockWithoutProofs`) back from them, and the header from bytes 5 on.
+`stored` is a block whose parts deflate: `block` (its PSSZ), `row` (as the
+Rust library wrote it: parts `02`, `02`, `01`; another writer's bytes may
+differ, and a reader must get `block` from it) and `rowPlain`. `notStored`
+is rows a reader refuses, each with `why`: the block's PSSZ, a row cut
+short, a row with a byte after its last part, a row of another form, an
+empty row. The Rust reader is the vectors test of section 8; the unit
+tests of the pair are in `rust/psibase/src/block_store.rs`.
+
 **The codec, measured in the process** (one thread, the transactions and
 subjective data parts of each block compressed alone, fastest of three
 runs; the 214 transfer blocks of section 10, 271.8 bytes a transfer before;
