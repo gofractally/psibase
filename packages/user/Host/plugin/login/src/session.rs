@@ -39,7 +39,5 @@ pub(crate) fn logout(app: &str) {
 pub(crate) fn disconnect(user: &str, app: &str) {
     let is_current_user = HostAccounts::get_current_user(app).as_deref() == Some(user);
     HostAuth::forget_token(user, app, is_current_user);
-    HostAccounts::revoke_login(user, app);
     HostAccounts::disconnect(user, app);
-    HostAccounts::remove_connected_app(user, app);
 }

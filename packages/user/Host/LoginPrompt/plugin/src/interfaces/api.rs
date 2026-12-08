@@ -86,11 +86,7 @@ impl Api for LoginPrompt {
         assert!(HostLoginAdmin::get_connected_accounts(HOST_APP).contains(&account));
 
         let app = Client::get_active_app();
-        HostLoginAdmin::add_connected_app(&account, &app);
-
-        if HostLoginAdmin::login_to_app(&account, &app).is_err() {
-            HostLoginAdmin::remove_connected_app(&account, &app);
-        }
+        let _ = HostLoginAdmin::login_to_app(&account, &app);
 
         if Invites::get_active_invite().is_some() {
             Invites::accept();

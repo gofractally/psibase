@@ -80,12 +80,6 @@ interface admin {
     /// Gets the accounts connected to the specified app
     get-connected-accounts: func(app: string) -> list<string>;
 
-    /// Adds the specified app to the user's connected apps
-    add-connected-app: func(user: string, app: string);
-
-    /// Removes the specified app from the user's connected apps
-    remove-connected-app: func(user: string, app: string);
-
     /// Gets the names of all apps to which the user has connected
     get-connected-apps: func(user: string) -> list<string>;
 }
