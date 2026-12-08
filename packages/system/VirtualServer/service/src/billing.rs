@@ -181,8 +181,8 @@ pub fn account_system_storage(net: i128) {
 /// reserve's row freed) are a row each.
 pub fn reconcile() {
     let config = BillingConfig::get_enabled();
-    // 1. Each payer's net, off its credit. The accounts of the resources
-    //    are closed after it: taking an escrow may free a reserve's row.
+    // 1. Each payer's net, off its fuel. The accounts of the resources
+    //    are closed after it: a refill may free a reserve's row.
     let settled = balance_cache::settle(config.as_ref());
     let disk_fees = disk::drain_fees();
     let rate_accruals = accrual::rate_limited::drain();

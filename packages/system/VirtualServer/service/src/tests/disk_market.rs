@@ -458,9 +458,9 @@ fn own_rows(chain: &Chain) -> Vec<(&'static str, Vec<u8>, Vec<u8>)> {
     }
     let tables: Vec<(&'static str, Vec<u8>)> = vec![
         ("capacity pricing", prefix::<CapacityPricingTable, _>()),
-        ("credit", prefix::<CreditTable, _>()),
+        ("fuel of a reserve", prefix::<CreditTable, _>()),
         ("fees owed", prefix::<FeesOwedTable, _>()),
-        ("disk account", prefix::<DiskAccountTable, _>()),
+        ("account", prefix::<DiskAccountTable, _>()),
         ("disk surge", prefix::<DiskSurgeTable, _>()),
         ("index points", prefix::<IndexPointsTable, _>()),
         ("pool", prefix::<DiskPoolTable, _>()),
@@ -521,9 +521,8 @@ fn median(values: &[u64]) -> u64 {
 }
 
 // THE OVERHEAD TABLE, MEASURED. Rows written are found by comparing this
-// service's rows before and after (the credit and fees-owed rows are
-// written by every billed transaction, for CPU and network; the block's
-// start writes the surge row). Rows read are by construction, said in the
+// service's rows before and after (the block's start writes the surge
+// row and the open bars). Rows read are by construction, said in the
 // table printed. The time is the whole transaction's as it was billed,
 // on this machine, in the tester: the median of the runs; what disk adds
 // is the difference from the plain transfer.
@@ -593,29 +592,32 @@ fn what_a_transaction_pays_in_overhead(chain: Chain) -> Result<(), psibase::Erro
             median(&m.cpu_ns) as i64 - base
         );
     };
-    line("A transfer between two existing balances; the payer has no disk account row", "start: disk account (absent). Settlement: capacity pricing", &t_plain);
-    line("The same; the payer has bytes paid for, nothing accrued", "start: disk account, pool. Settlement: capacity pricing", &t_holder);
-    line("The same; the payer has bytes accrued: redeemed at its start", "start: disk account, pool, capacity pricing. Settlement: capacity pricing", &t_accrued);
-    line("A row replaced in place: no net", "start: disk account, pool. Settlement: capacity pricing", &t_in_place);
-    line("A new row, covered by the payer's reservation", "start: disk account, pool. Settlement: capacity pricing, disk account, pool", &t_reserved);
-    line("A new row, from the market", "start: disk account, pool. Settlement: capacity pricing, disk account, pool, disk surge", &t_market);
-    line("Frees a row its payer paid for", "start: disk account, pool. Settlement: capacity pricing, disk account, pool", &t_free);
-    line("Frees a row its payer did not pay for", "start: disk account (absent). Settlement: capacity pricing, disk account (absent), pool", &t_other);
+    line("A transfer between two existing balances; the payer has no bytes paid for", "start: account. Settlement: capacity pricing", &t_plain);
+    line("The same; the payer has bytes paid for, nothing accrued", "start: account, pool. Settlement: capacity pricing", &t_holder);
+    line("The same; the payer has bytes accrued: redeemed at its start", "start: account, pool, capacity pricing. Settlement: capacity pricing", &t_accrued);
+    line("A row replaced in place: no net", "start: account, pool. Settlement: capacity pricing", &t_in_place);
+    line("A new row, covered by the payer's reservation", "start: account, pool. Settlement: capacity pricing, pool", &t_reserved);
+    line("A new row, from the market", "start: account, pool. Settlement: capacity pricing, pool, disk surge", &t_market);
+    line("Frees a row its payer paid for", "start: account, pool. Settlement: capacity pricing, pool", &t_free);
+    line("Frees a row its payer did not pay for", "start: account. Settlement: capacity pricing, pool", &t_other);
 
-    // What must hold whatever the machine: which rows are written.
-    let disk_rows = |m: &Measured| -> Vec<&'static str> {
-        m.written.iter().copied().filter(|name| !["credit", "fees owed"].contains(name)).collect()
-    };
-    // No net: nothing of disk but the pricing row, which every
-    // transaction moves by the system's own bytes (its record).
-    assert_eq!(disk_rows(&t_plain), ["capacity pricing"]);
-    assert_eq!(disk_rows(&t_holder), ["capacity pricing"], "nothing accrued: nothing written at the start");
-    assert_eq!(disk_rows(&t_in_place), ["capacity pricing"]);
-    assert_eq!(disk_rows(&t_accrued), ["capacity pricing", "disk account", "pool"]);
-    assert_eq!(disk_rows(&t_reserved), ["capacity pricing", "disk account", "pool"]);
-    assert_eq!(disk_rows(&t_market), ["capacity pricing", "disk account", "disk surge", "pool"]);
-    assert_eq!(disk_rows(&t_free), ["capacity pricing", "disk account", "pool"]);
-    assert_eq!(disk_rows(&t_other), ["capacity pricing", "pool"]);
+    // What must hold whatever the machine: which rows are written. EVERY
+    // billed transaction writes three rows of this service, as it did
+    // before disk reservations: the curve's (the system's own bytes: the
+    // record of the transaction), the fees owed, and the payer's one row,
+    // which holds its fuel and its disk. Disk adds the pool's row when
+    // bytes paid for change, and the surge row when bytes are taken from
+    // the market; nothing else.
+    const EVERY: [&str; 3] = ["capacity pricing", "fees owed", "account"];
+    let with = |more: &[&'static str]| EVERY.iter().copied().chain(more.iter().copied()).collect::<Vec<_>>();
+    assert_eq!(t_plain.written, with(&[]));
+    assert_eq!(t_holder.written, with(&[]), "nothing accrued: nothing more is written");
+    assert_eq!(t_in_place.written, with(&[]));
+    assert_eq!(t_accrued.written, with(&["pool"]));
+    assert_eq!(t_reserved.written, with(&["pool"]));
+    assert_eq!(t_market.written, with(&["disk surge", "pool"]));
+    assert_eq!(t_free.written, with(&["pool"]));
+    assert_eq!(t_other.written, with(&["pool"]));
     assert_eq!((t_plain.disk_cost, t_holder.disk_cost, t_reserved.disk_cost, t_free.disk_cost, t_other.disk_cost), (0, 0, 0, 0, 0));
     assert!(t_market.disk_cost > 0);
     let _ = (surge(&chain), ask::<DiskParams>(&chain, Wrapper::pack_from(ALICE).get_disk_params()), give_back_split(0, 0, 0));

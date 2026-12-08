@@ -179,7 +179,9 @@ pub struct BufferConfig {
 #[crate::service(name = "vserver", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::{BufferConfig, DiskAccount, DiskIndex, DiskParams, NetworkVariables, ServerSpecs, StorageCost};
+    use super::{
+        BufferConfig, Candle, DiskAccount, DiskIndex, DiskParams, Fuel, NetworkVariables, ServerSpecs, StorageCost,
+    };
     use crate::services::token_types::Quantity;
     use crate::*;
 
@@ -578,10 +580,10 @@ mod service {
         unimplemented!()
     }
 
-    /// The fuel `user` has: its credit and what waits in its fuel escrow.
-    /// Told to `user` alone.
+    /// The fuel `user` has, and what waits in its fuel escrow to be taken
+    /// into it: two figures. Told to `user` alone.
     #[action]
-    fn get_resources(user: AccountNumber) -> Quantity {
+    fn get_resources(user: AccountNumber) -> Fuel {
         unimplemented!()
     }
 
@@ -613,15 +615,13 @@ mod service {
         unimplemented!()
     }
 
-    /// The settings of prepaid credit (gofractally/psibase#2408), in the
-    /// billing token's smallest unit: the credit below which a payer's
-    /// fuel escrow is looked at before its transaction runs (`floor`);
-    /// what an account pays for each record of its billing in the history
-    /// (`history_price`); and what is taken off the bandwidth and CPU
-    /// charges of an account that is sent no billing event, in parts per
-    /// million (`quiet_discount_ppm`). The service itself sends this.
+    /// The settings of billing events, in the billing token's smallest
+    /// unit: what an account pays for each record of its billing in the
+    /// history (`history_price`); and what is taken off the bandwidth and
+    /// CPU charges of an account that is sent no billing event, in parts
+    /// per million (`quiet_discount_ppm`). The service itself sends this.
     #[action]
-    fn set_billing_params(floor: Quantity, history_price: Quantity, quiet_discount_ppm: u32) {
+    fn set_billing_params(history_price: Quantity, quiet_discount_ppm: u32) {
         unimplemented!()
     }
 
@@ -661,6 +661,21 @@ mod service {
         disk_added: u64,
         disk_removed: u64,
         write_only_bytes: u64,
+        disk_from_reserve: u64,
+        disk_from_market: u64,
+        disk_bought: u64,
+        disk_sold: u64,
+        disk_freed: u64,
+        disk_pooled: u64,
+        disk_redeemed: u64,
+        disk_curve: u64,
+        disk_surge: u64,
+        reserved: u64,
+        paid: u64,
+        cost_basis: u64,
+        cost_in_use: u64,
+        block_num: u32,
+        time_sec: u32,
     ) {
     }
 
@@ -701,50 +716,17 @@ mod service {
     ) {
     }
 
-    /// One movement of an account's disk (gofractally/psibase#2445).
-    /// `kind` is one of [`super::DISK_RESERVE`], [`super::DISK_USE_RESERVED`],
-    /// [`super::DISK_USE_MARKET`], [`super::DISK_FREE`], [`super::DISK_GIVE_BACK`],
-    /// [`super::DISK_POOLED`], [`super::DISK_REDEEMED`], [`super::DISK_RETURNED`].
-    ///
-    /// * `bytes`: the billed bytes moved;
-    /// * `tokens`: what the account paid (positive) or was paid
-    ///   (negative), in the billing token's smallest unit: the curve's
-    ///   part and the two surge fees for bytes from the market, what a
-    ///   give-back paid; 0 for a use from the reservation and for a free;
-    /// * `curve`: the curve's part: its price for bytes taken, what it
-    ///   released for bytes given back (of which the account got
-    ///   `-tokens` and the fee receiver the rest) or returned to the
-    ///   market (all of it the fee receiver's);
-    /// * `net_surge`, `acct_surge`: the network's and the account's own
-    ///   surge fee. Never returned, in no cost basis;
-    /// * `basis_delta`: the change of the reservation's cost basis: for a
-    ///   free and for a redemption, the bytes' share of the account's
-    ///   cost in use, which comes off that; for a use from the
-    ///   reservation, negative: what goes to the cost in use. 0 for bytes
-    ///   pooled;
-    /// * `reserved`, `paid`, `cost_basis`: the account's reservation, its
-    ///   bytes paid for and its cost basis after;
-    /// * `spot_price`: the curve's price after, per MB;
-    /// * `block_num`, `time_sec`: the block it happened in and that
-    ///   block's time, in seconds since 1970.
+    /// A bar of the network's resources that has closed
+    /// ([`super::Candle`]): one event for each resolution
+    /// ([`super::CANDLE_INTERVALS`]), emitted when its bucket closes.
     #[event(history)]
-    fn disk_moved(
-        account: AccountNumber,
-        kind: u8,
-        bytes: u64,
-        tokens: i64,
-        curve: u64,
-        net_surge: u64,
-        acct_surge: u64,
-        basis_delta: i64,
-        reserved: u64,
-        paid: u64,
-        cost_basis: u64,
-        spot_price: u64,
-        block_num: u32,
-        time_sec: u32,
-    ) {
-    }
+    fn candle2h(candle: Candle) {}
+    #[event(history)]
+    fn candle8h(candle: Candle) {}
+    #[event(history)]
+    fn candle1d(candle: Candle) {}
+    #[event(history)]
+    fn candle4d(candle: Candle) {}
 
 }
 
@@ -824,35 +806,6 @@ impl StorageCost {
         sum(added) - sum(removed)
     }
 }
-
-/// A movement of an account's disk (the `kind` of the history event
-/// `disk_moved`): RESERVE, bytes bought from the market and held
-/// (`buy_disk`).
-pub const DISK_RESERVE: u8 = 1;
-/// A root action's net increase, taken from the account's reservation.
-pub const DISK_USE_RESERVED: u8 = 2;
-/// A root action's net increase beyond the reservation, bought from the
-/// market.
-pub const DISK_USE_MARKET: u8 = 3;
-/// A root action's net decrease, of bytes the payer had paid for: they
-/// return to the payer's reservation, at the payer's own average cost of
-/// its bytes in use.
-pub const DISK_FREE: u8 = 4;
-/// Reserved bytes given back to the market (`sell_disk`).
-pub const DISK_GIVE_BACK: u8 = 5;
-/// Bytes a root action removed beyond what its payer had paid for: they
-/// go to the pool of freed bytes and are divided among all accounts in proportion to their bytes paid
-/// for. The payer is credited nothing but its own share.
-pub const DISK_POOLED: u8 = 6;
-/// Bytes of the pool accrued to the account, made its reserved bytes at
-/// the start of a transaction it pays for, as a free of as many of its
-/// own bytes is: at its own average cost in use; as many come off its
-/// bytes paid for.
-pub const DISK_REDEEMED: u8 = 7;
-/// Bytes that were no account's while no account had paid for any byte:
-/// returned to the market, and what the curve released for them is the
-/// fee receiver's.
-pub const DISK_RETURNED: u8 = 8;
 
 /// The bytes a disk price is quoted for: every price of disk this service
 /// tells (spot price, surge fee, index) is the billing token's smallest
@@ -1051,12 +1004,18 @@ pub const BILLING_QUIET: u8 = 2;
 /// the body a subscriber is sent (the kind, UI, is in the top 8).
 pub const UI_EVENT_BILLED: u64 = 1;
 
-/// What one transaction cost its payer: the data of the billing UI event,
-/// which this service emits to the payer alone at the end of every
-/// transaction it is billed for (gofractally/psibase#2408). It is stored
-/// nowhere; a client that is listening keeps it.
+/// The event bit of the per-block UI event ([`Summary`]).
+pub const UI_EVENT_SUMMARY: u64 = 2;
+
+/// What one transaction cost its payer and what it did to the payer's
+/// disk: the data of the billing UI event, which this service emits to
+/// the payer alone at the end of every transaction it is billed for
+/// (gofractally/psibase#2408, gofractally/psibase#2445). It is stored
+/// nowhere; a client that is listening keeps it. An account that asked
+/// for it (`BILLING_HISTORY`) has the same figures kept in the history.
+/// NOTHING ELSE IS EMITTED FOR DISK in a transaction.
 ///
-/// On the wire: 97 bytes, the fields in this order, little-endian.
+/// On the wire: 201 bytes, the fields in this order, little-endian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Billed {
     pub account: crate::AccountNumber,
@@ -1081,7 +1040,7 @@ pub struct Billed {
     /// history where the account has one kept, less any discount.
     /// Negative when more was paid for disk given back than was charged.
     pub cost: i64,
-    /// The credit that remains. What waits in the fuel escrow is not in
+    /// The fuel that remains. What waits in the fuel escrow is not in
     /// it.
     pub credit: u64,
     /// The billed bytes its writes added to objective state, and those
@@ -1091,26 +1050,74 @@ pub struct Billed {
     /// The billed bytes it wrote to the write-only database (events).
     /// Recorded; not charged.
     pub write_only_bytes: u64,
+    /// WHAT THE TRANSACTION DID TO THE ACCOUNT'S DISK, in billed bytes
+    /// (gofractally/psibase#2445). Used from its reserved disk, at no
+    /// cost:
+    pub disk_from_reserve: u64,
+    /// used beyond that, bought from the market;
+    pub disk_from_market: u64,
+    /// reserved (`buy_disk`), bought from the market;
+    pub disk_bought: u64,
+    /// given back to the market (`sell_disk`);
+    pub disk_sold: u64,
+    /// freed into its reserved disk (bytes it had paid for);
+    pub disk_freed: u64,
+    /// removed beyond what it had paid for: gone to the pool of freed
+    /// bytes;
+    pub disk_pooled: u64,
+    /// and made its reserved disk from the pool, at the transaction's
+    /// start.
+    pub disk_redeemed: u64,
+    /// What the bytes from the market (`disk_from_market` and
+    /// `disk_bought`) cost: the curve's price,
+    pub disk_curve: u64,
+    /// and the surge fee. (What a give-back paid is these two less
+    /// `disk_cost`.)
+    pub disk_surge: u64,
+    /// THE ACCOUNT'S DISK AFTER the transaction: bytes reserved, bytes
+    /// paid for, the cost basis of the reservation and the cost in use.
+    pub reserved: u64,
+    pub paid: u64,
+    pub cost_basis: u64,
+    pub cost_in_use: u64,
 }
 
 impl Billed {
-    pub const SIZE: usize = 97;
+    pub const SIZE: usize = 201;
 
     pub fn pack(&self) -> [u8; Self::SIZE] {
         let mut out = [0u8; Self::SIZE];
         out[0..8].copy_from_slice(&self.account.value.to_le_bytes());
         out[8] = self.reserve as u8;
-        out[9..17].copy_from_slice(&self.net_bytes.to_le_bytes());
-        out[17..25].copy_from_slice(&self.cpu_ns.to_le_bytes());
-        out[25..33].copy_from_slice(&self.disk_bytes.to_le_bytes());
-        out[33..41].copy_from_slice(&self.net_cost.to_le_bytes());
-        out[41..49].copy_from_slice(&self.cpu_cost.to_le_bytes());
-        out[49..57].copy_from_slice(&self.disk_cost.to_le_bytes());
-        out[57..65].copy_from_slice(&self.cost.to_le_bytes());
-        out[65..73].copy_from_slice(&self.credit.to_le_bytes());
-        out[73..81].copy_from_slice(&self.disk_added.to_le_bytes());
-        out[81..89].copy_from_slice(&self.disk_removed.to_le_bytes());
-        out[89..97].copy_from_slice(&self.write_only_bytes.to_le_bytes());
+        let figures: [u64; 24] = [
+            self.net_bytes,
+            self.cpu_ns,
+            self.disk_bytes as u64,
+            self.net_cost,
+            self.cpu_cost,
+            self.disk_cost as u64,
+            self.cost as u64,
+            self.credit,
+            self.disk_added,
+            self.disk_removed,
+            self.write_only_bytes,
+            self.disk_from_reserve,
+            self.disk_from_market,
+            self.disk_bought,
+            self.disk_sold,
+            self.disk_freed,
+            self.disk_pooled,
+            self.disk_redeemed,
+            self.disk_curve,
+            self.disk_surge,
+            self.reserved,
+            self.paid,
+            self.cost_basis,
+            self.cost_in_use,
+        ];
+        for (i, figure) in figures.iter().enumerate() {
+            out[9 + 8 * i..17 + 8 * i].copy_from_slice(&figure.to_le_bytes());
+        }
         out
     }
 
@@ -1119,20 +1126,34 @@ impl Billed {
             return None;
         }
         let u = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
+        let f = |i: usize| u(9 + 8 * i);
         Some(Billed {
             account: crate::AccountNumber::new(u(0)),
             reserve: data[8] == 1,
-            net_bytes: u(9),
-            cpu_ns: u(17),
-            disk_bytes: u(25) as i64,
-            net_cost: u(33),
-            cpu_cost: u(41),
-            disk_cost: u(49) as i64,
-            cost: u(57) as i64,
-            credit: u(65),
-            disk_added: u(73),
-            disk_removed: u(81),
-            write_only_bytes: u(89),
+            net_bytes: f(0),
+            cpu_ns: f(1),
+            disk_bytes: f(2) as i64,
+            net_cost: f(3),
+            cpu_cost: f(4),
+            disk_cost: f(5) as i64,
+            cost: f(6) as i64,
+            credit: f(7),
+            disk_added: f(8),
+            disk_removed: f(9),
+            write_only_bytes: f(10),
+            disk_from_reserve: f(11),
+            disk_from_market: f(12),
+            disk_bought: f(13),
+            disk_sold: f(14),
+            disk_freed: f(15),
+            disk_pooled: f(16),
+            disk_redeemed: f(17),
+            disk_curve: f(18),
+            disk_surge: f(19),
+            reserved: f(20),
+            paid: f(21),
+            cost_basis: f(22),
+            cost_in_use: f(23),
         })
     }
 }
@@ -1156,17 +1177,212 @@ fn a_billing_event_is_these_bytes() {
         disk_added: 256,
         disk_removed: 348,
         write_only_bytes: 300,
+        disk_from_reserve: 100,
+        disk_from_market: 156,
+        disk_bought: 4096,
+        disk_sold: 512,
+        disk_freed: 92,
+        disk_pooled: 7,
+        disk_redeemed: 64,
+        disk_curve: 1234,
+        disk_surge: 56,
+        reserved: 5000,
+        paid: 6000,
+        cost_basis: 70000,
+        cost_in_use: 80000,
     };
     let data = event.pack();
     let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         hex,
-"00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff010000000000000000010000000000005c010000000000002c01000000000000"
+"00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff010000000000000000010000000000005c010000000000002c0100000000000064000000000000009c00000000000000001000000000000000020000000000005c0000000000000007000000000000004000000000000000d20400000000000038000000000000008813000000000000701700000000000070110100000000008038010000000000"
     );
     assert_eq!(Billed::unpack(&data), Some(event));
     for cut in 0..data.len() {
         assert_eq!(Billed::unpack(&data[..cut]), None);
     }
+}
+
+/// THE NETWORK'S RESOURCES NOW: the data of the UI event this service
+/// emits to everybody once a block, at the block's start
+/// (gofractally/psibase#2445). It is stored nowhere and nothing on chain
+/// depends on it: a page that is open follows the figures from it without
+/// asking again. Disk figures are billed bytes; prices of disk are the
+/// billing token's smallest unit per MB ([`DISK_PRICE_BYTES`]); `cpu_price`
+/// and `net_price` are the price of one billable unit.
+///
+/// On the wire: 96 bytes, the fields in this order, little-endian.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub block_num: u32,
+    /// The block's time, in seconds since 1970.
+    pub time_sec: u32,
+    pub spot_price: u64,
+    pub surge_fee: u64,
+    pub surge_ppm: u64,
+    pub disk_used: u64,
+    pub disk_reserved: u64,
+    pub disk_pool: u64,
+    pub disk_unpaid: u64,
+    pub disk_capacity: u64,
+    pub disk_index: u64,
+    pub cpu_price: u64,
+    pub net_price: u64,
+}
+
+impl Summary {
+    pub const SIZE: usize = 96;
+
+    fn figures(&self) -> [u64; 11] {
+        [self.spot_price, self.surge_fee, self.surge_ppm, self.disk_used, self.disk_reserved, self.disk_pool, self.disk_unpaid, self.disk_capacity, self.disk_index, self.cpu_price, self.net_price]
+    }
+
+    pub fn pack(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        out[0..4].copy_from_slice(&self.block_num.to_le_bytes());
+        out[4..8].copy_from_slice(&self.time_sec.to_le_bytes());
+        for (i, figure) in self.figures().iter().enumerate() {
+            out[8 + 8 * i..16 + 8 * i].copy_from_slice(&figure.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn unpack(data: &[u8]) -> Option<Self> {
+        if data.len() != Self::SIZE {
+            return None;
+        }
+        let f = |i: usize| u64::from_le_bytes(data[8 + 8 * i..16 + 8 * i].try_into().unwrap());
+        Some(Summary {
+            block_num: u32::from_le_bytes(data[0..4].try_into().unwrap()),
+            time_sec: u32::from_le_bytes(data[4..8].try_into().unwrap()),
+            spot_price: f(0),
+            surge_fee: f(1),
+            surge_ppm: f(2),
+            disk_used: f(3),
+            disk_reserved: f(4),
+            disk_pool: f(5),
+            disk_unpaid: f(6),
+            disk_capacity: f(7),
+            disk_index: f(8),
+            cpu_price: f(9),
+            net_price: f(10),
+        })
+    }
+}
+
+#[test]
+fn a_summary_event_is_these_bytes() {
+    let event = Summary {
+        block_num: 1234,
+        time_sec: 1765152000,
+        spot_price: 1250000,
+        surge_fee: 125,
+        surge_ppm: 100,
+        disk_used: 7000000,
+        disk_reserved: 4096,
+        disk_pool: 512,
+        disk_unpaid: 6000000,
+        disk_capacity: 499000000000,
+        disk_index: 1249000,
+        cpu_price: 3,
+        net_price: 2,
+    };
+    let data = event.pack();
+    let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        hex,
+"d204000000153669d0121300000000007d000000000000006400000000000000c0cf6a000000000000100000000000000002000000000000808d5b000000000000beb72e74000000e80e13000000000003000000000000000200000000000000"
+    );
+    assert_eq!(Summary::unpack(&data), Some(event));
+    assert_eq!(Summary::unpack(&data[..95]), None);
+}
+
+/// What `get_resources` answers: the account's fuel, and what waits in its
+/// fuel escrow in the token service to be taken into it, in the billing
+/// token's smallest unit.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    SimpleObject,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Fuel {
+    /// The number billing lowers: what the account's transactions are
+    /// charged to.
+    pub fuel: u64,
+    /// Paid for and not yet counted: taken whole into `fuel` at the next
+    /// refill.
+    pub escrow: u64,
+}
+
+/// The resolutions of the bars of the network's resources, in seconds: 2
+/// hours, 8 hours, a day and 4 days, so that a week, a month, a quarter
+/// and a year are each under 100 bars (84, 90, 90 and 92).
+pub const CANDLE_INTERVALS: [u32; 4] = [7_200, 28_800, 86_400, 345_600];
+
+/// The most bars one read answers.
+pub const CANDLE_MOST: u32 = 100;
+
+/// One bar of the network's resources (gofractally/psibase#2445): prices
+/// at the bucket's open, high, low and close, taken once a block, and how
+/// disk was allocated at its close. Prices of disk are the billing token's
+/// smallest unit per MB; `cpu_*` and `net_*` are the price of one billable
+/// unit. The bar that is open is a row of the service; a bar that has
+/// closed is a history event (`candle2h`, `candle8h`, `candle1d`,
+/// `candle4d`).
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    SimpleObject,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Candle {
+    /// The length of the bucket, in seconds.
+    pub interval: u32,
+    /// The second the bucket starts at: a multiple of `interval`.
+    pub bucket: u32,
+    pub spot_open: u64,
+    pub spot_high: u64,
+    pub spot_low: u64,
+    pub spot_close: u64,
+    pub surge_open: u64,
+    pub surge_high: u64,
+    pub surge_low: u64,
+    pub surge_close: u64,
+    pub cpu_open: u64,
+    pub cpu_high: u64,
+    pub cpu_low: u64,
+    pub cpu_close: u64,
+    pub net_open: u64,
+    pub net_high: u64,
+    pub net_low: u64,
+    pub net_close: u64,
+    /// At the close: bytes stored (the unpaid ones among them), bytes
+    /// accounts hold reserved, bytes in the pool, bytes stored that
+    /// nobody paid for, all there is, and the disk price index.
+    pub disk_used: u64,
+    pub disk_reserved: u64,
+    pub disk_pool: u64,
+    pub disk_unpaid: u64,
+    pub disk_capacity: u64,
+    pub disk_index: u64,
 }
 
 /// The escrow kind, of this service's own, of an account's fuel

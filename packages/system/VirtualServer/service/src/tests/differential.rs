@@ -10,7 +10,7 @@
 //! transaction trace, every event.
 //!
 //! THE OLD SERVICE is not in the repository. It is this crate at commit
-//! 128306174, built by
+//! cf991bcc6, built by
 //! `tools/vserver-baseline.sh <build-dir>`, which prints the file's path;
 //! the test is given that path in the environment variable
 //! `VSERVER_BASELINE_WASM` and checks the file against `BASELINE_SHA256`
@@ -33,7 +33,7 @@
 //! of freed bytes and pays no tokens; the curve's collateral is its own
 //! state; the rows and the events are others. The service of 8c472338a
 //! cannot run under that `transact`. The baseline is the service as #2445
-//! left it, 128306174: the guard is armed for the next change that is
+//! left it, cf991bcc6: the guard is armed for the next change that is
 //! meant to alter nothing. (It is a commit after the change and not the
 //! same commit: a commit cannot name its own hash.)
 //!
@@ -132,8 +132,8 @@ use psibase::{
 
 /// The commit the baseline is built from and the sha256 of the build
 /// (`tools/vserver-baseline.sh`).
-const BASELINE_COMMIT: &str = "128306174";
-const BASELINE_SHA256: &str = "DAA57E1627B4B5B3F6610FB294AC8E937B8B0E56C418B09CD50C1076A5856CBE";
+const BASELINE_COMMIT: &str = "cf991bcc6";
+const BASELINE_SHA256: &str = "F63E0E51F2D809958BEC417F7B6D0D2A43FB6B0DA34B48A01A67343409589993";
 
 /// The old service and the mock clock, or why the test cannot run.
 fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {

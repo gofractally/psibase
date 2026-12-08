@@ -4,7 +4,7 @@
 use super::disk::{buy, curve, disk_of, pool, pricing, put, remove, row, run, sell, setup, surge, ALICE, BOB};
 use super::helpers::billing_events;
 use crate::Wrapper;
-use psibase::services::virtual_server::DISK_PRICE_BYTES;
+use psibase::services::virtual_server::{Summary, BILLING_HISTORY, CANDLE_INTERVALS, DISK_PRICE_BYTES};
 use psibase::{Chain, MicroSeconds, ServiceWrapper};
 use serde_json::Value;
 
@@ -39,6 +39,9 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     let alice = chain.login(ALICE, Wrapper::SERVICE)?;
     let bob = chain.login(BOB, Wrapper::SERVICE)?;
     let n = row(3000);
+    // Alice has her billing kept in the history: what each transaction
+    // did to her disk is then kept with it. Bob does not.
+    run(&chain, vec![Wrapper::pack_from(ALICE).set_billing_events(BILLING_HISTORY)]);
 
     // Alice: reserves 10000, stores a row (from the reservation), stores
     // a large one (beyond it), removes the first, gives 1000 back. Bob
@@ -48,7 +51,10 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     let big = run(&chain, vec![put(ALICE, 2, 20_000)]);
     run(&chain, vec![remove(ALICE, 1)]);
     let sold = run(&chain, vec![sell(ALICE, 1000)]);
-    run(&chain, vec![remove(BOB, 2)]);
+    let removed = run(&chain, vec![remove(BOB, 2)]);
+    // (Bob is told, in the one event of his transaction, that the bytes
+    // went to the pool; nothing is kept for him.)
+    assert_eq!((removed.billed.disk_pooled, removed.billed.disk_freed), (row(20_000), 0));
 
     // --- diskAccount, before the redemption
     let query = r#"query { diskAccount(account: "alice") { reserved paid accrued redeemable costBasis costBasisUnits costInUse costInUseUnits avgCost taken allowance surgePpm giveBackValue giveBackValueUnits } }"#;
@@ -145,228 +151,228 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     let params = gql(&chain, "query { diskParams { giveBackFeePpm surgeTargetRate surgeBlocksAvg surgeIdlePpm surgeCongestedPpm surgeDoublingSec surgeHalvingSec acctWindowBlocks acctAllowance acctFactorPpm indexWindowBlocks } }", "")["diskParams"].clone();
     assert_eq!((num(&params["giveBackFeePpm"]), num(&params["surgeTargetRate"])), (100_000, 32_768));
 
-    // --- diskHistory: every movement, in order, each with its block and
-    // its time. Her next transaction redeems what the pool accrued.
-    let redeeming = run(&chain, vec![Wrapper::pack_from(ALICE).conf_buffer(None)]);
-    let _ = redeeming;
+    // --- diskHistory: what each of her transactions did to her disk, in
+    // order, each with its block and its time and her disk after it: the
+    // records of her billing that are kept because she asked. Her next
+    // transaction redeems what the pool accrued.
+    run(&chain, vec![Wrapper::pack_from(ALICE).conf_buffer(None)]);
+    let fields = "account block time diskAdded diskRemoved diskFromReserve diskFromMarket diskBought diskSold diskFreed diskPooled diskRedeemed diskCurve diskCurveUnits diskSurgeUnits diskCost diskCostUnits reserved paid costBasis costBasisUnits costInUseUnits";
     let history = gql(
         &chain,
-        r#"query { diskHistory(account: "alice", first: 100) { pageInfo { hasNextPage hasPreviousPage } edges { cursor node { account kind bytes tokens tokensUnits curve netSurge acctSurge basisDelta reserved paid costBasis spotPrice block time } } } }"#,
+        &format!(r#"query {{ diskHistory(account: "alice", first: 100) {{ pageInfo {{ hasNextPage hasPreviousPage }} edges {{ cursor node {{ {fields} }} }} }} }}"#),
         &alice,
     )["diskHistory"]
         .clone();
     let nodes: Vec<&Value> = history["edges"].as_array().unwrap().iter().map(|e| &e["node"]).collect();
-    let kinds: Vec<&str> = nodes.iter().map(|n| n["kind"].as_str().unwrap()).collect();
-    println!("HISTORY kinds {kinds:?}");
-    assert_eq!(kinds, ["reserve", "useReserved", "useReserved", "useMarket", "free", "giveBack", "redeemed"]);
+    println!("HISTORY {}", serde_json::to_string(&nodes).unwrap());
+    assert_eq!(nodes.len(), 6, "one record for each transaction that moved her disk");
     for node in &nodes {
         assert_eq!(node["account"], "alice");
         assert!(num(&node["block"]) > 0, "{node}");
         // (The tester's clock starts at the epoch and steps a second a block.)
         assert!(num(&node["time"]) > 0 && num(&node["time"]) < 100_000, "{node}");
     }
-    // (The two parts of one use are in one block.)
-    assert!(nodes.windows(2).all(|w| num(&w[0]["block"]) <= num(&w[1]["block"]) && num(&w[0]["time"]) <= num(&w[1]["time"])));
-    assert!(num(&nodes[0]["block"]) < num(&nodes[6]["block"]) && num(&nodes[0]["time"]) < num(&nodes[6]["time"]));
+    assert!(nodes.windows(2).all(|w| num(&w[0]["block"]) < num(&w[1]["block"]) && num(&w[0]["time"]) < num(&w[1]["time"])));
+    let signed = |v: &Value| v.as_str().unwrap().parse::<i64>().unwrap();
     // The reserve: bytes, what it cost, the reservation after.
-    assert_eq!((num(&nodes[0]["bytes"]), num(&nodes[0]["reserved"])), (10_000, 10_000));
-    assert_eq!(num(&nodes[0]["tokensUnits"]) as i64, reserved.disk());
-    assert_eq!(units(&nodes[0]["tokens"]), reserved.disk());
-    assert_eq!(units(&nodes[0]["curve"]), reserved.disk());
-    assert_eq!(units(&nodes[0]["basisDelta"]), reserved.disk());
+    assert_eq!((num(&nodes[0]["diskBought"]), num(&nodes[0]["reserved"]), num(&nodes[0]["paid"])), (10_000, 10_000, 0));
+    assert_eq!(signed(&nodes[0]["diskCostUnits"]), reserved.disk());
+    assert_eq!(units(&nodes[0]["diskCost"]), reserved.disk());
+    assert_eq!(num(&nodes[0]["diskCurveUnits"]) as i64, reserved.disk());
+    assert_eq!(units(&nodes[0]["diskCurve"]), reserved.disk());
+    assert_eq!(num(&nodes[0]["costBasisUnits"]) as i64, reserved.disk());
+    assert_eq!(units(&nodes[0]["costBasis"]), reserved.disk());
     // The use from the reservation: no tokens.
-    assert_eq!((num(&nodes[1]["bytes"]), units(&nodes[1]["tokens"]), num(&nodes[1]["paid"])), (n, 0, n));
-    assert!(units(&nodes[1]["basisDelta"]) < 0);
+    assert_eq!((num(&nodes[1]["diskFromReserve"]), num(&nodes[1]["diskFromMarket"]), signed(&nodes[1]["diskCostUnits"]), num(&nodes[1]["paid"])), (n, 0, 0, n));
+    assert_eq!(num(&nodes[1]["reserved"]), 10_000 - n);
+    assert!(num(&nodes[1]["costInUseUnits"]) > 0);
     // The large row: the rest of the reservation, then the market.
-    assert_eq!(num(&nodes[2]["bytes"]) + num(&nodes[3]["bytes"]), row(20_000));
-    assert_eq!(units(&nodes[3]["tokens"]), big.disk());
-    assert_eq!(num(&nodes[3]["reserved"]), 0);
-    // The free: the value it was given.
-    assert_eq!((num(&nodes[4]["bytes"]), units(&nodes[4]["tokens"])), (n, 0));
-    assert!(units(&nodes[4]["basisDelta"]) > 0);
-    // The give-back: negative tokens.
-    assert_eq!(units(&nodes[5]["tokens"]), sold.disk());
+    assert_eq!(num(&nodes[2]["diskFromReserve"]), 10_000 - n);
+    assert_eq!(num(&nodes[2]["diskFromReserve"]) + num(&nodes[2]["diskFromMarket"]), row(20_000));
+    assert_eq!(signed(&nodes[2]["diskCostUnits"]), big.disk());
+    assert_eq!((num(&nodes[2]["diskCurveUnits"]) + num(&nodes[2]["diskSurgeUnits"])) as i64, big.disk());
+    assert_eq!((num(&nodes[2]["reserved"]), num(&nodes[2]["paid"])), (0, n + row(20_000)));
+    // The free: no tokens; the bytes are her reserved bytes again.
+    assert_eq!((num(&nodes[3]["diskFreed"]), signed(&nodes[3]["diskCostUnits"]), num(&nodes[3]["reserved"])), (n, 0, n));
+    assert!(num(&nodes[3]["costBasisUnits"]) > 0);
+    // The give-back: she is paid.
+    assert_eq!(num(&nodes[4]["diskSold"]), 1000);
+    assert_eq!(signed(&nodes[4]["diskCostUnits"]), sold.disk());
     assert!(sold.disk() < 0);
     // The redemption: the pooled bytes, reserved, off the bytes paid for.
-    assert_eq!((num(&nodes[6]["bytes"]), num(&nodes[6]["paid"])), (row(20_000), 0));
-    assert_eq!(num(&nodes[6]["reserved"]), n - 1000 + row(20_000));
+    assert_eq!((num(&nodes[5]["diskRedeemed"]), num(&nodes[5]["paid"])), (row(20_000), 0));
+    assert_eq!(num(&nodes[5]["reserved"]), n - 1000 + row(20_000));
     assert_eq!(history["pageInfo"]["hasNextPage"], false);
     // Pages: the last two, then the two before them.
     let page = |args: &str| {
-        gql(&chain, &format!(r#"query {{ diskHistory(account: "alice", {args}) {{ pageInfo {{ hasNextPage hasPreviousPage }} edges {{ cursor node {{ kind }} }} }} }}"#), &alice)["diskHistory"].clone()
+        gql(&chain, &format!(r#"query {{ diskHistory(account: "alice", {args}) {{ pageInfo {{ hasNextPage hasPreviousPage }} edges {{ cursor node {{ diskSold diskRedeemed diskFreed diskFromMarket }} }} }} }}"#), &alice)["diskHistory"].clone()
     };
     let last = page("last: 2");
-    assert_eq!(last["edges"].as_array().unwrap().iter().map(|e| e["node"]["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["giveBack", "redeemed"]);
+    let of = |page: &Value, field: &str| page["edges"].as_array().unwrap().iter().map(|e| num(&e["node"][field])).collect::<Vec<_>>();
+    assert_eq!((of(&last, "diskSold"), of(&last, "diskRedeemed")), (vec![1000, 0], vec![0, row(20_000)]));
     assert_eq!(last["pageInfo"]["hasPreviousPage"], true);
     let before = page(&format!(r#"last: 2, before: "{}""#, last["edges"][0]["cursor"].as_str().unwrap()));
-    assert_eq!(before["edges"].as_array().unwrap().iter().map(|e| e["node"]["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["useMarket", "free"]);
+    assert_eq!((of(&before, "diskFromMarket")[0] > 0, of(&before, "diskFreed")), (true, vec![0, n]));
     let first = page("first: 3");
     assert_eq!(first["edges"].as_array().unwrap().len(), 3);
     assert_eq!(first["pageInfo"]["hasNextPage"], true);
-    // Bob's: the bytes his transaction removed that were not his.
-    let his = gql(&chain, r#"query { diskHistory(account: "bob", first: 10) { edges { node { kind bytes tokens } } } }"#, &bob)["diskHistory"].clone();
-    assert_eq!(his["edges"][0]["node"]["kind"], "pooled");
-    assert_eq!(num(&his["edges"][0]["node"]["bytes"]), row(20_000));
+    // Bob has not asked for his billing to be kept: nothing is.
+    let his = gql(&chain, r#"query { diskHistory(account: "bob", first: 10) { edges { node { diskPooled } } } }"#, &bob)["diskHistory"].clone();
+    assert_eq!(his["edges"].as_array().unwrap().len(), 0);
     // An account's history is told to that account.
     assert!(refused(&chain, r#"query { diskHistory(account: "alice", first: 1) { edges { cursor } } }"#, &bob));
     Ok(())
 }
 
-// THE PER-DAY FIGURES, from the summaries of every 10 blocks and the
-// movements: nothing is kept per day.
-#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
-fn the_days(chain: Chain) -> Result<(), psibase::Error> {
-    setup(&chain);
-    let alice = chain.login(ALICE, Wrapper::SERVICE)?;
-    let bob = chain.login(BOB, Wrapper::SERVICE)?;
-    const DAY: i64 = 86_400_000_000;
+const HOUR: i64 = 3_600_000_000;
+const BAR: &str = "time interval complete spotOpen spotHigh spotLow spotClose surgeOpen surgeHigh surgeLow surgeClose cpuOpen cpuHigh cpuLow cpuClose netOpen netHigh netLow netClose used reserved pool unpaid capacity index";
 
-    // Four days. On each: blocks, and alice reserves more, so that the
-    // price is higher at each day's close than at its open.
-    let mut closes = Vec::new();
-    for day in 0..4u64 {
-        if day > 0 {
-            chain.start_block_after(MicroSeconds::from_ticks(DAY));
-            chain.finish_block();
+fn bars(chain: &Chain, args: &str) -> Value {
+    gql(chain, &format!("query {{ candles({args}) {{ pageInfo {{ hasNextPage }} edges {{ cursor node {{ {BAR} }} }} }} }}"), "")["candles"].clone()
+}
+
+// THE BARS (as the exchange keeps its own): the open bar of each
+// resolution is a row, brought up to date once a block; a bar that has
+// closed is a history event. A read is the open bar and the newest closed
+// ones, at most 100.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn the_bars(chain: Chain) -> Result<(), psibase::Error> {
+    setup(&chain);
+    chain.start_block();
+    chain.finish_block();
+    // Before any bar has closed: the open one of each resolution.
+    for interval in CANDLE_INTERVALS {
+        let page = bars(&chain, &format!("interval: {interval}"));
+        let edges = page["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 1, "{interval}: {page}");
+        assert_eq!((edges[0]["cursor"].as_str(), &edges[0]["node"]["complete"]), (Some("open"), &Value::Bool(false)));
+        assert_eq!(num(&edges[0]["node"]["interval"]), interval as u64);
+        assert_eq!(page["pageInfo"]["hasNextPage"], false);
+    }
+    // 40 hours, a few blocks in each, and alice reserves more every third
+    // hour, so that the price rises.
+    for hour in 0..40u64 {
+        chain.start_block_after(MicroSeconds::from_ticks(HOUR));
+        chain.finish_block();
+        if hour % 3 == 0 {
+            run(&chain, vec![buy(ALICE, 8_000 * (hour + 1))]);
         }
-        for _ in 0..12 {
+        for _ in 0..3 {
             chain.start_block();
             chain.finish_block();
         }
-        run(&chain, vec![buy(ALICE, 8_000 * (day + 1))]);
-        if day == 1 {
-            run(&chain, vec![put(ALICE, 1, 5000)]);
-        }
-        for _ in 0..25 {
-            chain.start_block();
-            chain.finish_block();
-        }
-        let held = disk_of(&chain, ALICE);
-        // (All accounts' reserved bytes: setting up left the producer and
-        // the issuer some.)
-        let all = pricing(&chain).reserved - pool(&chain).bytes;
-        closes.push((pricing(&chain).spot(), held.reserved, held.paid, held.cost_basis, all));
     }
     billing_events(&chain);
+    chain.start_block();
+    chain.finish_block();
+    let (p, the_pool) = (pricing(&chain), pool(&chain));
 
-    let days = gql(
-        &chain,
-        "query { diskDays(days: 30) { day spotOpen spotHigh spotLow spotClose surgeOpen surgeHigh surgeLow surgeClose used reserved pool unpaid capacity index } }",
-        "",
-    )["diskDays"]
-        .clone();
-    let days = days.as_array().unwrap();
-    println!("DAYS {}", serde_json::to_string(days).unwrap());
-    assert_eq!(days.len(), 4, "one entry for each day that has a summary");
-    for (i, day) in days.iter().enumerate() {
-        assert_eq!(num(&day["day"]), num(&days[0]["day"]) + i as u64, "consecutive UTC days");
-        let (open, high, low, close) = (units(&day["spotOpen"]), units(&day["spotHigh"]), units(&day["spotLow"]), units(&day["spotClose"]));
-        assert!(low <= open && open <= high && low <= close && close <= high, "{day}");
-        // (Day 0 opens before billing is set up, at the price of a budget
-        // without bound.)
-        assert!(i == 0 || close > open, "alice reserved during the day: {day}");
-        // (The close is the last summary's price; the blocks after it
-        // moved the curve by the few hundred bytes of the system's.)
-        assert!((close as u64).abs_diff(closes[i].0) <= closes[i].0 / 100_000, "day {i}: {close} against {}", closes[i].0);
-        assert_eq!((units(&day["surgeHigh"]), units(&day["surgeClose"])), (0, 0));
-        assert_eq!(num(&day["reserved"]), closes[i].4);
-        assert_eq!(num(&day["pool"]), 0);
-        assert_eq!(num(&day["capacity"]), pricing(&chain).max_capacity);
-        assert!(num(&day["used"]) > 0 && num(&day["unpaid"]) > 0 && units(&day["index"]) > 0);
+    let page = bars(&chain, "interval: 7200");
+    let edges = page["edges"].as_array().unwrap();
+    println!("BARS 2h {}", serde_json::to_string(&edges[..3.min(edges.len())]).unwrap());
+    assert!(edges.len() >= 20 && edges.len() <= 22, "{} bars of two hours in 40 hours", edges.len());
+    assert_eq!(page["pageInfo"]["hasNextPage"], false);
+    assert_eq!((edges[0]["cursor"].as_str(), &edges[0]["node"]["complete"]), (Some("open"), &Value::Bool(false)));
+    // The open bar says what is now.
+    let open = &edges[0]["node"];
+    assert_eq!(units(&open["spotClose"]) as u64, p.spot());
+    assert_eq!((num(&open["used"]), num(&open["reserved"]), num(&open["pool"]), num(&open["capacity"])), (p.used(), p.reserved - the_pool.bytes, the_pool.bytes, p.max_capacity));
+    assert!(num(&open["unpaid"]) > 0 && units(&open["index"]) > 0);
+    for (i, edge) in edges.iter().enumerate() {
+        let bar = &edge["node"];
+        assert_eq!(num(&bar["time"]) % 7200, 0);
+        assert_eq!(bar["complete"], Value::Bool(i > 0), "{bar}");
+        for kind in ["spot", "surge", "cpu", "net"] {
+            let at = |edge: &str| units(&bar[format!("{kind}{edge}")]);
+            assert!(at("Low") <= at("Open") && at("Open") <= at("High") && at("Low") <= at("Close") && at("Close") <= at("High"), "{kind}: {bar}");
+        }
+        assert!(units(&bar["cpuLow"]) >= 1 && units(&bar["netLow"]) >= 1, "a price never falls under 1 unit: {bar}");
+        assert_eq!(units(&bar["surgeHigh"]), 0);
         if i > 0 {
-            // (To the system's few hundred bytes between the two summaries.)
-            let last = units(&days[i - 1]["spotClose"]);
-            assert!((open - last).abs() <= last / 100_000, "a day opens where the last closed: {open} after {last}");
+            // Newest first, a bar after a bar: the newer opens where the
+            // older closed (to the system's few hundred bytes).
+            let newer = &edges[i - 1]["node"];
+            assert_eq!(num(&newer["time"]), num(&bar["time"]) + 7200, "consecutive buckets");
+            let (opened, closed) = (units(&newer["spotOpen"]), units(&bar["spotClose"]));
+            assert!((opened - closed).abs() <= closed / 100_000, "{opened} after {closed}");
+            assert!(edge["cursor"].as_str().unwrap().parse::<u64>().is_ok());
         }
     }
-    // The last two days only.
-    let two = gql(&chain, "query { diskDays(days: 2) { day } }", "")["diskDays"].clone();
-    assert_eq!(two.as_array().unwrap().len(), 2);
-    assert_eq!(two[1]["day"], days[3]["day"]);
+    // Alice reserved during the 40 hours: the price rose. (The oldest
+    // bar opened before billing was set up, at the price of a budget
+    // without bound.)
+    assert!(units(&edges[0]["node"]["spotClose"]) > units(&edges[edges.len() - 2]["node"]["spotOpen"]));
+    // Pages, newest first: three, and the three after them.
+    let first = bars(&chain, "interval: 7200, first: 3");
+    let first_edges = first["edges"].as_array().unwrap();
+    assert_eq!((first_edges.len(), &first["pageInfo"]["hasNextPage"]), (3, &Value::Bool(true)));
+    let next = bars(&chain, &format!(r#"interval: 7200, first: 3, after: "{}""#, first_edges[2]["cursor"].as_str().unwrap()));
+    let next_edges = next["edges"].as_array().unwrap();
+    assert_eq!(next_edges.len(), 3);
+    assert_eq!(next_edges[0]["node"]["time"], edges[3]["node"]["time"]);
+    assert_eq!(next_edges[2]["node"], edges[5]["node"]);
+    // After the open bar: the closed ones.
+    let closed = bars(&chain, r#"interval: 7200, first: 2, after: "open""#);
+    assert_eq!(closed["edges"][0]["node"], edges[1]["node"]);
+    // The coarser resolutions: five or six bars of 8 hours, two of a day,
+    // one of four days.
+    let eight = bars(&chain, "interval: 28800");
+    assert!((5..=7).contains(&eight["edges"].as_array().unwrap().len()), "{eight}");
+    let day = bars(&chain, "interval: 86400");
+    assert!((2..=3).contains(&day["edges"].as_array().unwrap().len()), "{day}");
+    // A day's bar spans its two-hour bars: its high is their highest.
+    let closed_day = &day["edges"][1]["node"];
+    let within: Vec<&Value> = edges.iter().map(|e| &e["node"]).filter(|b| num(&b["time"]) / 86_400 == num(&closed_day["time"]) / 86_400).collect();
+    assert_eq!(units(&closed_day["spotHigh"]), within.iter().map(|b| units(&b["spotHigh"])).max().unwrap());
+    assert_eq!(units(&closed_day["spotLow"]), within.iter().map(|b| units(&b["spotLow"])).min().unwrap());
+    assert!(!bars(&chain, "interval: 345600")["edges"].as_array().unwrap().is_empty());
+    // No other resolution.
+    assert!(refused(&chain, "query { candles(interval: 3600) { edges { cursor } } }", ""));
 
-    // CPU and network prices by day, with the units they are prices of.
-    let resources = gql(
-        &chain,
-        "query { resourceDays(days: 30) { cpuUnitNs netUnitBits days { day cpuOpen cpuHigh cpuLow cpuClose netOpen netHigh netLow netClose } } }",
-        "",
-    )["resourceDays"]
-        .clone();
-    println!("RESOURCE DAYS {resources}");
-    assert_eq!((num(&resources["cpuUnitNs"]), num(&resources["netUnitBits"])), (1_000_000, 8));
-    let rdays = resources["days"].as_array().unwrap();
-    assert_eq!(rdays.len(), 4);
-    for (day, disk_day) in rdays.iter().zip(days) {
-        assert_eq!(day["day"], disk_day["day"]);
-        for kind in ["cpu", "net"] {
-            let at = |edge: &str| units(&day[format!("{kind}{edge}")]);
-            assert!(at("Low") >= 1, "the price never falls under 1 unit: {day}");
-            assert!(at("Low") <= at("Open") && at("Open") <= at("High") && at("Low") <= at("Close") && at("Close") <= at("High"));
-        }
-    }
-
-    // The account's disk at each day's close.
-    let query = r#"query { diskAccountDays(account: "alice", days: 30) { day reserved paid costBasis } }"#;
-    let mine = gql(&chain, query, &alice)["diskAccountDays"].clone();
-    println!("ACCOUNT DAYS {mine}");
-    let mine = mine.as_array().unwrap();
-    assert_eq!(mine.len(), 4);
-    for (i, day) in mine.iter().enumerate() {
-        assert_eq!(day["day"], days[i]["day"]);
-        assert_eq!((num(&day["reserved"]), num(&day["paid"]), units(&day["costBasis"]) as u64), (closes[i].1, closes[i].2, closes[i].3), "day {i}");
-    }
-    assert!(refused(&chain, query, &bob), "an account's days are told to that account");
-    // An account with no movement: the days, at nothing.
-    let his = gql(&chain, r#"query { diskAccountDays(account: "bob", days: 30) { day reserved paid } }"#, &bob)["diskAccountDays"].clone();
-    assert!(his.as_array().unwrap().iter().all(|d| num(&d["reserved"]) == 0 && num(&d["paid"]) == 0));
-
-    // The summaries themselves.
-    let summaries = gql(
-        &chain,
-        "query { blockUsageHistory(last: 3) { edges { node { blockNum timeSec netUsagePct cpuUsagePct diskUsagePct cpuPrice netPrice diskUsed diskReserved diskPool diskUnpaid diskCapacity spotPrice surgeFee surgePpm diskIndex } } } }",
-        "",
-    )["blockUsageHistory"]["edges"]
-        .clone();
-    let last = &summaries.as_array().unwrap().last().unwrap()["node"];
-    println!("SUMMARY {last}");
-    assert_eq!(num(&last["blockNum"]) % 10, 0);
-    assert_eq!(num(&last["diskReserved"]), closes[3].4);
-    assert_eq!(num(&last["diskCapacity"]), pricing(&chain).max_capacity);
-    assert!((units(&last["spotPrice"]) as u64).abs_diff(closes[3].0) <= closes[3].0 / 100_000);
-    assert!(units(&last["cpuPrice"]) >= 1 && units(&last["netPrice"]) >= 1);
+    // ONCE A BLOCK, TO EVERYBODY: a UI event with the figures of the
+    // block's start. It is stored nowhere.
+    chain.start_block();
+    let summaries = billing_events(&chain).summaries;
+    let told: &Summary = summaries.last().expect("a summary a block");
+    let (p, the_pool) = (pricing(&chain), pool(&chain));
+    assert_eq!(told.spot_price, p.spot());
+    assert_eq!((told.surge_fee, told.surge_ppm), (0, 0));
+    assert_eq!((told.disk_used, told.disk_reserved, told.disk_pool, told.disk_capacity), (p.used(), p.reserved - the_pool.bytes, the_pool.bytes, p.max_capacity));
+    assert!(told.block_num > 0 && told.time_sec > 0 && told.cpu_price >= 1 && told.net_price >= 1 && told.disk_index > 0);
+    println!("SUMMARY {told:?}: {} bytes of data", Summary::SIZE);
     Ok(())
 }
 
-// WHAT THE PER-DAY QUERIES COST: timed over as many summaries as the test
-// makes, for the figure per summary read. (A year is about 3.15 million.)
+// WHAT A PAGE OF BARS COSTS TO READ: 100 bars of each resolution, with
+// more than that in the history (400 days, a block every two hours).
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
-fn what_the_days_cost_to_read(chain: Chain) -> Result<(), psibase::Error> {
+fn what_a_page_of_bars_costs_to_read(chain: Chain) -> Result<(), psibase::Error> {
     setup(&chain);
-    const DAY: i64 = 86_400_000_000;
-    let mut made = 0u32;
-    for size in [50u32, 200, 800] {
-        // `size` summaries more (10 blocks each), spread over days.
-        for i in 0..size * 10 {
-            if i % 2000 == 1999 {
-                chain.start_block_after(MicroSeconds::from_ticks(DAY));
-            } else {
-                chain.start_block();
-            }
-            chain.finish_block();
-        }
-        made += size;
-        let timed = |query: &str| {
-            let started = std::time::Instant::now();
-            let data = gql(&chain, query, "");
-            (started.elapsed().as_micros() as u64, data)
-        };
-        let (disk_us, days) = timed("query { diskDays(days: 366) { day spotOpen spotHigh spotLow spotClose surgeHigh used reserved pool } }");
-        let (res_us, _) = timed("query { resourceDays(days: 366) { days { day cpuOpen cpuHigh cpuLow cpuClose netOpen netHigh netLow netClose } } }");
-        let (state_us, _) = timed("query { diskState { used } }");
+    let days = if std::env::var("VSERVER_MEASURE").is_ok() { 404 } else { 12 };
+    for _ in 0..days * 12 {
+        chain.start_block_after(MicroSeconds::from_ticks(2 * HOUR));
+        chain.finish_block();
+    }
+    chain.start_block();
+    chain.finish_block();
+    let timed = |query: &str| {
+        let started = std::time::Instant::now();
+        let data = gql(&chain, query, "");
+        (started.elapsed().as_micros() as u64, data)
+    };
+    let (state_us, _) = timed("query { diskState { used } }");
+    for interval in CANDLE_INTERVALS {
+        let query = format!("query {{ candles(interval: {interval}, first: 100) {{ pageInfo {{ hasNextPage }} edges {{ cursor node {{ {BAR} }} }} }} }}");
+        let (first_us, data) = timed(&query);
+        let again: Vec<u64> = (0..5).map(|_| timed(&query).0).collect();
+        let edges = data["candles"]["edges"].as_array().unwrap();
         println!(
-            "DAYS COST with about {made} summaries on the chain ({} days): diskDays {disk_us} us, resourceDays {res_us} us (diskState, which reads no event: {state_us} us): about {} us a summary",
-            days["diskDays"].as_array().unwrap().len(),
-            disk_us.saturating_sub(state_us) / made as u64
+            "BARS COST interval {interval}: {} bars read in {first_us} us, then {again:?} us (a query that reads no event: {state_us} us); more in the history: {}",
+            edges.len(),
+            data["candles"]["pageInfo"]["hasNextPage"]
         );
+        let closed_bars = days as u64 * 86_400 / interval as u64;
+        assert_eq!(edges.len() as u64, (closed_bars + 1).min(100), "{interval}");
     }
     Ok(())
 }

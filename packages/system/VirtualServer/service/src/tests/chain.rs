@@ -21,7 +21,7 @@ use crate::tables::capacity_limit_pricing::Curve;
 use super::utils::{fmt_mb, fmt_num, fmt_sys};
 
 use super::helpers::{
-    FEES, Tokens, assert_error, buy_fuel, check_balance, credit_of, credit_row, escrow_balance,
+    FEES, Tokens, account_row, assert_error, buy_fuel, check_balance, credit_of, escrow_balance, reserve_row,
     fees_held, own_balance, enable_billing as setup_enable_billing, initial_setup, send,
     system_writes,
 };
@@ -53,7 +53,7 @@ fn consumption_details(
 /// An account's fuel, asked as that account (the action tells nobody
 /// else), as a read with no transaction, so that asking costs it nothing.
 fn fuel_of(chain: &psibase::Chain, account: AccountNumber) -> Quantity {
-    psio::from_pssz::<Quantity>(
+    let has = psio::from_pssz::<psibase::services::virtual_server::Fuel>(
         &chain
             .run_action(
                 RunMode::RPC,
@@ -63,7 +63,9 @@ fn fuel_of(chain: &psibase::Chain, account: AccountNumber) -> Quantity {
             .action_traces[0]
             .raw_retval,
     )
-    .unwrap()
+    .unwrap();
+    // (Its fuel and what waits in its escrow: two figures.)
+    Quantity::new(has.fuel + has.escrow)
 }
 
 // THE CURVE HOLDS NOTHING IT WAS NOT PAID (VS-R29). With billing off every
@@ -417,7 +419,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     // payer's escrow is taken, and the one thing allocated on the system
     // account is that payer's credit row.
     let row_bytes = |account: AccountNumber| {
-        super::helpers::credit_row_bytes(&chain, &credit_row(&chain, account, None).unwrap())
+        super::helpers::account_row_bytes(&chain, &account_row(&chain, account).unwrap())
     };
     let enabling = setup_enable_billing(&chain, token)?;
     // (That payer's escrow is taken at settlement: billing was off when
@@ -549,7 +551,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
         Wrapper::push_from(&chain, alice)
             .del_res_sub("games".to_string())
             .get()?;
-        assert!(credit_row(&chain, alice, Some("games")).is_none());
+        assert!(reserve_row(&chain, alice, "games").is_none());
         top_up(guess)?;
         let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
         if billed.trace.error.is_some() {
@@ -578,7 +580,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
     // write, +, - and -).
     assert_eq!(writes, Vec::<i64>::new());
     assert_eq!(after, -256);
-    assert!(credit_row(&chain, alice, Some("games")).is_none(), "an empty reserve kept its credit row");
+    assert!(reserve_row(&chain, alice, "games").is_none(), "an empty reserve kept its row");
 
     // The next deposit opens it again, paid for by whoever makes it.
     top_up(7)?;
@@ -1036,16 +1038,7 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
 
     // Verify that the resource balance of cred_sys is untouched
 
-    let cred_resources = psio::from_pssz::<Quantity>(
-        &chain
-            .run_action(
-                RunMode::RPC,
-                false,
-                Wrapper::pack_from(cred_sys).get_resources(cred_sys),
-            )
-            .action_traces[0]
-            .raw_retval,
-    )?;
+    let cred_resources = fuel_of(&chain, cred_sys);
     assert_eq!(cred_resources.value, min_resource_buffer);
 
     // The new account has the fuel the invite held for it.

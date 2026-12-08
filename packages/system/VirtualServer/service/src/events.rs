@@ -1,4 +1,5 @@
-//! Telling a payer what a transaction cost it (gofractally/psibase#2408).
+//! Telling a payer what a transaction cost it and did to its disk
+//! (gofractally/psibase#2408, gofractally/psibase#2445).
 //!
 //! * A UI EVENT, to the payer alone, for every transaction it is billed
 //!   for: stored nowhere, and nothing when nobody is listening. A client
@@ -23,43 +24,92 @@ fn disk_bytes(closed: &Closed) -> i64 {
     net.clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
+fn record(closed: &Closed) -> Billed {
+    Billed {
+        account: closed.account,
+        reserve: closed.reserve,
+        net_bytes: closed.net_bytes,
+        cpu_ns: closed.cpu_ns,
+        disk_bytes: disk_bytes(closed),
+        net_cost: closed.net_cost,
+        cpu_cost: closed.cpu_cost,
+        disk_cost: closed.disk_cost,
+        cost: closed.cost,
+        credit: closed.credit,
+        disk_added: closed.disk_added,
+        disk_removed: closed.disk_removed,
+        write_only_bytes: closed.write_only_bytes,
+        disk_from_reserve: closed.moved.from_reserve,
+        disk_from_market: closed.moved.from_market,
+        disk_bought: closed.moved.bought,
+        disk_sold: closed.moved.sold,
+        disk_freed: closed.moved.freed,
+        disk_pooled: closed.moved.pooled,
+        disk_redeemed: closed.moved.redeemed,
+        disk_curve: closed.moved.curve,
+        disk_surge: closed.moved.surge,
+        reserved: closed.reserved,
+        paid: closed.paid,
+        cost_basis: closed.cost_basis,
+        cost_in_use: closed.cost_in_use,
+    }
+}
+
+/// ONE RECORD A PAYER A TRANSACTION, with what the transaction did to its
+/// disk among its figures: nothing else is emitted for billing or for
+/// disk in a transaction.
 pub fn billed(closed: &Closed) {
-    if closed.events & BILLING_QUIET == 0 {
-        let data = Billed {
-            account: closed.account,
-            reserve: closed.reserve,
-            net_bytes: closed.net_bytes,
-            cpu_ns: closed.cpu_ns,
-            disk_bytes: disk_bytes(closed),
-            net_cost: closed.net_cost,
-            cpu_cost: closed.cpu_cost,
-            disk_cost: closed.disk_cost,
-            cost: closed.cost,
-            credit: closed.credit,
-            disk_added: closed.disk_added,
-            disk_removed: closed.disk_removed,
-            write_only_bytes: closed.write_only_bytes,
-        }
-        .pack();
+    let quiet = closed.events & BILLING_QUIET != 0;
+    let kept = closed.events & BILLING_HISTORY != 0;
+    if quiet && !kept {
+        return;
+    }
+    let b = record(closed);
+    if !quiet {
         // The record `emitEvent` takes is the same for both kinds.
-        let packed = psibase::pack_history_event(Some(&[closed.account]), UI_EVENT_BILLED, &data);
+        let packed = psibase::pack_history_event(Some(&[closed.account]), UI_EVENT_BILLED, &b.pack());
         unsafe { psibase::native_raw::emitEvent(KIND_UI, packed.as_ptr(), packed.len() as u32) }
     }
-    if closed.events & BILLING_HISTORY != 0 {
+    if kept {
+        // (The block and its time: one read of the node's status row, for
+        // an account that has its billing kept.)
+        let (block_num, time_sec) = crate::db::now();
         crate::Wrapper::emit().history().billed(
-            closed.account,
-            closed.reserve as u8,
-            closed.net_bytes,
-            closed.cpu_ns,
-            disk_bytes(closed),
-            closed.net_cost,
-            closed.cpu_cost,
-            closed.disk_cost,
-            closed.cost,
-            closed.credit,
-            closed.disk_added,
-            closed.disk_removed,
-            closed.write_only_bytes,
+            b.account,
+            b.reserve as u8,
+            b.net_bytes,
+            b.cpu_ns,
+            b.disk_bytes,
+            b.net_cost,
+            b.cpu_cost,
+            b.disk_cost,
+            b.cost,
+            b.credit,
+            b.disk_added,
+            b.disk_removed,
+            b.write_only_bytes,
+            b.disk_from_reserve,
+            b.disk_from_market,
+            b.disk_bought,
+            b.disk_sold,
+            b.disk_freed,
+            b.disk_pooled,
+            b.disk_redeemed,
+            b.disk_curve,
+            b.disk_surge,
+            b.reserved,
+            b.paid,
+            b.cost_basis,
+            b.cost_in_use,
+            block_num,
+            time_sec,
         );
     }
+}
+
+/// THE NETWORK'S RESOURCES NOW, to everybody, once a block: a UI event,
+/// stored nowhere. Nothing on chain depends on its having been emitted.
+pub fn summary(summary: &psibase::services::virtual_server::Summary) {
+    let packed = psibase::pack_history_event(None, psibase::services::virtual_server::UI_EVENT_SUMMARY, &summary.pack());
+    unsafe { psibase::native_raw::emitEvent(KIND_UI, packed.as_ptr(), packed.len() as u32) }
 }

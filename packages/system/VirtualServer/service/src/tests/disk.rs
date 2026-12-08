@@ -73,12 +73,15 @@ pub(super) fn per(chain: &Chain, account: AccountNumber) -> (u64, u64, u64) {
 pub(super) fn transacts(chain: &Chain, who: AccountNumber) -> Ran {
     run(chain, vec![Wrapper::pack_from(who).conf_buffer(None)])
 }
+/// The account's disk: its row without its fuel and its choice of events
+/// (which are in the same row and are not the disk's).
 pub(super) fn disk_of(chain: &Chain, account: AccountNumber) -> DiskAccountRow {
-    chain
+    let row = chain
         .open::<_, DiskAccountTable>()
         .get_index_pk()
         .get(&account)
-        .unwrap_or(DiskAccountRow { account, ..Default::default() })
+        .unwrap_or(DiskAccountRow { account, ..Default::default() });
+    DiskAccountRow { fuel: 0, events: 0, ..row }
 }
 pub(super) fn curve(p: &CapacityPricing) -> Curve {
     p.curve()
@@ -312,10 +315,11 @@ fn reserve(chain: Chain) -> Result<(), psibase::Error> {
     let other = chain.run_action(RunMode::RPC, false, Wrapper::pack_from(BOB).get_disk_account(ALICE));
     assert!(other.error_text().unwrap().contains("Unauthorized"));
 
-    // One she cannot pay for is refused, in `buy_disk` itself.
+    // One she cannot pay for is refused when the transaction is settled
+    // (her fuel is asked for everything at once, refilled if need be).
     let refused = try_run(&chain, vec![buy(ALICE, 5_000_000_000)]);
     assert!(refused.trace.error_text().unwrap().contains("insufficient resource balance"));
-    assert_eq!(super::helpers::refused_at(&refused.trace), psibase::MethodNumber::from("buy_disk").to_string());
+    assert_eq!(super::helpers::refused_at(&refused.trace), "finishtx");
     assert_eq!(refused.after.1, ran.after.1);
     // More than there is.
     assert!(try_run(&chain, vec![buy(ALICE, u64::MAX)]).trace.error_text().unwrap().contains("Insufficient Disk capacity"));

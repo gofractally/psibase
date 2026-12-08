@@ -31,11 +31,8 @@ use crate::tables::tables::*;
 use crate::tx_cache::balance_cache;
 use psibase::services::diff_adjust::Wrapper as DiffAdjust;
 use psibase::services::nft::Wrapper as Nft;
-use psibase::services::transact::Wrapper as Transact;
-use psibase::services::virtual_server::{
-    DiskAccount, DiskIndex, DiskParams, DISK_FREE, DISK_GIVE_BACK, DISK_POOLED, DISK_REDEEMED,
-    DISK_RESERVE, DISK_RETURNED, DISK_USE_MARKET, DISK_USE_RESERVED, SURGE_FLOOR,
-};
+use crate::tx_cache::account;
+use psibase::services::virtual_server::{DiskAccount, DiskIndex, DiskParams, SURGE_FLOOR};
 use psibase::{abort_message, AccountNumber, ServiceWrapper, StorageUsage, Table};
 use std::cell::Cell;
 
@@ -196,14 +193,11 @@ impl Price {
 // ---------------------------------------------------------------------
 
 impl DiskAccountRow {
+    /// The account's row as the running transaction has it
+    /// (`tx_cache::account`: read once); nothing: it has none.
     pub fn get(account: AccountNumber) -> Option<Self> {
-        crate::db::read::<DiskAccountTable, _>().get_index_pk().get(&account)
-    }
-
-    /// [DB WRITE] Allocates when the row is new (256 billed bytes, once
-    /// per account); keeps its size otherwise.
-    fn put(&self) {
-        crate::db::write::<DiskAccountTable, _>().put(self).unwrap();
+        let row = account::get(account);
+        (account::stored(account) || row != DiskAccountRow { account, ..Default::default() }).then_some(row)
     }
 
     /// The account's average of bytes taken, brought up to `block`.
@@ -340,7 +334,8 @@ impl DiskSurge {
     /// The multiplier kept is what the controller answers BEFORE it takes
     /// this block's figure in (one call, not two): a rush in block N is
     /// averaged at the start of N + 1 and shows in the fee from N + 2.
-    pub fn new_block(block: u32, spot: u64) -> Self {
+    /// With it, the index as of this block.
+    pub fn new_block(block: u32, spot: u64) -> (Self, DiskIndex) {
         let mut row = Self::get_assert();
         let n = row.blocks_avg.max(1) as u128;
         let sample = row.taken.max(0) as u128;
@@ -356,20 +351,22 @@ impl DiskSurge {
         row.cumulative = row.cumulative.wrapping_add((spot as u64).wrapping_mul(blocks as u64));
         row.block = block;
         row.put();
-        row.keep_index_point();
-        row
+        let points = row.keep_index_point();
+        let index = row.index_of(&points, spot);
+        (row, index)
     }
 
     /// Adds a point of the running sum every sixteenth of the window and
     /// drops those the window has left behind (one is kept at or beyond
     /// its far end, so that the window is always covered).
-    fn keep_index_point(&self) {
+    /// Returns the points as they then are.
+    fn keep_index_point(&self) -> IndexPoints {
         let table = crate::db::write::<IndexPointsTable, _>();
         let mut row = table.get_index_pk().get(&()).unwrap_or_default();
         let step = (self.index_window_blocks / INDEX_POINTS).max(1);
         let due = row.points.last().is_none_or(|last| self.block.saturating_sub(last.block) >= step);
         if !due {
-            return;
+            return row;
         }
         row.points.push(IndexPoint { block: self.block, cumulative: self.cumulative });
         let far = self.block.saturating_sub(self.index_window_blocks);
@@ -377,6 +374,7 @@ impl DiskSurge {
             row.points.remove(0);
         }
         table.put(&row).unwrap();
+        row
     }
 
     /// The index: the spot price averaged over the trailing window, from
@@ -385,6 +383,10 @@ impl DiskSurge {
     /// blocks there are; with no block yet: the spot price).
     pub fn index(&self, spot: u64) -> DiskIndex {
         let points = crate::db::read::<IndexPointsTable, _>().get_index_pk().get(&()).unwrap_or_default();
+        self.index_of(&points, spot)
+    }
+
+    fn index_of(&self, points: &IndexPoints, spot: u64) -> DiskIndex {
         let far = self.block.saturating_sub(self.index_window_blocks);
         let from = points
             .points
@@ -499,22 +501,20 @@ pub struct Disk {
     pub pricing: CapacityPricing,
     pricing_before: CapacityPricing,
     surge: Option<(DiskSurge, DiskSurge)>,
-    /// The account, its row as read (nothing: it has none), and whether
-    /// it changed.
-    account: Option<(DiskAccountRow, Option<DiskAccountRow>)>,
+    /// The account's row, from the transaction's copy of it
+    /// (`tx_cache::account`), to which it returns at `close`.
+    account: Option<DiskAccountRow>,
     /// The pool of freed bytes, and as it was read.
     pool: Option<(DiskPool, DiskPool)>,
-    /// The row is being written inside a user's action: a new row is
-    /// bracketed as the system's own.
+    /// Inside a user's action (`buy_disk`, `sell_disk`): the account's
+    /// row is written at `close`, a new one bracketed as the system's
+    /// own. Otherwise settlement writes it, once, with the fuel.
     in_action: bool,
-    /// The block being built and its time, read when the first movement
-    /// is told.
-    now: Option<(u32, u32)>,
 }
 
 impl Disk {
     pub fn open(pricing: CapacityPricing, in_action: bool) -> Self {
-        Disk { pricing_before: pricing.clone(), pricing, surge: None, account: None, pool: None, in_action, now: None }
+        Disk { pricing_before: pricing.clone(), pricing, surge: None, account: None, pool: None, in_action }
     }
 
     fn surge(&mut self) -> &mut DiskSurge {
@@ -596,7 +596,8 @@ impl Disk {
         let share = self.credit(account, x);
         // (The pool's bytes are counted with the reserved ones in the
         // pricing row: allocated and not stored. Nothing changes there.)
-        self.told(account, DISK_REDEEMED, x, 0, Price::default(), Self::signed(share));
+        let _ = share;
+        account::moved(account, |m| m.redeemed += x);
         x
     }
 
@@ -608,15 +609,13 @@ impl Disk {
     }
 
     fn account(&mut self, account: AccountNumber) -> &mut DiskAccountRow {
-        if self.account.as_ref().is_none_or(|(row, _)| row.account != account) {
+        if self.account.as_ref().is_none_or(|row| row.account != account) {
             // (One account per `Disk`: the payer, or the sender of
             // `buy_disk` / `sell_disk`.)
             assert!(self.account.is_none(), "one disk account at a time");
-            let read = DiskAccountRow::get(account);
-            let row = read.clone().unwrap_or(DiskAccountRow { account, ..Default::default() });
-            self.account = Some((row, read));
+            self.account = Some(account::get(account));
         }
-        &mut self.account.as_mut().unwrap().0
+        self.account.as_mut().unwrap()
     }
 
     /// What taking `bytes` from the market costs `account` now, in its
@@ -647,32 +646,6 @@ impl Disk {
         price
     }
 
-    fn told(&mut self, account: AccountNumber, kind: u8, bytes: u64, tokens: i64, price: Price, basis_delta: i64) {
-        let spot = self.pricing.spot();
-        let (block, time) = *self.now.get_or_insert_with(crate::db::now);
-        let row = self.account(account).clone();
-        crate::Wrapper::emit().history().disk_moved(
-            account,
-            kind,
-            bytes,
-            tokens,
-            price.curve,
-            price.network_surge,
-            price.account_surge,
-            basis_delta,
-            row.reserved,
-            row.paid,
-            row.cost_basis,
-            spot,
-            block,
-            time,
-        );
-    }
-
-    fn signed(amount: u64) -> i64 {
-        i64::try_from(amount).unwrap_or_else(|_| abort_message("disk amount overflow"))
-    }
-
     /// RESERVE.
     pub fn reserve(&mut self, account: AccountNumber, bytes: u64) -> Price {
         let price = self.take(account, bytes);
@@ -680,7 +653,11 @@ impl Disk {
         let row = self.account(account);
         row.reserved += bytes;
         row.cost_basis = row.cost_basis.saturating_add(price.curve);
-        self.told(account, DISK_RESERVE, bytes, Self::signed(price.total()), price, Self::signed(price.curve));
+        account::moved(account, |m| {
+            m.bought += bytes;
+            m.curve += price.curve;
+            m.surge += price.surge();
+        });
         price
     }
 
@@ -702,14 +679,7 @@ impl Disk {
         let surge = self.surge();
         surge.taken = surge.taken.saturating_sub(bytes as i64);
         add_fee(fee);
-        self.told(
-            account,
-            DISK_GIVE_BACK,
-            bytes,
-            -Self::signed(paid),
-            Price { curve: released, ..Default::default() },
-            -Self::signed(share),
-        );
+        account::moved(account, |m| m.sold += bytes);
         paid
     }
 
@@ -781,7 +751,7 @@ impl Disk {
         pool.bytes = pool.bytes.saturating_add(bytes);
         let among = pool.sum_paid;
         pool.divide(bytes, among);
-        self.told(payer, DISK_POOLED, bytes, 0, Price::default(), 0);
+        account::moved(payer, |m| m.pooled += bytes);
     }
 
     /// Bytes that are no account's, with no account to divide them among.
@@ -797,7 +767,7 @@ impl Disk {
         let surge = self.surge();
         surge.taken = surge.taken.saturating_sub(returned as i64);
         add_fee(released);
-        self.told(payer, DISK_RETURNED, returned, 0, Price { curve: released, ..Default::default() }, 0);
+        let _ = (payer, returned);
     }
 
     fn use_disk(&mut self, payer: AccountNumber, bytes: u64) -> u64 {
@@ -812,7 +782,7 @@ impl Disk {
             row.cost_basis -= share;
             // Cost follows the bytes into use.
             row.cost_in_use = row.cost_in_use.saturating_add(share);
-            self.told(payer, DISK_USE_RESERVED, from_reservation, 0, Price::default(), -Self::signed(share));
+            account::moved(payer, |m| m.from_reserve += from_reservation);
         }
         let from_market = bytes - from_reservation;
         if from_market == 0 {
@@ -823,7 +793,11 @@ impl Disk {
         // (The curve's price, never the surge fee.)
         let row = self.account(payer);
         row.cost_in_use = row.cost_in_use.saturating_add(price.curve);
-        self.told(payer, DISK_USE_MARKET, from_market, Self::signed(price.total()), price, 0);
+        account::moved(payer, |m| {
+            m.from_market += from_market;
+            m.curve += price.curve;
+            m.surge += price.surge();
+        });
         price.total()
     }
 
@@ -847,16 +821,15 @@ impl Disk {
 
     fn free(&mut self, account: AccountNumber, bytes: u64) {
         self.pricing.reserved = self.pricing.reserved.saturating_add(bytes);
-        let value = self.credit(account, bytes);
-        self.told(account, DISK_FREE, bytes, 0, Price::default(), Self::signed(value));
+        self.credit(account, bytes);
+        account::moved(account, |m| m.freed += bytes);
     }
 
     /// Writes what changed: each row once.
     ///
-    /// [DB WRITE] The pricing and surge rows exist and keep their size. A
-    /// disk account row is new once per account: 256 billed bytes, the
-    /// system's own (inside an action it is bracketed so; at settlement
-    /// everything is the system's).
+    /// [DB WRITE] The pricing, surge and pool rows exist and keep their
+    /// size. The account's row is written here only inside an action
+    /// (`tx_cache::account::write`); otherwise at settlement, once.
     pub fn close(self) {
         if self.pricing != self.pricing_before {
             self.pricing.put();
@@ -871,16 +844,14 @@ impl Disk {
                 row.put();
             }
         }
-        if let Some((row, before)) = &self.account {
-            if before.as_ref() != Some(row) && (before.is_some() || *row != DiskAccountRow { account: row.account, ..Default::default() }) {
-                let new = before.is_none() && self.in_action;
-                if new {
-                    Transact::call().systemWrite(true);
-                }
-                row.put();
-                if new {
-                    Transact::call().systemWrite(false);
-                }
+        if let Some(row) = self.account {
+            // The disk's figures return to the transaction's copy of the
+            // row; its fuel and its choice of events are not this code's.
+            account::update(row.account, |kept| {
+                *kept = DiskAccountRow { fuel: kept.fuel, events: kept.events, ..row.clone() };
+            });
+            if self.in_action {
+                account::write(row.account, true);
             }
         }
     }
@@ -903,15 +874,13 @@ impl PartialEq for CapacityPricing {
 /// what the pool of freed bytes has accrued to it is redeemed.
 ///
 /// THIS RUNS IN EVERY BILLED TRANSACTION, so the common cases read as
-/// little as they can and write nothing: an account with no disk account
-/// row, or with no bytes paid for, costs ONE read (its row); one with
-/// bytes paid for and nothing accrued costs TWO (its row and the pool).
-/// Only when there is something to redeem are the pricing row read (for
-/// the event's price) and the account and pool rows written.
+/// little as they can and write nothing: the account's row is the one
+/// the transaction reads anyway, for its fuel (ONE read); an account with
+/// bytes paid for costs one more, the pool's row. Only when there is
+/// something to redeem is the pricing row read, and the pool's row
+/// written; the account's row is written at settlement, with its fuel.
 pub fn redeem_at_start(account: AccountNumber) {
-    let Some(row) = DiskAccountRow::get(account) else {
-        return;
-    };
+    let row = account::get(account);
     if row.paid == 0 {
         return;
     }
@@ -923,14 +892,13 @@ pub fn redeem_at_start(account: AccountNumber) {
         return;
     };
     let mut disk = Disk::open(pricing, false);
-    disk.account = Some((row.clone(), Some(row)));
     disk.pool = Some((pool.clone(), pool));
     disk.redeem(account);
     disk.close();
 }
 
 /// `buy_disk`.
-pub fn buy(token: psibase::services::token_types::TID, account: AccountNumber, bytes: u64) {
+pub fn buy(account: AccountNumber, bytes: u64) {
     if bytes == 0 {
         abort_message("buy_disk: no bytes");
     }
@@ -938,10 +906,11 @@ pub fn buy(token: psibase::services::token_types::TID, account: AccountNumber, b
     let mut disk = Disk::open(CapacityPricing::get_assert(ResourceType::Disk), true);
     let price = disk.reserve(account, bytes);
     disk.close();
-    // The charge, and the check that the fuel covers it (its escrow is
-    // taken first if its credit does not), after this service's own rows
-    // are written: taking an escrow calls the token service.
-    balance_cache::charge_disk_checked(token, account, sub, price.total());
+    // The charge joins the rest of what the transaction costs: settlement
+    // asks whether the fuel covers it, refilled if need be, and refuses
+    // the transaction if not.
+    balance_cache::acted(account, sub.clone());
+    balance_cache::charge(account, sub, price.total());
 }
 
 /// `sell_disk`.
@@ -953,6 +922,7 @@ pub fn sell(account: AccountNumber, bytes: u64) {
     let mut disk = Disk::open(CapacityPricing::get_assert(ResourceType::Disk), true);
     let paid = disk.give_back(account, bytes);
     disk.close();
+    balance_cache::acted(account, sub.clone());
     if paid > 0 {
         balance_cache::refund(account, sub, paid);
     }

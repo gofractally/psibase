@@ -177,7 +177,9 @@ mod service {
         token_types::Quantity,
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
-        virtual_server::{DiskAccount, DiskIndex, DiskParams, StorageCost, BILLING_HISTORY, BILLING_QUIET},
+        virtual_server::{
+            Candle, DiskAccount, DiskIndex, DiskParams, Fuel, StorageCost, Summary, BILLING_HISTORY, BILLING_QUIET,
+        },
     };
     use psibase::{abort_message, *};
     use std::cmp::min;
@@ -274,10 +276,6 @@ mod service {
 
         // Event indexes
         events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("billed"), 0);
-        // An account's disk movements by account; the summaries by time,
-        // for the per-day figures.
-        events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("disk_moved"), 0);
-        events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("block_summary"), 1);
 
         // What is there already: bytes nobody paid for.
         let mut pricing = CapacityPricing::get_assert(Disk);
@@ -357,11 +355,6 @@ mod service {
         // (The price of disk has just fallen by the ratio of the two
         // budgets: the index does not average across that.)
         DiskSurge::restart_index();
-
-        // The floor: what a large transaction costs at the prices of now
-        // (with disk priced for this token's supply, set just above). A
-        // setting from here on (`set_billing_params`).
-        BillingConfig::set_params(UserSettings::get_large_tx_cost(), 0, 0);
     }
 
     /// Get the account that receives all resource billing fees
@@ -762,7 +755,8 @@ mod service {
     fn buy_disk(bytes: u64) {
         let config = BillingConfig::get_enabled()
             .unwrap_or_else(|| abort_message("buy_disk: billing is not enabled"));
-        disk::buy(config.token, get_sender(), bytes);
+        let _ = config;
+        disk::buy(get_sender(), bytes);
     }
 
     /// GIVE BACK: the sender returns `bytes` of its reserved disk to the
@@ -881,15 +875,15 @@ mod service {
         billing::account_system_storage(billing::objective_net(&storage));
     }
 
-    /// The fuel `user` has: its credit and what waits in its fuel escrow.
-    /// Told to `user` alone, as the query's
-    /// `userResources` is: an account's balance is its own
+    /// The fuel `user` has, and what waits in its fuel escrow to be taken
+    /// into it at the next refill: two figures. Told to `user` alone, as
+    /// the query's `userResources` is: an account's balance is its own
     /// (gofractally/psibase#2113). Nothing on chain needs another
     /// account's: billing reads the table inside this service.
     #[action]
-    fn get_resources(user: AccountNumber) -> Quantity {
+    fn get_resources(user: AccountNumber) -> Fuel {
         assert_eq!(get_sender(), user, "Unauthorized: an account's fuel is told to that account");
-        UserSettings::get_resource_balance(user, None)
+        Fuel { fuel: UserSettings::get_credit(user, &None), escrow: UserSettings::get_escrow(user, &None) }
     }
 
     /// Whether the current block can hold another transaction
@@ -907,38 +901,70 @@ mod service {
         assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
 
         let mut net = RateLimitPricing::get_assert(Net);
-        let net_usage = net.new_block();
+        let (net_usage, net_price) = net.new_block();
         let mut cpu = RateLimitPricing::get_assert(Cpu);
-        let cpu_usage = cpu.new_block();
+        let (cpu_usage, cpu_price) = cpu.new_block();
         let Some(pricing) = CapacityPricing::get(Disk) else {
             return;
         };
         // Disk: the block before enters the network's rate of taking
         // disk, and the spot price joins the index's running sum.
         let spot = pricing.spot();
-        let surge = DiskSurge::new_block(block_num, spot);
+        let (surge, index) = DiskSurge::new_block(block_num, spot);
 
-        // Emit the state of the resources every 10 blocks
+        // THE FIGURES OF THIS BLOCK'S START, once: for the open bars, for
+        // everybody who is looking (a UI event, stored nowhere), and
+        // every 10 blocks for the history. `cpu_price` and `net_price`
+        // are what the block before was charged at.
+        let pool_bytes = DiskPool::get().bytes;
+        let summary = Summary {
+            block_num,
+            time_sec: crate::db::current_time_sec(),
+            spot_price: spot,
+            surge_fee: disk::network_surge(spot, surge.multiplier),
+            surge_ppm: disk::network_surge_ppm(surge.multiplier),
+            disk_used: pricing.used(),
+            disk_reserved: pricing.reserved.saturating_sub(pool_bytes),
+            disk_pool: pool_bytes,
+            disk_unpaid: pricing.unpaid.min(pricing.used()),
+            disk_capacity: pricing.max_capacity,
+            disk_index: index.index,
+            cpu_price,
+            net_price,
+        };
+        crate::tables::candles::record(&crate::tables::candles::Sample {
+            time_sec: summary.time_sec,
+            spot: summary.spot_price,
+            surge: summary.surge_fee,
+            cpu: cpu_price,
+            net: net_price,
+            used: summary.disk_used,
+            reserved: summary.disk_reserved,
+            pool: summary.disk_pool,
+            unpaid: summary.disk_unpaid,
+            capacity: summary.disk_capacity,
+            index: summary.disk_index,
+        });
+        crate::events::summary(&summary);
+
         if block_num % 10 == 0 {
-            let surge_ppm = disk::network_surge_ppm(surge.multiplier);
-            let pool_bytes = DiskPool::get().bytes;
             Wrapper::emit().history().block_summary(
                 block_num,
-                crate::db::current_time_sec(),
+                summary.time_sec,
                 net_usage,
                 cpu_usage,
                 pricing.utilization_ppm(),
-                cpu.price(),
-                net.price(),
-                pricing.used(),
-                pricing.reserved.saturating_sub(pool_bytes),
-                pool_bytes,
-                pricing.unpaid.min(pricing.used()),
-                pricing.max_capacity,
+                cpu_price,
+                net_price,
+                summary.disk_used,
+                summary.disk_reserved,
+                summary.disk_pool,
+                summary.disk_unpaid,
+                summary.disk_capacity,
                 spot,
-                disk::network_surge(spot, surge.multiplier),
-                surge_ppm,
-                surge.index(spot).index,
+                summary.surge_fee,
+                summary.surge_ppm,
+                summary.disk_index,
             );
         }
     }
@@ -981,24 +1007,25 @@ mod service {
         let Some(config) = BillingConfig::get_enabled() else {
             return;
         };
+        let _ = config;
         balance_cache::used(user, sub.clone(), resource, amount);
-        accrual::rate_limited::consume(config.token, resource, user, sub, raw_cost);
+        accrual::rate_limited::consume(resource, user, sub, raw_cost);
     }
 
-    /// The CPU limit while billing is enabled: what the payer's credit
-    /// affords. A credit under the floor has its escrow taken first.
+    /// The CPU limit while billing is enabled: what the payer's fuel
+    /// affords. A payer whose fuel affords less CPU than a block holds is
+    /// refilled from its escrow first (the start-of-transaction refill).
     /// `config` is the billing configuration, already read by the caller.
     fn cpu_limit(config: &BillingConfig, account: AccountNumber, sub_account: Option<String>) -> u64 {
         let payer = (account, sub_account);
-        balance_cache::prepare(config, &payer);
         let cpu_pricing = RateLimitPricing::get_assert(Cpu);
-        let res_balance = balance_cache::get_available(&payer);
-
         let price_per_unit = cpu_pricing.price();
         let ns_per_unit = cpu_pricing.billable_unit;
 
         let block_cpu_ns = NetworkSpecs::get_assert().cpu_ns;
         let full_block_units = block_cpu_ns / ns_per_unit; // rounded down
+        balance_cache::prepare(config, &payer, full_block_units.saturating_mul(price_per_unit));
+        let res_balance = balance_cache::get_available(&payer);
         let affordable_units = res_balance / price_per_unit;
         let limit_units = min(full_block_units, affordable_units);
         let mut limit_ns = limit_units * ns_per_unit;
@@ -1047,13 +1074,9 @@ mod service {
         CpuLimit::rpc().setCpuLimit(config.map(|config| cpu_limit(&config, account, None)));
     }
 
-    /// The settings of prepaid credit (gofractally/psibase#2408), in the
-    /// billing token's smallest unit:
+    /// The settings of billing events, in the billing token's smallest
+    /// unit:
     ///
-    /// * `floor`: the credit below which a payer's fuel escrow is looked at
-    ///   before its transaction runs, and taken whole into the credit if it
-    ///   holds anything. `init_billing` sets it to what a large transaction
-    ///   costs at the prices of then.
     /// * `history_price`: what an account that has its billing kept in the
     ///   history pays for each transaction's record. Paid to the fee
     ///   receiver. 0 until set.
@@ -1061,9 +1084,9 @@ mod service {
     ///   charges of an account that is sent no billing event, in parts per
     ///   million. 0 until set.
     #[action]
-    fn set_billing_params(floor: Quantity, history_price: Quantity, quiet_discount_ppm: u32) {
+    fn set_billing_params(history_price: Quantity, quiet_discount_ppm: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
-        BillingConfig::set_params(floor.value, history_price.value, quiet_discount_ppm);
+        BillingConfig::set_params(history_price.value, quiet_discount_ppm);
     }
 
     /// The sender's choice of billing events:
@@ -1076,15 +1099,17 @@ mod service {
     ///   used from several devices, or one that needs a record.
     /// * `BILLING_QUIET`: no event at all. The sender trusts the meter.
     ///
-    /// The choice is kept in the sender's credit row, which this makes, on
-    /// the sender's account, if the sender has none yet.
+    /// The choice is kept in the sender's account row, which this makes,
+    /// on the sender's account, if the sender has none yet.
     #[action]
     fn set_billing_events(events: u8) {
         assert!(
             events == 0 || events == BILLING_HISTORY || events == BILLING_QUIET,
             "billing events: 0 (a UI event), 1 (a history event as well) or 2 (none)",
         );
-        balance_cache::set_events(get_sender(), events).put();
+        let sender = get_sender();
+        tx_cache::account::update(sender, |row| row.events = events);
+        tx_cache::account::write(sender, false);
     }
 
     #[action]
@@ -1131,6 +1156,21 @@ mod service {
         disk_added: u64,
         disk_removed: u64,
         write_only_bytes: u64,
+        disk_from_reserve: u64,
+        disk_from_market: u64,
+        disk_bought: u64,
+        disk_sold: u64,
+        disk_freed: u64,
+        disk_pooled: u64,
+        disk_redeemed: u64,
+        disk_curve: u64,
+        disk_surge: u64,
+        reserved: u64,
+        paid: u64,
+        cost_basis: u64,
+        cost_in_use: u64,
+        block_num: u32,
+        time_sec: u32,
     ) {
     }
 
@@ -1158,29 +1198,17 @@ mod service {
     ) {
     }
 
-    /// One movement of an account's disk: `kind` is `DISK_RESERVE`,
-    /// `DISK_USE_RESERVED`, `DISK_USE_MARKET`, `DISK_FREE`,
-    /// `DISK_GIVE_BACK` or `DISK_RETURNED`
-    /// (`psibase::services::virtual_server`).
+    /// A bar of the network's resources that has closed, of 2 hours, 8
+    /// hours, a day and 4 days (`Candle`). The open bar of each is a row
+    /// (`tables/candles.rs`).
     #[event(history)]
-    fn disk_moved(
-        account: AccountNumber,
-        kind: u8,
-        bytes: u64,
-        tokens: i64,
-        curve: u64,
-        net_surge: u64,
-        acct_surge: u64,
-        basis_delta: i64,
-        reserved: u64,
-        paid: u64,
-        cost_basis: u64,
-        spot_price: u64,
-        block_num: u32,
-        time_sec: u32,
-    ) {
-    }
-
+    fn candle2h(candle: Candle) {}
+    #[event(history)]
+    fn candle8h(candle: Candle) {}
+    #[event(history)]
+    fn candle1d(candle: Candle) {}
+    #[event(history)]
+    fn candle4d(candle: Candle) {}
 }
 
 #[cfg(test)]

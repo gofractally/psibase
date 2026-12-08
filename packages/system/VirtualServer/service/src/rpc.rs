@@ -3,7 +3,7 @@ use crate::{
     resource_type::ResourceType,
     tables::disk::{self, Disk},
     tables::tables::{
-        BillingConfig, BillingConfigTable, CapacityPricing, Credit, DiskAccountRow, DiskPool, DiskSurge,
+        BillingConfig, BillingConfigTable, CapacityPricing, DiskAccountRow, DiskPool, DiskSurge,
         InitRow, NetworkSpecs, NetworkSpecsTable, NetworkVariables, RateLimitPricing,
         ResourceProvider, ResourceProviderTable, ServerSpecs as InternalServerSpecs, UserSettings,
     },
@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;
 
 /// What one transaction cost an account that has its billing kept in the
-/// history (`set_billing_events`).
+/// history (`set_billing_events`), and what it did to the account's disk.
 #[derive(Deserialize)]
 pub struct BilledEvent {
     account: AccountNumber,
@@ -51,6 +51,39 @@ pub struct BilledEvent {
     disk_removed: u64,
     #[serde(deserialize_with = "deserialize_number_from_string")]
     write_only_bytes: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_from_reserve: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_from_market: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_bought: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_sold: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_freed: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_pooled: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_redeemed: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_curve: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_surge: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    reserved: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    paid: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    cost_basis: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    cost_in_use: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    block_num: u32,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    time_sec: u32,
+    /// The record's number in the history: the cursor of `diskHistory`.
+    #[serde(default, deserialize_with = "deserialize_number_from_string")]
+    id: u64,
 }
 
 fn signed_decimal(units: i64) -> String {
@@ -156,6 +189,104 @@ impl BilledEvent {
     pub async fn credit_units(&self) -> String {
         self.credit.to_string()
     }
+
+    /// `diskCost` as a whole number of the billing token's smallest unit.
+    pub async fn disk_cost_units(&self) -> String {
+        self.disk_cost.to_string()
+    }
+
+    /// The block it was in.
+    pub async fn block(&self) -> u32 {
+        self.block_num
+    }
+
+    /// That block's time, in seconds since 1970.
+    pub async fn time(&self) -> u32 {
+        self.time_sec
+    }
+
+    /// WHAT IT DID TO THE ACCOUNT'S DISK, in billed bytes. Used from its
+    /// reserved disk, at no cost.
+    pub async fn disk_from_reserve(&self) -> u64 {
+        self.disk_from_reserve
+    }
+
+    /// Used beyond its reserved disk: bought from the market.
+    pub async fn disk_from_market(&self) -> u64 {
+        self.disk_from_market
+    }
+
+    /// Reserved (`buy_disk`): bought from the market.
+    pub async fn disk_bought(&self) -> u64 {
+        self.disk_bought
+    }
+
+    /// Given back to the market (`sell_disk`).
+    pub async fn disk_sold(&self) -> u64 {
+        self.disk_sold
+    }
+
+    /// Freed into its reserved disk.
+    pub async fn disk_freed(&self) -> u64 {
+        self.disk_freed
+    }
+
+    /// Removed beyond what the account had paid for: gone to the pool of
+    /// freed bytes.
+    pub async fn disk_pooled(&self) -> u64 {
+        self.disk_pooled
+    }
+
+    /// Made its reserved disk from the pool, at the transaction's start.
+    pub async fn disk_redeemed(&self) -> u64 {
+        self.disk_redeemed
+    }
+
+    /// What the bytes from the market cost on the curve.
+    pub async fn disk_curve(&self) -> String {
+        signed_decimal(self.disk_curve as i64)
+    }
+
+    pub async fn disk_curve_units(&self) -> String {
+        self.disk_curve.to_string()
+    }
+
+    /// The surge fee on them.
+    pub async fn disk_surge(&self) -> String {
+        signed_decimal(self.disk_surge as i64)
+    }
+
+    pub async fn disk_surge_units(&self) -> String {
+        self.disk_surge.to_string()
+    }
+
+    /// THE ACCOUNT'S DISK AFTER IT: bytes reserved.
+    pub async fn reserved(&self) -> u64 {
+        self.reserved
+    }
+
+    /// Bytes paid for.
+    pub async fn paid(&self) -> u64 {
+        self.paid
+    }
+
+    /// The cost basis of the reservation.
+    pub async fn cost_basis(&self) -> String {
+        signed_decimal(self.cost_basis as i64)
+    }
+
+    pub async fn cost_basis_units(&self) -> String {
+        self.cost_basis.to_string()
+    }
+
+    /// The cost in use.
+    pub async fn cost_in_use(&self) -> String {
+        signed_decimal(self.cost_in_use as i64)
+    }
+
+    pub async fn cost_in_use_units(&self) -> String {
+        self.cost_in_use.to_string()
+    }
 }
 
 fn units(value: u64) -> String {
@@ -164,15 +295,6 @@ fn units(value: u64) -> String {
 
 fn amount(value: u64) -> Decimal {
     crate::tables::capacity_limit_pricing::sys_decimal(value)
-}
-
-fn signed_amount(value: i64) -> String {
-    let abs = amount(value.unsigned_abs());
-    if value < 0 {
-        format!("-{abs}")
-    } else {
-        abs.to_string()
-    }
 }
 
 /// The state of the network's resources, every 10 blocks. Disk figures
@@ -294,136 +416,6 @@ impl BlockUsageEvent {
     /// The disk price index, per MB.
     pub async fn disk_index(&self) -> Decimal {
         amount(self.disk_index)
-    }
-}
-
-/// One movement of an account's disk (`disk_moved`).
-#[derive(Deserialize)]
-pub struct DiskMovedEvent {
-    account: AccountNumber,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    kind: u8,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    bytes: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    tokens: i64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    curve: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    net_surge: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    acct_surge: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    basis_delta: i64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    reserved: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    paid: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    cost_basis: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    spot_price: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    block_num: u32,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    time_sec: u32,
-    /// The event's number: the cursor of the history.
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    id: u64,
-}
-
-#[Object]
-impl DiskMovedEvent {
-    /// The block it happened in.
-    pub async fn block(&self) -> u32 {
-        self.block_num
-    }
-
-    /// That block's time, in seconds since 1970.
-    pub async fn time(&self) -> u32 {
-        self.time_sec
-    }
-
-    pub async fn account(&self) -> AccountNumber {
-        self.account
-    }
-
-    /// `reserve`, `useReserved`, `useMarket`, `free`, `giveBack`;
-    /// `pooled` (bytes the account's transaction removed beyond what the
-    /// account had paid for: they went to the pool of freed bytes);
-    /// `redeemed` (bytes of the pool accrued to the account, made its
-    /// reserved bytes at the start of a transaction); or `returned`
-    /// (bytes that went back to the market while no account had paid for
-    /// any).
-    pub async fn kind(&self) -> &'static str {
-        use psibase::services::virtual_server::*;
-        match self.kind {
-            DISK_RESERVE => "reserve",
-            DISK_USE_RESERVED => "useReserved",
-            DISK_USE_MARKET => "useMarket",
-            DISK_FREE => "free",
-            DISK_GIVE_BACK => "giveBack",
-            DISK_POOLED => "pooled",
-            DISK_REDEEMED => "redeemed",
-            DISK_RETURNED => "returned",
-            _ => "unknown",
-        }
-    }
-
-    /// The billed bytes moved.
-    pub async fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
-    /// What the account paid; negative: what it was paid.
-    pub async fn tokens(&self) -> String {
-        signed_amount(self.tokens)
-    }
-
-    pub async fn tokens_units(&self) -> String {
-        self.tokens.to_string()
-    }
-
-    /// The curve's part: its price for bytes taken, what it released for
-    /// bytes given back or returned.
-    pub async fn curve(&self) -> Decimal {
-        amount(self.curve)
-    }
-
-    /// The network surge fee paid.
-    pub async fn net_surge(&self) -> Decimal {
-        amount(self.net_surge)
-    }
-
-    /// The account's own surge fee paid.
-    pub async fn acct_surge(&self) -> Decimal {
-        amount(self.acct_surge)
-    }
-
-    /// The change of the reservation's cost basis: for a free and a
-    /// redemption, the bytes' share of the account's cost in use.
-    pub async fn basis_delta(&self) -> String {
-        signed_amount(self.basis_delta)
-    }
-
-    /// The account's reserved bytes after.
-    pub async fn reserved(&self) -> u64 {
-        self.reserved
-    }
-
-    /// The account's bytes paid for after.
-    pub async fn paid(&self) -> u64 {
-        self.paid
-    }
-
-    /// The reservation's cost basis after.
-    pub async fn cost_basis(&self) -> Decimal {
-        amount(self.cost_basis)
-    }
-
-    /// The curve's price after, per MB.
-    pub async fn spot_price(&self) -> Decimal {
-        amount(self.spot_price)
     }
 }
 
@@ -567,13 +559,20 @@ pub struct DiskQuote {
     give_back_fee_units: String,
 }
 
-/// One UTC day of disk: prices per MB at the day's open, high, low and
-/// close (from the summaries of every 10 blocks), and the allocation at
-/// its close.
+/// One bar of the network's resources: prices at the bucket's open, high,
+/// low and close, taken once a block, and how disk was allocated at its
+/// close (for the open bar: now). Prices of disk are per MB (1,000,000
+/// bytes); `cpu*` and `net*` are the price of one billable unit
+/// (`cpuPricing { billableUnit }`, `networkPricing { billableUnit }`).
 #[derive(SimpleObject)]
-pub struct DiskDay {
-    /// Days since 1970-01-01.
-    day: u32,
+pub struct CandleView {
+    /// The second the bucket starts at, since 1970: a multiple of `interval`.
+    time: u32,
+    /// The bucket's length, in seconds.
+    interval: u32,
+    /// Whether the bucket has closed. The first bar of the newest page
+    /// is the one still open.
+    complete: bool,
     spot_open: Decimal,
     spot_high: Decimal,
     spot_low: Decimal,
@@ -582,6 +581,14 @@ pub struct DiskDay {
     surge_high: Decimal,
     surge_low: Decimal,
     surge_close: Decimal,
+    cpu_open: Decimal,
+    cpu_high: Decimal,
+    cpu_low: Decimal,
+    cpu_close: Decimal,
+    net_open: Decimal,
+    net_high: Decimal,
+    net_low: Decimal,
+    net_close: Decimal,
     /// Bytes stored, the unpaid ones among them.
     used: u64,
     /// Bytes accounts hold reserved and unused.
@@ -591,171 +598,49 @@ pub struct DiskDay {
     /// Bytes stored that nobody paid for.
     unpaid: u64,
     capacity: u64,
+    /// The disk price index.
     index: Decimal,
 }
 
-/// One UTC day of CPU and network prices: the price of one billable unit
-/// at the day's open, high, low and close.
-#[derive(SimpleObject)]
-pub struct ResourceDay {
-    /// Days since 1970-01-01.
-    day: u32,
-    cpu_open: Decimal,
-    cpu_high: Decimal,
-    cpu_low: Decimal,
-    cpu_close: Decimal,
-    net_open: Decimal,
-    net_high: Decimal,
-    net_low: Decimal,
-    net_close: Decimal,
+impl CandleView {
+    fn of(c: &psibase::services::virtual_server::Candle, complete: bool) -> Self {
+        CandleView {
+            time: c.bucket,
+            interval: c.interval,
+            complete,
+            spot_open: amount(c.spot_open),
+            spot_high: amount(c.spot_high),
+            spot_low: amount(c.spot_low),
+            spot_close: amount(c.spot_close),
+            surge_open: amount(c.surge_open),
+            surge_high: amount(c.surge_high),
+            surge_low: amount(c.surge_low),
+            surge_close: amount(c.surge_close),
+            cpu_open: amount(c.cpu_open),
+            cpu_high: amount(c.cpu_high),
+            cpu_low: amount(c.cpu_low),
+            cpu_close: amount(c.cpu_close),
+            net_open: amount(c.net_open),
+            net_high: amount(c.net_high),
+            net_low: amount(c.net_low),
+            net_close: amount(c.net_close),
+            used: c.disk_used,
+            reserved: c.disk_reserved,
+            pool: c.disk_pool,
+            unpaid: c.disk_unpaid,
+            capacity: c.disk_capacity,
+            index: amount(c.disk_index),
+        }
+    }
 }
 
-/// CPU and network prices by day, with the units they are prices of.
-#[derive(SimpleObject)]
-pub struct ResourceDays {
-    /// The billable unit of CPU time, in nanoseconds, now.
-    cpu_unit_ns: u64,
-    /// The billable unit of network, in bits, now.
-    net_unit_bits: u64,
-    days: Vec<ResourceDay>,
-}
-
-/// An account's disk at the close of one UTC day.
-#[derive(SimpleObject)]
-pub struct DiskAccountDay {
-    /// Days since 1970-01-01.
-    day: u32,
-    reserved: u64,
-    paid: u64,
-    cost_basis: Decimal,
-}
-
-/// The summaries of one day, as SQL gives them.
-#[derive(Deserialize)]
-struct DayRow {
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    day: u32,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    first: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    last: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    spot_low: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    spot_high: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    surge_low: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    surge_high: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    cpu_low: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    cpu_high: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    net_low: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    net_high: u64,
-}
-
-/// A summary at a day's edge.
-#[derive(Deserialize)]
-struct EdgeRow {
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    id: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    spot_price: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    surge_fee: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    cpu_price: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    net_price: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_used: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_reserved: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_pool: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_unpaid: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_capacity: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_index: u64,
-}
-
-const SUMMARIES: &str = "\"history.vserver.block_summary\"";
-const MOVEMENTS: &str = "\"history.vserver.disk_moved\"";
-const MOST_DAYS: u32 = 366;
+const RECORDS: &str = "\"history.vserver.billed\"";
 
 fn sql<T: serde::de::DeserializeOwned>(query: String, params: Vec<String>) -> async_graphql::Result<Vec<T>> {
     use psibase::ServiceWrapper;
     let json = psibase::services::r_events::Wrapper::call().sqlQuery(query, params.into_iter().map(Into::into).collect());
     serde_json::from_slice(&json)
         .map_err(|e| async_graphql::Error::new(format!("the event query did not answer rows: {e}")))
-}
-
-/// The second from which the last `days` UTC days run, today among them.
-fn since(days: Option<u32>) -> u32 {
-    let days = days.unwrap_or(30).clamp(1, MOST_DAYS);
-    let today = crate::db::current_time_sec() / 86_400;
-    today.saturating_sub(days - 1) * 86_400
-}
-
-/// THE PER-DAY FIGURES COME FROM THE EVENTS, not from rows kept per day:
-/// one grouped read of the 10-block summaries since `since` (by their
-/// index on the time), then the summaries at each day's two edges.
-fn day_rows(since: u32) -> async_graphql::Result<Vec<(DayRow, EdgeRow, EdgeRow)>> {
-    let days: Vec<DayRow> = sql(
-        format!(
-            "SELECT time_sec / 86400 AS day, MIN(ROWID) AS first, MAX(ROWID) AS last, \
-             MIN(spot_price) AS spot_low, MAX(spot_price) AS spot_high, \
-             MIN(surge_fee) AS surge_low, MAX(surge_fee) AS surge_high, \
-             MIN(cpu_price) AS cpu_low, MAX(cpu_price) AS cpu_high, \
-             MIN(net_price) AS net_low, MAX(net_price) AS net_high \
-             FROM {SUMMARIES} WHERE time_sec >= {since} GROUP BY day ORDER BY day"
-        ),
-        vec![],
-    )?;
-    if days.is_empty() {
-        return Ok(vec![]);
-    }
-    let ids: Vec<String> = days.iter().flat_map(|d| [d.first.to_string(), d.last.to_string()]).collect();
-    let edges: Vec<EdgeRow> = sql(
-        format!(
-            "SELECT ROWID AS id, spot_price, surge_fee, cpu_price, net_price, disk_used, disk_reserved, \
-             disk_pool, disk_unpaid, disk_capacity, disk_index FROM {SUMMARIES} WHERE ROWID IN ({})",
-            ids.join(", ")
-        ),
-        vec![],
-    )?;
-    let mut by_id: std::collections::HashMap<u64, EdgeRow> = edges.into_iter().map(|e| (e.id, e)).collect();
-    let mut rows = Vec::with_capacity(days.len());
-    for day in days {
-        let missing = || async_graphql::Error::new("a day's summary was not found");
-        let open = by_id.get(&day.first).map(EdgeRow::copy).ok_or_else(missing)?;
-        let close = by_id.remove(&day.last).ok_or_else(missing)?;
-        rows.push((day, open, close));
-    }
-    Ok(rows)
-}
-
-impl EdgeRow {
-    fn copy(&self) -> EdgeRow {
-        EdgeRow {
-            id: self.id,
-            spot_price: self.spot_price,
-            surge_fee: self.surge_fee,
-            cpu_price: self.cpu_price,
-            net_price: self.net_price,
-            disk_used: self.disk_used,
-            disk_reserved: self.disk_reserved,
-            disk_pool: self.disk_pool,
-            disk_unpaid: self.disk_unpaid,
-            disk_capacity: self.disk_capacity,
-            disk_index: self.disk_index,
-        }
-    }
 }
 
 /// The token resources are billed in.
@@ -784,8 +669,8 @@ pub struct UserResources {
     /// together.
     balance: Decimal,
 
-    /// The account's credit with the billing service: what its
-    /// transactions are charged to. No token moves when it is spent.
+    /// The account's fuel: the number its transactions are charged to. No
+    /// token moves when it is spent.
     credit: Decimal,
 
     /// What waits in the account's fuel escrow in the token service, where
@@ -1077,136 +962,58 @@ impl Query {
         })
     }
 
-    /// Disk by UTC day, oldest first, for the last `days` days (30 unless
-    /// said; at most 366): the spot price and the network surge fee per
-    /// MB at the day's open, high, low and close, and how disk was
-    /// allocated at its close. Taken from the summaries of every 10
-    /// blocks that this node still has.
-    async fn disk_days(&self, days: Option<u32>) -> async_graphql::Result<Vec<DiskDay>> {
-        Ok(day_rows(since(days))?
-            .into_iter()
-            .map(|(day, open, close)| DiskDay {
-                day: day.day,
-                spot_open: amount(open.spot_price),
-                spot_high: amount(day.spot_high),
-                spot_low: amount(day.spot_low),
-                spot_close: amount(close.spot_price),
-                surge_open: amount(open.surge_fee),
-                surge_high: amount(day.surge_high),
-                surge_low: amount(day.surge_low),
-                surge_close: amount(close.surge_fee),
-                used: close.disk_used,
-                reserved: close.disk_reserved,
-                pool: close.disk_pool,
-                unpaid: close.disk_unpaid,
-                capacity: close.disk_capacity,
-                index: amount(close.disk_index),
-            })
-            .collect())
-    }
-
-    /// The prices of CPU time and of network by UTC day, oldest first,
-    /// for the last `days` days (30 unless said; at most 366): the price
-    /// of one billable unit at the day's open, high, low and close.
-    async fn resource_days(&self, days: Option<u32>) -> async_graphql::Result<ResourceDays> {
-        let unit = |resource| RateLimitPricing::get(resource).map_or(0, |p| p.billable_unit);
-        Ok(ResourceDays {
-            cpu_unit_ns: unit(ResourceType::Cpu),
-            net_unit_bits: unit(ResourceType::Net),
-            days: day_rows(since(days))?
-                .into_iter()
-                .map(|(day, open, close)| ResourceDay {
-                    day: day.day,
-                    cpu_open: amount(open.cpu_price),
-                    cpu_high: amount(day.cpu_high),
-                    cpu_low: amount(day.cpu_low),
-                    cpu_close: amount(close.cpu_price),
-                    net_open: amount(open.net_price),
-                    net_high: amount(day.net_high),
-                    net_low: amount(day.net_low),
-                    net_close: amount(close.net_price),
-                })
-                .collect(),
-        })
-    }
-
-    /// The account's disk at the close of each UTC day, oldest first,
-    /// for the last `days` days (30 unless said; at most 366): its
-    /// reserved bytes, its bytes paid for and its cost basis, as its last
-    /// movement up to that close left them. The specified account must
-    /// have authorized the query.
-    async fn disk_account_days(
+    /// The bars of the network's resources at one resolution, the newest
+    /// first: the bar that is still open (cursor `open`), then closed ones
+    /// from the node's history. `interval` is 7200, 28800, 86400 or
+    /// 345600 seconds (2 hours, 8 hours, a day, 4 days: a week, a month,
+    /// a quarter and a year are each under 100 bars). `first` bars, at
+    /// most 100 (100 unless said); `after` a cursor of an earlier page,
+    /// for older ones. No bar is made up for a time without blocks.
+    async fn candles(
         &self,
-        account: AccountNumber,
-        days: Option<u32>,
-    ) -> async_graphql::Result<Vec<DiskAccountDay>> {
-        self.check_user_auth(account)?;
-
-        #[derive(Deserialize)]
-        struct Close {
-            #[serde(deserialize_with = "deserialize_number_from_string")]
-            day: u32,
-            /// The account's last movement up to the day's close, if any.
-            movement: Option<serde_json::Value>,
+        interval: u32,
+        first: Option<i32>,
+        after: Option<String>,
+    ) -> async_graphql::Result<Connection<String, CandleView>> {
+        use crate::tables::candles;
+        use psibase::services::virtual_server::CANDLE_MOST;
+        if candles::event(interval).is_none() {
+            return Err("a bar is 7200, 28800, 86400 or 345600 seconds".into());
         }
-        #[derive(Deserialize)]
-        struct After {
-            #[serde(deserialize_with = "deserialize_number_from_string")]
-            id: u64,
-            #[serde(deserialize_with = "deserialize_number_from_string")]
-            reserved: u64,
-            #[serde(deserialize_with = "deserialize_number_from_string")]
-            paid: u64,
-            #[serde(deserialize_with = "deserialize_number_from_string")]
-            cost_basis: u64,
-        }
-        let closes: Vec<Close> = sql(
-            format!(
-                "SELECT d.day AS day, (SELECT MAX(m.ROWID) FROM {MOVEMENTS} m \
-                 WHERE m.account = ? AND m.ROWID <= d.last) AS movement \
-                 FROM (SELECT time_sec / 86400 AS day, MAX(ROWID) AS last FROM {SUMMARIES} \
-                 WHERE time_sec >= {} GROUP BY day) d ORDER BY d.day",
-                since(days)
-            ),
-            vec![account.to_string()],
-        )?;
-        let id_of = |close: &Close| match &close.movement {
-            Some(serde_json::Value::Number(n)) => n.as_u64(),
-            Some(serde_json::Value::String(s)) => s.parse::<u64>().ok(),
+        let limit = first.unwrap_or(CANDLE_MOST as i32).clamp(0, CANDLE_MOST as i32) as usize;
+        let after_open = after.as_deref() == Some("open");
+        let older_than = match &after {
+            Some(cursor) if !after_open => {
+                Some(cursor.parse::<u64>().map_err(|_| async_graphql::Error::new("'after' is not a cursor"))?)
+            }
             _ => None,
         };
-        let ids: Vec<String> = closes.iter().filter_map(id_of).map(|id| id.to_string()).collect();
-        let mut after: std::collections::HashMap<u64, After> = if ids.is_empty() {
-            Default::default()
-        } else {
-            sql::<After>(
-                format!(
-                    "SELECT ROWID AS id, reserved, paid, cost_basis FROM {MOVEMENTS} WHERE ROWID IN ({})",
-                    ids.join(", ")
-                ),
-                vec![],
-            )?
-            .into_iter()
-            .map(|row| (row.id, row))
-            .collect()
-        };
-        Ok(closes
-            .iter()
-            .map(|close| {
-                let at = id_of(close).and_then(|id| after.get_mut(&id));
-                DiskAccountDay {
-                    day: close.day,
-                    reserved: at.as_ref().map_or(0, |a| a.reserved),
-                    paid: at.as_ref().map_or(0, |a| a.paid),
-                    cost_basis: amount(at.as_ref().map_or(0, |a| a.cost_basis)),
-                }
-            })
-            .collect())
+        let mut connection = Connection::new(after.is_some(), false);
+        if limit == 0 {
+            return Ok(connection);
+        }
+        if after.is_none() {
+            if let Some(open) = candles::current(interval) {
+                connection.edges.push(Edge::new("open".to_string(), CandleView::of(&open, false)));
+            }
+        }
+        let wanted = (limit - connection.edges.len()) as u32;
+        let (closed, more) = candles::closed(interval, wanted.max(1), older_than).map_err(async_graphql::Error::new)?;
+        connection.has_next_page = more || closed.len() > wanted as usize;
+        for (id, candle) in closed.iter().take(wanted as usize) {
+            connection.edges.push(Edge::new(id.to_string(), CandleView::of(candle, true)));
+        }
+        Ok(connection)
     }
 
-    /// The account's disk movements, newest last: every reserve, use,
-    /// free and give-back, with its reservation and cost basis after
-    /// each. The specified account must have authorized the query.
+    /// What each transaction did to the account's disk, oldest first, as a
+    /// connection (at most 1000 a page): the records kept for an account
+    /// that has its billing kept in the history (`set_billing_events`),
+    /// those of transactions that stored, removed, reserved, gave back or
+    /// redeemed anything. Each says what moved and the account's disk
+    /// after it. EMPTY FOR AN ACCOUNT THAT HAS NOT TURNED THAT ON: nothing
+    /// is kept for it; what its disk is now is `diskAccount`. The
+    /// specified account must have authorized the query.
     async fn disk_history(
         &self,
         account: AccountNumber,
@@ -1214,12 +1021,9 @@ impl Query {
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
-    ) -> async_graphql::Result<Connection<u64, DiskMovedEvent>> {
+    ) -> async_graphql::Result<Connection<u64, BilledEvent>> {
         self.check_user_auth(account)?;
 
-        // (Each node says its own block and time, so this is read as
-        // rows and not through `EventQuery`, whose nodes have a `block`
-        // object of their own.)
         let cursor = |text: Option<String>, name: &str| -> async_graphql::Result<Option<u64>> {
             text.map(|t| t.parse::<u64>().map_err(|_| async_graphql::Error::new(format!("'{name}' is not a cursor"))))
                 .transpose()
@@ -1231,16 +1035,18 @@ impl Query {
         const MOST: i32 = 1000;
         let backwards = last.is_some();
         let count = last.or(first).unwrap_or(MOST).clamp(0, MOST) as usize;
-        let mut condition = "account = ?".to_string();
+        let mut condition = "account = ? AND (disk_added > 0 OR disk_removed > 0 OR disk_bought > 0 \
+                             OR disk_sold > 0 OR disk_redeemed > 0)"
+            .to_string();
         if let Some(before) = before {
             condition += &format!(" AND ROWID < {before}");
         }
         if let Some(after) = after {
             condition += &format!(" AND ROWID > {after}");
         }
-        let mut rows: Vec<DiskMovedEvent> = sql(
+        let mut rows: Vec<BilledEvent> = sql(
             format!(
-                "SELECT ROWID AS id, * FROM {MOVEMENTS} WHERE {condition} ORDER BY ROWID {} LIMIT {}",
+                "SELECT ROWID AS id, * FROM {RECORDS} WHERE {condition} ORDER BY ROWID {} LIMIT {}",
                 if backwards { "DESC" } else { "ASC" },
                 count + 1
             ),
@@ -1284,8 +1090,8 @@ impl Query {
 
         let settings = UserSettings::get(account);
 
-        let row = Credit::get(account, &None);
-        let credit = row.as_ref().map_or(0, |r| r.credit);
+        let row = DiskAccountRow::get(account);
+        let credit = row.as_ref().map_or(0, |r| r.fuel);
         let escrow = UserSettings::get_escrow(account, &None);
         let balance = Quantity::new(credit.saturating_add(escrow));
 
