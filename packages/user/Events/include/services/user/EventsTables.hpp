@@ -46,6 +46,16 @@ namespace UserService
    using EventMerkleTable = psibase::Table<EventMerkleRecord, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(EventMerkleTable)
 
+   // The service called at the start of each block, if one has asked to
+   // be: the merkle service, for its range tree. No row: none is called.
+   struct BlockStartRecord
+   {
+      psibase::AccountNumber service;
+      PSIO_REFLECT(BlockStartRecord, service)
+   };
+   using BlockStartTable = psibase::Table<BlockStartRecord, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(BlockStartTable)
+
    // One index of an event table. The record is one byte, and that byte is
    // what stands for the index in its keys (it is stored on every chain
    // that has an index: a second member would be a record no chain's

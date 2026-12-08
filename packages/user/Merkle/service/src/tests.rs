@@ -203,3 +203,40 @@ fn a_proof_is_fetched_with_no_session_on_a_gated_node(chain: psibase::Chain) -> 
     assert_eq!(chain.get(Wrapper::SERVICE, "/")?.status, 404);
     Ok(())
 }
+
+/// A CHAIN'S BLOCKS START WHATEVER IS AT THE MERKLE ACCOUNT. The events
+/// service calls a service at the start of a block only if that service
+/// asked to be called, which the merkle service does when it is installed
+/// with the action. Here the account `merkle` holds code that fails on
+/// every call and never asked (a merkle service from before the range
+/// tree would not have): the chain goes on making blocks.
+#[psibase::test_case(packages("TestDefault"))]
+fn a_block_starts_without_a_merkle_service_that_asked(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // (module (func (export "start") (param i64))
+    //         (func (export "called") (param i64 i64) unreachable))
+    let fails: Vec<u8> = vec![
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // header
+        0x01, 0x0a, 0x02, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x02, 0x7e, 0x7e, 0x00, // types
+        0x03, 0x03, 0x02, 0x00, 0x01, // functions
+        0x07, 0x12, 0x02, 0x05, b's', b't', b'a', b'r', b't', 0x00, 0x00, 0x06, b'c', b'a', b'l', b'l', b'e', b'd', 0x00, 0x01, // exports
+        0x0a, 0x08, 0x02, 0x02, 0x00, 0x0b, 0x03, 0x00, 0x00, 0x0b, // bodies
+    ];
+    chain.new_account(ALICE)?;
+    // The chain of this test has the merkle service installed, and it
+    // asked. It asks to be called no more: the state of a chain whose
+    // merkle service never asked.
+    psibase::services::events::Wrapper::push_from(&chain, Wrapper::SERVICE).callAtBlockStart(false).get()?;
+    chain.deploy_service(Wrapper::SERVICE, &fails)?;
+    // It does fail when called.
+    assert!(Wrapper::push_from(&chain, ALICE).emit(0, vec![], vec![], 1).get().is_err());
+    let before = head(&chain).blockNum;
+    for _ in 0..5 {
+        chain.start_block();
+    }
+    assert_eq!(head(&chain).blockNum, before + 5);
+    // And nobody but the merkle account can ask the events service to
+    // call it.
+    let error = psibase::services::events::Wrapper::push_from(&chain, ALICE).callAtBlockStart(true).get().unwrap_err();
+    assert!(error.to_string().contains("wrong sender"), "{error}");
+    Ok(())
+}

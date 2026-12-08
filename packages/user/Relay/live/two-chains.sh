@@ -12,7 +12,7 @@
 # proven only under BFT); and has its range length set to RANGE blocks
 # (default 8), so that a message's checkpoint comes within seconds.
 #
-# REFUSES a work directory that exists and is not empty, and a port in use.
+# REFUSES a chain directory that exists and is not empty, and a port in use.
 # Both nodes keep running. Their PIDs are printed and are in
 # <work-dir>/a/psinode.pid and <work-dir>/b/psinode.pid. Stop one with
 # kill <pid>.
@@ -28,9 +28,13 @@ BUILD=$(cd "$BUILD" && pwd -P)
 NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinode-rs}
 PSIBASE=$BUILD/rust/release/psibase
 [ -x "$NODE" ] && [ -x "$PSIBASE" ] || { echo "no node at $NODE or no psibase at $PSIBASE" >&2; exit 1; }
-if [ -e "$WORK" ] && [ -n "$(ls -A "$WORK" 2>/dev/null)" ]; then
-    echo "work directory $WORK exists and is not empty: choose a new one" >&2; exit 3
-fi
+# Which of the two to boot: both, or the one named (CHAINS=a or CHAINS=b).
+CHAINS=${CHAINS:-a b}
+for name in $CHAINS; do
+    if [ -e "$WORK/$name" ] && [ -n "$(ls -A "$WORK/$name" 2>/dev/null)" ]; then
+        echo "chain directory $WORK/$name exists and is not empty: choose a new work directory" >&2; exit 3
+    fi
+done
 mkdir -p "$WORK"
 export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$BUILD}
 
@@ -55,7 +59,7 @@ boot() { # name host port
     certificate "$host"
     mkdir -p "$dir"
     # The producer's block key: made here, given to the node, and named at boot.
-    "$PSIBASE" key generate | awk '{ print $NF }' | tail -1 > "$dir/block.key"
+    "$PSIBASE" key generate 2>/dev/null | head -1 > "$dir/block.key"
     chmod 600 "$dir/block.key"
     : "${PSIBASE_ADMIN_ENROLL_PASSWORD:=$(python3 -c "import secrets;print('-'.join(secrets.token_hex(3) for _ in range(4)))")}"
     export PSIBASE_ADMIN_ENROLL_PASSWORD
@@ -92,17 +96,41 @@ boot() { # name host port
     }
     settled
     # The range length, then BFT with the one producer. Each is an act of an
-    # account of the chain's own, proposed by the producer.
-    echo "[{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
-        P push $api --proposer prod - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
-    echo "[{\"sender\":\"producers\",\"service\":\"producers\",\"method\":\"setConsensus\",\"data\":{\"consensus\":{\"BftConsensus\":{\"producers\":[{\"name\":\"prod\",\"auth\":$claim}]}}}}]" |
-        P push $api --proposer prod - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
+    # account of the chain's own, which answers to the producer's key.
+    # (Billing is on: a transaction is paid for by the sender of its first
+    # action. The chain's own accounts hold no fuel, so each of these
+    # begins with an action of the producer's account that changes nothing.)
+    local first='{"sender":"prod","service":"relay","method":"chainId","data":{}}'
+    echo "[$first,{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
+        P push $api --sign "$dir/block.key" - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
+    echo "[$first,{\"sender\":\"producers\",\"service\":\"producers\",\"method\":\"setConsensus\",\"data\":{\"consensus\":{\"BftConsensus\":{\"producers\":[{\"name\":\"prod\",\"auth\":$claim}]}}}}]" |
+        P push $api --sign "$dir/block.key" - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
     settled bft
     # An account that carries and sends: it accepts any sender, and signs nothing.
-    P create $api -i carrier > "$dir/carrier.log" 2>&1 || { echo "creating the account carrier on chain $name failed; see $dir/carrier.log" >&2; }
+    P create $api --sign "$dir/block.key" -i carrier > "$dir/carrier.log" 2>&1 || { echo "creating the account carrier on chain $name failed; see $dir/carrier.log" >&2; }
+    # Billing is on. The network's token (made by the boot), and fuel for
+    # the carrier from the treasury the boot gave the producer. Another
+    # account is given fuel the same way: live/fuel.sh.
+    echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | P push $api --trace json - 2>/dev/null | python3 -c '
+import json, sys
+def walk(x):
+    if isinstance(x, dict):
+        a = x.get("action")
+        if isinstance(a, dict) and a.get("method") == "get_token" and x.get("retval") is not None:
+            print(x["retval"]); sys.exit(0)
+        for v in x.values(): walk(v)
+    elif isinstance(x, list):
+        for v in x: walk(v)
+walk(json.load(sys.stdin))' > "$dir/psi-token" || true
+    "$(dirname "$0")/fuel.sh" "$BUILD" "$dir" "$host" carrier || echo "fuel for carrier on chain $name failed" >&2
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
 }
 
-boot a chaina.lvh.me 8823
-boot b chainb.lvh.me 8825
+for name in $CHAINS; do
+    case $name in
+        a) boot a chaina.lvh.me 8823 ;;
+        b) boot b chainb.lvh.me 8825 ;;
+        *) echo "there is no chain $name: a or b" >&2; exit 2 ;;
+    esac
+done
 echo "one-time admin password (both nodes): $PSIBASE_ADMIN_ENROLL_PASSWORD"
