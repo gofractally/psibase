@@ -39,3 +39,5 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 www-pkg = { path = "..", version = "0.29.0" }
+# The ids of a file and a folder, to put a site in Files in a test.
+ipfs-core = { path = "../../Ipfs/core", version = "0.29.0" }
