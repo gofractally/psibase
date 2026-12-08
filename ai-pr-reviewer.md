@@ -52,6 +52,7 @@ The TUI framework is left to the implementer; use whichever works best.
 
 - Findings are listed in confidence order.
 - The user multi-selects rows and sends them to Claude Opus 5.5 (medium effort) to produce fixes.
+- Opus is called through Cursor, using Michael's own Cursor account and key.
 - Each accepted fix is committed immediately as its own commit and pushed to the PR branch.
 - A fix that would change code outside the selected finding's scope is not applied. It is queued in the TUI for the user to approve or reject.
 
