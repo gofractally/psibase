@@ -391,7 +391,14 @@ fn there_and_back_through_the_real_relay(_chain: psibase::Chain) -> Result<(), p
     assert_eq!((net.listening(A, B), net.listening(B, A)), (None, None), "nothing is declared before the bridge has anything to do with a chain");
 
     // LOCK on A: out of alice's balance, through her deposit, into the vault for B.
+    // WHERE THE BLOCKS ARE, for the record: nothing below assumes it. A
+    // transfer is proven from the first checkpoint after the sending
+    // chain's head AT THE TIME IT IS CARRIED (`Net::proven` produces to
+    // it), wherever boot and the pushes before it happened to end.
+    let before = net.chains[A].head();
     assert_eq!(net.deposit_and_send(A, alice(), t, (A, t), 1000, B, bob()), Ok(0));
+    let after = net.chains[A].head();
+    println!("BLOCKS on A: head {before} before the send, {after} after it; the next checkpoint after that is block {}", net.chains[A].checkpoint_after(after));
     assert_eq!((net.balance(A, alice(), t), net.in_deposit(A, alice(), t)), (99_000, 0));
     assert_eq!(net.quantities(A, t, B), (1000, 0, 1000, 0));
     net.check();
