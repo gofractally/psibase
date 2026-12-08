@@ -270,6 +270,10 @@ DECOMPRESSES. The chain does neither.
     be named `x.br` (its link is `x.br.br`). A file that is itself a
     `.br` file is given as what it is, `data.br`, and is the entry `data`,
     compressed: asked for as `data` it is sent as Brotli.
+- **Two things a person can meet.** A file you upload that is already
+  named `x.br` is listed and served as `x`. And a page that is stored
+  compressed cannot be shown over plain http, or to any client that does
+  not ask for Brotli: it gets `406`.
 - **What that does to a folder's id.** It is the content id the IPFS
   tools give the directory in which the compressed file is a file named
   `app.js.br` holding the compressed bytes: which is what that directory
