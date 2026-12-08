@@ -82,13 +82,11 @@ fn wide_arithmetic_is_safe() -> bool {
 }
 
 /// Compiles the crate and its dependencies with SERVICE_TARGET_FEATURES, on a
-/// compiler known to generate it correctly. Cargo reads RUSTFLAGS in
+/// compiler known to generate it correctly, and with the paths of the
+/// source tree remapped (`remap_flags`). Cargo reads RUSTFLAGS in
 /// preference to the per-target variable, so the flag goes wherever the
 /// caller's own flags already are.
 fn service_rustflags(command: &mut tokio::process::Command) {
-    if !wide_arithmetic_is_safe() {
-        return;
-    }
     const TARGET_VARIABLE: &str = "CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS";
     let variable = if std::env::var_os("RUSTFLAGS").is_some() {
         "RUSTFLAGS"
@@ -99,8 +97,58 @@ fn service_rustflags(command: &mut tokio::process::Command) {
     if !flags.is_empty() {
         flags.push(' ');
     }
-    flags.push_str(SERVICE_TARGET_FEATURES);
+    if wide_arithmetic_is_safe() {
+        flags.push_str(SERVICE_TARGET_FEATURES);
+    }
+    flags.push_str(&remap_flags());
     command.env(variable, flags);
+}
+
+/// The top of the source tree a build is made in: the nearest directory
+/// at or above the workspace that is a git checkout (a `.git` in it), or
+/// the workspace's own directory where there is none. Set once, when the
+/// workspace is known.
+static SOURCE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn note_source_root(workspace_root: &Path) {
+    let top = workspace_root
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(workspace_root);
+    let _ = SOURCE_ROOT.set(top.to_path_buf());
+}
+
+/// `--remap-path-prefix` for the source tree and for cargo's home, so that
+/// the paths rustc writes into a module (the file of every panic and
+/// `file!()`: a crate outside the workspace is named by its absolute path)
+/// do not say where the tree was checked out, and a service's data does
+/// not grow with the length of that path. (The module is still not the
+/// same byte for byte from two directories: cargo's hash of a crate
+/// outside the registry takes its path in, and the generated code follows
+/// that hash. The tokens service's code section differs by 4 bytes between
+/// two checkouts; its data is the same.) A path with a space in it is left
+/// as it is (the flags are separated by spaces).
+fn remap_flags() -> String {
+    let mut flags = String::new();
+    let mut add = |from: &Path, to: &str| {
+        if let Some(from) = from.to_str() {
+            if !from.is_empty() && !from.contains(char::is_whitespace) {
+                flags.push_str(&format!(" --remap-path-prefix={from}={to}"));
+            }
+        }
+    };
+    let cargo_home = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    if let Some(home) = &cargo_home {
+        add(home, "/cargo");
+    }
+    // After cargo's home: of two prefixes that both match, rustc takes the
+    // one given last, and a tree may hold its own cargo home.
+    if let Some(root) = SOURCE_ROOT.get() {
+        add(root, ".");
+    }
+    flags
 }
 
 const SERVICE_POLYFILL: &[u8] =
@@ -1310,6 +1358,7 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
 
     let metadata = get_metadata(&args)?;
     check_psibase_version(&metadata);
+    note_source_root(metadata.workspace_root.as_std_path());
 
     match &args.command {
         Command::Build {} => {
