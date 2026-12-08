@@ -1,13 +1,14 @@
 //! FOR TESTS OF SERVICES THAT USE RELAY (gofractally/psibase#2448): real
 //! messages between two tester chains in one test process.
 //!
-//! A test cannot make `relay` call `onMessage` without a proof. So this
+//! A test cannot put a message in `relay`'s inbox without a proof. So this
 //! crate boots tester chains whose producer has a real key, moves them to
 //! BFT, and does what a carrier does: a real `send` on one chain, the
 //! events' proof from that chain's `merkle+1`, the checkpoint's proof, a
 //! real `checkpoint` and `deliver` on the other, each proof carried as a
 //! claim of the transaction with its claim proof and checked by
-//! `verify-rly`.
+//! `verify-rly`. The message is then in the inbox of the service it is
+//! for: the test calls that service's own action, which takes it.
 //!
 //! WHAT IS NOT THE NODE'S: a tester chain does not sign. The block
 //! signatures and the commits a real producer makes are made here with
@@ -20,7 +21,8 @@
 //! let b = TestChain::boot(2, &["RelayTest"]);
 //! let on_b = register(&b, &a, ALICE)?;   // b accepts messages from a
 //! // ... a service on a calls relay.send(b.id, ...) ...
-//! carry(&a, &b, on_b, ALICE)?;           // checkpoint and deliver on b
+//! carry(&a, &b, on_b, ALICE)?;           // checkpoint and deliver on b: the message is in the inbox
+//! // ... the receiving service's own action on b, which calls relay.take(on_b, seq) ...
 //! ```
 #![allow(non_snake_case)]
 
@@ -460,20 +462,36 @@ pub fn register(on: &TestChain, of: &TestChain, by: AccountNumber) -> Result<Cha
     Ok(channel)
 }
 
+/// What `relay.deliver` answered in a posted transaction: for each
+/// message it was given, in order, `relay::outcome`'s 0 (delivered now),
+/// 1 (already delivered) or 2 (left out: the inbox is full).
+pub fn outcomes(trace: &TransactionTrace) -> Vec<u8> {
+    relay::outcome::of(trace)
+}
+
 /// CARRIES EVERY MESSAGE THAT CAN BE PROVEN from `from` to `to` on
-/// `channel`, as a carrier does: asks `to` what it holds, fetches the
-/// proofs from `from`, and posts each block's `checkpoint` (if `to`
+/// `channel`, as a carrier does: asks `to` which numbers it lacks, fetches
+/// the proofs from `from`, and posts each block's `checkpoint` (if `to`
 /// lacks it) and `deliver` in one transaction, as `by`. Returns the
-/// numbers delivered. A message whose checkpoint block `from` has not
-/// produced yet is left for a later call: `from.produce_to` gets there.
+/// numbers delivered by this call: each is then in the inbox of the
+/// service it is for, which takes it in an action of its own. A message
+/// whose checkpoint block `from` has not produced yet, or whose service's
+/// inbox is full, is left for a later call.
 pub fn carry(from: &TestChain, to: &TestChain, channel: ChannelId, by: AccountNumber) -> Result<Vec<u64>, anyhow::Error> {
-    let (_, next) = to.channel_state(&channel);
     let sent: u64 = from.query(relay::SERVICE, &format!("sent(toChain: \"{}\")", relay_core::hex(&to.id)))["sent"].as_str().unwrap().parse().unwrap();
+    let lacking = to.query(relay::SERVICE, &format!("notDelivered(channel: \"{}\", below: \"{sent}\")", relay_core::hex(&channel)));
+    let lacking: Vec<u64> = lacking["notDelivered"].as_array().unwrap().iter().map(|seq| seq.as_str().unwrap().parse().unwrap()).collect();
     let mut delivered = Vec::new();
-    if next >= sent {
+    let (Some(first), Some(last)) = (lacking.first().copied(), lacking.last().copied()) else {
         return Ok(delivered);
-    }
-    for proven in from.messages(&to.id, next..sent.min(next + 50)) {
+    };
+    for mut proven in from.messages(&to.id, first..last + 1) {
+        // Only what `to` lacks: the claim and its paths, and the
+        // messages, go together.
+        let seq_of = |carried: &Carried| psio::from_pssz::<relay::Message>(&carried.message).unwrap().seq;
+        if proven.messages.iter().all(|carried| !lacking.contains(&seq_of(carried))) {
+            continue;
+        }
         let (held, _) = to.channel_state(&channel);
         let chain = relay_core::hex(&from.id);
         let has = to.query(relay::SERVICE, &format!("hasCheckpoint(chain: \"{chain}\", number: {}, channel: \"{}\")", proven.checkpoint, relay_core::hex(&channel)))["hasCheckpoint"].as_bool().unwrap();
@@ -484,12 +502,13 @@ pub fn carry(from: &TestChain, to: &TestChain, channel: ChannelId, by: AccountNu
             proofs.push((RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)));
             actions.push(relay::Wrapper::pack_from(by).checkpoint(channel));
         }
-        let seqs: Vec<u64> = proven.messages.iter().map(|carried| psio::from_pssz::<relay::Message>(&carried.message).unwrap().seq).collect();
-        proofs.push((RelayClaim::Events(proven.claim), RelayProof::Events(proven.proof)));
-        actions.push(relay::Wrapper::pack_from(by).deliver(channel, proven.checkpoint, proven.messages));
-        to.post(&proofs, actions).ok()?;
-        delivered.extend(seqs);
+        let seqs: Vec<u64> = proven.messages.iter().map(seq_of).collect();
+        proofs.push((RelayClaim::Events(proven.claim.clone()), RelayProof::Events(proven.proof.clone())));
+        actions.push(relay::Wrapper::pack_from(by).deliver(channel, proven.checkpoint, std::mem::take(&mut proven.messages)));
+        let trace = to.post(&proofs, actions);
+        let results = outcomes(&trace);
+        trace.ok()?;
+        delivered.extend(seqs.into_iter().zip(results).filter(|(_, result)| *result == relay::outcome::DELIVERED).map(|(seq, _)| seq));
     }
     Ok(delivered)
 }
-

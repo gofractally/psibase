@@ -40,7 +40,15 @@ packages/user/Relay/live/run.sh $BUILD $WORK
 `rly-echo` on A sends to `rly-echo` on B and the other way; the carrier
 registers each chain on the other with the proof that its producers
 descend from its chain id, then posts each message's checkpoint and
-delivers it.
+delivers it: the message then waits in `relay`'s inbox for `rly-echo`.
+The carrier calls no service. `rly-echo.receive(channel, seq)`, sent by
+anyone, takes the message out of the inbox; the script sends it and
+prints the inbox before and after.
+
+A service's inbox on a channel holds 256 messages unless the service set
+another limit for itself. A message for a full inbox is not delivered;
+the carrier prints `the receiver's inbox is full: N waiting of limit L`
+and, without `--once`, tries again later.
 
 ## The carrier
 
