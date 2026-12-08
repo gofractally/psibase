@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, ChevronsRight } from "lucide-react";
-import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import {
@@ -8,35 +7,29 @@ import {
     formatNumber,
     formatTime,
     formatUtc,
-    hexByteLength,
+    pct,
 } from "@/lib/format";
 import { fetchBlock } from "@/lib/queries";
 import { GENESIS_BLOCK } from "@/lib/types";
-import { countActions, flattenTransactions } from "@/store/live-chain";
+import { hasEventRoot } from "@/store/live-chain";
 import { useHead } from "@/store/use-live-chain";
 
 import { AccountLink } from "@/components/account-link";
 import { DocLabel } from "@/components/doc-link";
 import { Hash } from "@/components/hash";
-import { JsonView } from "@/components/json-view";
 import { KeyValue, PageHeader, Panel } from "@/components/page-header";
-import { PrivateMarker } from "@/components/private-marker";
 import { TimeAgo } from "@/components/time-ago";
-import { TransactionsTable } from "@/components/transactions-table";
+import { MerkleEventsNotice } from "@/components/merkle-events-notice";
 import { DOC_PATHS, consensusDocPath } from "@/lib/docs";
 
 import { Badge } from "@shared/shadcn/ui/badge";
 import { Button } from "@shared/shadcn/ui/button";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
-import { Switch } from "@shared/shadcn/ui/switch";
-
-const TRANSACTIONS_UNAVAILABLE = "This block's transactions can't be displayed.";
 
 export const BlockDetailPage = () => {
     const { blockNum: raw } = useParams();
     const blockNum = Number(raw);
     const head = useHead();
-    const [showSystem, setShowSystem] = useState(false);
 
     const valid = Number.isInteger(blockNum) && blockNum >= 0;
     const future = valid && head !== null && blockNum > head.blockNum;
@@ -124,23 +117,7 @@ export const BlockDetailPage = () => {
         );
     }
 
-    const txsUnavailable = block.transactions === null;
-    const txs = flattenTransactions(block);
-    const userTxs = txs.filter((t) => !t.isSystem);
-    const shown = showSystem ? txs : userTxs;
-    const visibleTxs = txs.filter((t) => t.transaction !== null);
-    const privateCount = txs.length - visibleTxs.length;
-    const actionCount = countActions(block);
-    const payloadBytes = visibleTxs.reduce(
-        (a, t) =>
-            a +
-            (t.transaction?.actions ?? []).reduce(
-                (b, act) => b + hexByteLength(act.rawData),
-                0,
-            ),
-        0,
-    );
-    const received = [...block.actionsReceived].sort((a, b) => b.count - a.count);
+    const events = hasEventRoot(block.header);
     const isHead = head?.blockNum === block.header.blockNum;
     const lag = block.header.blockNum - block.header.commitNum;
     const nc = block.header.newConsensus;
@@ -196,47 +173,16 @@ export const BlockDetailPage = () => {
                             <span className="text-muted-foreground text-xs">None (genesis block)</span>
                         )}
                     </KeyValue>
-                    <KeyValue label="Transactions">
-                        {txsUnavailable ? (
-                            <span className="text-muted-foreground text-xs">{TRANSACTIONS_UNAVAILABLE}</span>
-                        ) : (
-                            <span className="tabular-nums">
-                                {userTxs.length} user
-                                <span className="text-muted-foreground">
-                                    {" "}· {txs.length - userTxs.length} system · {actionCount} actions ·{" "}
-                                    {visibleTxs.length} visible to you
-                                </span>
+                    <KeyValue label="Size">
+                        <span className="tabular-nums">
+                            {formatBytes(block.size)}
+                            <span className="text-muted-foreground text-xs">
+                                {" "}as this node stores it · header{" "}
+                                {formatBytes(block.headerSize)} (
+                                {pct(block.headerSize, block.size)}) · the rest{" "}
+                                {formatBytes(block.size - block.headerSize)}
                             </span>
-                        )}
-                    </KeyValue>
-                    <KeyValue label="Actions received">
-                        <span className="flex flex-wrap gap-x-3 gap-y-1">
-                            {received.map((r) => (
-                                <span key={r.service} className="inline-flex items-center gap-1">
-                                    <AccountLink name={r.service} />
-                                    <span className="text-muted-foreground font-mono text-[10px]">
-                                        ×{r.count}
-                                    </span>
-                                </span>
-                            ))}
                         </span>
-                    </KeyValue>
-                    <KeyValue label="Action payload">
-                        {txsUnavailable ? (
-                            <span className="text-muted-foreground">—</span>
-                        ) : visibleTxs.length === 0 ? (
-                            <PrivateMarker />
-                        ) : (
-                            <span className="tabular-nums">
-                                {formatBytes(payloadBytes)}
-                                {privateCount > 0 && (
-                                    <span className="text-muted-foreground text-xs">
-                                        {" "}· excludes {privateCount} private{" "}
-                                        {privateCount === 1 ? "transaction" : "transactions"}
-                                    </span>
-                                )}
-                            </span>
-                        )}
                     </KeyValue>
                     <KeyValue
                         label={
@@ -251,7 +197,7 @@ export const BlockDetailPage = () => {
                     </KeyValue>
                 </Panel>
 
-                <Panel title="Merkle roots & state">
+                <Panel title="Roots and state">
                     <KeyValue label="Transaction root" className="sm:grid-cols-1">
                         <Hash value={block.header.trxMerkleRoot ?? ""} full />
                     </KeyValue>
@@ -267,7 +213,7 @@ export const BlockDetailPage = () => {
             {nc && (
                 <Panel
                     title="Consensus change"
-                    description="This block schedules a new consensus configuration"
+                    description="This block announces a new set of producers or a new mode. It takes effect once this block can no longer be undone."
                 >
                     <KeyValue
                         label={
@@ -308,41 +254,26 @@ export const BlockDetailPage = () => {
                 </Panel>
             )}
 
-            {txsUnavailable ? (
-                <Panel title="Transactions">
-                    <p className="text-muted-foreground p-6 text-center text-sm">
-                        {TRANSACTIONS_UNAVAILABLE}
-                    </p>
-                </Panel>
-            ) : (
-                <Panel
-                    title={`Transactions (${shown.length})`}
-                    description={
-                        shown.some((t) => t.transaction === null)
-                            ? "Contents are shown only for transactions you're a party to"
-                            : undefined
-                    }
-                    actions={
-                        <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
-                            <Switch checked={showSystem} onCheckedChange={setShowSystem} className="scale-90" />
-                            Show system
-                        </label>
-                    }
-                >
-                    <TransactionsTable
-                        transactions={shown}
-                        showBlock={false}
-                        animateNew={false}
-                        emptyMessage={
-                            showSystem
-                                ? "This block carries no transactions"
-                                : "This block carries only the system block-start transaction"
-                        }
-                    />
-                </Panel>
-            )}
+            <Panel
+                title="Merkle events"
+                description="Messages this chain commits to so that they can be proved to another chain"
+            >
+                <KeyValue label="Event root">
+                    {events ? (
+                        <Hash value={block.header.eventMerkleRoot ?? ""} full />
+                    ) : (
+                        <span className="text-muted-foreground text-xs">
+                            None: no merkle event was emitted in this block
+                        </span>
+                    )}
+                </KeyValue>
+                {events && <MerkleEventsNotice className="border-t p-4" />}
+            </Panel>
 
-            <JsonView value={block} title="Raw block JSON" />
+            <p className="text-muted-foreground text-[11px]">
+                Explorer shows a block's header and its size. It does not show
+                the transactions inside a block.
+            </p>
         </div>
     );
 };

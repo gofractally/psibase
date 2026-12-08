@@ -3,35 +3,6 @@ export interface Claim {
     rawData: string;
 }
 
-export interface Action {
-    sender: string;
-    service: string;
-    method: string;
-    /** Hex-encoded PSSZ arguments. */
-    rawData?: string;
-    /** Schema-decoded arguments when a service schema is available. */
-    data?: unknown;
-}
-
-export interface Transaction {
-    actions: Action[];
-}
-
-export interface TransactionRecord {
-    id: string;
-    /** Number of top-level actions. Public, even when `transaction` is redacted. */
-    numActions: number;
-    /** `null` when the viewer is not a party to the transaction. */
-    transaction: Transaction | null;
-    proofs?: string[] | null;
-}
-
-/** Top-level actions received by a service within one block. */
-export interface ServiceActionCount {
-    service: string;
-    count: number;
-}
-
 export interface Producer {
     name: string;
     auth?: Claim;
@@ -76,12 +47,14 @@ export interface BlockHeader {
     newConsensus?: Consensus | null;
 }
 
+/** A block as Explorer shows it: its header and how large it is. Nothing of its body. */
 export interface BlockRecord {
     id: string;
     header: BlockHeader;
-    /** `null` when the block's transactions couldn't be queried, e.g. because they're too large. */
-    transactions: TransactionRecord[] | null;
-    actionsReceived: ServiceActionCount[];
+    /** Bytes of the block as the node stores it. */
+    size: number;
+    /** How many of those bytes are the header. */
+    headerSize: number;
 }
 
 export interface PageInfo {
@@ -96,27 +69,74 @@ export interface Connection<T> {
     pageInfo: PageInfo;
 }
 
-export interface TransactionLocation {
-    blockNum: number;
-    blockId: string;
-    blockTime: string;
-    producer: string;
-    index: number;
-    transaction: TransactionRecord;
+/** The blocks a query that walks back through headers looked at. */
+export interface ScannedRange {
+    first: number;
+    last: number;
+    /** The block log has blocks before `first`. */
+    hasOlder: boolean;
 }
 
-/** A transaction flattened together with the block context it lives in. */
-export interface TransactionWithContext {
-    id: string;
+export type ConsensusChangeKind = "announced" | "activated" | "term";
+
+export interface ConsensusChange {
     blockNum: number;
-    blockId: string;
-    blockTime: string;
+    id: string;
+    time: string;
     producer: string;
-    index: number;
-    numActions: number;
-    /** `null` when the viewer is not a party to the transaction. */
-    transaction: Transaction | null;
-    isSystem: boolean;
+    term: number;
+    commitNum: number;
+    kind: ConsensusChangeKind;
+    previousTerm: number | null;
+    consensusState: string;
+    newConsensus: Consensus | null;
+}
+
+export interface ConsensusChanges {
+    /** Newest first. */
+    changes: ConsensusChange[];
+    scanned: ScannedRange;
+}
+
+export interface TimeGap {
+    blockNum: number;
+    time: string;
+    producer: string;
+    previousTime: string;
+    previousProducer: string;
+    gapMs: number;
+    missedBlocks: number;
+}
+
+export interface TimeGaps {
+    /** Newest first; the longest ones if there were too many to list. */
+    gaps: TimeGap[];
+    total: number;
+    usualIntervalMs: number;
+    longestMs: number;
+    scanned: ScannedRange;
+}
+
+export interface EventRootBlock {
+    blockNum: number;
+    id: string;
+    time: string;
+    producer: string;
+    eventMerkleRoot: string;
+}
+
+export interface EventRootBlocks {
+    /** Newest first. */
+    blocks: EventRootBlock[];
+    scanned: ScannedRange;
+}
+
+/** A block this page saw at a height where it later saw another block. */
+export interface ForkObservation {
+    blockNum: number;
+    seenAt: number;
+    abandoned: { id: string; producer: string; time: string }[];
+    adopted: { id: string; producer: string; time: string };
 }
 
 /** psibase numbers the genesis block 2; there is no block 1. */

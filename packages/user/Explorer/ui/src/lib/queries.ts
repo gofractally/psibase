@@ -2,9 +2,11 @@ import type {
     BlockHeader,
     BlockRecord,
     Connection,
+    ConsensusChanges,
     ConsensusData,
+    EventRootBlocks,
     Producer,
-    TransactionLocation,
+    TimeGaps,
 } from "./types";
 
 import { getJson } from "@psibase/common-lib";
@@ -22,9 +24,9 @@ const parseOptional = <T>(json: string | undefined): T | null =>
 // ---------------------------------------------------------------------------
 // Explorer service (block log)
 //
-// Block and transaction lookups go through the explorer plugin, which sends the
-// logged-in user's credentials (the service redacts transactions the viewer is
-// not a party to) and decodes action payloads into `data`.
+// The explorer service answers from block headers only: a block's number, id,
+// time, producer, roots and size. It has no query for a transaction, an
+// action or a count of either, for anybody.
 // ---------------------------------------------------------------------------
 
 export type BlockRangeArgs = BlockRange;
@@ -36,20 +38,12 @@ export const fetchBlocks = async (
         await callPluginFunction(explorer.blockLog.getBlocks, [args]),
     ) as Connection<BlockRecord>;
 
-/** Full block including decoded action payloads, merkle roots, and consensus changes. */
+/** One block: its whole header (roots, an announced consensus) and its size. */
 export const fetchBlock = async (
     blockNum: number,
 ): Promise<BlockRecord | null> =>
     parseOptional<BlockRecord>(
         await callPluginFunction(explorer.blockLog.getBlock, [blockNum]),
-    );
-
-/** Block without action payloads. */
-export const fetchBlockSummary = async (
-    blockNum: number,
-): Promise<BlockRecord | null> =>
-    parseOptional<BlockRecord>(
-        await callPluginFunction(explorer.blockLog.getBlockSummary, [blockNum]),
     );
 
 export const fetchBlockHeader = async (
@@ -61,16 +55,36 @@ export const fetchBlockHeader = async (
 export const fetchHead = async (): Promise<BlockHeader | null> =>
     (await callPluginFunction(explorer.blockLog.getHead, [])) ?? null;
 
-export const findTransaction = async (
-    id: string,
-    maxBlocks?: number,
-): Promise<TransactionLocation | null> =>
-    parseOptional<TransactionLocation>(
-        await callPluginFunction(explorer.blockLog.findTransaction, [
-            id,
-            maxBlocks,
+/** How many blocks one look back through the headers covers. */
+export const SCAN_BLOCKS = 5000;
+
+export const fetchConsensusChanges = async (
+    before?: number,
+): Promise<ConsensusChanges> =>
+    JSON.parse(
+        await callPluginFunction(explorer.blockLog.getConsensusChanges, [
+            before,
+            SCAN_BLOCKS,
         ]),
-    );
+    ) as ConsensusChanges;
+
+export const fetchTimeGaps = async (before?: number): Promise<TimeGaps> =>
+    JSON.parse(
+        await callPluginFunction(explorer.blockLog.getTimeGaps, [
+            before,
+            SCAN_BLOCKS,
+        ]),
+    ) as TimeGaps;
+
+export const fetchMerkleEventBlocks = async (
+    before?: number,
+): Promise<EventRootBlocks> =>
+    JSON.parse(
+        await callPluginFunction(explorer.blockLog.getMerkleEventBlocks, [
+            before,
+            SCAN_BLOCKS,
+        ]),
+    ) as EventRootBlocks;
 
 // ---------------------------------------------------------------------------
 // Producers

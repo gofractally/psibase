@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
     ArrowRight,
     Box,
-    FileCode2,
     KeyRound,
     Loader2,
     Search,
@@ -29,7 +28,7 @@ import { Dialog, DialogContent, DialogTitle } from "@shared/shadcn/ui/dialog";
 
 const KIND_HINT: Record<string, string> = {
     "block-number": "Go to block",
-    hash: "Look up block or transaction",
+    hash: "Look up block",
     "public-key": "Find accounts with public key",
     account: "Open account",
     text: "Search",
@@ -69,7 +68,6 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
     });
 
     const producers = useLiveChain((s) => s.stats.producers);
-    const recentTxs = useLiveChain((s) => s.recentTransactions);
     const recentBlocks = useLiveChain((s) => s.blocks);
 
     const term = value.trim();
@@ -106,13 +104,6 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
                 : producers.slice(0, 4),
         [producers, lower],
     );
-
-    const txMatches = useMemo(() => {
-        if (lower.length < 3 || kind === "account") return [];
-        return recentTxs
-            .filter((t) => t.id.toLowerCase().startsWith(lower))
-            .slice(0, 5);
-    }, [recentTxs, lower, kind]);
 
     const blockMatches = useMemo(() => {
         if (kind !== "block-number" || !term) return [];
@@ -164,7 +155,7 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
                 <span className="min-w-0 flex-1 truncate text-left">
                     <span className="sm:hidden">Search…</span>
                     <span className="hidden sm:inline">
-                        Search blocks, transactions, accounts…
+                        Search blocks, accounts…
                     </span>
                 </span>
                 <kbd className="bg-muted text-muted-foreground hidden rounded border px-1.5 py-0.5 font-mono text-[10px] sm:inline md:hidden lg:inline">
@@ -185,7 +176,7 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
                         <CommandInput
                             value={value}
                             onValueChange={setValue}
-                            placeholder="Block number, block ID, transaction ID, account, or public key"
+                            placeholder="Block number, block ID, account, or public key"
                             className="h-12 border-0 font-mono text-sm shadow-none ring-0 focus:border-0 focus:ring-0 focus:ring-offset-0 focus-visible:ring-0"
                             onKeyDown={(e) => {
                                 if (e.key === "Enter" && !e.defaultPrevented) {
@@ -249,28 +240,7 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
                                                 #{formatNumber(b.header.blockNum)}
                                             </span>
                                             <span className="text-muted-foreground ml-auto font-mono text-xs">
-                                                {b.transactions?.length ?? "—"} tx ·{" "}
                                                 {b.header.producer}
-                                            </span>
-                                        </CommandItem>
-                                    ))}
-                                </CommandGroup>
-                            )}
-                            {txMatches.length > 0 && (
-                                <CommandGroup heading="Recent transactions">
-                                    {txMatches.map((t) => (
-                                        <CommandItem
-                                            key={t.id}
-                                            value={`tx-${t.id}`}
-                                            onSelect={() => go(`/tx/${t.id}`)}
-                                            className="flex items-center gap-3"
-                                        >
-                                            <FileCode2 className="size-4" />
-                                            <span className="font-mono text-xs">
-                                                {shortHash(t.id, 12, 10)}
-                                            </span>
-                                            <span className="text-muted-foreground ml-auto text-xs">
-                                                block {formatNumber(t.blockNum)}
                                             </span>
                                         </CommandItem>
                                     ))}
@@ -314,9 +284,8 @@ export const GlobalSearch = ({ className }: { className?: string }) => {
                             )}
                             {!term && (
                                 <CommandEmpty className="text-muted-foreground py-6 text-center text-xs">
-                                    Type a block number, a 64-hex block or
-                                    transaction ID, an account name, or a
-                                    public key.
+                                    Type a block number, a block ID, an
+                                    account name, or a public key.
                                 </CommandEmpty>
                             )}
                         </CommandList>

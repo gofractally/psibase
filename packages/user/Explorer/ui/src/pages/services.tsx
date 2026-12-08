@@ -5,10 +5,8 @@ import { useSearchParams } from "react-router-dom";
 
 import { formatNumber } from "@/lib/format";
 import { fetchInstalledPackages } from "@/lib/queries";
-import { useChainStats } from "@/store/use-live-chain";
 
 import { AccountLink } from "@/components/account-link";
-import { ServiceActivityChart } from "@/components/charts/service-activity-chart";
 import { DocLabel } from "@/components/doc-link";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader, Panel } from "@/components/page-header";
@@ -23,18 +21,12 @@ import { Skeleton } from "@shared/shadcn/ui/skeleton";
 export const ServicesPage = () => {
     const [params, setParams] = useSearchParams();
     const q = params.get("q") ?? "";
-    const stats = useChainStats();
 
     const packages = useQuery({
         queryKey: ["packages", "installed"],
         queryFn: fetchInstalledPackages,
         staleTime: 5 * 60_000,
     });
-
-    const activity = useMemo(
-        () => new Map(stats.serviceActivity.map((s) => [s.service, s.count])),
-        [stats.serviceActivity],
-    );
 
     const rows = useMemo(() => {
         const list = packages.data ?? [];
@@ -48,12 +40,8 @@ export const ServicesPage = () => {
                     p.accounts.some((a) => a.includes(lower)) ||
                     p.owner.includes(lower),
             )
-            .map((p) => ({
-                ...p,
-                activity: p.accounts.reduce((n, a) => n + (activity.get(a) ?? 0), 0),
-            }))
-            .sort((a, b) => b.activity - a.activity || a.name.localeCompare(b.name));
-    }, [packages.data, q, activity]);
+            .sort((a, b) => a.name.localeCompare(b.name));
+    }, [packages.data, q]);
 
     const totalServices = new Set((packages.data ?? []).flatMap((p) => p.services)).size;
     const totalAccounts = new Set((packages.data ?? []).flatMap((p) => p.accounts)).size;
@@ -63,7 +51,7 @@ export const ServicesPage = () => {
         <div className="flex flex-col gap-4">
             <PageHeader
                 title="Services & packages"
-                description="Everything installed on the network, ranked by live activity"
+                description="Everything installed on the network"
                 actions={
                     <Input
                         value={q}
@@ -74,7 +62,7 @@ export const ServicesPage = () => {
                 }
             />
 
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3">
                 <StatCard
                     label={
                         <DocLabel path={DOC_PATHS.packages} topic="app packages">
@@ -96,28 +84,11 @@ export const ServicesPage = () => {
                     value={packages.data ? formatNumber(totalServices) : "—"}
                     sub={`${formatNumber(totalAccounts)} accounts total`}
                 />
-                <StatCard
-                    label="Active services"
-                    accent="var(--chart-1)"
-                    value={formatNumber(stats.serviceActivity.length)}
-                    sub="received actions in window"
-                />
-                <StatCard
-                    label="Actions"
-                    accent="var(--chart-5)"
-                    value={formatNumber(stats.throughput.all.actionCount)}
-                    sub={`across ${formatNumber(stats.windowBlocks)} blocks`}
-                />
             </div>
 
-            <div className="grid gap-4 xl:grid-cols-3">
-                <Panel title="Activity by service" bodyClassName="p-4">
-                    <ServiceActivityChart data={stats.serviceActivity} height={180} />
-                </Panel>
-
+            <div className="grid gap-4">
                 <Panel
                     title={`Installed packages (${rows.length})`}
-                    className="xl:col-span-2"
                 >
                     {packages.isPending ? (
                         <div className="flex flex-col gap-2 p-4">
@@ -140,7 +111,6 @@ export const ServicesPage = () => {
                                         <th className="h-8 px-3 font-medium">Package</th>
                                         <th className="h-8 px-3 font-medium">Accounts</th>
                                         <th className="h-8 px-3 font-medium">Owner</th>
-                                        <th className="h-8 px-3 text-right font-medium">Activity</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -173,13 +143,6 @@ export const ServicesPage = () => {
                                             </td>
                                             <td className="px-3 py-2">
                                                 <AccountLink name={p.owner} dot={false} />
-                                            </td>
-                                            <td className="px-3 py-2 text-right font-mono tabular-nums">
-                                                {p.activity ? (
-                                                    <span className="text-foreground">{formatNumber(p.activity)}</span>
-                                                ) : (
-                                                    <span className="text-muted-foreground/50">0</span>
-                                                )}
                                             </td>
                                         </tr>
                                     ))}

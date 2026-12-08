@@ -3,7 +3,6 @@ mod bindings;
 use bindings::*;
 
 mod block_log;
-mod decode;
 mod errors;
 
 use accounts::query::types::Account;
@@ -36,10 +35,7 @@ impl TrustConfig for ExplorerPlugin {
         Capabilities {
             low: &[],
             medium: &[],
-            high: &[
-                "Reading your transactions in the block log",
-                "Querying the explorer service with your credentials",
-            ],
+            high: &["Querying the explorer service with your credentials"],
         }
     }
 }
@@ -55,11 +51,6 @@ impl BlockLog for ExplorerPlugin {
         block_log::get_block(block_num)
     }
 
-    fn get_block_summary(block_num: u32) -> Result<Option<String>, Error> {
-        assert_caller_self();
-        block_log::get_block_summary(block_num)
-    }
-
     fn get_block_header(block_num: u32) -> Result<Option<BlockHeader>, Error> {
         assert_caller_self();
         block_log::get_block_header(block_num)
@@ -70,9 +61,25 @@ impl BlockLog for ExplorerPlugin {
         block_log::get_head()
     }
 
-    fn find_transaction(id: String, max_blocks: Option<u32>) -> Result<Option<String>, Error> {
+    fn get_consensus_changes(
+        before: Option<u32>,
+        max_blocks: Option<u32>,
+    ) -> Result<String, Error> {
         assert_caller_self();
-        block_log::find_transaction(id, max_blocks)
+        block_log::get_consensus_changes(before, max_blocks)
+    }
+
+    fn get_time_gaps(before: Option<u32>, max_blocks: Option<u32>) -> Result<String, Error> {
+        assert_caller_self();
+        block_log::get_time_gaps(before, max_blocks)
+    }
+
+    fn get_merkle_event_blocks(
+        before: Option<u32>,
+        max_blocks: Option<u32>,
+    ) -> Result<String, Error> {
+        assert_caller_self();
+        block_log::get_merkle_event_blocks(before, max_blocks)
     }
 }
 
