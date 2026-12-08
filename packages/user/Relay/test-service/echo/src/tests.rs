@@ -716,6 +716,69 @@ fn an_inbox_limit_is_set_by_its_service_for_itself(_chain: psibase::Chain) -> Re
     Ok(())
 }
 
+/// WHAT A DELIVERY COSTS, printed (it asserts only that the deliveries
+/// are accepted): the time of the `deliver` action for one message, and
+/// what the transaction stored, for the first message of a delivered-row
+/// and for the ones after it. A delivery reads and rewrites the row of
+/// `relay::DELIVERED_ROW` bits its number falls in; the first one in a
+/// row creates it.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn the_cost_of_a_delivery(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (mut a, b) = two_chains();
+    let channel = register(&b, &a, ALICE)?;
+    let count = 48u64;
+    a.chain.set_auto_block_start(false);
+    a.chain.start_block();
+    for seq in 0..count {
+        // Each to a service of its own, so that every delivery writes the
+        // same rows: an inbox row and a count row, both new.
+        let to = AccountNumber::from_exact(&format!("to{seq}")).unwrap();
+        send_to(&a, &b.id, to, &[7u8; 64]);
+    }
+    a.chain.start_block();
+    a.chain.set_auto_block_start(true);
+    a.produce_to(a.checkpoint_after(a.head()));
+    let proven = a.messages(&b.id, 0..count).pop().unwrap();
+    assert_eq!(proven.messages.len() as u64, count);
+    let (held, _) = b.channel_state(&channel);
+    let (claim, proof) = a.checkpoint(proven.checkpoint, &held);
+    b.post(&[(RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof))], vec![relay::Wrapper::pack_from(ALICE).checkpoint(channel)]).ok()?;
+
+    let events = [(RelayClaim::Events(proven.claim.clone()), RelayProof::Events(proven.proof.clone()))];
+    let mut times = Vec::new();
+    let mut stored = Vec::new();
+    for message in &proven.messages {
+        let trace = b.post(&events, vec![relay::Wrapper::pack_from(ALICE).deliver(channel, proven.checkpoint, vec![message.clone()])]);
+        assert_eq!(outcomes(&trace), vec![NOW]);
+        fn deliver_in(action: &ActionTrace) -> Option<&ActionTrace> {
+            if action.action.service == relay::SERVICE && action.action.method == MethodNumber::from("deliver") {
+                return Some(action);
+            }
+            action.inner_traces.iter().find_map(|inner| match &inner.inner {
+                InnerTraceEnum::ActionTrace(inner) => deliver_in(inner),
+                _ => None,
+            })
+        }
+        let action = trace.action_traces.iter().find_map(deliver_in).expect("the deliver action");
+        times.push(action.total_time.ticks() as f64 / 1000.0);
+        stored.push(trace.storage_settled().map(|settled| (settled.user.objectiveAdded, settled.user.objectiveRemoved)));
+        trace.ok()?;
+    }
+    let first = times[0];
+    let mut later = times[1..].to_vec();
+    later.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "A DELIVERY, row of {} bits ({} bytes): deliver action, microseconds: the first in a row {first:.1}; later ones least {:.1} middle {:.1}. Stored (added, removed) by the first {:?}, by a later one {:?}",
+        relay::DELIVERED_ROW,
+        relay::DELIVERED_ROW / 8,
+        later[0],
+        later[later.len() / 2],
+        stored[0],
+        stored[1],
+    );
+    Ok(())
+}
+
 /// A REGISTRATION IS A PROOF, not an assertion: without the claim that
 /// the producers descend from the chain id it is refused; so is another
 /// chain's line of descent under this chain's id, and a first block that

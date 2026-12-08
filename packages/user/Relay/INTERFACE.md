@@ -373,6 +373,25 @@ channel of the chain, else its only channel. Once a message is taken,
 `relay` keeps nothing of it but that it was delivered: `message` and
 `taken` cannot say who sent it or what it held.
 
+## What a delivery costs
+
+Measured in the tester (`the_cost_of_a_delivery` in
+`test-service/echo/src/tests.rs`, which prints it): one message of 64
+bytes delivered by one `deliver`, to a service with nothing waiting. One
+run on a busy machine: the times of the two sizes differ by less than
+either varies.
+
+| Delivered-row size | Bytes stored by the first delivery in a row | By each later one | `deliver` action, microseconds (least, middle of 47) | Bytes of delivered-row kept for good, per message |
+|---|---|---|---|---|
+| 1024 bits | 926 (the row: 355) | 571 | 54.6, 73.6 | 0.35 |
+| 4096 bits (built) | 1310 (the row: 739) | 571 | 67.1, 81.4 | 0.18 |
+
+The 571 bytes are the inbox row and the count row: the same for both
+sizes, and the inbox row is removed when the message is taken. The
+delivered-row is never removed, so it is what a channel costs for good:
+4096 bits halves it, for a first delivery in each row that stores 384
+bytes more and a rewrite of 512 bytes in place of 128 on every delivery.
+
 ## Testing a service that uses relay
 
 A test cannot put a message in `relay`'s inbox without a proof. The crate
