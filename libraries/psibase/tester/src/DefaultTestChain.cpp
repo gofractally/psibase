@@ -123,6 +123,7 @@ namespace
          if (installUI || s.needsUI())
          {
             s.storeData(actions);
+            s.storeSite(actions);
          }
 
          s.postinstall(actions, service_packages);
