@@ -107,6 +107,9 @@ pub type NativeResult = std::result::Result<Vec<u8>, String>;
 /// A native handler without a request body, that cannot fail (C++
 /// `get_config_t`).
 pub type NativeGet = Box<dyn Fn(&Node) -> Vec<u8>>;
+/// A native handler of every target under a prefix: it is given what
+/// follows the prefix and answers with bytes, or with nothing (404).
+pub type NativeGetUnder = Box<dyn Fn(&Node, &[u8]) -> Option<Vec<u8>>>;
 /// PSSZ `vector<SignedTransaction>` to a trace, or the reason (C++
 /// `push_boot_t`).
 pub type PushBoot = Box<dyn Fn(&Node, Vec<u8>) -> std::result::Result<TransactionTrace, String>>;
@@ -149,6 +152,10 @@ pub struct HttpConfig {
     /// after every target of the C++, so one of these can never take the
     /// place of one of those.
     pub extra_get: Vec<(&'static str, NativeGet)>,
+    /// The same for every target that begins with a prefix, answered with
+    /// `GET` and bytes (`application/octet-stream`). Looked at after
+    /// `extra_get`.
+    pub extra_get_under: Vec<(&'static str, NativeGetUnder)>,
     /// C++ `ForkDb::onSocketP2P` (`main.cpp:2358`): a WebSocket that
     /// `x-peers` made a peer connection is given to the node's peer
     /// manager. `None`: the node takes no peers through services, and a
@@ -204,6 +211,7 @@ impl HttpConfig {
             lock_keyring: None,
             get_pkcs11_tokens: None,
             extra_get: Vec::new(),
+            extra_get_under: Vec::new(),
             socket_p2p: None,
             next_transaction: None,
             health: None,
@@ -1273,7 +1281,14 @@ impl HttpSocket {
             target => match config.extra_get.iter().find(|(name, _)| name.as_bytes() == target) {
                 Some((_, get)) if req.method == "GET" => send(builder.ok(get(node), "application/json")),
                 Some(_) => send(method_not_allowed("GET")),
-                None => send(builder.not_found(&req.target)),
+                None => match config.extra_get_under.iter().find(|(prefix, _)| target.starts_with(prefix.as_bytes())) {
+                    Some((prefix, get)) if req.method == "GET" => match get(node, &target[prefix.len()..]) {
+                        Some(bytes) => send(builder.ok(bytes, "application/octet-stream")),
+                        None => send(builder.not_found(&req.target)),
+                    },
+                    Some(_) => send(method_not_allowed("GET")),
+                    None => send(builder.not_found(&req.target)),
+                },
             },
         }
         Ok(())

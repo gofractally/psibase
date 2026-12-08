@@ -467,3 +467,62 @@ fn a_node_joins_by_applying_the_deltas_and_then_runs_blocks() {
     }
     let _ = &joined.scratch;
 }
+
+/// What the write log adds to the thread that executes: the same writes
+/// to one write session with and without it. A measurement, not a check:
+/// `cargo test --release -p psinode-native --test state_deltas -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn what_the_write_log_costs_the_executing_thread() {
+    let scratch = Scratch::new("cost");
+    let shared = SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 28), OpenMode::CreateNew).unwrap();
+    let writer = shared.create_writer();
+    const TRANSACTIONS: u32 = 2_000;
+    const WRITES: u32 = 100;
+    let run = |logged: bool| {
+        let database = Database::new(shared.clone(), shared.get_head());
+        let _block = database.start_write(writer.clone()).unwrap();
+        // (the delta thread's part: taking the records)
+        let reader = logged.then(|| {
+            let (sender, receiver) = std::sync::mpsc::channel::<Vec<u8>>();
+            database.set_write_log(sender).unwrap();
+            std::thread::spawn(move || receiver.iter().map(|segment| segment.len() as u64).sum::<u64>())
+        });
+        let mut key = [0u8; 24];
+        let value = [0x5au8; 100];
+        let started = std::time::Instant::now();
+        for t in 0..TRANSACTIONS {
+            let transaction = database.start_write(writer.clone()).unwrap();
+            for w in 0..WRITES {
+                key[..4].copy_from_slice(&(t % 500).to_be_bytes());
+                key[4..8].copy_from_slice(&w.to_be_bytes());
+                database.kv_put_raw(psibase::DbId::Service, &key, &value).unwrap();
+            }
+            transaction.commit().unwrap();
+        }
+        let time = started.elapsed();
+        drop(_block);
+        drop(database);
+        (time, reader.map(|reader| reader.join().unwrap()))
+    };
+    run(false);
+    run(true);
+    let mut sums = [std::time::Duration::ZERO; 2];
+    for _ in 0..5 {
+        sums[0] += run(false).0;
+        let (time, bytes) = run(true);
+        sums[1] += time;
+        assert_eq!(bytes, Some((TRANSACTIONS * WRITES) as u64 * (10 + 24 + 100)));
+    }
+    let writes = (5 * TRANSACTIONS * WRITES) as f64;
+    let per = |d: std::time::Duration| d.as_nanos() as f64 / writes;
+    eprintln!(
+        "{} transactions of {} writes (24-byte key, 100-byte value), 5 rounds: {:.1} ns a write without the log, {:.1} ns with it: {:+.1} ns a write, {:+.0} ns a transaction",
+        TRANSACTIONS,
+        WRITES,
+        per(sums[0]),
+        per(sums[1]),
+        per(sums[1]) - per(sums[0]),
+        (per(sums[1]) - per(sums[0])) * WRITES as f64
+    );
+}

@@ -71,6 +71,13 @@ use tokio::sync::mpsc;
 /// The Rust node's status targets.
 pub const STATUS_TARGET: &str = "/native/admin/rs/status";
 pub const STATE_CHECKSUM_TARGET: &str = "/native/admin/rs/state-checksum";
+/// State deltas for a node that joins (`delta_sync.rs`), by block number
+/// on this node's chain: `<N>` is the canonical bytes of the delta of
+/// block N; `<N>/next-header` the header of block N + 1, which names it
+/// (PSSZ, without `authCode`); `<N>/block` block N itself as the block log
+/// has it (PSSZ `Block`: for measuring a delta against its block). 404 for
+/// a block this node has no delta or no next block of.
+pub const STATE_DELTA_TARGET: &str = "/native/admin/rs/state-delta/";
 /// How many sockets the node has (the socket set, WebSockets, outgoing
 /// requests): what a test looks at to see that nothing leaks.
 pub const SOCKETS_TARGET: &str = "/native/admin/rs/sockets";
@@ -394,6 +401,7 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
             .into_bytes()
         })
     }));
+    http.extra_get_under.push((STATE_DELTA_TARGET, Box::new(|node: &HttpNode, rest: &[u8]| serve_state_delta(node, rest))));
     http.extra_get.push((SOCKETS_TARGET, {
         Box::new(move |node: &HttpNode| {
             let (sockets, websockets, clients) = node.socket_counts();
@@ -983,4 +991,35 @@ mod tests {
             assert!(record.get(name).is_some(), "{name}");
         }
     }
+}
+
+/// [`STATE_DELTA_TARGET`]: a read of the block log at the head and of a
+/// file. Nothing is made here.
+fn serve_state_delta(node: &HttpNode, rest: &[u8]) -> Option<Vec<u8>> {
+    use psinode_native::db::Database;
+    let rest = std::str::from_utf8(rest).ok()?;
+    let (number, header) = match rest.strip_suffix("/next-header") {
+        Some(number) => (number, true),
+        None => (rest, false),
+    };
+    let (number, block) = match number.strip_suffix("/block") {
+        Some(number) => (number, true),
+        None => (number, false),
+    };
+    let number: u32 = number.parse().ok()?;
+    let shared = &node.system.shared_database;
+    let database = Database::new(shared.clone(), shared.get_head());
+    let _reading = database.start_read().ok()?;
+    let block_of = |n: u32| database.kv_get::<psibase::Block, _>(psibase::DbId::BlockLog, &n).ok().flatten();
+    if block {
+        return Some(psio::to_pssz(&block_of(number)?));
+    }
+    let mut next = block_of(number.checked_add(1)?)?.header;
+    if header {
+        next.authCode = None;
+        return Some(psio::to_pssz(&next));
+    }
+    // (the id of block N is what the next header builds on)
+    let directory = psinode_native::state_deltas::directory_of(&shared.directory());
+    psinode_native::state_deltas::read_stored(&directory, &next.previous).ok().flatten()
 }
