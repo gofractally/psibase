@@ -5,6 +5,10 @@ function(add_sys_cargo_psibase_test name)
         NAME rs-test-${name}
         COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/system/${name}/service/Cargo.toml --target-dir ${SYSTEM_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
     )
+    # These tests build into one cargo target directory. Two of them run
+    # at once (ctest -j) build the same crates there, and one can read an
+    # artifact the other is replacing: so one at a time in each directory.
+    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-system-target)
 endfunction()
 
 function(add_usr_cargo_psibase_test name)
@@ -12,6 +16,8 @@ function(add_usr_cargo_psibase_test name)
         NAME rs-test-${name}
         COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/${name}/service/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
     )
+    # One at a time in the user target directory, for the reason above.
+    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-user-target)
 endfunction()
 
 function(downloadThirdParty depName depUrl)
@@ -73,6 +79,7 @@ if(DEFINED IS_WASM)
         NAME rs-test-Relay
         COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/Relay/test-service/echo/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
     )
+    set_tests_properties(rs-test-Relay PROPERTIES RESOURCE_LOCK cargo-psibase-user-target)
     # The exchange holds users' funds: its chain tests (custody against the
     # token ledger, the matcher, margin, stops, the seeded sequence that sums
     # its accounts after every action, the first review's cases) run here.
