@@ -33,6 +33,7 @@
 //! and what is not ported.
 
 pub mod action_context;
+pub mod block_compressor;
 pub mod block_context;
 pub mod block_store_stats;
 pub mod bucket_set;

@@ -57,6 +57,14 @@ def without_proofs_in_config(node):
     with open(path, 'w') as f:
         f.write('block-proofs = none\n' + rest)
 
+def block_log(node, path):
+    """The blocks of a stopped node's block log (hashed, as their PSSZ), and what its rows are"""
+    result = subprocess.run([node.executable, node.dir, '--dump-state', path, '--dump-dbs', '3'],
+                            check=True, timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    m = re.search(r'block-log rows=(\d+) compressed=(\d+) row-bytes=(\d+) block-bytes=(\d+)', result.stderr)
+    with open(path, 'rb') as f:
+        return (hashlib.sha256(f.read()).hexdigest(), tuple(int(x) for x in m.groups()))
+
 class TestBlockProofs(unittest.TestCase):
     @testutil.psinode_test
     def test_follower_without_proofs(self, cluster):
@@ -133,6 +141,69 @@ class TestBlockProofs(unittest.TestCase):
         bsum = dump(bare, os.path.join(cluster.dir, 'bare.state'))
         print('STATE full %s without proofs %s' % (fsum, bsum))
         self.assertEqual(fsum, bsum)
+
+    @testutil.psinode_test
+    def test_block_log_is_compressed_behind_the_block_thread(self, cluster):
+        # Two nodes on one chain: one compresses the rows of its block log
+        # (the default), one was told not to. Same blocks, same state.
+        a = cluster.make_node('a')
+        plain = cluster.make_node(extra_args=['--block-log-compression', 'off'])
+        boot(a, ['Minimal', 'Explorer', 'AuthSig'])
+        plain.connect(a)
+        accounts = Accounts(a)
+        auth = AuthSig(a)
+        key = PrivateKey()
+        accounts.new_account('aaaaaaa123', 'auth-any')
+        time.sleep(2)
+        auth.set_key('aaaaaaa123', key)
+        def push(first, count):
+            for i in range(first, first + count):
+                a.push_action('aaaaaaa123', 'accounts', 'newAccount',
+                              {'name': 'signed%s%s' % ('abcdefghij'[i // 10], 'abcdefghij'[i % 10]), 'authService': 'auth-any', 'mode': Accounts.REQUIRE_NEW},
+                              keys=[key])
+        push(0, 30)
+        def same_head():
+            deadline = time.monotonic() + 30
+            while tapos_head(a) != tapos_head(plain):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.5)
+        time.sleep(3)
+        same_head()
+
+        # The node without compression stops, and starts again with it:
+        # the rows it left as they were written are looked at again.
+        plain.shutdown()
+        (rows, compressed, row_bytes, block_bytes) = block_log(plain, os.path.join(cluster.dir, 'plain.log'))[1]
+        print('BLOCK-LOG-ROWS off: %d rows, %d compressed, %d bytes of rows for %d bytes of blocks' % (rows, compressed, row_bytes, block_bytes))
+        self.assertEqual(compressed, 0)
+        self.assertGreater(row_bytes, block_bytes * 0.99)
+        plain.extra_args = []
+        plain.start()
+        plain.connect(a)
+        push(30, 10)
+        time.sleep(3)
+        same_head()
+        a.shutdown()
+        time.sleep(1)
+        plain.shutdown()
+
+        (ablocks, (rows, compressed, row_bytes, block_bytes)) = block_log(a, os.path.join(cluster.dir, 'a.log'))
+        print('BLOCK-LOG-ROWS on: %d rows, %d compressed, %d bytes of rows for %d bytes of blocks' % (rows, compressed, row_bytes, block_bytes))
+        # Every row but the last few (and the blocks that hold nothing to compress)
+        self.assertLess(row_bytes, block_bytes * 0.7)
+        (pblocks, (prows, pcompressed, prow_bytes, pblock_bytes)) = block_log(plain, os.path.join(cluster.dir, 'plain2.log'))
+        print('BLOCK-LOG-ROWS off, then on: %d rows, %d compressed, %d bytes of rows for %d bytes of blocks' % (prows, pcompressed, prow_bytes, pblock_bytes))
+        self.assertGreater(pcompressed, 0)
+        # The same blocks, whatever form their rows have, and the same state
+        self.assertEqual(ablocks, pblocks)
+        self.assertEqual((rows, block_bytes), (prows, pblock_bytes))
+        self.assertEqual(dump(a, os.path.join(cluster.dir, 'a.state')), dump(plain, os.path.join(cluster.dir, 'plain.state')))
+        for (name, node) in [('on', a), ('off, then on', plain)]:
+            with node.log() as f:
+                for line in f:
+                    m = re.search(r'Block log: (.*)$', line)
+                    if m:
+                        print('BLOCK-LOG %s: %s' % (name, m.group(1)))
 
     @testutil.psinode_test
     def test_producer_without_proofs_is_refused(self, cluster):

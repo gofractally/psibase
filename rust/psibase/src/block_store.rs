@@ -205,6 +205,24 @@ impl<'a> Reader<'a> {
             _ => Err(StoredBlockError("a part of an unknown kind")),
         }
     }
+    /// A part as it is in the row: its kind and its bytes as they are
+    /// there (of a deflated part, the stream), with the length it has
+    /// when inflated. Nothing is inflated.
+    fn raw_part(&mut self) -> Result<(u8, usize, &'a [u8]), StoredBlockError> {
+        match self.take(1, "it ends before a part")?[0] {
+            PART_ABSENT => Ok((PART_ABSENT, 0, &[])),
+            PART_PLAIN => {
+                let n = self.le32("it ends in a part's length")?;
+                Ok((PART_PLAIN, n, self.take(n, "it ends in a part")?))
+            }
+            PART_DEFLATE => {
+                let n = self.le32("it ends in a part's length")?;
+                let m = self.le32("it ends in a part's length")?;
+                Ok((PART_DEFLATE, n, self.take(m, "it ends in a part")?))
+            }
+            _ => Err(StoredBlockError("a part of an unknown kind")),
+        }
+    }
     fn header(&mut self) -> Result<&'a [u8], StoredBlockError> {
         match self.take(1, "it is empty")?[0] {
             STORED_BLOCK_FORM => {}
@@ -224,6 +242,53 @@ pub fn stored_header_bytes(row: &[u8]) -> Result<&[u8], StoredBlockError> {
 /// The header of a stored block. Nothing is decompressed.
 pub fn stored_header(row: &[u8]) -> Result<BlockHeader, StoredBlockError> {
     psio::from_pssz(stored_header_bytes(row)?).map_err(|_| StoredBlockError("its header is not a header"))
+}
+
+/// The kinds of the three parts of a row (transactions, subjective data,
+/// proofs) and the length each has when inflated. Nothing is inflated,
+/// and the parts are not looked into.
+pub fn stored_parts(row: &[u8]) -> Result<[(u8, usize); 3], StoredBlockError> {
+    let mut reader = Reader(row);
+    reader.header()?;
+    reader.take(32, "it ends in proofHash")?;
+    let mut parts = [(PART_ABSENT, 0); 3];
+    for part in &mut parts {
+        let (kind, n, _) = reader.raw_part()?;
+        *part = (kind, n);
+    }
+    if !reader.0.is_empty() {
+        return Err(StoredBlockError("it has bytes after its last part"));
+    }
+    Ok(parts)
+}
+
+/// The same block's row with its transactions and its subjective data
+/// compressed as [`to_stored`] would have them, made from a row (one whose
+/// parts are as they are: what a node writes first, when it has no time).
+/// `None`: nothing of it gets shorter, and the row is best left. A part
+/// that is deflated already is kept as it is; the proofs are.
+pub fn compress_stored(row: &[u8]) -> Result<Option<Vec<u8>>, StoredBlockError> {
+    let mut reader = Reader(row);
+    reader.header()?;
+    reader.take(32, "it ends in proofHash")?;
+    let head = row.len() - reader.0.len();
+    let mut out = Vec::with_capacity(row.len() / 4 + head);
+    out.extend_from_slice(&row[..head]);
+    for _ in 0..2 {
+        let before = reader.0;
+        match reader.raw_part()? {
+            (PART_PLAIN, _, bytes) => put_part_as_this_node_does(&mut out, bytes),
+            _ => out.extend_from_slice(&before[..before.len() - reader.0.len()]),
+        }
+    }
+    // The proofs, and nothing after them.
+    let before = reader.0;
+    reader.raw_part()?;
+    if !reader.0.is_empty() {
+        return Err(StoredBlockError("it has bytes after its last part"));
+    }
+    out.extend_from_slice(before);
+    Ok((out.len() < row.len()).then_some(out))
 }
 
 /// The block of a row of the block log. The row is all of one stored
@@ -376,6 +441,33 @@ mod tests {
             assert!(row.len() < n / 4, "{n}");
             assert_eq!(from_stored(&row).unwrap(), long, "{n}");
         }
+    }
+
+    #[test]
+    fn a_row_written_as_it_is_is_compressed_afterwards_to_the_row_written_at_once() {
+        for block in [
+            block((0..40).map(|i| transaction(vec![i; 100])).collect()),
+            block((0..40).map(|i| transaction(vec![i; 100])).collect()).without_proofs(),
+        ] {
+            let plain = to_stored_with(&block, None);
+            assert_eq!(stored_parts(&plain).unwrap().map(|p| p.0)[..2], [PART_PLAIN; 2]);
+            let compressed = compress_stored(&plain).unwrap().expect("it shrinks");
+            assert_eq!(compressed, to_stored(&block));
+            assert_eq!(from_stored(&compressed).unwrap(), block);
+            assert_eq!(stored_parts(&compressed).unwrap().map(|p| p.0)[..2], [PART_DEFLATE; 2]);
+            assert_eq!(stored_parts(&compressed).unwrap().map(|p| p.1), stored_parts(&plain).unwrap().map(|p| p.1));
+            // Again: nothing more to gain.
+            assert_eq!(compress_stored(&compressed).unwrap(), None);
+        }
+        // Nothing shrinks: the row is left.
+        let noisy = to_stored_with(&block(vec![transaction(noise(3, 5000))]), None);
+        assert_eq!(compress_stored(&noisy).unwrap(), None);
+        let empty = to_stored_with(&block(Vec::new()), None);
+        assert_eq!(compress_stored(&empty).unwrap(), None);
+        // Not a row: refused as by the reader.
+        assert!(compress_stored(&noisy[..noisy.len() - 1]).is_err());
+        assert!(stored_parts(&noisy[..noisy.len() - 1]).is_err());
+        assert!(compress_stored(&[]).is_err());
     }
 
     #[test]

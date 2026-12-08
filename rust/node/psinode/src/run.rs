@@ -687,10 +687,8 @@ async fn event_loop(
         if node.keeps_proofs() { "" } else { " (without proofs)" });
     // What putting blocks in the block log cost (their stored form is
     // made on this thread).
-    let (stored, took, longest) = psinode_native::block_store_stats::totals();
-    if stored != 0 {
-        log::info!(target: "block", "Block log: {} blocks stored in {} us ({:.1} us a block, the longest {} us)",
-            stored, took.as_micros(), took.as_secs_f64() * 1e6 / stored as f64, longest.as_micros());
+    if let Some(summary) = psinode_native::block_store_stats::summary() {
+        log::info!(target: "block", "{summary}");
     }
     if let Some(service_peers) = &mut service_peers {
         service_peers.disconnect_all(node, false);
@@ -1066,6 +1064,17 @@ fn run_node(
             .load(&shared, chain.writer())
             .and_then(|()| usage.publish_settings(&shared, chain.writer()))
             .map_err(|e| format!("usage metering: {e}"))?;
+    }
+    // The rows of the block log are compressed behind the block thread;
+    // the last of them that a stop left as they were written are looked
+    // at again.
+    if !settings.block_log_plain {
+        let compressor = psinode_native::block_compressor::BlockCompressor::start().map_err(|e| e.to_string())?;
+        let database = psinode_native::db::Database::new(shared.clone(), chain.get_head_revision());
+        let session = database.start_read().map_err(|e| e.to_string())?;
+        compressor.requeue(&database, chain.get_head().blockNum).map_err(|e| e.to_string())?;
+        drop(session);
+        *chain.system_context().block_compressor.borrow_mut() = Some(compressor);
     }
     // T23: the producer's name and keys before `load_producers`
     // (`main.cpp:1949-1959`).

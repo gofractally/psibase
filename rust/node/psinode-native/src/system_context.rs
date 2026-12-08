@@ -66,6 +66,10 @@ pub struct SystemContext {
     /// C++ `eventIndexer`: what builds the history index of a block
     /// (`event_indexer.rs`). The node and `psitest` set it.
     pub event_indexer: RefCell<Option<Rc<EventIndexer>>>,
+    /// Rust only: the worker that compresses the rows of the block log
+    /// behind the block thread (`block_compressor`). `None`: rows stay as
+    /// they are written.
+    pub block_compressor: RefCell<Option<crate::block_compressor::BlockCompressor>>,
     /// C++ `uiEvents`: the node's UI events (`ui_events.rs`). `None`: the
     /// node keeps none (`ui-events = off`, a tool, a thread that only
     /// answers queries) and nobody can subscribe.
@@ -102,6 +106,7 @@ impl SystemContext {
             sockets: RefCell::new(None),
             files: RefCell::new(None),
             event_indexer: RefCell::new(None),
+            block_compressor: RefCell::new(None),
             ui_events: RefCell::new(None),
             usage: RefCell::new(None),
             usage_cache: RefCell::default(),
