@@ -442,8 +442,10 @@ C++'s own difference between a producer and a node that applies the block
 (`../psinode-replay/src/traces.rs`).
 
 How the C++ traces were obtained: `capture_chain.py` records the answer of
-`POST /push_transaction?wait_for=applied` for every transaction it pushes
-(`traces.jsonl`). A transaction that fails is not in a block; the node's
+`POST /push_transaction?wait_for=block` for every transaction it pushes
+(`traces.jsonl`: the trace of the `PushReply`, with the reply's `level`,
+`outcome` and `block` beside it; the level was called `applied` and the
+body was the bare trace before gofractally/psibase#2419). A transaction that fails is not in a block; the node's
 answer is the trace of its speculative run (`transact::execTrx` posted by
 `r-transact`, run by `BlockContext::callRun`), which the replay reproduces
 on the state of the head the C++ node had (`psinode-replay`'s
@@ -1118,8 +1120,11 @@ listed in `../psinode-http/NOTES.md`, "Where a query runs".
 
 ## Not verified
 
-* `Psibase-In-Block` (`reporting_in_block`): set where the C++ sets it,
-  never produced (no node here applies a block while a client waits).
+* (`Psibase-In-Block` and `reporting_in_block`, once listed here, are
+  gone: gofractally/psibase#2419. The block a transaction is in is `block`
+  in the body of the reply to its push, and what `onBlock` answers is held
+  until that block is the head: `Sockets::hold_for_block`,
+  `ForkDb::release_block_hold`.)
 * `Sockets::enable_p2p` and the `socketOpen` callback (T20) are run by
   `psinode-http`'s `tests/p2p.rs` and live (`../psinode/NOTES.md`, "Peers
   through services (T20)"); the path where the rewrite of the row happens

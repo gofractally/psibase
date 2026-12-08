@@ -2,13 +2,16 @@
 //! traces a C++ node returned.
 //!
 //! **Where the C++ traces come from.** `capture_chain.py` records, for every
-//! transaction it pushes over HTTP (`POST /push_transaction?wait_for=applied`
+//! transaction it pushes over HTTP (`POST /push_transaction?wait_for=block`
 //! on the `transact` service), the packed transaction, the node's head block
 //! when it was pushed, and the answer: the JSON of the `TransactionTrace`
-//! the producer made when it executed the transaction (applied, or failed
-//! while executing), or, for a transaction the node refused before it ran
-//! it in a block (the speculative run of `r-transact` failed), a status 500
-//! and the text of the error.
+//! in the `PushReply` (`packages/system/Transact/PUSH-LEVELS.md`), which is
+//! the one the producer made when it executed the transaction in a block
+//! or, for a transaction whose trial failed, the trial's (the speculative
+//! run of `r-transact`); for a transaction the node did not accept, the
+//! status and the text of the error. (A capture made before
+//! gofractally/psibase#2419 asked for `applied` and has the bare trace as
+//! the answer: the same member, `trace`, of an entry.)
 //!
 //! **What is compared.** Every field of the trace but `totalTime` (wall
 //! time): which actions ran, in which order and nesting, the arguments and

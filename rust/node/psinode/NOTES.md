@@ -1075,7 +1075,7 @@ the push needs the two foundations below, of which the first is built):
 | a request whose socket outlives its `serve` (deferred replies: x-signup `/finalise`, x-proxy, events), `socketOpen`, replies of outgoing requests | node thread | node thread still |
 | WebSocket upgrade, messages (`x-http::recv`), close | node thread | node thread still |
 | `/native/admin/*`, health routes | node thread | node thread still |
-| `nextTransaction`, `onTransaction`/`onBlock` callbacks into r-transact during block production, which answer `wait_for=applied/final` | node thread, inside block execution | node thread still (the service side is step 1 of #2277: `onResults`/`onFinal`) |
+| `nextTransaction`, `onTransaction`/`onBlock` callbacks into r-transact during block production, which answer `wait_for=block/final` (`applied` then: gofractally/psibase#2419) | node thread, inside block execution | node thread still (the service side is step 1 of #2277: `onResults`/`onFinal`) |
 | accept, TLS, parsing, building and writing the reply, the request log | HTTP threads (phase 2) | unchanged |
 
 **Built: the node-local databases are written from any thread, and the
@@ -1180,7 +1180,7 @@ handle, an engine write session and a module cache of its own; it runs
 | WebSocket upgrade, messages (`x-http::recv`), close | node thread | HTTP thread |
 | `/native/admin/*`, health routes, the status targets | node thread | HTTP thread |
 | a request an HTTP thread or query worker began and could not finish (its socket outlives its run, it names a socket that is not its own, it opens a connection) | abandoned, run again whole on the node thread | abandoned, run again whole on the HTTP thread |
-| making the HTTP reply of `wait_for=applied` / `final` | node thread, inside block execution | HTTP thread: `socketSend` and `socketSetFlags` of a service in block execution on a socket that is not the block thread's are messages (`psinode_native::socket::Foreign`) |
+| making the HTTP reply of `wait_for=block` (`applied` then) / `final` | node thread, inside block execution | HTTP thread: `socketSend` and `socketSetFlags` of a service in block execution on a socket that is not the block thread's are messages (`psinode_native::socket::Foreign`) |
 
 What crosses between the two threads is plain data (`HubEvent` one way,
 jobs the other): the table at the head of `psinode/src/http.rs`.
@@ -1196,7 +1196,10 @@ jobs the other): the table at the head of `psinode/src/http.rs`.
   call `x-http::sendReply`; the `socketSend` in it leaves the thread as a
   message with the head block of the sending run (so `Psibase-Block`,
   `Psibase-Block-Id` and `Psibase-In-Block` are what they were: the waiter
-  is still answered while its block is open; when is not changed), and the
+  is still answered while its block is open; when is not changed. Since
+  gofractally/psibase#2419 that is changed: there is no `Psibase-In-Block`,
+  what `onBlock` sends is held until its block is the head
+  (`Sockets::hold_for_block`) and is stamped with that block), and the
   reply is parsed, stamped, built and written on the HTTP thread and the
   connection's own. Counted: `nodeThread.forwardedSends`, `forwardedFlags`.
 * *The close lock of a context on such a socket* (`x-http::autoClose`
@@ -1515,7 +1518,7 @@ produces blocks, not by where a push is served.
 
 **The live phase `run-pool`** now also checks: a TLS listener and the unix
 socket in one start both serve (a query on each, and a transfer pushed over
-TLS with `wait_for=applied`); push requests are served by more than one
+TLS with `wait_for=block`, `applied` when this was written); push requests are served by more than one
 thread (562 in 6 s: 148, 123, 156, 133 on the four service threads, 1 and 1
 on the query workers) and none by `psinode-rs-http` or the block thread;
 continuations run on both run workers; every push that waits keeps its
@@ -3303,8 +3306,10 @@ node-local database and, as a producer, hands it out when the node calls
 gives it (1) the `nextTransaction` callback flag and `callNextTransaction`,
 (2) `callPreverify` and the proof verification, (3) the execution in the
 pending block, (4) `callOnTransaction` for the applied or failed
-transaction, which is where `r-transact` answers `wait_for=applied`, and
-`callOnBlock` / the commit for `wait_for=final`, (5) socket 0: a pending
+transaction, which is where `r-transact` answers a transaction that failed
+in the block, and `callOnBlock` for `wait_for=block` and `final` (held by
+the node until that block is the head; `wait_for=applied`, answered from
+`callOnTransaction`, is gone: `packages/system/Transact/PUSH-LEVELS.md`), (5) socket 0: a pending
 transaction is forwarded to the other producers as a signed
 `WasmProducerMessage` (one per key of this producer), and a received one
 is given to `x-http::recv` (`Node::recv_wasm_producer`).

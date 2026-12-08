@@ -155,7 +155,7 @@ def packed_push(node, name):
 
 
 def push_parts(node, name):
-    return post_request('/push_transaction?wait_for=applied', 'transact.' + HOST, packed_push(node, name),
+    return post_request('/push_transaction?wait_for=block', 'transact.' + HOST, packed_push(node, name),
                         'application/octet-stream')
 
 
@@ -411,7 +411,9 @@ def main():
             error = None
             if status is not None:
                 try:
-                    error = json.loads(what[1]).get('error')
+                    psinode.reply_trace(json.loads(what[1]))
+                except psinode.TransactionError as e:
+                    error = e.trace['error']
                 except Exception as e:
                     error = 'body: %r' % what[1][:200]
             time.sleep(1.5)
