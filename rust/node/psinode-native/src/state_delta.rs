@@ -48,6 +48,14 @@ pub fn is_covered(db: DbId) -> bool {
     matches!(db, DbId::Service | DbId::Native)
 }
 
+/// Whether `database` is the number of a covered database.
+pub fn is_covered_number(database: u32) -> bool {
+    database == DbId::Service as u32 || database == DbId::Native as u32
+}
+
+pub(crate) const NO_ROW: &str = "a database record with no row after it";
+pub(crate) const NOT_COVERED: &str = "a database that is not a covered database";
+
 /// A length: an unsigned integer, seven bits a byte, the low bits first,
 /// the high bit of a byte set when another follows, in its shortest form.
 pub fn put_varuint(out: &mut Vec<u8>, mut v: u64) {
@@ -341,6 +349,8 @@ pub struct Reader<'a> {
     pub last_block: u32,
     database: Option<u32>,
     last_key: Option<&'a [u8]>,
+    /// A database record was read and no row of it yet.
+    no_row: bool,
     done: bool,
 }
 
@@ -358,7 +368,7 @@ impl<'a> Reader<'a> {
         if first_block > last_block {
             return Err(Malformed("the range ends before it begins"));
         }
-        Ok(Reader { input, first_block, last_block, database: None, last_key: None, done: false })
+        Ok(Reader { input, first_block, last_block, database: None, last_key: None, no_row: false, done: false })
     }
 
     fn row_key(&mut self) -> Result<(u32, &'a [u8]), Malformed> {
@@ -371,6 +381,7 @@ impl<'a> Reader<'a> {
             return Err(Malformed("the rows of a database are not in ascending order of their keys"));
         }
         self.last_key = Some(key);
+        self.no_row = false;
         Ok((database, key))
     }
 
@@ -382,6 +393,9 @@ impl<'a> Reader<'a> {
         loop {
             match self.input.byte()? {
                 TAG_END => {
+                    if self.no_row {
+                        return Err(Malformed(NO_ROW));
+                    }
                     if self.input.at != self.input.bytes.len() {
                         return Err(Malformed("bytes after the end"));
                     }
@@ -390,9 +404,16 @@ impl<'a> Reader<'a> {
                 }
                 TAG_DATABASE => {
                     let database = self.input.u32()?;
+                    if self.no_row {
+                        return Err(Malformed(NO_ROW));
+                    }
+                    if !is_covered_number(database) {
+                        return Err(Malformed(NOT_COVERED));
+                    }
                     if self.database.is_some_and(|d| d >= database) {
                         return Err(Malformed("the databases are not in ascending order"));
                     }
+                    self.no_row = true;
                     self.database = Some(database);
                     self.last_key = None;
                 }
@@ -640,6 +661,10 @@ mod tests {
         assert!(read_all(&with(&[1, 0, 0, 0, 0, 4, 1, b'a', 3, 2, 0, 0])).is_err(), "runs that stop short");
         assert!(read_all(&with(&[1, 0, 0, 0, 0, 4, 1, b'a', 3, 1, 3, 1, 1, 1, 0])).is_err(), "runs that pass the end");
         assert!(read_all(&with(&[1, 0, 0, 0, 0, 9, 0])).is_err(), "an unknown record");
+        assert!(read_all(&with(&[1, 0, 0, 0, 0, 0])).is_err(), "a database record with no row");
+        assert!(read_all(&with(&[1, 0, 0, 0, 0, 1, 2, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "a database record with no row");
+        assert!(read_all(&with(&[1, 1, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "a database that is not covered");
+        assert_eq!(read_all(&with(&[1, 2, 0, 0, 0, 2, 1, b'a', 0, 0])), Ok(1));
         let mut other = with(&[0]);
         other[4] = 2;
         assert!(read_all(&other).is_err(), "another version");

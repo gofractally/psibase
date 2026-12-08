@@ -15,7 +15,7 @@
 //! ([`Merge::step`]).
 
 use crate::state_delta::{
-    put_part_runs, put_varuint, read_runs, Input, Malformed, MAGIC, TAG_DATABASE, TAG_END, TAG_PART, TAG_PUT,
+    is_covered_number, put_part_runs, put_varuint, read_runs, Input, Malformed, MAGIC, NOT_COVERED, NO_ROW, TAG_DATABASE, TAG_END, TAG_PART, TAG_PUT,
     TAG_REMOVE, VERSION,
 };
 
@@ -54,6 +54,8 @@ struct Cursor {
     at: usize,
     database: Option<u32>,
     last_key: Option<(usize, usize)>,
+    /// A database record was read and no row of it yet.
+    no_row: bool,
     current: Option<Rec>,
 }
 
@@ -66,6 +68,9 @@ fn advance(bytes: &[u8], cursor: &mut Cursor, index: usize) -> Result<(), Refuse
         let tag = input.byte().map_err(bad)?;
         match tag {
             TAG_END => {
+                if cursor.no_row {
+                    return Err(bad(Malformed(NO_ROW)));
+                }
                 if input.at != bytes.len() {
                     return Err(bad(Malformed("bytes after the end")));
                 }
@@ -74,9 +79,16 @@ fn advance(bytes: &[u8], cursor: &mut Cursor, index: usize) -> Result<(), Refuse
             }
             TAG_DATABASE => {
                 let database = input.u32().map_err(bad)?;
+                if cursor.no_row {
+                    return Err(bad(Malformed(NO_ROW)));
+                }
+                if !is_covered_number(database) {
+                    return Err(bad(Malformed(NOT_COVERED)));
+                }
                 if cursor.database.is_some_and(|d| d >= database) {
                     return Err(bad(Malformed("the databases are not in ascending order")));
                 }
+                cursor.no_row = true;
                 cursor.database = Some(database);
                 cursor.last_key = None;
             }
@@ -102,6 +114,7 @@ fn advance(bytes: &[u8], cursor: &mut Cursor, index: usize) -> Result<(), Refuse
                     body = (from, input.at);
                 }
                 cursor.last_key = Some((key_at, key_at + key_len));
+                cursor.no_row = false;
                 cursor.current =
                     Some(Rec { tag, database, start, end: input.at, key: (key_at, key_at + key_len), len, body });
                 cursor.at = input.at;
@@ -466,6 +479,36 @@ mod tests {
                 "refused: the keys of an input are out of order",
                 false,
                 vec![unhex("5053534401 0a000000 0a000000 01 00000000 02 01 62 00 02 01 61 00 00".replace(' ', "").as_str()), delta(11, 11, &[])],
+            ),
+            (
+                "refused: an input with a database record and no row after it (at the end)",
+                false,
+                vec![unhex("5053534401 0a000000 0a000000 01 00000000 00".replace(' ', "").as_str()), delta(11, 11, &[])],
+            ),
+            (
+                "refused: an input with a database record and no row after it (before another database)",
+                false,
+                vec![delta(10, 10, &[]), unhex("5053534401 0b000000 0b000000 01 00000000 01 02000000 02 01 61 00 00".replace(' ', "").as_str())],
+            ),
+            (
+                "refused: an input with a database that is not covered (1)",
+                false,
+                vec![unhex("5053534401 0a000000 0a000000 01 01000000 02 01 61 00 00".replace(' ', "").as_str()), delta(11, 11, &[])],
+            ),
+            (
+                "refused: an input with a database that is not covered (3), after one that is",
+                false,
+                vec![unhex("5053534401 0a000000 0a000000 01 02000000 02 01 61 00 01 03000000 02 01 61 00 00".replace(' ', "").as_str()), delta(11, 11, &[])],
+            ),
+            (
+                "refused: an input that ends inside a record",
+                false,
+                vec![unhex("5053534401 0a000000 0a000000 01 00000000 02 01 61 05 00".replace(' ', "").as_str()), delta(11, 11, &[])],
+            ),
+            (
+                "refused: an input with bytes after the end",
+                false,
+                vec![delta(10, 10, &[]), unhex("5053534401 0b000000 0b000000 00 00".replace(' ', "").as_str())],
             ),
             (
                 "refused: an input of another version",
