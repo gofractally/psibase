@@ -4,10 +4,10 @@
     upload.py <node url> <file>     upload it; the last line is its id
     upload.py --id <input>          its id only; nothing is sent anywhere
 
-The id is the one `ipfs add --cid-version=1 --raw-leaves
---chunker=size-1048576` gives the same bytes: a file of one part is a raw
-block; a larger one is a tree of nodes of at most 174 links, as the IPFS
-tools build it (packages/user/Ipfs/FORMAT.md). The nodes are sent first,
+The id is the one the IPFS profile unixfs-v1-2025 gives the same bytes
+(`ipfs add --cid-version=1 --raw-leaves --chunker=size-1048576
+--max-file-links=1024`): a file of one part is a raw block; a larger one is
+a tree of nodes of at most 1024 links, as the IPFS tools build it (packages/user/Ipfs/FORMAT.md). The nodes are sent first,
 from the bottom up, then the parts in order.
 
 An <input> is a file, or one of the test inputs of
@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 
 PART = 1 << 20
-LINKS = 174
+LINKS = 1024
 
 
 def varint(n):
