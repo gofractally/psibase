@@ -32,6 +32,49 @@ pub struct Home {
     pub token: u32,
 }
 
+/// A transfer an account sent from this chain: the `sent` event of it.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct SentTransfer {
+    /// The message's number among those from this chain to `toChain`
+    /// (decimal text).
+    pub seq: String,
+    /// The id of the chain it is for (hex).
+    pub to_chain: String,
+    /// The local token.
+    pub token: u32,
+    /// In the token's smallest unit, as decimal text.
+    pub amount: String,
+    pub receiver: String,
+    /// A token of this chain was locked; false: a wrapped token is on its
+    /// way home.
+    pub locked: bool,
+}
+
+/// The header the node puts on a request it hands on from another app's
+/// host (`https://<app>/proxy/<this service>/<path>`), naming that app.
+pub const VIA_HEADER: &str = "X-Psibase-Via";
+
+/// Whether the request was made by another app's page, through the node.
+pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
+    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+}
+
+/// The most transfers one `sentBy` gives.
+pub const MAX_SENT: usize = 100;
+
+/// A history row's value as text, whichever way the index gave it.
+fn digits(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn truth(v: &serde_json::Value) -> bool {
+    *v == true || v.as_u64() == Some(1) || v.as_str() == Some("1") || v.as_str() == Some("true")
+}
+
 #[psibase::service(name = "bridge+1")]
 #[allow(non_snake_case)]
 mod service {
@@ -40,7 +83,21 @@ mod service {
     use psibase::services::tokens;
     use psibase::*;
 
-    struct Query;
+    /// `user`: who asks, where the request is the account's own (made on
+    /// the bridge's own host, with its session). Only `deposit` and
+    /// `sentBy` look at it; everything else is answered to anybody.
+    struct Query {
+        user: Option<AccountNumber>,
+    }
+
+    impl Query {
+        fn own(&self, user: AccountNumber) -> async_graphql::Result<()> {
+            if self.user != Some(user) {
+                return Err(async_graphql::Error::new(format!("permission denied: these are {user}'s own, answered to {user} on the bridge's own host")));
+            }
+            Ok(())
+        }
+    }
 
     fn chain_of(text: &str) -> async_graphql::Result<[u8; 32]> {
         unhex32(text).ok_or_else(|| async_graphql::Error::new("a chain id is 32 bytes of hex"))
@@ -85,10 +142,70 @@ mod service {
             let held = tokens::Wrapper::call().getEscrow(token, bridge::chain::address(&vault));
             Ok(held.amount.value.to_string())
         }
+
+        /// Whether deposits of a token are open at the bridge: `open` was
+        /// called for a token of this chain, or it is a wrapped token.
+        /// (The bridge's offer of deposits in the token service.) What a
+        /// sender asks before the first send of a token: where it is
+        /// false, `open(token)` goes first in the same transaction.
+        async fn opened(&self, token: u32) -> bool {
+            tokens::Wrapper::call().getOffer(token, bridge::SERVICE, bridge_core::KIND_DEPOSIT).is_some()
+        }
+
+        /// Whether this chain's producers have endorsed a channel for a
+        /// chain (hex id): the bridge sends to no other chain, and
+        /// accepts a message from no other.
+        async fn endorsed(&self, chain: String) -> async_graphql::Result<bool> {
+            Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).is_some())
+        }
+
+        /// What the bridge holds in `user`'s deposit of a token: put in
+        /// and not yet sent, or arrived and not yet taken into the
+        /// balance. In the token's smallest unit, as decimal text. The
+        /// user only.
+        async fn deposit(&self, user: AccountNumber, token: u32) -> async_graphql::Result<String> {
+            self.own(user)?;
+            let deposit = bridge_core::deposit(bridge::SERVICE.value, user.value);
+            let held = tokens::Wrapper::call().getEscrow(token, bridge::chain::address(&deposit));
+            Ok(held.amount.value.to_string())
+        }
+
+        /// The transfers `user` sent from this chain, the newest first:
+        /// at most `first` (and at most 100) of the stored `sent` events
+        /// that name it as their sender. From the node's history, which a
+        /// node may prune. The user only.
+        async fn sent_by(&self, user: AccountNumber, first: u32) -> async_graphql::Result<Vec<SentTransfer>> {
+            self.own(user)?;
+            let limit = (first as usize).min(MAX_SENT);
+            if limit == 0 {
+                return Ok(Vec::new());
+            }
+            let query = format!("SELECT ROWID, * FROM \"history.bridge.sent\" WHERE sender = ? ORDER BY ROWID DESC LIMIT {limit}");
+            let reply = psibase::services::r_events::Wrapper::call().sqlQuery(query, vec![user.to_string().into()]);
+            let rows: Vec<serde_json::Value> = serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
+            Ok(rows
+                .iter()
+                .map(|row| SentTransfer {
+                    seq: digits(&row["seq"]),
+                    to_chain: digits(&row["toChain"]).to_lowercase(),
+                    token: digits(&row["token"]).parse().unwrap_or(0),
+                    amount: digits(&row["amount"]),
+                    receiver: digits(&row["receiver"]),
+                    locked: truth(&row["locked"]),
+                })
+                .collect())
+        }
     }
 
     #[action]
-    fn serveSys(request: HttpRequest) -> Option<HttpReply> {
-        serve_graphql(&request, Query)
+    fn serveSys(request: HttpRequest, _socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+        // An account's own rows are answered to that account, on this
+        // service's own host, and not to a request another app's page
+        // made through the node. Everything else is public: the other
+        // chain's page reads it with no session here.
+        let root = psibase::services::http_server::Wrapper::call().rootHost(request.host.clone());
+        let root = root.to_string_lossy();
+        let user = (!crate::came_through_another_app(&request) && request.host.eq_ignore_ascii_case(&format!("bridge.{root}"))).then_some(user).flatten();
+        serve_graphql(&request, Query { user })
     }
 }

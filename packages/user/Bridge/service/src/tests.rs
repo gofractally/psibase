@@ -16,6 +16,13 @@ use psibase::services::token_types::Precision;
 use psibase::*;
 use tokens::Address;
 
+/// WHAT THE CLIENT PLUGIN BUILDS (`../../client-plugin/src/logic.rs`):
+/// the action lists of its commands. The tests at the end push exactly
+/// these.
+#[allow(dead_code)]
+#[path = "../../client-plugin/src/logic.rs"]
+mod plugin;
+
 const BRIDGE: AccountNumber = Wrapper::SERVICE;
 const A: usize = 0;
 const B: usize = 1;
@@ -722,6 +729,248 @@ fn a_chain_whose_id_shares_a_vaults_16_bytes_is_refused(chain: psibase::Chain) -
     assert_eq!(net.locked(A, t, B), 900);
     let twin_vault = net.query(A, &format!(r#"vault(token: {t}, chain: "{}")"#, hex(&twin)));
     assert_eq!(twin_vault["vault"], "0", "nothing is locked for the twin");
+    net.check();
+    Ok(())
+}
+
+// ---- what the client plugin sends (`plugin`: client-plugin/src/logic.rs) ----
+
+/// The plugin's action list as one transaction of `user`'s.
+fn push(chain: &Chain, user: AccountNumber, actions: &[plugin::Act]) -> Result<(), String> {
+    let actions = actions
+        .iter()
+        .map(|a| Action { sender: user, service: AccountNumber::from_exact(&a.service).unwrap(), method: MethodNumber::from(a.method.as_str()), rawData: a.data.clone().into() })
+        .collect();
+    tx(chain, actions)
+}
+
+impl Net {
+    /// THE CARRIER'S "READY" ANSWER for message `seq` from `from` to
+    /// `to`, as `carrier` would carry it: the stand-in relay's `deliver`
+    /// in place of `relay.deliver` with its proof.
+    fn ready(&self, from: usize, seq: u64, to: usize, carrier: AccountNumber) -> Vec<plugin::Act> {
+        let msg = &self.sent(from, to)[seq as usize];
+        let action = Relay::pack_from(carrier).deliver(ch(to, from, 0), msg.from, msg.to, msg.seq, msg.from_service, BRIDGE, msg.payload.clone());
+        vec![plugin::Act { service: "relay".into(), method: action.method.to_string(), data: action.rawData.into() }]
+    }
+
+    /// What the plugin asks the bridge's queries before a send.
+    fn opened(&self, on: usize, token: u32) -> bool {
+        self.query(on, &format!("opened(token: {token})"))["opened"].as_bool().unwrap()
+    }
+    fn endorsed(&self, on: usize, of: Checksum256) -> bool {
+        self.query(on, &format!(r#"endorsed(chain: "{}")"#, hex(&of)))["endorsed"].as_bool().unwrap()
+    }
+
+    /// A query as the account itself, on the bridge's own host.
+    fn own_query(&self, on: usize, user: AccountNumber, body: &str) -> serde_json::Value {
+        let chain = &self.chains[on];
+        chain.finish_block();
+        let login = chain.login(user, BRIDGE).unwrap();
+        let reply: serde_json::Value = chain.graphql_auth(BRIDGE, &format!("query {{ {body} }}"), &login).unwrap();
+        assert!(reply.get("errors").is_none(), "{body}: {reply}");
+        reply["data"].clone()
+    }
+    /// What the bridge holds for `user`, as the plugin's `take` reads it.
+    fn deposit_query(&self, on: usize, user: AccountNumber, token: u32) -> u64 {
+        self.own_query(on, user, &format!(r#"deposit(user: "{user}", token: {token})"#))["deposit"].as_str().unwrap().parse().unwrap()
+    }
+
+    /// THE PLUGIN'S `send`: what it reads, what it would refuse, and its
+    /// one transaction.
+    fn plugin_send(&self, on: usize, user: AccountNumber, token: u32, units: u64, to: usize, receiver: AccountNumber) -> Result<(), String> {
+        let home = self.query(on, &format!("home(localToken: {token}) {{ homeChain }}"))["home"]["homeChain"].as_str().and_then(plugin::chain_id);
+        let row = tokens::Wrapper::push_from(&self.chains[on], user).getToken(token).get().unwrap().unwrap();
+        let sending = plugin::Sending {
+            units,
+            here: id(on),
+            to_chain: id(to),
+            receiver: receiver.value,
+            days: 7,
+            home,
+            unrecallable: row.flags & psibase::services::tokens::TOKEN_UNRECALLABLE != 0,
+            uncancellable: row.flags & psibase::services::tokens::TOKEN_UNCANCELLABLE != 0,
+            endorsed: self.endorsed(on, id(to)),
+        };
+        if let Some(why) = plugin::refuse_send(&sending) {
+            return Err(why);
+        }
+        push(&self.chains[on], user, &plugin::send_actions(user, token, units, &id(to), receiver, 7, self.opened(on, token)))
+    }
+}
+
+#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
+fn plugin_sends_a_never_opened_home_token_in_one_transaction(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut net = Net::new(chain, 2, true)?;
+    // A token that can be sent, and that nobody has opened at the bridge.
+    let t = net.new_token(A, bridge_core::WRAPPED_FLAGS);
+    net.tokens[A].push(t);
+    net.check();
+    assert!(!net.opened(A, t));
+    assert!(net.endorsed(A, id(B)) && !net.endorsed(A, [9; 32]));
+    // Without `open` first, the ledger refuses the deposit: the query is what tells.
+    let unopened = plugin::send_actions(alice(), t, 1000, &id(B), bob(), 7, true);
+    assert_eq!(push(&net.chains[A], alice(), &unopened), Err("no such escrow, and the trustee does not offer one".into()));
+    net.check();
+
+    // The plugin's one transaction: open, into the deposit, send.
+    let actions = plugin::send_actions(alice(), t, 1000, &id(B), bob(), 7, net.opened(A, t));
+    assert_eq!(actions.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>(), ["bridge.open", "tokens.transfer", "bridge.send"]);
+    push(&net.chains[A], alice(), &actions).unwrap();
+    net.check();
+    assert_eq!((net.balance(A, alice(), t), net.in_deposit(A, alice(), t)), (99_000, 0));
+    assert_eq!(net.quantities(A, t, B), (1000, 0, 1000, 0));
+    assert!(net.opened(A, t));
+
+    // The second send of it: two actions, through the same door.
+    net.plugin_send(A, alice(), t, 50, B, bob()).unwrap();
+    net.check();
+    assert_eq!(net.quantities(A, t, B), (1050, 0, 1050, 0));
+
+    // The transfer's number, as the plugin reads it back: the `sent` events, the newest first.
+    let sent = net.own_query(A, alice(), r#"sentBy(user: "alice", first: 10) { seq toChain token amount receiver locked }"#);
+    assert_eq!(
+        sent["sentBy"],
+        serde_json::json!([
+            { "seq": "1", "toChain": hex(&id(B)), "token": t, "amount": "50", "receiver": "bob", "locked": true },
+            { "seq": "0", "toChain": hex(&id(B)), "token": t, "amount": "1000", "receiver": "bob", "locked": true },
+        ])
+    );
+    // An account's own rows are not answered to anybody else.
+    let login = net.chains[A].login(bob(), BRIDGE).unwrap();
+    for body in [r#"sentBy(user: "alice", first: 10) { seq }"#.to_string(), format!(r#"deposit(user: "alice", token: {t})"#)] {
+        let refused: serde_json::Value = net.chains[A].graphql_auth(BRIDGE, &format!("query {{ {body} }}"), &login).unwrap();
+        assert!(refused["errors"][0]["message"].as_str().unwrap().starts_with("permission denied"), "{refused}");
+        let refused: serde_json::Value = net.chains[A].graphql(BRIDGE, &format!("query {{ {body} }}")).unwrap();
+        assert!(refused["errors"][0]["message"].as_str().unwrap().starts_with("permission denied"), "{refused}");
+    }
+
+    // What the plugin refuses before signing is what the service refuses, in its words.
+    for (units, to, receiver) in [(0, B, bob()), (10, A, bob()), (10, B, AccountNumber::new(0))] {
+        let refused = net.plugin_send(A, alice(), t, units, to, receiver).unwrap_err();
+        let service = push(&net.chains[A], alice(), &plugin::send_actions(alice(), t, units, &id(to), receiver, 7, true)).unwrap_err();
+        assert_eq!(refused, service, "{units} to chain {to}");
+        net.check();
+    }
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
+fn plugin_receives_a_first_arrival_in_two_transactions_and_a_later_one_in_one(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut net = Net::new(chain, 2, true)?;
+    let t = net.new_token(A, bridge_core::WRAPPED_FLAGS);
+    net.tokens[A].push(t);
+    net.plugin_send(A, alice(), t, 1000, B, bob()).unwrap();
+    net.check();
+
+    // The message, as the plugin reads it on B.
+    let msg = net.sent(A, B)[0].clone();
+    let arriving = plugin::arriving(&msg.from_service.to_string(), &msg.payload, &id(A), &id(B)).unwrap();
+    assert_eq!((arriving.wrapped, arriving.home_chain, arriving.home_token, arriving.units, arriving.receiver, arriving.precision), (true, id(A), t, 1000, bob().value, Some(2)));
+
+    // THE FIRST ARRIVAL: the wrapped token is not here, so bob's receive is two transactions.
+    assert_eq!(net.wrapped(B, A, t), None);
+    assert_eq!(plugin::receiving(true, net.wrapped(B, A, t)), plugin::Receiving::FirstArrival);
+    // 1: the delivery alone.
+    push(&net.chains[B], bob(), &plugin::receive_actions(&net.ready(A, 0, B, bob()), None)).unwrap();
+    net.check();
+    let wt = net.wrapped(B, A, t).expect("the delivery made the wrapped token");
+    assert_eq!((net.in_deposit(B, bob(), wt), net.balance(B, bob(), wt)), (1000, 0));
+    assert_eq!(net.deposit_query(B, bob(), wt), 1000);
+    assert_eq!(net.quantities(A, t, B), (1000, 1000, 0, 0));
+    // 2: accept the token, now that it has a number, and into the balance.
+    push(&net.chains[B], bob(), &plugin::take_actions(bob(), wt, arriving.units)).unwrap();
+    net.check();
+    assert_eq!((net.in_deposit(B, bob(), wt), net.balance(B, bob(), wt)), (0, 1000));
+
+    // A LATER ARRIVAL: one transaction, the delivery and into the balance.
+    net.plugin_send(A, alice(), t, 50, B, bob()).unwrap();
+    net.check();
+    assert_eq!(plugin::receiving(true, net.wrapped(B, A, t)), plugin::Receiving::One { token: wt });
+    let one = plugin::receive_actions(&net.ready(A, 1, B, bob()), Some((bob(), wt, 50)));
+    assert_eq!(one.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>(), ["relay.deliver", "tokens.accept", "tokens.transfer"]);
+    push(&net.chains[B], bob(), &one).unwrap();
+    net.check();
+    assert_eq!((net.in_deposit(B, bob(), wt), net.balance(B, bob(), wt)), (0, 1050));
+    assert_eq!(net.quantities(A, t, B), (1050, 1050, 0, 0));
+
+    // Had the first arrival been tried as ONE transaction, naming a token
+    // that is not there yet, all of it would have failed, the delivery too.
+    let u = net.new_token(A, bridge_core::WRAPPED_FLAGS);
+    net.tokens[A].push(u);
+    net.plugin_send(A, alice(), u, 70, B, bob()).unwrap();
+    let guess = wt + 1000;
+    assert!(push(&net.chains[B], bob(), &plugin::receive_actions(&net.ready(A, 2, B, bob()), Some((bob(), guess, 70)))).is_err());
+    assert_eq!(net.wrapped(B, A, u), None, "nothing was delivered");
+    net.check();
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
+fn plugin_sends_a_wrapped_token_back_and_its_owner_receives_it_at_home(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut net = Net::new(chain, 3, true)?;
+    let t = net.new_token(A, bridge_core::WRAPPED_FLAGS);
+    net.tokens[A].push(t);
+    net.plugin_send(A, alice(), t, 1000, B, bob()).unwrap();
+    push(&net.chains[B], bob(), &plugin::receive_actions(&net.ready(A, 0, B, bob()), None)).unwrap();
+    let wt = net.wrapped(B, A, t).unwrap();
+    push(&net.chains[B], bob(), &plugin::take_actions(bob(), wt, 1000)).unwrap();
+    net.check();
+
+    // A wrapped token to a chain that is not its home: the plugin refuses, in the service's words.
+    assert_eq!(net.plugin_send(B, bob(), wt, 400, C, alice()), Err("a wrapped token can be sent only to its home chain".into()));
+    assert_eq!(push(&net.chains[B], bob(), &plugin::send_actions(bob(), wt, 400, &id(C), alice(), 7, true)), Err("a wrapped token can be sent only to its home chain".into()));
+    net.check();
+
+    // SEND BACK: one transaction on B. A wrapped token is open to deposits from its creation.
+    assert!(net.opened(B, wt));
+    net.plugin_send(B, bob(), wt, 400, A, alice()).unwrap();
+    net.check();
+    assert_eq!(net.balance(B, bob(), wt), 600);
+    assert_eq!(net.quantities(A, t, B), (1000, 600, 0, 400));
+
+    // At home the token is alice's own chain's: one transaction, whenever.
+    let msg = net.sent(B, A)[0].clone();
+    let arriving = plugin::arriving(&msg.from_service.to_string(), &msg.payload, &id(B), &id(A)).unwrap();
+    assert_eq!((arriving.wrapped, arriving.home_token, arriving.units, arriving.receiver), (false, t, 400, alice().value));
+    assert_eq!(plugin::receiving(true, Some(arriving.home_token)), plugin::Receiving::One { token: t });
+    push(&net.chains[A], alice(), &plugin::receive_actions(&net.ready(B, 0, A, alice()), Some((alice(), t, 400)))).unwrap();
+    net.check();
+    assert_eq!(net.balance(A, alice(), t), 99_400);
+    assert_eq!(net.quantities(A, t, B), (600, 600, 0, 0));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
+fn plugin_takes_what_somebody_else_delivered_into_the_balance(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut net = Net::new(chain, 2, true)?;
+    let t = net.new_token(A, bridge_core::WRAPPED_FLAGS);
+    net.tokens[A].push(t);
+    net.plugin_send(A, alice(), t, 300, B, bob()).unwrap();
+    net.plugin_send(A, alice(), t, 25, B, bob()).unwrap();
+    net.check();
+    // Mallory carries both: she is not the receiver, so the delivery alone.
+    assert_eq!(plugin::receiving(false, None), plugin::Receiving::ForAnother);
+    for seq in [0, 1] {
+        push(&net.chains[B], mallory(), &plugin::receive_actions(&net.ready(A, seq, B, mallory()), None)).unwrap();
+        net.check();
+    }
+    let wt = net.wrapped(B, A, t).unwrap();
+    assert_eq!(net.in_deposit(B, mallory(), wt), 0, "the carrier gets nothing");
+    // TAKE: all that the bridge's query says is in bob's deposit.
+    let waiting = net.deposit_query(B, bob(), wt);
+    assert_eq!(waiting, 325);
+    push(&net.chains[B], bob(), &plugin::take_actions(bob(), wt, waiting)).unwrap();
+    net.check();
+    assert_eq!((net.in_deposit(B, bob(), wt), net.balance(B, bob(), wt)), (0, 325));
+    assert_eq!(net.deposit_query(B, bob(), wt), 0);
+    // Nothing is left: a second take is the ledger's refusal, and changes nothing.
+    assert!(push(&net.chains[B], bob(), &plugin::take_actions(bob(), wt, 1)).is_err());
+    // Nobody takes out of somebody else's deposit with these actions.
+    net.plugin_send(A, alice(), t, 10, B, bob()).unwrap();
+    push(&net.chains[B], mallory(), &plugin::receive_actions(&net.ready(A, 2, B, mallory()), None)).unwrap();
+    assert!(push(&net.chains[B], mallory(), &plugin::take_actions(mallory(), wt, 10)).is_err());
+    assert_eq!(net.in_deposit(B, bob(), wt), 10);
     net.check();
     Ok(())
 }

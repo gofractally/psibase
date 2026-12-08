@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 bridge = { path = "../service", version = "0.29.0" }
 bridge-core = { path = "../core", version = "0.29.0" }
+relay = { path = "../../Relay/service", version = "0.29.0" }
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true

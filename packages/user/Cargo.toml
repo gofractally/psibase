@@ -129,6 +129,9 @@ members = [
     "Bridge/core",
     "Bridge/service",
     "Bridge/query-service",
+    "Bridge/client-plugin",
+    "Bridge/client-plugin/api",
+    "Bridge/cli-view",
     "Bridge/test",
     "Bridge/test/relay",
 ]

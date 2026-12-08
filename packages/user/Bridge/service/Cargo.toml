@@ -12,6 +12,11 @@ server = "r-bridge"
 # sign in here (bridge.md "The user interface"). They say only which local
 # token stands for which token of another chain, and what is locked for a
 # chain: nothing of any account.
+# The site: the client plugin (`/client-plugin.wasm`) and the terminal
+# view (`/cli.view.wasm`), which the build puts in ../client-plugin/dist.
+data = [
+    { src = "../client-plugin/dist", dst = "/" },
+]
 postinstall = [
     { sender = "bridge", service = "http", method = "setPublic", data = { isPublic = true } },
 ]

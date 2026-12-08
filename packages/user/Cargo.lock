@@ -531,6 +531,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "bridge-cli-view"
+version = "0.29.0"
+dependencies = [
+ "bridge-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "bridge-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "bridge-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "bridge-client-api",
+ "bridge-core",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+ "tokens-client-api",
+ "tokens-core",
+]
+
+[[package]]
 name = "bridge-core"
 version = "0.29.0"
 dependencies = [
@@ -3557,6 +3590,7 @@ dependencies = [
  "psibase-user-workspace-hack",
  "psibase_service",
  "psio",
+ "relay",
  "serde",
  "serde_json",
 ]

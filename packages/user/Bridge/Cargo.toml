@@ -16,6 +16,9 @@ services = ["bridge"]
 # system services (relay.md RL-R15), as `transact` is.
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
+# The transfers an account sent are read from the stored `sent` events
+# (the query `sentBy`).
+Events = "0.29.0"
 HttpServer = "0.29.0"
 Tokens = "0.29.0"
 Transact = "0.29.0"
