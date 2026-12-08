@@ -15,6 +15,10 @@ are about the same vectors.
 
 --quick leaves out the inputs of deep.json that are not zeros (they take
 most of a minute: 4096 different parts each).
+
+The vectors are those of the IPFS profile unixfs-v1-2025 (1,024 links a
+node): until x-ipfs's uploader builds that width, the inputs of more than
+174 parts are DIFFERENT here.
 Exit 0: all the same.
 """
 import json
@@ -45,8 +49,9 @@ for fill, v in cases:
     failed += not same
 
 text = open(os.path.join(xipfs, 'test', 'XIpfs-test.cpp')).read()
-start = text.index('a file of more than 174 parts')
-stated = re.findall(r'cidToString\(cid\) == "(b[a-z2-7]+)"', text[start:])
+# (the section of that test about files in a tree: "a file of more than <the width> parts")
+section = re.search(r'a file of more than [0-9][0-9,]* parts', text)
+stated = re.findall(r'cidToString\(cid\) == "(b[a-z2-7]+)"', text[section.start():]) if section else []
 ok = len(stated) >= 2 and all(cid in known for cid in stated)
 print('%s  the %d ids XIpfs-test.cpp states for files in a tree are in the vectors' % ('same     ' if ok else 'DIFFERENT', len(stated)))
 failed += not ok

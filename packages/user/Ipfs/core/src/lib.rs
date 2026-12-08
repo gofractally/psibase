@@ -8,8 +8,9 @@ use sha2::{Digest as _, Sha256};
 /// A chunk is at most this many bytes; every chunk of a file but the last
 /// is exactly this many.
 pub const CHUNK: usize = 1_048_576;
-/// The most links one node of a file's tree holds.
-pub const MAX_LINKS: usize = 174;
+/// The most links one node of a file's tree holds: the DAG width of the
+/// IPFS profile `unixfs-v1-2025` (IPIP-0499). The ONE place it is set.
+pub const MAX_LINKS: usize = 1024;
 /// The most chunks one `putChunks` action takes (and so one transaction
 /// of an upload): 2 MiB, half of a block's 4 MiB.
 pub const MAX_CHUNKS_PER_ACTION: usize = 2;
@@ -17,14 +18,18 @@ pub const MAX_CHUNKS_PER_ACTION: usize = 2;
 pub const NAME_MAX: usize = 255;
 /// The most names in a path.
 pub const MAX_DEPTH: usize = 16;
-/// A folder's bound: the sum, over its entries, of the bytes of the name
-/// and the 36 bytes of the child's id is at most this. One more and the
-/// IPFS tools store the directory in another form (sharded, a HAMT),
-/// whose id this store could not give; so it is refused.
-pub const MAX_FOLDER_WEIGHT: usize = 262_144;
-/// The most entries that bound allows (names of one byte): the bound of
-/// the stored map.
-pub const MAX_ENTRIES: usize = MAX_FOLDER_WEIGHT / (1 + Cid::BYTES);
+/// A folder's bound: its one dag-pb node, serialized ([`folder_node`]), is
+/// at most this many bytes (the profile's "block-bytes" measure). One byte
+/// more and the IPFS tools store the directory in another form (sharded, a
+/// HAMT), whose id this store could not give; so it is refused.
+pub const MAX_FOLDER_BYTES: usize = 262_144;
+/// The bytes of a folder's node that are not links: its UnixFS data.
+pub const FOLDER_DATA_BYTES: usize = 4;
+/// The least bytes a link of a folder's node is: a name of one byte and a
+/// `Tsize` under 128 (2 + 38 for the id, 3 for the name, 2 for the size).
+pub const MIN_LINK_BYTES: usize = 45;
+/// The most entries that bound allows (5,825): the bound of the stored map.
+pub const MAX_ENTRIES: usize = (MAX_FOLDER_BYTES - FOLDER_DATA_BYTES) / MIN_LINK_BYTES;
 
 /// Where a chunk's bytes are kept. Everything else about it (its hash,
 /// size and count, the nodes and folders that name it) is objective
@@ -155,6 +160,15 @@ pub struct Link {
     pub size: u64,
     /// The bytes of every block under this link, itself included (dag-pb `Tsize`).
     pub tsize: u64,
+}
+
+/// The bytes of `v` as a protobuf varint.
+const fn varint_len(v: u64) -> usize {
+    if v == 0 {
+        1
+    } else {
+        (64 - v.leading_zeros() as usize).div_ceil(7)
+    }
 }
 
 fn varint(out: &mut Vec<u8>, mut v: u64) {
@@ -342,17 +356,25 @@ pub fn folder_node(entries: &[Entry]) -> Vec<u8> {
     out
 }
 
+/// The bytes one link of a folder's node is, for a link name of `name`
+/// bytes and this `Tsize`: what an entry adds to its folder's node.
+pub const fn link_bytes(name: usize, tsize: u64) -> usize {
+    let body = 2 + Cid::BYTES + 1 + varint_len(name as u64) + name + 1 + varint_len(tsize);
+    1 + varint_len(body as u64) + body
+}
+
+/// The bytes of [`folder_node`] over these entries, without making it:
+/// what the profile measures to decide that a directory is too large to
+/// be one node.
+pub fn folder_bytes(entries: &[Entry]) -> usize {
+    FOLDER_DATA_BYTES + entries.iter().map(|e| link_bytes(e.link_len(), e.tsize)).sum::<usize>()
+}
+
 /// A folder's content id, and the bytes of every block under it, itself
 /// included: what a link to it says.
 pub fn folder_id(entries: &[Entry]) -> (Cid, u64) {
     let bytes = folder_node(entries);
     (Cid::node(sha256(&bytes)), bytes.len() as u64 + entries.iter().map(|e| e.tsize).sum::<u64>())
-}
-
-/// What the tools count to decide that a directory is too large to be one
-/// node: for each entry, the bytes of its link's name and of its child's id.
-pub fn folder_weight(entries: &[Entry]) -> usize {
-    entries.iter().map(|e| e.link_len() + Cid::BYTES).sum()
 }
 
 /// Puts entries in a folder's order: the bytes of their names, ascending.
@@ -362,8 +384,8 @@ pub fn sort_entries(entries: &mut [Entry]) {
 
 /// Why these entries, in order, cannot be a folder; none: they can.
 pub fn folder_fault(entries: &[Entry]) -> Option<&'static str> {
-    if folder_weight(entries) > MAX_FOLDER_WEIGHT {
-        return Some("a folder is too large: its names and 36 bytes for each entry come to more than 262144 bytes (make folders inside it)");
+    if folder_bytes(entries) > MAX_FOLDER_BYTES {
+        return Some("a folder is too large: as one IPFS directory node it is more than 262144 bytes (make folders inside it)");
     }
     for (i, entry) in entries.iter().enumerate() {
         if let Some(fault) = name_fault(&entry.name) {
@@ -409,8 +431,8 @@ pub struct Stored {
 
 /// A folder as it is stored (PSSZ): a map from name to entry, in the order
 /// of the names' bytes, and nothing else. No room is declared for later
-/// fields. The bound on the number of entries is what [`MAX_FOLDER_WEIGHT`]
-/// allows names of one byte.
+/// fields. The bound on the number of entries is what [`MAX_FOLDER_BYTES`]
+/// allows the least links ([`MAX_ENTRIES`]).
 pub type StoredFolder = psio::pssz::BoundedMap<psio::pssz::BoundedRawString<NAME_MAX>, Stored, MAX_ENTRIES>;
 pub type FolderView<'a> = psio::PsszView<'a, StoredFolder, psio::Pssz>;
 
@@ -971,7 +993,8 @@ mod tests {
     use super::*;
 
     /// (size, content id) from `vectors/vectors.json`: kubo 0.43.2 and
-    /// ipfs-unixfs-importer 17.1.1 agree on every one.
+    /// ipfs-unixfs-importer 17.1.1, each set up for the profile
+    /// `unixfs-v1-2025` in two ways, agree on every one.
     pub const VECTORS: &[(usize, &str)] = &[
         (0, "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"),
         (1, "bafkreidogqfzz75tpkmjzjke425xqcrmpcib2p5tg44hnbirumdbpl5adu"),
@@ -982,8 +1005,11 @@ mod tests {
         (2097152, "bafybeigud4d2hbjksewzbbxoiveg4w2lqr7khnjuz3bijzytkeg3ulahce"),
         (5242881, "bafybeidxyp5rabiw4wmk6oz7tdprglbfkvpwbw3toyccyns5n2ohbihyf4"),
         (182452224, "bafybeidts55gce4zcfzxee57y5lh4ol36gdcnced5w7nosx4vslo7j3n74"),
-        (182452225, "bafybeigaqxbciwpfydgqpiedgv5zz64xss4mifd3ewxwrr37yzsoo4h2fe"),
-        (183500800, "bafybeiclplpapfzw555wz7dk6n2iy2irhdn3ojcc4sh4sewo3ze6ts4kli"),
+        (182452225, "bafybeiah6mmh5e6vdchrzq7co35vpv6f3dqqltpgynenyurskda2ggotiq"),
+        (183500800, "bafybeiewzr345nx3a2b35fekul3p2jcrnh3ljbyfcf6j7b7eaw7wnwvlqe"),
+        (1073741824, "bafybeibq2vi6j5x77hyqdf4cxtd2lgvb7362l34oxlqqjvjtn5vcv7bvby"),
+        (1073741825, "bafybeictnnqhe7payl7apczmljskej2ks5bvtcbw2uf6j6snyeydxafr5i"),
+        (1074790400, "bafybeiglr6g7k36bgguxa2t4767oyxd5m2wbsm5u7ca5ufymvxsuqo3vmm"),
     ];
 
     #[test]
@@ -995,66 +1021,126 @@ mod tests {
         assert_eq!(text.matches("\"cid\"").count(), VECTORS.len());
     }
 
-    #[test]
-    fn a_handle_is_the_content_id_the_ipfs_tools_compute() {
-        for (size, cid) in VECTORS {
-            assert_eq!(handle_of(&pattern(*size)).to_string(), *cid, "{size} bytes");
-        }
+    /// The hash of chunk `k` of the pattern, whole. (Chunk k starts at
+    /// byte k * 2^20: only k mod 4096 is in the pattern.)
+    fn pattern_chunk(k: u32, len: usize) -> Digest {
+        let at = (k % 4096) << 20;
+        sha256(&(0..len as u32).map(|i| ((at | i).wrapping_mul(0x9e37_79b1) >> 24) as u8).collect::<Vec<u8>>())
     }
 
-    /// `vectors/deep.json`: files whose tree has three levels, which the
-    /// same two implementations computed (`vectors/generate-deep.mjs`).
-    /// About 30 GB each, and none of it is kept: a chunk of zeros is every
-    /// chunk of such a file, and the pattern repeats every 4096 chunks.
+    /// The chunks of `size` bytes of a fill, given the hashes of its whole chunks.
+    fn chunks_of(size: u64, zeros: bool, whole: &dyn Fn(u64) -> Digest) -> Vec<(Digest, u32)> {
+        if size == 0 {
+            return vec![(sha256(&[]), 0)];
+        }
+        let count = size.div_ceil(CHUNK as u64);
+        let tail = (size - (count - 1) * CHUNK as u64) as usize;
+        (0..count)
+            .map(|k| {
+                if k + 1 == count && tail != CHUNK {
+                    (if zeros { sha256(&vec![0u8; tail]) } else { pattern_chunk(k as u32, tail) }, tail as u32)
+                } else {
+                    (whole(k), CHUNK as u32)
+                }
+            })
+            .collect()
+    }
+
+    /// Every vector, the 1,024 MiB ones too: the inputs are hashed a chunk
+    /// at a time (1,025 chunks, once) and never held whole. The small ones
+    /// also through `handle_of`, which is given the bytes.
     #[test]
-    fn a_tree_of_three_levels_has_the_id_the_ipfs_tools_compute() {
-        three_levels("zeros");
+    fn a_handle_is_the_content_id_the_ipfs_tools_compute() {
+        let most = VECTORS.iter().map(|(size, _)| size / CHUNK).max().unwrap();
+        assert_eq!(most, MAX_LINKS + 1);
+        let whole: Vec<Digest> = (0..most as u32).map(|k| pattern_chunk(k, CHUNK)).collect();
+        let mut shapes = Vec::new();
+        for (size, cid) in VECTORS {
+            let chunks = chunks_of(*size as u64, false, &|k| whole[k as usize]);
+            let (root, nodes) = build_tree(&chunks);
+            assert_eq!(root.to_string(), *cid, "{size} bytes");
+            if *size <= 6 * CHUNK {
+                assert_eq!(handle_of(&pattern(*size)).to_string(), *cid, "{size} bytes");
+            }
+            shapes.push((chunks.len(), nodes.iter().map(|n| (n.depth, n.children.len())).collect::<Vec<_>>()));
+        }
+        // One full node at exactly 1,024 chunks; a root over two nodes at one more.
+        assert!(shapes.contains(&(175, vec![(1, 175)])), "175 chunks are one node");
+        assert!(shapes.contains(&(1024, vec![(1, 1024)])));
+        assert_eq!(shapes.iter().filter(|shape| **shape == (1025, vec![(1, 1024), (1, 1), (2, 2)])).count(), 2, "1,024 MiB + 1 and 1,025 MiB");
+    }
+
+    /// `vectors/deep.json`: large files, which the same two
+    /// implementations computed (`vectors/generate-deep.mjs`). About 30 GB
+    /// each, and none of it is kept: a chunk of zeros is every chunk of
+    /// such a file, and the pattern repeats every 4096 chunks.
+    #[test]
+    fn a_large_file_has_the_id_the_ipfs_tools_compute() {
+        large("zeros");
     }
 
     /// The same for the inputs that are not zeros: 4096 different chunks
     /// to hash, three minutes unoptimized (`cargo test --release -- --ignored`: seconds).
     #[test]
     #[ignore = "hashes 4 GiB: minutes in an unoptimized build"]
-    fn a_tree_of_three_levels_of_the_pattern_has_the_id_the_ipfs_tools_compute() {
-        three_levels("pattern");
+    fn a_large_file_of_the_pattern_has_the_id_the_ipfs_tools_compute() {
+        large("pattern");
     }
 
-    fn three_levels(fill: &str) {
+    fn levels_of(count: u64) -> u8 {
+        let (mut levels, mut covers) = (1, MAX_LINKS as u64);
+        while count > covers {
+            levels += 1;
+            covers *= MAX_LINKS as u64;
+        }
+        levels
+    }
+
+    fn large(fill: &str) {
         let deep: serde_json::Value = serde_json::from_str(include_str!("../../vectors/deep.json")).unwrap();
         let cases = deep["vectors"].as_array().unwrap();
         assert!(cases.len() >= 3);
         let cases: Vec<_> = cases.iter().filter(|case| case["fill"] == fill).collect();
         assert!(!cases.is_empty());
-        let mut of_pattern: Vec<Digest> = Vec::new();
+        let zeros = fill == "zeros";
+        let of_zeros = sha256(&vec![0u8; CHUNK]);
+        let of_pattern: Vec<Digest> = if zeros { Vec::new() } else { (0..4096u32).map(|k| pattern_chunk(k, CHUNK)).collect() };
         for case in cases {
             let size = case["size"].as_u64().unwrap();
-            let count = size.div_ceil(CHUNK as u64);
-            assert_eq!(count, case["chunks"].as_u64().unwrap());
-            assert!(count > (MAX_LINKS * MAX_LINKS) as u64, "three levels");
-            let zeros = case["fill"] == "zeros";
-            if !zeros && of_pattern.is_empty() {
-                // (chunk k starts at byte k * 2^20: only k mod 4096 is in the pattern)
-                of_pattern = (0..4096u32)
-                    .map(|k| sha256(&(0..CHUNK as u32).map(|i| ((k << 20 | i).wrapping_mul(0x9e37_79b1) >> 24) as u8).collect::<Vec<u8>>()))
-                    .collect();
-            }
-            let of_zeros = sha256(&vec![0u8; CHUNK]);
-            let tail = (size - (count - 1) * CHUNK as u64) as usize;
-            let chunks: Vec<(Digest, u32)> = (0..count)
-                .map(|k| {
-                    if k + 1 == count && tail != CHUNK {
-                        let at = (k as u32 % 4096) << 20;
-                        let bytes: Vec<u8> = (0..tail as u32).map(|i| if zeros { 0 } else { ((at | i).wrapping_mul(0x9e37_79b1) >> 24) as u8 }).collect();
-                        (sha256(&bytes), tail as u32)
-                    } else {
-                        (if zeros { of_zeros } else { of_pattern[k as usize % 4096] }, CHUNK as u32)
-                    }
-                })
-                .collect();
+            let chunks = chunks_of(size, zeros, &|k| if zeros { of_zeros } else { of_pattern[k as usize % 4096] });
+            assert_eq!(chunks.len() as u64, case["chunks"].as_u64().unwrap());
+            assert!(chunks.len() > MAX_LINKS, "a tree");
             let (root, nodes) = build_tree(&chunks);
             assert_eq!(root.to_string(), case["cid"].as_str().unwrap(), "{} bytes of {}", size, case["fill"]);
-            assert_eq!(nodes.last().unwrap().depth, 3);
+            assert_eq!(nodes.last().unwrap().depth as u64, case["levels"].as_u64().unwrap());
+            assert_eq!(nodes.last().unwrap().depth, levels_of(chunks.len() as u64));
             assert_eq!(nodes.last().unwrap().size, size);
+        }
+    }
+
+    /// A tree of THREE levels starts at 1,024 x 1,024 + 1 chunks (1 TiB and
+    /// a chunk). Its shape is by the same rule as two levels; whether the
+    /// IPFS tools give the least such file of zeros the id below is in
+    /// `vectors/deep.json` only if that file has a case of 3 levels (FORMAT.md
+    /// says which it is).
+    #[test]
+    fn a_tree_of_three_levels_starts_above_1024_times_1024_chunks() {
+        let of_zeros = sha256(&vec![0u8; CHUNK]);
+        let two = vec![(of_zeros, CHUNK as u32); MAX_LINKS * MAX_LINKS];
+        let (_, nodes) = build_tree(&two);
+        assert_eq!((nodes.len(), nodes.last().unwrap().depth, nodes.last().unwrap().children.len()), (MAX_LINKS + 1, 2, MAX_LINKS));
+        let three = vec![(of_zeros, CHUNK as u32); MAX_LINKS * MAX_LINKS + 1];
+        let (root, nodes) = build_tree(&three);
+        let shape = |depth: u8| nodes.iter().filter(|n| n.depth == depth).map(|n| n.children.len()).collect::<Vec<_>>();
+        assert_eq!(shape(1).len(), MAX_LINKS + 1);
+        assert!(shape(1)[..MAX_LINKS].iter().all(|n| *n == MAX_LINKS) && shape(1)[MAX_LINKS] == 1);
+        assert_eq!(shape(2), vec![MAX_LINKS, 1]);
+        assert_eq!(shape(3), vec![2]);
+        assert_eq!(nodes.last().unwrap().size, (MAX_LINKS * MAX_LINKS + 1) as u64 * CHUNK as u64);
+        println!("the least file of three levels (1 TiB + 1 MiB of zeros), by construction: {root}");
+        let deep: serde_json::Value = serde_json::from_str(include_str!("../../vectors/deep.json")).unwrap();
+        for case in deep["vectors"].as_array().unwrap().iter().filter(|case| case["levels"] == 3 && case["fill"] == "zeros" && case["chunks"] == (MAX_LINKS * MAX_LINKS + 1) as u64) {
+            assert_eq!(root.to_string(), case["cid"].as_str().unwrap());
         }
     }
 
@@ -1073,12 +1159,19 @@ mod tests {
     }
 
     #[test]
-    fn a_tree_of_175_chunks_has_two_nodes_under_its_root() {
-        let chunks: Vec<(Digest, u32)> = (0..175u32).map(|i| (sha256(&i.to_le_bytes()), CHUNK as u32)).collect();
+    fn a_tree_of_1025_chunks_has_two_nodes_under_its_root() {
+        let chunks: Vec<(Digest, u32)> = (0..1025u32).map(|i| (sha256(&i.to_le_bytes()), CHUNK as u32)).collect();
+        let (root, nodes) = build_tree(&chunks[..1024]);
+        assert_eq!(nodes.iter().map(|n| (n.depth, n.children.len())).collect::<Vec<_>>(), vec![(1, 1024)], "1,024 chunks: one full node");
+        assert_eq!(root, Cid::node(nodes[0].digest));
         let (root, nodes) = build_tree(&chunks);
-        assert_eq!(nodes.iter().map(|n| (n.depth, n.children.len())).collect::<Vec<_>>(), vec![(1, 174), (1, 1), (2, 2)]);
+        assert_eq!(nodes.iter().map(|n| (n.depth, n.children.len())).collect::<Vec<_>>(), vec![(1, 1024), (1, 1), (2, 2)]);
         assert_eq!(root, Cid::node(nodes[2].digest));
-        assert_eq!(nodes[2].size, 175 * CHUNK as u64);
+        assert_eq!(nodes[2].size, 1025 * CHUNK as u64);
+        // The old width is nothing special: 174 and 175 chunks are one node each.
+        for count in [174, 175] {
+            assert_eq!(build_tree(&chunks[..count]).1.len(), 1);
+        }
     }
 
     fn link_of(size: usize) -> (Cid, u64) {
@@ -1109,17 +1202,23 @@ mod tests {
     fn a_folders_id_is_the_content_id_the_ipfs_tools_compute() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!("../../vectors/folders.json")).unwrap();
         let cases = vectors["folders"].as_array().unwrap();
-        assert_eq!(cases.len(), 6);
+        assert_eq!(cases.len(), 8);
+        assert_eq!(cases.iter().filter(|case| case.get("refused").is_some()).count(), 2);
+        assert_eq!(cases.iter().filter(|case| case.get("repeat").is_some() && case.get("refused").is_none()).map(|case| case["bytes"].as_u64().unwrap()).collect::<Vec<_>>(), vec![262_143, 262_144], "one byte under the bound, and at it");
         for case in cases {
             let (files, empty) = case_tree(case);
             let name = case["name"].as_str().unwrap();
             if case.get("refused").is_some() {
-                // One byte more than the bound: the tools make a sharded
-                // directory (their id is not the one node's), and it is refused here.
+                // More than the bound (one byte more, in the first such case): the
+                // tools make a sharded directory (the id in the file is theirs,
+                // not the one node's), and it is refused here.
                 assert!(build_folders(&files, &empty).unwrap_err().contains("too large"), "{name}");
                 let mut entries: Vec<Entry> = files.iter().map(|(name, cid, tsize)| Entry { name: name.clone(), cid: *cid, tsize: *tsize, kind: FILE, encoding: PLAIN }).collect();
                 sort_entries(&mut entries);
-                assert_eq!(folder_weight(&entries), MAX_FOLDER_WEIGHT + 1);
+                assert_eq!(folder_bytes(&entries) as u64, case["bytes"].as_u64().unwrap(), "{name}");
+                assert_eq!(folder_node(&entries).len(), folder_bytes(&entries));
+                assert!(folder_bytes(&entries) > MAX_FOLDER_BYTES);
+                assert_eq!(folder_fault(&entries), Some("a folder is too large: as one IPFS directory node it is more than 262144 bytes (make folders inside it)"));
                 assert_ne!(folder_id(&entries).0.to_string(), case["cid"].as_str().unwrap(), "{name}");
                 continue;
             }
@@ -1144,13 +1243,78 @@ mod tests {
                 assert_eq!(lower_bound(&view, "\u{10ffff}\u{10ffff}"), folder.entries.len());
             }
             if case.get("repeat").is_some() {
-                assert_eq!(folder_weight(&top.entries), MAX_FOLDER_WEIGHT, "{name}");
-                println!("a folder at the bound: {} entries, {} bytes as dag-pb, {} bytes stored", top.entries.len(), folder_node(&top.entries).len(), folder_pack(&top.entries).len());
+                assert_eq!(folder_bytes(&top.entries) as u64, case["bytes"].as_u64().unwrap(), "{name}");
+                assert_eq!(folder_node(&top.entries).len(), folder_bytes(&top.entries), "{name}");
+                assert!(folder_bytes(&top.entries) <= MAX_FOLDER_BYTES);
+                println!("{name}: {} entries, {} bytes as dag-pb, {} bytes stored", top.entries.len(), folder_node(&top.entries).len(), folder_pack(&top.entries).len());
             }
         }
         // The empty folder: the id every IPFS tool gives it.
         assert_eq!(folder_id(&[]).0.to_string(), "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354");
         assert_eq!(folder_node(&[]), [0x0a, 0x02, 0x08, 0x01]);
+    }
+
+    /// The bound is on the serialized node, whatever is in it: the size of
+    /// what a link names (`Tsize`, 1 to 10 bytes) and the length of a name
+    /// count as they are written. And the most a folder's stored row can be.
+    #[test]
+    fn a_folders_bound_is_the_bytes_of_its_node() {
+        let x = Cid::of_chunk(b"x");
+        let entry = |name: String, tsize: u64, encoding: u8| Entry { name, cid: x, tsize, kind: FILE, encoding };
+        assert_eq!(link_bytes(1, 0), MIN_LINK_BYTES);
+        assert_eq!(MAX_ENTRIES, 5825);
+        for (name, tsize) in [(1usize, 0u64), (1, 127), (1, 128), (7, 1), (85, 1), (86, 1), (127, 1), (128, 1), (255, u64::MAX), (40, 1 << 40)] {
+            let one = [entry("n".repeat(name), tsize, PLAIN)];
+            assert_eq!(folder_node(&one).len(), FOLDER_DATA_BYTES + link_bytes(name, tsize), "{name} {tsize}");
+            assert_eq!(folder_bytes(&one), folder_node(&one).len());
+        }
+        // The same names and ids under or over the bound by what the links NAME: a larger Tsize is a longer link.
+        let names = |count: usize, tsize: u64, last: usize| {
+            let mut entries: Vec<Entry> = (0..count).map(|i| entry(format!("f{i:06}"), tsize, PLAIN)).collect();
+            entries.push(entry("z".repeat(last), tsize, PLAIN));
+            entries
+        };
+        let at = names(5138, 1, 58);
+        assert_eq!((folder_bytes(&at), folder_fault(&at)), (MAX_FOLDER_BYTES, None));
+        let mut larger = at.clone();
+        larger[0].tsize = 128;
+        assert_eq!(folder_bytes(&larger), MAX_FOLDER_BYTES + 1);
+        assert!(folder_fault(&larger).unwrap().contains("too large"));
+        // A compressed file's link is three bytes longer than its name.
+        let mut compressed = names(5138, 1, 55);
+        compressed.last_mut().unwrap().encoding = BR;
+        assert_eq!((folder_bytes(&compressed), folder_fault(&compressed)), (MAX_FOLDER_BYTES, None));
+        compressed[0].encoding = BR;
+        assert_eq!(folder_bytes(&compressed), MAX_FOLDER_BYTES + 3);
+        assert!(folder_fault(&compressed).is_some());
+
+        // The most entries a folder can have: every name of one byte there
+        // is (93), then names of two, each naming an empty file (the least
+        // link). Its stored row is the largest row a folder can be.
+        let mut most: Vec<Entry> = (0x20u8..0x7f).filter(|b| *b != b'/' && *b != b'.').map(|b| entry((b as char).to_string(), 0, PLAIN)).collect();
+        assert_eq!(most.len(), 93);
+        'full: for a in 0x21u8..0x7f {
+            for b in 0x21u8..0x7f {
+                if a == b'/' || b == b'/' || (a == b'.' && b == b'.') {
+                    continue;
+                }
+                if folder_bytes(&most) + link_bytes(2, 0) > MAX_FOLDER_BYTES {
+                    break 'full;
+                }
+                most.push(entry(format!("{}{}", a as char, b as char), 0, PLAIN));
+            }
+        }
+        sort_entries(&mut most);
+        assert_eq!(folder_fault(&most), None);
+        let stored = folder_pack(&most);
+        println!("the most entries a folder can have: {} (the stored map's bound: {MAX_ENTRIES}); its node is {} bytes, its stored row {} bytes", most.len(), folder_bytes(&most), stored.len());
+        assert_eq!(most.len(), 5700);
+        assert!(most.len() <= MAX_ENTRIES);
+        assert_eq!(folder_unpack(&stored), most);
+        // An entry is at most 10 bytes more in the row than in the node:
+        // no folder's row is more than the node's bound and that.
+        assert!(stored.len() <= MAX_FOLDER_BYTES + 10 * MAX_ENTRIES + 16);
+        assert!(MAX_FOLDER_BYTES + 10 * MAX_ENTRIES + 16 < 8 * 1024 * 1024 / 26, "a 26th of the 8 MiB a value may be");
     }
 
     #[test]
@@ -1196,7 +1360,9 @@ mod tests {
         };
         let img = &folders[0];
         assert_eq!(folder_node(&top.entries), as_ipfs(&[("app.css", y, 2, FILE), ("app.js.a", y, 2, FILE), ("app.js.br", x, 1, FILE), ("img", img.cid, img.tsize, FOLDER)]));
-        assert_eq!(folder_weight(&top.entries), 7 + 8 + 9 + 3 + 4 * Cid::BYTES);
+        // A compressed file counts in the node as its link is named: `app.js.br`, 9 bytes.
+        assert_eq!(folder_bytes(&top.entries), folder_node(&top.entries).len());
+        assert_eq!(folder_bytes(&top.entries), FOLDER_DATA_BYTES + link_bytes(7, 2) + link_bytes(8, 2) + link_bytes(9, 1) + link_bytes(3, img.tsize));
         // The stored form gives the entries back, encoding and all, and so the same id.
         let stored = folder_pack(&top.entries);
         assert_eq!(folder_unpack(&stored), top.entries);

@@ -1,9 +1,60 @@
 {
-  "parameters": "UnixFS directory, dag-pb, CIDv1, sha2-256, base32 lower case; files as in vectors.json",
+  "parameters": "IPFS profile unixfs-v1-2025 (IPIP-0499): UnixFS directory, dag-pb, CIDv1, sha2-256, base32 lower case; one node while its serialized bytes are at most 262144, sharded (HAMT, fanout 256) above; files as in vectors.json",
   "kubo": "0.43.2",
   "importer": "17.1.1",
+  "options": {
+    "kubo, every option": {
+      "file": "ipfs add -n -Q --cid-version=1 --hash=sha2-256 --raw-leaves --chunker=size-1048576 --max-file-links=1024 (the input on stdin)",
+      "folder": "ipfs add -n -Q --cid-version=1 --hash=sha2-256 --raw-leaves --chunker=size-1048576 --max-file-links=1024 -r -H --empty-dirs=true --max-directory-links=0 --max-hamt-fanout=256 <dir>",
+      "ipfs config Import (set key by key: setup-explicit.sh)": {
+        "BatchMaxNodes": null,
+        "BatchMaxSize": null,
+        "CidVersion": 1,
+        "FastProvideDAG": null,
+        "FastProvideRoot": null,
+        "FastProvideWait": null,
+        "HashFunction": "sha2-256",
+        "UnixFSChunker": "size-1048576",
+        "UnixFSDAGLayout": "balanced",
+        "UnixFSDirectoryMaxLinks": 0,
+        "UnixFSFileMaxLinks": 1024,
+        "UnixFSHAMTDirectoryMaxFanout": 256,
+        "UnixFSHAMTDirectorySizeEstimation": "block",
+        "UnixFSHAMTDirectorySizeThreshold": "256KiB",
+        "UnixFSPBNodeFieldOrder": "links-first",
+        "UnixFSRawLeaves": true
+      }
+    },
+    "kubo, the profile": {
+      "setup": "ipfs config profile apply unixfs-v1-2025",
+      "file": "ipfs add -n -Q (the input on stdin)",
+      "folder": "ipfs add -n -Q -r -H <dir>",
+      "ipfs config Import (as the profile left it)": {
+        "BatchMaxNodes": null,
+        "BatchMaxSize": null,
+        "CidVersion": 1,
+        "FastProvideDAG": null,
+        "FastProvideRoot": null,
+        "FastProvideWait": null,
+        "HashFunction": "sha2-256",
+        "UnixFSChunker": "size-1048576",
+        "UnixFSDAGLayout": "balanced",
+        "UnixFSDirectoryMaxLinks": 0,
+        "UnixFSFileMaxLinks": 1024,
+        "UnixFSHAMTDirectoryMaxFanout": 256,
+        "UnixFSHAMTDirectorySizeEstimation": "block",
+        "UnixFSHAMTDirectorySizeThreshold": "256KiB",
+        "UnixFSPBNodeFieldOrder": "links-first",
+        "UnixFSRawLeaves": true
+      }
+    },
+    "importer, every option": "cidVersion: 1, rawLeaves: true, leafType: 'file', reduceSingleLeafToSelf: true, layout: balanced({ maxChildrenPerNode: 1024 }), chunker: fixedSize({ chunkSize: 1048576 }), fieldOrder: 'links-first', wrapWithDirectory: false; for folders also shardSplitStrategy: 'block-bytes', shardSplitThresholdBytes: 262144, shardFanoutBits: 8",
+    "importer, the profile": "profile: 'unixfs-v1-2025' (and wrapWithDirectory: false)"
+  },
+  "agreement": "each id was computed four times and is the same: by each tool with every option given one by one, and by each tool with the profile by its name",
   "pattern": "byte i = (i * 2654435761 mod 2^32) >> 24",
-  "repeat": "count files f000000… of 1 byte, and one file of 1 byte whose name is `last` times z",
+  "repeat": "count files f000000… of 1 byte, and one file of 1 byte whose name is `last` times z; `bytes`: the serialized bytes of the directory as ONE node",
+  "refused": "the id is what the tools do (a sharded directory); the store refuses the folder",
   "folders": [
     {
       "name": "empty",
@@ -144,21 +195,42 @@
       "block": "12310a24015512201fc5d253afbcfa513e578376426755539827de93ebb93944a6966de00daa8c2b12066170702e6a7318e80712330a240170122040cc1e7324bc37205e4957c8e2fe438632023e928de6fc76c4bf4166dae38f1912076269672e62696e18e98040122e0a240170122064f1859ed8377aa5c15dba939d931868bffd182856ccda9538c13b891532d8a1120363737318d501122f0a240170122059948439065f29619ef41280cbb932be52c56d99c5966b65e0111239f098bbef1205656d7074791804122d0a2401701220257ab1ffa2dac60b08aba4f546c365c2111f90306f1aae715164010a0d415e7c1203696d67186e12340a2401551220a1511d5a16632fad1b0c8f5c72c0e46fe0c3808caf4289bdae7dc6355d1a85ba120a696e6465782e68746d6c18090a020801"
     },
     {
-      "name": "at the bound: 6095 entries of 43 and one of 59: 262,144",
+      "name": "one byte under the bound: a node of 262,143 bytes",
       "repeat": {
-        "count": 6095,
-        "last": 23
+        "count": 5138,
+        "last": 57
       },
-      "cid": "bafybeib5narefzemx6aijdrchs52cnftw7lb4yhmr4qqqradmdkx3pxkdi"
+      "bytes": 262143,
+      "cid": "bafybeihyvaexf3p75s5vxmwri5io2bjwhspxmg4mem7yop56xsywid2hgu"
+    },
+    {
+      "name": "at the bound: a node of 262,144 bytes (5138 links of 51 bytes, one of 102, and 4)",
+      "repeat": {
+        "count": 5138,
+        "last": 58
+      },
+      "bytes": 262144,
+      "cid": "bafybeianp7qnrdwma5s5rt4jc33o4kutpqzjs3eedyhqbplgkvl2ogqfpa"
     },
     {
       "name": "one byte over the bound: the tools make a sharded directory",
       "repeat": {
-        "count": 6095,
-        "last": 24
+        "count": 5138,
+        "last": 59
       },
+      "bytes": 262145,
       "refused": true,
-      "cid": "bafybeifdckqzty54ygvkuwjltszwl5m22chpgvs42euakkls7jjackv54q"
+      "cid": "bafybeid2zcqe55rlf3xzgv6zskfvftfgllhlu3yu27v2ri6y3mkjhkhhba"
+    },
+    {
+      "name": "the bound as it was measured before the profile (names and ids come to 262,144): sharded now",
+      "repeat": {
+        "count": 6095,
+        "last": 23
+      },
+      "bytes": 310916,
+      "refused": true,
+      "cid": "bafybeighcvxyqnqg45m6t25nmbq2ql6waxd4w7qtw6djgodhkioucp3si4"
     }
   ]
 }
