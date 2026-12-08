@@ -110,6 +110,16 @@ pub fn billed(closed: &Closed) {
     }
 }
 
+/// WHETHER THE BLOCK'S UI EVENT IS EMITTED. NOT YET: with a UI event
+/// emitted at a block's start, the C++ node (psinode) does not deliver UI
+/// events of the transactions that follow (measured:
+/// `rust-node-live-ui-events`, the phase "for comparison, a C++ producer",
+/// fails with "2 of 3 events did not arrive" with this on and passes with
+/// it off; the Rust node delivers all of them either way). The event, its
+/// layout and its test are in place; this is turned on when that node is
+/// fixed. Until then a page reads `diskState` again.
+pub const EMIT_BLOCK_SUMMARY: bool = false;
+
 /// THE NETWORK'S RESOURCES NOW, to everybody, once a block: a UI event,
 /// stored nowhere. Nothing on chain depends on its having been emitted.
 pub fn summary(summary: &psibase::services::virtual_server::Summary) {

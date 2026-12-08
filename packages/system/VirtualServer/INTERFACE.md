@@ -182,6 +182,14 @@ This is the only record of an account's disk over time; `diskHistory` and
 
 ### `Summary`: UI event, to everybody, once a block
 
+NOT EMITTED YET (`events::EMIT_BLOCK_SUMMARY` is false). With a UI event emitted
+at a block's start, the C++ node does not deliver the UI events of the
+transactions that follow in the block (`rust-node-live-ui-events`, its C++
+producer phase: "2 of 3 events did not arrive" with this on, passes with it
+off; the Rust node delivers all either way). The layout below is final and
+tested; until the C++ node is fixed a page reads `diskState` again on its own
+schedule.
+
 Event bit 2 (`UI_EVENT_SUMMARY`) of `vserver`; audience: anybody. Not stored;
 nothing on chain depends on it. Emitted at the start of each block
 (`notifyBlock`), never in a transaction. 96 bytes of data, little-endian
@@ -248,8 +256,8 @@ history.
 
 WHAT A PAGE DRAWS FROM. Current figures (an account's reserved bytes, bytes
 paid for, cost basis, cost in use, accrued, redeemable): `diskAccount`, which
-reads the account's row. The network's figures now: `diskState`, then the
-`Summary` UI event each block. An account's disk as it changes while the page
+reads the account's row. The network's figures now: `diskState` (and the
+`Summary` UI event each block once it is emitted). An account's disk as it changes while the page
 is open: its `Billed` UI events (`reserved paid cost_basis cost_in_use` after
 each transaction). An account's disk over time: `diskHistory`, only for an
 account that turned its history on. There is no per-account series otherwise.

@@ -335,6 +335,11 @@ fn the_bars(chain: Chain) -> Result<(), psibase::Error> {
     // block's start. It is stored nowhere.
     chain.start_block();
     let summaries = billing_events(&chain).summaries;
+    if !crate::events::EMIT_BLOCK_SUMMARY {
+        // (Not emitted yet: see the constant.)
+        assert!(summaries.is_empty());
+        return Ok(());
+    }
     let told: &Summary = summaries.last().expect("a summary a block");
     let (p, the_pool) = (pricing(&chain), pool(&chain));
     assert_eq!(told.spot_price, p.spot());

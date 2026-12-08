@@ -947,7 +947,9 @@ mod service {
             capacity: summary.disk_capacity,
             index: summary.disk_index,
         });
-        crate::events::summary(&summary);
+        if crate::events::EMIT_BLOCK_SUMMARY {
+            crate::events::summary(&summary);
+        }
 
         if block_num % 10 == 0 {
             Wrapper::emit().history().block_summary(
