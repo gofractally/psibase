@@ -55,6 +55,9 @@ pub const VERSION_HEADER: &str = "Psibase-Site-Version";
 pub const SPA_FILE: &str = "_spa";
 pub const CSP_FILE: &str = "_csp";
 pub const INDEX: &str = "index.html";
+/// What every host answers under this is not a site's
+/// (`HttpServer::commonApiPrefix`).
+pub const COMMON_PREFIX: &str = "/common/";
 /// A policy file longer than this is not used.
 pub const MAX_CSP: u64 = 4096;
 
@@ -148,6 +151,12 @@ fn has_extension(name: &str) -> bool {
 /// caller's own not-found applies.
 pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Option<HttpReply> {
     if request.method != "GET" && request.method != "HEAD" {
+        return None;
+    }
+    // `/common/` on every host is the shared library and the common
+    // queries, which `sites` answers when this has no answer: it is never
+    // a path of a site (nor, with `_spa`, the app's to route).
+    if request.path().starts_with(COMMON_PREFIX) {
         return None;
     }
     let target = request.target.to_str().ok()?;

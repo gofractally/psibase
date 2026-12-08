@@ -71,6 +71,33 @@ holds":
   unless something else names it: to be able to go back, copy it to
   another name first (`cp("/site", "/previous")`, one entry).
 
+### A package's site
+
+A package's service says `site-store = "files"` in its
+`[package.metadata.psibase]` and depends on `Ipfs`; its `data` is then the
+folder `site` of the service account's files, and its server ends with
+`serve_site(&request, "site")` (gofractally/psibase#2443; the wallet,
+`tokens`, and `exchange` do). `psibase install`, an upgrade and
+`--reinstall`:
+
+1. compute the site's chunks, file trees and folders, and so its id, where
+   the command runs (`psibase::SitePlan`, over `ipfs-core`);
+2. ask the chain what it has of them (`have`) and upload the rest: chunks
+   in any order (`putChunks`, at most two an action, in the replicated
+   tier: `psibase::SITE_TIER`), then file trees and folders in order.
+   Nothing names them yet;
+3. send ONE transaction with the package's `setCode` actions,
+   `setPath("/site", <id>)` from the app's account, and its postinstall
+   actions. A reader of any block has the old pages with the old code or
+   the new pages with the new code
+   (`service/src/tests/install.rs` looks after every transaction).
+
+The installer's account sends and pays for the uploads and lets go of them
+in that transaction; the app's account holds the site. In a boot the same
+actions are among the boot's transactions, after those of `Ipfs` (the
+dependency orders them). The folder that was the site is released by the
+switch; to keep it, copy it to another name first.
+
 ## What a path names
 
 - `/` and a path that ends in `/`: `index.html` of that folder.
@@ -81,6 +108,10 @@ holds":
   `index.html` of its own (it is a site); otherwise no answer, and the
   caller's not-found applies (4 above).
 - Only `GET` and `HEAD`. A path cannot leave the folder (`..` is no name).
+- A path under `/common/` is never a site's: it is the shared library and
+  the common queries, on every host. `serveSite` has no answer for it, so
+  an app's server that ends with `serve_site` leaves it to `sites`, which
+  is asked next.
 
 ## The reply
 

@@ -1176,4 +1176,5 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
 }
 
 /// An account's website served from a folder of its files (SITES.md).
+mod install;
 mod site;

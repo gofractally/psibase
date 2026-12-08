@@ -43,3 +43,5 @@ r-ipfs = { path = "../query-service", version = "0.29.0" }
 # A test app with a server of its own that serves its pages with `serve_site`.
 ipfs-site-test-pkg = { path = "../test-site", version = "0.29.0" }
 site-app = { path = "../test-site/app", version = "0.29.0" }
+# To write a package archive in a test (the install of a site kept in Files).
+zip = { version = "9.0", default-features = false }
