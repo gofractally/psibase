@@ -283,7 +283,23 @@ export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, r
     return asked.channel;
 };
 
-type Sub = { call: number; app: string; answered: number | undefined; head: boolean };
+type Sub = { call: number; app: string; answered: number | undefined; head: boolean; told: number };
+
+/**
+ * Whether a subscriber is sent an update of `block` that carries `events`
+ * events, given the last block it was told of (`sub.told`, which this
+ * moves on). A BLOCK IS ANNOUNCED ONCE: the socket says a block twice where
+ * it holds something for the subscription (its events when the transaction
+ * is applied, then the head's notice when the block is published), and a
+ * plugin says "as of block N" for each update it gets. Events are always
+ * delivered; an update that carries none is sent only for a block above
+ * the last one told.
+ */
+export const tellsOf = (sub: { told: number }, block: number, events: number): boolean => {
+    if (events === 0 && block <= sub.told) return false;
+    if (block > sub.told) sub.told = block;
+    return true;
+};
 type Open = { channel: Channel; id: number };
 
 export class ClientHost {
@@ -1251,7 +1267,7 @@ export class ClientHost {
                     this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
                     for (const sub of [...this.subs.values()])
-                        if (sub.answered !== undefined && block > sub.answered)
+                        if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
                             this.reply(sub.call, "next", { block, answer: null, events: [] });
                 },
                 answer: (number, block, status, body) => {
@@ -1265,6 +1281,7 @@ export class ClientHost {
                         return this.fail(sub.call, failure("refused", `the node refused the query (${status}): ${text}`));
                     }
                     sub.answered = block;
+                    sub.told = block;
                     this.saw(block);
                     // An answer used for the app's pages: they do not read below it (floor.ts, 3).
                     this.raise(this.pagesFor(sub.app, 0), block);
@@ -1281,6 +1298,8 @@ export class ClientHost {
                     // is answered from: asked plainly, that read was of the block before, and nothing asked
                     // again (floor.ts, 1). A block's notice with no event of this service in it raises nothing.
                     if (bodies.length > 0) this.raise(this.channels, block);
+                    // (A notice with nothing in it, of a block the subscriber was told of already, is not said again.)
+                    if (!tellsOf(sub, block, bodies.length)) return;
                     this.reply(sub.call, "next", { block, answer: null, events: bodies.map(toHex) });
                 },
                 // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself).
@@ -1313,7 +1332,7 @@ export class ClientHost {
             // The chain's head, which is on the socket for everybody:
             // nothing is asked of the node for it.
             this.events().start();
-            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true });
+            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head });
             return this.reply(call.id, "next", { block: this.head, answer: "", events: [] });
         }
         if (!this.deps.user) {
@@ -1335,7 +1354,7 @@ export class ClientHost {
         }
         const send = () => {
             if (this.ended) return;
-            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false });
+            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0 });
             this.events().subscribe(sub, call.app, query);
         };
         const begin = () => {

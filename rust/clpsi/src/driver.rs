@@ -530,6 +530,26 @@ struct Sub {
     answered_at: Option<Instant>,
     /// `--at-least-block` of the terminal whose request led to it.
     at_least: u32,
+    /// The last block the subscriber was sent an update of.
+    told: u32,
+}
+
+impl Sub {
+    /// Whether the subscriber is sent an update of `block` that carries
+    /// `events` events; moves `told` on. A BLOCK IS ANNOUNCED ONCE: the
+    /// socket says a block twice where it holds something for the
+    /// subscription (its events when the transaction is applied, then the
+    /// head's notice when the block is published), and a plugin says "as
+    /// of block N" for each update it gets. Events are always delivered;
+    /// an update that carries none is sent only for a block above the last
+    /// one told.
+    fn tells_of(&mut self, block: u32, events: usize) -> bool {
+        if events == 0 && block <= self.told {
+            return false;
+        }
+        self.told = self.told.max(block);
+        true
+    }
 }
 
 struct Tables {
@@ -1286,9 +1306,9 @@ impl Driver {
                 // nothing for.
                 let calls: Vec<u64> = self
                     .subs
-                    .values()
+                    .values_mut()
                     .filter(|sub| sub.answered.map_or(false, |at| head.block > at))
-                    .map(|sub| sub.call)
+                    .filter_map(|sub| sub.tells_of(head.block, 0).then_some(sub.call))
                     .collect();
                 let update = psio::to_pssz(&host::Update { block: head.block, answer: None, events: vec![] });
                 for call in calls {
@@ -1331,6 +1351,7 @@ impl Driver {
                 }
                 entry.answered = Some(block);
                 entry.answered_at = Some(Instant::now());
+                entry.told = block;
                 let update = host::Update {
                     block,
                     // As the service gave it: what it is, is the plugin's to know.
@@ -1341,9 +1362,13 @@ impl Driver {
             }
             events::Event::Events { sub, block, bodies } => {
                 self.told_of = self.told_of.max(block);
-                if let Some(entry) = self.subs.get(&sub).filter(|s| s.answered.is_some()) {
+                if let Some(entry) = self.subs.get_mut(&sub).filter(|s| s.answered.is_some()) {
                     if entry.answered_at.map_or(false, |at| at.elapsed() >= PROVEN_AFTER) {
                         self.failed_subs.remove(&entry.app);
+                    }
+                    // (A notice with nothing in it, of a block already told of, is not said again.)
+                    if !entry.tells_of(block, bodies.len()) {
+                        return;
                     }
                     let update = host::Update { block, answer: None, events: bodies };
                     self.broker.host_reply(entry.call, NEXT, psio::to_pssz(&update));
@@ -1502,7 +1527,7 @@ impl Driver {
                     // everybody: nothing is asked of the node for it.
                     self.events_socket();
                     let block = self.head.map_or(0, |head| head.block);
-                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0, at_least: 0 });
+                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0, at_least: 0, told: block });
                     let update = host::Update { block, answer: Some(Vec::new()), events: vec![] };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     return Ok(());
@@ -1525,7 +1550,7 @@ impl Driver {
                     });
                     return Ok(());
                 }
-                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0, at_least: self.at_least_of(self.whose(call.root)) });
+                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0, at_least: self.at_least_of(self.whose(call.root)), told: 0 });
                 // The event socket takes a query's body as text, with its
                 // content type; the node's default is GraphQL.
                 let mut query = String::from_utf8(a.request.body).map_err(|_| anyhow!("the event socket carries a query as text"))?;
@@ -2219,6 +2244,23 @@ fn gone_with_the_terminal(passphrase: &mut Option<String>, kept: &mut crate::kee
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_subscriber_is_told_of_a_block_once() {
+        let mut sub = Sub { call: 1, app: "tokens".into(), command: None, asked_again: 0, answered: Some(1332), answered_at: None, at_least: 0, told: 1332 };
+        // Block 1333 holds the user's transaction: its events come first,
+        // then the head's notice when the block is published.
+        assert!(sub.tells_of(1333, 2));
+        assert!(!sub.tells_of(1333, 0), "the block was announced with its events");
+        // A block with nothing for the subscription: its notice, once.
+        assert!(sub.tells_of(1334, 0));
+        assert!(!sub.tells_of(1334, 0));
+        // Events are always delivered, and never move the block back.
+        assert!(sub.tells_of(1334, 1));
+        assert!(sub.tells_of(1333, 1));
+        assert_eq!(sub.told, 1334);
+        assert!(!sub.tells_of(1332, 0));
+    }
 
     #[test]
     fn what_a_terminal_lent_is_dropped_when_it_detaches() {
