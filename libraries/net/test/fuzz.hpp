@@ -281,6 +281,11 @@ struct NetworkBase
       recv(message.data.unpack());
    }
 
+   // A block in parts is the block (doc/consensus/block-sections.md, W5)
+   void recv(const psibase::net::BlockPartsMessage& message)
+   {
+      recv(psibase::net::BlockMessage{psibase::net::blockOfParts(message)});
+   }
    void recv(const psibase::net::HelloRequest&) {}
    void recv(const psibase::net::WasmProducerMessage&) {}
    void recv(const psibase::net::StateChecksumMessage&) {}
