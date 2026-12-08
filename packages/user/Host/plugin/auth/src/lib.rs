@@ -14,7 +14,6 @@ use psibase::fracpack::{Pack, Unpack};
 
 use crate::bindings::{
     host::{
-        accounts::admin as HostAccounts,
         client::api as CallContext,
         db::store::{Bucket, Database, DbMode, StorageDuration},
     },
@@ -97,9 +96,9 @@ impl Api for HostAuth {
         query_tokens_table(&user).set(&app, &token.packed());
     }
 
-    fn forget_token(user: String, app: String) {
+    fn forget_token(user: String, app: String, is_current_user: bool) {
         check_caller(&["host"], "forget-token@host:auth/api");
-        if HostAccounts::get_current_user(&app).as_ref() == Some(&user) {
+        if is_current_user {
             remove_auth_cookie(&app);
         }
         query_tokens_table(&user).delete(&app);

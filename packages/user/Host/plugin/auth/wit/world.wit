@@ -8,10 +8,10 @@ interface api {
     set-session: func(user: string, app: string, token: string);
 
     /// Delete the cached query token for `user` on `app`, and remove
-    /// `__Host-SESSION` when `user` is logged in to `app`.
+    /// `__Host-SESSION` when `is-current-user` says `user` is logged in to `app`.
     ///
     /// Host-only.
-    forget-token: func(user: string, app: string);
+    forget-token: func(user: string, app: string, is-current-user: bool);
 
     /// Remove `__Host-SESSION` for `app`.
     ///
