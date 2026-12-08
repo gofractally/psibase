@@ -127,7 +127,10 @@ starts it: a producer that starts without its key signs nothing. Booting
 again (a new directory) makes a new chain with a new chain id: the other
 chain's channel for the old one is then of no use.
 
-`CHAINS=a` or `CHAINS=b` boots one of the two.
+`CHAINS=a` or `CHAINS=b` boots one of the two. BOOTING A CHAIN AGAIN
+GIVES IT A NEW CHAIN ID: the other chain's channel for the old id, and
+any bridge vault or wrapped token made for it, are then dead. They are
+not carried over.
 
 ## The run of 2026-12-08
 
