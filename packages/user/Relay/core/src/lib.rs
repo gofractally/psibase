@@ -612,7 +612,7 @@ pub mod receiver {
 
 
 mod change;
-pub use change::{block_signing_hash, check_change, check_first_block, key_services, settled, ProducerChange};
+pub use change::{block_signing_hash, check_change, check_first_block, key_services, settled, ChangeFinality, ProducerChange};
 
 /// CHECKS A DESCENT PROOF AGAINST ITS CLAIM, all but the signatures,
 /// which it returns.

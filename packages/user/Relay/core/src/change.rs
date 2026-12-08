@@ -44,6 +44,22 @@ pub struct ProducerChange {
     pub confirm: Option<BlockConfirm>,
     /// The block signature of `ended` by its producer.
     pub signature: Option<Vec<u8>>,
+    /// That `ended` itself became final, where the node holds it. Not
+    /// required: not every node holds it. Checked when present.
+    pub finality: Option<ChangeFinality>,
+}
+
+/// THAT A CHANGE'S LAST BLOCK E BECAME FINAL (the node's record:
+/// `rust/node/psinode-native/LIGHT-RECORDS.md`): a confirm of a block D at
+/// or after E. D = E: by both sets, no headers. D after E: by the new set
+/// alone, with the headers from E + 1 to D, each naming the one before
+/// from E.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct ChangeFinality {
+    pub blockNum: u32,
+    #[psio(max = 256)]
+    pub headers: Vec<Vec<u8>>,
+    pub confirm: BlockConfirm,
 }
 
 /// The hash a header names once a consensus is in force with no change
@@ -164,6 +180,35 @@ pub fn check_change(from: &Consensus, change: &ProducerChange, checks: &mut Vec<
         }
         (ConsensusData::BftConsensus(_), _, _) => return Err("a change out of a BFT set is proven by a confirm, and by nothing else"),
         (ConsensusData::CftConsensus(_), _, _) => return Err("a change out of a crash-tolerant set is proven by a block signature, and by nothing else"),
+    }
+    // THAT THE LAST BLOCK ITSELF BECAME FINAL, when the proof carries it:
+    // present and wrong refuses the proof.
+    if let Some(finality) = &change.finality {
+        if finality.blockNum == ended.blockNum {
+            if !finality.headers.is_empty() {
+                return Err("a confirm of a producer change's last block needs no further header");
+            }
+            checks.extend(check_confirm(&joint, &ended, &finality.confirm)?);
+        } else {
+            if finality.blockNum < ended.blockNum || finality.headers.len() > 256 || finality.headers.len() as u64 != finality.blockNum as u64 - ended.blockNum as u64 {
+                return Err("the headers after a producer change's last block do not run to the block confirmed");
+            }
+            let mut last = ended.clone();
+            for bytes in &finality.headers {
+                let header = read_header(bytes).ok_or("a header after a producer change's last block is not a block header")?;
+                if header.previous != last.id || header.blockNum != last.blockNum.wrapping_add(1) {
+                    return Err("the headers after a producer change's last block are not a chain from it");
+                }
+                last = header;
+            }
+            // From the block after the last one the new set is in office
+            // alone.
+            let after = JointConsensus { current: to.clone(), next: None };
+            if last.consensusState != psibase::sha256(&psio::to_pssz(&after)) {
+                return Err("the block confirmed after a producer change does not name the new producers alone");
+            }
+            checks.extend(check_confirm(&after, &last, &finality.confirm)?);
+        }
     }
     let before = key_services(from)?;
     for service in key_services(&to)? {

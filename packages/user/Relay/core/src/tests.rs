@@ -392,7 +392,7 @@ mod line {
         /// The change out of the first producer: block 5, proven by its
         /// signature.
         pub fn first_change(&self) -> ProducerChange {
-            ProducerChange { started: self.bytes(5), committed: Vec::new(), ended: self.bytes(5), confirm: None, signature: Some(sign(1, &block_signing_hash(&self.id(5)))) }
+            ProducerChange { started: self.bytes(5), committed: Vec::new(), ended: self.bytes(5), confirm: None, signature: Some(sign(1, &block_signing_hash(&self.id(5)))), finality: None }
         }
 
         /// The change of d for e: started at 9, ended at 11, proven by the
@@ -404,6 +404,7 @@ mod line {
                 ended: self.bytes(11),
                 confirm: Some(BlockConfirm { blockNum: committed, commits: self.commits(committed, &self.four, &["a", "b", "c"]), nextCommits: Some(self.commits(committed, &self.five, &["a", "b", "e"])), aggregate: None, nextAggregate: None }),
                 signature: None,
+                finality: None,
             }
         }
 
@@ -546,7 +547,7 @@ mod line {
         started.newConsensus = Some(four.clone());
         started.consensusState = state(&JointConsensus { current: chain.first.clone(), next: Some(PendingConsensus { consensus: four, blockNum: 5 }) });
         let bytes = psio::to_pssz(&started);
-        let change = ProducerChange { started: bytes.clone(), committed: Vec::new(), ended: bytes, confirm: None, signature: Some(sign(1, &block_signing_hash(&psibase::block_id(&started)))) };
+        let change = ProducerChange { started: bytes.clone(), committed: Vec::new(), ended: bytes, confirm: None, signature: Some(sign(1, &block_signing_hash(&psibase::block_id(&started)))), finality: None };
         let mut checks = Vec::new();
         assert_eq!(check_change(&chain.first, &change, &mut checks), Err("a producer of the chain has no key: its blocks are not signed"));
 
@@ -639,5 +640,40 @@ mod line {
         let mut wrong_set = both.clone();
         wrong_set.nextCommits = Some(chain.commits(10, &chain.four, &["a", "b", "d"]));
         assert!(check_confirm(&joint, &header, &wrong_set).is_err());
+    }
+
+    /// THAT A CHANGE'S LAST BLOCK BECAME FINAL, where a proof carries it:
+    /// a confirm of that block by both sets, or of a later block by the
+    /// new set with the headers between. Present and wrong, it refuses
+    /// the proof; absent, the change is accepted without it.
+    #[test]
+    fn a_changes_last_block_shown_final_is_checked() {
+        let chain = Chain::new();
+        let accepted = |finality: Option<ChangeFinality>| {
+            let mut change = chain.second_change(9);
+            change.finality = finality;
+            let mut checks = Vec::new();
+            check_change(&chain.four, &change, &mut checks).is_ok() && all_verify(&checks)
+        };
+        let both = BlockConfirm { blockNum: 11, commits: chain.commits(11, &chain.four, &["a", "b", "c"]), nextCommits: Some(chain.commits(11, &chain.five, &["a", "c", "e"])), aggregate: None, nextAggregate: None };
+        let later = BlockConfirm { blockNum: 13, commits: chain.commits(13, &chain.five, &["a", "b", "e"]), nextCommits: None, aggregate: None, nextAggregate: None };
+        assert!(accepted(None));
+        assert!(accepted(Some(ChangeFinality { blockNum: 11, headers: Vec::new(), confirm: both.clone() })));
+        assert!(accepted(Some(ChangeFinality { blockNum: 13, headers: vec![chain.bytes(12), chain.bytes(13)], confirm: later.clone() })));
+        // The last block's confirm by one set only; with headers.
+        let mut one_set = both.clone();
+        one_set.nextCommits = None;
+        assert!(!accepted(Some(ChangeFinality { blockNum: 11, headers: Vec::new(), confirm: one_set })));
+        assert!(!accepted(Some(ChangeFinality { blockNum: 11, headers: vec![chain.bytes(12)], confirm: both.clone() })));
+        // A later block: a header missing, out of order, not from the last
+        // block; the confirm by the old set; of another block.
+        assert!(!accepted(Some(ChangeFinality { blockNum: 13, headers: vec![chain.bytes(13)], confirm: later.clone() })));
+        assert!(!accepted(Some(ChangeFinality { blockNum: 13, headers: vec![chain.bytes(13), chain.bytes(12)], confirm: later.clone() })));
+        assert!(!accepted(Some(ChangeFinality { blockNum: 14, headers: vec![chain.bytes(13), chain.bytes(14)], confirm: BlockConfirm { blockNum: 14, commits: chain.commits(14, &chain.five, &["a", "b", "e"]), nextCommits: None, aggregate: None, nextAggregate: None } })));
+        let old_set = BlockConfirm { blockNum: 13, commits: chain.commits(13, &chain.four, &["a", "b", "d"]), nextCommits: None, aggregate: None, nextAggregate: None };
+        assert!(!accepted(Some(ChangeFinality { blockNum: 13, headers: vec![chain.bytes(12), chain.bytes(13)], confirm: old_set })));
+        assert!(!accepted(Some(ChangeFinality { blockNum: 12, headers: vec![chain.bytes(12)], confirm: later })));
+        // A block before the last one.
+        assert!(!accepted(Some(ChangeFinality { blockNum: 10, headers: Vec::new(), confirm: both })));
     }
 }

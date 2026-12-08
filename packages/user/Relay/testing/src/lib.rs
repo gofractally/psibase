@@ -247,9 +247,10 @@ impl TestChain {
                 ended,
                 confirm: None,
                 signature: Some(self.key.sign(&block_signing_hash(&self.block_id(change.ended)))),
+                finality: None,
             },
             ConsensusData::BftConsensus(_) => {
-                ProducerChange { started: self.header_bytes(change.started), committed: ended.clone(), ended, confirm: Some(self.confirm(change.ended)), signature: None }
+                ProducerChange { started: self.header_bytes(change.started), committed: ended.clone(), ended, confirm: Some(self.confirm(change.ended)), signature: None, finality: None }
             }
         }
     }
