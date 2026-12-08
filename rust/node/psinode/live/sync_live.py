@@ -1139,7 +1139,7 @@ class Live(cc.Capture):
         super().record_pushes(node)
         inner = node.push_transaction
 
-        def push(trx, keys=[], wait_for='applied'):
+        def push(trx, keys=[], wait_for='block'):
             before = len(self.traces)
             started = time.time()
             try:
@@ -1832,12 +1832,12 @@ class Live(cc.Capture):
             `record_pushes` keeps."""
             entry = {'node': node.hostname, 'step': step, 'packed': packed.hex(), 'started': time.time()}
             try:
-                status, _, body = http_request(node.socketpath, 'POST', '/push_transaction?wait_for=applied',
+                status, _, body = http_request(node.socketpath, 'POST', '/push_transaction?wait_for=block',
                                                host='transact.psibase.localhost', body=packed,
                                                content_type='application/octet-stream', timeout=timeout)
                 entry['status'] = status
                 try:
-                    entry['trace'] = json.loads(body)
+                    cc.record_reply(entry, json.loads(body))
                 except Exception:
                     entry['text'] = body[:4000].decode(errors='replace')
             except Exception as e:
@@ -1848,7 +1848,7 @@ class Live(cc.Capture):
             return entry
 
         def applied(entry):
-            return entry.get('trace') is not None and entry['trace'].get('error') is None
+            return entry.get('outcome') == 'ok' and entry.get('block') is not None
 
         def at_once(node, batch):
             entries = []
@@ -2008,13 +2008,13 @@ class Live(cc.Capture):
                    % (tls_port, over_tls[0], over_tls[2][:80], over_unix[0]))
         step, packed = transfer(a, 900000, 'tls')
         try:
-            status, headers, body = tls_request(tls_port, 'POST', '/push_transaction?wait_for=applied', tapos_host,
+            status, headers, body = tls_request(tls_port, 'POST', '/push_transaction?wait_for=block', tapos_host,
                                                 body=packed, content_type='application/octet-stream', timeout=60)
-            tls_push = status == 200 and json.loads(body).get('error') is None
+            tls_push = status == 200 and psinode.reply_trace(json.loads(body)) is not None
         except Exception as e:
             status, headers, tls_push = repr(e), {}, False
         self.check(tls_push and int(headers.get('content-length', '-1')) > 0,
-                   'a transfer pushed over TLS with wait_for=applied is applied, and its reply, sent when its block came, is whole (status %s, %s bytes)'
+                   'a transfer pushed over TLS with wait_for=block is in a block, and its reply, sent when its block was the head, is whole (status %s, %s bytes)'
                    % (status, headers.get('content-length')))
 
         self.say('run-pool: %d transfers pushed at once' % count)
@@ -2099,17 +2099,20 @@ class Live(cc.Capture):
             while time.time() < stop_at:
                 step, packed = transfer(a, base + k, 'threads')
                 k += 1
-                status, headers, body = http_request(a.socketpath, 'POST', '/push_transaction?wait_for=applied',
+                status, headers, body = http_request(a.socketpath, 'POST', '/push_transaction?wait_for=block',
                                                      host='transact.psibase.localhost', body=packed,
                                                      content_type='application/octet-stream', timeout=60)
+                # The block the transaction is in (the reply names it), and
+                # at once a query on another connection: which block does
+                # it read?
                 try:
-                    ok = status == 200 and json.loads(body).get('error') is None
+                    reply = json.loads(body)
+                    ok = status == 200 and psinode.reply_trace(reply) is not None
+                    pushed = reply['block']['number']
                 except Exception:
                     ok = False
+                    pushed = -1
                 answers['push'].append(ok)
-                # The block the transaction is in, and at once a query on
-                # another connection: which block does it read?
-                pushed = int(headers.get('psibase-in-block', headers.get('psibase-block', '-1')))
                 _, headers, _ = http_request(a.socketpath, 'GET', '/common/tapos/head', host='transact.psibase.localhost')
                 answers['stamp'].append((pushed, block_of(headers)))
 
@@ -2192,16 +2195,17 @@ class Live(cc.Capture):
                       others(t1, 'lockedSections') - others(t0, 'lockedSections')))
         # What the thread that executes blocks still does because of HTTP,
         # none of it a request's or a reply's work: r-transact's callbacks
-        # in block execution answer `wait_for=applied` with socketSend,
+        # in block execution answer `wait_for=block` with socketSend,
         # which that thread gives to the HTTP thread as a message (the
         # reply is made and written there); and it tells the HTTP thread
         # that a run row was written (flag bits).
         self.check(delta['forwardedSends'] >= sent['push'],
-                   'the answers to wait_for=applied left block execution as messages to the threads that have the sockets: %d sends and %d changes of flags forwarded for %d pushes (%d notifications of flag bits, %d operations of the chain itself)'
+                   'the answers to wait_for=block left block execution as messages to the threads that have the sockets: %d sends and %d changes of flags forwarded for %d pushes (%d notifications of flag bits, %d operations of the chain itself)'
                    % (delta['forwardedSends'], delta['forwardedFlags'], sent['push'], delta['flagPosts'], delta['chainCalls']))
         behind = [(p, q) for p, q in answers['stamp'] if p >= 0 and q < p]
-        self.say('run-pool: a query sent at once after a push answered "applied" read a block older than the transaction\'s in %d of %d cases (gofractally/psibase#2357; the waiter is answered while its block is executed: not changed here)'
-                 % (len(behind), len(answers['stamp'])))
+        self.check(not behind and any(p >= 0 for p, _ in answers['stamp']),
+                   'a query sent at once, on another connection, after a push was answered at the level block read the block the reply named or a later one (gofractally/psibase#2419: the reply is held until its block is the head); older in %d of %d cases%s'
+                   % (len(behind), len(answers['stamp']), '' if not behind else ' (the reply\'s block, the query\'s: %s)' % behind[:6]))
 
         # ---- a one-use row presented by two connections at once ----
         # x-http's `/unregister_server` looks a row up and erases it in one
@@ -3218,8 +3222,8 @@ class Live(cc.Capture):
                    'event is %s ms (a block at a time: about 0)' % gap)
         late = median(on_producer, 'answer_to_event')
         self.check(late is not None and late < 250,
-                   'the event of a transaction arrives with the answer to its push: the median from the answer to the event '
-                   'is %s ms' % late)
+                   'the event of a transaction does not arrive after the answer to its push, which waits until its block is '
+                   'the head (wait_for=block): the median from the answer to the event is %s ms' % late)
         rows = on_follower['rows']
         self.check(len(rows) == count and not on_follower['wrong'],
                    'the follower\'s socket was sent every event once, in order, each before its block\'s own event, with no '
@@ -4168,17 +4172,23 @@ class Live(cc.Capture):
 
     def push_new_account(self, node, name, timeout=45):
         """Pushes `accounts::newAccount(name)` to a node with
-        wait_for=applied. (HTTP status, the trace's error or None, seconds)."""
+        wait_for=block. (HTTP status, the error or None, seconds): the error
+        is that of a transaction that is in no block (the reply's, or its
+        trace's), or the words of a node that did not accept it or ended
+        the wait."""
         from psibase import Action, Transaction
         trx = Transaction(node.get_tapos(), actions=[Action('root', 'accounts', 'newAccount',
                                                             {'name': name, 'authService': 'auth-any', 'mode': 2})], claims=[])
         packed = node.pack_signed_transaction(trx, [])
         t = time.time()
         try:
-            with node.post('/push_transaction?wait_for=applied', service='transact',
+            with node.post('/push_transaction?wait_for=block', service='transact',
                            headers={'Content-Type': 'application/octet-stream'}, data=packed, timeout=timeout) as r:
                 try:
-                    error = r.json().get('error')
+                    psinode.reply_trace(r.json())
+                    error = None
+                except psinode.TransactionError as e:
+                    error = e.trace['error']
                 except Exception:
                     error = r.text[:200]
                 return r.status_code, error, round(time.time() - t, 1)

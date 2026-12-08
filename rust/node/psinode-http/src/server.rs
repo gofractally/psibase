@@ -242,7 +242,11 @@ const RUNNING: u8 = 0;
 /// Listeners closed; connections finish what they have (C++
 /// `async_close`).
 const CLOSING: u8 = 1;
-const STOPPED: u8 = 2;
+/// The time connections had to finish is over: a request that is still
+/// held (it waits for something a service was to tell it) is answered by
+/// the node (`Socket::end_wait`), and has a moment to be written.
+const ENDING: u8 = 2;
+const STOPPED: u8 = 3;
 
 /// How often a service thread looks at its connections' idle deadlines.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -602,6 +606,13 @@ impl Server {
     /// ends when it has written what it owes.
     pub fn close_listeners(&self) {
         self.set_stop(CLOSING);
+    }
+
+    /// Requests that are still held are answered by the node on every
+    /// thread (`ENDING`). The caller ends its own thread's
+    /// ([`crate::node::Node::end_waits`]) and gives them a moment.
+    pub fn end_waits(&self) {
+        self.set_stop(ENDING);
     }
 
     /// C++ `server_impl::stop`: every connection is dropped and the
@@ -1064,7 +1075,13 @@ impl Svc {
     fn dispatch(&self) {
         let state = self.shared.stop_flag.load(Ordering::SeqCst);
         if state != self.stop.get() {
+            let ending = self.stop.get() < ENDING && state >= ENDING;
             self.stop.set(state);
+            if ending {
+                if let Some(exec) = &self.exec {
+                    exec.node.end_waits();
+                }
+            }
             for entry in &self.conns.borrow().entries {
                 if let Some(waker) = &entry.waker {
                     waker.wake_by_ref();

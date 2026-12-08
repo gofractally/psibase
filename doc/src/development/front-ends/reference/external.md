@@ -25,7 +25,7 @@ This example works directly in the browser without bundling, transpiling, etc.
 <!-- prettier-ignore -->
 ```js
 // Use these if your script is NOT hosted by psinode:
-import { getTaposForHeadBlock, signAndPushTransaction }
+import { getTaposForHeadBlock, signAndPushTransactionToBlock }
     from 'http://psibase.localhost:8080/common/common-lib.js';
 const baseUrl = 'http://psibase.localhost:8080';
 
@@ -55,10 +55,10 @@ try {
     ];
 
     // Don't forget the await!
-    const trace = await signAndPushTransaction(baseUrl, transaction, privateKeys);
+    const reply = await signAndPushTransactionToBlock(baseUrl, transaction, privateKeys);
 
-    console.log("Transaction executed");
-    console.log("\ntrace:", JSON.stringify(trace, null, 4));
+    console.log("Transaction is in block", reply.block.number);
+    console.log("\ntrace:", JSON.stringify(reply.trace, null, 4));
 } catch (e) {
     console.log("Caught exception:", e.message);
     if (e.trace)

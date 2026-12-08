@@ -3,15 +3,17 @@ import { Navigate, createBrowserRouter } from "react-router-dom";
 import { AccountPage } from "@/pages/account";
 import { BlockDetailPage } from "@/pages/block-detail";
 import { BlocksPage } from "@/pages/blocks";
+import { ConsensusPage } from "@/pages/consensus";
 import { DashboardPage } from "@/pages/dashboard";
+import { ForksPage } from "@/pages/forks";
+import { MerkleEventsPage } from "@/pages/merkle-events";
 import { MyDashboardPage } from "@/pages/me";
 import { NetworkPage } from "@/pages/network";
 import { NotFoundPage } from "@/pages/not-found";
 import { ProvidersPage } from "@/pages/providers";
 import { SearchPage } from "@/pages/search";
 import { ServicesPage } from "@/pages/services";
-import { TransactionDetailPage } from "@/pages/transaction-detail";
-import { TransactionsPage } from "@/pages/transactions";
+import { TimeGapsPage } from "@/pages/time-gaps";
 
 import { Layout } from "@/components/layout";
 
@@ -33,8 +35,10 @@ export const router = createBrowserRouter([
             },
             { path: "blocks", element: <BlocksPage /> },
             { path: "blocks/:blockNum", element: <BlockDetailPage /> },
-            { path: "transactions", element: <TransactionsPage /> },
-            { path: "tx/:id", element: <TransactionDetailPage /> },
+            { path: "merkle-events", element: <MerkleEventsPage /> },
+            { path: "consensus", element: <ConsensusPage /> },
+            { path: "forks", element: <ForksPage /> },
+            { path: "time-gaps", element: <TimeGapsPage /> },
             { path: "providers", element: <ProvidersPage /> },
             {
                 path: "producers",

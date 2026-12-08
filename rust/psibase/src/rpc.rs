@@ -101,6 +101,9 @@ pub enum TraceFormat {
     Stack,
     Full,
     Json,
+    /// The whole reply of the push (`PushReply`) as JSON: the level, the
+    /// outcome, the block the transaction is in, and the trace.
+    Reply,
 }
 
 impl TraceFormat {
@@ -139,6 +142,7 @@ impl TraceFormat {
                     }
                     TraceFormat::Full => e.to_string(),
                     TraceFormat::Json => e.to_string(),
+                    TraceFormat::Reply => e.to_string(),
                 };
                 Err(Error::ExecutionFailed { message })?;
             }
@@ -155,6 +159,7 @@ impl FromStr for TraceFormat {
             "stack" => Ok(TraceFormat::Stack),
             "full" => Ok(TraceFormat::Full),
             "json" => Ok(TraceFormat::Json),
+            "reply" => Ok(TraceFormat::Reply),
             _ => Err(Error::UnknownTraceFormat)?,
         }
     }
@@ -193,6 +198,49 @@ impl OptionProgressBar for Option<&ProgressBar> {
     }
 }
 
+/// A block named in a [`PushReply`].
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
+pub struct PushBlock {
+    pub number: u32,
+    /// 64 lower-case hex digits.
+    pub id: String,
+}
+
+/// The reply to `push_transaction` once the transaction is accepted
+/// (status 200): the Rust twin of `SystemService::PushReply`, members in
+/// its order (packages/system/Transact/PUSH-LEVELS.md,
+/// gofractally/psibase#2419).
+///
+/// `outcome` is `"ok"` when `level` was reached. Any other outcome
+/// (`"trial_failed"`, `"failed"`, `"expired"`) means it was not, and
+/// `error` says why.
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
+pub struct PushReply {
+    /// `"none"`, `"speculative"`, `"block"` or `"final"`.
+    pub level: String,
+    pub outcome: String,
+    /// The transaction id, 64 lower-case hex digits.
+    pub id: String,
+    /// `speculative` only: the head the trial ran against.
+    #[serde(default)]
+    pub head: Option<PushBlock>,
+    /// `block`, `final`: the block the transaction is in.
+    #[serde(default)]
+    pub block: Option<PushBlock>,
+    /// Of the trial (`speculative`) or of the application in the block.
+    #[serde(default)]
+    pub trace: Option<TransactionTrace>,
+    /// Present iff `outcome` is not `"ok"`.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Answered when a block containing the transaction is published: a query
+/// or a push sent after the answer sees it.
+pub const PUSH_LEVEL_BLOCK: &str = "block";
+/// Answered when that block is irreversible.
+pub const PUSH_LEVEL_FINAL: &str = "final";
+
 async fn push_transaction_impl<'a, F: SchemaFetcher>(
     base_url: &Url,
     client: reqwest::Client,
@@ -200,14 +248,15 @@ async fn push_transaction_impl<'a, F: SchemaFetcher>(
     fmt: TraceFormat,
     console: bool,
     progress: Option<&ProgressBar>,
-    wait_for: Option<String>,
+    wait_for: &str,
     afmt: &ActionFormatter<'a, F>,
 ) -> Result<(), anyhow::Error> {
-    let wait_for = wait_for
-        .map(|wait| format!("?wait_for={}", wait))
-        .unwrap_or_default();
+    let wait_for = format!("?wait_for={wait_for}");
 
-    let trace: TransactionTrace = as_json_or_pssz(
+    // A node that ends the wait itself (503, `lost` or `wait_ended`) is an
+    // error here with the node's words: nothing is known of the
+    // transaction.
+    let reply: PushReply = as_json_or_pssz(
         client
             .post(
                 transact::SERVICE
@@ -220,13 +269,37 @@ async fn push_transaction_impl<'a, F: SchemaFetcher>(
             .body(packed),
     )
     .await?;
+    if matches!(fmt, TraceFormat::Reply) {
+        progress.suspend(|| -> Result<(), anyhow::Error> {
+            println!("{}", serde_json::to_string_pretty(&reply)?);
+            Ok(std::io::stdout().flush()?)
+        })?;
+    }
+    let failed = reply.outcome != "ok";
+    let why = || {
+        let words = reply.error.clone().unwrap_or_default();
+        if words.is_empty() {
+            format!("the transaction was not applied ({})", reply.outcome)
+        } else {
+            words
+        }
+    };
+    let Some(trace) = reply.trace.clone() else {
+        // (`expired`, or a trace too large to be sent)
+        return if failed { Err(Error::ExecutionFailed { message: why() })? } else { Ok(()) };
+    };
     if console {
         progress.suspend(|| {
             print!("{}", trace.console());
             std::io::stdout().flush()
         })?;
     }
-    fmt.error_for_trace(trace, progress, afmt).await
+    let traced_error = trace.error.as_ref().is_some_and(|e| !e.to_string_lossy().is_empty());
+    fmt.error_for_trace(trace, progress, afmt).await?;
+    if failed && !traced_error {
+        Err(Error::ExecutionFailed { message: why() })?;
+    }
+    Ok(())
 }
 
 pub async fn push_transaction<'a, F: SchemaFetcher + 'a>(
@@ -245,7 +318,7 @@ pub async fn push_transaction<'a, F: SchemaFetcher + 'a>(
         fmt,
         console,
         progress,
-        None,
+        PUSH_LEVEL_FINAL,
         afmt,
     )
     .await
@@ -269,7 +342,7 @@ pub async fn push_transaction_optimistic<'a, F: SchemaFetcher + 'a>(
         fmt,
         console,
         progress,
-        Some("applied".to_string()),
+        PUSH_LEVEL_BLOCK,
         afmt,
     )
     .await

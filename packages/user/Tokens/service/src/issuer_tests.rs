@@ -741,7 +741,7 @@ fn a_freeze_a_proof_and_stated_terms_on_a_chain(chain: psibase::Chain) -> Result
     let proven = b.transfer(token, Address::own(bob), Address::own(carol), 3.into(), "for the bridge".into(), data.clone(), FLAG_PROVE, 0);
     assert!(proven.trace.error_text().is_none());
     fn events(action: &ActionTrace, found: &mut Vec<Vec<u8>>) {
-        if action.action.service == account!("events") && action.action.method == MethodNumber::from("event") {
+        if action.action.service == account!("merkle") && action.action.method == MethodNumber::from("emit") {
             found.push(action.action.rawData.to_vec());
         }
         for inner in &action.inner_traces {
@@ -757,6 +757,9 @@ fn a_freeze_a_proof_and_stated_terms_on_a_chain(chain: psibase::Chain) -> Result
     assert!(has(b"for the bridge") && has(&data), "the memo and the data");
     assert!(has(&bob.value.to_le_bytes()) && has(&carol.value.to_le_bytes()), "the two accounts");
     assert!(has(&3u64.to_le_bytes()) && has(&token.to_le_bytes()), "the amount and the token");
+    // Its key is the token and the two accounts: what either of them
+    // asks the merkle service for the proof by.
+    assert!(has(&crate::proof_key(token, bob.value, carol.value)), "the key");
 
     // A TRANSFER THAT STATES THE TERMS IT EXPECTS. The shop offers
     // pockets either party withdraws from. Stated right, it lands;

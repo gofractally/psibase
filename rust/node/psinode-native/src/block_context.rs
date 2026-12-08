@@ -155,9 +155,6 @@ pub struct BlockContext {
     /// Rust only: the trace of every transaction `exec_all_in_block` ran,
     /// the failing one included (the C++ makes each and logs it).
     pub transaction_traces: RefCell<Vec<TransactionTrace>>,
-    /// The block being executed, while the callbacks of a transaction
-    /// applied in it run; 0 at any other time (see `BlockStamp::in_block`).
-    pub reporting_in_block: Cell<BlockNum>,
     /// C++ `usage`: the identity whose request, message or run this context
     /// is executing; runs it posts are charged to the same record.
     pub usage: RefCell<Option<crate::usage_meter::UsageHandle>>,
@@ -264,7 +261,6 @@ impl BlockContext {
             defer_uncompiled_code: Cell::new(false),
             deferral: RefCell::new(None),
             transaction_traces: RefCell::new(Vec::new()),
-            reporting_in_block: Cell::new(0),
             usage: RefCell::new(None),
             keep_ui_events: Cell::new(false),
             stream_ui_events: Cell::new(false),
@@ -302,7 +298,6 @@ impl BlockContext {
         Some(crate::socket::BlockStamp {
             block_num: head.header.blockNum,
             block_id: head.blockId,
-            in_block: self.reporting_in_block.get(),
         })
     }
 
@@ -532,15 +527,6 @@ impl BlockContext {
             nt::notify_type::ACCEPT_TRANSACTION
         };
         let raw_data = std::cell::OnceCell::new();
-        // A reply sent from here says a transaction was applied in the
-        // block being executed; a rejected one is in no block.
-        let old_reporting = self.reporting_in_block.replace(if trace.error.is_some() {
-            0
-        } else {
-            self.current
-                .try_borrow()
-                .map_or(0, |current| current.header.blockNum)
-        });
         let result = self.notify(notify_type, |a| {
             if a.sender != AccountNumber::default() || !a.rawData.is_empty() {
                 // "Invalid onTransaction callback"
@@ -557,7 +543,6 @@ impl BlockContext {
                     .clone(),
             })
         });
-        self.reporting_in_block.set(old_reporting);
         result
     }
 
@@ -872,7 +857,17 @@ impl BlockContext {
         let block_num = current.header.blockNum;
         drop(current);
 
-        self.call_on_block()?;
+        // What onBlock answers ("in this block") waits until the block is
+        // the head: `ForkDb::release_block_hold`.
+        let sockets = self.system_context.sockets();
+        if let Some(sockets) = &sockets {
+            sockets.hold_for_block(block_num, block_id);
+        }
+        let called = self.call_on_block();
+        if let Some(sockets) = &sockets {
+            sockets.end_block_hold();
+        }
+        called?;
 
         // The block waits for its history index and stores the tree the
         // indexer built beside the state. What this context wrote to that

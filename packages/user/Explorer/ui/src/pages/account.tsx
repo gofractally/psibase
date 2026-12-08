@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink, KeyRound, Package, Radio, Server, Store } from "lucide-react";
-import { useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { siblingUrl } from "@psibase/common-lib";
@@ -20,23 +19,18 @@ import {
     fetchSiteConfig,
 } from "@/lib/queries";
 
-import { flattenTransactions } from "@/store/live-chain";
 import { useLiveChain } from "@/store/use-live-chain";
 
 import { AccountLink } from "@/components/account-link";
-import { MethodChip } from "@/components/action-chips";
 import { DocLabel } from "@/components/doc-link";
 import { CopyIcon, Hash } from "@/components/hash";
 import { KeyValue, PageHeader, Panel } from "@/components/page-header";
-import { PrivateMarker } from "@/components/private-marker";
 import { StatCard } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
-import { TransactionsTable } from "@/components/transactions-table";
 import { DOC_PATHS } from "@/lib/docs";
 
 import { Avatar } from "@shared/components/avatar";
 import { cn } from "@shared/lib/utils";
-import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useProfile } from "@shared/hooks/use-profile";
 import { Badge } from "@shared/shadcn/ui/badge";
 import { Button } from "@shared/shadcn/ui/button";
@@ -44,7 +38,6 @@ import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 export const AccountPage = () => {
     const { name = "" } = useParams();
-    const { data: currentUser } = useCurrentUser();
 
     const account = useQuery({
         queryKey: ["account", name],
@@ -99,51 +92,7 @@ export const AccountPage = () => {
     });
     const profile = useProfile(name || null);
 
-    const blocks = useLiveChain((s) => s.blocks);
     const stats = useLiveChain((s) => s.stats);
-    const all = useMemo(() => blocks.flatMap(flattenTransactions).reverse(), [blocks]);
-
-    // Transactions are only visible to the accounts involved, so anything
-    // beyond public per-service counts is only complete for the account
-    // itself or its delegated owner.
-    const viewerControls =
-        !!currentUser && (currentUser === name || authDelg.data?.owner === currentUser);
-
-    // Only transactions the viewer is a party to; others are redacted
-    const activity = useMemo(
-        () =>
-            all.filter((t) =>
-                (t.transaction?.actions ?? []).some(
-                    (a) => a.sender === name || a.service === name,
-                ),
-            ),
-        [all, name],
-    );
-
-    const sentCount = useMemo(
-        () =>
-            activity.reduce(
-                (n, t) => n + (t.transaction?.actions ?? []).filter((a) => a.sender === name).length,
-                0,
-            ),
-        [activity, name],
-    );
-    const receivedPerBlock = useMemo(
-        () =>
-            blocks.map(
-                (b) => b.actionsReceived.find((r) => r.service === name)?.count ?? 0,
-            ),
-        [blocks, name],
-    );
-    const receivedCount = receivedPerBlock.reduce((a, b) => a + b, 0);
-    const receivedMethods = useMemo(() => {
-        const m = new Map<string, number>();
-        for (const t of activity)
-            for (const a of t.transaction?.actions ?? [])
-                if (a.service === name && a.sender !== "")
-                    m.set(a.method, (m.get(a.method) ?? 0) + 1);
-        return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
-    }, [activity, name]);
 
     const pkg = packages.data?.find((p) => p.accounts.includes(name) || p.services.includes(name));
     const isProducer = producers.data?.producers.some((p) => p.name === name) ?? false;
@@ -236,45 +185,6 @@ export const AccountPage = () => {
             />
 
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-                <StatCard
-                    label="Actions received"
-                    accent="var(--chart-2)"
-                    value={formatNumber(receivedCount)}
-                    sub={`in last ${formatNumber(stats.windowBlocks)} blocks`}
-                    spark={receivedPerBlock.slice(-60)}
-                />
-                <StatCard
-                    label="Actions sent"
-                    accent="var(--chart-1)"
-                    value={
-                        viewerControls ? (
-                            formatNumber(sentCount)
-                        ) : (
-                            <PrivateMarker className="text-base" />
-                        )
-                    }
-                    sub={
-                        viewerControls
-                            ? `in last ${formatNumber(stats.windowBlocks)} blocks`
-                            : "only visible to this account"
-                    }
-                />
-                <StatCard
-                    label="Transactions"
-                    accent="var(--chart-4)"
-                    value={
-                        viewerControls ? (
-                            formatNumber(activity.length)
-                        ) : (
-                            <PrivateMarker className="text-base" />
-                        )
-                    }
-                    sub={
-                        viewerControls
-                            ? "involving this account (window)"
-                            : "only visible to this account"
-                    }
-                />
                 {isProducer || producerStats ? (
                     <StatCard
                         label="Blocks"
@@ -484,18 +394,6 @@ export const AccountPage = () => {
                                     </span>
                                 )}
                             </KeyValue>
-                            {viewerControls && receivedMethods.length > 0 && (
-                                <KeyValue label="Methods called">
-                                    <span className="flex flex-wrap gap-1">
-                                        {receivedMethods.map(([m, c]) => (
-                                            <span key={m} className="inline-flex items-center gap-1">
-                                                <MethodChip service={name} method={m} />
-                                                <span className="text-muted-foreground font-mono text-[10px]">×{c}</span>
-                                            </span>
-                                        ))}
-                                    </span>
-                                </KeyValue>
-                            )}
                         </>
                     ) : (
                         <KeyValue label="Code">
@@ -520,23 +418,6 @@ export const AccountPage = () => {
                 </Panel>
             </div>
 
-            <Panel
-                title={`Recent activity${activity.length ? ` (${activity.length})` : ""}`}
-                description={
-                    viewerControls
-                        ? "Transactions in the live window where this account is a sender or the called service"
-                        : "Transactions involving this account that you are also a party to"
-                }
-            >
-                <TransactionsTable
-                    transactions={activity.slice(0, 100)}
-                    emptyMessage={
-                        viewerControls
-                            ? "No recent transactions involve this account"
-                            : "Transactions involving this account are only visible to the accounts involved"
-                    }
-                />
-            </Panel>
         </div>
     );
 };

@@ -35,7 +35,7 @@ describe("a push in a call that is made again", () => {
         let block = 40;
         vi.spyOn(made as unknown as { sendRequestNow: (req: { uri: string; method: string }) => Response }, "sendRequestNow").mockImplementation((req) => {
             sent.push(`${req.method} ${new URL(req.uri).pathname}`);
-            return { status: 200, headers: [{ key: "Psibase-In-Block", value: String(++block) }], body: null };
+            return { status: 200, headers: [{ key: "Psibase-Block", value: String(++block) }], body: null };
         });
         host = made as unknown as { sendRequest(req: unknown): Response };
         endQueryRounds();

@@ -12,7 +12,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { formatNumber } from "@/lib/format";
 import { fetchBlocks } from "@/lib/queries";
 import { type BlockRecord, GENESIS_BLOCK } from "@/lib/types";
-import { isSystemTransaction, transactionsOf } from "@/store/live-chain";
+import { hasEventRoot } from "@/store/live-chain";
 import { useLiveChain } from "@/store/use-live-chain";
 
 import { BlocksTable } from "@/components/blocks-table";
@@ -41,7 +41,7 @@ export const BlocksPage = () => {
 
     const [paused, setPaused] = useState(false);
     const [frozen, setFrozen] = useState<BlockRecord[] | null>(null);
-    const [onlyBusy, setOnlyBusy] = useState(false);
+    const [onlyEvents, setOnlyEvents] = useState(false);
     const [producerFilter, setProducerFilter] = useState<string>("");
     const [jump, setJump] = useState("");
 
@@ -78,13 +78,11 @@ export const BlocksPage = () => {
         () =>
             source
                 .filter(
-                    (b) =>
-                        !onlyBusy ||
-                        transactionsOf(b).some((_, i) => !isSystemTransaction(i)),
+                    (b) => !onlyEvents || hasEventRoot(b.header),
                 )
                 .filter((b) => !producerFilter || b.header.producer === producerFilter)
                 .slice(0, PAGE_SIZE),
-        [source, onlyBusy, producerFilter],
+        [source, onlyEvents, producerFilter],
     );
 
     const oldest = rows.length ? rows[rows.length - 1].header.blockNum : null;
@@ -165,11 +163,11 @@ export const BlocksPage = () => {
                     <div className="flex flex-wrap items-center gap-2">
                         <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
                             <Switch
-                                checked={onlyBusy}
-                                onCheckedChange={setOnlyBusy}
+                                checked={onlyEvents}
+                                onCheckedChange={setOnlyEvents}
                                 className="scale-90"
                             />
-                            Busy only
+                            With merkle events
                         </label>
                         {producers.length > 1 && (
                             <select
@@ -253,8 +251,8 @@ export const BlocksPage = () => {
                         blocks={rows}
                         animateNew={live && !paused}
                         emptyMessage={
-                            onlyBusy
-                                ? "No blocks with user transactions in this range"
+                            onlyEvents
+                                ? "No blocks with merkle events in this range"
                                 : "No blocks"
                         }
                     />

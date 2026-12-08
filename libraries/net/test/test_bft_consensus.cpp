@@ -461,6 +461,44 @@ TEST_CASE("highest view change inconsistent with commit", "[bft]")
    CHECK(node.head().blockId == fork2.id());
 }
 
+// gofractally/psibase#2450. The leader of a view names no prepared block
+// but claims a view for it. Nothing in such a view change can be checked,
+// and its (term, block) pair must not be the limit that the other
+// producers' view changes are held to: it would outrank the ones that
+// carry real prepares, and the view would start below a block that a
+// quorum prepared.
+TEST_CASE("leader view change with a term and no block", "[bft]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+
+   auto root   = node.headState();
+   auto block1 = makeBlock(root, "b", 5);
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block1);
+   // a, b and c prepare block1 (a signs a commit for it); no node has
+   // seen a quorum of commits, so the committed head is still root.
+   node.send(makePrepare(block1, "b"));
+   node.send(makePrepare(block1, "c"));
+   CHECK(node.head().blockId == block1.id());
+
+   // View 7 is d's. b and c report block1 with its prepares.
+   node.send(makeViewChange("b", 7, block1.info(), {"a", "b", "c"}));
+   node.send(makeViewChange("c", 7, block1.info(), {"a", "b", "c"}));
+   // d reports no block, prepared in the last view there is.
+   auto lie               = makeViewChange("d", 7);
+   lie.best_prepared_term = 0xFFFFFFFFu;
+   node.send(lie);
+   // d's block of view 7 does not descend from block1
+   auto sibling = makeBlock(root, "d", 7);
+   node.send(sibling);
+   node.send(makePrepare(sibling, "d"));
+
+   // The view is not ready, so a stays on the block it prepared.
+   CHECK(node.head().blockId == block1.id());
+}
+
 TEST_CASE("new consensus at view change", "[bft]")
 {
    TEST_START(logger);

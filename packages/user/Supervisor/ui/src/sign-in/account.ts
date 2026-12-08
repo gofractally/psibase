@@ -23,7 +23,7 @@ import {
     NAME_RULE,
     type PageContext,
     SAY_ONCE_KEY,
-    pushPrepared,
+    pushPreparedToBlock,
     setLinks,
 } from "./context";
 import {
@@ -45,7 +45,7 @@ import {
     signingKeyOffer,
 } from "./device";
 import { derHex, parsePrivateKey, signWith } from "./imported-key";
-import { pushSigned } from "./owner-tx";
+import { pushSignedToBlock } from "./owner-tx";
 import {
     type AccountKeys,
     type Unlocked,
@@ -705,7 +705,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             const offer = await signingKeyOffer(net, unlocked, name);
             if (!offer) throw new Error(`${name} could not be read.`);
             ctx.working("Updating " + name, "Installing your passkey's signing key");
-            await pushSigned(
+            await pushSignedToBlock(
                 net,
                 name,
                 {
@@ -825,7 +825,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                     owner: keys.owner,
                     active: keys.active,
                 });
-                await pushPrepared(transact, reply.transaction);
+                await pushPreparedToBlock(transact, reply.transaction);
                 await untilVisible(name, keys.owner.key);
                 await settle(unlocked, name, keys);
                 return;
@@ -837,7 +837,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                 record.pending ? "/partner/confirm" : "/partner/end-pause",
                 { account: name },
             );
-            await pushPrepared(transact, reply.transaction);
+            await pushPreparedToBlock(transact, reply.transaction);
             await new Promise((r) => setTimeout(r, 1500));
             await recover(name, false);
         } catch (e) {

@@ -100,7 +100,7 @@ fn help_and_version_are_the_cpp_nodes() {
     for option in psinode_options::options::THREAD_OPTIONS {
         assert!(rest.contains(&format!("--{option} ")), "{option}");
     }
-    assert_eq!(rest.lines().filter(|l| l.starts_with("  --")).count(), 6 + 7);
+    assert_eq!(rest.lines().filter(|l| l.starts_with("  --")).count(), 6 + 8);
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs"));
     command.arg("-V");

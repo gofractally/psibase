@@ -244,7 +244,10 @@ early was not tested here.
 `ui-events` phase of `live/sync_live.py` (`live/ui_events_client.py`): one
 producer with 1 s blocks, on this Mac, nodes on unix sockets. A client
 subscribes to the test service `ui-emitter` and to the block event, then
-pushes transactions one after another (`wait_for=applied`), each emitting
+pushes transactions one after another (`wait_for=applied`, which was the
+level then; the client pushes at `block` since gofractally/psibase#2419,
+so its answer now waits until the block is the head and the two measures
+below that use `answered` are of the node as it was), each emitting
 one public event, with a pause of 0.15 to 0.85 s between them so that they
 fall anywhere in the block interval. Times are taken in the client:
 `t0` just before the push is written, `answered` when its answer is read,

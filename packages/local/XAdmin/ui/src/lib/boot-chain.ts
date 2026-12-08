@@ -84,7 +84,7 @@ export const bootChain = async ({
 
         for (const [t, completed, started] of transactions) {
             onProgressUpdate(["push", completed + 1, started + 1, labels]);
-            const trace = await chain.pushArrayBufferTransaction(t.buffer);
+            const trace = await chain.pushArrayBufferTransactionToBlock(t.buffer);
             if (trace.error) {
                 onProgressUpdate(trace);
                 return;

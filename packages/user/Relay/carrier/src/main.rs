@@ -1,0 +1,301 @@
+//! THE CARRIER (gofractally/psibase#2448; the design book's
+//! `services/relay.md`, "The carrier"): fetches the proofs of messages
+//! from a node of the sending chain and posts them to the receiving
+//! chain.
+//!
+//!     carry <url of the sending chain> <url of the receiving chain> --as <account on the receiving chain>
+//!
+//! IT KEEPS NO STATE. Each round it asks the receiving chain what it
+//! holds (the channel for the sending chain, the consensus held, the
+//! first message number not delivered, the checkpoints held), computes
+//! the keys of the next messages, fetches their proofs from the sending
+//! chain's `merkle+1`, and posts `checkpoint` (if the receiving chain
+//! lacks it) and `deliver` in one transaction. Each proof travels as a
+//! claim of the transaction with its claim proof beside it.
+//!
+//! IT IS NOT TRUSTED and trusts no node: whatever it is given is checked
+//! on the receiving chain. A checkpoint is carried only once the sending
+//! chain's node says the checkpoint block is irreversible (the
+//! `irreversible` number of `merkle+1`'s `identity`: the `commitNum` of
+//! the head block's header); and the proof it then carries holds the
+//! producers' commits, which is what the receiving chain checks.
+
+use anyhow::{anyhow, bail, Context};
+use clap::Parser;
+use psibase::{AccountNumber, Action, ServiceWrapper, SignedTransaction, Tapos, TimePointSec, Transaction};
+use relay::Carried;
+use relay_core::{hex, message_key, unhex, unhex32, ChainId, ChannelId, DescentClaim, RelayClaim};
+use reqwest::Url;
+use serde_json::Value;
+
+#[derive(Parser, Debug)]
+#[command(about = "Carries proven messages from one psibase chain to another")]
+struct Args {
+    /// A node of the sending chain: its root address, e.g. https://chaina.lvh.me:8823/
+    from: Url,
+    /// A node of the receiving chain
+    to: Url,
+    /// The account on the receiving chain that posts and pays
+    #[arg(long = "as")]
+    account: String,
+    /// A private key the account signs with (a file or the key's text). Without it the
+    /// transaction is not signed, which an account that accepts any sender allows
+    #[arg(long)]
+    sign: Option<String>,
+    /// The channel (hex) on the receiving chain. Without it: the endorsed channel of the
+    /// sending chain, else its only one
+    #[arg(long)]
+    channel: Option<String>,
+    /// Register the sending chain on the receiving chain first, if it has no channel there,
+    /// with the proof that its producers descend from its chain id. This is a decision to
+    /// trust that chain's producers
+    #[arg(long)]
+    register: Option<String>,
+    /// Carry what can be carried now and stop, instead of waiting for more
+    #[arg(long)]
+    once: bool,
+    /// Seconds between rounds
+    #[arg(long, default_value_t = 2)]
+    every: u64,
+    /// A certificate authority to trust besides the system's (PEM), e.g. a developer CA
+    #[arg(long, env = "RELAY_CARRIER_CA")]
+    ca: Option<std::path::PathBuf>,
+}
+
+struct Node {
+    root: Url,
+    client: reqwest::Client,
+}
+
+impl Node {
+    fn service(&self, service: &str, path: &str) -> anyhow::Result<Url> {
+        let mut url = self.root.clone();
+        let host = self.root.host_str().ok_or_else(|| anyhow!("{} has no host", self.root))?;
+        url.set_host(Some(&format!("{service}.{host}")))?;
+        Ok(url.join(path)?)
+    }
+
+    /// A public query: no session.
+    async fn query(&self, service: &str, query: &str) -> anyhow::Result<Value> {
+        let url = self.service(service, "/graphql")?;
+        let reply: Value = self
+            .client
+            .post(url.clone())
+            .header("Content-Type", "application/graphql")
+            .body(format!("query {{ {query} }}"))
+            .send()
+            .await
+            .with_context(|| format!("{url} did not answer"))?
+            .json()
+            .await
+            .with_context(|| format!("{url} did not answer a query"))?;
+        if let Some(error) = reply["errors"].get(0) {
+            bail!("{url}: {}", error["message"].as_str().unwrap_or("the query failed"));
+        }
+        Ok(reply["data"].clone())
+    }
+
+    /// Pushes a transaction and waits for its trace. `Err` carries the
+    /// chain's own words when it refused.
+    async fn push(&self, signed: &SignedTransaction) -> anyhow::Result<()> {
+        let url = self.service("transact", "/push_transaction")?;
+        let reply = self.client.post(url.clone()).header("Content-Type", "application/octet-stream").header("Accept", "application/json").body(psio::to_pssz(signed)).send().await?;
+        let status = reply.status();
+        let text = reply.text().await?;
+        let trace: Value = serde_json::from_str(&text).map_err(|_| anyhow!("{url} answered {status}: {text}"))?;
+        match trace["error"].as_str() {
+            Some(error) if !error.is_empty() => bail!("the receiving chain refused: {error}"),
+            _ => Ok(()),
+        }
+    }
+
+    async fn tapos(&self) -> anyhow::Result<Tapos> {
+        let url = self.root.join("common/tapos/head")?;
+        let head: Value = self.client.get(url).send().await?.json().await?;
+        let now = TimePointSec::now().map_err(|_| anyhow!("the clock is before 1970"))?;
+        Ok(Tapos {
+            expiration: now + psibase::Seconds::from_ticks(30),
+            refBlockSuffix: head["refBlockSuffix"].as_u64().ok_or_else(|| anyhow!("no tapos"))? as u32,
+            refBlockIndex: head["refBlockIndex"].as_u64().ok_or_else(|| anyhow!("no tapos"))? as u8,
+            ..Default::default()
+        })
+    }
+}
+
+fn text<'a>(value: &'a Value, what: &str) -> anyhow::Result<&'a str> {
+    value.as_str().ok_or_else(|| anyhow!("a node's answer has no {what}"))
+}
+
+fn bytes(value: &Value, what: &str) -> anyhow::Result<Vec<u8>> {
+    unhex(text(value, what)?).ok_or_else(|| anyhow!("a node's answer has a {what} that is not hex"))
+}
+
+fn hash(value: &Value, what: &str) -> anyhow::Result<[u8; 32]> {
+    unhex32(text(value, what)?).ok_or_else(|| anyhow!("a node's answer has a {what} that is not 32 bytes of hex"))
+}
+
+struct Carrier {
+    from: Node,
+    to: Node,
+    account: AccountNumber,
+    key: Option<std::sync::Arc<dyn psibase::Signer>>,
+}
+
+impl Carrier {
+    /// One transaction on the receiving chain: the relay claims with
+    /// their proofs, then the account's own key and signature if it has
+    /// one.
+    async fn post(&self, proofs: Vec<(Vec<u8>, Vec<u8>)>, actions: Vec<Action>) -> anyhow::Result<()> {
+        let mut claims: Vec<psibase::Claim> = proofs.iter().map(|(claim, _)| psibase::Claim { service: relay_core::VERIFY_RELAY, rawData: claim.clone().into() }).collect();
+        let mut carried: Vec<Vec<u8>> = proofs.into_iter().map(|(_, proof)| proof).collect();
+        if let Some(key) = &self.key {
+            claims.push(key.get_claim());
+        }
+        let trx = Transaction { tapos: self.to.tapos().await?, actions, claims };
+        let packed = psio::to_pssz(&trx);
+        if let Some(key) = &self.key {
+            carried.push(key.sign(&packed));
+        }
+        let signed = SignedTransaction { transaction: psio::pssz::Nested::unchecked(packed), proofs: carried.into_iter().map(Into::into).collect(), subjectiveData: None };
+        self.to.push(&signed).await
+    }
+
+    /// The channel the receiving chain holds for the sending chain.
+    async fn channel(&self, from_chain: &ChainId, named: &Option<String>) -> anyhow::Result<Option<Value>> {
+        let chains = self.to.query("relay", "chains { channel chain consensus changes endorsed anyOneProducer nextSeq }").await?;
+        let rows: Vec<&Value> = chains["chains"].as_array().map(|rows| rows.iter().filter(|row| row["chain"] == hex(from_chain)).collect()).unwrap_or_default();
+        if let Some(named) = named {
+            return Ok(rows.into_iter().find(|row| row["channel"] == *named).cloned());
+        }
+        if let Some(endorsed) = rows.iter().find(|row| row["endorsed"] == true) {
+            return Ok(Some((*endorsed).clone()));
+        }
+        match rows.len() {
+            0 => Ok(None),
+            1 => Ok(Some(rows[0].clone())),
+            _ => bail!("the receiving chain has several channels for the sending chain and none is endorsed: name one with --channel"),
+        }
+    }
+
+    /// Registers the sending chain on the receiving chain, with the proof
+    /// of descent its node gives.
+    async fn register(&self, name: &str) -> anyhow::Result<()> {
+        let descent = self.from.query("merkle", "descent { claim proof }").await.context("the sending chain's node does not give the proof that its producers descend from its chain id")?;
+        let (claim, proof) = (bytes(&descent["descent"]["claim"], "claim")?, bytes(&descent["descent"]["proof"], "proof")?);
+        let Ok(RelayClaim::Descent(DescentClaim { chain, consensus, changes, .. })) = psio::from_pssz::<RelayClaim>(&claim) else {
+            bail!("the sending chain's node gave something that is not a descent claim");
+        };
+        let endpoint = self.from.root.to_string();
+        let action = relay::Wrapper::pack_from(self.account).register(chain, name.into(), consensus, changes, vec![endpoint]);
+        self.post(vec![(claim, proof)], vec![action]).await?;
+        println!("registered chain {} as channel {}", hex(&chain), hex(&relay_core::channel_id(&chain, &consensus)));
+        Ok(())
+    }
+
+    /// One round. Returns how many messages were delivered and whether
+    /// more are known to be waiting.
+    async fn round(&self, args: &Args) -> anyhow::Result<(usize, bool)> {
+        let identity = self.from.query("merkle", "identity { chain irreversible head range }").await?;
+        let from_chain: ChainId = hash(&identity["identity"]["chain"], "chain id")?;
+        let irreversible = identity["identity"]["irreversible"].as_u64().unwrap_or(0) as u32;
+        let to_chain: ChainId = hash(&self.to.query("relay", "chainId").await?["chainId"], "chain id")?;
+
+        let mut row = self.channel(&from_chain, &args.channel).await?;
+        if row.is_none() {
+            let Some(name) = &args.register else {
+                bail!("the receiving chain has no channel for chain {}: register it (--register <name> does, with the proof of its producers' descent)", hex(&from_chain));
+            };
+            self.register(name).await?;
+            row = self.channel(&from_chain, &args.channel).await?;
+        }
+        let row = row.ok_or_else(|| anyhow!("the receiving chain has no such channel"))?;
+        let channel: ChannelId = hash(&row["channel"], "channel")?;
+        let next: u64 = text(&row["nextSeq"], "nextSeq")?.parse()?;
+        let changes = row["changes"].as_u64().unwrap_or(0);
+        let sent: u64 = text(&self.from.query("relay", &format!("sent(toChain: \"{}\")", hex(&to_chain))).await?["sent"], "sent")?.parse()?;
+        if next >= sent {
+            return Ok((0, false));
+        }
+
+        // The keys of the next messages: computed, not looked for.
+        let keys: Vec<String> = (next..sent.min(next + 20)).map(|seq| format!("\"{}\"", hex(&message_key(&to_chain, seq)))).collect();
+        let proofs = self
+            .from
+            .query(
+                "merkle",
+                &format!(
+                    "proofs(relay: \"relay\", keys: [{}], changesKnown: {changes}, checkpointsHeld: []) {{ found {{ key value }} proven {{ block checkpoint keys claim proof }} waiting {{ key why checkpoint }} }}",
+                    keys.join(", ")
+                ),
+            )
+            .await?;
+        let proofs = &proofs["proofs"];
+        let mut delivered = 0;
+        for proven in proofs["proven"].as_array().cloned().unwrap_or_default() {
+            let checkpoint = proven["checkpoint"].as_u64().unwrap_or(0) as u32;
+            // NOT CARRIED BEFORE THE SENDING CHAIN SAYS IT IS IRREVERSIBLE.
+            if irreversible < checkpoint {
+                println!("block {}: its checkpoint {checkpoint} is not irreversible yet (the sending chain's irreversible block is {irreversible})", proven["block"]);
+                continue;
+            }
+            let mut carried = Vec::new();
+            let mut actions = Vec::new();
+            let held = self.to.query("relay", &format!("hasCheckpoint(chain: \"{}\", number: {checkpoint}, channel: \"{}\")", hex(&from_chain), hex(&channel))).await?;
+            if held["hasCheckpoint"] != true {
+                let fetched = match self.from.query("merkle", &format!("checkpoint(number: {checkpoint}, changesKnown: {changes}) {{ claim proof }}")).await {
+                    Ok(fetched) => fetched,
+                    Err(why) => {
+                        println!("checkpoint {checkpoint}: {why}");
+                        continue;
+                    }
+                };
+                carried.push((bytes(&fetched["checkpoint"]["claim"], "claim")?, bytes(&fetched["checkpoint"]["proof"], "proof")?));
+                actions.push(relay::Wrapper::pack_from(self.account).checkpoint(channel));
+            }
+            let mut messages = Vec::new();
+            for key in proven["keys"].as_array().cloned().unwrap_or_default() {
+                let found = proofs["found"].as_array().and_then(|found| found.iter().find(|event| event["key"] == key)).ok_or_else(|| anyhow!("the sending chain's node proved an event it did not give"))?;
+                messages.push(Carried { key: bytes(&key, "key")?, message: bytes(&found["value"], "value")? });
+            }
+            let count = messages.len();
+            carried.push((bytes(&proven["claim"], "claim")?, bytes(&proven["proof"], "proof")?));
+            actions.push(relay::Wrapper::pack_from(self.account).deliver(channel, checkpoint, messages));
+            self.post(carried, actions).await?;
+            println!("delivered {count} message(s) of block {} under checkpoint {checkpoint}", proven["block"]);
+            delivered += count;
+        }
+        for waiting in proofs["waiting"].as_array().cloned().unwrap_or_default() {
+            println!("waiting: {} (checkpoint {})", waiting["why"].as_str().unwrap_or(""), waiting["checkpoint"]);
+        }
+        Ok((delivered, true))
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let mut builder = reqwest::Client::builder();
+    if let Some(ca) = &args.ca {
+        let pem = std::fs::read(ca).with_context(|| format!("cannot read {}", ca.display()))?;
+        builder = builder.add_root_certificate(reqwest::Certificate::from_pem(&pem)?);
+    }
+    let client = builder.build()?;
+    let carrier = Carrier {
+        from: Node { root: args.from.clone(), client: client.clone() },
+        to: Node { root: args.to.clone(), client },
+        account: AccountNumber::from_exact(&args.account).map_err(|_| anyhow!("{} is not an account name", args.account))?,
+        key: args.sign.as_deref().map(|key| psibase::load_private_key(key)).transpose().map_err(|why| anyhow!("the key cannot be read: {why}"))?,
+    };
+    loop {
+        match carrier.round(&args).await {
+            Ok((delivered, more)) => {
+                if args.once && (delivered == 0 || !more) {
+                    return Ok(());
+                }
+            }
+            Err(why) if args.once => return Err(why),
+            Err(why) => eprintln!("{why:#}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(args.every)).await;
+    }
+}

@@ -3,7 +3,7 @@ import {
     getJson,
     getTaposForHeadBlock,
     packAction,
-    signAndPushTransaction,
+    signAndPushTransactionToBlock,
 } from "/common/common-lib.js";
 
 await import("/common/react.production.min.js");
@@ -32,9 +32,9 @@ async function pushTransaction(transaction, keys, addMsg, clearMsg) {
             ...(await getTaposForHeadBlock()),
             ...transaction.tapos,
         };
-        const trace = await signAndPushTransaction("", transaction, keys);
-        addMsg("\nPushed\n");
-        addMsg(JSON.stringify(trace, null, 4));
+        const reply = await signAndPushTransactionToBlock("", transaction, keys);
+        addMsg(`\nIn block ${reply.block?.number}\n`);
+        addMsg(JSON.stringify(reply.trace, null, 4));
     } catch (e) {
         console.error(e);
         addMsg("");

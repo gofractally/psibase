@@ -469,7 +469,7 @@ ExternalProject_Add(SupervisorWasm
 # Each app's `/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs Contacts:contacts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs Contacts:contacts Relay:relay Bridge:bridge)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -505,7 +505,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles)
+set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -887,6 +887,31 @@ cargo_psibase_package(
     DEPENDS ClientPlugins
 )
 
+# Merkle receipts (gofractally/psibase#2447): the `merkle` service a
+# service emits its provable events through, and its query service.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Merkle.psi
+    PATH packages/user/Merkle
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
+# Relay (gofractally/psibase#2448): proven messages between chains. The
+# `relay` service, its query service and the verify service `verify-rly`.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Relay.psi
+    PATH packages/user/Relay
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
+)
+
+# A test service that sends and receives relay messages: in the package
+# index, so that a test chain can install it; in no default set.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/RelayTest.psi
+    PATH packages/user/Relay/test-service
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Tokens.psi
     PATH packages/user/Tokens
@@ -910,6 +935,16 @@ cargo_psibase_package(
     PATH packages/user/Escrow
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Escrow_js_DEP}
+)
+
+# The bridge between chains that run psibase (gofractally/psibase#2449): the
+# `bridge` service and its queries, with its client plugin and its terminal
+# view as its site's files. In the package index; in no default set.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Bridge.psi
+    PATH packages/user/Bridge
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
 )
 
 # Example and test issuer services for the token ledger's issuer overrides (proxied
@@ -1828,7 +1863,7 @@ psibase_package(
     # The apps the landing page shows someone signed in (gofractally/psibase#2438)
     # are here and in no production set: Ipfs (Files), Favor, Exchange,
     # Contacts, Profiles.
-    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config Contacts CpuLimit Credentials Db
+    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Genesis
 )
@@ -1919,8 +1954,8 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Cli Vault BtcWallet Config
+    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Relay RelayTest SingleProd TestDefault HttpServer Registry
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -1960,6 +1995,7 @@ install(
           ${SERVICE_DIR}/Tokens.psi
           ${SERVICE_DIR}/Ipfs.psi
           ${SERVICE_DIR}/Escrow.psi
+          ${SERVICE_DIR}/Bridge.psi
           ${SERVICE_DIR}/Host.psi
           ${SERVICE_DIR}/HostLoginPrompt.psi
           ${SERVICE_DIR}/HttpServer.psi
@@ -1972,6 +2008,9 @@ install(
           ${SERVICE_DIR}/InviteService.psi
           ${SERVICE_DIR}/Kdf.psi
           ${SERVICE_DIR}/Kvtests.psi
+          ${SERVICE_DIR}/Merkle.psi
+          ${SERVICE_DIR}/Relay.psi
+          ${SERVICE_DIR}/RelayTest.psi
           ${SERVICE_DIR}/Minimal.psi
           ${SERVICE_DIR}/Nft.psi
           ${SERVICE_DIR}/Nop.psi

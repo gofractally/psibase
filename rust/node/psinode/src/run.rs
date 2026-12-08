@@ -1041,6 +1041,7 @@ fn run_node(
         Duration::from_millis(settings.proof_timeout_ms.max(1)),
     )
     .map_err(|e| e.to_string())?;
+    node.chain.set_confirm_retention(settings.confirm_retention);
     node.production.transactions_available = hooks.transactions_available.clone();
     node.storage_full = Some(storage_full.clone());
     #[cfg(feature = "embedding")]

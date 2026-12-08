@@ -152,7 +152,7 @@ const supervisorWith = (
         node.sentTo.push(request.uri);
         node.sentBody = request.body.val;
         // The node's answer, as plugin/plugin-host.ts hands it on.
-        supervisor.pushAnswered(request, { status: node.status, headers: node.headers, body: null });
+        supervisor.pushAnswered(request, { status: node.status, headers: node.headers, body: node.reply === undefined ? null : { tag: "json", val: JSON.stringify(node.reply) } });
     };
     const all = [
         plugin("host", "accounts", () => user),
@@ -208,6 +208,8 @@ const PUSH = "https://transact.psibase.localhost/push_transaction";
 const node = {
     status: 200,
     headers: [] as { key: string; value: string }[],
+    /** The body of the answer to a push: a PushReply (PUSH-LEVELS.md), or none. */
+    reply: undefined as unknown,
     /** The address the legacy plugin posts to. */
     uri: PUSH,
     /** The addresses the requests left for, as the door left them. */
@@ -267,6 +269,7 @@ describe("Supervisor.hostSubmit", () => {
     beforeEach(() => {
         node.status = 200;
         node.headers = [];
+        node.reply = undefined;
         node.uri = PUSH;
         node.sentTo = [];
         vi.clearAllMocks();
@@ -752,24 +755,24 @@ describe("Supervisor.hostSubmit", () => {
         expect(mixed.pushed.map((p) => actionsOf(transactionOfSigned(p)).map((a) => a.data.length))).toEqual([[3, 3]]);
     });
 
-    it("A HOST TRANSACTION WAITS FOR APPLICATION: its one checked push is sent with `wait_for=applied`, the body untouched; another wait is refused; a legacy push is not touched", async () => {
+    it("A HOST TRANSACTION WAITS FOR ITS BLOCK: its one checked push is sent with `wait_for=block`, the body untouched; another level is refused; a legacy push is not touched", async () => {
         const { supervisor, pushed } = supervisorWith("alice");
         await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
-        expect(node.sentTo).toEqual([`${PUSH}?wait_for=applied`]);
+        expect(node.sentTo).toEqual([`${PUSH}?wait_for=block`]);
         expect(node.sentBody).toBe(pushed[0]);
-        // The plugin's own address already asks for application, or carries another query: kept, and asked once.
+        // The plugin's own address already asks for the block, or carries another query: kept, and asked once.
         node.sentTo = [];
-        node.uri = `${PUSH}?wait_for=applied`;
+        node.uri = `${PUSH}?wait_for=block`;
         await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         node.uri = `${PUSH}?trace=1`;
         await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
-        expect(node.sentTo).toEqual([`${PUSH}?wait_for=applied`, `${PUSH}?trace=1&wait_for=applied`]);
-        // It asks to wait for something else: refused, not rewritten, and nothing is sent.
-        for (const wait of ["final", "", "irreversible"]) {
+        expect(node.sentTo).toEqual([`${PUSH}?wait_for=block`, `${PUSH}?trace=1&wait_for=block`]);
+        // It asks for another level (the removed `applied` among them): refused, not rewritten, and nothing is sent.
+        for (const wait of ["final", "", "applied", "speculative", "none"]) {
             node.sentTo = [];
             node.uri = `${PUSH}?wait_for=${wait}`;
             const refused = supervisorWith("alice");
-            await expect(refused.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])), wait).rejects.toThrow(/waits for application/);
+            await expect(refused.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])), wait).rejects.toThrow(/waits for its block/);
             expect(refused.pushed, wait).toEqual([]);
         }
         // With no host transaction open the request is not touched at all.
@@ -778,27 +781,44 @@ describe("Supervisor.hostSubmit", () => {
         expect(legacy.uri).toBe(PUSH);
     });
 
-    it("THE BLOCK the transaction is in is the node's own word, `Psibase-In-Block` of the push's answer, or it is not said: it is never guessed from the reply's stamp", async () => {
+    it("THE BLOCK the transaction is in is the node's own word, `block` of the push's reply at the level block or final, or it is not said: never a header, never the reply's stamp", async () => {
         const sent = async () => supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
-        node.headers = [{ key: "Psibase-In-Block", value: "61" }, { key: "psibase-block", value: "55" }];
+        const id = "ab".repeat(32);
+        // A stamp below or above the block changes nothing: the body says the block.
+        node.headers = [{ key: "psibase-block", value: "55" }];
+        node.reply = { level: "block", outcome: "ok", id, block: { number: 61, id } };
         expect(await sent()).toEqual({ block: 61, floor: 61 });
-        node.headers = [{ key: "psibase-in-block", value: "58" }, { key: "psibase-block", value: "60" }];
+        node.headers = [{ key: "psibase-block", value: "60" }];
+        node.reply = { level: "final", outcome: "ok", id, block: { number: 58, id } };
         expect(await sent()).toEqual({ block: 58, floor: 58 });
         // What is not a block's number is not one.
-        for (const value of ["", "abc", "-1", "1.5", "0", "99999999999"]) {
-            node.headers = [{ key: "psibase-in-block", value }];
-            expect((await sent()).block, value).toBe(0);
+        for (const number of ["", "61", -1, 1.5, 0, 99999999999, null]) {
+            node.reply = { level: "block", outcome: "ok", id, block: { number, id } };
+            expect(await sent(), String(number)).toEqual({ block: 0, floor: 0 });
         }
+        // A trial that passed is not a block, whatever it carries; nor is an outcome that is not ok.
+        node.reply = { level: "speculative", outcome: "ok", id, head: { number: 70, id }, block: { number: 71, id } };
+        expect(await sent()).toEqual({ block: 0, floor: 0 });
+        node.reply = { level: "none", outcome: "ok", id };
+        expect(await sent()).toEqual({ block: 0, floor: 0 });
+        for (const outcome of ["trial_failed", "failed", "expired"]) {
+            node.reply = { level: "block", outcome, id, block: { number: 72, id }, error: "no" };
+            expect(await sent(), outcome).toEqual({ block: 0, floor: 0 });
+        }
+        // The header that used to say it is not read.
+        node.reply = undefined;
+        node.headers = [{ key: "Psibase-In-Block", value: "61" }, { key: "psibase-block", value: "55" }];
+        expect(await sent()).toEqual({ block: 0, floor: 0 });
         // With no host transaction open the answer is not read at all.
         const { supervisor } = supervisorWith("alice");
         const untouchable = new Proxy({}, { get: () => { throw new Error("read"); } });
         expect(() => supervisor.pushAnswered(untouchable as never, untouchable as never)).not.toThrow();
     });
 
-    it("A REPLY THAT NAMES NO BLOCK: the receipt names none (not the reply's stamp + 1), and the session reads from the reply's stamp; no header at all, from nowhere", async () => {
+    it("A REPLY THAT NAMES NO BLOCK: the receipt names none and the session has no floor from it: not the reply's stamp, not the stamp + 1", async () => {
         node.headers = [{ key: "psibase-block", value: "60" }, { key: "Psibase-Block-Id", value: "ab".repeat(32) }];
-        expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 0, floor: 60 });
-        node.headers = [];
+        expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 0, floor: 0 });
+        node.reply = "not a reply";
         expect(await supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 0, floor: 0 });
     });
 
@@ -1123,7 +1143,8 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         const { supervisor } = signingSupervisor("alice");
         const answer = deferred<typeof SIGNED>();
         vault.request.mockReturnValue(answer.promise);
-        node.headers = [{ key: "Psibase-In-Block", value: "77" }, { key: "psibase-block", value: "70" }];
+        const inBlock = (number: number) => ({ level: "block", outcome: "ok", id: "cd".repeat(32), block: { number, id: "cd".repeat(32) } });
+        node.reply = inBlock(77);
         const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         const state = (supervisor as unknown as { hostTx: { block: number; floor: number; seen: number } }).hostTx;
@@ -1134,23 +1155,25 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         state.floor = 99;
         // And the node now names no block for the push that is made: the receipt must say so, not 99.
         node.headers = [{ key: "psibase-block", value: "81" }];
+        node.reply = undefined;
         answer.resolve(SIGNED);
-        expect(await submit).toEqual({ block: 0, floor: 81 });
+        expect(await submit).toEqual({ block: 0, floor: 0 });
         // With a block named, it is that round's.
-        node.headers = [{ key: "Psibase-In-Block", value: "90" }];
+        node.reply = inBlock(90);
         vault.request.mockResolvedValue(SIGNED);
         expect(await signingSupervisor("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 90, floor: 90 });
         node.headers = [];
+        node.reply = undefined;
     });
 
-    it("ONE PUSH, AND ITS ADDRESS: across rounds exactly one push leaves, in the last round, asking for application", async () => {
+    it("ONE PUSH, AND ITS ADDRESS: across rounds exactly one push leaves, in the last round, asking for its block", async () => {
         const { supervisor, pushed } = signingSupervisor("alice");
         vault.request.mockResolvedValue(SIGNED);
         node.sentTo.length = 0;
         await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         expect(pushed).toHaveLength(1);
         expect(node.sentTo).toHaveLength(1);
-        expect(new URL(node.sentTo[0]).searchParams.get("wait_for")).toBe("applied");
+        expect(new URL(node.sentTo[0]).searchParams.get("wait_for")).toBe("block");
     });
 
     it("A SIGNATURE IS FOR ONE DIGEST: a round whose transaction differs asks the vault again, and the first answer is not used", async () => {

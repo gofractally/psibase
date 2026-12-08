@@ -430,8 +430,8 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
 fn said_applied(context: &Context_, driver: &Driver) {
     if let Some(applied) = &driver.last_applied {
         eprintln!("{}", applied_line(applied));
-        if let (Some(file), Some(floor)) = (&context.floor_file, applied.floor) {
-            floor_record::record(file, floor, driver::now_ms());
+        if let Some(file) = &context.floor_file {
+            floor_record::record(file, applied.block.number, driver::now_ms());
         }
     }
 }
@@ -985,16 +985,10 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
     Ok(())
 }
 
-/// What `clpsi call` says of a transaction it sent, on the error stream.
-/// The block is the node's own word for the block the transaction is in;
-/// where the node named none, none is said, and the line says the block to
-/// read from instead (the write is in the state as of it).
+/// What `clpsi call` says of a transaction it sent, on the error stream:
+/// the block the transaction is in, which the node's reply named.
 fn applied_line(applied: &driver::LastApplied) -> String {
-    match (applied.block, applied.floor) {
-        (Some(block), _) => format!("clpsi: applied in block {block}"),
-        (None, Some(floor)) => format!("clpsi: applied (the node did not say in which block; its state as of block {floor} has it)"),
-        (None, None) => "clpsi: applied (the node did not say in which block)".to_string(),
-    }
+    format!("clpsi: applied in block {}", applied.block.number)
 }
 
 #[cfg(test)]
@@ -1002,13 +996,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_call_names_the_block_of_its_transaction_only_where_the_node_did() {
-        let line = |block, floor| applied_line(&driver::LastApplied { block, floor });
-        assert_eq!(line(Some(58), Some(58)), "clpsi: applied in block 58");
-        let unnamed = line(None, Some(60));
-        assert!(!unnamed.starts_with("clpsi: applied in block"), "{unnamed}");
-        assert!(unnamed.contains("as of block 60"), "{unnamed}");
-        assert_eq!(line(None, None), "clpsi: applied (the node did not say in which block)");
+    fn a_call_names_the_block_of_its_transaction() {
+        let block = psibase_client_plugin::stamp::Stamp { number: 58, id: "ab".repeat(32) };
+        assert_eq!(applied_line(&driver::LastApplied { block }), "clpsi: applied in block 58");
     }
 
     /// Every option whose value a program makes (or that may otherwise

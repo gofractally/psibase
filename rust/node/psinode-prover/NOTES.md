@@ -309,7 +309,8 @@ by the node after a restart.
   wrote it (the two files are identical). The node reads such a file. An
   operator who exports the key the node generated (compressed) cannot sign
   with it from the command line.
-* **`push_transaction?wait_for=applied` answers a second push of the same
+* **`push_transaction?wait_for=applied` (`block` since
+  gofractally/psibase#2419) answers a second push of the same
   transaction with the outcome of the first**, whatever its proofs: two
   pushes of the same action in the same second with the same TaPoS are the
   same transaction id. A test that pushes a corrupted signature right after
@@ -318,7 +319,10 @@ by the node after a restart.
   writing tests.
 * `wait_for=applied` also returns before the next push sees the effect
   (already in `doc/rust-node-review-notes.md`); the check waits two blocks
-  after it sets an account's key.
+  after it sets an account's key. (Since gofractally/psibase#2419 the level
+  is `block` and the Rust node holds its reply until the block is the head;
+  the C++ node, which the check runs against, does not yet, so the wait
+  stays.)
 
 ## Not verified
 

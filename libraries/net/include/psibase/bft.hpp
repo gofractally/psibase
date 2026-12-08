@@ -245,6 +245,16 @@ namespace psibase::net
                              prods.to_string() + ")");
       }
 
+      // (for the node's light records, ForkDb::onConfirmVerify)
+      void verify_block_confirm(const BlockHeaderState* state, std::span<const char> confirm)
+      {
+         if (state->producers->algorithm != ConsensusAlgorithm::bft)
+            return Base::verify_block_confirm(state, confirm);
+         auto data = psio::from_pssz<BlockConfirm>(confirm);
+         check(data.blockNum == state->blockNum(), "BlockConfirm of another block");
+         verifyIrreversibleSignature(data, state);
+      }
+
       void verifyIrreversibleSignature(const BlockConfirm& commits, const BlockHeaderState* state)
       {
          verifyMsig<CommitMessage>(state->getProdsAuthRevision(), state->blockId(), commits.commits,
@@ -830,8 +840,23 @@ namespace psibase::net
          }
          Checksum256       id    = leader_view.best_message->data->best_prepared();
          BlockHeaderState* state = chain().get_state(id);
+         // A view change whose block this node cannot check (it names no
+         // block, or a committed block whose state is gone) carries no
+         // prepares that could be verified, so it must not claim a view
+         // either: an honest producer sends term 0 with it
+         // (make_view_change). With any other term the pair
+         // (best_prepared_term, best_prepared) would be an unproven limit
+         // that outranks the view changes of producers holding real
+         // prepares, and the view would be rooted at the committed head,
+         // below a block they prepared (gofractally/psibase#2450).
          if (id == Checksum256{})
          {
+            if (leader_view.best_message->data->best_prepared_term() != 0)
+            {
+               PSIBASE_LOG(logger, warning)
+                   << "invalid view change: a term without a prepared block";
+               return nullptr;
+            }
             state = chain().get_state(chain().get_block_id(chain().commit_index()));
          }
          else if (state)
@@ -847,6 +872,22 @@ namespace psibase::net
          {
             if (chain().get_block_id(getBlockNum(id)) == id)
             {
+               // The block is committed, so it was prepared and the
+               // prepares need no check, but the view the leader gives
+               // for it does: it is half of the limit. It is the view of
+               // the block's header, or 0 from a leader that no longer
+               // has the block (make_view_change).
+               TermNum term = leader_view.best_message->data->best_prepared_term();
+               if (term != 0)
+               {
+                  auto block = chain().get_block_by_num(getBlockNum(id));
+                  if (!block || (*block)->block().header().term() != term)
+                  {
+                     PSIBASE_LOG(logger, warning)
+                         << "invalid view change: wrong term for a committed block";
+                     return nullptr;
+                  }
+               }
                state = chain().get_state(chain().get_block_id(chain().commit_index()));
             }
             else

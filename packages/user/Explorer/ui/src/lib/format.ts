@@ -96,60 +96,7 @@ export const formatDuration = (totalSeconds: number) => {
     return parts.slice(0, 3).join(" ");
 };
 
-/** Hex-encoded payload length in bytes. */
-export const hexByteLength = (hex: string | undefined) =>
-    hex ? Math.floor(hex.length / 2) : 0;
-
-/** Try to render hex payload as UTF-8 if it looks printable. */
-export const hexToPrintable = (hex: string): string | null => {
-    if (!hex || hex.length % 2 !== 0) return null;
-    const bytes = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < bytes.length; i++) {
-        bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-    }
-    let printable = 0;
-    for (const b of bytes) {
-        if ((b >= 0x20 && b < 0x7f) || b === 0x0a || b === 0x09) printable++;
-    }
-    if (bytes.length === 0 || printable / bytes.length < 0.85) return null;
-    try {
-        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-        return null;
-    }
-};
-
-/** Even-length hex string that is not a 64-char hash id. */
-const isHexPayload = (value: string) =>
-    value.length >= 2 &&
-    value.length % 2 === 0 &&
-    /^[0-9a-fA-F]+$/.test(value) &&
-    !/^[0-9a-fA-F]{64}$/.test(value);
-
-/**
- * Prepare a GraphQL payload for human-readable JSON display:
- * - Prefer schema-decoded `data` over hex `rawData` when both exist
- * - Otherwise try UTF-8 printable decoding of hex `rawData` fields
- */
-export const preferDecodedPayloads = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(preferDecodedPayloads);
-    if (!value || typeof value !== "object") return value;
-
-    const obj = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    const hasDecodedData = obj.data !== undefined && obj.data !== null && "rawData" in obj;
-
-    for (const [key, child] of Object.entries(obj)) {
-        if (hasDecodedData && key === "rawData") continue;
-        if (key === "rawData" && typeof child === "string" && isHexPayload(child)) {
-            out[key] = hexToPrintable(child) ?? child;
-            continue;
-        }
-        out[key] = preferDecodedPayloads(child);
-    }
-    return out;
-};
-
+/** A block's ID starts with its number. */
 export const blockNumFromId = (id: string): number | null => {
     if (!/^[0-9a-fA-F]{64}$/.test(id)) return null;
     return parseInt(id.slice(0, 8), 16);

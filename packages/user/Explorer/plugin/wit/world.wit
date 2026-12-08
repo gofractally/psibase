@@ -26,29 +26,39 @@ interface types {
 
 /// Reads the block log served by the explorer service.
 ///
-/// Transactions the logged-in user is not a party to are redacted by the service.
-/// Block and transaction results are JSON-encoded because they embed action data
-/// decoded with each service's schema.
+/// The explorer service answers from block headers only: nothing of a block's
+/// transactions is available here. Results that embed a consensus (a list of
+/// producers and their keys) are JSON-encoded.
 interface block-log {
     use host:types/types.{error};
     use types.{block-range, block-header};
 
-    /// Block summaries (without action payloads) as a JSON GraphQL connection.
+    /// Blocks (id, header, stored size) as a JSON GraphQL connection.
     get-blocks: func(range: block-range) -> result<string, error>;
 
-    /// A full block, including action payloads decoded into `data` where possible.
+    /// One block: its id, its whole header and its stored size, as JSON.
     get-block: func(block-num: u32) -> result<option<string>, error>;
-
-    /// A block summary (without action payloads).
-    get-block-summary: func(block-num: u32) -> result<option<string>, error>;
 
     get-block-header: func(block-num: u32) -> result<option<block-header>, error>;
 
     get-head: func() -> result<option<block-header>, error>;
 
-    /// Searches backwards from the head block for the transaction with the specified ID.
-    /// Action payloads are decoded into `data` where possible.
-    find-transaction: func(id: string, max-blocks: option<u32>) -> result<option<string>, error>;
+    /// Changes of producers, of consensus mode and of term among the blocks
+    /// below `before` (default: up to the head), at most `max-blocks` of them,
+    /// as JSON.
+    get-consensus-changes: func(before: option<u32>, max-blocks: option<u32>) -> result<string, error>;
+
+    /// Blocks that came later than blocks usually do, over the same kind of
+    /// range, as JSON.
+    get-time-gaps: func(before: option<u32>, max-blocks: option<u32>) -> result<string, error>;
+
+    /// Blocks whose header has an event root (blocks during which merkle
+    /// events were emitted), over the same kind of range, as JSON.
+    get-merkle-event-blocks: func(before: option<u32>, max-blocks: option<u32>) -> result<string, error>;
+
+    /// Whether the chain has the `merkle` service, which answers for a block's
+    /// merkle events and their proofs.
+    merkle-service-installed: func() -> result<bool, error>;
 }
 
 interface accounts {

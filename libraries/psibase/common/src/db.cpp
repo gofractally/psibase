@@ -24,6 +24,12 @@ std::string psibase::to_string(DbId db)
          return "nativeSession";
       case DbId::temporary:
          return "temporary";
+      case DbId::blockConfirm:
+         return "blockConfirm";
+      case DbId::producerChange:
+         return "producerChange";
+      case DbId::firstBlock:
+         return "firstBlock";
       default:
          return std::to_string(static_cast<std::uint32_t>(db));
    }

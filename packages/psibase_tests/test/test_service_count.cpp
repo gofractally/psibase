@@ -10,6 +10,7 @@
 
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
+#include <services/system/RTransact.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/system/Transact.hpp>
 #include <services/test/Calls.hpp>
@@ -520,12 +521,23 @@ TEST_CASE("a transaction's trial run and its run in a block have the same outcom
    {
       t.startBlock();
       auto reply = t.asyncHttp(HttpRequestBuilder{}.post(
-          Transact::service, "/push_transaction?wait_for=applied",
+          Transact::service, "/push_transaction?wait_for=block",
           PsszBody{t.signTransaction(
               t.makeTransaction(c.actions(CountChain::peers(services, from))))}));
-      auto got = reply.get();
-      REQUIRE(got.status == HttpStatus::ok);
-      return unpackReply<TransactionTrace>(std::move(got));
+      // A failure is answered at once; an applied transaction when the
+      // block it is in has ended.
+      auto got = reply.poll();
+      if (!got)
+      {
+         t.startBlock();
+         got = reply.poll();
+      }
+      REQUIRE(!!got);
+      REQUIRE(got->status == HttpStatus::ok);
+      auto answer = unpackReply<SystemService::PushReply>(std::move(*got));
+      if (answer.trace)
+         return std::move(*answer.trace);
+      return TransactionTrace{.error = std::move(answer.error)};
    };
    auto inBlock = [&](std::uint32_t services, std::uint32_t from)
    {

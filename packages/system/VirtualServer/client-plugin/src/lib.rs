@@ -396,7 +396,6 @@ fn wrote(applied: &host::Applied, change: impl FnOnce((u64, u64, u64)) -> (u64, 
         }
         if applied.block.is_some() {
             h.stamp = applied.block.clone();
-            h.provisional_until = pcp::now_ms() + pcp::stamp::PROVISIONAL_MS;
         }
     });
 }
@@ -456,11 +455,6 @@ struct Held {
     /// The billing token and the fee on giving back, as the holding was
     /// last read: a billing event is said with them.
     said_in: Option<(disk::Token, u64)>,
-    /// Not 0: what is held was changed by the user's own transaction,
-    /// said to be "in block N" (a block still being made): it stands on
-    /// that word until this time (ms), unless a read at that block or
-    /// later is seen first. See `stamp::judge`.
-    provisional_until: u64,
 }
 
 thread_local! {
@@ -577,7 +571,7 @@ async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String,
     let now = pcp::now_ms();
     if !fresh {
         if let Some((held, at)) = HELD.with(|h| h.borrow().resources) {
-            if now.saturating_sub(at) < RESOURCES_FRESH_MS && !HELD.with(|h| pcp::stamp::overdue(h.borrow().provisional_until, now)) {
+            if now.saturating_sub(at) < RESOURCES_FRESH_MS {
                 return Ok((held, (String::new(), String::new())));
             }
         }
@@ -602,11 +596,9 @@ async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String,
         let mut h = h.borrow_mut();
         // (Fuel is used by every transaction, so an answer is never
         // compared with what was written: one of the write's block or
-        // later replaces what is held, one below it is dropped, and past
-        // the provisional time the answer stands.)
-        let verdict = pcp::stamp::judge(h.stamp.as_ref(), h.provisional_until, answer.block.as_ref(), false, now);
-        match (verdict, h.resources) {
-            (pcp::stamp::Verdict::Keep, Some((held, _))) => {
+        // later replaces what is held, one below it is dropped.)
+        match (pcp::stamp::order(h.stamp.as_ref(), answer.block.as_ref()), h.resources) {
+            (pcp::stamp::Order::Older, Some((held, _))) => {
                 h.resources = Some((held, now));
                 Some(held)
             }
@@ -614,7 +606,6 @@ async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String,
                 h.resources = Some((read, now));
                 h.waiting = waiting;
                 h.stamp = answer.block.clone();
-                h.provisional_until = 0;
                 None
             }
         }

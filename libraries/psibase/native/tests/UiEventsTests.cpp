@@ -2266,25 +2266,28 @@ TEST_CASE("no subscriber: nothing is written; the first one is told to read agai
    hub->subscribe(b, tokensFrom());
    hub->pump();
    CHECK(b->subscribed == std::vector<BlockNum>{10});
-   // From here on everything is written, but the block has a hole:
-   // nothing of it is sent
+   // From here on everything is written, and sent as it comes: whoever
+   // subscribes and then sends a transaction is sent its events
+   // (gofractally/psibase#2451). The block has a hole all the same.
    transaction(*block, "late");
    CHECK(hub->counters.written.load() == 1);
-   CHECK(a->received.empty());
+   CHECK(texts(*a) == Texts{"11:late"});
+   CHECK(texts(*b) == Texts{"11:late"});
    CHECK(a->resets.empty());
    finish(std::move(block), 11);
-   // Told once, when the block is in what they read
+   // So they are told to read again, once, when the block is in what
+   // they read
    CHECK(a->resets == Resets{{11, false}});
    CHECK(b->resets == Resets{{11, false}});
-   CHECK(a->received.empty());
+   CHECK(texts(*a) == Texts{"11:late", "11:end"});
 
    // Exact from the next block on
    block = open(12, idOf(11));
    transaction(*block, "t1");
    transaction(*block, "t2");
    finish(std::move(block), 12);
-   CHECK(texts(*a) == Texts{"12:t1", "12:t2", "12:end"});
-   CHECK(texts(*b) == Texts{"12:t1", "12:t2", "12:end"});
+   CHECK(texts(*a) == Texts{"11:late", "11:end", "12:t1", "12:t2", "12:end"});
+   CHECK(texts(*b) == Texts{"11:late", "11:end", "12:t1", "12:t2", "12:end"});
    CHECK(a->resets.size() == 1);
 
    // A block that had emitted nothing when its first subscriber arrived
@@ -2315,7 +2318,8 @@ TEST_CASE("no subscriber: nothing is written; the first one is told to read agai
    transaction(*block, "again");
    finish(std::move(block), 14);
    CHECK(d->resets == Resets{{14, false}});
-   CHECK(texts(*d).empty() != (texts(*d) == Texts{"14:seen"}));
+   CHECK((texts(*d) == Texts{"14:again", "14:end"}) !=
+         (texts(*d) == Texts{"14:seen", "14:again", "14:end"}));
    hub->stop();
 }
 

@@ -37,6 +37,16 @@ pub use snapshot::{
     SnapshotPart, SnapshotSender,
 };
 
+// The node's records for a light client (`LIGHT-RECORDS.md`). A child
+// module for the same reason.
+#[path = "fork_db_light_records.rs"]
+mod light_records;
+pub use light_records::{
+    check_producer_change_shape, confirm_block_num, light_header_bytes, read_light_header,
+    AggregateConfirmBytes, BlockConfirmBytes, ConfirmVerifyFn, LightVerifyFn, PendingLightRecords,
+    ProducerConfirmBytes, DEFAULT_CONFIRM_RETENTION_SECS, MAX_FINALITY_DISTANCE,
+};
+
 /// C++ `getBlockNum(id)`: the number is the first four bytes of an id.
 pub fn get_block_num(id: &Checksum256) -> BlockNum {
     psibase::get_block_num(id)
@@ -709,6 +719,19 @@ pub fn execute_block(
     }
 }
 
+/// What a request is answered when the block its answer was made in was
+/// never this node's head (`packages/system/Transact/PUSH-LEVELS.md`):
+/// a packed `HttpReply`.
+pub fn lost_reply() -> Vec<u8> {
+    psio::to_pssz(&psibase::HttpReply {
+        status: 503,
+        contentType: "application/json".into(),
+        body: br#"{"outcome":"lost","error":"the block this was answered from did not become this node's head; nothing is confirmed. Push the same transaction again to learn what became of it."}"#
+            .to_vec(),
+        headers: Vec::new(),
+    })
+}
+
 /// A block that is the head, as the node's event hub is given it.
 fn published_block(
     header: &psibase::BlockHeader,
@@ -1040,6 +1063,23 @@ pub struct ForkDb {
     pub checksums_computed: u64,
     pub checksums_verified: u64,
     pub state_signatures: u64,
+    // ---- the node's records for a light client (`light_records`) ----
+    /// The light check a producer change record is passed through.
+    light_verify: Option<LightVerifyFn>,
+    confirm_verify: Option<ConfirmVerifyFn>,
+    awaiting_finality: Option<BTreeMap<BlockNum, BlockNum>>,
+    pub producer_change_finalities_recorded: u64,
+    /// `confirm-retention`; `None`: confirms are kept for good.
+    confirm_retention: Option<std::time::Duration>,
+    /// Below this number there is no confirm left to prune.
+    confirm_prune_from: BlockNum,
+    /// The blocks the producer change records name as `commit`, once read.
+    change_commits: Option<BTreeSet<BlockNum>>,
+    pub producer_changes_recorded: u64,
+    pub confirms_pruned: u64,
+    /// Records that could not be written, and why the last one could not.
+    pub light_record_errors: u64,
+    pub last_light_record_error: Option<String>,
 }
 
 fn id_text(id: &Checksum256) -> String {
@@ -1102,6 +1142,17 @@ impl ForkDb {
             checksums_computed: 0,
             checksums_verified: 0,
             state_signatures: 0,
+            light_verify: None,
+            confirm_verify: None,
+            awaiting_finality: None,
+            producer_change_finalities_recorded: 0,
+            confirm_retention: Some(std::time::Duration::from_secs(DEFAULT_CONFIRM_RETENTION_SECS)),
+            confirm_prune_from: 0,
+            change_commits: None,
+            producer_changes_recorded: 0,
+            confirms_pruned: 0,
+            light_record_errors: 0,
+            last_light_record_error: None,
         };
         let sc = &system_context;
         let head_revision = sc.shared_database.get_head();
@@ -1880,6 +1931,7 @@ impl ForkDb {
         self.system_context
             .shared_database
             .set_head(&self.writer, revision)?;
+        self.release_block_hold(id);
         self.unstored.remove(id);
         for (id, events) in events.drain(..) {
             self.executed_ui_events = Some((id, events));
@@ -2152,6 +2204,7 @@ impl ForkDb {
                 self.system_context
                     .shared_database
                     .set_head(&self.writer, revision)?;
+                self.release_block_hold(&id);
                 // The events of the blocks before it that waited, then its own.
                 let own = self.executed_ui_events.take();
                 for (id, events) in events.drain(..) {
@@ -2192,6 +2245,35 @@ impl ForkDb {
     /// stops.
     pub fn refused_for_space(&self) -> Option<&(Checksum256, String)> {
         self.refused_for_space.as_ref()
+    }
+
+    /// Block `head` has just been published as the head: what its
+    /// `onBlock`, and that of the blocks before it that were executed
+    /// without being published, answered to requests is sent now
+    /// (gofractally/psibase#2419; `Sockets::hold_for_block`). An answer
+    /// held for a block that is not on this chain is replaced by
+    /// [`lost_reply`].
+    fn release_block_hold(&self, head: &Checksum256) {
+        let Some(sockets) = self.system_context.sockets() else {
+            return;
+        };
+        if sockets.block_hold_len() == 0 {
+            return;
+        }
+        let Some(state) = self.states.get(head) else {
+            return;
+        };
+        let head_num = state.block_num();
+        let id_at = |num: BlockNum| -> Option<Checksum256> {
+            // Walks back from the published block: the indexes by number
+            // are of the best chain, which this block need not be on yet.
+            let mut at = self.states.get(head)?;
+            while at.block_num() > num {
+                at = self.states.get(&at.info.header.previous)?;
+            }
+            (at.block_num() == num).then(|| *at.block_id())
+        };
+        sockets.release_block_hold(head_num, &id_at, &lost_reply);
     }
 
     /// C++ `publishUiEvents`. A block's events are given to the node's hub
@@ -2306,6 +2388,28 @@ impl ForkDb {
             self.on_commit(&state)?;
             self.execute_time += started.elapsed();
         }
+        // The node's records for a light client: each block that is
+        // irreversible from now on has its own written, and confirms that
+        // are past their time go. Not consensus: a record that cannot be
+        // written is reported and the node goes on.
+        for i in self.commit_index + 1..=new_commit_index {
+            let id = self.get_block_id(i)?;
+            let Some(state) = self.states.get(&id).cloned() else {
+                continue;
+            };
+            let recorded = self.record_irreversible(&state).and_then(|()| {
+                if i == new_commit_index {
+                    self.prune_confirms(&state).map(|_| ())
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(e) = recorded {
+                log::error!(target: "chain", "{}: the block's light records were not written: {e}", block_text(&state.info.header, &id));
+                self.light_record_errors += 1;
+                self.last_light_record_error = Some(e.to_string());
+            }
+        }
         // ensure that only descendants of the committed block
         // are considered when searching for the best block.
         // The subtree should not be changed if it is already ahead
@@ -2361,6 +2465,9 @@ impl ForkDb {
             &psio::to_key(&nt::block_data_key(id)),
             &psio::to_pssz(&row),
         )?;
+        if let Some(confirm) = &row.auxConsensusData {
+            self.record_late_confirm(id, confirm)?;
+        }
         Ok(())
     }
 
@@ -2928,6 +3035,7 @@ impl ForkDb {
             self.by_blocknum_index.insert(state.block_num(), id);
             self.states.insert(id, state.clone());
             self.head = id;
+            self.release_block_hold(&id);
             let proof = {
                 let db = Database::new(self.system_context.shared_database.clone(), revision);
                 let _session = db.start_read()?;

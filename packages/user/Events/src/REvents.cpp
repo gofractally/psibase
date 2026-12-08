@@ -579,10 +579,6 @@ int event_connect(sqlite3*           db,
          {
             event_db = EventDb::historyEvent;
          }
-         else if (arg == "db=merkle")
-         {
-            event_db = EventDb::merkleEvent;
-         }
          else
          {
             check(false, "Unknown db: " + std::string(arg.substr(3)));

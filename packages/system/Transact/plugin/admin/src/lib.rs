@@ -20,7 +20,7 @@ use exports::transact::admin::admin::Guest as Admin;
 
 use crate::trust::*;
 
-use psibase::{SignedTransaction, TransactionTrace};
+use psibase::SignedTransaction;
 use serde_json::from_str;
 use sha2::{Digest, Sha256};
 
@@ -111,12 +111,15 @@ impl Admin for TransactAdmin {
         OpenTx::validate_connection(host::accounts::api::get_current_user())
             .map_err(ConnectionChanged)?;
         let body = signed_tx.publish()?;
-        let trace = match body {
-            // A reply that is not a trace this code can read (one nested
-            // deeper than the reader allows, a newer shape) is an error to
-            // report, not a reason to trap the plugin.
-            BodyTypes::Json(t) => from_str::<TransactionTrace>(&t).map_err(|e| {
-                TransactionError(format!("The transaction's trace could not be read: {e}"))
+        // The reply to a push is a PushReply (PUSH-LEVELS.md beside the
+        // transact service): `outcome` is "ok" when the level asked for,
+        // `block`, was reached; anything else says why it was not.
+        let reply = match body {
+            // A reply this code cannot read (a trace nested deeper than the
+            // reader allows, a newer shape) is an error to report, not a
+            // reason to trap the plugin.
+            BodyTypes::Json(t) => from_str::<PushReply>(&t).map_err(|e| {
+                TransactionError(format!("The reply to the transaction could not be read: {e}"))
             })?,
             _ => {
                 return Err(TransactionError("Invalid response body".to_string()).into());
@@ -126,10 +129,10 @@ impl Admin for TransactAdmin {
         // TODO (idea): on_hook_post_publish(trace)
         // Could be for logging, or for other post-transaction client-side processing
 
-        match trace.error_text() {
+        match reply.failure() {
             Some(err) => Err(TransactionError(err).into()),
             None => {
-                println!("Transaction executed successfully");
+                println!("Transaction applied in a block");
                 Store::flush_transactional_data();
                 Ok(())
             }

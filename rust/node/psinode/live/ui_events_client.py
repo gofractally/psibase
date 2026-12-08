@@ -9,7 +9,7 @@ What is measured, per transaction that emits one public event:
 
     t0        the moment before the push is written (the transaction is
               packed and signed before that)
-    answered  the push's answer is read (`wait_for=applied`)
+    answered  the push's answer is read (`wait_for=block`)
     event     the frame with the transaction's event is read from the socket
     block     the frame with the block's own event (`BlockEvent`) of the
               block the event's frame names is read from the socket
@@ -223,13 +223,11 @@ def push_and_time(node, listeners, count, tag, pause=(0.15, 0.85), sender='alice
                                   actions=[psinode.Action(sender, EMITTER, 'pub', {'bit': 0, 'text': text})], claims=[])
         packed = node.pack_signed_transaction(trx, [])
         t0 = time.time()
-        with node.post('/push_transaction?wait_for=applied', service='transact',
+        with node.post('/push_transaction?wait_for=block', service='transact',
                        headers={'Content-Type': 'application/octet-stream'}, data=packed) as result:
-            result.raise_for_status()
-            trace = result.json()
             answered = time.time()
-        if trace.get('error') is not None:
-            raise Exception('the transaction failed: %s' % trace['error'])
+            # (raises for a transaction that is in no block)
+            psinode.push_reply_trace(result)
         pushed.append((text, t0, answered))
         time.sleep(random.uniform(*pause))
     deadline = time.time() + 30
