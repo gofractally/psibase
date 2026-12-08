@@ -117,7 +117,7 @@ pub const PROOF_DAYS: u16 = 30;
 /// of the address the funds left and the beneficiary of the address they
 /// are at, 20 bytes, little-endian. The two people of a transfer, and a
 /// relayer told of it, can compute it and ask the merkle service for the
-/// proof (`r-merkle`: `proof`, `events`). It does not tell an account's
+/// proof (`merkle+1`: `proof`, `events`). It does not tell an account's
 /// addresses apart (kinds, tags, trustees): those are in the value, and
 /// the transfers between two accounts in one token are separate events
 /// under one key, each found by its block and place.

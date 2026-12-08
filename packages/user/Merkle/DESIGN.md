@@ -68,7 +68,7 @@ Checked against phase 1's rules:
 5. **Paths are computed when asked,** from the block's kept leaf hashes, not
    stored per event when the block's tree is complete (PB-E-O20, not
    approved). Reason: nothing calls a service at the close of a block.
-6. **The query account is `r-merkle`,** not `merkle+1`.
+6. (None: the query service is the account `merkle+1`, as the pages have it.)
 7. **Key length 32, days 1 to 30** are the pages' proposals (PB-E-O28, O17,
    O19), built as provisional limits.
 8. **No tombstones.**
@@ -141,6 +141,17 @@ with queries that then require a login.
   - *Must not fail:* a merkle event is never left out of the root (PB-E12).
   - Queries then read that database (as history queries read the history
     index's) and the block log for the header.
+- **A proof is made for an event of the newest block only.** A receipt
+  carries its block's header, and the query service can read only the
+  newest block's (the status row's head). Every block's header is in the
+  block log, which the `db` service opens for `explorer` alone
+  (`packages/system/Db/src/Db.cpp`). That rule is not relaxed here and not
+  gone around. Until `merkle+1` is given a way to read a header by number
+  (a line in that rule, or a query of `explorer`'s that another service may
+  call), `proofAt` for an older block answers that it cannot, in words; the
+  event, its leaf hash and the block's root are still served
+  (`events`, `blockEvents`, `block`), so a caller that has the header from
+  elsewhere has every other part.
 - Not built: gas and the price per day; the record of failures; partitions;
   the range tree and checkpoints; the wallet's receipt; Explorer's view.
 

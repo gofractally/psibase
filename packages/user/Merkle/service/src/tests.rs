@@ -34,6 +34,9 @@ fn receipt(reply: &serde_json::Value, field: &str) -> Receipt {
 /// (emitter, key, value), the emitter being who called.
 #[psibase::test_case(packages("Merkle"))]
 fn the_headers_root_is_the_root_of_the_blocks_events(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // Blocks are ended by this test, so that it says which events share one.
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
     chain.new_account(ALICE)?;
     chain.new_account(BOB)?;
     let mut serial = 0u32;
@@ -78,6 +81,9 @@ fn the_headers_root_is_the_root_of_the_blocks_events(chain: psibase::Chain) -> R
 /// another key, finds nothing.
 #[psibase::test_case(packages("Merkle"))]
 fn a_proof_is_found_by_emitter_and_key(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // Blocks are ended by this test, so that it says which events share one.
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
     chain.new_account(ALICE)?;
     chain.new_account(BOB)?;
     chain.start_block();
@@ -96,18 +102,19 @@ fn a_proof_is_found_by_emitter_and_key(chain: psibase::Chain) -> Result<(), psib
         names["data"]["events"],
         serde_json::json!([{ "block": first, "event": 0 }, { "block": first, "event": 2 }, { "block": second, "event": 0 }])
     );
-    let latest = receipt(&query(&chain, &format!("proof(emitter: \"alice\", key: \"{key}\")")), "proof");
-    assert_eq!(verify(&latest).unwrap().leaf.value, b"closed");
-    let exact = receipt(&query(&chain, &format!("proofAt(emitter: \"alice\", key: \"{key}\", block: {first}, event: 2)")), "proofAt");
-    let proven = verify(&exact).unwrap();
-    assert_eq!((proven.leaf.value.as_slice(), proven.block, exact.event, exact.count), (b"filled".as_slice(), first, 2, 3));
-
     let refused = |q: &str| query(&chain, q)["errors"][0]["message"].as_str().map(str::to_string).unwrap_or_else(|| panic!("not refused: {q}"));
+    let latest = receipt(&query(&chain, &format!("proof(emitter: \"alice\", key: \"{key}\")")), "proof");
+    let proven = verify(&latest).unwrap();
+    assert_eq!((proven.leaf.value.as_slice(), proven.block, latest.event, latest.count), (b"closed".as_slice(), second, 0, 1));
+    // AN OLDER BLOCK'S EVENT: found, and not provable here yet. The query
+    // service reads the newest block's header only (the block log is
+    // `explorer`'s to open): it says so.
+    assert_eq!(refused(&format!("proofAt(emitter: \"alice\", key: \"{key}\", block: {first}, event: 2)")), r_merkle::NO_HEADER);
     assert_eq!(refused(&format!("proof(emitter: \"bob\", key: \"{key}\")")), "there is no event under this emitter and key");
     assert_eq!(refused(&format!("proof(emitter: \"alice\", key: \"{}\")", hex(b"order-8"))), "there is no event under this emitter and key");
     // An event that exists, asked for under a key that is not its own.
     assert_eq!(
-        refused(&format!("proofAt(emitter: \"alice\", key: \"{}\", block: {first}, event: 1)", hex(b"other"))),
+        refused(&format!("proofAt(emitter: \"alice\", key: \"{}\", block: {second}, event: 0)", hex(b"other"))),
         "there is no such event under this emitter and key"
     );
     assert_eq!(query(&chain, &format!("events(emitter: \"bob\", key: \"{key}\") {{ block }}"))["data"]["events"], serde_json::json!([]));
@@ -118,6 +125,9 @@ fn a_proof_is_found_by_emitter_and_key(chain: psibase::Chain) -> Result<(), psib
 /// What the service will not take, and who may reach the block's tree.
 #[psibase::test_case(packages("Merkle"))]
 fn the_tree_takes_leaves_from_the_merkle_service_only(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // Blocks are ended by this test, so that it says which events share one.
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
     chain.new_account(ALICE)?;
     let refused = |thread: u8, key: Vec<u8>, days: u16| Wrapper::push_from(&chain, ALICE).emit(thread, key, vec![], days).get().unwrap_err().to_string();
     assert!(refused(1, vec![], 1).contains("thread 0"));
@@ -144,6 +154,9 @@ fn the_tree_takes_leaves_from_the_merkle_service_only(chain: psibase::Chain) -> 
 /// sign in. Another service's query stays refused.
 #[psibase::test_case(packages("Merkle"))]
 fn a_proof_is_fetched_with_no_session_on_a_gated_node(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // Blocks are ended by this test, so that it says which events share one.
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
     chain.new_account(ALICE)?;
     chain.start_block();
     emit(&chain, ALICE, b"k", b"v");

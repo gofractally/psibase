@@ -25,7 +25,7 @@ The bytes: [`RECEIPT-FORMAT.md`](RECEIPT-FORMAT.md).
    called as the emitting service (the leaf's emitter is `getSender()` as
    `merkle` sees it). Proposed, not decided (PB-E-O33). **The consequence:**
    every event of that name from that service is listed, with its value and
-   proof, to anyone who asks `r-merkle`. The generated emitter therefore
+   proof, to anyone who asks `merkle+1`. The generated emitter therefore
    suits only events meant for everyone. A service whose event is for its
    parties, or that names its events itself, calls `merkle.emit` with its
    own key. The Rust service macro's emitter does exactly the same.
@@ -68,12 +68,12 @@ with merkle.emit"). `events.merkleLeaf(leaf) -> u32` is for `merkle` only.
 - A merkle event is public: anyone is given its value and its proof, with
   no session.
 
-## `r-merkle` (queries; anyone, with no session, on a gated node too)
+## `merkle+1` (queries; anyone, with no session, on a gated node too)
 
 | | |
 |---|---|
 | `block(number) { number count root leaves { emitter hash } }` | a block's merkle events: how many, their root, each leaf's emitter and hash |
 | `blockEvents(block) { event emitter key value hash expires }` | a block's merkle events in full, in order (key, value, hash in hex): for an explorer |
 | `proof(emitter, key)` | the receipt (JSON text) of the latest event under the key; `key` is hex |
-| `proofAt(emitter, key, block, event)` | the same for one exact event |
+| `proofAt(emitter, key, block, event)` | the same for one exact event. Today a proof is made only for an event of the newest block (the query service cannot read an older block's header yet: DESIGN.md, development state) |
 | `events(emitter, key) { block event }` | what is kept under a key, oldest first (the last 100) |

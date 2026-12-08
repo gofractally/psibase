@@ -7,7 +7,11 @@
 
 use merkle::tables::{BlockTable, ByKeyTable, EventRow, EventTable, HashTable};
 use merkle_core::{leaf_hash, Leaf, Receipt};
-use psibase::{AccountNumber, Block, Checksum256, DbId, KvHandle, KvMode, StatusRow, Table};
+use psibase::{AccountNumber, Checksum256, DbId, KvHandle, KvMode, StatusRow, Table};
+
+/// What a proof query says of an event in a block that is no longer the
+/// newest.
+pub const NO_HEADER: &str = "this node's merkle service can give a proof only for an event of the newest block: it cannot read an older block's header yet";
 
 /// The most events one answer names.
 pub const MAX_LIST: usize = 100;
@@ -135,15 +139,20 @@ pub fn proof_at(emitter: AccountNumber, key: &[u8], block: u32, event: u32) -> R
     }
     let count = count_in(block);
     let hashes = block_hashes(block, count).ok_or(KEPT)?;
-    let log = KvHandle::new(DbId::BlockLog, &[], KvMode::Read);
-    let in_log = psibase::kv_get::<Block, _>(&log, &block).ok().flatten().ok_or("the block is not in this node's block log")?;
-    if merkle_core::partition_root(count as u64, merkle_core::root(&hashes)) != in_log.header.eventMerkleRoot {
+    // THE BLOCK'S HEADER. Only the newest block's is within this service's
+    // reach (the status row's head). The block log, which has every
+    // block's, is opened for `explorer` alone (`db`'s rule), and that rule
+    // is not this service's to pass around: until it is given a way to
+    // read a header by number, a proof is made for an event of the newest
+    // block only. (gofractally/psibase#2447.)
+    let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+    let status = psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap();
+    let header = status.head.map(|head| head.header).filter(|header| header.blockNum == block).ok_or(NO_HEADER)?;
+    if merkle_core::partition_root(count as u64, merkle_core::root(&hashes)) != header.eventMerkleRoot {
         return Err("the block's header does not carry the root of the events kept for it".into());
     }
     let path = merkle_core::path(&hashes, event as usize).ok_or(KEPT)?;
-    let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-    let chain = psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap().chainId;
-    Ok(Receipt::new(&chain, &in_log.header, &as_leaf(&row), event, count, &path).to_json())
+    Ok(Receipt::new(&status.chainId, &header, &as_leaf(&row), event, count, &path).to_json())
 }
 
 /// The proof of the latest event under (emitter, key).
@@ -152,7 +161,7 @@ pub fn proof(emitter: AccountNumber, key: &[u8]) -> Result<String, String> {
     proof_at(emitter, key, latest.block, latest.event)
 }
 
-#[psibase::service(name = "r-merkle")]
+#[psibase::service(name = "merkle+1")]
 #[allow(non_snake_case)]
 mod service {
     use super::*;

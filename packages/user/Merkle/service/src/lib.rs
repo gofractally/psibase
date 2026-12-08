@@ -10,7 +10,7 @@
 //! (PB-E20). Everything it keeps is in write-only tables, and no action,
 //! its own included, reads any of it back: nothing here is a shortcut an
 //! index thread could not repeat. It keeps no table of expiries and drops
-//! nothing: that is the merkle index's job (`merkle_core::index`). The query service (`r-merkle`) builds
+//! nothing: that is the merkle index's job (`merkle_core::index`). The query service (`merkle+1`) builds
 //! proofs from it.
 
 pub use merkle_core as core;
@@ -148,10 +148,10 @@ pub mod service {
         let event = events::Wrapper::call().merkleLeaf(hash);
 
         let expires = now + days as i64 * 86_400;
-        BlockTable::new().put(&BlockRow { block, count: event + 1 }).unwrap();
-        HashTable::new().put(&HashRow { block, event, emitter: leaf.emitter, hash }).unwrap();
-        ByKeyTable::new().put(&KeyRow { emitter: leaf.emitter, key: leaf.key.clone(), block, event }).unwrap();
-        EventTable::new().put(&EventRow { block, event, emitter: leaf.emitter, key: leaf.key, value: leaf.value, expires }).unwrap();
+        BlockTable::with_mode(KvMode::Write).put(&BlockRow { block, count: event + 1 }).unwrap();
+        HashTable::with_mode(KvMode::Write).put(&HashRow { block, event, emitter: leaf.emitter, hash }).unwrap();
+        ByKeyTable::with_mode(KvMode::Write).put(&KeyRow { emitter: leaf.emitter, key: leaf.key.clone(), block, event }).unwrap();
+        EventTable::with_mode(KvMode::Write).put(&EventRow { block, event, emitter: leaf.emitter, key: leaf.key, value: leaf.value, expires }).unwrap();
         event
     }
 }
