@@ -32,7 +32,7 @@
 //! holds at most `QUEUE + OUTBOX + 1` messages of the node's memory and
 //! one thread that sleeps; nothing else of the node waits for it.
 
-use psibase::{Block, BlockHeader, Checksum256, DbId};
+use psibase::{BlockHeader, Checksum256};
 use psinode_http::websocket::LogStream;
 use psinode_native::db::{Database, SharedDatabaseRef};
 use psinode_native::state_deltas;
@@ -303,22 +303,23 @@ fn read_for(
             Ok(session) => session,
             Err(e) => return fail(e.to_string()),
         };
-        let block_of = |n: u32| reading.kv_get::<Block, _>(DbId::BlockLog, &n);
+        // (rows of the block log are stored blocks: the header is read, nothing inflated)
+        let header_of = |n: u32| reading.get_block_header(n);
         let mut sent = 0;
         while sent < 256 {
             if first {
                 first = false;
-                match (block_of(number), id, after >= 2) {
+                match (header_of(number), id, after >= 2) {
                     (Err(e), ..) => return fail(e.to_string()),
-                    (Ok(Some(block)), Some(id), true) if block.header.previous != id => {
+                    (Ok(Some(header)), Some(id), true) if header.previous != id => {
                         return fail(format!("block {after} of this node's chain is not the block the joiner is at"));
                     }
                     (Ok(Some(_)), None, true) => return fail("id: the joiner's block has none".to_string()),
                     _ => {}
                 }
             }
-            let next = match number.checked_add(1).map(block_of) {
-                Some(Ok(Some(block))) => block.header,
+            let next = match number.checked_add(1).map(header_of) {
+                Some(Ok(Some(header))) => header,
                 Some(Err(e)) => return fail(e.to_string()),
                 _ => break,
             };

@@ -26,7 +26,7 @@
 use crate::db::{Database, SharedDatabaseRef};
 use crate::state_delta_set::{Merger, Params, SetAt};
 use crate::state_deltas;
-use psibase::{Block, DbId, StatusRow};
+use psibase::StatusRow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -151,9 +151,9 @@ fn run(database: SharedDatabaseRef, deltas: &Path, params: Params, slot: &Slot, 
                         Some(head.blockId)
                     } else {
                         reading
-                            .kv_get::<Block, _>(DbId::BlockLog, &(number + 1))
+                            .get_block_header(number + 1)
                             .map_err(|e| e.to_string())?
-                            .map(|block| block.header.previous)
+                            .map(|header| header.previous)
                     };
                     let bytes = match id {
                         Some(id) => state_deltas::read_stored(deltas, &id).map_err(|e| e.to_string())?,

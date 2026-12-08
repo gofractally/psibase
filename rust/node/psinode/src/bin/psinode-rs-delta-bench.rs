@@ -18,7 +18,7 @@
 //! | `set` | The chain's delta sets are made first (not timed; `--fan-out`, `--lowest-level`, `--rate`, as `psinode-rs-delta-merge`). Then, timed: the deltas of the last set, each chunk hashed and each file's id checked against the set, applied in one transaction (`state_deltas::apply_set`); then the block deltas after the checkpoint as in `deltas` |
 //! | `deltas` | Every delta applied (`state_deltas::apply_block_deltas`), `--batch` of them to a publication of the store, each checked against the header after it |
 
-use psibase::{Block, BlockInfo, Checksum256, DbId, SignedBlock};
+use psibase::{BlockInfo, Checksum256, DbId, SignedBlock};
 use psinode_native::db::{Database, SharedDatabase};
 use psinode_native::fork_db::{ForkDb, BLOCK_PHASES};
 use psinode_native::state_deltas::{self, StateDeltas};
@@ -97,7 +97,7 @@ fn main() {
         let db = Database::new(source_db.clone(), source_db.get_head());
         let _reading = db.start_read().unwrap_or_else(|e| fail(e));
         let mut num = 2u32;
-        while let Some(block) = db.kv_get::<Block, _>(DbId::BlockLog, &num).unwrap_or_else(|e| fail(e)) {
+        while let Some(block) = db.get_block(num).unwrap_or_else(|e| fail(e)) {
             let signature = db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &num).unwrap_or_else(|e| fail(e)).unwrap_or_default();
             let id = psibase::block_id(&block.header);
             let delta = state_deltas::read_stored(&deltas_dir, &id).unwrap_or_else(|e| fail(e));

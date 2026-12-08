@@ -1082,7 +1082,7 @@ fn serve_state_delta(node: &HttpNode, rest: &[u8]) -> Option<Vec<u8>> {
     let shared = &node.system.shared_database;
     let database = Database::new(shared.clone(), shared.get_head());
     let _reading = database.start_read().ok()?;
-    let block_of = |n: u32| database.kv_get::<psibase::Block, _>(psibase::DbId::BlockLog, &n).ok().flatten();
+    let block_of = |n: u32| database.get_block(n).ok().flatten();
     if block {
         return Some(psio::to_pssz(&block_of(number)?));
     }

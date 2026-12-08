@@ -704,6 +704,13 @@ mod tests {
         assert!(read_all(&with(&[1, 6, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "a database number that is not defined");
         assert_eq!(read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'a', 0, 1, 1, 0, 0, 0, 2, 1, b'a', 0, 1, 5, 0, 0, 0, 3, 1, b'a', 0])), Ok(3));
         assert_eq!((number_of(DbId::Native), number_of(DbId::Service), number_of(DbId::WriteOnly), number_of(DbId::BlockLog)), (Some(0), Some(1), Some(2), None));
+        // The node's record databases (96 to 98, LIGHT-RECORDS.md) are
+        // in no delta, and no number of the form is theirs.
+        for db in [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock] {
+            assert_eq!(number_of(db), None);
+            assert!(!is_covered(db));
+            assert!(!is_defined(db as u32) && database_of(db as u32).is_none());
+        }
         for n in 0..8 {
             assert_eq!(is_defined(n), n <= 5);
             assert_eq!(database_of(n).and_then(number_of), (n <= 2).then_some(n));
