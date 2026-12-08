@@ -663,6 +663,8 @@ mod service {
     /// figures are billed bytes; prices are in the billing token's
     /// smallest unit per MB (1,000,000 bytes).
     ///
+    /// * `cpu_price`, `net_price`: the price of one billable unit of CPU
+    ///   time and of network, in the billing token's smallest unit;
     /// * `disk_used`: bytes stored, the unpaid ones among them;
     /// * `disk_reserved`: bytes accounts hold reserved and unused;
     /// * `disk_unpaid`: bytes stored that nobody paid for;
@@ -679,6 +681,8 @@ mod service {
         net_usage_ppm: u32,
         cpu_usage_ppm: u32,
         disk_usage_ppm: u32,
+        cpu_price: u64,
+        net_price: u64,
         disk_used: u64,
         disk_reserved: u64,
         disk_unpaid: u64,

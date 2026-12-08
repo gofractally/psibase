@@ -99,12 +99,14 @@ is the curve's after it. A root action that uses more than the reservation
 holds emits a 2 and then a 3.
 
 `block_summary(block_num: u32, time_sec: u32, net_usage_ppm: u32, cpu_usage_ppm: u32,
-disk_usage_ppm: u32, disk_used: u64, disk_reserved: u64, disk_unpaid: u64,
+disk_usage_ppm: u32, cpu_price: u64, net_price: u64, disk_used: u64, disk_reserved: u64, disk_unpaid: u64,
 disk_capacity: u64, spot_price: u64, surge_fee: u64, surge_ppm: u64, disk_index: u64)`,
 every 10 blocks.
 
 | Field | Meaning |
 |---|---|
+| `time_sec` | The block's time, seconds since 1970 |
+| `cpu_price`, `net_price` | The price of one billable unit of CPU time and of network, in tokens |
 | `disk_used` | Bytes stored, the unpaid ones among them |
 | `disk_reserved` | Bytes held reserved and unused, all accounts |
 | `disk_unpaid` | Bytes stored that nobody paid for |
@@ -127,9 +129,20 @@ from the market cost (curve and surge) less what give-backs paid.
 | `diskCost(bytes, account)` | `diskQuote.reserve.total` | As `diskQuote` |
 | `diskParams` | `DiskParams` | None |
 | `diskDays(days)` | Per UTC day, oldest first, at most 366: `day` (days since 1970), `spotOpen spotHigh spotLow spotClose`, `surgeOpen surgeHigh surgeLow surgeClose` (per MB), `used reserved unpaid capacity` and `index` at the day's close. From `block_summary` events | None |
+| `resourceDays(days)` | `cpuUnitNs`, `netUnitBits` (the billable units now), and `days`: per UTC day, oldest first, at most 366, `day`, `cpuOpen cpuHigh cpuLow cpuClose`, `netOpen netHigh netLow netClose`: the price of one billable unit, in the billing token. From `block_summary` events | None |
+| `diskAccountDays(account, days)` | Per UTC day, oldest first, at most 366: `day`, and the account's `reserved`, `paid` and `costBasis` at the day's close (as its last movement up to then left them). From `disk_moved` events | The account |
 | `diskHistory(account, first, last, before, after)` | The account's `disk_moved` events with their block and time. `kind` is `reserve`, `useReserved`, `useMarket`, `free`, `giveBack` or `returned` | The account |
 | `blockUsageHistory(...)` | `block_summary` events, with the fields above | None |
 | `diskPricing` | The curve's row: `remainingCapacity maxCapacity curveD maxReserve collateral reserved unpaid spotPrice utilizationPct` | None |
+
+The per-day queries read events through the event query service: nothing is
+kept per day in objective state. They cover the days whose events the node
+asked still has, and a day's high and low are of the summaries of every 10
+blocks. `block_summary` is indexed on `time_sec` and `disk_moved` on `account`.
+
+`serveSys` answers the queries above, then GraphiQL, then falls through to the
+service's own site in Files (`serve_site(&request, "site")`), where `r-ipfs` is
+installed.
 
 Removed: `diskRefund`, `storageCost { refundFeePpm }`, `diskPricing { feePpm feePct reserve relayShortfall relayExcess }`.
 

@@ -21,10 +21,12 @@
 //! action as the transfer: tokens never rest in this service's balance
 //! without the row that says whose they are.
 //!
-//! Storage is charged or refunded once, when the transaction is settled,
-//! for the net of what it stored (gofractally/psibase#2437): the charge is
-//! added here (`charge`) and the payer's ability to pay it is checked with
-//! the rest in `settle`.
+//! Disk taken from the market by what a transaction stored is charged
+//! when the transaction is settled (gofractally/psibase#2437,
+//! gofractally/psibase#2445): the charge is added here (`charge`) and the
+//! payer's ability to pay it is checked with the rest in `settle`.
+//! `buy_disk` charges inside its action and asks at once
+//! (`charge_disk_checked`); `sell_disk` credits (`refund`).
 //!
 //! WHO PAYS FOR A CREDIT ROW: nobody. Where an escrow somebody paid for is
 //! taken while the transaction's actions run, the row and the transfer are
@@ -188,8 +190,9 @@ pub fn prepare(config: &BillingConfig, payer: &Payer) {
     }
 }
 
-/// Adds the transaction's storage charge without asking whether the payer
-/// can pay it: `settle`, which follows, asks for everything at once.
+/// Adds a charge for disk taken from the market without asking whether
+/// the payer can pay it: `settle`, which follows, asks for everything at
+/// once.
 pub fn charge(account: AccountNumber, sub: Option<String>, cost: u64) {
     with(|m| {
         let bal = m.entry((account, sub)).or_default();
@@ -228,7 +231,23 @@ pub fn charge_checked(
     }
 }
 
-/// A refund for freed disk.
+/// A charge for disk bought inside an action (`buy_disk`): added, and the
+/// payer's ability to pay everything charged so far is asked at once, its
+/// escrow taken first if its credit alone does not cover it.
+pub fn charge_disk_checked(token: TID, account: AccountNumber, sub: Option<String>, cost: u64) {
+    let payer = (account, sub);
+    charge(payer.0, payer.1.clone(), cost);
+    load(&payer);
+    if with(|m| m[&payer].covered()) {
+        return;
+    }
+    take_escrow(token, &payer);
+    if !with(|m| m[&payer].covered()) {
+        insufficient(payer.0, payer.1);
+    }
+}
+
+/// What giving reserved disk back paid (`sell_disk`).
 pub fn refund(account: AccountNumber, sub: Option<String>, amount: u64) {
     with(|m| {
         let bal = m.entry((account, sub)).or_default();
@@ -433,6 +452,7 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
     }
 
     // 3. The accounts are closed, and each row is written.
+    //    (`touched` payers only: one that was merely looked at keeps its row.)
     let mut balances = drain_cache(&BALANCES);
     for (payer, events) in payers.into_iter().zip(events_of) {
         let bal = balances.remove(&payer).unwrap();

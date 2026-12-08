@@ -88,24 +88,27 @@ mod tx_cache;
 /// 5. `finishTx(storage, system)`: THE SETTLEMENT, with what the transaction stored.
 /// 6. `sysStored`, only when something was stored after settlement, net (below).
 ///
-/// **Storage is charged once, for the net.** The node keeps counters of the bytes an
-/// execution's writes add to and remove from objective state (doc/consensus/storage-billing.md).
-/// `Transact` reads them before anything of the transaction has run and when its last
-/// action has returned, leaves out the spans in which the system worked on its own account
-/// (1 and 2 above, and what this service brackets with `Transact::systemWrite`), and passes
-/// the difference to `finishTx` as `storage`. Then:
+/// **Storage is settled root action by root action** (gofractally/psibase#2445).
+/// The node keeps counters of the bytes an execution's writes add to and remove
+/// from objective state (doc/consensus/storage-billing.md). `Transact` reads them
+/// before anything of the transaction has run and when each of its root actions
+/// has returned, leaves out the spans in which the system worked on its own
+/// account (1 and 2 above, and what this service brackets with
+/// `Transact::systemWrite`), and passes one figure per root action to `finishTx`.
+/// For each, in order, with `a` bytes added, `r` removed and `P` the payer's
+/// bytes paid for:
 ///
-/// * net = `storage.objectiveAdded - storage.objectiveRemoved`;
-/// * net > 0: the payer is charged once, what the capacity curve asks for that many bytes
-///   (`get_disk_cost`, query `diskCost`);
-/// * net < 0: the payer is refunded once, what the curve gives back for that many bytes less
-///   the network's refund fee (`disk_ref_quote`, query `diskRefund`). The fee is a setting
-///   of this service (`set_storage_refund_fee`, in parts per million; half until set; read
-///   with `get_storage_cost`). It applies to a transaction's net decrease and to nothing
-///   else;
-/// * net = 0: nothing, however much was written and freed. The order of writes never matters.
-/// * `storage.writeOnlyAdded` (events and the like) is recorded in the payer's billing event
-///   and not charged: the write-only database has no price yet.
+/// * `c = min(r, P)` of the removed bytes are the payer's own; the other `r - c`
+///   RETURN to the market, and what the curve releases for them is the fee
+///   receiver's;
+/// * `a - c > 0` is a USE of disk: from the payer's reserved disk first, at no
+///   cost, then from the market, at the curve's price and the surge fee
+///   (`get_disk_cost`, query `diskQuote`);
+/// * `a - c < 0` is a FREE: the bytes join the payer's reserved disk, valued at
+///   half the spot price. No tokens are paid;
+/// * `a - c = 0`: nothing.
+/// * `writeOnlyAdded` (events and the like) is recorded in the payer's billing
+///   event and not charged: the write-only database has no price yet.
 ///
 /// A row is not billed its key and value but `storageRowOverhead + max(key + value,
 /// storageMinObject)`, both 128 unless the producers set them (`Transact::setStorageRowOverhead`,
@@ -113,13 +116,14 @@ mod tx_cache;
 /// row is 256 bytes. `get_storage_cost` and the query `storageCost` say the two numbers, and
 /// `psibase::services::virtual_server::StorageCost::row_cost` is the rule for a client.
 ///
-/// **What nobody pays for is on the capacity curve all the same**, so that the curve holds
-/// every byte there is: what the system stored in the transaction (`system`: the payer's
-/// credit row when its escrow is first taken, the record of the transaction), what it stored
-/// after settlement (`sysStored`: a credit row settlement made, the block's event merkle
-/// tree), and everything a transaction without a payer stored (the boot's; the node's own
-/// transaction at the start of each block, which frees the records of expired
-/// transactions; any transaction while billing is off).
+/// **What nobody pays for takes capacity all the same**: what the system stored
+/// in the transaction (`system`: the payer's credit row when its escrow is first
+/// taken, the record of the transaction), what it stored after settlement
+/// (`sysStored`: a credit or disk account row settlement made, the block's event
+/// merkle tree), and everything a transaction without a payer stored (the boot's;
+/// the node's own transaction at the start of each block, which frees the records
+/// of expired transactions; any transaction while billing is off). Such bytes
+/// move the bytes left and not the collateral, and are counted (`unpaid`).
 ///
 /// A transaction that fails is not settled: no charge, no row, the curve where it was.
 ///
@@ -149,68 +153,17 @@ mod tx_cache;
 /// required to buy resources to transact with the network. Use the other actions in this
 /// service to manage server specs, network variables, and billing parameters, as needed.
 ///
-/// ## Curve under-collateralization
+/// ## Disk: reservations, the surge fee and the index (gofractally/psibase#2445)
 ///
-/// Capacity limited resources are managed via a constant-product curve that reports the quantity
-/// of reserve tokens required to be held as collateral for the current utilization levels of the
-/// resource.
-///
-/// This service attempts to balance the required collateral as reported by the state of the curve
-/// with the actual collateral, which is counted in the resource's pricing row (the tokens rest in
-/// this service's own balance). The curve for a
-/// capacity-limited resource can be undercollateralized in certain well-defined scenarios (e.g.
-/// consumption before billing is enabled).
-///
-/// An undercollateralized curve recollateralizes as users free bytes: a transaction whose
-/// net is a decrease sells bytes back to the relay, reducing the required reserve. The user's refund is still paid (if
-/// collateral allows), but the fee portion is retained in the curve rather than paid out.
-/// The fee receiver is paid only once the curve is fully collateralized.
-///
-/// Example disk recollateralization flow diagram (simplified for clarity) for a transaction that
-/// frees more bytes than it writes:
-///
-/// ```text
-///                                                                 Example values:
-///                                                                 Total collateral: $15
-///                                                                 Required reserve: $100
-///
-///            .---------------.
-///           (   free bytes    )                                   Total free: $20
-///            '-------+-------'                                    Required reserve: $80
-///                    |
-///                    v
-///      +--------------------------+
-///      |  Split gross-refund into |                               Refund: $10
-///      |  refund + fee            |                               Fee: $10
-///      +----+----------------+----+
-///           |                |
-///           |                v
-///           |     +-------------------------------+
-///           |     | Calculate final refund:       |               Final refund:
-///           |     | min(refund, collateral)       |               min(10, 15) = $10
-///           |     +-----+-------------+-----------+
-///           |           |             |
-///           |           |             v
-///           |           |      +---------------------------+
-///           |           |      | Send final refund to user |
-///           |           |      +---------------------------+
-///           v           v
-///      +----------------------------------------------------+
-///      | Calculate final fee:                               |     Final fee:
-///      | Final fee can only come from collateral left over  |     min(fee, max(collateral - final refund - required reserve, 0))
-///      | after the refund and the curve's required reserve. |     min(10, max(15 - 10 - 80, 0)) = $0
-///      +-----------------+----------------------------------+
-///                        |
-///                        v
-///        +--------------------------------+
-///        | Send final fee to fee receiver |
-///        +--------------------------------+
-/// ```
+/// See `tables/capacity_limit_pricing.rs` (the curve: collateral and bytes left
+/// are its own state) and `tables/disk.rs` (the movements, the surge fee, the
+/// index). `INTERFACE.md` beside this crate lists what is offered.
 ///
 #[psibase::service(name = "vserver", recursive = "true", tables = "tables::tables")]
 mod service {
     use crate::billing;
     use crate::fuel;
+    use crate::tables::disk::{self, Disk as DiskRows};
     use crate::tables::tables::{UserSettings, *};
     use crate::tx_cache;
     use crate::tx_cache::accrual;
@@ -223,9 +176,7 @@ mod service {
         token_types::Quantity,
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
-        virtual_server::{
-            DiskAccount, DiskIndex, DiskParams, StorageCost, BILLING_HISTORY, BILLING_QUIET,
-        },
+        virtual_server::{DiskAccount, DiskIndex, DiskParams, StorageCost, BILLING_HISTORY, BILLING_QUIET},
     };
     use psibase::{abort_message, *};
     use std::cmp::min;
@@ -307,26 +258,32 @@ mod service {
         //   Smaller values make pricing flatter near the endpoints; larger values
         //   make pricing steeper.
         const DISK_CURVE_D: u64 = 15;
-        // The refund fee, the share of a disk refund that is paid to the fee
-        // receiver, starts at its default and is a setting from here on
-        // (`set_storage_refund_fee`). A refund is made once per transaction,
-        // for the NET decrease of what the transaction stored
-        // (gofractally/psibase#2437): the fee applies to that net, and a
-        // transaction that frees and writes the same number of billed bytes
-        // pays no fee, having no refund.
+        // The parameters of reservations, the surge fee and the index
+        // start at their defaults and are settings from here on
+        // (`set_disk_params`).
+        let disk_params = DiskParams::default();
         CapacityPricing::initialize(
             Disk,
             billable_obj_storage,
             DISK_CURVE_D,
-            500_000,
+            disk_params.give_back_fee_ppm,
+            disk_params.freed_value_ppm,
         );
+        DiskSurge::initialize(&disk_params, crate::db::current_block());
 
         Transact::call().resMonitoring(true);
 
         // Event indexes
         events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("billed"), 0);
+        // An account's disk movements by account; the summaries by time,
+        // for the per-day figures.
+        events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("disk_moved"), 0);
+        events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("block_summary"), 1);
 
-        CapacityPricing::get_assert(Disk).consume(prealloc);
+        // What is there already: bytes nobody paid for.
+        let mut pricing = CapacityPricing::get_assert(Disk);
+        pricing.account(prealloc as i128);
+        pricing.put();
     }
 
     #[pre_action(exclude(init))]
@@ -764,9 +721,10 @@ mod service {
     /// key and value. The split is in the query `diskQuote`.
     #[action]
     fn get_disk_cost(bytes: u64) -> Quantity {
-        CapacityPricing::get(Disk)
-            .map(|p| p.get_cost(bytes))
-            .unwrap_or(Quantity::new(0))
+        let Some(pricing) = CapacityPricing::get(Disk) else {
+            return Quantity::new(0);
+        };
+        Quantity::new(DiskRows::open(pricing, false).price(get_sender(), bytes).total())
     }
 
     /// What giving back `bytes` of the SENDER's reserved disk
@@ -774,9 +732,11 @@ mod service {
     /// reservation's cost basis less the give-back fee, and what the curve
     /// releases for them. Nothing for bytes the sender has not reserved.
     #[action]
-    #[allow(unused_variables)]
     fn disk_ref_quote(bytes: u64) -> Quantity {
-        Quantity::new(0)
+        let Some(pricing) = CapacityPricing::get(Disk) else {
+            return Quantity::new(0);
+        };
+        Quantity::new(DiskRows::open(pricing, false).give_back_quote(get_sender(), bytes).1)
     }
 
     /// What a stored row is billed as, in force now: the two numbers of
@@ -793,9 +753,10 @@ mod service {
     /// which is in no cost basis and is never returned. Fails if the
     /// sender's fuel does not cover it.
     #[action]
-    #[allow(unused_variables)]
     fn buy_disk(bytes: u64) {
-        abort_message("buy_disk: not built yet");
+        let config = BillingConfig::get_enabled()
+            .unwrap_or_else(|| abort_message("buy_disk: billing is not enabled"));
+        disk::buy(config.token, get_sender(), bytes);
     }
 
     /// GIVE BACK: the sender returns `bytes` of its reserved disk to the
@@ -803,9 +764,9 @@ mod service {
     /// basis less the give-back fee and what the curve releases; the rest
     /// of what the curve releases is the fee receiver's.
     #[action]
-    #[allow(unused_variables)]
     fn sell_disk(bytes: u64) {
-        abort_message("sell_disk: not built yet");
+        BillingConfig::get_enabled().unwrap_or_else(|| abort_message("sell_disk: billing is not enabled"));
+        disk::sell(get_sender(), bytes);
     }
 
     /// The disk `user` has reserved, what it stands for, and the account's
@@ -813,7 +774,7 @@ mod service {
     #[action]
     fn get_disk_account(user: AccountNumber) -> DiskAccount {
         assert_eq!(get_sender(), user, "Unauthorized: an account's disk is told to that account");
-        DiskAccount::default()
+        DiskAccountRow::get(user).map(|row| row.told()).unwrap_or_default()
     }
 
     /// The disk price index: the spot price of disk averaged over a
@@ -821,22 +782,21 @@ mod service {
     /// service.
     #[action]
     fn get_disk_index() -> DiskIndex {
-        DiskIndex::default()
+        DiskSurge::get_assert().index(CapacityPricing::get_assert(Disk).spot())
     }
 
     /// The parameters of disk reservations, the surge fee and the index.
     #[action]
     fn get_disk_params() -> DiskParams {
-        DiskParams::default()
+        disk::params()
     }
 
     /// Sets the parameters of disk reservations, the surge fee and the
     /// index, all at once. The service itself sends this.
     #[action]
-    #[allow(unused_variables)]
     fn set_disk_params(params: DiskParams) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
-        abort_message("set_disk_params: not built yet");
+        disk::set_params(&params);
     }
 
     /// Called by the system to indicate that the specified user has consumed a
@@ -898,14 +858,7 @@ mod service {
     fn finishTx(storage: Vec<StorageUsage>, system: StorageUsage) {
         assert_eq!(get_sender(), Transact::SERVICE, "[finishTx] Unauthorized");
 
-        let mut whole = StorageUsage::default();
-        for part in &storage {
-            whole.objectiveAdded += part.objectiveAdded;
-            whole.objectiveRemoved += part.objectiveRemoved;
-            whole.writeOnlyAdded += part.writeOnlyAdded;
-            whole.writeOnlyRemoved += part.writeOnlyRemoved;
-        }
-        billing::settle_storage(&whole, &system);
+        billing::settle_storage(&storage, &system);
         billing::reconcile();
     }
 
@@ -947,17 +900,38 @@ mod service {
     fn notifyBlock(block_num: BlockNum) {
         assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
 
-        let net_usage = RateLimitPricing::get_assert(Net).new_block();
-        let cpu_usage = RateLimitPricing::get_assert(Cpu).new_block();
-        let disk_usage = CapacityPricing::get(Disk)
-            .map(|p| p.utilization_ppm())
-            .unwrap_or(0);
+        let mut net = RateLimitPricing::get_assert(Net);
+        let net_usage = net.new_block();
+        let mut cpu = RateLimitPricing::get_assert(Cpu);
+        let cpu_usage = cpu.new_block();
+        let Some(pricing) = CapacityPricing::get(Disk) else {
+            return;
+        };
+        // Disk: the block before enters the network's rate of taking
+        // disk, and the spot price joins the index's running sum.
+        let spot = pricing.spot();
+        let surge = DiskSurge::new_block(block_num, spot);
 
-        // Emit the block usage stats every 10 blocks
+        // Emit the state of the resources every 10 blocks
         if block_num % 10 == 0 {
-            Wrapper::emit()
-                .history()
-                .block_summary(block_num, 0, net_usage, cpu_usage, disk_usage, 0, 0, 0, 0, 0, 0, 0, 0);
+            let surge_ppm = disk::network_surge_ppm(surge.multiplier);
+            Wrapper::emit().history().block_summary(
+                block_num,
+                crate::db::current_time_sec(),
+                net_usage,
+                cpu_usage,
+                pricing.utilization_ppm(),
+                cpu.price(),
+                net.price(),
+                pricing.used(),
+                pricing.reserved,
+                pricing.unpaid.min(pricing.used()),
+                pricing.max_capacity,
+                spot,
+                disk::network_surge(spot, surge.multiplier),
+                surge_ppm,
+                surge.index(spot).index,
+            );
         }
     }
 
@@ -1114,6 +1088,14 @@ mod service {
 
         None.or_else(|| serve_graphql(&request, crate::rpc::Query { user }))
             .or_else(|| serve_graphiql(&request))
+            // The service's page, kept in Files (`site-store = "files"`):
+            // asked of `r-ipfs` where that is installed.
+            .or_else(|| {
+                Accounts::call()
+                    .exists(psibase::services::r_ipfs::SERVICE)
+                    .then(|| serve_site(&request, "site"))
+                    .flatten()
+            })
     }
 
     /// What one transaction cost `account`, for an account that has its
@@ -1148,6 +1130,8 @@ mod service {
         net_usage_ppm: u32,
         cpu_usage_ppm: u32,
         disk_usage_ppm: u32,
+        cpu_price: u64,
+        net_price: u64,
         disk_used: u64,
         disk_reserved: u64,
         disk_unpaid: u64,
