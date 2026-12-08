@@ -59,7 +59,7 @@ namespace UserService
       static constexpr psibase::AccountNumber service{"events"};
 
       using Tables =
-          psibase::ServiceTables<SecondaryIndexTable, EventNumberTable, EventMerkleTable>;
+          psibase::ServiceTables<SecondaryIndexTable, EventNumberTable, EventMerkleTable, BlockStartTable>;
       using WriteOnly = psibase::WriteOnlyTables<EventTable, EventTable>;
 
       void init();
@@ -214,6 +214,13 @@ namespace UserService
       /// Resets merkle state for a new block
       void startBlock();
 
+      /// Asks to be called (`blockStart`) at the start of each block, or
+      /// to be called no more. From the merkle service and nobody else:
+      /// it asks when it is installed with that action. A block cannot
+      /// start if that call fails, so a service that has asked must keep
+      /// the action for as long as it is registered.
+      void callAtBlockStart(bool enable);
+
       /// Forwards to event-index::sync
       void sync();
 
@@ -237,6 +244,7 @@ namespace UserService
                 method(merkleLeaf, leaf),
                 method(saveMerkle),
                 method(startBlock),
+                method(callAtBlockStart, enable),
                 method(sync),
                 method(deliver, blockNum, first, events, maxDynamicData(0xffffffff)))
    PSIBASE_REFLECT_TABLES(EventConfig, EventConfig::Tables, EventConfig::WriteOnly)

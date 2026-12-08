@@ -1,7 +1,6 @@
 #include <services/user/Events.hpp>
 
 #include <psibase/dispatch.hpp>
-#include <psibase/nativeTables.hpp>
 #include <services/system/Transact.hpp>
 #include <services/user/EventIndex.hpp>
 #include <algorithm>
@@ -307,15 +306,28 @@ void Events::startBlock()
    // merkle service takes the event root of the block before into its
    // range tree, and in a checkpoint block whose range held a merkle event
    // gives the leaf that commits to the range's root: the first leaf of
-   // this block's tree. A chain without the merkle service has no range
-   // tree and starts its blocks as before.
-   static constexpr AccountNumber merkle{"merkle"};
-   auto code = Native::tables(KvMode::read).open<CodeTable>().get(merkle);
-   if (code && code->codeHash != Checksum256{})
+   // this block's tree.
+   //
+   // ONLY A SERVICE THAT ASKED IS CALLED (callAtBlockStart). A block cannot
+   // start if this call fails, so it is not made on the strength of an
+   // account having code: a merkle service without the action never asks,
+   // and a chain without the merkle service starts its blocks as before.
+   if (auto asked = open<BlockStartTable>().get({}))
    {
-      if (auto leaf = to<MerkleBlockStart>(merkle).blockStart())
+      if (auto leaf = to<MerkleBlockStart>(asked->service).blockStart())
          getMerkle().push_impl(*leaf);
    }
+}
+
+void Events::callAtBlockStart(bool enable)
+{
+   static constexpr AccountNumber merkle{"merkle"};
+   check(getSender() == merkle, "wrong sender");
+   auto table = open<BlockStartTable>();
+   if (enable)
+      table.put({merkle});
+   else if (auto row = table.get({}))
+      table.remove(*row);
 }
 
 void Events::sync()

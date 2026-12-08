@@ -109,6 +109,13 @@ mod service {
         unimplemented!()
     }
 
+    /// Asks to be called at the start of each block, or no more. From the
+    /// merkle service and nobody else.
+    #[action]
+    fn callAtBlockStart(enable: bool) {
+        unimplemented!()
+    }
+
     #[action]
     fn sync() {
         unimplemented!()

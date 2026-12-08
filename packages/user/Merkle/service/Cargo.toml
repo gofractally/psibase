@@ -17,6 +17,10 @@ server = "r-merkle"
 # requests.)
 postinstall = [
     { sender = "merkle", service = "http", method = "setPublic", data = { isPublic = true } },
+    # The range tree grows by one leaf a block: this service asks the
+    # events service, which the chain calls at the start of every block, to
+    # call its blockStart. It asks because it has that action.
+    { sender = "merkle", service = "events", method = "callAtBlockStart", data = { enable = true } },
 ]
 
 [dependencies]
