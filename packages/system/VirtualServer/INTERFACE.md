@@ -23,7 +23,7 @@ Declarations: `rust/psibase/src/services/virtual_server.rs` (Rust),
 |---|---|---|
 | `buy_disk(bytes: u64)` | Any account, for itself | Reserve. Takes `bytes` from the curve. The sender's reservation grows by `bytes` and its cost basis by the curve's price. The sender's fuel pays the curve's price and the surge fee. Fails if the fuel does not cover it |
 | `sell_disk(bytes: u64)` | Any account, for itself | Give back. Returns `bytes` of the sender's reservation to the curve. The sender's fuel is credited the lesser of `bytes x cost basis / reserved x (1 - give_back_fee)` and what the curve releases. The rest of what the curve releases is the fee receiver's |
-| `get_disk_account(user) -> DiskAccount` | `user` | The reservation, the bytes paid for, the cost basis, the account's own average of bytes taken |
+| `get_disk_account(user) -> DiskAccount` | `user` | The reservation, the bytes paid for, the bytes accrued from the pool, the cost basis, the account's own average of bytes taken |
 | `get_disk_cost(bytes: u64) -> Quantity` | Anyone | The full price for the SENDER of taking `bytes` from the market now: curve + network surge + the sender's account surge. What `buy_disk(bytes)` charges |
 | `disk_ref_quote(bytes: u64) -> Quantity` | Anyone | What `sell_disk(bytes)` would pay the SENDER now |
 | `get_disk_index() -> DiskIndex` | Anyone, any service | The index, the spot price, the running sum and its block |
@@ -43,11 +43,16 @@ each, with `a` bytes added, `r` removed and `P` the payer's bytes paid for:
 | Step | Movement |
 |---|---|
 | `c = min(r, P)` | The payer's own of the removed bytes |
-| `r - c` above zero | Returned to the market: the curve gains the bytes, and what it releases is the fee receiver's. The payer is credited nothing. Counts as negative in the surge measure |
+| `r - c` above zero | To the pool of freed bytes, valued at `freed_value` of the spot price, and divided at once among all accounts in proportion to their bytes paid for. The curve is not touched, no tokens move, nothing enters the surge measure. (While no account has paid for any byte: returned to the market, the release to the fee receiver) |
 | `a - c` above zero, the reservation covers it | Use from the reservation: no tokens. `P += a - c` |
 | `a - c` above zero, beyond the reservation | The reservation is used up, the rest is taken from the curve: curve price + surge fee. `P += a - c` |
 | `a - c` below zero | Free: `c - a` bytes join the payer's reservation, valued at `freed_value` of the spot price. No tokens. `P -= c - a` |
 | `a - c` zero | Nothing |
+
+Before any of this, when `transact` names the payer (`setBillableAcc`), what the
+pool has accrued to the payer is redeemed: `x = min(E, P)` bytes become its
+reserved bytes with their share of the pool's basis, and come off its bytes
+paid for. No action asks for it. It writes only when `x > 0`.
 
 The payer's credit moves once, for the sum. `transact` takes one counter
 reading per root action more than before and calls no service for it.
@@ -58,6 +63,7 @@ reading per root action more than before and calls no service for it.
 pub struct DiskAccount {
     pub reserved: u64,    // billed bytes paid for and not used
     pub paid: u64,        // net bytes of stored rows the account itself paid for
+    pub accrued: u64,     // bytes of the pool accrued to the account, not yet redeemed
     pub cost_basis: u64,  // tokens the reservation stands for
     pub taken: u64,       // the account's average of bytes taken from the market, as of last_block
     pub last_block: u32,
@@ -93,7 +99,9 @@ block_num: u32, time_sec: u32)`
 | 3 `DISK_USE_MARKET` | Use from the market | curve + both surge fees, paid | The curve's price | 0 |
 | 4 `DISK_FREE` | Free | 0 | 0 | + the value given to the freed bytes |
 | 5 `DISK_GIVE_BACK` | Give back | negative: what the account was paid | What the curve released; less `-tokens` is the fee receiver's | - the returned bytes' share of the basis |
-| 6 `DISK_RETURNED` | Removed beyond the bytes paid for: returned to the market | 0 | What the curve released, all of it the fee receiver's | 0 |
+| 6 `DISK_POOLED` | Removed beyond the bytes paid for: deposited in the pool | 0 | 0 | The value the bytes entered the pool at (the account's own basis does not change) |
+| 7 `DISK_REDEEMED` | Bytes of the pool accrued to the account, made its reserved bytes at the start of a transaction | 0 | 0 | + the bytes' share of the pool's basis |
+| 8 `DISK_RETURNED` | Bytes that were no account's while no account had paid for any: returned to the market | 0 | What the curve released, all of it the fee receiver's | 0 |
 
 `reserved`, `paid` and `cost_basis` are the account's after the movement; `spot_price`
 is the curve's after it. A root action that uses more than the reservation
@@ -109,7 +117,7 @@ every 10 blocks.
 | `time_sec` | The block's time, seconds since 1970 |
 | `cpu_price`, `net_price` | The price of one billable unit of CPU time and of network, in tokens |
 | `disk_used` | Bytes stored, the unpaid ones among them |
-| `disk_reserved` | Bytes held reserved and unused, all accounts |
+| `disk_reserved` | Bytes allocated and not stored: reserved by accounts and unused, and held in the pool of freed bytes |
 | `disk_unpaid` | Bytes stored that nobody paid for |
 | `disk_capacity` | All there is. Left = capacity - used - reserved |
 | `spot_price` | The curve's price, per MB |
@@ -124,15 +132,15 @@ from the market cost (curve and surge) less what give-backs paid.
 
 | Query | Gives | Auth |
 |---|---|---|
-| `diskState` | `capacity used reserved unpaid left` (bytes), `collateral`, `spotPrice`, `surgeFee`, `surgePpm`, `index`, `indexWindowBlocks`, `cumulative`, `takenThisBlock`, `avgTaken`, `targetRate`, `block` | None |
-| `diskAccount(account)` | `reserved`, `paid`, `costBasis`, `avgCost` (per MB), `taken` (the average, decayed to now), `allowance`, `surgePpm` (the account's own surge on its next byte), `giveBackValue` (what giving it all back pays) | The account |
+| `diskState` | `capacity used reserved poolBytes unpaid left` (bytes; `reserved` is the accounts' alone), `poolBasis` (what the pool's bytes were valued at), `poolUndivided`, `paid` (the sum of all accounts' bytes paid for), `collateral`, `spotPrice`, `surgeFee`, `surgePpm`, `index`, `indexWindowBlocks`, `cumulative`, `takenThisBlock`, `avgTaken`, `targetRate`, `block` | None |
+| `diskAccount(account)` | `reserved`, `paid`, `accrued` (bytes of the pool accrued to it), `redeemable` (what its next transaction's start makes reserved: `min(accrued, paid)`), `costBasis`, `avgCost` (per MB), `taken` (the average, decayed to now), `allowance`, `surgePpm` (the account's own surge on its next byte), `giveBackValue` (what giving it all back pays) | The account |
 | `diskQuote(bytes, account)` | `reserve { curve networkSurge accountSurge total }`: buying `bytes` from the market. `useFromReservation`, `use { curve networkSurge accountSurge total }`: storing `bytes`. `giveBackBytes`, `giveBack`, `giveBackFee`: giving `bytes` back | The account, if one is named. Without one: no account surge, no reservation |
 | `diskCost(bytes, account)` | `diskQuote.reserve.total` | As `diskQuote` |
 | `diskParams` | `DiskParams` | None |
 | `diskDays(days)` | Per UTC day, oldest first, at most 366: `day` (days since 1970), `spotOpen spotHigh spotLow spotClose`, `surgeOpen surgeHigh surgeLow surgeClose` (per MB), `used reserved unpaid capacity` and `index` at the day's close. From `block_summary` events | None |
 | `resourceDays(days)` | `cpuUnitNs`, `netUnitBits` (the billable units now), and `days`: per UTC day, oldest first, at most 366, `day`, `cpuOpen cpuHigh cpuLow cpuClose`, `netOpen netHigh netLow netClose`: the price of one billable unit, in the billing token. From `block_summary` events | None |
 | `diskAccountDays(account, days)` | Per UTC day, oldest first, at most 366: `day`, and the account's `reserved`, `paid` and `costBasis` at the day's close (as its last movement up to then left them). From `disk_moved` events | The account |
-| `diskHistory(account, first, last, before, after)` | The account's `disk_moved` events, oldest first, as a connection (`edges { cursor node }`, `pageInfo`; at most 1000 a page). Each node has the event's fields (`account kind bytes tokens tokensUnits curve netSurge acctSurge basisDelta reserved paid costBasis spotPrice`) and `block` (the block it happened in) and `time` (that block's time, seconds since 1970, a number). `kind` is `reserve`, `useReserved`, `useMarket`, `free`, `giveBack` or `returned` | The account |
+| `diskHistory(account, first, last, before, after)` | The account's `disk_moved` events, oldest first, as a connection (`edges { cursor node }`, `pageInfo`; at most 1000 a page). Each node has the event's fields (`account kind bytes tokens tokensUnits curve netSurge acctSurge basisDelta reserved paid costBasis spotPrice`) and `block` (the block it happened in) and `time` (that block's time, seconds since 1970, a number). `kind` is `reserve`, `useReserved`, `useMarket`, `free`, `giveBack`, `pooled`, `redeemed` or `returned` | The account |
 | `blockUsageHistory(...)` | `block_summary` events, with the fields above | None |
 | `diskPricing` | The curve's row: `remainingCapacity maxCapacity curveD maxReserve collateral reserved unpaid spotPrice utilizationPct` | None |
 
@@ -159,7 +167,10 @@ Removed: `diskRefund`, `storageCost { refundFeePpm }`, `diskPricing { feePpm fee
 | Use `r` bytes of a reservation `(R, C)` | `C -= ceil(r x C / R)`, `R -= r` |
 | Use `n` bytes | `P += n` |
 | Free `n` bytes (never more than `P`) | `R += n`, `P -= n`, `C += n x X x freed_value_ppm / (Y x 1,000,000)` |
-| Return `n` bytes to the market | `left += n`, collateral and fee receiver by what the curve releases |
+| Pool `n` bytes | `B += n`, `T += n x X x freed_value_ppm / (Y x 1,000,000)`; the figure rises by `(n + undivided) x 2^64 / sum of P`, rounded down; what that leaves undivided (under a byte) is carried to the next deposit |
+| Accrue | `E += P x (figure - reading) / 2^64`, rounded down, before `P` changes |
+| Redeem `x = min(E, P)` | `R += x`, `C += x x T / B`, `P -= x`, `E -= x`; the pool gives up `x` bytes and that basis |
+| `E` above `P` | `E - P` is divided again among the other accounts (or returned to the market if none has paid for a byte) |
 | Give back `n` of `(R, C)` | share `= ceil(n x C / R)`; paid `= min(share x (1 - give_back_fee), released)`; fee receiver `= released - paid` |
 | Network surge fee on `m` bytes costing `c` on the curve | `c x (multiplier - 1,000,000) / 1,000,000` |
 | Multiplier | The `diff-adj` controller, floor 1,000,000. Each block the net bytes taken from the market (never under 0) enter an average over `surge_blocks_avg` blocks; the average, as parts per million of `surge_target_rate`, is given to the controller. Read at the start of a block; a block's rush shows from the block after next |
@@ -189,8 +200,9 @@ Removed: `diskRefund`, `storageCost { refundFeePpm }`, `diskPricing { feePpm fee
 
 | Row | Fields | Written |
 |---|---|---|
-| Disk account, per account | `reserved`, `paid`, `cost_basis`, `taken`, `last_block` | A root action of that payer with a net, `buy_disk`, `sell_disk` |
-| Capacity pricing | `remaining_capacity`, `max_reserve`, `max_capacity`, `curve_d`, `collateral`, `reserved` (all accounts), `unpaid` | Any movement |
+| Disk account, per account | `reserved`, `paid`, `cost_basis`, `reading` (the pool's figure when `accrued` was brought up to date, 128 bits), `accrued`, `taken`, `last_block`: 60 bytes | A root action of that payer with a net, `buy_disk`, `sell_disk`, a redemption |
+| The pool, one row | `bytes`, `basis`, `sum_paid`, `figure` (128 bits), `undivided` | Read at the start of every transaction whose payer has bytes paid for. Written when bytes are pooled or redeemed and when any account's bytes paid for change |
+| Capacity pricing | `remaining_capacity`, `max_reserve`, `max_capacity`, `curve_d`, `collateral`, `reserved` (all accounts, and the pool), `unpaid` | Any movement but a redemption |
 | Disk surge, one row | The block, this block's net bytes from the market, the average, the multiplier, the running sum of the index | Bytes taken from or returned to the market; once a block |
 | Index points, one row | 16 points of the running sum across the window | Every `index_window_blocks / 16` blocks |
 | Disk parameters, one row | `DiskParams` | `set_disk_params` |

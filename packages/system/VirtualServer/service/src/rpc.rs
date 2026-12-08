@@ -3,7 +3,7 @@ use crate::{
     resource_type::ResourceType,
     tables::disk::{self, Disk},
     tables::tables::{
-        BillingConfig, BillingConfigTable, CapacityPricing, Credit, DiskAccountRow, DiskSurge,
+        BillingConfig, BillingConfigTable, CapacityPricing, Credit, DiskAccountRow, DiskPool, DiskSurge,
         InitRow, NetworkSpecs, NetworkSpecsTable, NetworkVariables, RateLimitPricing,
         ResourceProvider, ResourceProviderTable, ServerSpecs as InternalServerSpecs, UserSettings,
     },
@@ -341,9 +341,13 @@ impl DiskMovedEvent {
         self.account
     }
 
-    /// `reserve`, `useReserved`, `useMarket`, `free`, `giveBack` or
-    /// `returned` (bytes removed beyond what the account had paid for:
-    /// they went back to the market and the account was credited nothing).
+    /// `reserve`, `useReserved`, `useMarket`, `free`, `giveBack`;
+    /// `pooled` (bytes the account's transaction removed beyond what the
+    /// account had paid for: they went to the pool of freed bytes);
+    /// `redeemed` (bytes of the pool accrued to the account, made its
+    /// reserved bytes at the start of a transaction); or `returned`
+    /// (bytes that went back to the market while no account had paid for
+    /// any).
     pub async fn kind(&self) -> &'static str {
         use psibase::services::virtual_server::*;
         match self.kind {
@@ -352,6 +356,8 @@ impl DiskMovedEvent {
             DISK_USE_MARKET => "useMarket",
             DISK_FREE => "free",
             DISK_GIVE_BACK => "giveBack",
+            DISK_POOLED => "pooled",
+            DISK_REDEEMED => "redeemed",
             DISK_RETURNED => "returned",
             _ => "unknown",
         }
@@ -425,9 +431,20 @@ pub struct DiskState {
     used: u64,
     /// Bytes accounts hold reserved and unused.
     reserved: u64,
+    /// Bytes in the pool of freed bytes: removed in transactions whose
+    /// payers had not paid for them, accrued to the accounts that have
+    /// paid for disk and not yet redeemed.
+    pool_bytes: u64,
+    /// What the pool's bytes were valued at when they entered it.
+    pool_basis: Decimal,
+    pool_basis_units: String,
+    /// Of the pool's bytes, those not yet divided among accounts.
+    pool_undivided: u64,
+    /// The sum of every account's bytes paid for.
+    paid: u64,
     /// Bytes stored that nobody paid for.
     unpaid: u64,
-    /// Bytes left: neither stored nor reserved.
+    /// Bytes left: neither stored, reserved nor in the pool.
     left: u64,
     /// The billing tokens the curve holds.
     collateral: Decimal,
@@ -464,6 +481,12 @@ pub struct DiskAccountView {
     /// The net bytes of stored rows the account itself paid for: a free
     /// is credited to the reservation up to this.
     paid: u64,
+    /// Bytes of the pool of freed bytes accrued to the account and not
+    /// yet redeemed.
+    accrued: u64,
+    /// Of those, what the start of the account's next transaction makes
+    /// its reserved bytes (no more than `paid`).
+    redeemable: u64,
     /// The billing tokens the reservation stands for.
     cost_basis: Decimal,
     cost_basis_units: String,
@@ -831,7 +854,8 @@ impl Query {
         let reserved = DiskAccountRow::get(who).map_or(0, |row| row.reserved);
         let mut disk = Disk::open(pricing, false);
         let reserve = disk.price(who, bytes);
-        let from_reservation = bytes.min(reserved);
+        // (With what the start of its next transaction redeems.)
+        let from_reservation = bytes.min(reserved.saturating_add(disk.redeemable(who)));
         let used = disk.price(who, bytes - from_reservation);
         let (give_back_bytes, give_back, give_back_fee) = disk.give_back_quote(who, bytes);
         Ok(DiskQuote {
@@ -962,13 +986,19 @@ impl Query {
     async fn disk_state(&self) -> Option<DiskState> {
         let pricing = CapacityPricing::get(ResourceType::Disk)?;
         let surge = DiskSurge::get()?;
+        let pool = DiskPool::get();
         let spot = pricing.spot();
         let index = surge.index(spot);
         let fee = disk::network_surge(spot, surge.multiplier);
         Some(DiskState {
             capacity: pricing.max_capacity,
             used: pricing.used(),
-            reserved: pricing.reserved,
+            reserved: pricing.reserved.saturating_sub(pool.bytes),
+            pool_bytes: pool.bytes,
+            pool_basis: amount(pool.basis),
+            pool_basis_units: units(pool.basis),
+            pool_undivided: pool.undivided,
+            paid: pool.sum_paid,
             unpaid: pricing.unpaid.min(pricing.used()),
             left: pricing.remaining_capacity,
             collateral: amount(pricing.collateral),
@@ -1006,6 +1036,7 @@ impl Query {
         };
         let surge = DiskSurge::get_assert();
         let row = DiskAccountRow::get(account).unwrap_or_default();
+        let accrued = row.accrued_at(&DiskPool::get());
         let taken = row.taken_at(surge.block, surge.acct_window_blocks);
         let avg_cost = if row.reserved == 0 {
             0
@@ -1018,6 +1049,8 @@ impl Query {
         Ok(DiskAccountView {
             reserved: row.reserved,
             paid: row.paid,
+            accrued,
+            redeemable: accrued.min(row.paid),
             cost_basis: amount(row.cost_basis),
             cost_basis_units: units(row.cost_basis),
             avg_cost: amount(avg_cost),

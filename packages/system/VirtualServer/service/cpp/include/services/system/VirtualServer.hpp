@@ -366,6 +366,8 @@ namespace SystemService
       /// An account's disk: the billed bytes it has paid for and not used
       /// (`reserved`), the net bytes of rows it has itself paid for and that
       /// are still stored (`paid`: a free credits the reservation up to it),
+      /// the bytes of the pool of freed bytes accrued to it and not yet
+      /// redeemed (`accrued`),
       /// the billing tokens the reservation stands for, and the account's own
       /// average of bytes taken from the market, decayed to the block
       /// `last_block`.
@@ -373,10 +375,11 @@ namespace SystemService
       {
          uint64_t reserved;
          uint64_t paid;
+         uint64_t accrued;
          uint64_t cost_basis;
          uint64_t taken;
          uint32_t last_block;
-         PSIO_REFLECT(DiskAccount, reserved, paid, cost_basis, taken, last_block)
+         PSIO_REFLECT(DiskAccount, reserved, paid, accrued, cost_basis, taken, last_block)
       };
 
       /// The disk price index. Prices are the billing token's smallest unit
@@ -452,7 +455,9 @@ namespace SystemService
       static constexpr uint8_t diskUseMarket   = 3;
       static constexpr uint8_t diskFree        = 4;
       static constexpr uint8_t diskGiveBack    = 5;
-      static constexpr uint8_t diskReturned    = 6;
+      static constexpr uint8_t diskPooled      = 6;
+      static constexpr uint8_t diskRedeemed    = 7;
+      static constexpr uint8_t diskReturned    = 8;
 
       /// Called by the system to indicate that the specified user has consumed a
       /// given amount of network bandwidth.
@@ -474,8 +479,9 @@ namespace SystemService
       /// `storage` has one entry per ROOT ACTION of the transaction, in order:
       /// what that action and everything it called stored, as the node counted
       /// it, applied in order. Of the bytes removed, those up to the payer's
-      /// bytes paid for are the payer's own; the rest return to the market,
-      /// and what the curve releases for them is the fee receiver's. The bytes
+      /// bytes paid for are the payer's own; the rest go to the pool of freed
+      /// bytes, divided among all accounts in proportion to their bytes paid
+      /// for. The bytes
       /// added less the payer's own removed are a use of disk if above zero
       /// (from the payer's reservation, then from the market) or a free into
       /// the payer's reservation if below, which pays no tokens. The payer's
@@ -573,8 +579,8 @@ namespace SystemService
                                uint64_t surge_ppm,
                                uint64_t disk_index);
             // One movement of an account's disk: `kind` is diskReserve,
-            // diskUseReserved, diskUseMarket, diskFree, diskGiveBack or
-            // diskReturned.
+            // diskUseReserved, diskUseMarket, diskFree, diskGiveBack,
+            // diskPooled, diskRedeemed or diskReturned.
             void disk_moved(psibase::AccountNumber account,
                             uint8_t                kind,
                             uint64_t               bytes,

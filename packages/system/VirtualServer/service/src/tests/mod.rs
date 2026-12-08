@@ -6,6 +6,7 @@ mod chain;
 mod credit;
 mod curve_math;
 mod differential;
+mod disk;
 mod helpers;
 mod query;
 mod resource_providers;

@@ -43,6 +43,25 @@ pub mod service {
         kv_remove_bytes(&handle, &key(id, key_len));
     }
 
+    /// Removes the row `remove_id` and writes the row `put_id` with a value
+    /// of `value_len`, in ONE action: bytes removed and bytes added in the
+    /// same root action.
+    #[action]
+    fn swap(remove_id: u8, put_id: u8, key_len: u32, value_len: u32) {
+        let handle = KvHandle::new(DbId::Service, &prefix(), KvMode::ReadWrite);
+        kv_remove_bytes(&handle, &key(remove_id, key_len));
+        kv_put_bytes(&handle, &key(put_id, key_len), &vec![7u8; value_len as usize]);
+    }
+
+    /// Writes the row `id` and removes it again, in one action: a row
+    /// that exists for a moment.
+    #[action]
+    fn flash(id: u8, key_len: u32, value_len: u32) {
+        let handle = KvHandle::new(DbId::Service, &prefix(), KvMode::ReadWrite);
+        kv_put_bytes(&handle, &key(id, key_len), &vec![7u8; value_len as usize]);
+        kv_remove_bytes(&handle, &key(id, key_len));
+    }
+
     /// Writes the row `id` in the write-only database.
     #[action]
     fn put_wo(id: u8, key_len: u32, value_len: u32) {
