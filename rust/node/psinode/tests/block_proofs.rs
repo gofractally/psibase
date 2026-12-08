@@ -1,0 +1,290 @@
+//! The block feed with and without the proofs sections of blocks
+//! (`doc/consensus/block-sections.md`, sections 4 and 5): what a node
+//! sends each peer by what the peer's `InitMessage` said, what a node
+//! that has no proofs sends, and what a node that verifies proofs does
+//! with a block that has none.
+//!
+//! The chain is this test's: blocks with the bytes of a body and no
+//! execution (`ForkDb::new_for_test`), as in `leaving.rs`. Nodes that
+//! execute real signed transactions are in the live test
+//! (`programs/psinode/tests/test_block_proofs.py`).
+
+mod common;
+
+use common::open;
+use psibase::{
+    block_id, body_matches_header, AccountNumber, Block, BlockHeader, CftConsensus, Checksum256,
+    Claim, Consensus, ConsensusData, Producer, SignedBlock, SignedTransaction,
+};
+use psinode::blocknet::ProducerState;
+use psinode::node::{Action, Node};
+use psinode_native::fork_db::ForkDb;
+use psinode_net::{BlockMessage, ExtendedBlockId, HelloRequest, Message, PeerId};
+use psinode_storage::OpenMode;
+
+fn account(name: &str) -> AccountNumber {
+    name.parse().unwrap()
+}
+
+/// A block with `n` transactions of some size, each with one proof of 64
+/// bytes and 8 bytes of subjective data, and the hashes of that body.
+fn block(previous: &Checksum256, num: u32, n: u8) -> SignedBlock {
+    let mut block = Block {
+        header: BlockHeader {
+            previous: *previous,
+            blockNum: num,
+            time: psibase::BlockTime::from_ticks(1_000_000 * i64::from(num)),
+            producer: account("a"),
+            term: 0,
+            commitNum: 2,
+            ..Default::default()
+        },
+        proofs: Some(Vec::new()),
+        ..Default::default()
+    };
+    let mut hashes = psibase::BlockHashes::default();
+    for i in 0..n {
+        let trx = SignedTransaction {
+            transaction: psio::pssz::Nested::new(&psibase::Transaction {
+                tapos: Default::default(),
+                actions: vec![psibase::Action {
+                    sender: account("alice"),
+                    service: account("tokens"),
+                    method: psibase::MethodNumber::from("credit"),
+                    rawData: vec![i ^ num as u8; 150],
+                }],
+                claims: vec![Claim { service: account("verify-sig"), rawData: vec![3; 60] }],
+            })
+            .unwrap(),
+            proofs: vec![vec![0xee; 64]],
+            subjectiveData: Some(vec![vec![i; 8], vec![]]),
+        };
+        hashes.push(&trx);
+        block.push(trx);
+    }
+    block.proofHash = hashes.proof_hash();
+    block.header.trxHash = hashes.trx_hash();
+    SignedBlock { block, signature: vec![7; 64], auxConsensusData: None }
+}
+
+fn genesis() -> SignedBlock {
+    let mut genesis = block(&Checksum256::default(), 2, 0);
+    genesis.block.header.newConsensus = Some(Consensus {
+        data: ConsensusData::CftConsensus(CftConsensus {
+            producers: vec![Producer { name: account("a"), auth: Claim::default(), finality: None }],
+        }),
+        services: Vec::new(),
+        wasmConfig: Default::default(),
+        aggregateFinality: None,
+    });
+    genesis
+}
+
+struct Script {
+    _dir: tempfile::TempDir,
+    node: Node,
+    /// The blocks of the chain, from the genesis block on.
+    blocks: Vec<SignedBlock>,
+}
+
+const SOURCE: PeerId = 0;
+
+impl Script {
+    /// A node that follows a chain of four blocks, the last three with
+    /// transactions, which it was sent by `SOURCE` (in the form
+    /// `source_form` makes of each block).
+    fn new(without_proofs: bool, source_form: fn(&SignedBlock) -> SignedBlock) -> Script {
+        common::record_log();
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        let mut chain = ForkDb::new_for_test(
+            system_context,
+            Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
+        )
+        .unwrap();
+        // (These blocks are of 1970: a node that follows would wait for
+        // more of the past before it executes them. `catch_up.rs` is the
+        // test of that.)
+        chain.catch_up = false;
+        let mut node = Node::new(chain).unwrap();
+        if without_proofs {
+            node.without_proofs();
+        }
+        node.connect_peer(SOURCE, true).unwrap();
+        let mut blocks = vec![genesis()];
+        for (num, n) in [(3, 2u8), (4, 5), (5, 1)] {
+            let previous = block_id(&blocks.last().unwrap().block.header);
+            blocks.push(block(&previous, num, n));
+        }
+        let mut script = Script { _dir: dir, node, blocks };
+        for block in script.blocks.clone() {
+            script.receive(SOURCE, &source_form(&block));
+        }
+        assert_eq!(script.node.chain.get_head().blockNum, 5);
+        script.node.actions.clear();
+        script
+    }
+
+    fn receive(&mut self, peer: PeerId, block: &SignedBlock) {
+        self.node
+            .recv(
+                peer,
+                Message::Block(BlockMessage { block: psio::pssz::Nested::new(block).unwrap() }),
+            )
+            .unwrap();
+    }
+
+    /// A peer connects, says what it says of the proofs sections, and has
+    /// the genesis block: the blocks the node then sends it, in order,
+    /// every write completing at once.
+    fn serve(&mut self, peer: PeerId, proofs: bool) -> Vec<Vec<u8>> {
+        self.node.connect_peer(peer, proofs).unwrap();
+        let genesis = &self.blocks[0].block.header;
+        self.node
+            .recv(
+                peer,
+                Message::Hello(HelloRequest {
+                    xid: ExtendedBlockId { _id: block_id(genesis), _num: 2 },
+                    committed: true,
+                }),
+            )
+            .unwrap();
+        let mut sent = Vec::new();
+        while let Some(action) = self.node.actions.pop_front() {
+            if let Action::Send { peer: to, frame, notify } = action {
+                if to == peer {
+                    if let Ok(Some(Message::Block(message))) = psinode_net::decode_native(&frame) {
+                        sent.push(message.block.into_bytes());
+                    }
+                }
+                if notify {
+                    self.node.on_sent(to, true).unwrap();
+                }
+            }
+        }
+        sent
+    }
+}
+
+fn as_it_is(block: &SignedBlock) -> SignedBlock {
+    block.clone()
+}
+
+fn stripped(block: &SignedBlock) -> SignedBlock {
+    SignedBlock { block: block.block.clone().without_proofs(), ..block.clone() }
+}
+
+/// One node, one stored chain, two peers: each is sent the same blocks in
+/// the form it asked for.
+#[test]
+fn a_node_sends_each_peer_blocks_in_the_form_the_peer_asked_for() {
+    let mut script = Script::new(false, as_it_is);
+    let full = script.serve(1, true);
+    let light = script.serve(2, false);
+    assert_eq!(full.len(), 3, "blocks 3 to 5");
+    assert_eq!(light.len(), 3);
+    for ((full, light), original) in full.iter().zip(&light).zip(&script.blocks[1..]) {
+        // With proofs: the block's bytes as the node was given them.
+        assert_eq!(full, &psio::to_pssz(original));
+        // Without: the same block, the same id, the same signature, the
+        // other sections and what stands for the proofs; only the section
+        // is gone, and the block still is the one its header names.
+        let got: SignedBlock = psio::from_pssz(light).unwrap();
+        assert_eq!(got.block.proofs, None);
+        assert_eq!(got, stripped(original));
+        assert_eq!(block_id(&got.block.header), block_id(&original.block.header));
+        assert!(body_matches_header(&got.block));
+        // What is saved is the proofs and their lengths.
+        let n = original.block.transactions.len();
+        // (64 bytes a transaction here, and a few for each length.)
+        let saved = full.len() - light.len();
+        assert!(saved > n * 64 && saved <= 16 + n * (64 + 8), "{saved} bytes for {n} transactions");
+    }
+    let bytes = |blocks: &[Vec<u8>]| blocks.iter().map(Vec::len).sum::<usize>() as u64;
+    assert_eq!(script.node.block_bytes_sent, bytes(&full) + bytes(&light));
+    assert!(bytes(&light) < bytes(&full));
+}
+
+/// A node that has no proofs sections sends blocks to a peer that takes
+/// them that way, and none to a peer that has the proofs. It takes blocks
+/// in either form.
+#[test]
+fn a_node_without_proofs_is_no_source_of_blocks_for_a_node_that_has_them() {
+    for source_form in [stripped as fn(&SignedBlock) -> SignedBlock, as_it_is] {
+        let mut script = Script::new(true, source_form);
+        assert!(!script.node.keeps_proofs());
+        // To a node with the proofs: nothing, and the connection stays.
+        assert!(script.serve(1, true).is_empty());
+        assert!(script.node.peers.iter().any(|p| p.id == 1));
+        assert_eq!(script.node.peers_owed_the_head(), 0, "it owes that peer no block");
+        // To another node without: the blocks, without the section.
+        let light = script.serve(2, false);
+        assert_eq!(light.len(), 3);
+        for (light, original) in light.iter().zip(&script.blocks[1..]) {
+            assert_eq!(light, &psio::to_pssz(&stripped(original)));
+        }
+        // A block that comes later goes the same ways.
+        let next = block(&block_id(&script.blocks[3].block.header), 6, 3);
+        script.receive(SOURCE, &source_form(&next));
+        assert_eq!(script.node.chain.get_head().blockNum, 6);
+        let mut to: Vec<PeerId> = Vec::new();
+        while let Some(action) = script.node.actions.pop_front() {
+            if let Action::Send { peer, frame, notify } = action {
+                if matches!(psinode_net::decode_native(&frame), Ok(Some(Message::Block(_)))) {
+                    to.push(peer);
+                }
+                if notify {
+                    script.node.on_sent(peer, true).unwrap();
+                }
+            }
+        }
+        assert_eq!(to, [2]);
+    }
+}
+
+/// Such a node never is a producer and signs nothing.
+#[test]
+fn a_node_without_proofs_takes_no_producers_name_and_signs_nothing() {
+    let mut script = Script::new(true, stripped);
+    let refused = script.node.set_producer_id(account("a"));
+    assert!(refused.is_err(), "a producer's name is refused");
+    assert_eq!(script.node.self_, AccountNumber::default());
+    assert!(!matches!(
+        script.node.state,
+        ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate
+    ));
+    // If anything ever put it in a producer's state, the run loop's check
+    // sees it and stops the node.
+    assert!(!script.node.embedded_follower_became_producer());
+    script.node.state = ProducerState::Follower;
+    assert!(script.node.embedded_follower_became_producer());
+}
+
+/// A node that verifies proofs (every node that was not started without
+/// them) refuses a block that has no proofs section when it is given it,
+/// keeps nothing of it, and drops the peer.
+#[test]
+fn a_node_that_verifies_proofs_refuses_a_block_without_them() {
+    common::record_log();
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+    assert!(system_context.verifies_transaction_proofs());
+    // The node's own fork database: blocks are verified and executed.
+    let mut node = Node::new(ForkDb::new(system_context).unwrap()).unwrap();
+    node.connect_peer(SOURCE, false).unwrap();
+    let head = node.chain.get_head_state().info.blockId;
+    let first = stripped(&block(&head, node.chain.get_head().blockNum + 1, 1));
+    let id = block_id(&first.block.header);
+    node.recv(
+        SOURCE,
+        Message::Block(BlockMessage { block: psio::pssz::Nested::new(&first).unwrap() }),
+    )
+    .unwrap();
+    assert!(node.chain.get(&id).unwrap().is_none(), "nothing of the block is kept");
+    assert!(
+        node.stats.last_peer_error.as_deref().is_some_and(|e| e.contains("block has no proofs section")),
+        "{:?}",
+        node.stats.last_peer_error
+    );
+    assert!(node.actions.iter().any(|a| matches!(a, Action::Disconnect { peer } if *peer == SOURCE)));
+}
