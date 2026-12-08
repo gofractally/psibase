@@ -48,6 +48,10 @@ fn setup(chain: &Chain) -> psibase::services::token_types::TID {
     let token = initial_setup(chain).unwrap();
     enable_billing(chain, token).unwrap();
     buy_fuel(chain, token, PRODUCER_ACCOUNT, ALICE, 5_000_0000).get().unwrap();
+    // (The producer's proposals store rows and remove them in a later
+    // root action: paid for, and returned to its reserved disk, not to
+    // its fuel.)
+    buy_fuel(chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, 20_000_0000).get().unwrap();
     send(chain, token, ALICE, account!("bob"), 1).get().unwrap();
     billing_events(chain);
     token
@@ -136,9 +140,13 @@ fn replacing_a_row_by_one_of_equal_cost_under_another_key_costs_nothing(chain: C
     chain.finish_block();
     assert!(super::chain::check_disk_invariant("a row replaced under another key", &chain));
 
-    // The other order of the same writes: the same.
+    // The other order of the same writes, as two root actions: a use
+    // followed by a free. The use is paid for, and the freed bytes are
+    // hers, reserved (gofractally/psibase#2445; VS-O23, open).
     let again = run(&chain, vec![put(3, 20, 5000), remove(2, 20)]);
-    assert_eq!((again.billed.disk_bytes, again.billed.disk_cost), (0, 0));
+    assert_eq!(again.billed.disk_bytes, 0);
+    assert!(again.billed.disk_cost > 0);
+    assert_eq!(super::disk::disk_of(&chain, ALICE).reserved, 5148);
     Ok(())
 }
 
@@ -193,13 +201,13 @@ fn a_net_decrease_returns_to_the_reservation(chain: Chain) -> Result<(), psibase
     assert_eq!(freed.paid, (freed.billed.net_cost + freed.billed.cpu_cost) as i64);
     let held = super::disk::disk_of(&chain, ALICE);
     assert_eq!((held.reserved, held.paid), (48_000, 1148 + 2148));
-    // What giving the 48000 bytes back would pay: nine tenths of the
-    // value they were given, half of the price now: 45% of what storing
-    // them again would cost from the market.
-    let give_back = super::disk::quote_give_back(&chain, ALICE, 48_000) as i64;
-    let again = super::disk::quote_cost(&chain, super::disk::BOB, 48_000) as i64;
-    println!("48000 bytes freed: giving them back pays {give_back}; storing them from the market costs {again}");
-    assert!((again * 45 / 100 - give_back).abs() * 100 <= again, "{give_back} against 45% of {again}");
+    // What giving the 48000 bytes back would pay: nine tenths of what
+    // they cost her, whatever the price is now.
+    let give_back = super::disk::quote_give_back(&chain, ALICE, 48_000);
+    let basis = held.cost_basis;
+    println!("48000 bytes freed: her basis for them {basis}; giving them back pays {give_back}; all her rows cost her {}", wrote.billed.disk_cost);
+    assert_eq!(give_back, basis - basis.div_ceil(10));
+    assert!(basis < wrote.billed.disk_cost as u64);
     // Storing 48000 again costs her nothing: it is her reserved disk.
     let stored = run(&chain, vec![put(4, 20, 48_000 - 148)]);
     assert_eq!((stored.billed.disk_bytes, stored.billed.disk_cost), (48_000, 0));
@@ -313,7 +321,7 @@ fn a_failed_transaction_charges_nothing(chain: Chain) -> Result<(), psibase::Err
 // change applies from the next transaction.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn the_producers_set_the_two_cost_numbers(chain: Chain) -> Result<(), psibase::Error> {
-    setup(&chain);
+    let token = setup(&chain);
     let set_overhead = |bytes: u32| chain.propose::<transact::Wrapper>(PRODUCER_ACCOUNT, transact::SERVICE).setStorageRowOverhead(bytes);
     let set_min = |bytes: u32| chain.propose::<transact::Wrapper>(PRODUCER_ACCOUNT, transact::SERVICE).setStorageMinObject(bytes);
 
@@ -341,6 +349,10 @@ fn the_producers_set_the_two_cost_numbers(chain: Chain) -> Result<(), psibase::E
     let removed = run(&chain, vec![remove(1, 20)]);
     assert_eq!(removed.billed.disk_removed, 1500);
 
+    // (At the ceiling every row a proposal stores is 131072 billed bytes:
+    // paid for, and returned to the producer's reserved disk. Fuel for it.)
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, super::helpers::ISSUER, 100_0000).get()?;
+    buy_fuel(&chain, token, super::helpers::ISSUER, PRODUCER_ACCOUNT, 100_000_000_0000).get()?;
     // The ends of the range are accepted: 0 bills a row its key and value.
     set_overhead(0).get()?;
     set_min(0).get()?;

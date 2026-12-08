@@ -101,6 +101,8 @@ namespace SystemService
          StorageUsage  actionSystem;  // `system` as it was then
       };
       StorageWindow storageWindow;
+      // What each root action of the running transaction stored, in order
+      std::vector<StorageUsage> storedByAction;
 
       void openStorageWindow()
       {
@@ -108,6 +110,7 @@ namespace SystemService
          storageWindow.open  = true;
          storageWindow.start = getStorageUsage();
          storageWindow.actionStart = storageWindow.start;
+         storedByAction.clear();
       }
 
       // A root action has returned: what it stored (with the check of its
@@ -1125,6 +1128,9 @@ namespace SystemService
          storageWindow.sectionStart = storageWindow.start;
          storageWindow.actionStart  = storageWindow.start;
          storageWindow.sections     = sections;
+         // (Nor what the root actions before this one stored: the
+         // resource service has counted it with the rest.)
+         storedByAction.clear();
       }
    }
 
@@ -1213,8 +1219,6 @@ namespace SystemService
    {
       ActionResults results;
       std::size_t   actionIndex = 0;
-      // What each root action stored, in order
-      std::vector<StorageUsage> storedByAction;
       auto t = arg.bytes();
       // Canonical, and no members this build does not know: they would be
       // part of the transaction's id and ignored by its execution.

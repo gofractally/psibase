@@ -1311,7 +1311,7 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chai
     assert!((fee_first - fee_nothing).abs() < 100 && (fee_second - fee_nothing).abs() < 100, "{fee_nothing}, {fee_first}, {fee_second}");
     use crate::tables::tables::DiskPoolTable;
     let pool = chain.open::<_, DiskPoolTable>().get_index_pk().get(&()).unwrap();
-    println!("sweeper: the pool holds {} bytes at a basis of {}", pool.bytes, pool.basis);
+    println!("sweeper: the pool holds {} bytes", pool.bytes);
     assert_eq!(pool.bytes, 4096);
     Ok(())
 }

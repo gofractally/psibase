@@ -138,12 +138,6 @@ impl Curve {
         mul_div(self.X(), DISK_PRICE_BYTES as u128, self.Y()).min(u64::MAX as u128) as u64
     }
 
-    /// `amount` bytes at `ppm` parts per million of the spot price,
-    /// rounded down: `amount * X / Y * ppm / 1000000`.
-    pub(crate) fn value_at_spot(&self, amount: u64, ppm: u32) -> u64 {
-        let at_spot = mul_div(amount as u128, self.X(), self.Y());
-        mul_div(at_spot, ppm as u128, PPM).min(u64::MAX as u128) as u64
-    }
 }
 
 /// Ensures a valid curve parameterization
@@ -216,7 +210,6 @@ impl CapacityPricing {
         max_capacity: u64,
         curve_d: u64,
         give_back_fee_ppm: u32,
-        freed_value_ppm: u32,
     ) {
         // Since reducing the budget (burning) is supported, we can initialize
         //   it now at u64::MAX and then reduce it later (if needed) when
@@ -249,7 +242,6 @@ impl CapacityPricing {
                 reserved: 0,
                 unpaid: 0,
                 give_back_fee_ppm,
-                freed_value_ppm,
             })
             .unwrap();
     }

@@ -101,8 +101,10 @@ def storage_settled(said):
         if isinstance(node, dict):
             action = node.get('action')
             if isinstance(action, dict) and action.get('service') == 'vserver' and action.get('method') == 'finishTx' and isinstance(action.get('data'), dict):
-                storage = action['data'].get('storage') or {}
-                found.append(int(storage.get('objectiveAdded', 0)) - int(storage.get('objectiveRemoved', 0)))
+                # One entry for each action of the transaction (gofractally/psibase#2445).
+                storage = action['data'].get('storage') or []
+                parts = storage if isinstance(storage, list) else [storage]
+                found.append(sum(int(part.get('objectiveAdded', 0)) - int(part.get('objectiveRemoved', 0)) for part in parts))
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -386,8 +388,10 @@ def billing_part():
         return int(price['cost']), int(price['refund'])
 
     rows = rows_of_network()
-    fee = graphql('query { storageCost { refundFeePpm } }', 'vserver', token_of)['storageCost']['refundFeePpm']
-    print(f'      a row is billed as {rows[0]} + max(key + value, {rows[1]}); the network keeps {fee} parts per million of a refund')
+    print(f'      a row is billed as {rows[0]} + max(key + value, {rows[1]}); storage released returns to the payer\'s reserved disk')
+
+    def reserved():
+        return int(graphql('query { diskAccount(account: "alice") { reserved } }', 'vserver', token_of)['diskAccount']['reserved'])
 
     def pushed(*actions):
         """One transaction of alice's; its net of billed bytes as the node counted it (None: not in the trace)."""
@@ -425,9 +429,11 @@ def billing_part():
         print(f'        all resources (disk, network, cpu): {credit_before - credit_after} units')
         check(f'  {name}: one billing record a transaction', len(records) == len(nets), f'{len(records)} records, {len(nets)} transactions')
         check(f'  {name}: the bytes charged, net, are the estimate (within one row of {rows[0] + rows[1]})', abs(charged_bytes - kept) <= rows[0] + rows[1], f'{charged_bytes} against {kept}')
-        check(f'  {name}: the price charged is the estimate (within 1 in 50: the price moves as storage is used)', abs(charged - estimate) <= estimate / 50 + 1, f'{charged} against {estimate}')
+        # (Reserved disk is used before any is bought: an account that holds some is charged less than the estimate.)
+        check(f'  {name}: the price charged is no more than the estimate (within 1 in 50: the price moves as storage is used)', charged <= estimate + estimate / 50 + 1, f'{charged} against {estimate}')
 
-    # An unpin: the refund estimated, then the refund given.
+    # An unpin: no tokens come back; the bytes released are alice's reserved disk.
+    held = reserved()
     found = graphql('query { unpinEstimate(account: "alice", path: "/%s") { bytes complete billed refund } }' % big_name)['unpinEstimate']
     before, credit_before = billed()
     net = pushed(('unpin', {'path': f'/{big_name}'}))
@@ -438,7 +444,8 @@ def billing_part():
     refund = -sum(units(r['diskCost']) for r in records)
     print(f'      unpin of /{big_name}: estimate {found["bytes"]} billed bytes released, refund {found["refund"]} units; settled for a net of {net}; billed {freed} bytes released, refund {refund} units; credit went up by {credit_after - credit_before} units')
     check(f'  the unpin: the bytes released are the estimate (within one row of {rows[0] + rows[1]})', abs(freed - found['bytes']) <= rows[0] + rows[1], f'{freed} against {found["bytes"]}')
-    check('  the unpin: the refund is the estimated refund (within 1 in 50)', abs(refund - int(found['refund'])) <= int(found['refund']) / 50 + 1, f'{refund} against {found["refund"]}')
+    check('  the unpin: no tokens are refunded', refund == 0 and int(found['refund']) == 0, f'{refund} units, estimate {found["refund"]}')
+    check('  the unpin: the bytes released are her reserved disk', reserved() - held == freed, f'{reserved() - held} against {freed}')
 
 
 if len(sys.argv) > 4 and sys.argv[4] == 'billing':
