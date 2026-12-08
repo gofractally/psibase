@@ -245,6 +245,16 @@ namespace psibase::net
                              prods.to_string() + ")");
       }
 
+      // (for the node's light records, ForkDb::onConfirmVerify)
+      void verify_block_confirm(const BlockHeaderState* state, std::span<const char> confirm)
+      {
+         if (state->producers->algorithm != ConsensusAlgorithm::bft)
+            return Base::verify_block_confirm(state, confirm);
+         auto data = psio::from_pssz<BlockConfirm>(confirm);
+         check(data.blockNum == state->blockNum(), "BlockConfirm of another block");
+         verifyIrreversibleSignature(data, state);
+      }
+
       void verifyIrreversibleSignature(const BlockConfirm& commits, const BlockHeaderState* state)
       {
          verifyMsig<CommitMessage>(state->getProdsAuthRevision(), state->blockId(), commits.commits,

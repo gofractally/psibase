@@ -40,6 +40,10 @@ namespace psibase
    static_assert(static_cast<int>(DbId::blockProof) == 0x04);
    static_assert(static_cast<int>(DbId::subjective) == 0x40);
    static_assert(static_cast<int>(DbId::nativeSubjective) == 0x41);
+   // The node's records are in the node-local tree under their own bytes
+   static_assert(static_cast<int>(DbId::blockConfirm) == 0x60);
+   static_assert(static_cast<int>(DbId::producerChange) == 0x61);
+   static_assert(static_cast<int>(DbId::firstBlock) == 0x62);
 
    static layout::BlockIdBytes idBytes(const Checksum256& blockId)
    {
@@ -65,15 +69,16 @@ namespace psibase
       // index 1 is not used. The session databases are a tree each.
       std::uint32_t independentIndex(DbId db)
       {
-         assert(isIndependent(db));
-         if (isPersistent(db))
+         assert(isIndependent(db) || isNodeRecord(db));
+         // (the node's records are in the node-local root too)
+         if (isPersistent(db) || isNodeRecord(db))
             return 0;
          return static_cast<std::uint32_t>(db) - static_cast<std::uint32_t>(DbId::beginIndependent);
       }
       constexpr int noPrefix = -1;
       int           independentPrefix(DbId db)
       {
-         return isPersistent(db) ? static_cast<int>(db) : noPrefix;
+         return isPersistent(db) || isNodeRecord(db) ? static_cast<int>(db) : noPrefix;
       }
 
       // A key of a database inside its tree.
@@ -665,6 +670,26 @@ namespace psibase
       }
    }
 
+   std::optional<std::pair<std::vector<char>, std::vector<char>>>
+   SharedDatabase::kvGreaterEqualSubjective(Writer& reader, DbId db, std::span<const char> key)
+   {
+      check(impl->trie->owns(reader), "writer belongs to another database view");
+      auto              root   = impl->getNativeSubjective(db);
+      const int         prefix = independentPrefix(db);
+      std::vector<char> scratch, found, value;
+      auto              first = placed(scratch, prefix, key);
+      if (!reader.get_greater_equal(root, first, &found, &value))
+         return {};
+      if (prefix != noPrefix)
+      {
+         // (another database's row is not this one's)
+         if (found.empty() || static_cast<unsigned char>(found[0]) != prefix)
+            return {};
+         found.erase(found.begin());
+      }
+      return std::pair{std::move(found), std::move(value)};
+   }
+
    IndependentRevision SharedDatabase::getSubjective()
    {
       std::lock_guard l{impl->subjectiveSnapshotMutex};
@@ -872,7 +897,7 @@ namespace psibase
       // The byte a database's keys begin with in its tree, or noPrefix.
       int prefix(const Revision& revision, DbId db) const
       {
-         if (isIndependent(db))
+         if (isIndependent(db) || isNodeRecord(db))
             return independentPrefix(db);
          if (db == DbId::temporary)
             return noPrefix;
@@ -897,6 +922,14 @@ namespace psibase
 
       auto db(auto& revision, DbId db) -> decltype((revision.roots[0]))
       {
+         if (isNodeRecord(db))
+         {
+            // Never a section's: nothing but native code writes them
+            // (SharedDatabase::kvPutSubjective), and not inside a section.
+            // Read as they are published.
+            subjectiveHead = shared.getSubjective();
+            return subjectiveHead[independentIndex(db)];
+         }
          if (isIndependent(db))
          {
             if (subjectiveRevisions.empty())
@@ -926,7 +959,10 @@ namespace psibase
       }
 
       // Chain databases keep their changes aside; node-local ones are edited as trees.
-      static bool keptAside(DbId db) { return !isIndependent(db) && db != DbId::temporary; }
+      static bool keptAside(DbId db)
+      {
+         return !isIndependent(db) && db != DbId::temporary && !isNodeRecord(db);
+      }
       const storage::delta* pendingFor(DbId db) const
       {
          if (!writing || !keptAside(db))
@@ -1573,6 +1609,8 @@ namespace psibase
       impl->write(
           [&](auto& session, auto& revision)
           {
+             check(!isNodeRecord(db),
+                   "the node's records are not written through a database session");
              if (isIndependent(db))
                 impl->subjectiveWrite();
              const auto k = impl->key(revision, db, key);
@@ -1590,6 +1628,8 @@ namespace psibase
       impl->write(
           [&](auto& session, auto& revision)
           {
+             check(!isNodeRecord(db),
+                   "the node's records are not written through a database session");
              if (isIndependent(db))
                 impl->subjectiveWrite();
              const auto k = impl->key(revision, db, key);

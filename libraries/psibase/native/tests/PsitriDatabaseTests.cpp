@@ -950,6 +950,80 @@ TEST_CASE("outside a section reads see what is published and writes are refused"
    REQUIRE(value(db, DbId::subjective, "a") == "two");
 }
 
+// The node's records (blockConfirm, producerChange, firstBlock): in the
+// node-local tree under their own bytes, written by native code only, read
+// through a database as they are published, inside a section or not.
+TEST_CASE("the record databases are written by native code and read through a database",
+          "[storage][psitri]")
+{
+   SharedDatabase     shared(directory("node-records"), config,
+                             psibase::storage::open_mode::create_new);
+   Sockets            sockets(shared);
+   SocketAutoCloseSet closing;
+   Database           db(shared, shared.emptyRevision());
+   auto               session = db.startWrite(shared.createWriter());
+   auto               writer  = shared.createWriter();
+   auto key = [](std::uint32_t n)
+   {
+      return std::string{static_cast<char>(n >> 24), static_cast<char>(n >> 16),
+                         static_cast<char>(n >> 8), static_cast<char>(n)};
+   };
+
+   for (DbId record : {DbId::blockConfirm, DbId::producerChange, DbId::firstBlock})
+   {
+      REQUIRE(value(db, record, key(2)) == "<missing>");
+      // no database session writes them, in a section or out of one
+      REQUIRE_THROWS(put(db, record, "x", key(2)));
+      REQUIRE_THROWS(db.kvRemoveRaw(record, span(key(2))));
+      db.checkoutSubjective();
+      REQUIRE_THROWS(put(db, record, "x", key(2)));
+      db.abortSubjective();
+   }
+
+   shared.kvPutSubjective(*writer, DbId::blockConfirm, span(key(7)), span("seven"));
+   shared.kvPutSubjective(*writer, DbId::blockConfirm, span(key(300)), span("three hundred"));
+   shared.kvPutSubjective(*writer, DbId::producerChange, span(key(5)), span("change"));
+   shared.kvPutSubjective(*writer, DbId::firstBlock, span(key(2)), span("first"));
+   // a row of a neighbour in the tree
+   shared.kvPutSubjective(*writer, DbId::nativeSubjective, span(key(7)), span("other"));
+
+   REQUIRE(value(db, DbId::blockConfirm, key(7)) == "seven");
+   REQUIRE(value(db, DbId::producerChange, key(5)) == "change");
+   REQUIRE(value(db, DbId::firstBlock, key(2)) == "first");
+   REQUIRE(value(db, DbId::producerChange, key(7)) == "<missing>");
+
+   // in order of block number, and no other database's rows
+   {
+      auto first = db.kvGreaterEqualRaw(DbId::blockConfirm, {}, 0);
+      REQUIRE(first);
+      CHECK(std::string(first->key.begin(), first->key.end()) == key(7));
+      auto next = db.kvGreaterEqualRaw(DbId::blockConfirm, span(key(8)), 0);
+      REQUIRE(next);
+      CHECK(std::string(next->key.begin(), next->key.end()) == key(300));
+      CHECK(std::string(next->value.begin(), next->value.end()) == "three hundred");
+      CHECK(!db.kvGreaterEqualRaw(DbId::blockConfirm, span(key(301)), 0));
+      auto newest = db.kvMaxRaw(DbId::blockConfirm, {});
+      REQUIRE(newest);
+      CHECK(std::string(newest->key.begin(), newest->key.end()) == key(300));
+      CHECK(!db.kvGreaterEqualRaw(DbId::firstBlock, span(key(3)), 0));
+   }
+
+   // A section reads the records as they are published (the node writes
+   // them between sections: a section holds the node-local write lock), and
+   // its commit leaves them as they are.
+   shared.kvRemoveSubjective(*writer, DbId::blockConfirm, span(key(7)));
+   shared.kvPutSubjective(*writer, DbId::blockConfirm, span(key(9)), span("nine"));
+   db.checkoutSubjective();
+   put(db, DbId::subjective, "one", "a");
+   REQUIRE(value(db, DbId::blockConfirm, key(9)) == "nine");
+   REQUIRE(value(db, DbId::blockConfirm, key(7)) == "<missing>");
+   REQUIRE(db.commitSubjective(sockets, closing));
+   REQUIRE(value(db, DbId::subjective, "a") == "one");
+   REQUIRE(value(db, DbId::blockConfirm, key(9)) == "nine");
+   REQUIRE(value(db, DbId::blockConfirm, key(7)) == "<missing>");
+   REQUIRE(value(db, DbId::blockConfirm, key(300)) == "three hundred");
+}
+
 TEST_CASE("sections on several threads lose no update and readers are not held",
           "[storage][psitri]")
 {
