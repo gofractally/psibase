@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <psibase/KvMerkle.hpp>
+#include <psibase/blockStore.hpp>
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/SnapshotThreshold.hpp>
 #include <psibase/db.hpp>
@@ -55,7 +56,7 @@ void write_row(std::uint32_t         db,
 
 void write_db(std::uint32_t chain, DbId db, auto& stream, KvMerkle& merkle)
 {
-   KvMerkle::Item item{{}, {}};
+   KvMerkle::Item item{std::span<const char>{}, {}};
    while (true)
    {
       auto          key        = item.key();
@@ -81,6 +82,28 @@ void write_rows(std::uint32_t chain, DbId db, std::span<const char> prefix, auto
          return;
       item.fromResult(value_size);
       write_row(static_cast<std::uint32_t>(db), item.key(), item.value(), stream);
+      item.nextKey();
+   }
+}
+
+// A row of the block log as a snapshot file carries it: the PSSZ of the
+// block, not the form it is stored in
+// (doc/consensus/block-sections.md, S7). The stored form is each node's
+// own, and a file one node writes is read, and compared byte for byte,
+// by another.
+void write_block_log(std::uint32_t chain, auto& stream)
+{
+   KvMerkle::Item item{std::span<const char>{}, {}};
+   while (true)
+   {
+      auto          key = item.key();
+      std::uint32_t value_size =
+          raw::kvGreaterEqual(chain, DbId::blockLog, key.data(), key.size(), 0);
+      if (value_size == 0xffffffffu)
+         return;
+      item.fromResult(value_size);
+      write_row(static_cast<std::uint32_t>(DbId::blockLog), item.key(),
+                psio::to_pssz(psibase::fromStored(item.value())), stream);
       item.nextKey();
    }
 }
@@ -115,9 +138,10 @@ void write_consensus_change_blocks(std::uint32_t             chain,
          psibase::abortMessage("Block " + std::to_string(num) + " is not in the block log");
       block.resize(size);
       raw::getResult(block.data(), size, 0);
-      auto block_view = psio::pssz_view<psibase::Block>(block);
-      auto header     = block_view.header().unpack();
-      lastId          = psibase::BlockInfo{header}.blockId;
+      // A row of the block log, in the stored form. Only the header is
+      // read: nothing is inflated.
+      auto header = psibase::storedHeader(block);
+      lastId      = psibase::BlockInfo{header}.blockId;
       // Drop transactions. We don't need them
       {
          block = psio::to_pssz(psibase::Block{header});
@@ -372,7 +396,7 @@ int main(int argc, const char* const* argv)
    }
    if (blocks)
    {
-      write_rows(handle, DbId::blockLog, {}, out);
+      write_block_log(handle, out);
    }
 
    write_block_signatures(handle, need_signatures, out);

@@ -3,6 +3,7 @@
 #include_next <psibase/db.hpp>
 
 #include <psibase/blob.hpp>
+#include <psibase/blockStore.hpp>
 #include <psibase/storage.hpp>
 #include <psio/key.hpp>
 #include <psio/shapes.hpp>
@@ -341,6 +342,29 @@ namespace psibase
          if (!s)
             return std::nullopt;
          return psio::from_pssz<V>(psio::trusted{std::span<const char>{*s}});
+      }
+
+      // The block log holds blocks in their stored form
+      // (doc/consensus/block-sections.md, section 11), not their PSSZ.
+      void putBlock(const Block& block)
+      {
+         kvPutRaw(DbId::blockLog, psio::encode(psio::key{}, block.header.blockNum),
+                  toStored(block));
+      }
+      std::optional<Block> getBlock(BlockNum num)
+      {
+         auto s = kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+         if (!s)
+            return std::nullopt;
+         return fromStored(*s);
+      }
+      /// The header of a block of the log. Nothing is inflated.
+      std::optional<BlockHeader> getBlockHeader(BlockNum num)
+      {
+         auto s = kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+         if (!s)
+            return std::nullopt;
+         return storedHeader(*s);
       }
 
       template <typename V, typename K>

@@ -1253,6 +1253,15 @@ TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
       put(db, DbId::writeOnly, "event");
       put(db, DbId::blockLog, "log");
       put(db, DbId::blockProof, "proof");
+      // a block goes to the log in its stored form
+      // (doc/consensus/block-sections.md, section 11)
+      Block logged{};
+      logged.header.blockNum = 7;
+      logged.header.previous = first;
+      logged.transactions.emplace_back(Transaction{});
+      logged.subjectiveData.push_back({std::vector<char>(200, 'x')});
+      logged.proofs.emplace().push_back({{'p'}});
+      db.putBlock(logged);
       REQUIRE(!db.getPrevAuthServices());
       auto base = db.getBaseAuthServices();
       REQUIRE(base);
@@ -1281,6 +1290,22 @@ TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
       CHECK(value(again, DbId::writeOnly) == "event");
       CHECK(value(again, DbId::blockLog) == "log");
       CHECK(value(again, DbId::blockProof) == "proof");
+      {
+         auto row = again.kvGetRaw(DbId::blockLog, psio::to_key(BlockNum{7}));
+         REQUIRE(row);
+         CHECK((*row)[0] == 1);
+         auto parts = storedParts(*row);
+         CHECK(parts[1].kind == storedPartDeflate);
+         CHECK(parts[2].kind == storedPartPlain);
+         auto block = again.getBlock(7);
+         REQUIRE(block);
+         CHECK(psio::to_pssz(*block) == psio::to_pssz(logged));
+         auto header = again.getBlockHeader(7);
+         REQUIRE(header);
+         CHECK(header->previous == first);
+         CHECK(!again.getBlock(8));
+         CHECK(!again.getBlockHeader(8));
+      }
       CHECK(value(again, DbId::prevAuthServices, std::string_view{proofConfig.data(), proofConfig.size()}) !=
             "<missing>");
       // a scan of one database stops at the database's end

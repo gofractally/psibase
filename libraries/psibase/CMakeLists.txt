@@ -12,6 +12,7 @@ function(add suffix)
         common/src/api.cpp
         common/src/base64.cpp
         common/src/block.cpp
+        common/src/blockStore.cpp
         common/src/crypto.cpp
         common/src/db.cpp
         common/src/KvMerkle.cpp
