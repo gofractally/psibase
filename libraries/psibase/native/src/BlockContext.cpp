@@ -1008,8 +1008,7 @@ namespace psibase
 
       db.kvPut(StatusRow::db, status->key(), *status);
 
-      // TODO: avoid repacking
-      db.kvPut(DbId::blockLog, current.header.blockNum, current);
+      db.putBlock(current);
       db.kvPut(DbId::blockProof, current.header.blockNum,
                prover.prove(BlockSignatureInfo(*status->head), claim));
 
