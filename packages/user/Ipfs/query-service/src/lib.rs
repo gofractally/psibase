@@ -67,13 +67,18 @@ pub struct Resolved {
     pub kind: String,
     /// The content id, in text: a file's handle, or a folder's id.
     pub handle: String,
-    /// A file's bytes; a folder's: the bytes of everything under it, as
-    /// the IPFS tools count them (its blocks, itself included).
+    /// A file's STORED bytes (of a compressed file: the compressed
+    /// bytes); a folder's: the bytes of everything under it, as the IPFS
+    /// tools count them (its blocks, itself included).
     pub size: u64,
     /// A file's content type, from the end of its name; empty for a folder.
     pub content_type: String,
     /// A file that is one chunk: its bytes are one row.
     pub single_chunk: bool,
+    /// What a file's stored bytes are: empty, as they are; `br`, the
+    /// Brotli stream of the file (`handle` and `size` are of the stored
+    /// bytes either way).
+    pub encoding: String,
     /// The id of the folder the path was resolved under (`folder`: an
     /// account's `site`, say): which version of that folder this answer
     /// is of. It is the hash of everything in it.
@@ -108,6 +113,34 @@ pub fn too_many_rows_reply(cid: &ipfs::core::Cid, chunks: u64) -> psibase::HttpR
     psibase::HttpReply { status: 500, contentType: "application/json".into(), body: value.to_string().into_bytes().into(), headers: Vec::new() }
 }
 
+/// The headers that say a reply's body is the Brotli stream of the file
+/// (it was stored so): `Content-Encoding`, and `Vary`, since another
+/// request for the same address may be refused (`not_acceptable`).
+pub fn encoded(headers: &mut Vec<psibase::HttpHeader>, encoding: u8) {
+    if encoding == ipfs::core::BR {
+        headers.push(psibase::HttpHeader::new("Content-Encoding", "br"));
+        headers.push(psibase::HttpHeader::new("Vary", "Accept-Encoding"));
+    }
+}
+
+/// For a file stored compressed and a request that does not take Brotli:
+/// the refusal, in a sentence. The stored bytes are sent only as what
+/// they are; nothing here or in the node decompresses.
+pub fn not_acceptable(request: &psibase::HttpRequest, cid: &ipfs::core::Cid, encoding: u8) -> Option<psibase::HttpReply> {
+    if encoding != ipfs::core::BR || ipfs::core::compress::accepts_br(&request.get_header("accept-encoding").unwrap_or_default()) {
+        return None;
+    }
+    let text = format!(
+        "This file is stored compressed (Brotli) and is sent only that way. Ask for it with the header \"Accept-Encoding: br\"; or fetch its stored bytes at /ipfs/{cid} on the Files app's address and decompress them yourself.\n"
+    );
+    Some(psibase::HttpReply {
+        status: 406,
+        contentType: "text/plain; charset=utf-8".into(),
+        body: text.into_bytes().into(),
+        headers: vec![psibase::HttpHeader::new("Vary", "Accept-Encoding"), psibase::HttpHeader::new("Cache-Control", "no-store"), psibase::HttpHeader::new("X-Content-Type-Options", "nosniff")],
+    })
+}
+
 pub mod read {
     use super::*;
     use ipfs::core::{self, Cid, Entry};
@@ -138,6 +171,7 @@ pub mod read {
             size: file_size(entry),
             content_type: if file { core::content_type_of(&entry.name).to_string() } else { String::new() },
             single_chunk: file && entry.cid.is_raw(),
+            encoding: core::encoding_name(entry.encoding).to_string(),
             version: String::new(),
             root: String::new(),
         }
@@ -146,7 +180,7 @@ pub mod read {
     /// A stored folder as an entry that names it would have it.
     fn folder_entry(hash: &[u8; 32]) -> Option<Entry> {
         let row = FolderTable::with_service(IPFS).get_index_pk().get(hash)?;
-        Some(Entry { name: String::new(), cid: Cid::node(*hash), tsize: row.tsize, kind: FOLDER })
+        Some(Entry { name: String::new(), cid: Cid::node(*hash), tsize: row.tsize, kind: FOLDER, encoding: core::PLAIN })
     }
 
     /// What `names` name under the stored folder `top`: one read for each
@@ -228,13 +262,13 @@ pub mod read {
     pub fn stat(cid: &Cid) -> Option<(Entry, u64)> {
         if cid.is_raw() {
             let chunk = ChunkTable::with_service(IPFS).get_index_pk().get(&cid.digest).filter(|c| c.refs > 0)?;
-            return Some((Entry { name: String::new(), cid: *cid, tsize: chunk.size as u64, kind: FILE }, chunk.size as u64));
+            return Some((Entry { name: String::new(), cid: *cid, tsize: chunk.size as u64, kind: FILE, encoding: core::PLAIN }, chunk.size as u64));
         }
         if let Some(node) = NodeTable::with_service(IPFS).get_index_pk().get(&cid.digest) {
-            return (node.refs > 0 && !node.releasing).then(|| (Entry { name: String::new(), cid: *cid, tsize: node.tsize, kind: FILE }, node.size));
+            return (node.refs > 0 && !node.releasing).then(|| (Entry { name: String::new(), cid: *cid, tsize: node.tsize, kind: FILE, encoding: core::PLAIN }, node.size));
         }
         let folder = FolderTable::with_service(IPFS).get_index_pk().get(&cid.digest).filter(|f| f.refs > 0 && !f.releasing)?;
-        Some((Entry { name: String::new(), cid: *cid, tsize: folder.tsize, kind: FOLDER }, 0))
+        Some((Entry { name: String::new(), cid: *cid, tsize: folder.tsize, kind: FOLDER, encoding: core::PLAIN }, 0))
     }
 
     /// The file's size, how many pages of chunks it has, and one page:
@@ -455,12 +489,15 @@ mod service {
         name: String,
         /// "file" or "folder"
         kind: String,
-        /// A file's bytes; a folder's: the bytes of everything under it.
+        /// A file's stored bytes; a folder's: the bytes of everything under it.
         size: u64,
         /// A file's type, from the end of its name; empty for a folder.
         content_type: String,
         /// The content id: a file's handle, or a folder's id.
         handle: String,
+        /// Empty, or `br`: the stored bytes are the Brotli stream of the
+        /// file, and `size` and `handle` are of those.
+        encoding: String,
     }
 
     #[derive(SimpleObject)]
@@ -540,6 +577,7 @@ mod service {
             size: read::file_size(e),
             content_type: if file { ipfs::core::content_type_of(&e.name).to_string() } else { String::new() },
             handle: e.cid.to_string(),
+            encoding: ipfs::core::encoding_name(e.encoding).to_string(),
         }
     }
 
@@ -682,7 +720,17 @@ mod service {
     /// chunks, for the node to send in order, if it is more (`rows_reply`).
     /// The type and the headers are the same either way.
     /// `named`: a folder names it (it was reached by a path), so it must be there.
-    fn file_reply(cid: &Cid, name: &str, named: bool, immutable: bool) -> HttpReply {
+    ///
+    /// `encoding`: what the folder that names it says its stored bytes are
+    /// (`core::BR`: the Brotli stream of the file). They are sent as they
+    /// are stored, with `Content-Encoding: br`, to a request that takes
+    /// Brotli; one that does not is told so (406): nothing is decompressed
+    /// here or by the node. A file asked by its id alone has no encoding:
+    /// the id names the stored bytes, and those are what is sent.
+    fn file_reply(request: &HttpRequest, cid: &Cid, name: &str, named: bool, immutable: bool, encoding: u8) -> HttpReply {
+        if let Some(refused) = super::not_acceptable(request, cid, encoding) {
+            return refused;
+        }
         let rows = if cid.is_raw() {
             None
         } else {
@@ -699,12 +747,13 @@ mod service {
         // they are; anything else as a download. Never as a page, a
         // script or a stylesheet, and sandboxed whatever it is.
         let shown = ipfs::core::shown_as(name);
-        let headers = vec![
+        let mut headers = vec![
             HttpHeader::new("ETag", &format!("\"{cid}\"")),
             HttpHeader::new("Cache-Control", if immutable { "public, max-age=31536000, immutable" } else { "no-cache" }),
             HttpHeader::new("Content-Security-Policy", "sandbox; default-src 'none'"),
             HttpHeader::new("X-Content-Type-Options", "nosniff"),
         ];
+        super::encoded(&mut headers, encoding);
         if let Some(rows) = rows {
             return rows_reply(shown.content_type, headers, &rows);
         }
@@ -829,14 +878,14 @@ mod service {
                 let Ok(names) = ipfs::core::split_path(inner) else { return Some(not_found()) };
                 let Some((found, _)) = read::walk(top, &names, 0) else { return Some(not_found()) };
                 if found.kind == ipfs::FILE {
-                    return Some(file_reply(&found.cid, names.last().copied().unwrap_or(""), true, true));
+                    return Some(file_reply(request, &found.cid, names.last().copied().unwrap_or(""), true, true, found.encoding));
                 }
                 return Some(listing(&found.cid, query));
             }
             if !inner.is_empty() {
                 return Some(not_found());
             }
-            return Some(file_reply(&cid, "", false, true));
+            return Some(file_reply(request, &cid, "", false, true, ipfs::core::PLAIN));
         }
         if let Some(rest) = path.strip_prefix("/@") {
             let rest = unescape(rest)?;
@@ -851,7 +900,8 @@ mod service {
             let Some(found) = read::resolve(account, "", path) else { return nothing() };
             let cid = Cid::parse(&found.handle)?;
             if found.kind == "file" {
-                return Some(file_reply(&cid, path.rsplit('/').next().unwrap_or(""), true, false));
+                let encoding = if found.encoding == "br" { ipfs::core::BR } else { ipfs::core::PLAIN };
+                return Some(file_reply(request, &cid, path.rsplit('/').next().unwrap_or(""), true, false, encoding));
             }
             if wants_page {
                 return None;
@@ -869,7 +919,7 @@ mod service {
             serde_json::json!({
                 "id": page.id,
                 "count": page.count,
-                "entries": page.entries.iter().map(|e| serde_json::json!({ "name": e.name, "kind": e.kind, "size": e.size, "type": e.content_type, "handle": e.handle })).collect::<Vec<_>>(),
+                "entries": page.entries.iter().map(|e| serde_json::json!({ "name": e.name, "kind": e.kind, "size": e.size, "type": e.content_type, "handle": e.handle, "encoding": e.encoding })).collect::<Vec<_>>(),
                 "hasNextPage": page.has_next_page,
                 "endCursor": page.end_cursor,
             }),

@@ -123,7 +123,8 @@ fn root_domain(request: &HttpRequest) -> String {
 /// most `MAX_CSP` bytes of printable text on one line (it becomes a
 /// header's value).
 fn own_policy(site: &Folder) -> Option<String> {
-    let entry = site.file(CSP_FILE).filter(|entry| entry.cid.is_raw() && entry.tsize <= MAX_CSP)?;
+    // (Stored as it is: a policy that was stored compressed is not one. The uploaders never compress it.)
+    let entry = site.file(CSP_FILE).filter(|entry| entry.cid.is_raw() && entry.tsize <= MAX_CSP && entry.encoding == core::PLAIN)?;
     let bytes = read::chunk_bytes(&entry.cid.digest).unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
     let text = String::from_utf8(bytes).ok()?;
     let text = text.trim();
@@ -255,8 +256,16 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         HttpHeader::new("Access-Control-Expose-Headers", &format!("ETag, {VERSION_HEADER}")),
     ];
     common(&mut headers);
+    // A file stored compressed is sent as it is stored, and says so; a
+    // request that does not take Brotli is told so (406), with the site's
+    // version as on every reply of the site.
+    crate::encoded(&mut headers, entry.encoding);
     if names_tag(request, &entry.cid.to_string()) {
         return Some(HttpReply { status: 304, contentType: String::new(), body: Vec::new().into(), headers });
+    }
+    if let Some(mut refused) = crate::not_acceptable(request, &entry.cid, entry.encoding) {
+        refused.headers.push(HttpHeader::new(VERSION_HEADER, &version));
+        return Some(refused);
     }
     if !entry.cid.is_raw() {
         // More than one chunk: the reply names the rows of its chunks, in

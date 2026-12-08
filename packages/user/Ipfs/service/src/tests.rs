@@ -92,7 +92,8 @@ fn put_tree(chain: &Chain, who: AccountNumber, files: &[(&str, &[u8])]) -> Cid {
 
 fn put_specs(chain: &Chain, who: AccountNumber, folders: &[core::FolderSpec]) -> Cid {
     for folder in folders {
-        let entries = folder.entries.iter().map(|e| EntryIn { name: e.name.clone(), id: e.cid.to_string() }).collect();
+        // (By the name of the IPFS form: a compressed file's ends in `.br`.)
+        let entries = folder.entries.iter().map(|e| EntryIn { name: e.link_name().into_owned(), id: e.cid.to_string() }).collect();
         let id = Wrapper::push_from(chain, who).putFolder(entries).get().unwrap();
         assert_eq!(id, folder.cid.to_string(), "the store's id for a folder is the one computed where the tree was built");
     }
@@ -120,7 +121,7 @@ fn root_of(chain: &Chain, who: AccountNumber) -> Option<Cid> {
 }
 
 fn entry_at(chain: &Chain, who: AccountNumber, path: &str) -> Option<Entry> {
-    let mut at = Entry { name: String::new(), cid: root_of(chain, who)?, tsize: 0, kind: FOLDER };
+    let mut at = Entry { name: String::new(), cid: root_of(chain, who)?, tsize: 0, kind: FOLDER, encoding: core::PLAIN };
     for name in core::split_path(path).unwrap() {
         if at.kind != FOLDER {
             return None;
@@ -153,9 +154,16 @@ fn header(reply: &HttpReply, name: &str) -> String {
 /// service by the database and whole key the record gives, is that part of
 /// the file, raw, under the key FORMAT.md spells out. The record.
 fn rows_of(chain: &Chain, reply: &HttpReply, bytes: &[u8], what: &str) -> HttpRows {
+    rows_as(chain, reply, bytes, what, "")
+}
+
+/// As `rows_of`, for a file whose STORED bytes are `bytes` and are said to
+/// be `encoding` (`br`: the reply says so, and the rows are the stored
+/// bytes as they are: the node sends them in order, which is the stream).
+fn rows_as(chain: &Chain, reply: &HttpReply, bytes: &[u8], what: &str, encoding: &str) -> HttpRows {
     assert_eq!(reply.status, 200, "{what}: {}", body(reply));
     assert_eq!(reply.headers.iter().filter(|h| h.matches("X-Psibase-Send-Rows")).count(), 1, "{what}: the header that says the body is a record of rows, once");
-    assert_eq!((header(reply, SEND_ROWS_HEADER).as_str(), header(reply, "Content-Encoding").as_str(), header(reply, "Content-Length").as_str()), ("1", "", ""), "{what}");
+    assert_eq!((header(reply, SEND_ROWS_HEADER).as_str(), header(reply, "Content-Encoding").as_str(), header(reply, "Content-Length").as_str()), ("1", encoding, ""), "{what}");
     let record: HttpRows = psio::from_pssz(&reply.body).unwrap_or_else(|_| panic!("{what}: the body is not the record"));
     assert_eq!((record.size, record.rowSize), (bytes.len() as u64, CHUNK as u64), "{what}");
     assert!(record.size > 0 && record.rows.len() <= 65_536 && record.rows.len() == bytes.len().div_ceil(CHUNK), "{what}: {} rows for {} bytes", record.rows.len(), bytes.len());
@@ -425,7 +433,7 @@ fn only_what_hashes_to_its_name_is_stored_and_a_folder_names_only_what_is_stored
     assert!(a.putFolder(vec![named("a", &x), named("a", &x)]).trace.error_text().unwrap().contains("once"));
     assert!(a.putFolder(vec![named("a/b", &x)]).trace.error_text().unwrap().contains("no /"));
     assert!(a.putFolder(vec![named("..", &x)]).trace.error_text().unwrap().contains(". or .."));
-    let inner = core::folder_id(&[Entry { name: "t".into(), cid: x, tsize: 4, kind: FILE }]).0;
+    let inner = core::folder_id(&[Entry { name: "t".into(), cid: x, tsize: 4, kind: FILE, encoding: core::PLAIN }]).0;
     assert!(a.putFolder(vec![named("inner", &inner)]).trace.error_text().unwrap().contains("only what is stored"));
     assert!(refused(a.setPath("/".into(), inner.to_string())).contains("not stored"));
     // Stored, the same folder is the id that was computed for it; put
@@ -436,7 +444,7 @@ fn only_what_hashes_to_its_name_is_stored_and_a_folder_names_only_what_is_stored
     assert_eq!(folder(&chain, &outer).unwrap().refs, 1, "put twice by one account: held once");
     assert_eq!(folder(&chain, &inner).unwrap().refs, 1, "the hold on it passed to the folder that names it");
     // The size a link to a folder says is the size the IPFS tools say: its own block and everything under it.
-    let inner_block = core::folder_node(&[Entry { name: "t".into(), cid: x, tsize: 4, kind: FILE }]).len() as u64;
+    let inner_block = core::folder_node(&[Entry { name: "t".into(), cid: x, tsize: 4, kind: FILE, encoding: core::PLAIN }]).len() as u64;
     assert_eq!(folder(&chain, &inner).unwrap().tsize, inner_block + 4);
     // An account's files are a folder, not a file.
     assert!(refused(a.setPath("/".into(), x.to_string())).contains("are a folder"));
@@ -1176,5 +1184,6 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
 }
 
 /// An account's website served from a folder of its files (SITES.md).
+mod compressed;
 mod install;
 mod site;

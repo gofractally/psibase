@@ -9,9 +9,14 @@
 //!   construction, and only the one shape the IPFS tools produce is made.
 //! - A FOLDER is the IPFS (UnixFS) directory over its entries: its id is
 //!   the content id the IPFS tools give that directory. It is stored as
-//!   PSSZ (a map from name to id, size and kind) under that id, never
-//!   changed, and shared by everything that names it: a copy of a folder
-//!   is its id written once more.
+//!   PSSZ (a map from name to id, size, kind and encoding) under that id,
+//!   never changed, and shared by everything that names it: a copy of a
+//!   folder is its id written once more.
+//! - A FILE MAY BE STORED COMPRESSED (gofractally/psibase#2430): its
+//!   uploader compressed the whole file with Brotli before chunking, and
+//!   its id is the id of the stored bytes. Its entry says so (`encoding`),
+//!   and in the IPFS form of the folder its link is named `<name>.br`, so
+//!   the folder's id covers it. This service never decompresses.
 //! - AN ACCOUNT'S FILES are one small row: the id of its top folder. Every
 //!   change makes the changed folder and each folder above it anew and
 //!   sets that row, in one action.
@@ -220,7 +225,10 @@ pub struct ChunkIn {
 
 /// An entry of a folder as it is put: a name, and the content id (in
 /// text) of the stored file or folder it names. Its size and whether it
-/// is a file or a folder are the store's to say.
+/// is a file or a folder are the store's to say. A file whose stored
+/// bytes are the Brotli stream of the file is named with `.br` after its
+/// name (`app.js.br`): it is then the entry `app.js`, served by that name
+/// with `Content-Encoding: br`.
 #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct EntryIn {
     pub name: String,
@@ -290,6 +298,13 @@ pub mod service {
     /// action: a reader sees the files as they were or as they are, never
     /// a mix. The path `/` sets the sender's whole files to the folder
     /// `id`. The folder above `path` must be there.
+    ///
+    /// A FILE STORED COMPRESSED: the uploader compressed the whole file
+    /// with Brotli before chunking it, `id` is the id of those stored
+    /// bytes, and `path` ends in `.br` (`/site/app.js.br`). The file is
+    /// then at `/site/app.js`, in place of what was there, and whoever
+    /// asks for it by that name is sent the stored bytes with
+    /// `Content-Encoding: br`. Nothing is decompressed here.
     #[action]
     fn setPath(path: String, id: String) {
         store::set_path(get_sender(), &path, &id);

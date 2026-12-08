@@ -13,10 +13,13 @@ Who decided what. The owner's: a folder is the IPFS folder, stored as
 PSSZ, keyed by its IPFS content id; counts live in rows of their own,
 apart from content; chunks of 1,048,576 bytes; what is named is stored
 whole; `ipfs+1` is the query service; one `move`. Everything else below
-about folders (the stored record and that it has no other field, the
-bound, the actions and how counts follow an edit, the content type read
-from the name) is the builder's choice where the owner has not spoken,
-and is marked "(builder's choice)" where it is first said.
+about folders (the stored record, the bound, the actions and how counts
+follow an edit, the content type read from the name) is the builder's
+choice where the owner has not spoken, and is marked "(builder's choice)"
+where it is first said. Compressed storage ("Compressed files", below) is
+the owner's: the uploader compresses, the download decompresses, no id is
+taken on trust and nothing is decompressed on chain; how the entry records
+it is the builder's choice.
 
 ## A file's handle
 
@@ -178,6 +181,10 @@ their names' bytes (ascending, a name before any longer name it begins):
                                 18 <Tsize> }
     then:            0a 02 08 01                      (UnixFS, type Directory)
 
+The name of a link is the entry's name; for a file whose stored bytes are
+compressed it is the entry's name with `.br` after it (`app.js.br`), and
+the links are in the order of THOSE names ("Compressed files", below).
+
 `Tsize` is the bytes of every block under the child, itself included: a
 chunk's length; a file node's `Tsize` (as above); a folder's own dag-pb
 bytes plus the `Tsize` of each of its entries. Numbers are varints. The
@@ -190,11 +197,13 @@ folder's id is CID version 1, dag-pb (0x70), sha2-256 of these bytes
 The row under the id's 32-byte digest, in `(ipfs, 102)`, is the PSSZ of
 
     BoundedMap< BoundedRawString<255>,           the name's bytes
-                { id: [u8; 36], size: u64, kind: u8 },   45 bytes, fixed
+                { id: [u8; 36], size: u64, kind: u8, encoding: u8 },   46 bytes, fixed
                 7084 >
 
 and nothing else: `id` is the child's CID, `size` its `Tsize`, `kind` 0
-for a file and 1 for a folder.
+for a file and 1 for a folder, `encoding` 0 for stored bytes that are the
+file and 1 for stored bytes that are the Brotli stream of the file (`id`
+and `size` are of the STORED bytes either way).
 
 - **The two orders are one.** psio keeps a map in the order of the KEY
   encoding of its keys; for a raw string that is its bytes with each
@@ -215,17 +224,156 @@ for a file and 1 for a folder.
   It is not a property a holder chooses: it is which of the store's
   tables the child is in, written by the service, and so true for
   everyone who holds the folder. It saves a read per entry in a listing.
+- **`encoding` IS in the IPFS form, as the end of the link's name.** A
+  folder is shared by everyone who holds its id, so nothing may be stored
+  in it that the id does not cover: a field beside the hashed form would
+  be one account's word about another account's file (whoever stored the
+  folder first would decide whether everyone's `app.js` is read as
+  Brotli). So the stored entry `app.js` with `encoding` 1 is the link
+  `app.js.br` of the hashed form, and the two forms still give each other
+  back exactly. See "Compressed files".
 - **No other field, and no room for one** (builder's choice). The id
   covers only what the IPFS form holds; a field beyond it would be shared
   by every holder of that id without being part of what the id names, so
   one account's content type would be another's. The entry is declared
   `definition_will_not_change`: no reserved space.
-- **What that drops from the first version**: the per-entry content type
-  and content encoding. See "What a file is served as".
+- **What that drops from the first version**: the per-entry content
+  type. See "What a file is served as".
+
+### Compressed files
+
+(gofractally/psibase#2430.) THE UPLOADER COMPRESSES, AND THE DOWNLOAD
+DECOMPRESSES. The chain does neither.
+
+- **What is stored.** The uploader compresses the WHOLE file with Brotli
+  and then stores the compressed bytes as any file is stored: cut into
+  chunks of 1,048,576 bytes, each chunk hashed and checked by the chain
+  as it arrives, a tree over them. The file's id is the id of the STORED
+  (compressed) bytes: no id is taken on trust, and what is billed is what
+  is stored. Nothing on chain decompresses anything.
+- **How the entry says so: ONE RULE.** A name that ends in `.br` is the
+  Brotli form of the name before it.
+  - Wherever a name is GIVEN to the store (`setPath`, `putFolder`, a
+    package's archive) the compressed file is given as `app.js.br`.
+  - The store keeps it as the entry `app.js` with `encoding` 1, so a path
+    is found by one search of one row, under the name it is asked for by,
+    and a later file put at `app.js` (compressed or not) replaces it.
+  - In the hashed form its link is named `app.js.br`. The links are
+    sorted by those names (`a.js.br` comes after `a.js.a`; the stored map
+    is in the order of the entries' own names), and the folder's bound
+    counts those names.
+  - So that every folder has exactly one stored form and one hashed
+    form: an entry that is NOT compressed, and any folder, cannot have a
+    name ending in `.br` (`a name that ends in .br is the compressed
+    (Brotli) form of the name before it`); a compressed file's name is at
+    most 252 bytes; a folder is never compressed. A compressed file may
+    be named `x.br` (its link is `x.br.br`). A file that is itself a
+    `.br` file is given as what it is, `data.br`, and is the entry `data`,
+    compressed: asked for as `data` it is sent as Brotli.
+- **What that does to a folder's id.** It is the content id the IPFS
+  tools give the directory in which the compressed file is a file named
+  `app.js.br` holding the compressed bytes: which is what that directory
+  is to any tool that knows nothing of this store (fetched through an
+  IPFS gateway, `app.js.br` is a file `brotli -d` reads). The agreement
+  with the tools "for the same names and ids" holds with those names; a
+  folder without a compressed file is hashed exactly as before. Not
+  verified against kubo anew: the vectors already hold that a directory
+  of any names is hashed as the tools hash it (`vectors/folders.json`),
+  and `core`'s test holds the bytes of a folder with a compressed entry
+  equal to the bytes of the plain directory with `.br` after that name.
+- **Nothing is checked, and nothing needs to be.** Whether the stored
+  bytes really are a Brotli stream is not looked at. A file that is not
+  what its name says is its owner's broken file, as a `.png` that is no
+  picture is; since the name is under the folder's id, nobody can say it
+  of somebody else's file.
+- **The real size is not stored.** The store knows the stored size. A
+  size beside it would be a number the id does not cover (the IPFS form
+  has no place for it), so a listing shows the stored size and says that
+  it is the stored size.
+- **Served by name** (`ipfs.<network>/@account/path`, `/ipfs/<folder
+  id>/path`, an account's website): the stored bytes as they are, with
+  `Content-Encoding: br`, `Vary: Accept-Encoding`, and the content type
+  the NAME says (`app.js`: a script). One chunk: an ordinary reply. More:
+  the rows of the chunks, which the node sends in order ("A file of more
+  than one chunk, as a reply"); chunks of a Brotli stream sent in order
+  are the stream. `ETag` is the id of the stored bytes. A request whose
+  `Accept-Encoding` does not take `br` (or `*`) is answered `406` with a
+  sentence saying so and where the stored bytes are: neither the service
+  nor the node decompresses. (Browsers ask for `br` over https and, most
+  of them, NOT over plain http: a network reached over plain http cannot
+  show pages that are stored compressed.) A byte range of such a file is
+  a range of the stored bytes.
+- **Fetched by id** (`/ipfs/<file id>`, a chunk by `?chunks=`): the stored
+  bytes as they are, with no `Content-Encoding`: that is what the id
+  names. Anyone can check them against the id, and decompress them.
+- **What is compressed, and by whom** (`core::compress`, the one copy of
+  the rule). NOT compressed: a name ending in png, jpg, jpeg, gif, webp,
+  avif, mp3, mp4, m4v, webm, mov, ogg, opus, m4a, flac, zip, gz, br, zst,
+  woff, woff2 or pdf (compressed already; and stored as they are, a byte
+  range of the file is a byte range of what is stored, so media seeking
+  works); a site's settings `_spa` and `_csp` (the query service reads
+  them, and it does not decompress); and any file that Brotli makes less
+  than 5% smaller. Zstandard is not used (older Safari on iOS lacks it,
+  and Brotli was 4 to 7% smaller on the wallet's files).
+  - A PACKAGE's site (`site-store = "files"`) is compressed where the
+    package is BUILT (`cargo psibase package`), at quality 11, and carried
+    in the archive as `site/<account>/<path>.br`. An install stores those
+    bytes as they are, so the ids of a package's site are the same
+    wherever and however often it is installed, and an identical second
+    install uploads nothing.
+  - The FILES PAGE and `clpsi ipfs upload`/`publish` compress in the
+    client plugin, in the pass that hashes the file, at quality 9 (see
+    the measurements below), and only a file kept "for pages and apps"
+    (the replicated tier): a file kept where contracts read it is stored
+    as it is, since nothing on chain decompresses. The plugin holds the
+    compressed bytes until they are stored (they exist nowhere else), so
+    a file of more than 64 MiB, or one that would take what it holds past
+    256 MiB, is stored as it is. The cost shown before an upload is of
+    the compressed chunks.
+  - The same bytes at the same quality give the same compressed bytes
+    from the same build of the compressor (`core`'s test, also when the
+    file is given in pieces of any size), so the same file uploaded twice
+    is one set of chunks. Another quality gives other bytes and another
+    id (a file a person uploaded and the same file in a package are
+    stored twice), and so may another build at quality 11 (below).
+- **Measured** (an Apple-silicon Mac under load; Chromium 159; the
+  compressor built as the plugin is built, `opt-level = "s"` with LTO;
+  5 MiB of the wallet's own site files, wasm and script):
+
+  | quality | stored bytes | of the file | time inside wasm, in the browser |
+  |---|---|---|---|
+  | 5 | 983,330 | 18.8% | 0.1 s |
+  | 7 | 956,812 | 18.2% | 0.2 s |
+  | 9 | 945,264 | 18.0% | 0.3 s |
+  | 10 | 861,011 | 16.4% | 4.4 s |
+  | 11 | 834,714 | 15.9% | 6.5 s |
+
+  Quality 11 is 1.3 s for each MiB there (and as long natively on the
+  same machine: 6.7 s), in which the plugin answers nothing: an upload a
+  person waits for is compressed at 9 (`compress::INTERACTIVE`), which
+  stores 13% more than 11 would. A package is compressed once, where it
+  is built, at 11. Quality 9 gave THE SAME BYTES in wasm and natively;
+  quality 11 did NOT (834,714 bytes in wasm, 833,980 natively: its cost
+  model is in floating point). So the bytes of a package's site are made
+  once and carried, never made again by each installer.
+  The wallet's site: 5,307,099 bytes of files, 1,001,658 stored (18.9%,
+  13 chunks). The exchange's: 2,444,348, stored 436,571 (17.9%, 9 chunks).
+  What the compressor costs the Files app: its client plugin went from
+  910,068 bytes to 2,196,824 (as it is sent, Brotli: from 182,626 to
+  534,510). The service and the query service did not grow: they
+  decompress nothing and compress nothing.
+- **Readers that are not browsers** ask for Brotli and decode: `clpsi`
+  for an app's `/client-plugin.wasm` and `/cli.view.wasm` (and it keeps
+  and compares what it runs by the hash of the DECODED file, which is
+  what a browser's `fetch` hands the web terminal: both hosts run, and
+  compare, the same bytes); the client plugin for a download (`clpsi ipfs
+  download`, the Files page's Download), which fetches the stored chunks
+  by their ids, checks each, and hands out the file itself.
 
 ### Checked when it is written
 
-`putFolder(entries)` takes names and child ids, and nothing else. The
+`putFolder(entries)` takes names and child ids, and nothing else (a
+compressed file's name ends in `.br`). The
 service looks each child up in its own rows (so it is stored, whole, and
 not being released; its `Tsize` and kind are the store's word, not the
 sender's), sorts, refuses a name twice and a folder over the bound,
@@ -297,20 +445,14 @@ Every one of them keeps `Content-Security-Policy: sandbox; default-src
 'none'` and `X-Content-Type-Options: nosniff`. A path that names nothing
 is `404` to a request and, to a page load, the Files page, which says so.
 
-What was lost with the per-entry fields of the first version:
+What was lost with the per-entry content type of the first version:
 
 - **A type its name does not say.** A file without an extension, or with
   one the table lacks, is served as bytes. The cure is the name, or the
   table.
-- **Pre-compressed files.** The first version stored a content encoding
-  with each entry and sent it as `Content-Encoding`, so a site could be
-  uploaded compressed (as `sites` does with brotli) and pay for the
-  compressed bytes. Nothing here does that now: a file is stored as it
-  is, and served as it is. It is not hidden in the folder: a later piece
-  can serve `name.br` beside `name` by a rule of names, which the id
-  would cover.
-- Nothing outside this package used either field yet (no app serves
-  from this store), so nothing that ran is broken by their going.
+
+A file stored compressed is sent with `Content-Encoding: br` and the type
+of its name: "Compressed files", above.
 
 ### The same folder in `x-ipfs`
 
@@ -468,6 +610,11 @@ body is the PSSZ of `psibase::HttpRows`:
   while it is being sent ends that reply short.
 - A file of one chunk, and the empty file, are answered with their bytes
   as before: no header, no record.
+- A file stored compressed and asked for by name is answered the same
+  way, with `Content-Encoding: br` and `Vary: Accept-Encoding` among its
+  headers: the record names the rows of the STORED chunks, `size` is the
+  stored size, and the node sends them untouched (its length, ranges and
+  `HEAD` are of the stored bytes).
 - The record is 58 bytes for each chunk and 24 more (5 MiB + 1: 372
   bytes; 175 MiB: 10,174). The node takes at most 65,536 rows (64 GiB, a
   record of 3.6 MiB); a larger file is answered `500
@@ -493,7 +640,7 @@ each as the network's two numbers say):
 | a chunk's size, count and tier | 85 |
 | a node's links | 42 + 32 for each link |
 | a node's sizes and count | 101 |
-| a folder's entries | 42 + for each entry: its name + 53 |
+| a folder's entries | 42 + for each entry: its name + 54 |
 | a folder's size and count | 93 |
 | an uploader's hold | 94 |
 | a piece of waiting work | 65 |
@@ -518,8 +665,11 @@ each as the network's two numbers say):
   Replacing a file by another of the same size is a net of about nothing.
 - **An unpin's estimate** (`unpinEstimate`): the billed bytes of the rows
   it would release and the refund quoted for them now.
+- **A file stored compressed** is billed as what is stored: its
+  compressed chunks.
 - **Measured** (`live/live.py … billing`, psinode-rs, the default row
-  numbers and refund fee): a file of 5000 bytes at a new name, estimate
+  numbers and refund fee; before an entry had its `encoding` byte: an
+  entry is one byte more now): a file of 5000 bytes at a new name, estimate
   5499 billed bytes, charged 5499 net over its two transactions (+5682,
   then -183), at 0.65% under the estimated price; a file of 2 MiB + 77
   (3 chunks, 4 transactions), estimate 2,099,109, charged 2,099,109, the
@@ -591,7 +741,7 @@ released. Key: the 32-byte hash under `(ipfs, index)`.
 |---|---|---|
 | chunk bytes | 100, in the service database (objective) or the write-only database (replicated) | the bytes, raw |
 | node links | 101 | the children's hashes in order (PSSZ: a list of 32-byte hashes) |
-| folder entries | 102 | PSSZ: the map of name to id, size, kind |
+| folder entries | 102 | PSSZ: the map of name to id, size, kind, encoding |
 
 SMALL ROWS THAT CHANGE (tables; key and value together under 128 bytes):
 

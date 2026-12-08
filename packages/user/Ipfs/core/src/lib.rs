@@ -245,11 +245,35 @@ pub fn handle_of(bytes: &[u8]) -> Cid {
 pub const FILE: u8 = 0;
 pub const FOLDER: u8 = 1;
 
+/// How the stored bytes of a file an entry names are to be read: as they
+/// are (`PLAIN`), or as the Brotli stream of the file (`BR`).
+pub const PLAIN: u8 = 0;
+pub const BR: u8 = 1;
+/// What the name of a compressed entry ends in, in the IPFS form of its
+/// folder and wherever a name is GIVEN to the store (`setPath`,
+/// `putFolder`, a package's archive): `app.js.br` is the Brotli form of
+/// `app.js`. ONE RULE: a name that ends in `.br` is the compressed form of
+/// the name before it. So the encoding is part of what a folder's id
+/// covers, and a folder's id is the id the IPFS tools give the directory
+/// in which that file is `app.js.br`.
+pub const BR_ENDING: &str = ".br";
+
+/// The encoding as a reply's `Content-Encoding` says it; empty: none.
+pub fn encoding_name(encoding: u8) -> &'static str {
+    if encoding == BR {
+        "br"
+    } else {
+        ""
+    }
+}
+
 /// One entry of a folder: a name, the content id of the file or folder
 /// it names, and the bytes of every block under that id, itself included
 /// (dag-pb `Tsize`: for a file of one chunk, the file's size).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
+    /// The name the file is asked for by: `app.js`, whether or not its
+    /// stored bytes are compressed.
     pub name: String,
     pub cid: Cid,
     pub tsize: u64,
@@ -257,21 +281,57 @@ pub struct Entry {
     /// the child. It is a fact about the child, so it is true for
     /// everyone who holds the folder.
     pub kind: u8,
+    /// `PLAIN` or `BR`: what the stored bytes are. `cid` and `tsize` are
+    /// of the STORED bytes either way. In the IPFS form it is the end of
+    /// the link's name ([`BR_ENDING`]), so the folder's id covers it.
+    pub encoding: u8,
+}
+
+impl Entry {
+    /// The entry a link of the IPFS form is: a FILE whose link is named
+    /// `app.js.br` is the entry `app.js`, compressed.
+    pub fn of_link(link: &str, cid: Cid, tsize: u64, kind: u8) -> Entry {
+        match link.strip_suffix(BR_ENDING).filter(|_| kind == FILE) {
+            Some(name) => Entry { name: name.to_string(), cid, tsize, kind, encoding: BR },
+            None => Entry { name: link.to_string(), cid, tsize, kind, encoding: PLAIN },
+        }
+    }
+
+    /// The name of this entry's link in the IPFS form of its folder.
+    pub fn link_name(&self) -> std::borrow::Cow<'_, str> {
+        if self.encoding == BR {
+            std::borrow::Cow::Owned(format!("{}{BR_ENDING}", self.name))
+        } else {
+            std::borrow::Cow::Borrowed(&self.name)
+        }
+    }
+
+    fn link_len(&self) -> usize {
+        self.name.len() + if self.encoding == BR { BR_ENDING.len() } else { 0 }
+    }
 }
 
 /// The bytes of a UnixFS directory node over `entries` (which are in the
 /// order of their names' bytes), as kubo and the JS importer write them:
 /// each link (`Hash`, `Name`, `Tsize`), then the UnixFS data (type
 /// Directory). A folder's content id is the hash of these bytes.
+///
+/// A compressed entry's link is named with [`BR_ENDING`] after its name,
+/// and the links are in the order of THOSE names (which is the order of
+/// the entries unless one is compressed: `a.js.br` comes after `a.js.a`).
 pub fn folder_node(entries: &[Entry]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(entries.iter().map(|e| e.name.len() + 56).sum::<usize>() + 4);
-    for entry in entries {
-        let mut body = Vec::with_capacity(entry.name.len() + 52);
+    let mut links: Vec<(std::borrow::Cow<'_, str>, &Entry)> = entries.iter().map(|entry| (entry.link_name(), entry)).collect();
+    if entries.iter().any(|entry| entry.encoding != PLAIN) {
+        links.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    }
+    let mut out = Vec::with_capacity(links.iter().map(|(name, _)| name.len() + 56).sum::<usize>() + 4);
+    for (name, entry) in &links {
+        let mut body = Vec::with_capacity(name.len() + 52);
         body.extend_from_slice(&[0x0a, 36]);
         body.extend_from_slice(&entry.cid.to_bytes());
         body.push(0x12);
-        varint(&mut body, entry.name.len() as u64);
-        body.extend_from_slice(entry.name.as_bytes());
+        varint(&mut body, name.len() as u64);
+        body.extend_from_slice(name.as_bytes());
         body.push(0x18);
         varint(&mut body, entry.tsize);
         out.push(0x12);
@@ -290,9 +350,9 @@ pub fn folder_id(entries: &[Entry]) -> (Cid, u64) {
 }
 
 /// What the tools count to decide that a directory is too large to be one
-/// node: for each entry, the bytes of its name and of its child's id.
+/// node: for each entry, the bytes of its link's name and of its child's id.
 pub fn folder_weight(entries: &[Entry]) -> usize {
-    entries.iter().map(|e| e.name.len() + Cid::BYTES).sum()
+    entries.iter().map(|e| e.link_len() + Cid::BYTES).sum()
 }
 
 /// Puts entries in a folder's order: the bytes of their names, ascending.
@@ -315,11 +375,25 @@ pub fn folder_fault(entries: &[Entry]) -> Option<&'static str> {
         if entry.kind != FILE && entry.kind != FOLDER {
             return Some("an entry is a file or a folder");
         }
+        if entry.encoding != PLAIN && entry.encoding != BR {
+            return Some("a file's stored bytes are as they are, or Brotli (br)");
+        }
+        if entry.encoding != PLAIN && entry.kind != FILE {
+            return Some("a folder is not compressed");
+        }
+        // The rule that makes a folder and its IPFS form one and the same:
+        // no two entries have the same link.
+        if entry.encoding == PLAIN && entry.name.ends_with(BR_ENDING) {
+            return Some("a name that ends in .br is the compressed (Brotli) form of the name before it: a folder, or a file that is not compressed, cannot have such a name");
+        }
+        if entry.link_len() > NAME_MAX {
+            return Some("a compressed file's name is at most 252 bytes");
+        }
     }
     None
 }
 
-/// An entry as a folder's stored form has it, under its name: 45 bytes.
+/// An entry as a folder's stored form has it, under its name: 46 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView)]
 #[psio(definition_will_not_change)]
 pub struct Stored {
@@ -329,6 +403,8 @@ pub struct Stored {
     pub size: u64,
     /// `FILE` or `FOLDER`.
     pub kind: u8,
+    /// `PLAIN` or `BR`: what the stored bytes of a file are.
+    pub encoding: u8,
 }
 
 /// A folder as it is stored (PSSZ): a map from name to entry, in the order
@@ -342,7 +418,7 @@ pub type FolderView<'a> = psio::PsszView<'a, StoredFolder, psio::Pssz>;
 pub fn folder_pack(entries: &[Entry]) -> Vec<u8> {
     let mut map = StoredFolder::default();
     for entry in entries {
-        map.0.insert(psio::pssz::BoundedRawString(entry.name.as_bytes().to_vec()), Stored { id: entry.cid.to_bytes(), size: entry.tsize, kind: entry.kind });
+        map.0.insert(psio::pssz::BoundedRawString(entry.name.as_bytes().to_vec()), Stored { id: entry.cid.to_bytes(), size: entry.tsize, kind: entry.kind, encoding: entry.encoding });
     }
     psio::to_pssz(&map)
 }
@@ -359,7 +435,7 @@ pub fn entry_at(view: &FolderView<'_>, i: usize) -> Entry {
     let name = String::from_utf8_lossy(row.key().bytes()).into_owned();
     let value = row.value();
     let id = value.field::<0>();
-    Entry { name, cid: Cid::from_bytes(id.bytes()).expect("a stored folder's entry is a content id"), tsize: value.field::<1>().get(), kind: value.field::<2>().get() }
+    Entry { name, cid: Cid::from_bytes(id.bytes()).expect("a stored folder's entry is a content id"), tsize: value.field::<1>().get(), kind: value.field::<2>().get(), encoding: value.field::<3>().get() }
 }
 
 /// The first entry whose name is not before `name`: a binary search over
@@ -539,10 +615,10 @@ impl Tree {
     }
 
     fn build(&self, out: &mut Vec<FolderSpec>) -> Result<(Cid, u64), &'static str> {
-        let mut entries: Vec<Entry> = self.files.iter().map(|(name, (cid, tsize))| Entry { name: name.clone(), cid: *cid, tsize: *tsize, kind: FILE }).collect();
+        let mut entries: Vec<Entry> = self.files.iter().map(|(name, (cid, tsize))| Entry::of_link(name, *cid, *tsize, FILE)).collect();
         for (name, tree) in &self.folders {
             let (cid, tsize) = tree.build(out)?;
-            entries.push(Entry { name: name.clone(), cid, tsize, kind: FOLDER });
+            entries.push(Entry::of_link(name, cid, tsize, FOLDER));
         }
         sort_entries(&mut entries);
         if let Some(fault) = folder_fault(&entries) {
@@ -558,7 +634,9 @@ impl Tree {
 
 /// The folders of a whole tree, built where it is (a client, before a
 /// byte of them is sent): `files` are (path, handle, `Tsize`), `empty`
-/// the paths of folders to make though nothing is in them. Each folder is
+/// the paths of folders to make though nothing is in them. A file whose
+/// stored bytes are compressed is given with [`BR_ENDING`] after its name
+/// (`assets/app.js.br`), as everywhere a name is given to the store. Each folder is
 /// there once, every folder after the folders it names; the last is the
 /// tree's top.
 pub fn build_folders(files: &[(String, Cid, u64)], empty: &[String]) -> Result<Vec<FolderSpec>, &'static str> {
@@ -606,6 +684,280 @@ pub fn split_path(path: &str) -> Result<Vec<&str>, &'static str> {
         }
     }
     Ok(names)
+}
+
+/// Compressed storage (gofractally/psibase#2430): THE UPLOADER compresses
+/// a whole file with Brotli before it is cut into chunks, and what is
+/// stored, hashed, named by a content id and billed is the compressed
+/// bytes. The chain never decompresses and takes no id on trust: the id of
+/// a compressed file is the id of its stored bytes, checked chunk by chunk
+/// like any other. Whoever reads the file by its NAME is told
+/// `Content-Encoding: br` and decodes; by its id, they get the stored
+/// bytes as they are.
+///
+/// This module is the uploader's side, and the one copy of the rule of
+/// what is compressed.
+pub mod compress {
+    use std::io::Write as _;
+
+    /// Names with these endings are stored as they are: their content is
+    /// compressed already, and stored raw a byte range of the file is a
+    /// byte range of what is stored (media seeking, resumed downloads).
+    pub const NOT_COMPRESSED: &[&str] =
+        &["png", "jpg", "jpeg", "gif", "webp", "avif", "mp3", "mp4", "m4v", "webm", "mov", "ogg", "opus", "m4a", "flac", "zip", "gz", "br", "zst", "woff", "woff2", "pdf"];
+    /// A site's settings (SITES.md) are read by the query service itself,
+    /// which does not decompress: stored as they are.
+    pub const READ_BY_THE_SERVICE: &[&str] = &["_spa", "_csp"];
+    /// A file is stored compressed only if that saves at least this much
+    /// of it, in percent.
+    pub const LEAST_SAVING: u64 = 5;
+    /// Brotli's best quality: for a package's site, compressed once where
+    /// the package is built.
+    pub const BEST: u32 = 11;
+    /// The quality of an upload a person waits for (the Files page, `clpsi
+    /// ipfs upload`): compressed inside the client plugin, where quality
+    /// 11 takes many times longer (FORMAT.md has the measurements).
+    pub const INTERACTIVE: u32 = 9;
+    /// The window, as a power of two: 4 MiB, Brotli's default and what
+    /// every decoder takes.
+    pub const WINDOW: u32 = 22;
+
+    /// Whether a file of this name is a candidate at all (its ending is
+    /// not in [`NOT_COMPRESSED`], whatever its case, and it is not one of
+    /// the settings the service reads).
+    pub fn candidate(name: &str) -> bool {
+        let name = name.rsplit('/').next().unwrap_or(name);
+        if READ_BY_THE_SERVICE.contains(&name) {
+            return false;
+        }
+        match name.rsplit_once('.') {
+            Some((_, ending)) => !NOT_COMPRESSED.contains(&ending.to_ascii_lowercase().as_str()),
+            None => true,
+        }
+    }
+
+    /// Whether `compressed` bytes in place of `raw` save at least
+    /// [`LEAST_SAVING`] percent.
+    pub fn worth(raw: u64, compressed: u64) -> bool {
+        (compressed as u128) * 100 <= (raw as u128) * (100 - LEAST_SAVING) as u128
+    }
+
+    /// A file being compressed, piece by piece. The result depends only on
+    /// the bytes and the quality, not on how they were cut into pieces:
+    /// the same file gives the same stored bytes, and so the same id.
+    pub struct Compressor(brotli::CompressorWriter<Vec<u8>>);
+
+    impl Compressor {
+        pub fn new(quality: u32) -> Compressor {
+            Compressor(brotli::CompressorWriter::new(Vec::new(), 1 << 16, quality, WINDOW))
+        }
+        pub fn write(&mut self, bytes: &[u8]) {
+            self.0.write_all(bytes).expect("writing to memory does not fail");
+        }
+        /// The compressed bytes so far that are not needed to go on.
+        pub fn len(&self) -> usize {
+            self.0.get_ref().len()
+        }
+        pub fn is_empty(&self) -> bool {
+            self.len() == 0
+        }
+        /// The whole Brotli stream.
+        pub fn finish(self) -> Vec<u8> {
+            self.0.into_inner()
+        }
+    }
+
+    /// The Brotli stream of `bytes`.
+    pub fn compress(bytes: &[u8], quality: u32) -> Vec<u8> {
+        let mut compressor = Compressor::new(quality);
+        compressor.write(bytes);
+        compressor.finish()
+    }
+
+    /// The bytes to store for a file of this name in place of its own, if
+    /// it is to be stored compressed: it is a candidate, and compression
+    /// saves at least 5%. None: it is stored as it is.
+    pub fn stored_form(name: &str, bytes: &[u8], quality: u32) -> Option<Vec<u8>> {
+        if !candidate(name) || bytes.is_empty() {
+            return None;
+        }
+        Some(compress(bytes, quality)).filter(|compressed| worth(bytes.len() as u64, compressed.len() as u64))
+    }
+
+    /// A Brotli stream being read back, piece by piece (a download kept
+    /// chunk by chunk).
+    pub struct Decompressor(brotli::DecompressorWriter<Vec<u8>>);
+
+    impl Decompressor {
+        pub fn new() -> Decompressor {
+            Decompressor(brotli::DecompressorWriter::new(Vec::new(), 1 << 16))
+        }
+        /// The file's next bytes, from the stream's next bytes. Err: it is
+        /// not a Brotli stream.
+        pub fn write(&mut self, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+            self.0.write_all(bytes).map_err(|_| "the stored bytes are not a Brotli stream")?;
+            Ok(std::mem::take(self.0.get_mut()))
+        }
+        /// After the last piece: the bytes that were still to come. Err:
+        /// the stream ends before the file does.
+        pub fn finish(mut self) -> Result<Vec<u8>, &'static str> {
+            self.0.close().map_err(|_| "the stored bytes end before the Brotli stream does")?;
+            Ok(std::mem::take(self.0.get_mut()))
+        }
+    }
+
+    impl Default for Decompressor {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// The file a Brotli stream is of. None: it is not one, or the file
+    /// would be more than `most` bytes.
+    pub fn decompress(stored: &[u8], most: usize) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut decompressor = Decompressor::new();
+        for piece in stored.chunks(1 << 16) {
+            out.extend_from_slice(&decompressor.write(piece).ok()?);
+            if out.len() > most {
+                return None;
+            }
+        }
+        out.extend_from_slice(&decompressor.finish().ok()?);
+        (out.len() <= most).then_some(out)
+    }
+
+    /// Whether a request's `Accept-Encoding` takes Brotli: `br` or `*` is
+    /// named and not refused (`;q=0`).
+    pub fn accepts_br(accept_encoding: &str) -> bool {
+        let mut any = None;
+        for part in accept_encoding.split(',') {
+            let mut words = part.split(';').map(str::trim);
+            let coding = words.next().unwrap_or("").to_ascii_lowercase();
+            let refused = words.any(|word| {
+                let word = word.to_ascii_lowercase();
+                word.strip_prefix("q=").is_some_and(|q| q.parse::<f32>().map_or(false, |q| q == 0.0))
+            });
+            match coding.as_str() {
+                "br" => return !refused,
+                "*" => any = Some(!refused),
+                _ => {}
+            }
+        }
+        any.unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Text that compresses, and is not all one byte.
+        fn text(size: usize) -> Vec<u8> {
+            let mut out = Vec::with_capacity(size + 64);
+            let mut i = 0u32;
+            while out.len() < size {
+                out.extend_from_slice(format!("export const value{i} = compute({}, \"{}\");\n", i.wrapping_mul(2654435761) % 977, i % 13).as_bytes());
+                i += 1;
+            }
+            out.truncate(size);
+            out
+        }
+
+        #[test]
+        fn what_is_compressed_already_is_stored_as_it_is() {
+            for ending in NOT_COMPRESSED {
+                assert!(!candidate(&format!("a.{ending}")), "{ending}");
+                assert!(!candidate(&format!("site/media/A.{}", ending.to_uppercase())), "{ending}");
+            }
+            assert_eq!(NOT_COMPRESSED.len(), 22);
+            for name in ["index.html", "app.js", "site.css", "client-plugin.wasm", "data.json", "draw.svg", "notes.txt", "README", "font.ttf", "a.tar", "icon.ico", "song.wav"] {
+                assert!(candidate(name), "{name}");
+            }
+            // The settings of a site are read by the service, which does not decompress.
+            assert!(!candidate("_csp") && !candidate("/site/_spa") && candidate("_csp.txt"));
+            // A candidate that does not compress is stored as it is; one that does, compressed.
+            let mut seed = 0x2545_f491_4f6c_dd1du64;
+            let noise: Vec<u8> = (0..100_000)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    (seed >> 32) as u8
+                })
+                .collect();
+            assert!(stored_form("blob.bin", &noise, BEST).is_none());
+            assert!(stored_form("app.js", &text(100_000), BEST).is_some());
+            assert!(stored_form("app.zip", &text(100_000), BEST).is_none(), "the name decides first");
+            assert!(stored_form("empty.js", b"", BEST).is_none());
+        }
+
+        #[test]
+        fn a_file_is_compressed_only_if_that_saves_five_percent() {
+            assert!(worth(100, 95));
+            assert!(!worth(100, 96));
+            assert!(worth(1_000_000, 950_000));
+            assert!(!worth(1_000_000, 950_001));
+            assert!(!worth(0, 1) && !worth(10, 10));
+            assert!(worth(u64::MAX, u64::MAX / 2));
+        }
+
+        #[test]
+        fn what_is_compressed_comes_back_as_it_was() {
+            for size in [1usize, 100, 70_000, 3 * 1_048_576 + 5] {
+                for quality in [INTERACTIVE, BEST] {
+                    // (quality 11 on megabytes in an unoptimized build is slow: the large one once.)
+                    if size > 1_000_000 && quality == BEST {
+                        continue;
+                    }
+                    let file = text(size);
+                    let stored = compress(&file, quality);
+                    assert_eq!(decompress(&stored, usize::MAX).as_deref(), Some(&file[..]), "{size} at {quality}");
+                    // Piece by piece, as a download reads it: chunk by chunk.
+                    let mut reader = Decompressor::new();
+                    let mut back = Vec::new();
+                    for piece in stored.chunks(4096) {
+                        back.extend_from_slice(&reader.write(piece).unwrap());
+                    }
+                    back.extend_from_slice(&reader.finish().unwrap());
+                    assert_eq!(back, file);
+                }
+            }
+            let stored = compress(&text(50_000), BEST);
+            assert!(decompress(&stored, 49_999).is_none(), "more than was allowed");
+            assert!(decompress(&stored[..stored.len() - 5], usize::MAX).is_none(), "cut short");
+            assert!(decompress(b"this is not a Brotli stream at all, it is a sentence", usize::MAX).is_none());
+        }
+
+        /// What makes an identical second install upload nothing, and the
+        /// same file under two names one set of chunks.
+        #[test]
+        fn the_same_bytes_compress_to_the_same_bytes_however_they_are_given() {
+            let file = text(300_000);
+            let whole = compress(&file, BEST);
+            assert_eq!(compress(&file, BEST), whole);
+            assert_eq!(stored_form("a.js", &file, BEST), Some(whole.clone()));
+            for piece in [1usize << 20, 65_536, 4096, 4095, 1000, 7] {
+                let mut compressor = Compressor::new(BEST);
+                for part in file.chunks(piece) {
+                    compressor.write(part);
+                }
+                assert_eq!(compressor.finish(), whole, "in pieces of {piece}");
+            }
+            assert_eq!(super::super::handle_of(&compress(&file, BEST)), super::super::handle_of(&whole));
+            assert_ne!(compress(&file, INTERACTIVE), whole, "another quality is other bytes (and another id)");
+        }
+
+        #[test]
+        fn a_request_says_whether_it_takes_brotli() {
+            for yes in ["br", "gzip, deflate, br, zstd", "gzip, BR;q=0.8", "*", "gzip;q=1.0, *;q=0.5", "br;q=0.001"] {
+                assert!(accepts_br(yes), "{yes}");
+            }
+            for no in ["", "gzip", "gzip, deflate", "identity", "br;q=0", "br; q=0.0, gzip", "*;q=0", "brotli", "gzip, *;q=0"] {
+                assert!(!accepts_br(no), "{no}");
+            }
+            assert!(!accepts_br("*, br;q=0"), "br is refused by name");
+        }
+    }
 }
 
 /// The test inputs of `vectors/vectors.json`: byte `i` is the top byte of
@@ -765,7 +1117,7 @@ mod tests {
                 // One byte more than the bound: the tools make a sharded
                 // directory (their id is not the one node's), and it is refused here.
                 assert!(build_folders(&files, &empty).unwrap_err().contains("too large"), "{name}");
-                let mut entries: Vec<Entry> = files.iter().map(|(name, cid, tsize)| Entry { name: name.clone(), cid: *cid, tsize: *tsize, kind: FILE }).collect();
+                let mut entries: Vec<Entry> = files.iter().map(|(name, cid, tsize)| Entry { name: name.clone(), cid: *cid, tsize: *tsize, kind: FILE, encoding: PLAIN }).collect();
                 sort_entries(&mut entries);
                 assert_eq!(folder_weight(&entries), MAX_FOLDER_WEIGHT + 1);
                 assert_ne!(folder_id(&entries).0.to_string(), case["cid"].as_str().unwrap(), "{name}");
@@ -805,7 +1157,7 @@ mod tests {
     fn a_folder_is_in_the_order_of_its_names_bytes_whatever_order_it_was_given_in() {
         let x = Cid::of_chunk(b"x");
         let names = ["b", "a", "B", "\u{e9}", "a.b", "ab", "a-b", "~", "_"];
-        let mut entries: Vec<Entry> = names.iter().map(|name| Entry { name: name.to_string(), cid: x, tsize: 1, kind: FILE }).collect();
+        let mut entries: Vec<Entry> = names.iter().map(|name| Entry { name: name.to_string(), cid: x, tsize: 1, kind: FILE, encoding: PLAIN }).collect();
         // The stored map sorts by psio's key order of the name; the IPFS form by the name's bytes: the same order.
         let stored = folder_unpack(&folder_pack(&entries));
         sort_entries(&mut entries);
@@ -815,11 +1167,63 @@ mod tests {
         entries.swap(0, 1);
         assert_eq!(folder_fault(&entries), Some("a name is in a folder once"));
         // A prefix sorts before what it is a prefix of, in both orders.
-        let mut two = vec![Entry { name: "ab".into(), cid: x, tsize: 1, kind: FILE }, Entry { name: "a".into(), cid: x, tsize: 1, kind: FOLDER }];
+        let mut two = vec![Entry { name: "ab".into(), cid: x, tsize: 1, kind: FILE, encoding: PLAIN }, Entry { name: "a".into(), cid: x, tsize: 1, kind: FOLDER, encoding: PLAIN }];
         assert_eq!(folder_unpack(&folder_pack(&two))[0].name, "a");
         sort_entries(&mut two);
         assert_eq!((two[0].name.as_str(), two[0].kind), ("a", FOLDER));
         assert!(build_folders(&[("a/b".into(), x, 1), ("a".into(), x, 1)], &[]).is_err(), "a name is a file or a folder, not both");
+    }
+
+    /// To the IPFS tools a compressed file is a file named `app.js.br`
+    /// (they know nothing of encodings): this store holds the entry
+    /// `app.js`, compressed, and hashes the directory in which it is
+    /// `app.js.br`, in the order of those names. That such a directory's
+    /// bytes are the tools' is what `vectors/folders.json` holds for any
+    /// names; no new vector was needed, and none was made.
+    #[test]
+    fn a_folder_with_a_compressed_file_has_the_id_the_ipfs_tools_give_it_with_br_after_the_name() {
+        let x = Cid::of_chunk(b"x");
+        let y = Cid::of_chunk(b"yy");
+        // As it is given to the store: by the names of the IPFS form.
+        let folders = build_folders(&[("app.js.br".into(), x, 1), ("app.js.a".into(), y, 2), ("app.css".into(), y, 2), ("img/logo.png".into(), x, 1)], &[]).unwrap();
+        let top = folders.last().unwrap();
+        let named: Vec<(&str, u8)> = top.entries.iter().map(|e| (e.name.as_str(), e.encoding)).collect();
+        assert_eq!(named, vec![("app.css", PLAIN), ("app.js", BR), ("app.js.a", PLAIN), ("img", PLAIN)], "stored under the name it is asked for by");
+        // The IPFS form: the same directory with the compressed file named app.js.br, in the order of THOSE names.
+        let as_ipfs = |links: &[(&str, Cid, u64, u8)]| {
+            let plain: Vec<Entry> = links.iter().map(|(name, cid, tsize, kind)| Entry { name: name.to_string(), cid: *cid, tsize: *tsize, kind: *kind, encoding: PLAIN }).collect();
+            folder_node(&plain)
+        };
+        let img = &folders[0];
+        assert_eq!(folder_node(&top.entries), as_ipfs(&[("app.css", y, 2, FILE), ("app.js.a", y, 2, FILE), ("app.js.br", x, 1, FILE), ("img", img.cid, img.tsize, FOLDER)]));
+        assert_eq!(folder_weight(&top.entries), 7 + 8 + 9 + 3 + 4 * Cid::BYTES);
+        // The stored form gives the entries back, encoding and all, and so the same id.
+        let stored = folder_pack(&top.entries);
+        assert_eq!(folder_unpack(&stored), top.entries);
+        assert_eq!(folder_id(&folder_unpack(&stored)).0, top.cid);
+        let view = folder_view(&stored);
+        assert_eq!(find(&view, "app.js").map(|at| entry_at(&view, at).encoding), Some(BR));
+        assert_eq!(find(&view, "app.js.br"), None);
+        // The encoding is part of what the id covers: the same name and id, not compressed, is another folder.
+        let plain = build_folders(&[("app.js".into(), x, 1), ("app.js.a".into(), y, 2), ("app.css".into(), y, 2), ("img/logo.png".into(), x, 1)], &[]).unwrap();
+        assert_ne!(plain.last().unwrap().cid, top.cid);
+
+        // ONE entry for one link, and one link for one entry: nothing else can be `app.js.br`.
+        let entry = |name: &str, kind: u8, encoding: u8| Entry { name: name.into(), cid: x, tsize: 1, kind, encoding };
+        assert!(folder_fault(&[entry("app.js.br", FILE, PLAIN)]).unwrap().contains("ends in .br"));
+        assert!(folder_fault(&[entry("old.br", FOLDER, PLAIN)]).unwrap().contains("ends in .br"));
+        assert_eq!(folder_fault(&[entry("docs", FOLDER, BR)]), Some("a folder is not compressed"));
+        assert!(folder_fault(&[entry("a", FILE, 2)]).is_some());
+        assert!(folder_fault(&[entry("a.br", FILE, BR)]).is_none(), "the compressed form of a file named a.br: its link is a.br.br");
+        assert_eq!(Entry::of_link("a.br.br", x, 1, FILE), entry("a.br", FILE, BR));
+        assert_eq!(Entry::of_link("old.br", x, 1, FOLDER), entry("old.br", FOLDER, PLAIN), "a folder's name is its name (and such a folder is refused)");
+        assert!(folder_fault(&[entry(&"n".repeat(252), FILE, BR)]).is_none());
+        assert!(folder_fault(&[entry(&"n".repeat(253), FILE, BR)]).is_some());
+        // The same name twice, once compressed: refused, as any name twice.
+        assert!(build_folders(&[("a.js".into(), x, 1), ("a.js.br".into(), y, 2)], &[]).is_err());
+        assert!(build_folders(&[("x.br/a".into(), x, 1)], &[]).is_err());
+        assert_eq!(encoding_name(BR), "br");
+        assert_eq!(encoding_name(PLAIN), "");
     }
 
     #[test]
@@ -914,11 +1318,11 @@ pub mod cost {
     }
 
     /// What one more entry adds to its folder's stored form: its name,
-    /// its 45 bytes, and its place in the map (8). (A folder's row grows
+    /// its 46 bytes, and its place in the map (8). (A folder's row grows
     /// by this; a folder whose row is under the least a row is billed as
     /// is billed no more for it.)
     pub fn entry(name: usize) -> u64 {
-        name as u64 + 45 + 8
+        name as u64 + 46 + 8
     }
 
     #[cfg(test)]

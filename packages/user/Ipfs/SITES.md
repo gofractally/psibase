@@ -80,8 +80,16 @@ folder `site` of the service account's files, and its server ends with
 `tokens`, and `exchange` do). `psibase install`, an upgrade and
 `--reinstall`:
 
+0. (where the package is BUILT: `cargo psibase package` compresses each
+   file of the site with Brotli at quality 11 and carries it as
+   `site/<account>/<path>.br`, where that saves 5% and the file is not
+   compressed already: FORMAT.md, "Compressed files". The wallet's site
+   is 5.3 MB of files and is carried, stored and sent as about a quarter
+   of that);
 1. compute the site's chunks, file trees and folders, and so its id, where
-   the command runs (`psibase::SitePlan`, over `ipfs-core`);
+   the command runs (`psibase::SitePlan`, over `ipfs-core`): of the bytes
+   the package carries, as they are. Nothing is compressed at an install,
+   so the same package gives the same ids wherever it is installed;
 2. ask the chain what it has of them (`have`) and upload the rest: chunks
    in any order (`putChunks`, at most two an action, in the replicated
    tier: `psibase::SITE_TIER`), then file trees and folders in order.
@@ -125,8 +133,9 @@ somebody's file on the Files app's origin. That is unchanged.)
 | Header | Value |
 |---|---|
 | `Content-Type` | from the end of the file's name (`core::content_type_of`, FORMAT.md) |
+| `Content-Encoding: br` and `Vary: Accept-Encoding` | on a file that is stored compressed (FORMAT.md, "Compressed files"): the body is the stored bytes, which a browser decodes. A request that does not take Brotli gets `406` and a sentence (with `Vary`, and the site's version); nothing is decompressed for it |
 | `X-Content-Type-Options` | `nosniff` |
-| `ETag` | `"<the file's content id>"` |
+| `ETag` | `"<the file's content id>"`: of the bytes as stored (of a compressed file: the compressed bytes) |
 | `Cache-Control` | `no-cache`: the browser keeps the file and asks each time whether it is still that one. A request whose `If-None-Match` names the id gets `304` and no body (the bytes are not read) |
 | `Content-Security-Policy` | the policy `sites` gives a site by default, word for word (`{{root}}` replaced by the network's host and port); or the site's own (`_csp`, below) |
 | `Psibase-Site-Version` | the id of the site folder: the hash of everything in it. On every reply from a site folder (200, 304, 302, 404). All replies of one block name one version; a page already open can learn from it that the site changed under it. Nothing detects that yet |
@@ -161,8 +170,7 @@ another folder would keep the old settings), and would add to the one row
 kept per account.
 
 What `sites` offered and this does not: a policy for one path (here: one
-for the site); switching caching off; a proxy to another account's site;
-pre-compressed files (FORMAT.md).
+for the site); switching caching off; a proxy to another account's site.
 
 ## Reads for one request
 
@@ -211,7 +219,11 @@ An app's own server calling `serve_site` pays only the first table.
   downloads) and `HEAD` itself. `If-None-Match` is answered `304` here,
   before the file's tree is read. A file of more than 65,536 chunks
   (64 GiB) is not answered as one reply.
-- No compression: a file is stored and served as it is.
+- A file stored compressed is sent only as Brotli: a client that does not
+  say `Accept-Encoding: br` gets `406`. Browsers say it over https; most
+  do not over plain http. `_csp` and `_spa` are stored as they are (the
+  uploaders never compress them; a `_csp` that was stored compressed is
+  not used).
 - A type its name does not say is `application/octet-stream`.
 - The site's own 404 is plain text; there is no `404.html` yet.
 

@@ -353,9 +353,15 @@ pub fn unhold(sender: AccountNumber, handles: Vec<String>) {
 
 /// What an entry that names `cid` says of it, from the store's own rows.
 /// A file's handle names a chunk, or a node of at least two children.
+///
+/// `name` is the name as it is GIVEN (`setPath`, `putFolder`): a file
+/// given as `app.js.br` is the entry `app.js` whose stored bytes are
+/// Brotli (`core::BR_ENDING`: the one rule). Nothing is decompressed and
+/// nothing about the bytes is checked: a file that is not what its name
+/// says is its owner's broken file, as a `.png` that is no picture is.
 fn entry_of(name: &str, cid: &Cid, block: &Block) -> Entry {
     require(block.folder || cid.is_raw() || block.children >= 2, "that is a part of a file, not a file");
-    Entry { name: name.to_string(), cid: *cid, tsize: block.tsize, kind: if block.folder { FOLDER } else { FILE } }
+    Entry::of_link(name, *cid, block.tsize, if block.folder { FOLDER } else { FILE })
 }
 
 /// Writes a folder that is not stored yet: its entries (once), and its
@@ -524,7 +530,7 @@ fn close(owner: AccountNumber, mut levels: Vec<Level>, names: &[&str]) {
             false
         };
         let name = if i == 0 { String::new() } else { names[i - 1].to_string() };
-        below = Some((Entry { name, cid, tsize, kind: FOLDER }, removed));
+        below = Some((Entry { name, cid, tsize, kind: FOLDER, encoding: core::PLAIN }, removed));
     }
     let (top, removed) = below.unwrap();
     set_root(owner, &top.cid, if removed { None } else { levels[0].old });
