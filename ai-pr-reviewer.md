@@ -11,6 +11,7 @@ An advisory reviewer for psibase pull requests. It learns from how the team actu
 ## Training data
 
 - Source: all PRs in the gofractally/psibase repository.
+- The scraper uses an authenticated GitHub account and is tuned to that account's rate limits. If those limits make the run long, it is scheduled overnight, when Michael is not using the machine.
 - Input: the diff between the code as first submitted and the code as merged.
 - Labels: the review comments on that PR, attached to the changes they prompted.
 - Initial labeling is done by a cheap general model (Grok or Claude Haiku, whichever costs less). Its labels train the classifier; they are not used directly at review time.
