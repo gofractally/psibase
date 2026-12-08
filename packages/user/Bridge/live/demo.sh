@@ -109,18 +109,12 @@ vault() { query "$1" bridge "vault(token: $2, chain: \"$3\")" | jq -r '.vault //
 wrapped() { query "$1" bridge "wrapped(homeChain: \"$2\", homeToken: $3)" | jq -r '.wrapped // empty'; }
 supply() { query "$1" tokens "token(tokenId: $2) { issued retired }" | jq -r 'if .token then ((.token.issued|tonumber) - (.token.retired|tonumber)) else empty end'; }
 token_exists() { [ -n "$(supply "$1" "$2")" ] && echo yes || echo no; }
-# An amount an action returned (`getBalance`, `getEscrow`): read from the
-# push's trace. "?" if the tool's trace could not be read that way.
+# An amount an action returned (`getBalance`, `getEscrow`): the last
+# eight bytes of what the transaction's one action returned, the low byte
+# first. "?" if the tool's trace could not be read that way.
 returned() {
-    local hex
-    hex=$(tool "$1" push --trace json - <<<"$2" 2>/dev/null |
-        jq -r '[.. | objects | .rawRetval? // empty | select(type == "string" and length >= 16)][0] // empty' 2>/dev/null)
-    if [[ $hex =~ ^[0-9a-fA-F]{16} ]]; then
-        # Eight bytes, the low one first.
-        echo $((16#${hex:14:2}${hex:12:2}${hex:10:2}${hex:8:2}${hex:6:2}${hex:4:2}${hex:2:2}${hex:0:2}))
-    else
-        echo "?"
-    fi
+    tool "$1" push --trace json - <<<"$2" 2>/dev/null |
+        jq -r 'try (.actionTraces[0].rawRetval | if length >= 8 then (.[-8:] | to_entries | map(.value * pow(256; .key)) | add) else "?" end) catch "?"' 2>/dev/null || echo "?"
 }
 own() { printf '{"trustee":"%s","beneficiary":"%s","kind":0,"tag":""}' "$1" "$1"; }
 deposit() { printf '{"trustee":"bridge","beneficiary":"%s","kind":16,"tag":""}' "$1"; }
@@ -131,6 +125,22 @@ transfer() { # sender token from to amount memo
 }
 bridge_send() { # sender token amount toChain receiver
     printf '{"sender":"%s","service":"bridge","method":"send","data":{"token":%s,"amount":{"value":%s},"toChain":"%s","receiver":"%s","days":1}}' "$1" "$2" "$3" "$4" "$5"
+}
+
+# THE CARRIER, until the receiving chain shows the message delivered: a
+# message can be proven only from the checkpoint after its block, so the
+# carrier is asked again until then. (It delivers what is provable and is
+# not delivered; a message already delivered is skipped.)
+carried() { # from, to, as, channel on `to`, seq
+    local until=$((SECONDS + WAIT)) out last=""
+    while [ "$(is_delivered "$2" "$4" "$5")" != yes ]; do
+        [ $SECONDS -lt $until ] || return 1
+        out=$("$CARRY" "$1" "$2" --as "$3" --channel "$4" --once 2>&1 | tail -3)
+        stop_on "$out"
+        [ "$out" = "$last" ] || printf '%s\n' "$out"
+        last=$out
+        [ "$(is_delivered "$2" "$4" "$5")" = yes ] || sleep 2
+    done
 }
 
 # ---- what the script needs, each said plainly if missing ----
@@ -241,8 +251,7 @@ say "message $SEQ from A to B: 10.00 locked, on its way"
 show
 
 step "3. The carrier takes the proof from chain A to chain B (as $BOB)"
-"$CARRY" "$A" "$B" --as "$BOB" --channel "$CH_BA" --once 2>&1 | tail -3
-wait_for "the delivery" is_delivered "$B" "$CH_BA" "$SEQ" || failed "chain B does not show message $SEQ delivered after $WAIT s. The carrier needs the sending chain's block to be final and its node to serve what a proof is made of; a node that cannot yet serve it leaves the amount locked, on its way, and it can be carried later"
+carried "$A" "$B" "$BOB" "$CH_BA" "$SEQ" || failed "chain B does not show message $SEQ delivered after $WAIT s. The carrier needs the sending chain's block to be final and its node to serve what a proof is made of; a node that cannot yet serve it leaves the amount locked, on its way, and it can be carried later"
 W=$(wrapped "$B" "$ID_A" "$T"); [ -n "$W" ] || failed "chain B shows the message delivered and no wrapped token"
 say "delivered: 10.00 of wrapped token #$W minted into $BOB's deposit on chain B"
 show
@@ -269,15 +278,14 @@ say "message $SEQ from B to A: 4.00 burned on B, on its way home"
 show
 
 step "7. The carrier takes the proof from chain B to chain A (as $ALICE), and $ALICE takes the 4.00 into her balance"
-"$CARRY" "$B" "$A" --as "$ALICE" --channel "$CH_AB" --once 2>&1 | tail -3
-wait_for "the delivery" is_delivered "$A" "$CH_AB" "$SEQ" || failed "chain A does not show message $SEQ delivered after $WAIT s: the 4.00 stays burned on B and locked on A, on its way, and can be carried later"
+carried "$B" "$A" "$ALICE" "$CH_AB" "$SEQ" || failed "chain A does not show message $SEQ delivered after $WAIT s: the 4.00 stays burned on B and locked on A, on its way, and can be carried later"
 say "delivered: 4.00 released from the vault into $ALICE's deposit on chain A"
 show
 push "$A" "[$(transfer "$ALICE" "$T" "$(deposit "$ALICE")" "$(own "$ALICE")" 400 "back from chain B")]" | tail -1
 show
 
 step "8. What bridge refuses, shown live"
-say "a wrapped token sent anywhere but home (here: to chain B itself, from chain B):"
+say "a token sent to the chain it is already on (the two chains here have no third to try a wrapped token on):"
 push "$B" "[$(transfer "$BOB" "$W" "$(own "$BOB")" "$(deposit "$BOB")" 100 "to try"), $(bridge_send "$BOB" "$W" 100 "$ID_B" "$ALICE")]" | grep -i -E "chain|refus|abort|error" | tail -1
 say "a token its issuer can still take back:"
 R=$((T + 1)); while [ "$(token_exists "$A" "$R")" = yes ]; do R=$((R + 1)); done
