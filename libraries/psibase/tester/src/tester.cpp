@@ -728,9 +728,9 @@ void psibase::TestChain::pushBlock(const SignedBlock& block)
                            header.term, header.commitNum);
    status    = kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey());
    producing = true;
-   for (auto& trx : block.block.transactions)
+   for (std::size_t i = 0; i < block.block.transactions.size(); ++i)
    {
-      expect(pushTransaction(trx));
+      expect(pushTransaction(block.block.signedTransaction(i)));
    }
    finishBlock();
    BlockInfo info{header};
