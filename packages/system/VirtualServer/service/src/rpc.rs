@@ -15,7 +15,7 @@ use psibase::{
     services::{
         token_types::{Decimal, Quantity},
         transact::ServiceMethod,
-        virtual_server::{StorageCost, DEFAULT_STORAGE_REFUND_FEE_PPM},
+        virtual_server::StorageCost,
     },
 };
 use serde::Deserialize;
@@ -353,9 +353,7 @@ impl Query {
     /// freed bytes now less the network's refund fee, `refundFeePpm` parts
     /// per million of it.
     async fn storage_cost(&self) -> StorageCost {
-        let refund_fee_ppm = CapacityPricing::get(ResourceType::Disk)
-            .map_or(DEFAULT_STORAGE_REFUND_FEE_PPM, |p| p.fee_ppm);
-        StorageCost::of(&crate::db::chain_config(), refund_fee_ppm)
+        StorageCost::of(&crate::db::chain_config())
     }
 
     /// What one row with a stored key of `keyLen` bytes and a value of

@@ -111,62 +111,19 @@ namespace SystemService
    /// required to buy resources to transact with the network. Use the other actions in this
    /// service to manage server specs, network variables, and billing parameters, as needed.
    ///
-   /// ## Curve under-collateralization
+   /// ## Disk: reservations, the surge fee and the index (gofractally/psibase#2445)
    ///
-   /// Capacity limited resources are managed via a constant-product curve that reports the quantity
-   /// of reserve tokens required to be held as collateral for the current utilization levels of the
-   /// resource.
-   ///
-   /// This service attempts to balance the required collateral as reported by the state of the curve
-   /// with the actual collateral as measured by the token balance of the relay's escrow. The curve for a
-   /// capacity-limited resource can be undercollateralized in certain well-defined scenarios (e.g.
-   /// consumption before billing is enabled).
-   ///
-   /// An undercollateralized curve recollateralizes as users free bytes: a free sells bytes
-   /// back to the relay, reducing the required reserve. The user's refund is still paid (if
-   /// collateral allows), but the fee portion is retained in the curve rather than paid out.
-   /// The fee receiver is paid only once the curve is fully collateralized.
-   ///
-   /// Example disk recollateralization flow diagram (simplified for clarity) for a transaction that
-   /// frees bytes:
-   ///
-   /// ```text
-   ///                                                                 Example values:
-   ///                                                                 Total collateral: $15
-   ///                                                                 Required reserve: $100
-   ///
-   ///            .---------------.
-   ///           (   free bytes    )                                   Total free: $20
-   ///            '-------+-------'                                    Required reserve: $80
-   ///                    |
-   ///                    v
-   ///      +--------------------------+
-   ///      |  Split gross-refund into |                               Refund: $10
-   ///      |  refund + fee            |                               Fee: $10
-   ///      +----+----------------+----+
-   ///           |                |
-   ///           |                v
-   ///           |     +-------------------------------+
-   ///           |     | Calculate final refund:       |               Final refund:
-   ///           |     | min(refund, collateral)       |               min(10, 15) = $10
-   ///           |     +-----+-------------+-----------+
-   ///           |           |             |
-   ///           |           |             v
-   ///           |           |      +---------------------------+
-   ///           |           |      | Send final refund to user |
-   ///           |           |      +---------------------------+
-   ///           v           v
-   ///      +----------------------------------------------------+
-   ///      | Calculate final fee:                               |     Final fee:
-   ///      | Final fee can only come from collateral left over  |     min(fee, max(collateral - final refund - required reserve, 0))
-   ///      | after the refund and the curve's required reserve. |     min(10, max(15 - 10 - 80, 0)) = $0
-   ///      +-----------------+----------------------------------+
-   ///                        |
-   ///                        v
-   ///        +--------------------------------+
-   ///        | Send final fee to fee receiver |
-   ///        +--------------------------------+
-   /// ```
+   /// Disk is bought from a constant-product curve whose state is two figures:
+   /// the collateral it holds (what was paid in less what was paid out) and the
+   /// bytes left. An account holds RESERVED disk: bytes it paid for and does not
+   /// use, with a cost basis. `buy_disk` reserves; a root action that stores more
+   /// than it removes uses disk, from the payer's reservation first and then from
+   /// the curve; one that removes more than it stores frees disk into the payer's
+   /// reservation, at half the spot price, for no tokens; `sell_disk` gives
+   /// reserved bytes back for the lesser of their cost basis less a tenth and
+   /// what the curve releases. A byte nobody paid for moves the bytes left alone.
+   /// A surge fee, a network part and an account part, is paid on bytes taken
+   /// from the curve; it is in no cost basis and is never returned.
    struct VirtualServer : public psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber("vserver");
@@ -384,30 +341,118 @@ namespace SystemService
       /// relay. Reducing it lowers the spot price of disk.
       void reduce_disk_budget(UserService::Quantity delta_supply);
 
-      /// Returns the current cost of consuming the specified number of bytes
+      /// What taking `bytes` billed bytes of disk from the market costs the
+      /// SENDER now, in all: the curve's price, the network surge fee and the
+      /// sender's own surge fee (gofractally/psibase#2445). What `buy_disk`
+      /// charges, and what a root action that stores `bytes` more than it
+      /// removes is charged when its payer has no reserved disk.
       UserService::Quantity get_disk_cost(uint64_t bytes);
 
-      /// Gets the estimated refund amount for freeing the specified number of bytes
+      /// What giving back `bytes` of the SENDER's reserved disk (`sell_disk`)
+      /// pays now: the lesser of their share of the cost basis less the
+      /// give-back fee, and what the curve releases for them.
       UserService::Quantity disk_ref_quote(uint64_t bytes);
 
-      /// What storage costs, in force now: the two numbers of what a stored
-      /// row is billed as (the chain's `ConfigRow`), `row_overhead + max(key +
-      /// value, min_object)`, and the network's refund fee in parts per million
-      /// (`set_storage_refund_fee`).
+      /// What a stored row is billed as, in force now: the two numbers of the
+      /// chain's `ConfigRow`, `row_overhead + max(key + value, min_object)`.
       struct StorageCost
       {
          uint32_t row_overhead;
          uint32_t min_object;
-         uint32_t refund_fee_ppm;
-         PSIO_REFLECT(StorageCost, row_overhead, min_object, refund_fee_ppm)
+         PSIO_REFLECT(StorageCost, row_overhead, min_object)
       };
       StorageCost get_storage_cost();
 
-      /// Sets the network's refund fee: the share, in parts per million, of the
-      /// price of freed storage that the network keeps when a transaction's net
-      /// storage is a decrease. From 0 (the whole price is refunded) to 1000000
-      /// (nothing is). 500000 until set. The service itself sends this.
-      void set_storage_refund_fee(uint32_t ppm);
+      /// An account's disk: the billed bytes it has paid for and not used
+      /// (`reserved`), the net bytes of rows it has itself paid for and that
+      /// are still stored (`paid`: a free credits the reservation up to it),
+      /// the billing tokens the reservation stands for, and the account's own
+      /// average of bytes taken from the market, decayed to the block
+      /// `last_block`.
+      struct DiskAccount
+      {
+         uint64_t reserved;
+         uint64_t paid;
+         uint64_t cost_basis;
+         uint64_t taken;
+         uint32_t last_block;
+         PSIO_REFLECT(DiskAccount, reserved, paid, cost_basis, taken, last_block)
+      };
+
+      /// The disk price index. Prices are the billing token's smallest unit
+      /// per MB (1,000,000 bytes). `index` is the spot price averaged over the
+      /// trailing window; `cumulative` is the sum, over every block since the
+      /// service began, of the spot price at the block's start, modulo 2^64,
+      /// to the block `block`.
+      struct DiskIndex
+      {
+         uint64_t index;
+         uint64_t spot;
+         uint64_t cumulative;
+         uint32_t block;
+         uint32_t window_blocks;
+         PSIO_REFLECT(DiskIndex, index, spot, cumulative, block, window_blocks)
+      };
+
+      /// The parameters of disk reservations, the surge fee and the index.
+      struct DiskParams
+      {
+         uint32_t give_back_fee_ppm    = 100'000;
+         uint32_t freed_value_ppm      = 500'000;
+         uint64_t surge_target_rate    = 1'024;
+         uint32_t surge_blocks_avg     = 60;
+         uint32_t surge_idle_ppm       = 500'000;
+         uint32_t surge_congested_ppm  = 1'000'000;
+         uint32_t surge_doubling_sec   = 14'400;
+         uint32_t surge_halving_sec    = 3'600;
+         uint32_t acct_window_blocks   = 3'600;
+         uint64_t acct_allowance       = 4 * 1024 * 1024;
+         uint32_t acct_factor_ppm      = 1'000'000;
+         uint32_t index_window_blocks  = 86'400;
+         PSIO_REFLECT(DiskParams,
+                      give_back_fee_ppm,
+                      freed_value_ppm,
+                      surge_target_rate,
+                      surge_blocks_avg,
+                      surge_idle_ppm,
+                      surge_congested_ppm,
+                      surge_doubling_sec,
+                      surge_halving_sec,
+                      acct_window_blocks,
+                      acct_allowance,
+                      acct_factor_ppm,
+                      index_window_blocks)
+      };
+
+      /// RESERVE: the sender buys `bytes` of disk from the market and holds
+      /// them unused. Its fuel pays the curve's price, which becomes cost
+      /// basis, and the surge fee, which is never returned.
+      void buy_disk(uint64_t bytes);
+
+      /// GIVE BACK: the sender returns `bytes` of its reserved disk to the
+      /// market, and its fuel is credited the lesser of their share of the cost
+      /// basis less the give-back fee and what the curve releases.
+      void sell_disk(uint64_t bytes);
+
+      /// The disk `user` has reserved. Told to `user` alone.
+      DiskAccount get_disk_account(psibase::AccountNumber user);
+
+      /// The disk price index. For any service.
+      DiskIndex get_disk_index();
+
+      /// The parameters of disk reservations, the surge fee and the index.
+      DiskParams get_disk_params();
+
+      /// Sets them, all at once. The service itself sends this.
+      void set_disk_params(DiskParams params);
+
+      // The `kind` of the history event `disk_moved`
+      static constexpr uint8_t diskReserve     = 1;
+      static constexpr uint8_t diskUseReserved = 2;
+      static constexpr uint8_t diskUseMarket   = 3;
+      static constexpr uint8_t diskFree        = 4;
+      static constexpr uint8_t diskGiveBack    = 5;
+      static constexpr uint8_t diskReturned    = 6;
 
       /// Called by the system to indicate that the specified user has consumed a
       /// given amount of network bandwidth.
@@ -424,17 +469,22 @@ namespace SystemService
       void useCpuSys(psibase::AccountNumber user, uint64_t amount_ns);
 
       /// The settlement of a transaction, called by `transact` once, at its
-      /// end (gofractally/psibase#2437).
+      /// end (gofractally/psibase#2437, gofractally/psibase#2445).
       ///
-      /// `storage` is what the transaction's own actions stored, as the
-      /// node counted it: the payer is charged once for the net of
-      /// objective bytes added less removed, on the capacity curve, or
-      /// refunded once for a net decrease, less the network's refund fee. The
-      /// write-only bytes are recorded and not charged. `system` is what
-      /// the system's own bookkeeping stored in the transaction: accounted
-      /// on the capacity curve, charged to nobody. A transaction without a
-      /// payer (the boot's) has both accounted on the curve alone.
-      void finishTx(psibase::StorageUsage storage, psibase::StorageUsage system);
+      /// `storage` has one entry per ROOT ACTION of the transaction, in order:
+      /// what that action and everything it called stored, as the node counted
+      /// it, applied in order. Of the bytes removed, those up to the payer's
+      /// bytes paid for are the payer's own; the rest return to the market,
+      /// and what the curve releases for them is the fee receiver's. The bytes
+      /// added less the payer's own removed are a use of disk if above zero
+      /// (from the payer's reservation, then from the market) or a free into
+      /// the payer's reservation if below, which pays no tokens. The payer's
+      /// credit moves once, for the sum. The
+      /// write-only bytes are recorded and not charged. `system` is what the
+      /// system's own bookkeeping stored in the transaction: taken from the
+      /// bytes left, charged to nobody. A transaction without a payer (the
+      /// boot's) has all of it counted as bytes nobody paid for.
+      void finishTx(std::vector<psibase::StorageUsage> storage, psibase::StorageUsage system);
 
       /// What the system stored after a transaction was settled (a credit
       /// row settlement made, the block's event merkle tree), told by
@@ -489,7 +539,7 @@ namespace SystemService
          struct History
          {
             // What one transaction cost `account`, kept for an account that
-            // asked for it (`set_billing_events`). Negative `cost`: refunded
+            // asked for it (`set_billing_events`). Negative `cost`: paid
             // more than charged.
             void billed(psibase::AccountNumber account,
                         uint8_t                reserve,
@@ -504,9 +554,37 @@ namespace SystemService
                         uint64_t               disk_added,
                         uint64_t               disk_removed,
                         uint64_t               write_only_bytes);
-            void block_summary(uint32_t net_usage_ppm,
+            // The state of the network's resources, every 10 blocks. Disk
+            // figures are billed bytes; prices are the billing token's
+            // smallest unit per MB.
+            void block_summary(uint32_t block_num,
+                               uint32_t time_sec,
+                               uint32_t net_usage_ppm,
                                uint32_t cpu_usage_ppm,
-                               uint32_t disk_usage_ppm);
+                               uint32_t disk_usage_ppm,
+                               uint64_t disk_used,
+                               uint64_t disk_reserved,
+                               uint64_t disk_unpaid,
+                               uint64_t disk_capacity,
+                               uint64_t spot_price,
+                               uint64_t surge_fee,
+                               uint64_t surge_ppm,
+                               uint64_t disk_index);
+            // One movement of an account's disk: `kind` is diskReserve,
+            // diskUseReserved, diskUseMarket, diskFree, diskGiveBack or
+            // diskReturned.
+            void disk_moved(psibase::AccountNumber account,
+                            uint8_t                kind,
+                            uint64_t               bytes,
+                            int64_t                tokens,
+                            uint64_t               curve,
+                            uint64_t               net_surge,
+                            uint64_t               acct_surge,
+                            int64_t                basis_delta,
+                            uint64_t               reserved,
+                            uint64_t               paid,
+                            uint64_t               cost_basis,
+                            uint64_t               spot_price);
          };
       };
    };
@@ -543,7 +621,12 @@ namespace SystemService
                 method(get_disk_cost, bytes),
                 method(disk_ref_quote, bytes),
                 method(get_storage_cost),
-                method(set_storage_refund_fee, ppm),
+                method(buy_disk, bytes),
+                method(sell_disk, bytes),
+                method(get_disk_account, user),
+                method(get_disk_index),
+                method(get_disk_params),
+                method(set_disk_params, params),
                 method(useNetSys, user, amount_bytes),
                 method(useCpuSys, user, amount_ns),
                 method(finishTx, storage, system),
@@ -573,6 +656,32 @@ namespace SystemService
               disk_added,
               disk_removed,
               write_only_bytes),
-       method(block_summary, net_usage_ppm, cpu_usage_ppm, disk_usage_ppm));
+       method(block_summary,
+              block_num,
+              time_sec,
+              net_usage_ppm,
+              cpu_usage_ppm,
+              disk_usage_ppm,
+              disk_used,
+              disk_reserved,
+              disk_unpaid,
+              disk_capacity,
+              spot_price,
+              surge_fee,
+              surge_ppm,
+              disk_index),
+       method(disk_moved,
+              account,
+              kind,
+              bytes,
+              tokens,
+              curve,
+              net_surge,
+              acct_surge,
+              basis_delta,
+              reserved,
+              paid,
+              cost_basis,
+              spot_price));
 
 }  // namespace SystemService

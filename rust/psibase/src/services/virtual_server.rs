@@ -137,66 +137,44 @@ pub struct BufferConfig {
 /// required to buy resources to transact with the network. Use the other actions in this
 /// service to manage server specs, network variables, and billing parameters, as needed.
 ///
-/// ## Curve under-collateralization
+/// ## Disk: reservations, the surge fee and the index (gofractally/psibase#2445)
 ///
-/// Capacity limited resources are managed via a constant-product curve that reports the quantity
-/// of reserve tokens required to be held as collateral for the current utilization levels of the
-/// resource.
+/// Disk is bought from a constant-product curve whose state is two
+/// figures: the collateral it holds (what was paid in less what was paid
+/// out) and the bytes left. An account holds RESERVED disk: bytes it paid
+/// for and does not use, with a cost basis.
 ///
-/// This service attempts to balance the required collateral as reported by the state of the curve
-/// with the actual collateral as measured by the token balance of the relay's escrow. The curve for a
-/// capacity-limited resource can be undercollateralized in certain well-defined scenarios (e.g.
-/// consumption before billing is enabled).
+/// * `buy_disk` reserves: bytes from the curve, at the curve's price and
+///   the surge fee.
+/// * A root action that stores more than it removes USES disk: from the
+///   payer's reservation first, at no cost, then from the curve. What it
+///   uses joins the payer's BYTES PAID FOR.
+/// * A root action that removes more than it stores FREES disk: up to the
+///   payer's bytes paid for, the bytes return to the payer's reservation,
+///   valued at half the spot price. No tokens are paid.
+/// * Bytes a root action removes beyond its payer's bytes paid for are no
+///   account's: they return to the curve, and what it releases for them
+///   is the fee receiver's.
+/// * `sell_disk` gives reserved bytes back: the account is paid the lesser
+///   of their share of the cost basis less a tenth and what the curve
+///   releases, never the market price.
 ///
-/// An undercollateralized curve recollateralizes as users free bytes: a free sells bytes
-/// back to the relay, reducing the required reserve. The user's refund is still paid (if
-/// collateral allows), but the fee portion is retained in the curve rather than paid out.
-/// The fee receiver is paid only once the curve is fully collateralized.
+/// A byte nobody paid for (the first block's rows, the system's own
+/// writes, anything while billing is off) moves the bytes left alone: the
+/// price rises, and nothing is owed that is not held.
 ///
-/// Example disk recollateralization flow diagram (simplified for clarity) for a transaction that
-/// frees bytes:
+/// The surge fee is paid on bytes taken from the curve, on top of its
+/// price: a network part, which rises while the network takes disk faster
+/// than a target rate, and an account part, which an account pays while
+/// its own average is over the allowance. It goes to the fee receiver, is
+/// in no cost basis and is never returned.
 ///
-/// ```text
-///                                                                 Example values:
-///                                                                 Total collateral: $15
-///                                                                 Required reserve: $100
-///
-///            .---------------.
-///           (   free bytes    )                                   Total free: $20
-///            '-------+-------'                                    Required reserve: $80
-///                    |
-///                    v
-///      +--------------------------+
-///      |  Split gross-refund into |                               Refund: $10
-///      |  refund + fee            |                               Fee: $10
-///      +----+----------------+----+
-///           |                |
-///           |                v
-///           |     +-------------------------------+
-///           |     | Calculate final refund:       |               Final refund:
-///           |     | min(refund, collateral)       |               min(10, 15) = $10
-///           |     +-----+-------------+-----------+
-///           |           |             |
-///           |           |             v
-///           |           |      +---------------------------+
-///           |           |      | Send final refund to user |
-///           |           |      +---------------------------+
-///           v           v
-///      +----------------------------------------------------+
-///      | Calculate final fee:                               |     Final fee:
-///      | Final fee can only come from collateral left over  |     min(fee, max(collateral - final refund - required reserve, 0))
-///      | after the refund and the curve's required reserve. |     min(10, max(15 - 10 - 80, 0)) = $0
-///      +-----------------+----------------------------------+
-///                        |
-///                        v
-///        +--------------------------------+
-///        | Send final fee to fee receiver |
-///        +--------------------------------+
-/// ```
+/// The index is the spot price averaged over a trailing window
+/// (`get_disk_index`).
 #[crate::service(name = "vserver", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::{BufferConfig, NetworkVariables, ServerSpecs, StorageCost};
+    use super::{BufferConfig, DiskAccount, DiskIndex, DiskParams, NetworkVariables, ServerSpecs, StorageCost};
     use crate::services::token_types::Quantity;
     use crate::*;
 
@@ -467,36 +445,80 @@ mod service {
         unimplemented!()
     }
 
-    /// Returns the current cost of a transaction's net increase of
-    /// `bytes` billed bytes of objective storage. A row's billed bytes are
-    /// [`super::StorageCost::row_cost`], not its key and value.
+    /// What taking `bytes` billed bytes of disk from the market costs the
+    /// SENDER now, in all: the curve's price, the network surge fee and
+    /// the sender's own surge fee (gofractally/psibase#2445). It is what
+    /// `buy_disk(bytes)` charges, and what a transaction of the sender's
+    /// whose root action stores `bytes` more than it removes is charged
+    /// when the sender has no reserved disk, at an unchanged curve. A
+    /// row's billed bytes are [`super::StorageCost::row_cost`], not its
+    /// key and value. The split is in the query `diskQuote`.
     #[action]
     fn get_disk_cost(bytes: u64) -> Quantity {
         unimplemented!()
     }
 
-    /// The refund, after the fee, for a transaction's net decrease of
-    /// `bytes` billed bytes of objective storage.
+    /// What giving back `bytes` of the SENDER's reserved disk
+    /// (`sell_disk(bytes)`) pays now: the lesser of their share of the
+    /// reservation's cost basis less the give-back fee, and what the curve
+    /// releases for them. Nothing for bytes the sender has not reserved.
     #[action]
     fn disk_ref_quote(bytes: u64) -> Quantity {
         unimplemented!()
     }
 
-    /// What storage costs, in force now: the two numbers of what a stored
-    /// row is billed as (the chain's `ConfigRow`) and the network's refund
-    /// fee (`set_storage_refund_fee`).
+    /// What a stored row is billed as, in force now: the two numbers of
+    /// the chain's `ConfigRow`.
     #[action]
     fn get_storage_cost() -> StorageCost {
         unimplemented!()
     }
 
-    /// Sets the network's refund fee: the share, in parts per million, of
-    /// the price of freed storage that the network keeps when a
-    /// transaction's net storage is a decrease. From 0 (the whole price is
-    /// refunded) to 1000000 (nothing is). 500000 until set. The service
-    /// itself sends this.
+    /// RESERVE: the sender buys `bytes` of disk from the market and holds
+    /// them unused. Its reservation grows by `bytes` and its cost basis by
+    /// the curve's price; the sender's fuel pays that and the surge fee,
+    /// which is in no cost basis and is never returned. Fails if the
+    /// sender's fuel does not cover it.
     #[action]
-    fn set_storage_refund_fee(ppm: u32) {
+    fn buy_disk(bytes: u64) {
+        unimplemented!()
+    }
+
+    /// GIVE BACK: the sender returns `bytes` of its reserved disk to the
+    /// market. Its fuel is credited the lesser of their share of the cost
+    /// basis less the give-back fee and what the curve releases; the rest
+    /// of what the curve releases is the fee receiver's.
+    #[action]
+    fn sell_disk(bytes: u64) {
+        unimplemented!()
+    }
+
+    /// The disk `user` has reserved, what it stands for, and the account's
+    /// own average of bytes taken from the market, decayed to now. Told to
+    /// `user` alone.
+    #[action]
+    fn get_disk_account(user: AccountNumber) -> DiskAccount {
+        unimplemented!()
+    }
+
+    /// The disk price index: the spot price of disk averaged over a
+    /// trailing window, with the running sum it is taken from. For any
+    /// service.
+    #[action]
+    fn get_disk_index() -> DiskIndex {
+        unimplemented!()
+    }
+
+    /// The parameters of disk reservations, the surge fee and the index.
+    #[action]
+    fn get_disk_params() -> DiskParams {
+        unimplemented!()
+    }
+
+    /// Sets the parameters of disk reservations, the surge fee and the
+    /// index, all at once. The service itself sends this.
+    #[action]
+    fn set_disk_params(params: DiskParams) {
         unimplemented!()
     }
 
@@ -521,18 +543,24 @@ mod service {
     }
 
     /// The settlement of a transaction, called by `transact` once, at its
-    /// end (gofractally/psibase#2437).
+    /// end (gofractally/psibase#2437, gofractally/psibase#2445).
     ///
-    /// `storage` is what the transaction's own actions stored, as the node
-    /// counted it: the payer is charged once for the net of objective
-    /// bytes added less removed, on the capacity curve, or refunded once
-    /// for a net decrease, less the refund fee. The write-only bytes are
-    /// recorded and not charged. `system` is what the system's own
-    /// bookkeeping stored in the transaction: accounted on the capacity
-    /// curve, charged to nobody. A transaction without a payer (the
-    /// boot's) has both accounted on the curve alone.
+    /// `storage` has one entry per ROOT ACTION of the transaction, in
+    /// order: what that action and everything it called stored, as the
+    /// node counted it between two readings `transact` took. Each entry's
+    /// bytes are applied in order. Of the bytes removed, those up to the
+    /// payer's bytes paid for are the payer's own and the rest return to
+    /// the market. The bytes added less the payer's own removed are then
+    /// a USE of disk if above zero, first from the payer's reservation
+    /// and then from the market (the curve's price and the surge fee), or
+    /// a FREE into the payer's reservation if below, which pays no
+    /// tokens. The payer's credit moves once, for the sum. The write-only
+    /// bytes are recorded and not charged. `system` is what the system's
+    /// own bookkeeping stored in the transaction: taken from the bytes
+    /// left, charged to nobody. A transaction without a payer (the boot's)
+    /// has all of it counted as bytes nobody paid for.
     #[action]
-    fn finishTx(storage: StorageUsage, system: StorageUsage) {
+    fn finishTx(storage: Vec<StorageUsage>, system: StorageUsage) {
         unimplemented!()
     }
 
@@ -631,25 +659,90 @@ mod service {
     ) {
     }
 
+    /// The state of the network's resources, every 10 blocks. Disk
+    /// figures are billed bytes; prices are in the billing token's
+    /// smallest unit per MB (1,000,000 bytes).
+    ///
+    /// * `disk_used`: bytes stored, the unpaid ones among them;
+    /// * `disk_reserved`: bytes accounts hold reserved and unused;
+    /// * `disk_unpaid`: bytes stored that nobody paid for;
+    /// * `disk_capacity`: all there is. What is left is the capacity less
+    ///   the used and the reserved;
+    /// * `spot_price`: the curve's price of the next byte;
+    /// * `surge_fee`: the network surge fee on a byte taken from the
+    ///   market, `spot_price * surge_ppm / 1000000`;
+    /// * `disk_index`: the spot price averaged over the index window.
     #[event(history)]
-    fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}
+    fn block_summary(
+        block_num: u32,
+        time_sec: u32,
+        net_usage_ppm: u32,
+        cpu_usage_ppm: u32,
+        disk_usage_ppm: u32,
+        disk_used: u64,
+        disk_reserved: u64,
+        disk_unpaid: u64,
+        disk_capacity: u64,
+        spot_price: u64,
+        surge_fee: u64,
+        surge_ppm: u64,
+        disk_index: u64,
+    ) {
+    }
+
+    /// One movement of an account's disk (gofractally/psibase#2445).
+    /// `kind` is one of [`super::DISK_RESERVE`], [`super::DISK_USE_RESERVED`],
+    /// [`super::DISK_USE_MARKET`], [`super::DISK_FREE`], [`super::DISK_GIVE_BACK`],
+    /// [`super::DISK_RETURNED`].
+    ///
+    /// * `bytes`: the billed bytes moved;
+    /// * `tokens`: what the account paid (positive) or was paid
+    ///   (negative), in the billing token's smallest unit: the curve's
+    ///   part and the two surge fees for bytes from the market, what a
+    ///   give-back paid; 0 for a use from the reservation and for a free;
+    /// * `curve`: the curve's part: its price for bytes taken, what it
+    ///   released for bytes given back (of which the account got
+    ///   `-tokens` and the fee receiver the rest) or returned (all of it
+    ///   the fee receiver's);
+    /// * `net_surge`, `acct_surge`: the network's and the account's own
+    ///   surge fee. Never returned, in no cost basis;
+    /// * `basis_delta`: the change of the reservation's cost basis: for a
+    ///   free, the value the freed bytes were given;
+    /// * `reserved`, `paid`, `cost_basis`: the account's reservation, its
+    ///   bytes paid for and its cost basis after;
+    /// * `spot_price`: the curve's price after, per MB.
+    #[event(history)]
+    fn disk_moved(
+        account: AccountNumber,
+        kind: u8,
+        bytes: u64,
+        tokens: i64,
+        curve: u64,
+        net_surge: u64,
+        acct_surge: u64,
+        basis_delta: i64,
+        reserved: u64,
+        paid: u64,
+        cost_basis: u64,
+        spot_price: u64,
+    ) {
+    }
 
 }
 
-/// What storage costs (gofractally/psibase#2437): the two numbers of what
-/// a stored row is billed as, which are the chain's
+/// What a stored row is billed as (gofractally/psibase#2437): the two
+/// numbers of the chain's configuration row
 /// (`ConfigRow::storageRowOverhead`, `ConfigRow::storageMinObject`; the
-/// producers set them through `transact`), and the network's refund fee,
-/// which is the resource service's own setting
-/// (`set_storage_refund_fee`). Read with the service's `get_storage_cost`
-/// or its query `storageCost`.
+/// producers set them through `transact`). Read with the service's
+/// `get_storage_cost` or its query `storageCost`.
 ///
-/// A transaction is charged for the NET of the billed bytes its rows add
-/// and remove (`diskCost(bytes)`), or refunded for a net decrease the
-/// price of those bytes now less the refund fee (`diskRefund(bytes)`,
-/// which answers the amount after the fee): add up [`StorageCost::row_cost`] of every row it
-/// makes, take off that of every row it removes, and for a row it replaces
-/// the difference of the two.
+/// Each root action of a transaction is settled for the NET of the billed
+/// bytes its rows add and remove: add up [`StorageCost::row_cost`] of
+/// every row it makes, take off that of every row it removes, and for a
+/// row it replaces the difference of the two. A net increase uses disk
+/// (the payer's reserved disk first, then the market: `diskQuote`); a net
+/// decrease returns the bytes to the payer's reserved disk and pays no
+/// tokens (gofractally/psibase#2445).
 #[derive(
     Debug,
     Clone,
@@ -669,42 +762,22 @@ pub struct StorageCost {
     pub row_overhead: u32,
     /// The least a row's key and value are billed as.
     pub min_object: u32,
-    /// The network's refund fee, in parts per million: the share of the
-    /// price of freed storage that the network keeps when a transaction's
-    /// net is a decrease. A setting of the resource service
-    /// (`set_storage_refund_fee`), not of the chain's configuration row.
-    pub refund_fee_ppm: u32,
 }
 
-/// The network's refund fee on a chain that has not set one: half.
-pub const DEFAULT_STORAGE_REFUND_FEE_PPM: u32 = 500_000;
-
-/// The most the refund fee can be: all of it (nothing is refunded).
-pub const MAX_STORAGE_REFUND_FEE_PPM: u32 = 1_000_000;
-
 impl Default for StorageCost {
-    /// What a chain that set none of them reads.
+    /// What a chain that set neither reads.
     fn default() -> Self {
-        StorageCost { row_overhead: 128, min_object: 128, refund_fee_ppm: DEFAULT_STORAGE_REFUND_FEE_PPM }
+        StorageCost { row_overhead: 128, min_object: 128 }
     }
 }
 
 impl StorageCost {
-    /// The two numbers a chain's configuration row says, and the refund
-    /// fee the resource service holds.
-    pub fn of(config: &crate::ConfigRow, refund_fee_ppm: u32) -> StorageCost {
+    /// The two numbers a chain's configuration row says.
+    pub fn of(config: &crate::ConfigRow) -> StorageCost {
         StorageCost {
             row_overhead: config.storage_row_overhead(),
             min_object: config.storage_min_object(),
-            refund_fee_ppm,
         }
-    }
-
-    /// What is refunded of `price`, the price of freed storage now: the
-    /// price less the network's refund fee. (The fee is rounded down, as
-    /// the service does.)
-    pub fn refund_of(&self, price: u64) -> u64 {
-        price - (price as u128 * self.refund_fee_ppm as u128 / 1_000_000) as u64
     }
 
     /// What a row is billed as: `row_overhead + max(key_len + value_len,
@@ -724,14 +797,189 @@ impl StorageCost {
         .storage_cost(key_len, value_len)
     }
 
-    /// What a transaction's net of rows is billed: the bytes to ask
-    /// `diskCost` (positive) or `diskRefund` (negative) about. Each row is
-    /// `(key_len, value_len)`.
+    /// What a root action's net of rows is billed: the bytes it uses
+    /// (positive) or frees (negative). Each row is `(key_len, value_len)`.
     pub fn net(&self, added: &[(usize, usize)], removed: &[(usize, usize)]) -> i128 {
         let sum = |rows: &[(usize, usize)]| -> i128 {
             rows.iter().map(|(key, value)| self.row_cost(*key, *value) as i128).sum()
         };
         sum(added) - sum(removed)
+    }
+}
+
+/// A movement of an account's disk (the `kind` of the history event
+/// `disk_moved`): RESERVE, bytes bought from the market and held
+/// (`buy_disk`).
+pub const DISK_RESERVE: u8 = 1;
+/// A root action's net increase, taken from the account's reservation.
+pub const DISK_USE_RESERVED: u8 = 2;
+/// A root action's net increase beyond the reservation, bought from the
+/// market.
+pub const DISK_USE_MARKET: u8 = 3;
+/// A root action's net decrease, of bytes the payer had paid for: they
+/// return to the payer's reservation, valued at a share of the spot price.
+pub const DISK_FREE: u8 = 4;
+/// Reserved bytes given back to the market (`sell_disk`).
+pub const DISK_GIVE_BACK: u8 = 5;
+/// Bytes a root action removed beyond what its payer had paid for: they
+/// return to the market, and what the curve releases for them is the fee
+/// receiver's. The payer is credited nothing.
+pub const DISK_RETURNED: u8 = 6;
+
+/// The bytes a disk price is quoted for: every price of disk this service
+/// tells (spot price, surge fee, index) is the billing token's smallest
+/// unit per MB.
+pub const DISK_PRICE_BYTES: u64 = 1_000_000;
+
+/// The floor of the network surge multiplier: at it the surge fee is
+/// nothing. The fee on bytes from the market is the curve's price times
+/// `(multiplier - SURGE_FLOOR) / SURGE_FLOOR`.
+pub const SURGE_FLOOR: u64 = 1_000_000;
+
+/// An account's disk (gofractally/psibase#2445): what `get_disk_account`
+/// answers.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    SimpleObject,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct DiskAccount {
+    /// Billed bytes the account has paid for and not used.
+    pub reserved: u64,
+    /// BYTES PAID FOR: the net bytes of rows the account has itself paid
+    /// for and that are still stored. A free credits the account's
+    /// reservation up to this figure and no further.
+    pub paid: u64,
+    /// The billing tokens the reservation stands for, in the token's
+    /// smallest unit. A give-back pays a share of it, less the fee.
+    pub cost_basis: u64,
+    /// The account's own average of bytes it took from the market: the
+    /// sum of what it took, each amount decayed by `1 - 1/window` a block
+    /// since. Decayed to the block `last_block`.
+    pub taken: u64,
+    /// The block `taken` was last brought up to.
+    pub last_block: u32,
+}
+
+/// The disk price index (gofractally/psibase#2445): what `get_disk_index`
+/// answers. Prices are the billing token's smallest unit per MB.
+///
+/// `cumulative` is the sum, over every block since the service began, of
+/// the spot price at the block's start, modulo 2^64. A service that wants
+/// the average over a span of its own keeps the figure and the block at
+/// the span's start and divides the (wrapping) difference by the blocks.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    SimpleObject,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct DiskIndex {
+    /// The spot price averaged over the trailing window: over the last
+    /// `window_blocks` blocks, or the last 15/16 of them and up (the sum
+    /// is kept at 16 points of the window), or over the life of the chain
+    /// while that is shorter.
+    pub index: u64,
+    /// The spot price now.
+    pub spot: u64,
+    /// The running sum, to the block `block`.
+    pub cumulative: u64,
+    /// The last block whose price is in `cumulative`.
+    pub block: u32,
+    /// The window, in blocks.
+    pub window_blocks: u32,
+}
+
+/// The parameters of disk reservations, the surge fee and the index
+/// (gofractally/psibase#2445). `set_disk_params` sets them, all at once;
+/// the defaults are what `init` sets.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    SimpleObject,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct DiskParams {
+    /// The fee on giving reserved disk back, in parts per million of its
+    /// share of the cost basis.
+    pub give_back_fee_ppm: u32,
+    /// What freed bytes are valued at in the reservation they return to,
+    /// in parts per million of the spot price.
+    pub freed_value_ppm: u32,
+    /// The target rate: the bytes a block the network means to let be
+    /// taken from the market, net of what is given back.
+    pub surge_target_rate: u64,
+    /// The blocks the network's rate is averaged over.
+    pub surge_blocks_avg: u32,
+    /// The network surge falls while the average rate is under this, in
+    /// parts per million of the target rate.
+    pub surge_idle_ppm: u32,
+    /// The network surge rises while the average rate is over this, in
+    /// parts per million of the target rate.
+    pub surge_congested_ppm: u32,
+    /// The time in which the surge multiplier doubles at one target rate
+    /// over the threshold, in seconds.
+    pub surge_doubling_sec: u32,
+    /// The time in which the surge multiplier halves while the rate is
+    /// under the idle threshold, in seconds.
+    pub surge_halving_sec: u32,
+    /// The window of an account's own average: what it took decays by
+    /// `1 - 1/window` a block.
+    pub acct_window_blocks: u32,
+    /// The account allowance: the level of an account's own average, in
+    /// bytes, up to which it pays no account surge.
+    pub acct_allowance: u64,
+    /// The account surge factor, in parts per million: at twice the
+    /// allowance, a byte costs the account this share of the curve's
+    /// price more.
+    pub acct_factor_ppm: u32,
+    /// The window of the disk price index, in blocks.
+    pub index_window_blocks: u32,
+}
+
+impl Default for DiskParams {
+    fn default() -> Self {
+        DiskParams {
+            give_back_fee_ppm: 100_000,
+            freed_value_ppm: 500_000,
+            surge_target_rate: 1_024,
+            surge_blocks_avg: 60,
+            surge_idle_ppm: 500_000,
+            surge_congested_ppm: 1_000_000,
+            surge_doubling_sec: 14_400,
+            surge_halving_sec: 3_600,
+            acct_window_blocks: 3_600,
+            acct_allowance: 4 * 1024 * 1024,
+            acct_factor_ppm: 1_000_000,
+            index_window_blocks: 86_400,
+        }
     }
 }
 
@@ -749,10 +997,7 @@ fn a_row_is_billed_its_overhead_and_at_least_the_minimum() {
     assert_eq!(row_cost(28, 100), 256);
     assert_eq!(row_cost(29, 100), 257);
     assert_eq!(row_cost(128, 5000), 128 + 5128);
-    let bare = StorageCost { row_overhead: 0, min_object: 0, refund_fee_ppm: 0 };
-    assert_eq!(bare.refund_of(1001), 1001);
-    assert_eq!(StorageCost::default().refund_of(1001), 501);
-    assert_eq!(StorageCost { refund_fee_ppm: MAX_STORAGE_REFUND_FEE_PPM, ..bare }.refund_of(1001), 0);
+    let bare = StorageCost { row_overhead: 0, min_object: 0 };
     assert_eq!(bare.row_cost(10, 20), 30);
     // Removing one row and adding another of equal cost is no net.
     let cost = StorageCost::default();
@@ -789,18 +1034,18 @@ pub struct Billed {
     /// The time it ran.
     pub cpu_ns: u64,
     /// The net of the objective state it stored, in billed bytes
-    /// (gofractally/psibase#2437): `disk_added - disk_removed`. What
-    /// `disk_cost` is the one charge or refund for.
+    /// (gofractally/psibase#2437): `disk_added - disk_removed`.
     pub disk_bytes: i64,
     /// What each of the three cost, in the billing token's smallest unit;
-    /// for disk, the one charge for a net increase (positive) or the one
-    /// refund, after the fee, for a net decrease (negative).
+    /// for disk, what bytes taken from the market cost (the curve's price
+    /// and the surge fee) less what giving reserved bytes back paid:
+    /// negative when the transaction was paid more than it was charged.
     pub net_cost: u64,
     pub cpu_cost: u64,
     pub disk_cost: i64,
     /// What it cost in all: the three, the price of a record in the
     /// history where the account has one kept, less any discount.
-    /// Negative when more was refunded for freed state than was charged.
+    /// Negative when more was paid for disk given back than was charged.
     pub cost: i64,
     /// The credit that remains. What waits in the fuel escrow is not in
     /// it.

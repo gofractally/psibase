@@ -224,7 +224,7 @@ mod service {
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
         virtual_server::{
-            StorageCost, BILLING_HISTORY, BILLING_QUIET, DEFAULT_STORAGE_REFUND_FEE_PPM,
+            DiskAccount, DiskIndex, DiskParams, StorageCost, BILLING_HISTORY, BILLING_QUIET,
         },
     };
     use psibase::{abort_message, *};
@@ -318,7 +318,7 @@ mod service {
             Disk,
             billable_obj_storage,
             DISK_CURVE_D,
-            DEFAULT_STORAGE_REFUND_FEE_PPM,
+            500_000,
         );
 
         Transact::call().resMonitoring(true);
@@ -754,11 +754,14 @@ mod service {
         CapacityPricing::get_assert(Disk).reduce_reserve_budget(delta_supply.value);
     }
 
-    /// Returns the current cost of a transaction's net increase of `bytes`
-    /// billed bytes of objective storage. A row's billed bytes are
-    /// `StorageCost::row_cost(key, value)` (`get_storage_cost`), not its key
-    /// and value; a transaction is charged once, for the net of what its
-    /// rows add and remove.
+    /// What taking `bytes` billed bytes of disk from the market costs the
+    /// SENDER now, in all: the curve's price, the network surge fee and
+    /// the sender's own surge fee. It is what `buy_disk(bytes)` charges,
+    /// and what a root action of a transaction of the sender's that
+    /// stores `bytes` more than it removes is charged when the sender has
+    /// no reserved disk, at an unchanged curve. A row's billed bytes are
+    /// `StorageCost::row_cost(key, value)` (`get_storage_cost`), not its
+    /// key and value. The split is in the query `diskQuote`.
     #[action]
     fn get_disk_cost(bytes: u64) -> Quantity {
         CapacityPricing::get(Disk)
@@ -766,38 +769,74 @@ mod service {
             .unwrap_or(Quantity::new(0))
     }
 
-    /// The refund, after the fee, for a transaction's net decrease of
-    /// `bytes` billed bytes of objective storage.
+    /// What giving back `bytes` of the SENDER's reserved disk
+    /// (`sell_disk(bytes)`) pays now: the lesser of their share of the
+    /// reservation's cost basis less the give-back fee, and what the curve
+    /// releases for them. Nothing for bytes the sender has not reserved.
     #[action]
+    #[allow(unused_variables)]
     fn disk_ref_quote(bytes: u64) -> Quantity {
-        CapacityPricing::get(Disk)
-            .map(|p| p.refund_quote(bytes))
-            .unwrap_or(Quantity::new(0))
+        Quantity::new(0)
     }
 
-    /// What storage costs, in force now: the two numbers of what a stored
-    /// row is billed as (the chain's `ConfigRow`; the producers set them
-    /// through `transact`), `row_overhead + max(key + value, min_object)`,
-    /// and the network's refund fee (`set_storage_refund_fee`).
+    /// What a stored row is billed as, in force now: the two numbers of
+    /// the chain's `ConfigRow` (the producers set them through
+    /// `transact`), `row_overhead + max(key + value, min_object)`.
     #[action]
     fn get_storage_cost() -> StorageCost {
-        StorageCost::of(&crate::db::chain_config(), CapacityPricing::get_assert(Disk).fee_ppm)
+        StorageCost::of(&crate::db::chain_config())
     }
 
-    /// Sets the network's refund fee: the share, in parts per million, of
-    /// the price of freed storage that the network keeps when a
-    /// transaction's net storage is a decrease
-    /// (gofractally/psibase#2437). Freeing storage always returns the
-    /// price of the freed bytes now, less this fee.
-    ///
-    /// From 0 (the whole price is refunded) to 1000000 (nothing is);
-    /// 500000, half, until set. It is held in the disk pricing row
-    /// (`fee_ppm`), and applies from the settlement of the transaction
-    /// that sets it.
+    /// RESERVE: the sender buys `bytes` of disk from the market and holds
+    /// them unused. Its reservation grows by `bytes` and its cost basis by
+    /// the curve's price; the sender's fuel pays that and the surge fee,
+    /// which is in no cost basis and is never returned. Fails if the
+    /// sender's fuel does not cover it.
     #[action]
-    fn set_storage_refund_fee(ppm: u32) {
+    #[allow(unused_variables)]
+    fn buy_disk(bytes: u64) {
+        abort_message("buy_disk: not built yet");
+    }
+
+    /// GIVE BACK: the sender returns `bytes` of its reserved disk to the
+    /// market. Its fuel is credited the lesser of their share of the cost
+    /// basis less the give-back fee and what the curve releases; the rest
+    /// of what the curve releases is the fee receiver's.
+    #[action]
+    #[allow(unused_variables)]
+    fn sell_disk(bytes: u64) {
+        abort_message("sell_disk: not built yet");
+    }
+
+    /// The disk `user` has reserved, what it stands for, and the account's
+    /// own average of bytes taken from the market. Told to `user` alone.
+    #[action]
+    fn get_disk_account(user: AccountNumber) -> DiskAccount {
+        assert_eq!(get_sender(), user, "Unauthorized: an account's disk is told to that account");
+        DiskAccount::default()
+    }
+
+    /// The disk price index: the spot price of disk averaged over a
+    /// trailing window, with the running sum it is taken from. For any
+    /// service.
+    #[action]
+    fn get_disk_index() -> DiskIndex {
+        DiskIndex::default()
+    }
+
+    /// The parameters of disk reservations, the surge fee and the index.
+    #[action]
+    fn get_disk_params() -> DiskParams {
+        DiskParams::default()
+    }
+
+    /// Sets the parameters of disk reservations, the surge fee and the
+    /// index, all at once. The service itself sends this.
+    #[action]
+    #[allow(unused_variables)]
+    fn set_disk_params(params: DiskParams) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
-        CapacityPricing::get_assert(Disk).set_fee_ppm(ppm);
+        abort_message("set_disk_params: not built yet");
     }
 
     /// Called by the system to indicate that the specified user has consumed a
@@ -856,10 +895,17 @@ mod service {
     /// nobody: all it stored is accounted on the curve alone. A
     /// transaction that fails is not settled and leaves nothing.
     #[action]
-    fn finishTx(storage: StorageUsage, system: StorageUsage) {
+    fn finishTx(storage: Vec<StorageUsage>, system: StorageUsage) {
         assert_eq!(get_sender(), Transact::SERVICE, "[finishTx] Unauthorized");
 
-        billing::settle_storage(&storage, &system);
+        let mut whole = StorageUsage::default();
+        for part in &storage {
+            whole.objectiveAdded += part.objectiveAdded;
+            whole.objectiveRemoved += part.objectiveRemoved;
+            whole.writeOnlyAdded += part.writeOnlyAdded;
+            whole.writeOnlyRemoved += part.writeOnlyRemoved;
+        }
+        billing::settle_storage(&whole, &system);
         billing::reconcile();
     }
 
@@ -911,7 +957,7 @@ mod service {
         if block_num % 10 == 0 {
             Wrapper::emit()
                 .history()
-                .block_summary(net_usage, cpu_usage, disk_usage);
+                .block_summary(block_num, 0, net_usage, cpu_usage, disk_usage, 0, 0, 0, 0, 0, 0, 0, 0);
         }
     }
 
@@ -1092,8 +1138,47 @@ mod service {
     ) {
     }
 
+    /// The state of the network's resources, every 10 blocks. Disk
+    /// figures are billed bytes; prices are in the billing token's
+    /// smallest unit per MB (1,000,000 bytes).
     #[event(history)]
-    fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}
+    fn block_summary(
+        block_num: u32,
+        time_sec: u32,
+        net_usage_ppm: u32,
+        cpu_usage_ppm: u32,
+        disk_usage_ppm: u32,
+        disk_used: u64,
+        disk_reserved: u64,
+        disk_unpaid: u64,
+        disk_capacity: u64,
+        spot_price: u64,
+        surge_fee: u64,
+        surge_ppm: u64,
+        disk_index: u64,
+    ) {
+    }
+
+    /// One movement of an account's disk: `kind` is `DISK_RESERVE`,
+    /// `DISK_USE_RESERVED`, `DISK_USE_MARKET`, `DISK_FREE`,
+    /// `DISK_GIVE_BACK` or `DISK_RETURNED`
+    /// (`psibase::services::virtual_server`).
+    #[event(history)]
+    fn disk_moved(
+        account: AccountNumber,
+        kind: u8,
+        bytes: u64,
+        tokens: i64,
+        curve: u64,
+        net_surge: u64,
+        acct_surge: u64,
+        basis_delta: i64,
+        reserved: u64,
+        paid: u64,
+        cost_basis: u64,
+        spot_price: u64,
+    ) {
+    }
 
 }
 
