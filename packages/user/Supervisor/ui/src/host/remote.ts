@@ -27,6 +27,8 @@
 import { failure } from "./failure";
 import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
+import type { OutsideRequest, OutsideResponse } from "./outside";
+import type { OutsideDoor } from "./outside-client";
 import type { Channel, ClientHost, HostErrorCode, Payload, SubmitRequest, Submitted } from "./host";
 
 export type ToHost =
@@ -57,6 +59,9 @@ export type ToHost =
     | { t: "saw"; ch: string; block: number }
     | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
     | { t: "submitted"; n: number; ok: false; error: string }
+    /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
+    | { t: "outside-answer"; n: number; ok: true; answer: OutsideResponse }
+    | { t: "outside-answer"; n: number; ok: false; error: string }
     /** The user's token, read from the key store (the answer to `welcome` and `renew`); none: there is none for this user. */
     | { t: "token"; token: string | undefined };
 
@@ -66,6 +71,12 @@ export type FromHost =
     | { t: "welcome"; needToken: boolean }
     /** `ch`: the page of this frame the transaction is for. */
     | { t: "submit"; n: number; ch: string; request: Omit<SubmitRequest, "channel"> }
+    /**
+     * A request to a host outside the network (outside.ts), for the page `ch` of this frame, asked by the
+     * plugin of `via`: the frame has its child `/outside.html` make it (outside-client.ts). The host has
+     * checked the user's list; that page checks it again.
+     */
+    | { t: "outside"; n: number; ch: string; via: string; request: OutsideRequest }
     /** The node no longer takes the token: read it again and say it (`token`). */
     | { t: "renew" }
     | { t: "refused"; reason: string };
@@ -124,6 +135,8 @@ export const serveHost = (
             submit(request: SubmitRequest): Promise<Submitted>;
             /** The node refused the token. */
             refused(): void;
+            /** A request to an outside host for the plugin of `via`, made through the frame that has the page `channel`. */
+            outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
         },
     ) => Promise<ClientHost>,
     whenGone: (lock: string, run: () => void) => void,
@@ -162,6 +175,19 @@ export const serveHost = (
             const { channel: _page, ...rest } = request;
             void _page;
             found.frame.port.post({ t: "submit", n, ch: found.ch, request: rest });
+        });
+
+    // The frame that makes an outside request is the one that owns the page
+    // that asked, as for `submit`: its policy is the one that allows it.
+    const waitingOutside = new Map<number, { resolve(v: OutsideResponse): void; reject(e: Error): void; frame: Connected }>();
+    const outside = (request: OutsideRequest, page: Channel, via: string) =>
+        new Promise<OutsideResponse>((resolve, reject) => {
+            let found: { frame: Connected; ch: string } | undefined;
+            for (const frame of frames) for (const [ch, channel] of frame.channels) if (channel === page) found = { frame, ch };
+            if (!found) return reject(new Error(failure("host", "the page that asked for this is gone")));
+            const n = ++lastSubmit;
+            waitingOutside.set(n, { resolve, reject, frame: found.frame });
+            found.frame.port.post({ t: "outside", n, ch: found.ch, via, request });
         });
 
     const needToken = () => !!first && first.user !== "" && token === undefined;
@@ -218,7 +244,7 @@ export const serveHost = (
         signedOut = false;
         attached = new WeakSet();
         // (Told its floor before anybody is given the host: its first read is already held to it.)
-        const made = make(first, { token: () => token, submit, refused: ask }).then((h) => {
+        const made = make(first, { token: () => token, submit, refused: ask, outside }).then((h) => {
             if (floor) h.notBelow(floor);
             return h;
         });
@@ -252,6 +278,11 @@ export const serveHost = (
                 waiting.delete(n);
                 // The frame that was signing is gone: nothing is known of it.
                 w.reject(new Error(failure("unknown-outcome", "the page that was signing this closed")));
+            }
+        for (const [n, w] of waitingOutside)
+            if (w.frame === frame) {
+                waitingOutside.delete(n);
+                w.reject(new Error(failure("host", "the page that asked for this is gone")));
             }
     };
 
@@ -288,6 +319,14 @@ export const serveHost = (
                 if (!asked || asked.frame !== frame) return;
                 waiting.delete(message.n);
                 if (message.ok) asked.resolve({ id: message.id, block: message.block, floor: message.floor });
+                else asked.reject(new Error(message.error));
+                return;
+            }
+            if (message.t === "outside-answer") {
+                const asked = waitingOutside.get(message.n);
+                if (!asked || asked.frame !== frame) return;
+                waitingOutside.delete(message.n);
+                if (message.ok) asked.resolve(message.answer);
                 else asked.reject(new Error(message.error));
                 return;
             }
@@ -388,6 +427,8 @@ export const remoteHost = (
     /** The user's token, read again from the key store. */
     renew: () => Promise<string | undefined>,
     refused: (reason: string) => void,
+    /** Has a request to an outside host made, for a page of this frame (outside-client.ts). None: this frame makes none. */
+    outside: OutsideDoor = () => Promise.reject(new Error(failure("host", "this client makes no outside requests"))),
 ): HostLike => {
     const channels = new Map<string, Channel>();
     const names = new Map<Channel, string>();
@@ -400,7 +441,14 @@ export const remoteHost = (
                 (token) => port.post({ t: "token", token }),
                 () => port.post({ t: "token", token: undefined }),
             );
-        else if (message.t === "submit") {
+        else if (message.t === "outside") {
+            // Made only for a page this frame still has; its app is the frame's own knowledge of the channel.
+            const page = channels.get(message.ch);
+            (page ? outside(message.request, { chain: hello.chain, user: hello.user, app: page.app, via: message.via }) : Promise.reject(new Error(failure("host", "the page that asked for this is gone")))).then(
+                (answer) => port.post({ t: "outside-answer", n: message.n, ok: true, answer }),
+                (e) => port.post({ t: "outside-answer", n: message.n, ok: false, error: String((e as Error)?.message ?? e) }),
+            );
+        } else if (message.t === "submit") {
             const answer = (work: Promise<Submitted>) =>
                 work.then(
                     ({ id, block, floor }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor }),

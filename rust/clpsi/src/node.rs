@@ -15,7 +15,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 pub type Socket = WebSocketStream<Box<dyn Io>>;
 
 /// Names under `localhost` are this machine, as browsers have it.
-struct LocalhostResolver;
+pub(crate) struct LocalhostResolver;
 
 fn is_localhost(name: &str) -> bool {
     name == "localhost" || name.ends_with(".localhost")
@@ -236,6 +236,11 @@ async fn site_file(service: &str, path: &str, reply: reqwest::Response) -> Resul
 }
 
 impl Node {
+    /// The certificate authority trusted besides the system's, if one was given (a development network's).
+    pub fn cacert(&self) -> Option<&[u8]> {
+        self.cacert.as_deref()
+    }
+
     pub fn new(api: &str, proxy: Option<&str>, cacert: Option<&str>, local: bool) -> Result<Node> {
         let api = Url::parse(api).with_context(|| format!("not a node address: {api}"))?;
         if api.domain().is_none() {

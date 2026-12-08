@@ -67,6 +67,7 @@ import workerUrl from "./worker.ts?worker&url";
 import type { Channel, Payload, SubmitRequest } from "./host";
 import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
 import { HOST_IDENTITY_KEY } from "./storage-keys";
+import { type OutsideDoor, outsideDoor } from "./outside-client";
 
 /** What the legacy supervisor does for the host. */
 /** The token of an identity the key store gave, only if it is `user`'s: never another account's for this user's work. */
@@ -255,6 +256,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     };
     /** The user's token from the key store, if the key store still has this page's app entered as `user`. */
     const tokenOf = (origin: string, user: string) => async () => tokenFor(await legacy.identity(origin, user), user);
+    /** Outside requests go through this frame's one child, `/outside.html` (outside-client.ts): made when first needed. */
+    let door: OutsideDoor | undefined;
+    const outside: OutsideDoor = (request, who) => (door ??= outsideDoor())(request, who);
     const refusedFrame = (reason: string) => console.error(`client host: the host refused this frame: ${reason}`);
 
     /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). The same messages, with both ends here. */
@@ -274,13 +278,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         sibling: (app, path) => siblingUrl(null, app, path),
                         submit: services.submit,
                         refused: services.refused,
+                        outside: services.outside,
                         log: (line) => console.debug(`client host: ${line}`),
                     }),
                 ),
             // This frame is gone when its host is.
             () => undefined,
         )(ports.host);
-        return remoteHost(ports.frame, await greeting(user, ""), sign(origin, user), tokenOf(origin, user), refusedFrame);
+        return remoteHost(ports.frame, await greeting(user, ""), sign(origin, user), tokenOf(origin, user), refusedFrame, outside);
     };
 
     /** PLAN A: the user's one host, in a SharedWorker shared by their tabs. */
@@ -310,6 +315,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             sign(origin, user),
             tokenOf(origin, user),
             refusedFrame,
+            outside,
         );
     };
 
