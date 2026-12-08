@@ -70,6 +70,14 @@ pub struct SystemContext {
     /// behind the block thread (`block_compressor`). `None`: rows stay as
     /// they are written.
     pub block_compressor: RefCell<Option<crate::block_compressor::BlockCompressor>>,
+    /// The node's state deltas (`state_deltas.rs`). With it, every block
+    /// the fork database builds or applies has its delta made, a block
+    /// this node builds names the delta of the block before it in its
+    /// header, and a received block whose header names another is
+    /// refused. The node sets it. Without it no delta is made and a
+    /// header's `previousDelta` is taken as it is: a tool that replays
+    /// the blocks of a node that has no state deltas, a tester's chain.
+    pub state_deltas: RefCell<Option<Rc<crate::state_deltas::StateDeltas>>>,
     /// C++ `uiEvents`: the node's UI events (`ui_events.rs`). `None`: the
     /// node keeps none (`ui-events = off`, a tool, a thread that only
     /// answers queries) and nobody can subscribe.
@@ -107,6 +115,7 @@ impl SystemContext {
             files: RefCell::new(None),
             event_indexer: RefCell::new(None),
             block_compressor: RefCell::new(None),
+            state_deltas: RefCell::new(None),
             ui_events: RefCell::new(None),
             usage: RefCell::new(None),
             usage_cache: RefCell::default(),

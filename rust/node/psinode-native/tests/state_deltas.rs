@@ -1,0 +1,469 @@
+//! State deltas on real block contexts and real fork databases
+//! (`src/state_deltas.rs`, `doc/consensus/state-deltas.md`): a producer
+//! whose `transact` writes and removes the rows each transaction names,
+//! a second node that validates its blocks, and a third that joins by
+//! applying the deltas and runs no service until it is at the head.
+
+mod common;
+use common::Scratch;
+use psibase::{
+    AccountNumber, Action, BlockTime, Checksum256, CodeRow, GenesisActionData, GenesisService,
+    SignedBlock, SignedTransaction, StateDeltaRef, Tapos, Transaction,
+};
+use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase};
+use psinode_native::fork_db::{execute_block, ForkDb};
+use psinode_native::state_delta::{self, Reader, Record};
+use psinode_native::state_deltas::{self, StateDeltas};
+use psinode_native::system_context::SystemContext;
+use psinode_native::vm_engine::WasmCache;
+use psinode_storage::{DatabaseConfig, OpenMode};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// A `transact` that runs the script a transaction carries after the
+/// marker `DLT!`, on the `service` database: `01 klen key vlen(2) value`
+/// puts a row, `02 klen key` removes one, `03` fails, `04 klen key len(4)
+/// byte` puts a row of `len` bytes that are all `byte`, `00` ends. A
+/// transaction without the marker (the genesis transaction, `startBlock`)
+/// does nothing.
+const TRANSACT: &str = r#"
+(module
+  (import "env" "getCurrentAction" (func $getCurrentAction (result i32)))
+  (import "env" "getResult" (func $getResult (param i32 i32 i32) (result i32)))
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32)))
+  (import "env" "kvRemove" (func $kvRemove (param i32 i32 i32)))
+  (memory (export "memory") 64)
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64))
+  (func (export "processTransaction")
+    (local $size i32) (local $p i32) (local $end i32) (local $h i32) (local $op i32)
+    (local $klen i32) (local $vlen i32) (local $v i32)
+    (local.set $size (call $getCurrentAction))
+    (drop (call $getResult (i32.const 1024) (local.get $size) (i32.const 0)))
+    (local.set $end (i32.add (i32.const 1024) (local.get $size)))
+    (local.set $p (i32.const 1024))
+    (block $found
+      (loop $scan
+        (if (i32.ge_u (i32.add (local.get $p) (i32.const 4)) (local.get $end)) (then (return)))
+        (br_if $found (i32.eq (i32.load align=1 (local.get $p)) (i32.const 0x21544c44)))
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (br $scan)))
+    (local.set $p (i32.add (local.get $p) (i32.const 4)))
+    (local.set $h (call $kvOpen (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 3)))
+    (loop $ops
+      (local.set $op (i32.load8_u (local.get $p)))
+      (if (i32.eqz (local.get $op)) (then (return)))
+      (if (i32.eq (local.get $op) (i32.const 3)) (then (unreachable)))
+      (local.set $klen (i32.load8_u (i32.add (local.get $p) (i32.const 1))))
+      (local.set $p (i32.add (local.get $p) (i32.const 2)))
+      (local.set $v (i32.add (local.get $p) (local.get $klen)))
+      (if (i32.eq (local.get $op) (i32.const 2))
+        (then
+          (call $kvRemove (local.get $h) (local.get $p) (local.get $klen))
+          (local.set $p (local.get $v))))
+      (if (i32.eq (local.get $op) (i32.const 1))
+        (then
+          (local.set $vlen (i32.load16_u align=1 (local.get $v)))
+          (call $kvPut (local.get $h) (local.get $p) (local.get $klen)
+            (i32.add (local.get $v) (i32.const 2)) (local.get $vlen))
+          (local.set $p (i32.add (i32.add (local.get $v) (i32.const 2)) (local.get $vlen)))))
+      (if (i32.eq (local.get $op) (i32.const 4))
+        (then
+          (local.set $vlen (i32.load align=1 (local.get $v)))
+          (memory.fill (i32.const 2097152) (i32.load8_u (i32.add (local.get $v) (i32.const 4))) (local.get $vlen))
+          (call $kvPut (local.get $h) (local.get $p) (local.get $klen) (i32.const 2097152) (local.get $vlen))
+          (local.set $p (i32.add (local.get $v) (i32.const 5)))))
+      (br $ops))))
+"#;
+
+#[derive(Clone)]
+enum Op {
+    Put(&'static [u8], Vec<u8>),
+    Remove(&'static [u8]),
+    Fail,
+    Fill(Vec<u8>, u32, u8),
+}
+
+fn signed(transaction: Transaction) -> SignedTransaction {
+    SignedTransaction {
+        transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+        proofs: Vec::new(),
+        subjectiveData: None,
+    }
+}
+
+fn genesis() -> SignedTransaction {
+    let data = GenesisActionData {
+        memo: String::new(),
+        services: vec![GenesisService {
+            service: psibase::TRANSACTION_SERVICE,
+            flags: CodeRow::IS_PRIVILEGED,
+            vmType: 0,
+            vmVersion: 1,
+            code: wat::parse_str(TRANSACT).unwrap(),
+        }],
+    };
+    signed(Transaction {
+        tapos: Default::default(),
+        actions: vec![Action { rawData: psio::to_pssz(&data), ..Default::default() }],
+        claims: Vec::new(),
+    })
+}
+
+/// A transaction that carries a script; `n` makes it another one.
+fn script(n: u32, ops: &[Op]) -> SignedTransaction {
+    let mut data = b"DLT!".to_vec();
+    for op in ops {
+        match op {
+            Op::Put(key, value) => {
+                data.extend_from_slice(&[1, key.len() as u8]);
+                data.extend_from_slice(key);
+                data.extend_from_slice(&(value.len() as u16).to_le_bytes());
+                data.extend_from_slice(value);
+            }
+            Op::Remove(key) => {
+                data.extend_from_slice(&[2, key.len() as u8]);
+                data.extend_from_slice(key);
+            }
+            Op::Fail => data.push(3),
+            Op::Fill(key, len, byte) => {
+                data.extend_from_slice(&[4, key.len() as u8]);
+                data.extend_from_slice(key);
+                data.extend_from_slice(&len.to_le_bytes());
+                data.push(*byte);
+            }
+        }
+    }
+    data.push(0);
+    signed(Transaction {
+        tapos: Tapos { refBlockSuffix: n, ..Default::default() },
+        actions: vec![Action { rawData: data, ..Default::default() }],
+        claims: Vec::new(),
+    })
+}
+
+fn time(n: u32) -> BlockTime {
+    BlockTime::from_ticks(1_800_000_000_000_000 + 1_000_000 * n as i64)
+}
+
+type State = BTreeMap<(u32, Vec<u8>), Vec<u8>>;
+
+/// Every row of the covered databases at `revision`.
+fn state_of(shared: &SharedDatabase, revision: &ConstRevisionPtr) -> State {
+    let database = Database::new(shared.clone(), revision.clone());
+    let _reading = database.start_read().unwrap();
+    let mut state = State::new();
+    for db in state_delta::COVERED {
+        let mut key = Vec::new();
+        while let Some(row) = database.kv_greater_equal_raw(db, &key, 0).unwrap() {
+            key = row.key.clone();
+            key.push(0);
+            state.insert((db as u32, row.key), row.value);
+        }
+    }
+    state
+}
+
+/// A node: a store, a fork database, state deltas kept as files.
+struct Node {
+    scratch: Scratch,
+    shared: SharedDatabase,
+    system_context: Rc<SystemContext>,
+    db: ForkDb,
+}
+
+fn context(scratch: &Scratch, mode: OpenMode) -> (SharedDatabase, Rc<SystemContext>) {
+    let shared = SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 28), mode).unwrap();
+    let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+    let deltas = StateDeltas::new(shared.share(), Some(state_deltas::directory_of(&shared.directory()))).unwrap();
+    *system_context.state_deltas.borrow_mut() = Some(Rc::new(deltas));
+    (shared, system_context)
+}
+
+impl Node {
+    fn new(name: &str) -> Node {
+        let scratch = Scratch::new(name);
+        let (shared, system_context) = context(&scratch, OpenMode::CreateNew);
+        let mut db = ForkDb::new(system_context.clone()).unwrap();
+        db.set_term(1);
+        Node { scratch, shared, system_context, db }
+    }
+    fn deltas(&self) -> Rc<StateDeltas> {
+        self.system_context.state_deltas.borrow().clone().unwrap()
+    }
+    fn head(&self) -> Checksum256 {
+        *self.db.get_head_state().block_id()
+    }
+    fn state(&self) -> State {
+        state_of(&self.shared, &self.db.get_head_revision())
+    }
+    /// Produces the next block with these transactions. A transaction
+    /// whose script fails is not in the block.
+    fn produce(&mut self, transactions: Vec<SignedTransaction>) -> SignedBlock {
+        let head = self.db.get_head_state().block_num();
+        let producer: AccountNumber = "prod".parse().unwrap();
+        self.db.start_block(time(head), producer, 1, if head < 2 { 0 } else { head }).unwrap();
+        if head < 2 {
+            let bc = self.db.get_block_context().unwrap().clone();
+            let (trace, result) = bc.push_transaction(genesis(), true, true);
+            result.unwrap_or_else(|e| panic!("genesis: {e}\n{trace}"));
+        }
+        for transaction in transactions {
+            let _ = self.db.push_transaction(transaction);
+        }
+        let state = self.db.finish_block().expect("a block");
+        let stored = self.db.get(state.block_id()).unwrap().expect("the block");
+        (*stored.block).clone()
+    }
+    /// Takes a block from another node and makes it the head.
+    fn receive(&mut self, block: &SignedBlock) -> Result<(), String> {
+        self.db.insert_block(block.clone()).map_err(|e| e.to_string())?;
+        self.db.async_switch_fork(&mut |_, _| Ok(())).map_err(|e| e.to_string())?;
+        if self.head() == psibase::block_id(&block.block.header) {
+            Ok(())
+        } else {
+            Err("the block did not become the head".to_string())
+        }
+    }
+}
+
+/// The records of a delta by key, for one database: `put`, `remove` or
+/// `part`.
+fn kinds(bytes: &[u8], database: u32) -> BTreeMap<Vec<u8>, &'static str> {
+    let mut reader = Reader::new(bytes).unwrap();
+    let mut out = BTreeMap::new();
+    while let Some(record) = reader.next().unwrap() {
+        let (db, key, kind) = match record {
+            Record::Put { database, key, .. } => (database, key, "put"),
+            Record::Remove { database, key } => (database, key, "remove"),
+            Record::Part { database, key, .. } => (database, key, "part"),
+        };
+        if db == database {
+            out.insert(key.to_vec(), kind);
+        }
+    }
+    out
+}
+
+fn big_key(i: u32) -> Vec<u8> {
+    format!("big{i:02}").into_bytes()
+}
+
+/// The blocks of the chain these tests use, after the genesis block: what
+/// each one's transactions do.
+fn workload() -> Vec<Vec<SignedTransaction>> {
+    let balance = |n: u64| {
+        let mut row = vec![0x11u8; 40];
+        row[8..16].copy_from_slice(&n.to_le_bytes());
+        row
+    };
+    vec![
+        // block 3: rows that were not there; over 2 MiB of them, so the
+        // delta's file is a tree
+        vec![
+            script(1, &[Op::Put(b"alice", balance(1000)), Op::Put(b"bob", balance(5)), Op::Put(b"carol", b"c".to_vec())]),
+            script(2, &(0..22).map(|i| Op::Fill(big_key(i), 100_000, i as u8 + 1)).collect::<Vec<_>>()),
+        ],
+        // block 4
+        vec![
+            // a transfer: two balances change, the rows keep their length
+            script(3, &[Op::Put(b"alice", balance(990)), Op::Put(b"bob", balance(15))]),
+            // another length; a removal; a removal of a row that is not there
+            script(4, &[Op::Put(b"carol", b"carol has more to say".to_vec()), Op::Remove(b"big21"), Op::Remove(b"nobody")]),
+            // made and removed within the block
+            script(5, &[Op::Put(b"brief", b"here".to_vec())]),
+            script(6, &[Op::Remove(b"brief")]),
+            // a transaction that fails after it wrote: nothing of it is in the delta
+            script(7, &[Op::Put(b"alice", balance(0)), Op::Put(b"failed", b"x".to_vec()), Op::Fail]),
+            // written with the value it had; one byte of a large row
+            script(8, &[Op::Fill(big_key(0), 100_000, 1), Op::Fill(big_key(1), 100_000, 2)]),
+            // a row written by two transactions: the last stands
+            script(9, &[Op::Put(b"alice", balance(980))]),
+        ],
+        // block 5: changed and restored within the block
+        vec![script(10, &[Op::Put(b"bob", balance(1))]), script(11, &[Op::Put(b"bob", balance(15))])],
+        // block 6: no transaction but the block's own
+        vec![],
+        // block 7
+        vec![script(12, &[Op::Put(b"dave", balance(7)), Op::Put(b"alice", balance(973))])],
+    ]
+}
+
+struct Produced {
+    node: Node,
+    blocks: Vec<SignedBlock>,
+    /// The state after each block.
+    states: Vec<State>,
+}
+
+fn produced(name: &str) -> Produced {
+    let mut node = Node::new(name);
+    let mut blocks = vec![node.produce(Vec::new())];
+    let mut states = vec![node.state()];
+    for transactions in workload() {
+        blocks.push(node.produce(transactions));
+        states.push(node.state());
+    }
+    Produced { node, blocks, states }
+}
+
+fn id_of(block: &SignedBlock) -> Checksum256 {
+    psibase::block_id(&block.block.header)
+}
+
+#[test]
+fn every_header_names_the_delta_of_the_block_before_and_a_validating_node_agrees() {
+    let Produced { node: producer, blocks, states } = produced("producer");
+    let deltas = producer.deltas();
+    assert_eq!(blocks[0].block.header.blockNum, 2);
+    assert_eq!(blocks[0].block.header.previousDelta, None, "the first block has no block before it");
+    let mut named = Vec::new();
+    for pair in blocks.windows(2) {
+        let reference = deltas.reference(&id_of(&pair[0])).unwrap();
+        assert_eq!(pair[1].block.header.previousDelta, Some(reference), "block {}", pair[1].block.header.blockNum);
+        let bytes = deltas.bytes(&id_of(&pair[0])).unwrap().expect("the file");
+        assert_eq!(state_delta::reference(&bytes), reference);
+        named.push((reference, bytes));
+    }
+    // what the deltas hold
+    let delta_of = |num: u32| &named[num as usize - 2].1;
+    // (genesis and block 3 make rows only)
+    assert!(named[1].0.size > 2 << 20, "block 3's delta is a file of three blocks: {}", named[1].0.size);
+    assert!(kinds(delta_of(3), 0).values().all(|kind| *kind == "put"));
+    let service = kinds(delta_of(4), 0);
+    let kind = |key: &[u8]| service.get(key).copied();
+    assert_eq!(kind(b"alice"), Some("part"));
+    assert_eq!(kind(b"bob"), Some("part"));
+    assert_eq!(kind(b"carol"), Some("put"), "another length");
+    assert_eq!(kind(b"big21"), Some("remove"));
+    assert_eq!(kind(b"nobody"), Some("remove"), "a removal of a row that was not there is a record");
+    assert_eq!(kind(b"brief"), Some("remove"), "made and removed within the block");
+    assert_eq!(kind(b"failed"), None, "a transaction that failed has no record");
+    assert_eq!(kind(b"big00"), Some("part"), "written with the value it had");
+    assert_eq!(kind(b"big01"), Some("part"));
+    assert_eq!(service.len(), 8);
+    assert_eq!(states[2].get(&(0, b"alice".to_vec())).unwrap()[8], 980u64.to_le_bytes()[0]);
+    assert!(named[2].0.size < 1000, "block 4 rewrote 200 kB of rows that did not change: {}", named[2].0.size);
+    assert_eq!(kinds(delta_of(5), 0), BTreeMap::from([(b"bob".to_vec(), "part")]), "changed and restored: a record");
+    assert!(kinds(delta_of(6), 0).is_empty());
+    // every block writes the status row, and it keeps its length from block 4 on
+    assert!(!kinds(delta_of(6), 2).is_empty());
+
+    // A second node runs the blocks: it makes the same deltas, which is
+    // what lets it accept each next header.
+    let mut validator = Node::new("validator");
+    let last = blocks.len() - 1;
+    for block in &blocks[..last] {
+        validator.receive(block).unwrap_or_else(|e| panic!("block {}: {e}", block.block.header.blockNum));
+    }
+    for (block, (reference, bytes)) in blocks.iter().zip(&named) {
+        assert_eq!(validator.deltas().reference(&id_of(block)).unwrap(), *reference);
+        assert_eq!(validator.deltas().bytes(&id_of(block)).unwrap().as_ref(), Some(bytes));
+    }
+    assert_eq!(validator.state(), states[last - 1]);
+
+    // A header that names another delta is refused: another id, another
+    // size, none at all.
+    let good = blocks[last].block.header.previousDelta.unwrap();
+    let mut other_id = good;
+    other_id.id[31] ^= 1;
+    let other_size = StateDeltaRef { size: good.size + 1, ..good };
+    for wrong in [Some(other_id), Some(other_size), None] {
+        let mut block = blocks[last].clone();
+        block.block.header.previousDelta = wrong;
+        let prev = validator.db.get_head_state().clone();
+        let failure = execute_block(&validator.system_context, validator.db.writer(), &prev, &block)
+            .err()
+            .expect("the block is refused");
+        let text = failure.error.to_string();
+        assert!(text.contains("is not the one the header of block"), "{text}");
+        assert!(validator.receive(&block).is_err());
+    }
+    assert_eq!(validator.head(), id_of(&blocks[last - 1]));
+    // the block as it was made is accepted
+    validator.receive(&blocks[last]).unwrap();
+    assert_eq!(validator.state(), states[last]);
+
+    // what the workload cost
+    let totals = deltas.totals();
+    eprintln!("block  transactions  block bytes  delta bytes  put remove part");
+    for (i, block) in blocks.iter().enumerate() {
+        let size = psio::to_pssz(block).len();
+        let delta = match named.get(i) {
+            Some((reference, bytes)) => {
+                let mut counts = [0; 3];
+                for db in [0, 2] {
+                    for kind in kinds(bytes, db).values() {
+                        counts[["put", "remove", "part"].iter().position(|k| k == kind).unwrap()] += 1;
+                    }
+                }
+                format!("{:>11}  {:>3} {:>6} {:>4}", reference.size, counts[0], counts[1], counts[2])
+            }
+            None => "(not asked for: no block after it)".to_string(),
+        };
+        eprintln!("{:>5}  {:>12}  {:>11}  {delta}", block.block.header.blockNum, block.block.transactions.len(), size);
+    }
+    eprintln!("delta thread: {:?} for {} blocks; the executing thread waited {:?} in all for an id", totals.thread_time, totals.blocks, totals.waited);
+}
+
+#[test]
+fn a_node_joins_by_applying_the_deltas_and_then_runs_blocks() {
+    let Produced { node: mut producer, blocks, states } = produced("served");
+    let deltas = producer.deltas();
+    let last = blocks.len() - 1;
+
+    // The joining node: an empty store. It is given, for each block but
+    // the last, the block's delta and the header of the block after it.
+    let scratch = Scratch::new("joining");
+    {
+        let shared = SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 28), OpenMode::CreateNew).unwrap();
+        // (no state deltas service and no fork database: nothing here can run a block)
+        let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+        let writer = shared.create_writer();
+        let store = state_deltas::directory_of(&shared.directory());
+        let mut head = None;
+        for i in 0..last {
+            let bytes = deltas.bytes(&id_of(&blocks[i])).unwrap().expect("the delta");
+            let next = &blocks[i + 1].block.header;
+            // bytes that are not the ones the header names are refused, and nothing is kept
+            let mut wrong = bytes.clone();
+            let at = wrong.len() / 2;
+            wrong[at] ^= 1;
+            let refused = state_deltas::apply_block_delta(&system_context, &writer, &wrong, next, Some(&store));
+            assert!(refused.is_err());
+            // a delta that is not the next one is refused
+            if i + 2 <= last {
+                let later = &blocks[i + 2].block.header;
+                let later_bytes = deltas.bytes(&id_of(&blocks[i + 1])).unwrap().unwrap();
+                assert!(state_deltas::apply_block_delta(&system_context, &writer, &later_bytes, later, Some(&store)).is_err());
+            }
+            let joined = state_deltas::apply_block_delta(&system_context, &writer, &bytes, next, Some(&store)).unwrap();
+            assert_eq!(joined.head.blockId, id_of(&blocks[i]));
+            // the state is the producer's at that block, row for row
+            assert_eq!(state_of(&shared, &shared.get_head()), states[i], "after the delta of block {}", i + 2);
+            // applied once: the same delta again is refused
+            assert!(state_deltas::apply_block_delta(&system_context, &writer, &bytes, next, Some(&store)).is_err());
+            head = Some(joined.head);
+        }
+        state_deltas::finish_join(&system_context, &writer, &head.unwrap()).unwrap();
+    }
+
+    // It is opened again as a node, and from here it runs blocks: the
+    // last one the producer made, and those it makes from now on.
+    let (shared, system_context) = context(&scratch, OpenMode::ReadWrite);
+    let mut db = ForkDb::new(system_context.clone()).unwrap();
+    db.set_term(1);
+    let mut joined = Node { scratch, shared, system_context, db };
+    assert_eq!(joined.head(), id_of(&blocks[last - 1]));
+    assert_eq!(joined.state(), states[last - 1]);
+    joined.receive(&blocks[last]).unwrap();
+    assert_eq!(joined.state(), states[last]);
+    for n in 0..3 {
+        let block = producer.produce(vec![script(100 + n, &[Op::Put(b"alice", vec![n as u8; 40]), Op::Remove(b"dave")])]);
+        joined.receive(&block).unwrap_or_else(|e| panic!("block {}: {e}", block.block.header.blockNum));
+        assert_eq!(joined.state(), producer.state());
+        assert_eq!(joined.head(), producer.head());
+    }
+    let _ = &joined.scratch;
+}

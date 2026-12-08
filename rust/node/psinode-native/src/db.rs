@@ -1749,6 +1749,80 @@ struct SubjectiveRevision {
 struct Frame {
     roots: [SharedRoot; NUM_TREES],
     marks: [Mark; NUM_TREES],
+    /// Where the write log was ([`WriteLog`])
+    log_mark: usize,
+}
+
+/// The write log of a block (`state_deltas.rs`, design:
+/// `doc/src/psibase/snapshots.md`, "A block's delta"): every write to a
+/// covered database, a record a write, in the order written. It is what
+/// the delta thread makes the block's state delta from; that thread reads
+/// the value before each row itself.
+///
+/// What this thread does for it: a write appends its record (one copy of
+/// the key and the value); a nested session that is abandoned (a
+/// transaction that fails) moves the position back to where it began;
+/// when the outermost nested session is committed (a transaction is
+/// applied) and when the block's revision is made, the records since the
+/// last time are handed to the delta thread: they are behind the mark and
+/// are never changed.
+///
+/// Not as designed: the log is a sequence of buffers, one handed over at
+/// each mark through a channel, not one region with a mark that is moved
+/// by an atomic store. The records and their order are the same.
+pub struct WriteLog {
+    sender: std::sync::mpsc::Sender<Vec<u8>>,
+    segment: Vec<u8>,
+    /// The size of the largest segment handed over: the next one's room.
+    room: usize,
+}
+
+/// A record of the write log: the database's number in one byte, `1` for a
+/// put or `0` for a removal, the key's length in four bytes, the key, and
+/// for a put the value's length in four bytes and the value.
+pub fn read_write_log(mut segment: &[u8], mut f: impl FnMut(u8, &[u8], Option<&[u8]>)) {
+    fn take<'a>(segment: &mut &'a [u8], n: usize) -> &'a [u8] {
+        let (head, rest) = segment.split_at(n);
+        *segment = rest;
+        head
+    }
+    while !segment.is_empty() {
+        let head = take(&mut segment, 6);
+        let (database, put) = (head[0], head[1] == 1);
+        let key = take(&mut segment, u32::from_le_bytes(head[2..6].try_into().expect("four bytes")) as usize);
+        let value = put.then(|| {
+            let len = u32::from_le_bytes(take(&mut segment, 4).try_into().expect("four bytes")) as usize;
+            take(&mut segment, len)
+        });
+        f(database, key, value);
+    }
+}
+
+impl WriteLog {
+    #[inline]
+    fn append(&mut self, db: DbId, key: &[u8], value: Option<&[u8]>) {
+        let out = &mut self.segment;
+        out.reserve(10 + key.len() + value.map_or(0, <[u8]>::len));
+        out.push(db as u32 as u8);
+        out.push(value.is_some() as u8);
+        out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        out.extend_from_slice(key);
+        if let Some(value) = value {
+            out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            out.extend_from_slice(value);
+        }
+    }
+    /// The mark moves to the end: what was written is handed over.
+    fn publish(&mut self) {
+        if self.segment.is_empty() {
+            return;
+        }
+        self.room = self.room.max(self.segment.len());
+        let segment = std::mem::replace(&mut self.segment, Vec::with_capacity(self.room));
+        // (A delta thread that is gone: the block's delta is never made,
+        // and whoever waits for it is told so.)
+        let _ = self.sender.send(segment);
+    }
 }
 
 struct DatabaseImpl {
@@ -1771,6 +1845,9 @@ struct DatabaseImpl {
     work: Revision,
     pending: [Delta; NUM_TREES],
     frames: Vec<Frame>,
+    // The block's write log, if its state delta is made
+    // (`Database::set_write_log`). It goes when the session ends.
+    write_log: Option<WriteLog>,
 
     temporary_db: DbPtr,
     // The most bytes of changes one chain database may hold in this
@@ -2116,6 +2193,7 @@ impl DatabaseImpl {
         Ok(())
     }
     fn end_write(&mut self) {
+        self.write_log = None;
         self.writing = false;
         self.deferred = Default::default();
         self.frames.clear();
@@ -2189,6 +2267,7 @@ impl DatabaseImpl {
                 frame.roots[i] = self.work.trees[i].clone();
                 frame.marks[i] = self.pending[i].save();
             }
+            frame.log_mark = self.write_log.as_ref().map_or(0, |log| log.segment.len());
             self.frames.push(frame);
         }
         Ok(())
@@ -2201,6 +2280,13 @@ impl DatabaseImpl {
             return fail("final commit needs writeRevision()");
         } else if self.writing {
             self.frames.pop(); // the nested session's changes stay
+            if self.frames.is_empty() {
+                // A transaction was applied: its writes are behind the
+                // write log's mark.
+                if let Some(log) = &mut self.write_log {
+                    log.publish();
+                }
+            }
         } else {
             return fail("mismatched commit");
         }
@@ -2231,6 +2317,10 @@ impl DatabaseImpl {
     fn final_revision(&mut self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
         check(self.write_session.is_some(), "writeSession is missing")?;
         check(self.writing && self.frames.is_empty(), "not final commit")?;
+        // The block is closed: the last of its write log is handed over.
+        if let Some(mut log) = self.write_log.take() {
+            log.publish();
+        }
         self.fold(true)?;
         self.write_light()?;
         let mut rev = self.work.clone_revision();
@@ -2353,6 +2443,11 @@ impl DatabaseImpl {
             self.end_write();
         } else if self.writing {
             let frame = self.frames.pop().expect("not empty");
+            // A transaction that fails: the write log's position moves
+            // back to where it began. Its records were never handed over.
+            if let Some(log) = &mut self.write_log {
+                log.segment.truncate(frame.log_mark);
+            }
             for (i, (root, mark)) in frame.roots.into_iter().zip(frame.marks).enumerate() {
                 self.work.trees[i] = root;
                 self.pending[i].restore(&mark);
@@ -2827,6 +2922,7 @@ impl Database {
                 work: Revision::default(),
                 pending: Default::default(),
                 frames: Vec::new(),
+                write_log: None,
                 temporary_db: SharedRoot::null(),
                 subjective_locked: false,
                 subjective_counted: false,
@@ -2858,6 +2954,25 @@ impl Database {
     }
     pub fn get_base_revision(&self) -> ConstRevisionPtr {
         self.imp.borrow().base_revision.clone()
+    }
+
+    /// From here to the end of the open write session every write to a
+    /// covered database (`state_delta::is_covered`) is also a record of a
+    /// write log, handed to `sender` at every mark ([`WriteLog`]). Needs
+    /// the top-level write session, before anything is written. The
+    /// sender is dropped when the session ends, however it ends.
+    pub fn set_write_log(&self, sender: std::sync::mpsc::Sender<Vec<u8>>) -> Result<()> {
+        let mut imp = self.imp.borrow_mut();
+        check(
+            imp.writing && imp.frames.is_empty(),
+            "the write log needs the top-level write session",
+        )?;
+        check(
+            imp.pending[OBJECTIVE_TREE].empty(),
+            "the write log comes before the first write",
+        )?;
+        imp.write_log = Some(WriteLog { sender, segment: Vec::new(), room: 0 });
+        Ok(())
     }
 
     /// The trees of `db` are edited with this writer from now on (the
@@ -3052,14 +3167,20 @@ impl Database {
             let place = chain_place(imp.work.native_prefix, db);
             let changes = &mut imp.pending[place.tree];
             with_placed(place.prefix, key, |key| changes.put(key, value))?;
-            if limit.is_some_and(|limit| changes.bytes() > limit) {
+            let bytes = changes.bytes();
+            if limit.is_some_and(|limit| bytes > limit) {
                 return fail(CHANGE_LIMIT_EXCEEDED);
+            }
+            if crate::state_delta::is_covered(db) {
+                if let Some(log) = &mut imp.write_log {
+                    log.append(db, key, Some(value));
+                }
             }
             // (Folding early only bounds memory. A thread that is not the
             // writer makes no trees and drops its changes with the
             // session, so there they stay aside whatever their size: a
             // run on such a thread never fails for having written much.)
-            if changes.bytes() > FOLD_BYTES && !imp.detached {
+            if bytes > FOLD_BYTES && !imp.detached {
                 imp.fold(false)?;
             }
         } else if imp.detached && db == DbId::Temporary {
@@ -3095,6 +3216,11 @@ impl Database {
             let place = chain_place(imp.work.native_prefix, db);
             let changes = &mut imp.pending[place.tree];
             with_placed(place.prefix, key, |key| changes.erase(key));
+            if crate::state_delta::is_covered(db) {
+                if let Some(log) = &mut imp.write_log {
+                    log.append(db, key, None);
+                }
+            }
         } else if imp.detached && db == DbId::Temporary {
             imp.temp_pending.erase(key);
         } else {

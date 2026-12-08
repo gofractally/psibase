@@ -200,6 +200,11 @@ pub struct BlockContext {
     /// C++ `indexerFinished`: set by `eventsWait` in the context the
     /// indexer's service runs in, once it has been given every event.
     pub indexer_finished: Cell<bool>,
+    /// What names the state delta of the block before this one: the
+    /// header's `previousDelta` ([`BlockContext::make_state_delta`]).
+    pub previous_delta: Cell<Option<psibase::StateDeltaRef>>,
+    /// This block's own delta, while the block is executed.
+    pending_delta: RefCell<Option<crate::state_deltas::PendingDelta>>,
     this: Weak<BlockContext>,
 }
 
@@ -284,8 +289,24 @@ impl BlockContext {
             indexing: Cell::new(false),
             store_revision: Cell::new(true),
             indexer_finished: Cell::new(false),
+            previous_delta: Cell::new(None),
+            pending_delta: RefCell::new(None),
             this: this.clone(),
         })
+    }
+
+    /// This is a block of the chain on a node that has state deltas
+    /// (`SystemContext::state_deltas`): its delta is made, and its header
+    /// names the delta of the block before it (`previous`; `None` for the
+    /// first block of a chain). Before `start`.
+    pub fn make_state_delta(&self, previous: Option<psibase::StateDeltaRef>) -> Result<()> {
+        check(!self.started.get(), "block has already been started")?;
+        self.previous_delta.set(previous);
+        let deltas = self.system_context.state_deltas.borrow().clone();
+        if let Some(deltas) = deltas {
+            *self.pending_delta.borrow_mut() = Some(deltas.begin(&self.db, self.db.get_base_revision())?);
+        }
+        Ok(())
     }
 
     fn rc(&self) -> Rc<BlockContext> {
@@ -337,6 +358,7 @@ impl BlockContext {
         current.proofs = Some(Vec::new());
         current.header.producer = producer;
         current.header.term = term;
+        current.header.previousDelta = self.previous_delta.get();
         if let Some(head) = &status.head {
             current.header.previous = head.blockId;
             current.header.blockNum = head.header.blockNum + 1;
@@ -1000,6 +1022,11 @@ impl BlockContext {
             if compressor.rows && !was_kept && crate::block_compressor::wants_compressing(&row) {
                 compressor.submit(block_num, block_id, row);
             }
+        }
+        // The block is closed: the delta thread has the last of its
+        // writes and is told its id. Nothing is waited for.
+        if let Some(delta) = self.pending_delta.borrow_mut().take() {
+            delta.close(&block_id);
         }
         Ok((revision, block_id))
     }

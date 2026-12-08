@@ -748,6 +748,24 @@ pub fn lost_reply() -> Vec<u8> {
     })
 }
 
+/// On a node that has state deltas (`SystemContext::state_deltas`): what
+/// the header of the block after `prev` names as the delta of `prev`.
+/// `Some(None)`: `prev` is no block (the block after it is the first of
+/// the chain). `None`: this context has no state deltas. Waits for the
+/// delta thread if it has not finished `prev`.
+fn previous_delta(
+    system_context: &SystemContext,
+    prev: &BlockHeaderState,
+) -> Result<Option<Option<psibase::StateDeltaRef>>> {
+    let Some(deltas) = system_context.state_deltas.borrow().clone() else {
+        return Ok(None);
+    };
+    if prev.block_num() < 2 {
+        return Ok(Some(None));
+    }
+    Ok(Some(Some(deltas.reference(prev.block_id())?)))
+}
+
 /// A block that is the head, as the node's event hub is given it.
 fn published_block(
     header: &psibase::BlockHeader,
@@ -825,6 +843,29 @@ fn execute_checked_block_state(
         // The one copy of the block's body made here: the context owns
         // what it executes and writes to the block log, and the block as
         // it was received stays with the fork database for its peers.
+        match previous_delta(system_context, prev)? {
+            // A node that has state deltas: the header names the delta of
+            // the block before as this node made it, or the block is
+            // refused.
+            Some(expected) => {
+                let named = block.block.header.previousDelta;
+                if named != expected {
+                    let show = |r: &Option<psibase::StateDeltaRef>| match r {
+                        Some(r) => format!("{} of {} bytes", psio::hex::to_hex(&r.id), r.size),
+                        None => "none".to_string(),
+                    };
+                    return Err(Error::msg(format!(
+                        "the state delta of block {} is not the one the header of block {} names: this node made {}, the header names {}",
+                        prev.block_num(),
+                        state.info.header.blockNum,
+                        show(&expected),
+                        show(&named)
+                    )));
+                }
+                ctx.make_state_delta(expected)?;
+            }
+            None => ctx.previous_delta.set(block.block.header.previousDelta),
+        }
         ctx.start_block(block.block.clone())?;
         if body_checked {
             ctx.body_was_checked(block.block.header.trxHash);
@@ -3047,6 +3088,9 @@ impl ForkDb {
         // without `finish_block` having handed it over), the hub is told:
         // `ui_event_stream::StreamedBlock`.
         bc.stream_ui_events.set(true);
+        if let Some(previous) = previous_delta(&self.system_context, self.head_state())? {
+            bc.make_state_delta(previous)?;
+        }
         bc.start(Some(time), producer, term, irreversible)?;
         bc.call_start_block()?;
         self.block_context = Some(bc);
