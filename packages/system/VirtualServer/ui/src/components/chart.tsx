@@ -16,8 +16,8 @@ const BOTTOM = 22;
 
 export type Series = {
     label: string;
-    /** 1, 2 or 3: the series' fixed colour. */
-    color: 1 | 2 | 3;
+    /** The series' fixed colour: in use, reserved, the system's, the pool's. */
+    color: 1 | 2 | 3 | 4;
     values: number[];
 };
 
@@ -243,7 +243,7 @@ export const Chart = (props: Props) => {
 };
 
 /** A chart's key: a colour and its name, for each of two or more series. */
-export const Key = ({ entries }: { entries: { label: string; swatch: "k1" | "k2" | "k3" | "hollow" | null }[] }) => (
+export const Key = ({ entries }: { entries: { label: string; swatch: "k1" | "k2" | "k3" | "k4" | "hollow" | null }[] }) => (
     <p className="vz-root text-muted-foreground flex flex-wrap gap-x-4 text-xs">
         {entries.map(({ label, swatch }) => (
             <span key={label}>

@@ -333,16 +333,16 @@ pub struct Day {
     pub surge_low: String,
     pub surge_close: String,
     pub in_use: u64,
-    /// Allocated and not stored: what accounts hold reserved, and the pool
-    /// of freed bytes (the service's summaries say the two together).
     pub reserved: u64,
     pub system: u64,
+    /// Freed bytes waiting in the pool every account shares.
+    pub pool: u64,
     pub capacity: u64,
     pub index: String,
 }
 
 pub fn days_query(days: u32) -> String {
-    format!("query {{ billingToken {{ precision symbol }} diskDays(days: {days}) {{ day spotOpen spotHigh spotLow spotClose surgeOpen surgeHigh surgeLow surgeClose used reserved unpaid capacity index }} }}")
+    format!("query {{ billingToken {{ precision symbol }} diskDays(days: {days}) {{ day spotOpen spotHigh spotLow spotClose surgeOpen surgeHigh surgeLow surgeClose used reserved pool unpaid capacity index }} }}")
 }
 
 pub fn days_of(data: &Value) -> Result<Vec<Day>> {
@@ -365,6 +365,7 @@ pub fn days_of(data: &Value) -> Result<Vec<Day>> {
                 in_use: used.saturating_sub(unpaid),
                 reserved: number(&row["reserved"]),
                 system: unpaid,
+                pool: number(&row["pool"]),
                 capacity: number(&row["capacity"]),
                 index: price("index")?,
             })
@@ -898,11 +899,11 @@ mod tests {
     fn the_days_are_read_with_paid_use_apart_from_the_systems() {
         let data = json!({ "billingToken": psi(), "diskDays": [
             { "day": 20_793, "spotOpen": "16.0", "spotHigh": "17.1", "spotLow": "15.9", "spotClose": "16.82", "surgeOpen": "0", "surgeHigh": "0.75", "surgeLow": "0", "surgeClose": "0.1",
-              "used": 9_900_000_000u64, "reserved": 1_500_000_000u64, "unpaid": 1_100_000_000u64, "capacity": 19_000_000_000u64, "index": "16.44" } ] });
+              "used": 9_900_000_000u64, "reserved": 1_500_000_000u64, "pool": 950_000_000u64, "unpaid": 1_100_000_000u64, "capacity": 19_000_000_000u64, "index": "16.44" } ] });
         let days = days_of(&data).unwrap();
         assert_eq!(days.len(), 1);
         assert_eq!((days[0].day, days[0].spot_close.as_str(), days[0].surge_high.as_str()), (20_793, "16.8200", "0.7500"));
-        assert_eq!((days[0].in_use, days[0].system, days[0].reserved), (8_800_000_000, 1_100_000_000, 1_500_000_000));
+        assert_eq!((days[0].in_use, days[0].system, days[0].reserved, days[0].pool), (8_800_000_000, 1_100_000_000, 1_500_000_000, 950_000_000));
     }
 
     #[test]

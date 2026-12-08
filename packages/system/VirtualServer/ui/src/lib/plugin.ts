@@ -55,9 +55,10 @@ export type Day = {
     surge_low: string;
     surge_close: string;
     in_use: Count;
-    /** Allocated and not stored: reserved by accounts, and the pool of freed disk. */
     reserved: Count;
     system: Count;
+    /** Freed disk waiting in the pool every account shares. */
+    pool: Count;
     capacity: Count;
     index: string;
 };

@@ -193,8 +193,9 @@ export class FakePlugin implements ResourcesPlugin {
                 surge_low: "0.0000",
                 surge_close: fixed(ago === 0 ? (this.spot * this.surgePpm) / 1_000_000 : peak * 0.5),
                 in_use: this.inUse - ago * 20 * MB,
-                reserved: this.networkReserved + this.pool,
+                reserved: this.networkReserved,
                 system: this.system - ago * 2 * MB,
+                pool: this.pool,
                 capacity: this.capacity,
                 index: fixed(close * 0.98),
             };

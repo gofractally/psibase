@@ -1,15 +1,17 @@
-/* The charts' own colours: three series in a fixed order (in use, reserved,
-   the system's), stepped for each surface. Text on a chart wears the page's
+/* The charts' own colours: four series in a fixed order (in use, reserved,
+   the system's, the pool's), stepped for each surface. Text on a chart wears the page's
    text colours, never a series colour. */
 .vz-root {
     --vz-1: #2a78d6;
     --vz-2: #eb6834;
     --vz-3: #1baf7a;
+    --vz-4: #6250d6;
 }
 .dark .vz-root {
     --vz-1: #3987e5;
     --vz-2: #d95926;
     --vz-3: #199e70;
+    --vz-4: #9085e9;
 }
 .vz {
     display: block;
@@ -68,6 +70,12 @@
 .vz .f3 {
     fill: var(--vz-3);
 }
+.vz .s4 {
+    stroke: var(--vz-4);
+}
+.vz .f4 {
+    fill: var(--vz-4);
+}
 .vz .wick,
 .vz .body {
     stroke: var(--vz-1);
@@ -95,6 +103,9 @@
 }
 .vz-sw.k3 {
     background: var(--vz-3);
+}
+.vz-sw.k4 {
+    background: var(--vz-4);
 }
 .vz-sw.hollow {
     background: var(--card);

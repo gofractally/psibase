@@ -79,7 +79,7 @@ describe("a quiet network", () => {
     it("draws disk in MB or GB and never in bytes, with one measure to a chart", async () => {
         await show(new FakePlugin("alice").holds());
         // With nothing pointed at: the latest day's figures.
-        expect(said("allocated-figures")).toBe("4 Dec system 1.1 GB in use 8.8 GB reserved 1.5 GB capacity 19.0 GB");
+        expect(said("allocated-figures")).toBe("4 Dec system 1.1 GB in use 8.8 GB reserved 1.5 GB freed, waiting 0.0 MB capacity 19.0 GB");
         expect(said("spot-figures")).toBe("4 Dec end of day 16.82");
         expect(said("surge-figures")).toBe("4 Dec start 0.00 high 0.00 low 0.00 end 0.00");
         expect(said("own-figures")).toBe("4 Dec in use 277.9 MB reserved 109.8 MB");
@@ -268,8 +268,8 @@ describe("disk that others freed", () => {
         expect(rows()[0]).toContain("From the pool");
         expect(rows()[0]).toContain("+5.0 MB");
         expect(rows()[0]).toContain("your share of freed disk became reserved, valued at 7.4350 PSI / MB");
-        // The allocation's chart draws the pool with what is reserved: both are allocated and not stored.
-        expect(said("allocated-figures")).toContain("reserved 2.5 GB");
+        // The allocation's chart draws the pool as a band of its own.
+        expect(said("allocated-figures")).toBe("4 Dec system 1.1 GB in use 8.8 GB reserved 1.5 GB freed, waiting 950.0 MB capacity 19.0 GB");
     });
 
     it("says nothing of a share where none waits", async () => {

@@ -178,6 +178,7 @@ const diskSeries = (days: Day[]) => ({
     system: days.map((d) => Number(d.system)),
     inUse: days.map((d) => Number(d.in_use)),
     reserved: days.map((d) => Number(d.reserved)),
+    pool: days.map((d) => Number(d.pool)),
     capacity: days.map((d) => Number(d.capacity)),
     spot: days.map((d) => num(d.spot_close)),
     surge: days.map((d) => ({ open: num(d.surge_open), high: num(d.surge_high), low: num(d.surge_low), close: num(d.surge_close) })),
@@ -256,7 +257,8 @@ export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
                             entries={[
                                 { label: "system, unpaid", swatch: "k3" },
                                 { label: "in use", swatch: "k1" },
-                                { label: "reserved, and freed disk waiting", swatch: "k2" },
+                                { label: "reserved", swatch: "k2" },
+                                { label: "freed, waiting", swatch: "k4" },
                                 { label: "dashed: capacity", swatch: null },
                             ]}
                         />
@@ -272,6 +274,7 @@ export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
                                     { label: "system", color: 3, values: disk.system },
                                     { label: "in use", color: 1, values: disk.inUse },
                                     { label: "reserved", color: 2, values: disk.reserved },
+                                    { label: "freed, waiting", color: 4, values: disk.pool },
                                 ]}
                                 ceiling={{ label: "capacity", values: disk.capacity }}
                                 format={diskText}
