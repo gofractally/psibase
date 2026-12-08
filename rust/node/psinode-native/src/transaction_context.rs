@@ -128,6 +128,11 @@ pub struct TransactionContext {
     pub event_start: [u32; 2],
     event_log_start: usize,
 
+    /// Time this context spent making instances, and running their start
+    /// function and `start` export (measurements: `index_threads.rs`).
+    pub instantiate_time: Cell<Duration>,
+    pub start_time: Cell<Duration>,
+
     /// Whether this context keeps a trace (`SystemContext::trace`).
     pub tracing: bool,
     /// `SystemContext::returnAborts`.
@@ -198,6 +203,8 @@ impl TransactionContext {
             owned_sockets: SocketAutoCloseSet::new(),
             event_start: block_context.event_count.get(),
             event_log_start: block_context.events.borrow().len(),
+            instantiate_time: Cell::new(Duration::ZERO),
+            start_time: Cell::new(Duration::ZERO),
             tracing: system.trace,
             return_aborts: system.return_aborts,
             service_abort: Cell::new(false),

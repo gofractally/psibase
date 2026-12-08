@@ -88,12 +88,6 @@ struct LogShared<T> {
     /// The block was given up: a reader stops where it is.
     abandoned: AtomicBool,
     reader: OnceLock<std::thread::Thread>,
-    /// The position the reader last asked for with [`LogReader::wait`]:
-    /// it has finished with every record below it. `usize::MAX`: the
-    /// reader has left the log.
-    asked: AtomicUsize,
-    /// The writer, once it has waited for the reader.
-    writer: OnceLock<std::thread::Thread>,
 }
 // A record is written by the writer before the mark passes it and only
 // read after; the two never touch one record at once.
@@ -167,8 +161,6 @@ pub fn event_log<T: Send + Sync>() -> (LogWriter<T>, LogReader<T>) {
         closed: AtomicBool::new(false),
         abandoned: AtomicBool::new(false),
         reader: OnceLock::new(),
-        asked: AtomicUsize::new(0),
-        writer: OnceLock::new(),
     });
     (LogWriter { shared: shared.clone(), len: 0 }, LogReader { shared })
 }
@@ -218,22 +210,6 @@ impl<T> LogWriter<T> {
             self.shared.wake();
         }
     }
-    /// Whether the reader has finished with every record published so far
-    /// (it has asked for the one after them, or has left the log).
-    pub fn caught_up(&self) -> bool {
-        self.shared.asked.load(Ordering::SeqCst) >= self.published()
-    }
-    /// Waits until the reader has finished with every record published so
-    /// far. The writer's thread sleeps; the reader wakes it.
-    pub fn wait_caught_up(&self) {
-        if spin(|| self.caught_up()) {
-            return;
-        }
-        let _ = self.shared.writer.set(std::thread::current());
-        while !self.caught_up() {
-            std::thread::park();
-        }
-    }
     /// Nothing more will be published.
     pub fn close(&mut self) {
         self.shared.closed.store(true, Ordering::Release);
@@ -281,11 +257,6 @@ impl<T> LogReader<T> {
     /// Waits until there is a record at `index`, or there never will be.
     /// One thread reads a log.
     pub fn wait(&self, index: usize) -> Wait {
-        // The reader is done with what is below `index`: a writer that
-        // waits for that goes on.
-        if self.shared.asked.fetch_max(index, Ordering::SeqCst) < index {
-            self.wake_writer();
-        }
         let mut found = None;
         if spin(|| {
             found = self.poll(index);
@@ -304,30 +275,9 @@ impl<T> LogReader<T> {
 }
 
 impl<T> LogReader<T> {
-    fn wake_writer(&self) {
-        if let Some(writer) = self.shared.writer.get() {
-            writer.unpark();
-        }
-    }
-    /// The reader reads no more of the log, whatever is in it: nothing
-    /// waits for it.
-    pub fn leave(&self) {
-        self.shared.asked.store(usize::MAX, Ordering::SeqCst);
-        self.wake_writer();
-    }
     /// How many records are published.
     pub fn published(&self) -> usize {
         self.shared.mark.load(Ordering::Acquire)
-    }
-}
-
-/// A reader that leaves its log when it goes, however that comes about
-/// (the work ended, failed, or was never begun): the chain thread never
-/// waits for a thread that will not read.
-struct Leaving<T>(LogReader<T>);
-impl<T> Drop for Leaving<T> {
-    fn drop(&mut self) {
-        self.0.leave();
     }
 }
 
@@ -512,6 +462,39 @@ pub struct BlockShared {
     pub ns_per_gas: u64,
 }
 
+/// Where the time of failed events went on the node that ran them: sums
+/// over `failed_events` events. `context` is over every new instance, of a
+/// failed event or not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FailedParts {
+    pub failed_events: u64,
+    /// The execution context of a new instance (its watchdog too).
+    pub context: Duration,
+    /// Taking the instance from the pool.
+    pub instantiate: Duration,
+    /// The module's start function and its `start` export.
+    pub start: Duration,
+    /// The rest of the event up to its failure being known here: its
+    /// database transaction opened, the call, the trap, the engine's
+    /// report of it, the transaction dropped.
+    pub run: Duration,
+    /// Dropping the instance and its context.
+    pub drop: Duration,
+    /// Writing the row of the table of failed events.
+    pub row: Duration,
+}
+impl FailedParts {
+    fn add(&mut self, other: &FailedParts) {
+        self.failed_events += other.failed_events;
+        self.context += other.context;
+        self.instantiate += other.instantiate;
+        self.start += other.start;
+        self.run += other.run;
+        self.drop += other.drop;
+        self.row += other.row;
+    }
+}
+
 /// What an index thread hands back at the join.
 pub struct PartitionResult {
     pub thread: usize,
@@ -528,19 +511,22 @@ pub struct PartitionResult {
     /// Time the thread worked on the block, not counting waits.
     pub busy: Duration,
     /// The most transactions whose events were the thread's to do at one
-    /// time (the lag bound: 1 on a thread).
+    /// time: how far behind the chain thread it got.
     pub queued: u32,
+    /// The same in events.
+    pub queued_events: u32,
     /// Time spent opening and committing the events' database
     /// transactions.
     pub transaction: Duration,
+    pub parts: FailedParts,
     /// Instances of index services made for the block (one for a service
     /// and one more for each of its events that failed before its last).
     pub instances: u32,
 }
 
 enum Job {
-    Requests { thread: usize, shared: Arc<BlockShared>, log: Leaving<IndexRequest>, done: mpsc::Sender<PartitionResult> },
-    History { shared: Arc<BlockShared>, log: Leaving<HistoryRecord>, done: mpsc::Sender<PartitionResult> },
+    Requests { thread: usize, shared: Arc<BlockShared>, log: LogReader<IndexRequest>, done: mpsc::Sender<PartitionResult> },
+    History { shared: Arc<BlockShared>, log: LogReader<HistoryRecord>, done: mpsc::Sender<PartitionResult> },
 }
 
 /// Makes the system context of an index thread, on that thread.
@@ -620,6 +606,8 @@ impl Partition {
             failed: 0,
             busy: Duration::ZERO,
             queued: 0,
+            queued_events: 0,
+            parts: FailedParts::default(),
             transaction: Duration::ZERO,
             instances: 0,
         };
@@ -649,6 +637,7 @@ impl Partition {
                 // What is published and not done: of how many transactions
                 let last = log.get(log.published() - 1).expect("published");
                 out.queued = out.queued.max(last.trx_num - request.trx_num + 1);
+                out.queued_events = out.queued_events.max((log.published() - next) as u32);
                 next += 1;
                 out.events += 1;
                 let cannot_fail = block
@@ -677,6 +666,7 @@ impl Partition {
                         Some(tc) => tc.clone(),
                         None => {
                             out.instances += 1;
+                            let making = Instant::now();
                             let tc = TransactionContext::new(
                                 &block,
                                 Rc::new(SignedTransaction::default()),
@@ -685,9 +675,12 @@ impl Partition {
                             // (measured only while an event runs)
                             tc.pause_watchdog();
                             running.insert(request.service, tc.clone());
+                            out.parts.context += making.elapsed();
                             tc
                         }
                     };
+                    let (made_before, started_before) = (tc.instantiate_time.get(), tc.start_time.get());
+                    let event_began = Instant::now();
                     let result = (|| -> Result<()> {
                         // The event's own database transaction: kept if
                         // the event succeeds, gone with everything the
@@ -723,6 +716,15 @@ impl Partition {
                     match result {
                         Ok(()) => wrote = true,
                         Err(e) => {
+                            // Where a failed event's time goes
+                            let failed_in = event_began.elapsed();
+                            let made = tc.instantiate_time.get() - made_before;
+                            let started = tc.start_time.get() - started_before;
+                            out.parts.failed_events += 1;
+                            out.parts.instantiate += made;
+                            out.parts.start += started;
+                            out.parts.run += failed_in.saturating_sub(made + started);
+                            let dropping = Instant::now();
                             // The event's writes are undone (the session
                             // was dropped) and what it reported is taken
                             // back. What it did to the memory of its
@@ -731,6 +733,7 @@ impl Partition {
                             // here and on every node that reads the bit.
                             running.remove(&request.service);
                             drop(tc);
+                            out.parts.drop += dropping.elapsed();
                             block.index_root.set(root_before);
                             out.failed += 1;
                             if cannot_fail {
@@ -747,7 +750,9 @@ impl Partition {
                                     "Block {}: event {} failed in index service {}: {e}",
                                     shared.block_num, request.event_num, request.service);
                                 shared.failed.set(request.event_num);
+                                let logging = Instant::now();
                                 log_failed(&block, &writer, db, shared.block_num, request)?;
+                                out.parts.row += logging.elapsed();
                                 wrote = true;
                             } else {
                                 // The block says the event was indexed and
@@ -818,6 +823,8 @@ impl Partition {
             // is one call)
             busy: began.elapsed(),
             queued: 0,
+            queued_events: 0,
+            parts: FailedParts::default(),
             transaction: Duration::ZERO,
             instances: 1,
         }
@@ -826,10 +833,10 @@ impl Partition {
     fn run(&mut self, make: &dyn Fn() -> Result<SystemContext>, job: Job) {
         match job {
             Job::Requests { thread, shared, log, done } => {
-                let _ = done.send(self.run_requests(make, thread, &shared, &log.0));
+                let _ = done.send(self.run_requests(make, thread, &shared, &log));
             }
             Job::History { shared, log, done } => {
-                let _ = done.send(self.run_history(make, &shared, &log.0));
+                let _ = done.send(self.run_history(make, &shared, &log));
             }
         }
     }
@@ -867,15 +874,15 @@ pub struct IndexStats {
     pub requests: u64,
     pub history_events: u64,
     pub failed: u64,
-    /// Time the chain thread waited, as it applied a transaction, for an
-    /// index thread to finish the events of the transaction before (the
-    /// lag bound).
-    pub lag_wait_ns: u64,
     /// The most transactions whose index requests a thread had to do at
     /// one time.
     pub max_queued: u32,
+    /// The most events a thread had to do at one time.
+    pub max_queued_events: u32,
     /// Instances of index services made.
     pub instances: u64,
+    /// Where the time of failed events went.
+    pub parts: FailedParts,
     /// Time the index threads spent opening and committing the database
     /// transaction of each event (part of `busy_ns`).
     pub transaction_ns: u64,
@@ -1007,8 +1014,6 @@ pub struct BlockIndex {
     /// A node that follows knows the block's record (it must before the
     /// first index request is published).
     record_known: bool,
-    /// Time waited for the lag bound, so far.
-    lag_wait: Duration,
 }
 
 impl BlockIndex {
@@ -1034,10 +1039,13 @@ impl BlockIndex {
             history: None,
             history_threaded: false,
             record_known: producing,
-            lag_wait: Duration::ZERO,
         }
     }
 
+    /// One more than the number of the last event `thread` finished.
+    pub fn progress(&self, thread: usize) -> u32 {
+        self.shared.progress[thread].load(Ordering::Acquire)
+    }
     pub fn mark(&self) -> IndexMark {
         IndexMark {
             requests: std::array::from_fn(|i| self.requests[i].as_ref().map_or(0, |s| s.writer.len())),
@@ -1089,31 +1097,18 @@ impl BlockIndex {
                 self.record_known,
                 "the block has index requests and no record of failed events",
             )?;
-            if stream.result.is_some() {
-                // The lag bound: the thread has the events of one
-                // transaction at most. Those of the one before are done
-                // before it is given these.
-                let began = Instant::now();
-                stream.writer.wait_caught_up();
-                self.lag_wait += began.elapsed();
-            }
             stream.writer.publish();
             if threaded && stream.result.is_none() {
                 let (done, result) = mpsc::channel();
                 self.threads.send(
                     thread,
-                    Job::Requests { thread, shared: self.shared.clone(), log: Leaving(stream.reader.clone()), done },
+                    Job::Requests { thread, shared: self.shared.clone(), log: stream.reader.clone(), done },
                 )?;
                 stream.result = Some(result);
             }
         }
         if let Some(stream) = &mut self.history {
             if stream.writer.len() != stream.writer.published() {
-                if stream.result.is_some() {
-                    let began = Instant::now();
-                    stream.writer.wait_caught_up();
-                    self.lag_wait += began.elapsed();
-                }
                 stream.writer.publish();
                 if threaded && stream.result.is_none() {
                     let (done, result) = mpsc::channel();
@@ -1121,7 +1116,7 @@ impl BlockIndex {
                     // block's failure)
                     if self
                         .threads
-                        .send(0, Job::History { shared: self.shared.clone(), log: Leaving(stream.reader.clone()), done })
+                        .send(0, Job::History { shared: self.shared.clone(), log: stream.reader.clone(), done })
                         .is_ok()
                     {
                         stream.result = Some(result);
@@ -1187,12 +1182,13 @@ impl BlockIndex {
         stats.blocks += 1;
         stats.blocks_with_work += u64::from(had_work);
         stats.join_ns += waited.as_nanos() as u64;
-        stats.lag_wait_ns += self.lag_wait.as_nanos() as u64;
         stats.join_max_ns = stats.join_max_ns.max(waited.as_nanos() as u64);
         let history = self.history.is_some();
         for result in results {
             stats.busy_ns += result.busy.as_nanos() as u64;
+            stats.parts.add(&result.parts);
             stats.max_queued = stats.max_queued.max(result.queued);
+            stats.max_queued_events = stats.max_queued_events.max(result.queued_events);
             stats.transaction_ns += result.transaction.as_nanos() as u64;
             if !(history && result.thread == 0) {
                 stats.instances += u64::from(result.instances);
@@ -1245,44 +1241,6 @@ mod tests {
         writer.close();
         assert_eq!(reader.wait(1), Wait::Ready);
         assert_eq!(reader.wait(2), Wait::Closed);
-    }
-
-    #[test]
-    fn a_writer_waits_until_the_reader_has_finished_what_is_published() {
-        let (mut writer, reader) = event_log::<u32>();
-        // Nothing is published: nothing to wait for
-        assert!(writer.caught_up());
-        writer.push(1);
-        writer.push(2);
-        writer.publish();
-        assert!(!writer.caught_up());
-        let finished = Arc::new(AtomicUsize::new(0));
-        let thread = {
-            let finished = finished.clone();
-            std::thread::spawn(move || {
-                let mut next = 0;
-                while reader.wait(next) == Wait::Ready {
-                    std::thread::sleep(Duration::from_millis(20));
-                    next += 1;
-                    finished.store(next, Ordering::SeqCst);
-                }
-            })
-        };
-        writer.wait_caught_up();
-        assert_eq!(finished.load(Ordering::SeqCst), 2);
-        writer.push(3);
-        writer.publish();
-        writer.wait_caught_up();
-        assert_eq!(finished.load(Ordering::SeqCst), 3);
-        writer.close();
-        thread.join().unwrap();
-
-        // A reader that has left is not waited for
-        let (mut writer, reader) = event_log::<u32>();
-        writer.push(1);
-        writer.publish();
-        drop(Leaving(reader));
-        writer.wait_caught_up();
     }
 
     #[test]

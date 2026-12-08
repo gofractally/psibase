@@ -246,14 +246,18 @@ impl ExecutionContext {
                         || self.host(),
                         InstanceLimits::of(&self.vm_options),
                     );
-                    tc.block_context.system_context.shared_database.note_instantiation(instantiate_began.elapsed());
+                    let instantiated = instantiate_began.elapsed();
+                    tc.instantiate_time.set(tc.instantiate_time.get() + instantiated);
+                    tc.block_context.system_context.shared_database.note_instantiation(instantiated);
                     match created {
                         Err(e) => (ac, Err(Error::from(e))),
                         Ok(mut instance) => {
                             tc.watch_instance(&mut instance);
                             instance.host_mut().act_stack.push(ac);
                             self.initializing.set(true);
+                            let init_began = std::time::Instant::now();
                             let mut outcome = instance.init(stack, a);
+                            tc.start_time.set(tc.start_time.get() + init_began.elapsed());
                             self.initializing.set(false);
                             let initialized = outcome.is_ok();
                             if initialized {

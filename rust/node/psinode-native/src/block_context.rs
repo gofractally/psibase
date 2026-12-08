@@ -1484,6 +1484,14 @@ impl BlockContext {
         Ok(())
     }
 
+    /// How many of the block's index requests index thread `thread` has
+    /// finished so far, by the number after its last one (0: none; `None`:
+    /// the node has no index threads). The thread works while the block is
+    /// built; nothing waits for it before the join.
+    pub fn index_progress(&self, thread: usize) -> Option<u32> {
+        self.index.borrow().as_ref().map(|index| index.progress(thread))
+    }
+
     /// An index request of the transaction being executed (`indexEvent`):
     /// numbers it and logs it for its index thread. Returns the event's
     /// number in the block. Fails if the block cannot take it.

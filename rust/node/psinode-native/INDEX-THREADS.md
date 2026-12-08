@@ -165,27 +165,38 @@ applied: one atomic store, and a wake-up if the thread sleeps. The index
 thread reads only below the mark. So index work for a transaction starts as
 soon as that transaction is applied, while the next one runs.
 
-**The lag bound (owner: "at most 1 trx behind main thread").** An index
-thread never holds the events of more than one transaction.
+**How far behind a thread may be (owner, 2026-12-08).** The chain thread
+never waits for an index thread while it builds a block. The only wait is
+the join. The owner's words: "the assumption is variance between
+transactions can make up.. the main only waits at the end of the block...
+the point is that the indexer should be far from the start of the block of
+events.. nearing the end right behind."
 
-- The chain thread runs transaction N + 1 while the thread indexes N's
-  events. When N + 1 is applied and has events for that thread, the chain
-  thread first waits until the thread has finished N's
-  (`LogWriter::wait_caught_up`), then moves the mark.
-- It waits only for a thread it is about to give events to. A transaction
-  without events for a thread does not wait for that thread.
-- "Finished" is: the thread has asked the log for the record after the
-  last one published (`LogReader::wait`). A thread that has left the log
-  (its work ended, or failed, or it never began) is not waited for.
-- The same rule holds for thread 0 and the history events: `x-index` asks
-  for more with `eventsWait` when it has done what it was given.
-- The join before the header is unchanged. With the bound it waits for the
-  last transaction's events only.
-- With `PSINODE_INDEX_THREADS=inline` there is no thread and no bound: all
-  of it is done at the join.
-- `IndexStats::max_queued` is the most transactions a thread had at once
-  (tested: 1), and `IndexStats::lag_wait_ns` the time the chain thread
-  waited for the bound.
+- At every applied transaction the chain thread moves the mark and wakes
+  the thread. It does not look at how far the thread is.
+- A thread that falls behind catches up while later transactions run, or
+  at the join, which waits for all of it. Tested: with events that each
+  take 20 ms, ten transactions are applied in less than half the time the
+  block takes to close.
+- A thread starts on a transaction's events as soon as the transaction is
+  applied, not when the block closes. Tested: with the block held open,
+  every thread finishes everything it was given.
+- `IndexStats::max_queued` and `max_queued_events` say how far behind a
+  thread got at the worst: the transactions and the events that were
+  published and not done when it took up an event.
+- There was a bound for a few hours on 2026-12-08 (commit 4b8d0168b: the
+  chain thread waited until a thread had finished the transaction before).
+  It was a misreading of "at most 1 trx behind", which is what the owner
+  expects of an indexer and not a rule the chain thread enforces. It is
+  removed, with `lag_wait_ns`.
+- **What can grow.** The log of a block for threads 1 to 3 holds at most
+  65,535 requests in all, each a key of at most 64 bytes and a value of at
+  most 2,591 (`MAX_UI_EVENT_SIZE`): under 180 MB at the very worst, freed
+  at the join. Thread 0's log holds the block's history events, which the
+  chain's limit on events a block may emit bounds (`max_events`). Nothing
+  is carried from one block to the next but the compiled modules (a cache
+  of fixed size) and the databases. In the databases the table of failed
+  events grows without end (expiry is not built).
 
 - One allocation per event (its key and value are copied once), and one
   per 1,024 events for the log itself.
@@ -314,10 +325,15 @@ So for a small indexer the pool's reset is about 3 us, and the 65 us of a
 failed event is mostly not the new instance (the failure itself, its
 report, a new execution context). For an indexer with a megabyte of live
 memory a reset that puts a saved copy back would be about five times
-cheaper than the pool's. An entry point that resets a live instance is
-approved by the owner and **not built**: it has to be made in the
-wasmtime fork (`gofractally/wasmtime`), not in psizam, and that needs
-his word (see the report of 2026-12-08).
+cheaper than the pool's.
+
+**The owner chose the pool (2026-12-08).** No entry point that resets a
+live instance is added to the wasmtime fork, no partial reset is built,
+and no spare instances are made ahead. Why: a new instance from the pool
+is about 3 us for a small indexer. The megabyte case is the cost of
+using pages again after the pool gave them back; if a real indexer needs
+it, the lever is the pool's `linear_memory_keep_resident` (256 KiB today,
+`psizam/src/engine/config.rs`), which is not changed now.
 
 **What is not kept.** The handles a service opened with `kvOpen` are kept
 with its instance. A handle another service exported to it is good for the
@@ -488,97 +504,83 @@ a node that follows (PB-E15).
 
 ## Measurements
 
-All on one machine (Apple arm64) that was busy with other builds (load
-average 75 to 130 while these ran), release build. Read them as rough: two
-runs of the same thing differ by up to a factor of two where two threads
-hand over to each other.
+One machine (Apple arm64), release build, **never idle**: the load average
+is given with each set and was far above the number of cores. Read every
+number as rough.
 
 **In the node's library.** `cargo test -r -p psinode-native --test
 index_threads measure_the_join -- --ignored --nocapture`: 40 blocks of 500
 transactions; each transaction is one small service call that makes its
 index requests; each request is one service call that writes two rows.
-Two runs, both given.
 
-*One instance a block (now), against one instance an event (before, at
-628a17ac3):*
-
-| | Before | Now, run 1 | Now, run 2 |
-|---|---|---|---|
-| Index work for one event, on the chain thread | 10.1 us | 5.2 us | 3.9 us |
-| Index work for one event, on an index thread | 12.9 us | 5.2 us | 5.1 us |
-| 1 request a transaction, on the chain thread: transactions a second | 52,017 | 64,977 | 74,774 |
-| 1 request a transaction, on index threads: transactions a second | 59,736 | 35,232 | 68,722 |
-| the same: join, a block | 2,332 us | 676 us | 602 us |
-| the same: waited for the lag bound, a block | none | 7,599 us | 1,240 us |
-| 4 requests, one of them fails, on the chain thread: transactions a second | 9,152 | 9,982 | 11,452 |
-| 4 requests, one of them fails, on index threads: transactions a second | 13,026 | 8,150 | 4,435 |
-| No index requests at all: transactions a second | 97,992 | 109,190 | 109,991 |
-
-*New, with nothing that fails (3 requests a transaction, one to each of
-three threads):*
+*As built now (no wait in the block, one instance a block). Two runs, load
+average 81 and 107:*
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| No index work: transactions a second | 112,639 | 109,109 |
-| On the chain thread: transactions a second | 44,727 | 46,688 |
-| On index threads: transactions a second | 41,705 | 21,625 |
-| On index threads: join, a block | 1,130 us | 1,047 us |
-| On index threads: waited for the lag bound, a block | 4,196 us | 14,774 us |
-| Index work for one event, chain thread / index thread | 3.9 / 9.9 us | 3.8 / 9.2 us |
+| No index requests: transactions a second | 121,288 | 121,067 |
+| **1 request a transaction, on the chain thread: transactions a second** | 78,600 | 83,662 |
+| **1 request a transaction, on index threads: transactions a second** | 91,575 | 91,733 |
+| the same on index threads: join, a block (longest) | 553 us (1,094) | 599 us (1,515) |
+| the same on the chain thread: join, a block | 1,942 us | 1,744 us |
+| the same on index threads: behind by at most | 77 events (77 transactions) | 52 events |
+| 3 requests, none fails, chain thread / index threads: transactions a second | 48,991 / 73,525 | 51,495 / 78,189 |
+| the same on index threads: join, a block; behind by at most | 1,651 us; 412 events | 1,198 us; 310 events |
+| 4 requests, one fails, chain thread / index threads: transactions a second | 14,712 / 14,640 | 8,132 / 15,032 |
+| the same on index threads: join, a block; behind by at most | 28,707 us; 990 events | 27,578 us; 994 events |
+| One event, nothing failing, chain thread / index thread | 3.8 / 4.7 to 8.1 us | 3.4 / 5.1 to 8.2 us |
+| of which its database transaction, chain thread / index thread | 0.21 / 0.35 us | 0.22 / 0.37 us |
 
-What they say:
+- With one request a transaction the chain thread loses a quarter to index
+  threads (121,000 to 92,000 transactions a second) where it loses a third
+  with the work on itself (to 79,000 to 84,000). What is left of the cost
+  is making the request and handing it over.
+- The thread was at most 52 to 77 transactions behind in a block of 500,
+  and the join was 0.6 ms a block.
+- Where the index work of a transaction is longer than the transaction
+  (the load with a failing request: 80 us of index work on thread 1 for 8
+  us of transaction) the thread is behind by nearly the whole block and
+  the join is the block's index work. Threads cannot help there beyond
+  the number of threads.
 
-- **An event costs about 4 to 5 us where it cost 10.** The instance made
-  for every event was about half of an event's cost.
-- **The join is short now** (about 1 ms a block of 500, where it was 2 to
-  30 ms): with the lag bound a thread has one transaction's events left
-  when the block closes.
-- **The lag bound moves the wait from the join into the block, and costs
-  throughput here.** The transaction of this test takes 9 us and its index
-  work as long or longer, so the chain thread waits at almost every
-  transaction, and each wait is a hand-over between two threads. With one
-  request a transaction the chain thread ran between 35,000 and 69,000
-  transactions a second on index threads (65,000 to 75,000 with the same
-  work on the chain thread itself). On this loaded machine the hand-over
-  often costs more than the work handed over. A thread looks again for
-  50 us before it sleeps (`SPIN`); without that one run, made while the
-  other tests ran, gave 23,000.
-- Index threads pay when a transaction's own work is long against its
-  index work. These transactions do nothing but make index requests: the
-  worst case.
-- **A failed event is dear: about 65 us** (the load with 4 requests, where
-  one request in four fails: 22 us an event on average against 4). The
-  failure, the new instance and the module's `start` are in that; they
-  were not measured apart.
-- An index service that opens a database handle at every event runs out
-  of handles (`WasmConfigRow::MAX_HANDLES`) now that its instance lives for
-  the block, and that event fails. It opens once and keeps the handle in a
-  global; the test services do.
+*A failed event, split (the load where one request in four fails; sums
+over 20,000 failed events):*
 
-*The database transaction of each event* (measured after the table of
-failed events was added; two more runs, with the machine's load average
-between 75 and 290):
-
-| | Run 3 | Run 4 |
+| | Chain thread, run 1 / run 2 | Index thread, run 1 / run 2 |
 |---|---|---|
-| Opening and committing an event's database transaction, on the chain thread | 0.25 to 0.29 us | 0.22 to 0.26 us |
-| The same on an index thread | 0.43 to 1.10 us | 0.40 to 0.76 us |
-| The whole event, on the chain thread, nothing failing | 4.2 to 5.5 us | 4.0 to 4.4 us |
-| 3 requests, none fails, on index threads: transactions a second | 3,874 | 16,646 |
-| 1 request, on index threads: transactions a second | 38,412 | 40,401 |
+| The call up to the failure being known: its database transaction opened, the call, the trap, the engine's report of it, the transaction dropped | 35.1 / 84.1 us | 46.6 / 43.9 us |
+| A new instance from the pool | 4.5 / 5.9 us | 5.4 / 5.4 us |
+| The module's `start` | 0.2 / 0.3 us | 0.2 / 0.2 us |
+| Dropping the instance and its context | 3.5 / 4.6 us | 4.4 / 4.6 us |
+| The row of the table of failed events | 1.5 / 1.9 us | 1.8 / 1.7 us |
+| A new execution context | 0.4 / 0.6 us | 0.7 / 0.7 us |
 
-- **The database transaction is about a twentieth of an event**: a quarter
-  of a microsecond in four to five. There is no "before" without it: every
-  event has had its own since the first commit of the branch. The number
-  is the time inside `start_write` and `commit` (`IndexStats::transaction_ns`).
-- A failed event now also writes its row to the table of failed events,
-  in a second database transaction.
-- The runs on index threads fell with the machine's load (3,874 against
-  41,705 for the same test an hour apart). With the lag bound the chain
-  thread and an index thread hand over at every transaction, and on a
-  machine with more runnable threads than cores each hand-over waits for
-  the scheduler. **These numbers do not say what the lag bound costs on
-  an idle machine.** They need to be taken again there.
+- **The trap and its report are the cost: 35 to 85 us of about 50 to 95.**
+  The service here does one `kvOpen` and one `kvPut` (about 1 us) and then
+  `unreachable`. The timers do not separate the trap from the engine's
+  report of it. That is the next thing to look at: what the engine does
+  when wasm traps (unwinding, collecting a backtrace, building the error
+  text) for an error nobody reads beyond a debug log line.
+- The new instance, its drop and the row together are about 10 us.
+
+*Earlier designs, for the record (load average 75 to 290; not comparable
+run for run):*
+
+| | One instance an event (628a17ac3) | One instance a block, with the removed bound (4b8d0168b) |
+|---|---|---|
+| One event, on the chain thread | 10.1 us | 3.9 to 5.5 us |
+| 1 request a transaction, on index threads: transactions a second | 59,736 | 35,000 to 69,000 |
+| the same: join, a block | 2,332 us | 600 to 970 us |
+| the same: the chain thread waited inside the block, a block | none | 1,240 to 7,600 us |
+| 3 requests, none fails, on index threads: transactions a second | not run | 3,900 to 41,700 |
+
+The bound cost the chain thread a hand-over between two threads at nearly
+every transaction. That is why it is gone.
+
+- An index service that opens a database handle at every event runs out
+  of handles (`WasmConfigRow::MAX_HANDLES`, 64) now that its instance
+  lives for the block, and that event fails. It opens once and keeps the
+  handle in a global; the test services do.
 
 **A live node.** `../psinode/live/index_threads_live.py`. The transfer load
 could **not** be run: the services of the only C++ build I was allowed to
@@ -589,7 +591,7 @@ second with and without index threads**. What was run is `--boot-only`: a
 fresh producer boots the 71 packages of the dev chain in each of `off`,
 `inline`, `threads`; in all three the history index holds the same rows
 (`history.nft.ownerChange`: 24), the node logs no index failure, and the
-boot takes the same 21 to 23 s. Run again with the lag bound in place:
+boot takes the same 21 to 23 s. Run again at 4b8d0168b (with the bound that is now removed):
 the same. This is the only live run of `x-index` on thread 0.
 
 ## Where the page could not be built as written, was silent, or I chose

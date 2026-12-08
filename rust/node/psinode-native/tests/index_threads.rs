@@ -973,24 +973,76 @@ fn only_an_applied_transaction_reaches_an_index_service() {
     assert_eq!(follower.events(), producer.events());
 }
 
-/// An index thread is never more than one transaction behind: the chain
-/// thread gives it a transaction's events only when it has finished those
-/// of the transaction before.
+/// Index work streams: a thread indexes a transaction's events as soon as
+/// the transaction is applied, while the block is still being built. The
+/// chain thread never waits for it before the join, and the join waits for
+/// all of it.
 #[test]
-fn an_index_thread_has_the_events_of_one_transaction_at_most() {
-    let mut node = Node::new("lag", Mode::Threads);
+fn events_are_indexed_while_the_block_is_built_and_the_join_waits_for_the_rest() {
+    let mut node = Node::new("stream", Mode::Threads);
+    let mut inline = Node::new("stream-inline", Mode::Inline);
     node.produce_genesis(Load::Standard);
-    for _ in 0..3 {
-        node.produce(200);
-    }
-    let stats = node.threads().stats();
-    assert_eq!(stats.requests, 3 * 200 * 4);
-    assert_eq!(stats.max_queued, 1);
-    // The same block on the chain thread: all of it waits for the join
-    let mut inline = Node::new("lag-inline", Mode::Inline);
     inline.produce_genesis(Load::Standard);
-    inline.produce(200);
-    assert_eq!(inline.threads().stats().max_queued, 200);
+
+    let bc = node.begin();
+    for n in 1..=9u32 {
+        let (trace, result) = bc.push_transaction(transaction(n), true, true);
+        result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    }
+    // Nothing closes the block. The threads finish what they were given:
+    // the last request for thread 1 is event 34, for thread 2 event 33,
+    // for thread 3 event 35.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let done = || (1..=3).map(|thread| bc.index_progress(thread).unwrap()).collect::<Vec<_>>();
+    while done() != [35, 34, 36] {
+        assert!(std::time::Instant::now() < deadline, "not indexed while the block is open: {:?}", done());
+        std::thread::yield_now();
+    }
+    // One more transaction and the block is closed at once: the join waits
+    // for its events
+    let (trace, result) = bc.push_transaction(transaction(10), true, true);
+    result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    let (block, id) = node.finish(&bc);
+    assert_eq!(record_of(&block).unwrap().0, 40);
+    node.next = 10;
+    assert_eq!(stored(&node.rows(DbId::Events1)).len(), 10);
+    assert_eq!(stored(&node.rows(DbId::Events2)).len(), 10);
+    assert_eq!(stored(&node.rows(DbId::Events3)).len(), 10);
+
+    // The same block with all the work at the join
+    assert_eq!(inline.produce(10).1, id);
+    assert_eq!(inline.events(), node.events());
+    // There a thread's work is the whole block's when it begins; on
+    // threads it is whatever the chain thread got ahead by
+    let stats = inline.threads().stats();
+    assert_eq!((stats.max_queued, stats.max_queued_events), (10, 20));
+    let stats = node.threads().stats();
+    assert!(stats.max_queued >= 1 && stats.max_queued <= 10, "{stats:?}");
+}
+
+/// The chain thread does not wait for an index thread while it builds a
+/// block: a block whose index work takes far longer than its transactions
+/// is built at the pace of its transactions, and waits at the join.
+#[test]
+fn the_chain_thread_waits_for_an_index_thread_at_the_join_only() {
+    let mut node = Node::new("no-wait", Mode::Threads);
+    node.produce_genesis(Load::WithSlow);
+    // Each transaction has an event that takes its 20 ms of gas
+    let bc = node.begin();
+    let began = std::time::Instant::now();
+    for n in 1..=10u32 {
+        let (trace, result) = bc.push_transaction(transaction(n), true, true);
+        result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    }
+    let built = began.elapsed();
+    let (block, _) = node.finish(&bc);
+    let closed = began.elapsed();
+    assert_eq!(record_of(&block).unwrap().0, 50);
+    // 200 ms of index work on thread 2: not waited for while the ten
+    // transactions ran, waited for at the join
+    assert!(closed >= std::time::Duration::from_millis(200), "{closed:?}");
+    assert!(built < closed / 2, "built in {built:?} of {closed:?}");
+    assert!(node.threads().stats().max_queued > 1);
 }
 
 /// A key may be as long as a merkle event's (PB-E-O28: 64 bytes) and no
@@ -1051,10 +1103,9 @@ fn measure_the_join() {
             let after = node.threads().stats();
             let blocks = (after.blocks - before.blocks) as f64;
             println!(
-                "; join {:7.0} us a block (max {} us); waited for the lag bound {:7.0} us a block; index work {:7.0} us a block, {:5.2} us an event, of which {:5.2} us its database transaction; {} requests, {} failed, {} instances, {} transactions queued at most",
+                "; join {:7.0} us a block (max {} us); index work {:7.0} us a block, {:5.2} us an event, of which {:5.2} us its database transaction; {} requests, {} failed, {} instances; behind by at most {} transactions, {} events",
                 (after.join_ns - before.join_ns) as f64 / 1e3 / blocks,
                 after.join_max_ns / 1000,
-                (after.lag_wait_ns - before.lag_wait_ns) as f64 / 1e3 / blocks,
                 (after.busy_ns - before.busy_ns) as f64 / 1e3 / blocks,
                 (after.busy_ns - before.busy_ns) as f64 / 1e3 / (after.requests - before.requests) as f64,
                 (after.transaction_ns - before.transaction_ns) as f64 / 1e3 / (after.requests - before.requests) as f64,
@@ -1062,7 +1113,22 @@ fn measure_the_join() {
                 after.failed - before.failed,
                 after.instances - before.instances,
                 after.max_queued,
+                after.max_queued_events,
             );
+            let parts = after.parts;
+            if parts.failed_events != 0 {
+                let each = |d: std::time::Duration| d.as_secs_f64() * 1e6 / parts.failed_events as f64;
+                println!(
+                    "    a failed event: the call up to its failure {:6.2} us, new instance {:5.2} us, start {:5.2} us, dropping the instance {:5.2} us, the row of failed events {:5.2} us; a new execution context {:5.2} us (each of {} instances)",
+                    each(parts.run),
+                    each(parts.instantiate),
+                    each(parts.start),
+                    each(parts.drop),
+                    each(parts.row),
+                    parts.context.as_secs_f64() * 1e6 / after.instances as f64,
+                    after.instances,
+                );
+            }
         } else {
             println!();
         }
