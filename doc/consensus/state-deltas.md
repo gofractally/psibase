@@ -169,10 +169,11 @@ block N and the header of block N + 1.
 4. The state after it must say its head is block N, with the id the
    header of block N + 1 has as `previous`, and that id must be the id of
    the header the status row holds.
-5. Each delta is applied in one transaction of the store together with
-   the move of the head. The status row is a row of the delta, so the
-   state itself records its last block: a delta is applied whole or not at
-   all, and by rule 2 never twice.
+5. Deltas are applied in one transaction of the store together with the
+   move of the head: one delta, or several in a row (a delta that changes
+   the consensus begins a transaction of its own). The status row is a
+   row of every delta, so the state itself records its last block: a
+   delta is applied whole or not at all, and by rule 2 never twice.
 6. The delta of the last block cannot be checked (no header names it
    yet). The node stops one block short and runs blocks from there.
 
@@ -182,23 +183,121 @@ from a block it trusts).
 
 ### How a node gets them (not consensus)
 
-In this version a node serves its deltas over its own HTTP listener, to
-whoever may use its admin targets, and a joining database is filled by a
-tool before the node is started on it:
+A node serves its deltas over its own HTTP listener, to whoever may use
+its admin targets, as one stream; a joining database is filled by a tool
+before the node is started on it.
+
+**The stream.** A WebSocket at `/native/admin/rs/state-delta-stream`
+(`rust/node/psinode/src/delta_stream.rs`).
+
+| Who | Sends |
+|---|---|
+| The joiner, once | A text message `{"after": N, "id": "<hex>"}`: the last block whose state it has, and that block's id. `{"after": 1}` with no state |
+| The node | One binary message for each block after N, in order, up to the block below its head as the head is when the stream gets there. Then one end message. Or one error message and nothing after it (the joiner's block is not of this chain; a delta's file is missing) |
+
+A delta's message, integers little-endian:
+
+| Bytes | Is |
+|---|---|
+| 1 | `01` |
+| 4 | The block's number |
+| 32, 8 | The id and the size of its delta, as the next block's header names them |
+| 4, then that many | The header of the next block (PSSZ `BlockHeader`, without `authCode`) |
+| The rest | The delta's canonical bytes |
+
+The end message is `00` and the number of the last block sent; the error
+message is `02` and the reason as text. The stream ends at the head: it
+does not follow the chain. The joiner closes the socket, starts the node,
+and the node runs the blocks from there as a peer.
+
+Who waits for whom: each reader has a thread of its own in the node, with
+a read session of its own, which reads the block log and the delta files
+4 messages ahead and then waits; the reader's connection takes a message
+from it only while fewer than 4 wait to be written to the socket. A
+joiner that does not read costs the node at most 9 messages of memory and
+a sleeping thread. No other thread of the node waits for a reader.
+
+Why the admin listener and not the peer connection: a peer connection
+carries the consensus messages, in order, and a delta of megabytes in
+that queue would hold them up; a stream of its own has the socket's own
+back-pressure and adds no peer message. The cost is that only who may use
+a node's admin targets can join from it. Serving peers at large is not
+built.
+
+**The joiner.** `psinode-rs-delta-sync [--trusted-head ID] [--batch N]
+DATABASE ADDRESS` (`rust/node/psinode/src/delta_sync.rs`) opens the
+stream at the database's head and for each message checks that it is of
+the next block, that its header names its delta, and that the header
+builds on the header before; then rules 1 to 5 above. It applies the
+deltas in groups (64 deltas, or 8 MiB of them), each group one
+transaction of the store with the move of the head, so a joiner that is
+killed at any point has applied a group whole or not at all and goes on
+from its head when it is run again. With `--trusted-head` it stops at
+that block and fails if the stream does not reach it. The headers come
+with the deltas, so a stream of another chain is found out only at its
+end: the database then holds a state nobody vouched for, and the error
+says so.
+
+For looking at single blocks, and for measuring against the stream
+(`--fetch-each`):
 
 | | |
 |---|---|
 | `GET /native/admin/rs/state-delta/<N>` | The canonical bytes of the delta of block N of the node's chain. 404 if the node does not have it |
 | `GET /native/admin/rs/state-delta/<N>/next-header` | The header of block N + 1 (PSSZ, without `authCode`). 404 if there is no such block yet |
 | `GET /native/admin/rs/state-delta/<N>/block` | Block N as the node's block log has it (PSSZ `Block`), for measuring a delta against its block |
-| `psinode-rs-delta-sync [--trusted-head ID] DATABASE ADDRESS` | Fetches the headers from the block after the database's head, checks that each builds on the one before (and, with `--trusted-head`, stops at that block and fails if the chain does not reach it), then fetches and applies each delta as above. Run again, it goes on from where the database is |
 
 A node finds a block by its number in its block log, so a node that
 itself joined by deltas serves only the blocks it has run since. Deltas
 are files (`state-deltas/<block id>.delta` in the database's directory),
 so any file host could serve them; nothing here does.
 
-## 6. Limits of this version
+## 6. Through a restart (not consensus)
+
+A node must be able to name the delta of its head after any stop, or it
+could neither produce the next block nor check its header.
+
+The delta thread writes a delta's file before it gives out what names
+it. So a delta that a header names is in its file on every node that
+made or checked that header.
+
+| The head is | Its delta's file |
+|---|---|
+| A block the node executed as it was given it (live or catching up) | Is written before the head is published: the node waits for the delta thread there (`fork_db.rs`, `set_head_executed`). It would wait for the same delta when the next block starts |
+| A block the node produced | May not be written when the head is published: closing a block waits for nothing. The state the block was produced on is kept in the fork database beside the head, in the same publication (keys `02 <part>` of the top root, `SharedDatabase::set_head_produced`), until the head moves again. A node that starts with a head that has no file runs the head block again on that state, from its block log, and keeps nothing of the run but the delta (`ForkDb::regenerate_head_delta`); the block id of the run must be the head's |
+| The last block of a group of deltas a joiner applied | Is written before the group's state is published |
+
+A clean stop waits for the delta thread before it goes on stopping
+(`run.rs`, `StateDeltas::finish`).
+
+Why this and not the write log in the store: a delta needs the values
+before the block (for part records, and to tell a put of an equal value
+from a change), so a durable log of the writes would still need the
+state before the head; and with that state kept, the block log already
+holds everything else. Nothing is written for it on the thread that
+closes a block except three more keys in a publication it makes anyway.
+
+What it holds against: a process that ends at any point (SIGKILL), since
+the store and the files are then as the process left them. Against a
+loss of power it is as good as the store's sync mode for the store; the
+delta files are written without `fsync` in this version, so a node that
+loses power can find the file of its head missing or short. A producer
+then makes it again as above; a node whose head was not its own block
+cannot, and joins again.
+
+**After a snapshot.** A state loaded from a snapshot file has no delta
+of its head and not the state before it. Not built; the node logs that
+it cannot produce or check the next block. What is specified: the
+snapshot carries the `StateDeltaRef` of its head's delta beside the
+state (40 bytes; the node keeps it where it keeps deltas, as a
+reference without bytes), so the node names it in the next header or
+checks the next header against it like any other. The producers'
+signatures on a snapshot do not cover that reference; the header of the
+next block, which they sign, does, and a node that only checks is no
+worse off for taking it from the snapshot. It needs a member in the
+snapshot file, which both nodes read.
+
+## 7. Limits of this version
 
 | | |
 |---|---|
@@ -206,14 +305,43 @@ so any file host could serve them; nothing here does.
 | Transaction delta size, recorded and charged | Not built |
 | Compression of stored and sent deltas | None |
 | A delta of a block that a fork replaced | Its file stays |
-| The largest block delta | Not limited. The delta thread holds a block's rows in memory |
-| A node whose head has no delta file (stopped before the file was written, or its state came from a snapshot file) | Cannot name the delta of its head, so it neither produces the next block nor accepts one. It joins again |
+| The largest block delta | Not limited. The delta thread holds a block's rows in memory; a delta is one message of the stream |
+| A node whose state came from a snapshot file | Cannot name the delta of its head (section 6) |
+| A delta file lost to a loss of power | Section 6 |
+| Light validation of the headers a joiner is given | Not built |
 | A chain made by a tester (`psitest`) or run by a tool without the delta service | Its headers carry what they are given; no delta is made or checked |
 
-## 7. Tests
+## 8. Tests
 
 | Test | Holds |
 |---|---|
 | `rust/node/psinode-native/src/state_delta.rs`, `tests::the_vectors` | `vectors/state-deltas.json`: for each case the changes, the canonical bytes, the kinds of the records, the size, the id, the content id; and that applying the bytes to the rows before gives the rows after |
 | the same file, `the_id_is_the_content_id_the_ipfs_tools_compute` | section 4 against the `ipfs` service's vectors |
 | `rust/node/psinode-native/tests/state_deltas.rs` | sections 1 and 5 on real blocks: a producer, a validating node, a node that joins |
+| `rust/node/psinode/live/state_deltas_live.py` | On real nodes: a producer serves every delta; a peer that runs every block agrees with every header; for a reader of the stream that reads nothing the node reads 10 deltas or fewer (`GET /native/admin/rs/state-delta-streams`) and its thread ends when it leaves; the joiner, killed three times part way and run again, ends with the producer's state, then runs blocks as a peer |
+| `rust/node/psinode/live/state_deltas_restart_live.py` | Section 6 on real nodes, with the delta thread made late: a producer killed just after a block, and while transactions come in, makes its head's delta again and goes on producing, and a peer accepts its blocks; a peer killed just after a block has the file; a producer stopped cleanly has the file |
+| `rust/node/psinode/src/bin/psinode-rs-delta-bench.rs` | Not a test: the time to reach a chain's head by running every block and by applying every delta |
+
+## 9. Measured
+
+One chain, one machine (shared with other work: load average 9 to 34
+during the runs; a repeat of the same run differed by up to 1.7 times),
+release build, `psinode-rs-delta-bench`, one thread on both sides, a new
+database, store sync `none`. The chain: a dev chain's boot, then 249
+blocks of signed `tokens` transfers (331,936 transactions, 1,333 a
+block), then 10 blocks of file uploads (160 transactions of 113 kB).
+
+| Blocks | Running every block | Applying every delta (id checked) | Without the id check |
+|---|---|---|---|
+| Boot, 15 blocks, 60.9 MB of deltas | 1.04 s | 0.131 s | 0.026 s |
+| Transfers, 249 blocks, 32.2 MB of deltas | 82.1 s (4,044 transactions/s) | 0.355 s (935,000 transactions/s) | 0.297 s |
+| Uploads, 10 blocks, 18.1 MB of deltas | 0.311 s | 0.038 s | 0.006 s |
+
+Running: 87% in the services, 11% in the proofs of the transactions
+(transfers). Applying: 60% making the store's revision, 16% the id, 12%
+the records, 11% keeping the file (transfers); 81 to 84% the id where
+values are large. With sync `flush` the totals were 79.7 s and 0.82 s;
+with `full` 79.4 s and 4.30 s, or 0.78 s with 64 deltas to a
+publication. Over the stream from a node on the same machine the whole
+chain took 1.35 to 2.26 s (five runs), with one request for each delta
+2.02 to 2.36 s.
