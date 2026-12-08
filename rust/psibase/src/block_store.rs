@@ -291,6 +291,38 @@ pub fn compress_stored(row: &[u8]) -> Result<Option<Vec<u8>>, StoredBlockError> 
     Ok((out.len() < row.len()).then_some(out))
 }
 
+/// The same row without its proofs part (`00` in its place): the row of
+/// the block without its proofs section. The other parts are the same
+/// bytes; nothing is inflated.
+pub fn stored_without_proofs(row: &[u8]) -> Result<Vec<u8>, StoredBlockError> {
+    let mut reader = Reader(row);
+    reader.header()?;
+    reader.take(32, "it ends in proofHash")?;
+    reader.raw_part()?;
+    reader.raw_part()?;
+    let kept = row.len() - reader.0.len();
+    reader.raw_part()?;
+    if !reader.0.is_empty() {
+        return Err(StoredBlockError("it has bytes after its last part"));
+    }
+    let mut out = Vec::with_capacity(kept + 1);
+    out.extend_from_slice(&row[..kept]);
+    out.push(PART_ABSENT);
+    Ok(out)
+}
+
+/// [`from_stored`] for a stored block that came from somebody else: it is
+/// refused, before anything is inflated, if its parts say they are more
+/// than `limit` bytes together when inflated.
+pub fn from_stored_within(row: &[u8], limit: usize) -> Result<Block, StoredBlockError> {
+    let parts = stored_parts(row)?;
+    let said = parts.iter().fold(0usize, |sum, (_, n)| sum.saturating_add(*n));
+    if said > limit {
+        return Err(StoredBlockError("its parts say they are longer than a block may be"));
+    }
+    from_stored(row)
+}
+
 /// The block of a row of the block log. The row is all of one stored
 /// block, or it is refused; a block as it was stored before (its PSSZ) is
 /// refused.
@@ -543,5 +575,37 @@ mod tests {
         let mut garbage = plain[..at].to_vec();
         garbage.extend_from_slice(&[PART_PLAIN, 3, 0, 0, 0, 9, 9, 9, PART_PLAIN, 0, 0, 0, 0, PART_ABSENT]);
         assert_eq!(refused(&garbage), "its transactions part is not a list of transactions");
+    }
+
+    #[test]
+    fn a_row_loses_its_proofs_part_and_nothing_else() {
+        let block = block((0..40).map(|i| transaction(vec![i as u8; 200])).collect());
+        for row in [to_stored(&block), to_stored_with(&block, None)] {
+            let without = stored_without_proofs(&row).unwrap();
+            assert_eq!(without[..without.len() - 1], row[..without.len() - 1]);
+            assert_eq!(from_stored(&without).unwrap(), block.clone().without_proofs());
+            assert_eq!(stored_without_proofs(&without).unwrap(), without);
+        }
+    }
+
+    #[test]
+    fn a_row_that_says_it_is_longer_than_the_limit_is_refused_before_it_is_inflated() {
+        let block = block((0..40).map(|i| transaction(vec![i as u8; 200])).collect());
+        let row = to_stored(&block);
+        let said: usize = stored_parts(&row).unwrap().iter().map(|(_, n)| n).sum();
+        assert_eq!(from_stored_within(&row, said).unwrap(), block);
+        assert_eq!(
+            from_stored_within(&row, said - 1),
+            Err(StoredBlockError("its parts say they are longer than a block may be"))
+        );
+        // A part that says 4 GiB and holds a few bytes: nothing is tried.
+        let mut bomb = row.clone();
+        let at = 1 + 4 + stored_header_bytes(&row).unwrap().len() + 32;
+        assert_eq!(bomb[at], PART_DEFLATE);
+        bomb[at + 1..at + 5].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            from_stored_within(&bomb, 16 << 20),
+            Err(StoredBlockError("its parts say they are longer than a block may be"))
+        );
     }
 }

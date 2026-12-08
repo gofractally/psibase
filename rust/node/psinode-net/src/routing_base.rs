@@ -15,8 +15,8 @@
 //! | empty | warning "Invalid message"; the peer is disconnected (`error`) |
 //! | a type with no handler | ignored |
 //! | body does not decode | warning with the decoder's text; disconnected (`error`) |
-//! | `InitMessage` with a version other than 1 | disconnected (`error`) |
-//! | `InitMessage{1, proofs}` | handed up (what the peer says of the proofs sections) |
+//! | `InitMessage` with a version other than 2 | disconnected (`error`) |
+//! | `InitMessage{2, proofs, compressed}` | handed up (what the peer says of the proofs sections and of compressed blocks) |
 //! | anything else | handed up |
 //!
 //! Not here: signature verification of signed messages
@@ -51,15 +51,24 @@ pub struct RoutingBase {
     events: PeerEvents,
     /// What this node's `InitMessage` says of the proofs sections.
     proofs: bool,
+    /// What this node's `InitMessage` says of compressed blocks.
+    compressed: bool,
 }
 
 impl RoutingBase {
     pub fn new(peers: PeerManager, events: PeerEvents) -> RoutingBase {
-        RoutingBase { peers, events, proofs: true }
+        RoutingBase { peers, events, proofs: true, compressed: true }
     }
 
     /// This node takes and has blocks without their proofs sections
     /// (`InitMessage::proofs = false`). Before the first connection.
+    /// Makes this node one that asks for blocks as they are
+    /// (`InitMessage::compressed = false`). Before the first connection.
+    pub fn uncompressed(mut self) -> RoutingBase {
+        self.compressed = false;
+        self
+    }
+
     pub fn without_proofs(mut self) -> RoutingBase {
         self.proofs = false;
         self
@@ -94,6 +103,7 @@ impl RoutingBase {
             &Message::Init(InitMessage {
                 version: PROTOCOL_VERSION,
                 proofs: self.proofs,
+                compressed: self.compressed,
             }),
         );
     }

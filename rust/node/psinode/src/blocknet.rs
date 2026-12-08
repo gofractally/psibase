@@ -13,7 +13,7 @@
 use crate::node::{hex, other, same_ptr, Node};
 use psibase::{AccountNumber, BlockHeader, BlockInfo, Checksum256};
 use psinode_native::fork_db::{ForkResult, ProducerSet, Xid};
-use psinode_net::{BlockMessage, ExtendedBlockId, HelloRequest, Message, PeerId, StateChecksumMessage};
+use psinode_net::{BlockMessage, BlockPartsMessage, ExtendedBlockId, HelloRequest, Message, PeerId, StateChecksumMessage};
 use std::rc::Rc;
 
 /// C++ `blocknet::producer_state`. Invariant: there is a pending block
@@ -86,6 +86,13 @@ pub const CATCH_UP_RUN_TIME: std::time::Duration = std::time::Duration::from_sec
 /// How long blocks of the past wait for more of them, at most.
 pub const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// What a block in compressed parts is refused with when its parts are not
+/// a block (doc/consensus/block-sections.md, W5); the reason follows.
+pub const BLOCK_PARTS_REFUSED: &str = "block parts are not a block";
+/// What a block in compressed parts is refused with by a node that did
+/// not ask for them (W2).
+pub const BLOCK_PARTS_NOT_ASKED_FOR: &str = "block parts were not asked for";
+
 /// The packed block without its proofs section.
 pub fn without_proofs(block: &psibase::SignedBlock) -> Vec<u8> {
     psio::to_pssz(&psibase::SignedBlock {
@@ -106,6 +113,19 @@ impl Node {
     /// (`InitMessage::proofs`).
     pub fn keeps_proofs(&self) -> bool {
         self.proofs
+    }
+
+    /// Whether this node asks its peers for blocks in compressed parts
+    /// (`InitMessage::compressed`).
+    pub fn asks_compressed(&self) -> bool {
+        self.compressed
+    }
+
+    /// Makes this node one that asks for blocks as they are
+    /// (`block-compression = off`). Before the first connection. What it
+    /// sends is still what each peer asked for.
+    pub fn uncompressed(&mut self) {
+        self.compressed = false;
     }
 
     /// Makes this node one that takes blocks without their proofs
@@ -289,6 +309,31 @@ impl Node {
                     let next_block_id = self.chain.get_block_id(last_sent.num + 1)?;
                     if next_block_id == Checksum256::default() {
                         return Err(other("the next block to send is not known"));
+                    }
+                    if self.peer_compressed.get(&id) == Some(&true) {
+                        // Compressed parts, the same bytes for every such
+                        // peer: nothing is sent to this one until they
+                        // are there (`rows_ready`).
+                        let Some(message) = self.block_parts_for(id, last_sent.num + 1, &next_block_id)? else {
+                            return Ok(());
+                        };
+                        let last_sent = Xid {
+                            id: next_block_id,
+                            num: last_sent.num + 1,
+                        };
+                        self.peers[index].state = ConnectionState::Ready {
+                            last_sent,
+                            last_received,
+                        };
+                        self.block_bytes_sent += message.block.len() as u64
+                            + message.signature.len() as u64
+                            + message.auxConsensusData.as_ref().map_or(0, |d| d.len() as u64);
+                        self.block_parts_sent += 1;
+                        self.async_send_notify(id, &Message::BlockParts(message));
+                        self.stats.blocks_sent += 1;
+                        self.peers[index].sending = true;
+                        self.post_send_block(id, &last_sent.id);
+                        return Ok(());
                     }
                     let last_sent = Xid {
                         id: next_block_id,
@@ -580,15 +625,117 @@ impl Node {
         Ok(())
     }
 
+    /// The next block for a peer that asked for compressed blocks
+    /// (section 12), or nothing yet: the block's parts are with the worker,
+    /// and the peer is sent it when they are done (`rows_ready`). Nothing
+    /// is compressed here and nothing waits here.
+    ///
+    /// The row is, in this order: the one kept for the block (it came in
+    /// compressed parts from a peer, or the worker made it); the block
+    /// log's, if it is compressed or has nothing to compress; else what
+    /// the worker makes of the block, once.
+    fn block_parts_for(&mut self, peer: PeerId, num: psibase::BlockNum, id: &Checksum256) -> ForkResult<Option<BlockPartsMessage>> {
+        use psinode_native::block_compressor::Wanted;
+        let system_context = self.chain.system_context().clone();
+        let compressor = system_context.block_compressor.borrow();
+        let (row, signature, aux) = match self.chain.get_stored(id)? {
+            Some((row, signature, aux)) => {
+                let row = match &*compressor {
+                    Some(compressor) => compressor.want(num, *id, || std::sync::Arc::new(row)),
+                    None => Wanted::Ready(std::sync::Arc::new(row)),
+                };
+                (row, signature, aux)
+            }
+            None => {
+                let block = self.chain.get(id)?.ok_or_else(|| other("the next block to send is missing"))?;
+                let plain = || std::sync::Arc::new(psibase::to_stored_with(&block.block.block, None));
+                let row = match &*compressor {
+                    Some(compressor) => compressor.want(num, *id, plain),
+                    None => Wanted::Ready(plain()),
+                };
+                (row, block.block.signature.clone(), block.block.auxConsensusData.clone())
+            }
+        };
+        let Wanted::Ready(row) = row else {
+            self.awaiting_row.entry(peer).or_insert_with(std::time::Instant::now);
+            return Ok(None);
+        };
+        if let Some(since) = self.awaiting_row.remove(&peer) {
+            let waited = since.elapsed();
+            self.row_waits += 1;
+            self.row_wait_time += waited;
+            self.row_wait_longest = self.row_wait_longest.max(waited);
+        }
+        // For a peer without the proofs sections the proofs part is left
+        // off; the other parts are the same bytes.
+        let has_proofs = psibase::stored_parts(&row).map_err(|e| other(&e.to_string()))?[2].0 != psibase::PART_ABSENT;
+        let block = if self.peer_proofs.get(&peer) == Some(&false) && has_proofs {
+            psibase::stored_without_proofs(&row).map_err(|e| other(&e.to_string()))?
+        } else {
+            (*row).clone()
+        };
+        Ok(Some(BlockPartsMessage { block, signature, auxConsensusData: aux }))
+    }
+
+    /// The worker has finished a row: every peer that waits for one is
+    /// looked at again.
+    pub fn rows_ready(&mut self) -> ForkResult<()> {
+        let waiting: Vec<PeerId> = self.awaiting_row.keys().copied().collect();
+        for peer in waiting {
+            let Some(index) = self.peer_index(peer) else {
+                self.awaiting_row.remove(&peer);
+                continue;
+            };
+            if !self.peers[index].sending {
+                self.async_send_next(peer)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A block in compressed parts (section 12, W4 to W6). Its parts are
+    /// bounded before anything is inflated, inflated, and the block they
+    /// make is held to its header as any block is (R7, in `insert`). Only
+    /// then are the parts kept, to be stored and sent on as they came.
+    pub(crate) fn recv_block_parts(&mut self, origin: PeerId, request: BlockPartsMessage) -> ForkResult<()> {
+        if !self.compressed {
+            return Err(other(BLOCK_PARTS_NOT_ASKED_FOR));
+        }
+        self.block_parts_received += 1;
+        let bytes = request.block.len() + request.signature.len() + request.auxConsensusData.as_ref().map_or(0, |d| d.len());
+        let block = psibase::from_stored_within(&request.block, psinode_net::MAX_MESSAGE_SIZE)
+            .map_err(|e| other(&format!("{BLOCK_PARTS_REFUSED}: {}", e.0)))?;
+        let row = request.block;
+        let packed = psio::to_pssz(&psibase::SignedBlock {
+            block,
+            signature: request.signature,
+            auxConsensusData: request.auxConsensusData,
+        });
+        self.recv_packed_block(origin, &packed, bytes, Some(row))
+    }
+
     pub(crate) fn recv_block(&mut self, origin: PeerId, request: &BlockMessage) -> ForkResult<()> {
+        self.recv_packed_block(origin, request.block.bytes(), request.block.len(), None)
+    }
+
+    /// `row`: the parts the block came in, if it came in parts.
+    fn recv_packed_block(&mut self, origin: PeerId, packed: &[u8], bytes: usize, row: Option<Vec<u8>>) -> ForkResult<()> {
         self.stats.blocks_received += 1;
-        self.block_bytes_received += request.block.len() as u64;
+        self.block_bytes_received += bytes as u64;
         // (Catch-up: a node that only follows takes blocks of the past on
         // their hash links, `ForkDb::verify_path`.)
         self.chain.follows = !matches!(self.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate);
-        let (state, inserted) = self.chain.insert(request.block.bytes())?;
+        let (state, inserted) = self.chain.insert(packed)?;
         if inserted {
             let id = state.expect("inserted");
+            // The block was taken (its body is its header's, R7): its
+            // parts are kept as they came, before it is executed, which
+            // is when its row is written.
+            if let Some(row) = row {
+                if let Some(compressor) = &*self.chain.system_context().block_compressor.borrow() {
+                    compressor.keep(id, std::sync::Arc::new(row));
+                }
+            }
             if self.chain.signature_settled(&id) && self.catch_up_unsettled.is_empty() {
                 self.accept_block_header(&id)?;
             } else {

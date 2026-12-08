@@ -73,6 +73,8 @@ pub enum Message {
     RequestRoutes(RequestRoutesMessage),
     Hello(HelloRequest),
     Block(BlockMessage),
+    /// Type 47 (`doc/consensus/block-sections.md`, section 12).
+    BlockParts(BlockPartsMessage),
     Confirm(SignedMessage<ConfirmMessage>),
     RequestVoteRequest(SignedMessage<RequestVoteRequest>),
     RequestVoteResponse(SignedMessage<RequestVoteResponse>),
@@ -91,8 +93,8 @@ pub enum Message {
 }
 
 /// The types of the native dispatch table, in ascending order.
-pub const NATIVE_MESSAGE_TYPES: [u8; 20] = [
-    1, 3, 4, 5, 6, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 64,
+pub const NATIVE_MESSAGE_TYPES: [u8; 21] = [
+    1, 3, 4, 5, 6, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 64,
 ];
 
 /// A message of the `x-peers` service.
@@ -181,6 +183,7 @@ pub fn decode_native(frame: &[u8]) -> Result<Option<Message>, DecodeError> {
         44 => Message::BlockHeader(body(type_, rest)?),
         45 => Message::SnapshotVerify(body(type_, rest)?),
         46 => Message::Leave(body(type_, rest)?),
+        47 => Message::BlockParts(body(type_, rest)?),
         64 => Message::WasmProducer(body(type_, rest)?),
         _ => return Ok(None),
     }))
@@ -236,6 +239,7 @@ impl Message {
             Message::BlockHeader(_) => 44,
             Message::SnapshotVerify(_) => 45,
             Message::Leave(_) => 46,
+            Message::BlockParts(_) => 47,
             Message::WasmProducer(_) => 64,
         }
     }
@@ -265,6 +269,7 @@ impl Message {
             Message::RequestRoutes(_) => "RequestRoutesMessage",
             Message::Hello(_) => "HelloRequest",
             Message::Block(_) => "BlockMessage",
+            Message::BlockParts(_) => "BlockPartsMessage",
             Message::Confirm(_) => "ConfirmMessage",
             Message::RequestVoteRequest(_) => "RequestVoteRequest",
             Message::RequestVoteResponse(_) => "RequestVoteResponse",
@@ -291,6 +296,7 @@ impl Message {
             Message::RequestRoutes(m) => serialize_unsigned_message(m),
             Message::Hello(m) => serialize_unsigned_message(m),
             Message::Block(m) => serialize_unsigned_message(m),
+            Message::BlockParts(m) => serialize_unsigned_message(m),
             Message::Confirm(m) => serialize_signed_message(m),
             Message::RequestVoteRequest(m) => serialize_signed_message(m),
             Message::RequestVoteResponse(m) => serialize_signed_message(m),
@@ -318,6 +324,7 @@ impl Message {
             Message::RequestRoutes(m) => m.log_string(),
             Message::Hello(m) => m.log_string(),
             Message::Block(m) => m.log_string(),
+            Message::BlockParts(m) => m.log_string(),
             Message::Confirm(m) => m.log_string(),
             Message::RequestVoteRequest(m) => m.log_string(),
             Message::RequestVoteResponse(m) => m.log_string(),

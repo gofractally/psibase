@@ -65,6 +65,30 @@ def block_log(node, path):
     with open(path, 'rb') as f:
         return (hashlib.sha256(f.read()).hexdigest(), tuple(int(x) for x in m.groups()))
 
+def rows_hash(node, path):
+    """A hash of the rows of a stopped node's block log, as they are stored"""
+    result = subprocess.run([node.executable, node.dir, '--dump-state', path, '--dump-dbs', '3'],
+                            check=True, timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    return re.search(r'rows-sha256=([0-9a-f]+)', result.stderr).group(1)
+
+def log_lines(node, pattern):
+    with node.log() as f:
+        return [m for m in (re.search(pattern, line) for line in f) if m]
+
+def accepted(node):
+    """When each block was accepted (seconds of the day), and how long it took to validate (ms), by id"""
+    out = {}
+    took = None
+    with node.log() as f:
+        for line in f:
+            m = re.search(r'Validated block: \d+ transactions, ([0-9.]+) ms', line)
+            if m:
+                took = float(m.group(1))
+            m = re.search(r'T(\d+):(\d+):([0-9.]+)Z\].*Accepted block ([0-9A-F]{64})', line)
+            if m:
+                out[m.group(4)] = (int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)), took)
+    return out
+
 class TestBlockProofs(unittest.TestCase):
     @testutil.psinode_test
     def test_follower_without_proofs(self, cluster):
@@ -147,7 +171,9 @@ class TestBlockProofs(unittest.TestCase):
         # Two nodes on one chain: one compresses the rows of its block log
         # (the default), one was told not to. Same blocks, same state.
         a = cluster.make_node('a')
-        plain = cluster.make_node(extra_args=['--block-log-compression', 'off'])
+        # (It asks for blocks as they are, too: the blocks a node is sent
+        # compressed are stored as they came whatever this option says.)
+        plain = cluster.make_node(extra_args=['--block-log-compression', 'off', '--block-compression', 'off'])
         boot(a, ['Minimal', 'Explorer', 'AuthSig'])
         plain.connect(a)
         accounts = Accounts(a)
@@ -204,6 +230,84 @@ class TestBlockProofs(unittest.TestCase):
                     m = re.search(r'Block log: (.*)$', line)
                     if m:
                         print('BLOCK-LOG %s: %s' % (name, m.group(1)))
+
+    @testutil.psinode_test
+    def test_blocks_cross_a_line_of_nodes_in_the_parts_their_producer_made(self, cluster):
+        # a produces; r follows a; f follows r and never talks to a.
+        a = cluster.make_node('a')
+        r = cluster.make_node()
+        f = cluster.make_node()
+        boot(a, ['Minimal', 'Explorer', 'AuthSig'])
+        r.connect(a)
+        f.connect(r)
+        accounts = Accounts(a)
+        auth = AuthSig(a)
+        key = PrivateKey()
+        accounts.new_account('aaaaaaa123', 'auth-any')
+        time.sleep(2)
+        auth.set_key('aaaaaaa123', key)
+        for i in range(SIGNED):
+            a.push_action('aaaaaaa123', 'accounts', 'newAccount',
+                          {'name': 'signed%s%s' % ('abcdefghij'[i // 10], 'abcdefghij'[i % 10]), 'authService': 'auth-any', 'mode': Accounts.REQUIRE_NEW},
+                          keys=[key])
+        deadline = time.monotonic() + 90
+        while not (tapos_head(a) == tapos_head(r) == tapos_head(f)) or time.monotonic() < deadline - 85:
+            self.assertLess(time.monotonic(), deadline, 'the line did not reach one head')
+            time.sleep(0.5)
+        # Blocks made while all three are at the head: each waits for its parts
+        time.sleep(6)
+        a.shutdown()
+        deadline = time.monotonic() + 60
+        while tapos_head(r) != tapos_head(f) or time.monotonic() < deadline - 57:
+            self.assertLess(time.monotonic(), deadline, 'the follower did not reach the relay')
+            time.sleep(0.5)
+        r.shutdown()
+        f.shutdown()
+
+        feed = {}
+        for (name, node) in [('producer', a), ('relay', r), ('follower', f)]:
+            b = blocks_line(node)
+            p = log_lines(node, r'Blocks in compressed parts: (\d+) sent, (\d+) received; (\d+) sends waited for the parts, (\d+) us each on average, (\d+) us the longest')[-1]
+            feed[name] = (int(b.group(1)), int(b.group(2)), int(b.group(3)), int(b.group(4)), [int(x) for x in p.groups()])
+            print('LINE %s: %d blocks sent in %d bytes, %d received in %d bytes; in parts %d sent, %d received; %d sends waited, %d us on average, %d us the longest'
+                  % ((name,) + feed[name][:4] + tuple(feed[name][4])))
+            for m in log_lines(node, r'Block log: (.*)$'):
+                print('LINE-LOG %s: %s' % (name, m.group(1)))
+        # Every block went in parts, and the relay passed on what it got:
+        # the same blocks in the same number of bytes.
+        self.assertEqual(feed['producer'][4][0], feed['producer'][0])
+        self.assertEqual(feed['relay'][4][1], feed['relay'][2])
+        self.assertEqual(feed['follower'][4][1], feed['follower'][2])
+        self.assertEqual(feed['relay'][2:4], feed['relay'][0:2])
+        self.assertEqual(feed['follower'][2:4], feed['relay'][0:2])
+        # Neither compressed anything, and each wrote every row once
+        for name in ('relay', 'follower'):
+            node = {'relay': r, 'follower': f}[name]
+            line = log_lines(node, r'Block log: (\d+) rows written as they are .* the worker compressed (\d+) in .*; (\d+) rows written once as they came')[-1]
+            self.assertEqual((int(line.group(1)), int(line.group(2))), (0, 0), name)
+            self.assertEqual(int(line.group(3)), feed[name][2], name)
+
+        (ablocks, arows) = block_log(a, os.path.join(cluster.dir, 'a.log'))
+        (rblocks, rrows) = block_log(r, os.path.join(cluster.dir, 'r.log'))
+        (fblocks, frows) = block_log(f, os.path.join(cluster.dir, 'f.log'))
+        print('LINE-ROWS producer %s relay %s follower %s' % (arows, rrows, frows))
+        # One chain of blocks, and the relay's and the follower's rows are
+        # the same bytes: the parts their producer made.
+        self.assertEqual(ablocks, rblocks)
+        self.assertEqual(rblocks, fblocks)
+        self.assertEqual(rows_hash(r, os.path.join(cluster.dir, 'r2.log')), rows_hash(f, os.path.join(cluster.dir, 'f2.log')))
+        self.assertLess(rrows[2], rrows[3] * 0.7)
+        self.assertEqual(dump(a, os.path.join(cluster.dir, 'a.state')), dump(f, os.path.join(cluster.dir, 'f.state')))
+        self.assertEqual(dump(r, os.path.join(cluster.dir, 'r.state')), dump(f, os.path.join(cluster.dir, 'f.state')))
+
+        # From the relay's head to the follower's, for the blocks both took
+        # while they were at the head (the last ones)
+        (at_r, at_f) = (accepted(r), accepted(f))
+        hops = [(at_f[i][0] - at_r[i][0], at_f[i][1]) for i in at_r if i in at_f]
+        live = [h for h in hops if 0 <= h[0] < 0.9][-8:]
+        if live:
+            print('LINE-HOP relay to follower, %d blocks: %.1f ms from accepted to accepted on average, of which %.1f ms the follower validating'
+                  % (len(live), 1000 * sum(h[0] for h in live) / len(live), sum(h[1] for h in live) / len(live)))
 
     @testutil.psinode_test
     def test_producer_without_proofs_is_refused(self, cluster):

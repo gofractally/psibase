@@ -232,6 +232,7 @@ impl PeerManager {
                     let init = Message::Init(InitMessage {
                         version: PROTOCOL_VERSION,
                         proofs: node.keeps_proofs(),
+                        compressed: node.asks_compressed(),
                     });
                     if log::log_enabled!(target: "p2p", log::Level::Debug) {
                         log::debug!(target: "p2p", "[peer {id}] Sending message: {}", init.to_log_string());
