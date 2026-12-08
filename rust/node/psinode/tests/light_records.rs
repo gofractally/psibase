@@ -1009,14 +1009,13 @@ fn a_replaced_change_and_the_light_validator() {
     assert_eq!(joined.endHeader, record.endHeader);
 }
 
-/// Hazard 2: `BlockHeaderState::next` works out the verify services after
-/// a second announcement from the services of the *current* producers,
-/// while the producer that made the block listed in `authCode` only the
-/// code that is new against the *pending* consensus
-/// (`update_auth_services`: `current_auth_services` is the pending
-/// consensus's). Outcome: when the first announcement brought in a verify
-/// service, the header of the second one, as a producer makes it, is
-/// refused ("Missing required code") by a node that follows the chain.
+/// A second announcement while a change is pending: `BlockHeaderState::next`
+/// works out the verify services from those of the *pending* consensus,
+/// which is what the producer that made the block compared with when it
+/// listed `authCode` (`update_auth_services`). So the header of a second
+/// announcement, as a producer makes it, is taken also when the first
+/// announcement brought in a verify service. (Judged against the current
+/// producers' services it was refused, "Missing required code".)
 #[test]
 fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
     let (x, x_code) = verify_service("verify-x", b"code of x");
@@ -1052,18 +1051,21 @@ fn a_replaced_change_whose_first_announcement_added_a_verify_service() {
 
     // As a producer makes it: y is new against the pending consensus, so
     // the header carries the code of y alone.
-    let error = run(with_services(&[&x, &y]), vec![y_code.clone()]).expect_err("the code of y alone");
-    assert!(error.contains("Missing required code"), "{error}");
+    run(with_services(&[&x, &y]), vec![y_code.clone()]).unwrap();
     // The same for a change of the proof wasm configuration alone: no
     // code is new against the pending consensus.
-    let error = run(with_wasm_config(with_services(&[&x]), 7), Vec::new()).expect_err("no code");
-    assert!(error.contains("Missing required code"), "{error}");
-    // What the check wants is the code of every service that the current
-    // producers do not have: a header no producer makes.
+    run(with_wasm_config(with_services(&[&x]), 7), Vec::new()).unwrap();
+    // The code of a service the pending consensus already had may come
+    // too: any code of the announced services is allowed.
     run(with_services(&[&x, &y]), vec![x_code.clone(), y_code.clone()]).unwrap();
-    // A second announcement that drops x again passes: nothing is new
-    // against the current producers.
+    // A second announcement that drops x again needs no code.
     run(with_wasm_config(with_services(&[]), 7), Vec::new()).unwrap();
+    // What is new against the pending consensus must come: y without its
+    // code is refused.
+    let error = run(with_services(&[&x, &y]), Vec::new()).expect_err("y without its code");
+    assert!(error.contains("Missing required code"), "{error}");
+    let error = run(with_services(&[&x, &y]), vec![x_code.clone()]).expect_err("the code of x alone");
+    assert!(error.contains("Missing required code"), "{error}");
 }
 
 fn hex(bytes: &[u8]) -> String {
