@@ -99,8 +99,9 @@ mod tx_cache;
 /// bytes paid for:
 ///
 /// * `c = min(r, P)` of the removed bytes are the payer's own; the other `r - c`
-///   RETURN to the market, and what the curve releases for them is the fee
-///   receiver's;
+///   go to THE POOL OF FREED BYTES, which is divided among all accounts in
+///   proportion to their bytes paid for; an account's share becomes its
+///   reserved disk at the start of its next transaction;
 /// * `a - c > 0` is a USE of disk: from the payer's reserved disk first, at no
 ///   cost, then from the market, at the curve's price and the surge fee
 ///   (`get_disk_cost`, query `diskQuote`);
@@ -284,6 +285,7 @@ mod service {
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.account(prealloc as i128);
         pricing.put();
+        DiskPool::default().put();
     }
 
     #[pre_action(exclude(init))]
@@ -774,7 +776,7 @@ mod service {
     #[action]
     fn get_disk_account(user: AccountNumber) -> DiskAccount {
         assert_eq!(get_sender(), user, "Unauthorized: an account's disk is told to that account");
-        DiskAccountRow::get(user).map(|row| row.told()).unwrap_or_default()
+        DiskAccountRow::get(user).map(|row| row.told(&DiskPool::get())).unwrap_or_default()
     }
 
     /// The disk price index: the spot price of disk averaged over a
@@ -924,6 +926,7 @@ mod service {
                 cpu.price(),
                 net.price(),
                 pricing.used(),
+                // (With the pool of freed bytes: allocated and not stored.)
                 pricing.reserved,
                 pricing.unpaid.min(pricing.used()),
                 pricing.max_capacity,
@@ -1030,7 +1033,13 @@ mod service {
 
         tx_cache::billable::set_billable_account(account);
 
-        CpuLimit::rpc().setCpuLimit(get_cpu_limit(account, None));
+        let config = BillingConfig::get_enabled();
+        if config.is_some() {
+            // What the pool of freed bytes has accrued to the payer
+            // becomes its reserved disk, before anything is charged.
+            disk::redeem_at_start(account);
+        }
+        CpuLimit::rpc().setCpuLimit(config.map(|config| cpu_limit(&config, account, None)));
     }
 
     /// The settings of prepaid credit (gofractally/psibase#2408), in the

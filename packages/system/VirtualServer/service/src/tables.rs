@@ -267,7 +267,9 @@ pub mod tables {
         /// the curve's.
         #[graphql(skip)]
         pub collateral: u64,
-        /// Bytes accounts hold reserved and unused, all accounts together
+        /// Bytes allocated and not stored: what accounts hold reserved
+        /// and unused, all accounts together, and what the pool of freed
+        /// bytes holds
         pub reserved: u64,
         /// Bytes stored that nobody paid for: the first block's rows, the
         /// system's own writes, anything stored while billing is off
@@ -345,7 +347,7 @@ pub mod tables {
     }
 
     /// An account's disk (gofractally/psibase#2445): one row per account
-    /// that has ever used, freed, reserved or given back. 36 bytes of
+    /// that has ever used, freed, reserved or given back. 60 bytes of
     /// figures beside the account.
     #[table(name = "DiskAccountTable", index = 11)]
     #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -358,10 +360,45 @@ pub mod tables {
         pub paid: u64,
         /// The billing tokens the reservation stands for
         pub cost_basis: u64,
+        /// The pool's running figure (`DiskPool::figure`) as it was when
+        /// `accrued` was last brought up to date
+        pub reading: u128,
+        /// Bytes of the pool of freed bytes accrued to the account and not
+        /// yet redeemed, as of `reading`
+        pub accrued: u64,
         /// The account's own average of bytes taken from the market, as
         /// of `last_block`
         pub taken: u64,
         pub last_block: u32,
+    }
+
+    /// THE POOL OF FREED BYTES (gofractally/psibase#2445): bytes removed
+    /// in a transaction whose payer had not paid for them. They are the
+    /// credits of the accounts whose rows another's transaction removed;
+    /// which accounts cannot be known, so each deposit is divided, when it
+    /// is made, among all accounts in proportion to their bytes paid for.
+    /// The bytes stay allocated: the curve is not touched.
+    #[table(name = "DiskPoolTable", index = 14)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct DiskPool {
+        /// Bytes held (B): accrued to accounts and not yet redeemed, or
+        /// not yet divided
+        pub bytes: u64,
+        /// Their basis in billing tokens (T): what the bytes were valued
+        /// at when they were deposited
+        pub basis: u64,
+        /// The sum of every account's bytes paid for
+        pub sum_paid: u64,
+        /// The running figure: pool bytes per byte paid for, summed over
+        /// the deposits, times 2^64
+        pub figure: u128,
+        /// Bytes deposited and not yet divided: what a division left over
+        /// (under a byte per deposit), carried into the next
+        pub undivided: u64,
+    }
+    impl DiskPool {
+        #[primary_key]
+        fn pk(&self) {}
     }
 
     /// The network's rate of taking disk and the fee that follows it, the

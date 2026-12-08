@@ -142,11 +142,14 @@ fn replacing_a_row_by_one_of_equal_cost_under_another_key_costs_nothing(chain: C
     Ok(())
 }
 
-// THE ORDER OF THE WRITES DOES NOT MATTER: adding a big row and deleting a
-// bigger one costs what deleting the bigger and adding the big one costs.
+// EACH ROOT ACTION IS SETTLED FOR ITS OWN NET, IN ORDER
+// (gofractally/psibase#2445; the disk tests in `disk.rs` hold the
+// arithmetic). Removing a bigger row and then adding a big one uses what
+// the removal credited: no tokens. Adding first is paid for, and the
+// removal then returns to her reserved disk.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
-fn the_order_of_writes_does_not_change_the_charge(chain: Chain) -> Result<(), psibase::Error> {
-    setup(&chain);
+fn each_root_action_is_settled_in_order(chain: Chain) -> Result<(), psibase::Error> {
+    let token = setup(&chain);
     // Two bigger rows to delete, one in each transaction.
     run(&chain, vec![put(1, 20, 9000), put(2, 20, 9000)]);
 
@@ -155,72 +158,51 @@ fn the_order_of_writes_does_not_change_the_charge(chain: Chain) -> Result<(), ps
     for told in [&add_then_delete, &delete_then_add] {
         assert_eq!((told.billed.disk_added, told.billed.disk_removed), (4148, 9148));
         assert_eq!(told.billed.disk_bytes, -5000);
-        assert!(told.billed.disk_cost < 0, "a net decrease is refunded");
     }
-    // The same refund but for where the curve stood (the first moved it
-    // by 5000 bytes of very many): within a unit in a thousand.
-    let (a, b) = (add_then_delete.billed.disk_cost, delete_then_add.billed.disk_cost);
-    assert!((a - b).abs() * 1000 <= a.abs(), "{a} and {b}");
+    assert!(add_then_delete.billed.disk_cost > 0, "a use followed by a free: the use is paid for");
+    assert_eq!(delete_then_add.billed.disk_cost, 0, "a free followed by a use: no tokens");
+    // No tokens are ever paid for freed storage: it is hers, reserved.
+    let held = super::disk::disk_of(&chain, ALICE);
+    assert_eq!(held.reserved, 9148 + 5000);
+    assert_eq!(held.paid, 2 * 4148);
 
-    // And a net increase, in both orders.
-    run(&chain, vec![put(5, 20, 1000), put(6, 20, 1000)]);
-    let add_first = run(&chain, vec![put(7, 20, 7000), remove(5, 20)]);
-    let delete_first = run(&chain, vec![remove(6, 20), put(8, 20, 7000)]);
+    // And a net increase, in both orders: both draw on the reservation.
+    let add_first = run(&chain, vec![put(7, 20, 7000), remove(3, 20)]);
+    let delete_first = run(&chain, vec![remove(4, 20), put(8, 20, 7000)]);
     for told in [&add_first, &delete_first] {
-        assert_eq!(told.billed.disk_bytes, 6000);
-        assert!(told.billed.disk_cost > 0);
+        assert_eq!(told.billed.disk_bytes, 3000);
+        assert_eq!(told.billed.disk_cost, 0, "covered by her reserved disk");
     }
-    let (a, b) = (add_first.billed.disk_cost, delete_first.billed.disk_cost);
-    assert!((a - b).abs() * 1000 <= a.abs(), "{a} and {b}");
+    assert_eq!(super::disk::disk_of(&chain, ALICE).reserved, 9148 + 5000 - 2 * 3000);
+    assert!(super::credit::holds_what_it_owes(&chain, token));
     Ok(())
 }
 
-// A NET DECREASE IS REFUNDED, LESS THE FEE: once, for the net of the
-// transaction. The fee is the network's refund fee, a setting (below): half
-// of the gross refund on a chain that has not set it.
+// A NET DECREASE RETURNS TO THE PAYER'S RESERVED DISK. NO TOKENS ARE PAID
+// FOR IT (VS-R25): her credit falls by her transaction's bytes and time.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
-fn a_net_decrease_is_refunded_less_the_fee(chain: Chain) -> Result<(), psibase::Error> {
+fn a_net_decrease_returns_to_the_reservation(chain: Chain) -> Result<(), psibase::Error> {
     let token = setup(&chain);
     let wrote = run(&chain, vec![put(1, 20, 50_000), put(2, 20, 1000)]);
     assert_eq!(wrote.billed.disk_bytes, 50_148 + 1148);
 
-    // What the service quotes for the net decrease, asked before.
-    let quote = |bytes: u64| -> u64 {
-        psio::from_pssz::<psibase::services::token_types::Quantity>(
-            &chain
-                .run_action(psibase::RunMode::RPC, false, Wrapper::pack_from(ALICE).disk_ref_quote(bytes))
-                .action_traces[0]
-                .raw_retval,
-        )
-        .unwrap()
-        .value
-    };
-    let cost_quote = |bytes: u64| -> u64 {
-        psio::from_pssz::<psibase::services::token_types::Quantity>(
-            &chain
-                .run_action(psibase::RunMode::RPC, false, Wrapper::pack_from(ALICE).get_disk_cost(bytes))
-                .action_traces[0]
-                .raw_retval,
-        )
-        .unwrap()
-        .value
-    };
-    let quoted = quote(50_148 - 2148);
     // Removes the big row, writes one of 2000: a net decrease of 48000.
     let freed = run(&chain, vec![remove(1, 20), put(3, 20, 2000)]);
     assert_eq!(freed.billed.disk_bytes, -48_000);
-    // The refund is what was quoted for the net. (To a unit or two: the
-    // start of the block the transaction is in moves the curve by a few
-    // hundred bytes of the system's between the quote and the settlement.)
-    let refund = -freed.billed.disk_cost;
-    assert!((refund - quoted as i64).abs() <= 2, "refunded {refund}, quoted {quoted}");
-    // Half of the gross refund was kept (the fee as it is until set): what the same bytes cost to store
-    // again is twice the refund (within a part in a hundred: the curve).
-    let again = cost_quote(48_000) as i64;
-    assert!((again - 2 * refund).abs() * 100 <= again, "{again} to store, {refund} refunded");
-    // Her credit rose by the refund less what the transaction's bytes and
-    // time cost.
-    assert_eq!(freed.paid, (freed.billed.net_cost + freed.billed.cpu_cost) as i64 - refund);
+    assert_eq!(freed.billed.disk_cost, 0, "no refund of tokens");
+    assert_eq!(freed.paid, (freed.billed.net_cost + freed.billed.cpu_cost) as i64);
+    let held = super::disk::disk_of(&chain, ALICE);
+    assert_eq!((held.reserved, held.paid), (48_000, 1148 + 2148));
+    // What giving the 48000 bytes back would pay: nine tenths of the
+    // value they were given, half of the price now: 45% of what storing
+    // them again would cost from the market.
+    let give_back = super::disk::quote_give_back(&chain, ALICE, 48_000) as i64;
+    let again = super::disk::quote_cost(&chain, super::disk::BOB, 48_000) as i64;
+    println!("48000 bytes freed: giving them back pays {give_back}; storing them from the market costs {again}");
+    assert!((again * 45 / 100 - give_back).abs() * 100 <= again, "{give_back} against 45% of {again}");
+    // Storing 48000 again costs her nothing: it is her reserved disk.
+    let stored = run(&chain, vec![put(4, 20, 48_000 - 148)]);
+    assert_eq!((stored.billed.disk_bytes, stored.billed.disk_cost), (48_000, 0));
     assert!(super::credit::holds_what_it_owes(&chain, token));
     Ok(())
 }
@@ -243,7 +225,7 @@ fn a_replaced_row_crossing_the_minimum(chain: Chain) -> Result<(), psibase::Erro
     // Down across it, to 20 + 10: 192 less.
     let down = run(&chain, vec![put(1, 20, 10)]);
     assert_eq!((down.billed.disk_added, down.billed.disk_removed), (0, 192));
-    assert!(down.billed.disk_cost < 0);
+    assert_eq!(down.billed.disk_cost, 0, "freed into her reserved disk");
     // Up and down in one transaction: no net, no charge.
     let both = run(&chain, vec![put(1, 20, 300), put(1, 20, 10)]);
     assert_eq!((both.billed.disk_added, both.billed.disk_removed, both.billed.disk_cost), (192, 192, 0));
@@ -373,94 +355,6 @@ fn the_producers_set_the_two_cost_numbers(chain: Chain) -> Result<(), psibase::E
     Ok(())
 }
 
-/// What the service answers an action that reads (`get_disk_cost`,
-/// `disk_ref_quote`), in the billing token's smallest unit.
-fn quantity(chain: &Chain, action: Action) -> u64 {
-    psio::from_pssz::<psibase::services::token_types::Quantity>(
-        &chain.run_action(psibase::RunMode::RPC, false, action).action_traces[0].raw_retval,
-    )
-    .unwrap()
-    .value
-}
-
-/// The refund fee as the query and the action say it: they must agree.
-fn refund_fee(chain: &Chain) -> u64 {
-    let reply: serde_json::Value =
-        chain.graphql(Wrapper::SERVICE, "query { storageCost { refundFeePpm } }").unwrap();
-    let asked = reply["data"]["storageCost"]["refundFeePpm"].as_u64().expect("the query says the fee");
-    let cost = psio::from_pssz::<psibase::services::virtual_server::StorageCost>(
-        &chain
-            .run_action(psibase::RunMode::RPC, false, Wrapper::pack_from(ALICE).get_storage_cost())
-            .action_traces[0]
-            .raw_retval,
-    )
-    .unwrap();
-    assert_eq!(cost.refund_fee_ppm as u64, asked);
-    assert_eq!((cost.row_overhead, cost.min_object), (128, 128));
-    asked
-}
-
-// THE REFUND FEE IS A SETTING OF THE CHAIN: the share of the price of freed
-// storage that the network keeps. Half until set; nothing at 0 (the whole
-// price comes back); everything at 1000000 (nothing comes back). Only the
-// service itself sets it, within 0 to 1000000.
-#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
-fn the_refund_fee_is_a_setting(chain: Chain) -> Result<(), psibase::Error> {
-    let token = setup(&chain);
-    const ROW: i64 = 15_148;
-    run(&chain, vec![put(1, 20, 15_000), put(2, 20, 15_000), put(3, 20, 15_000)]);
-    let set_fee = |ppm: u32| chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE).set_storage_refund_fee(ppm);
-    let quoted = || quantity(&chain, Wrapper::pack_from(ALICE).disk_ref_quote(ROW as u64)) as i64;
-    // What the freed bytes cost to store again: the price the refund is
-    // of. (Asked after they are freed: the curve is then where the refund
-    // was measured from, the other way.)
-    let price = || quantity(&chain, Wrapper::pack_from(ALICE).get_disk_cost(ROW as u64)) as i64;
-    // Frees one row; answers what alice was refunded for it.
-    let free = |id: u8| -> i64 {
-        let asked = quoted();
-        let freed = run(&chain, vec![remove(id, 20)]);
-        assert_eq!(freed.billed.disk_bytes, -ROW);
-        let refund = -freed.billed.disk_cost;
-        // (To a unit or two: the start of the block moves the curve.)
-        assert!((refund - asked).abs() <= 2, "refunded {refund}, quoted {asked}");
-        assert_eq!(freed.paid, (freed.billed.net_cost + freed.billed.cpu_cost) as i64 - refund);
-        assert!(super::credit::holds_what_it_owes(&chain, token));
-        refund
-    };
-
-    // Not set: half.
-    assert_eq!(refund_fee(&chain), 500_000);
-    let refund = free(1);
-    let again = price();
-    assert!(refund > 0 && (again - 2 * refund).abs() * 100 <= again, "{again} to store, {refund} refunded");
-
-    // Refused: out of the range, and anybody but the service itself. The
-    // fee is what it was.
-    assert_error(set_fee(1_000_001), "the storage refund fee is in parts per million: 0 to 1000000");
-    assert_error(set_fee(u32::MAX), "the storage refund fee is in parts per million: 0 to 1000000");
-    assert_error(Wrapper::push_from(&chain, ALICE).set_storage_refund_fee(0), "Unauthorized");
-    assert_error(Wrapper::push_from(&chain, PRODUCER_ACCOUNT).set_storage_refund_fee(0), "Unauthorized");
-    assert_eq!(refund_fee(&chain), 500_000);
-
-    // 0: the whole price is refunded.
-    set_fee(0).get()?;
-    assert_eq!(refund_fee(&chain), 0);
-    let refund = free(2);
-    let again = price();
-    assert!(refund > 0 && (again - refund).abs() * 100 <= again, "{again} to store, {refund} refunded");
-
-    // 1000000: nothing is refunded. The bytes are freed all the same.
-    set_fee(1_000_000).get()?;
-    assert_eq!(refund_fee(&chain), 1_000_000);
-    assert_eq!(quoted(), 0);
-    let before = remaining_capacity(&chain);
-    let freed = run(&chain, vec![remove(3, 20)]);
-    assert_eq!((freed.billed.disk_bytes, freed.billed.disk_cost), (-ROW, 0));
-    assert!(remaining_capacity(&chain) >= before + ROW as u64 - 2048, "the curve gave the bytes back");
-    assert!(super::credit::holds_what_it_owes(&chain, token));
-    Ok(())
-}
-
 // THE ESTIMATE QUERIES: the two numbers, a row's cost, and that the charge
 // for a net increase is what `diskCost` quoted for it.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
@@ -482,8 +376,18 @@ fn the_estimate_is_the_charge(chain: Chain) -> Result<(), psibase::Error> {
     let told = run(&chain, vec![put(1, 20, 5000)]);
     assert_eq!(told.billed.disk_bytes, 5148);
     // (To a unit or two: the start of the block moves the curve by a
-    // few hundred bytes of the system's after the quote.)
+    // few hundred bytes of the system's after the quote. Asked in the
+    // transaction's own block it is the same to the unit: `disk.rs`.)
     assert!((told.billed.disk_cost - quoted as i64).abs() <= 2, "charged {}, quoted {quoted}", told.billed.disk_cost);
+    // The two numbers, as the action says them.
+    let cost = psio::from_pssz::<psibase::services::virtual_server::StorageCost>(
+        &chain
+            .run_action(psibase::RunMode::RPC, false, Wrapper::pack_from(ALICE).get_storage_cost())
+            .action_traces[0]
+            .raw_retval,
+    )
+    .unwrap();
+    assert_eq!((cost.row_overhead, cost.min_object), (128, 128));
     Ok(())
 }
 

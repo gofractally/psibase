@@ -40,16 +40,12 @@ fn consumption_details(
     // per account while it is: what was consumed is the curve's figure.)
     let disk = get_disk_state(chain);
     let consumed = disk.max_capacity - disk.remaining_capacity;
-    let (left, shortfall, excess) = (
-        disk.remaining_capacity,
-        disk.relay_shortfall.quantity.value,
-        disk.relay_excess.quantity.value,
-    );
     println!("--- {} ---", label);
     println!("  consumed:      {} bytes", fmt_num(consumed as u64));
-    println!("  remaining_cap: {} MB", fmt_mb(left));
-    println!("  shortfall:     {}", fmt_sys(shortfall));
-    println!("  excess:        {}", fmt_sys(excess));
+    println!("  remaining_cap: {} MB", fmt_mb(disk.remaining_capacity));
+    println!("  unpaid:        {} bytes", fmt_num(disk.unpaid));
+    println!("  collateral:    {}", fmt_sys(disk.collateral.quantity.value));
+    println!("  spot per MB:   {}", fmt_sys(disk.spot_price.quantity.value));
     disk
 }
 
@@ -70,15 +66,20 @@ fn fuel_of(chain: &psibase::Chain, account: AccountNumber) -> Quantity {
     .unwrap()
 }
 
+// THE CURVE HOLDS NOTHING IT WAS NOT PAID (VS-R29). With billing off every
+// byte is one nobody paid for: it takes capacity and raises the price, and
+// the collateral stays at nothing. More capacity and a lower budget lower
+// the price; neither changes what is held.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn relay_balance_basics(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn unpaid_bytes_capacity_and_budget_move_the_price_not_the_collateral(chain: psibase::Chain) -> Result<(), psibase::Error> {
     chain.finish_block();
 
     let token_prod = chain.login(PRODUCER_ACCOUNT, Wrapper::SERVICE)?;
 
-    let initial_disk_state = get_disk_state(&chain);
-    let initial_shortfall = initial_disk_state.relay_shortfall.quantity.value;
-    assert!(initial_shortfall > 0, "Expected nonzero initial shortfall");
+    let initial = get_disk_state(&chain);
+    assert_eq!(initial.collateral.quantity.value, 0, "nobody has paid for a byte");
+    assert!(initial.unpaid > 0, "what the first block stored is counted, unpaid");
+    assert_eq!(initial.unpaid, initial.max_capacity - initial.remaining_capacity);
 
     // Increase server storage to accommodate increased obj allocation
     let mut specs = get_server_specs(&chain);
@@ -87,38 +88,23 @@ fn relay_balance_basics(chain: psibase::Chain) -> Result<(), psibase::Error> {
         .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
         .set_specs(specs)
         .get()?;
-    let after_propose = consumption_details("After propose", &chain, PRODUCER_ACCOUNT, &token_prod);
-
-    // Finish the block, which triggers startBlock on the next block
     chain.finish_block();
-
-    // startBlock frees some space when tx expires and it's removed from IncludedTrxTable,
-    // so if anything we should expect a small increase in capacity after startBlock and
-    // a corresponding shortfall decrease.
-    let new_disk_state =
-        consumption_details("After finish_block", &chain, PRODUCER_ACCOUNT, &token_prod);
-    assert!(
-        after_propose.remaining_capacity <= new_disk_state.remaining_capacity,
-        "Unexpected consumption"
+    let stored = consumption_details("After a transaction", &chain, PRODUCER_ACCOUNT, &token_prod);
+    // The transaction stored rows (billing is off: nobody paid): less is
+    // left, the same nothing is held, the price is higher.
+    assert!(stored.remaining_capacity < initial.remaining_capacity);
+    assert_eq!(stored.unpaid, stored.max_capacity - stored.remaining_capacity);
+    assert_eq!(stored.collateral.quantity.value, 0);
+    assert!(stored.spot_price.quantity.value > initial.spot_price.quantity.value);
+    // The price is the curve's through the point it is at: (x + x0) / (y + y0).
+    let curve = Curve::new(
+        0,
+        stored.remaining_capacity,
+        stored.max_reserve.quantity.value,
+        stored.max_capacity,
+        stored.curve_d,
     );
-    assert!(
-        after_propose.relay_shortfall.quantity.value
-            >= new_disk_state.relay_shortfall.quantity.value,
-        "Unexpected consumption"
-    );
-
-    // Verify shortfall increased by exactly the cost of the consumed bytes
-    // Consumption comes from: IncludedTrxTable
-    let cap_consumed = initial_disk_state.remaining_capacity - new_disk_state.remaining_capacity;
-    let cost = Curve::new(
-        initial_disk_state.max_reserve.quantity.value,
-        initial_disk_state.max_capacity,
-        initial_disk_state.curve_d,
-    )
-    .pos_from_remaining_capacity(initial_disk_state.remaining_capacity)
-    .cost_of(cap_consumed);
-    let new_shortfall = new_disk_state.relay_shortfall.quantity.value;
-    assert_eq!(new_shortfall, initial_shortfall + cost, "invalid increase");
+    assert_eq!(stored.spot_price.quantity.value, curve.spot_price());
 
     // Increase obj storage allocation
     let mut vars = get_network_vars(&chain);
@@ -134,39 +120,35 @@ fn relay_balance_basics(chain: psibase::Chain) -> Result<(), psibase::Error> {
         PRODUCER_ACCOUNT,
         &token_prod,
     );
-
-    let shortfall_after_alloc = after_alloc.relay_shortfall.quantity.value;
+    assert!(after_alloc.max_capacity > stored.max_capacity);
     assert!(
-        shortfall_after_alloc < new_shortfall,
-        "Shortfall should decrease after disk increase ({} >= {})",
-        fmt_num(shortfall_after_alloc),
-        fmt_num(new_shortfall),
+        after_alloc.spot_price.quantity.value < stored.spot_price.quantity.value,
+        "the price falls when capacity is added"
     );
+    assert_eq!(after_alloc.collateral.quantity.value, 0);
 
-    // Reduce system token supply → shortfall should decrease further
-    let decrease = initial_disk_state.max_reserve.quantity.value / 2;
+    // Reduce the budget: the price falls further
+    let decrease = initial.max_reserve.quantity.value / 2;
     chain
         .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
         .reduce_disk_budget(Quantity::from(decrease))
         .get()?;
 
     let after_supply_decrease = consumption_details(
-        "After reducing system token supply",
+        "After reducing the budget",
         &chain,
         PRODUCER_ACCOUNT,
         &token_prod,
     );
-    let shortfall_after_supply_decrease = after_supply_decrease.relay_shortfall.quantity.value;
     assert!(
-        shortfall_after_supply_decrease < shortfall_after_alloc,
-        "Shortfall should decrease after supply reduction ({} >= {})",
-        fmt_num(shortfall_after_supply_decrease),
-        fmt_num(shortfall_after_alloc),
+        after_supply_decrease.spot_price.quantity.value < after_alloc.spot_price.quantity.value,
+        "the price falls when the budget is lowered"
     );
+    assert_eq!(after_supply_decrease.collateral.quantity.value, 0);
 
     chain.finish_block();
     assert!(
-        check_disk_invariant("end of relay_balance_basics", &chain),
+        check_disk_invariant("end of unpaid_bytes_capacity_and_budget", &chain),
         "disk accounting invariant violated"
     );
 
@@ -364,35 +346,22 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
 }
 
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn system_writes_accumulate_shortfall(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     setup_enable_billing(&chain, token)?;
 
     let disk_before = get_disk_state(&chain);
-    let net_before = disk_before.relay_shortfall.quantity.value as i128
-        - disk_before.relay_excess.quantity.value as i128;
 
-    // finish_block triggers system writes (startBlock) with empty user.
-    // Even while billing is enabled, these should accumulate to the virtual balance
-    // rather than billing a real account.
+    // finish_block triggers system writes (startBlock) with no payer.
+    // Even while billing is enabled, these move the bytes left and the
+    // count of unpaid bytes, and no account and no collateral.
     chain.finish_block();
 
     let disk_after = get_disk_state(&chain);
-    let net_after = disk_after.relay_shortfall.quantity.value as i128
-        - disk_after.relay_excess.quantity.value as i128;
 
-    assert!(
-        net_after < net_before,
-        "Expected the relay net to indicate data was freed by system writes \
-         (net before={}, after={})",
-        net_before,
-        net_after,
-    );
-
-    // Confirm the free was exactly 256 bytes: one IncludedTrxTable row,
-    // which is 92 bytes of key and value and so billed the least a row is
-    // (gofractally/psibase#2437; it was 92 when a row was billed its key
-    // and value).
+    // Exactly 256 bytes freed: one IncludedTrxTable row, which is 92 bytes
+    // of key and value and so billed the least a row is
+    // (gofractally/psibase#2437).
     let freed_bytes =
         disk_after.remaining_capacity as i128 - disk_before.remaining_capacity as i128;
     assert_eq!(
@@ -400,10 +369,13 @@ fn system_writes_accumulate_shortfall(chain: psibase::Chain) -> Result<(), psiba
         "Expected exactly 256 bytes freed by startBlock system writes, got {}",
         freed_bytes,
     );
+    assert_eq!(disk_before.unpaid - disk_after.unpaid, 256, "such a byte freed again moves the count the other way");
+    assert_eq!(disk_after.collateral.quantity.value, disk_before.collateral.quantity.value);
+    assert!(disk_after.spot_price.quantity.value < disk_before.spot_price.quantity.value);
 
     chain.finish_block();
     assert!(
-        check_disk_invariant("end of system_writes_accumulate_shortfall", &chain),
+        check_disk_invariant("end of the_systems_writes_are_bytes_nobody_paid_for", &chain),
         "disk accounting invariant violated"
     );
 
@@ -821,10 +793,11 @@ fn named_reserves(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Ok(())
 }
 
-// Bytes consumed since init
+// Bytes stored: all there is, less what is left and what accounts hold
+// reserved and unused
 fn disk_consumed(chain: &psibase::Chain) -> u64 {
     let disk = get_disk_state(chain);
-    disk.max_capacity - disk.remaining_capacity
+    disk.max_capacity - disk.remaining_capacity - disk.reserved
 }
 
 fn status_row_bytes(chain: &psibase::Chain, config: &psibase::ConfigRow) -> u64 {
@@ -835,9 +808,9 @@ fn status_row_bytes(chain: &psibase::Chain, config: &psibase::ConfigRow) -> u64 
         .unwrap_or(0)
 }
 
-/// EVERY BYTE THERE IS IS ON THE CAPACITY CURVE: what every row of the
-/// objective databases is billed as (the status row apart, which the node
-/// writes itself) is what the curve says is consumed.
+/// EVERY BYTE THERE IS IS COUNTED: what every row of the objective
+/// databases is billed as (the status row apart, which the node writes
+/// itself) is the capacity less what is left and what is reserved.
 pub(super) fn check_disk_invariant(label: &str, chain: &psibase::Chain) -> bool {
     disk_invariant_delta(label, chain) == 0
 }
@@ -1269,8 +1242,13 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -
 /// transaction naming rows that are not there (nothing freed) costs it
 /// fuel. The numbers are printed: what the node counts as freed, and
 /// what the sweeper is credited.
+// SWEEPING A CANCELLED TOKEN FREES ROWS THE SWEEPER DID NOT PAY FOR
+// (gofractally/psibase#2445, VS-R36): the bytes return to the market, what
+// the curve releases for them is a network fee, and the sweeper is
+// credited nothing: it pays for its transaction. (Before, the sweeper was
+// refunded the price of the freed bytes less a fee, and sweeping paid.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let (alice, bob, sweeper) = (account!("alice"), account!("bob"), account!("sweeper"));
     chain.new_account(sweeper).unwrap();
@@ -1289,56 +1267,49 @@ fn whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees(chain: psib
     let doomed = a.create(psibase::services::token_types::Precision::new(0).unwrap(), 1_000_000u64.into()).get()?;
     a.mint(doomed, 1_000u64.into(), "".into()).get()?;
     let row = |kind: u8| Address { trustee: alice, beneficiary: bob, kind, tag: String::new() };
-    let paid = fuel_of(&chain, alice).value;
     for kind in 16..32u8 {
         a.transfer(doomed, Address::own(alice), row(kind), 10u64.into(), "".into(), vec![], 0, 0).get()?;
     }
     chain.finish_block();
-    println!("sweeper: the issuer's fuel went down by {} for the sixteen transfers that made the rows", paid - fuel_of(&chain, alice).value);
     a.cancel(doomed, 0).get()?;
     chain.finish_block();
-    let quote = |bytes: u64| {
-        psio::from_pssz::<Quantity>(
-            &chain.run_action(RunMode::RPC, false, Wrapper::pack_from(sweeper).disk_ref_quote(bytes)).action_traces[0].raw_retval,
-        )
-        .map(|q| q.value)
-        .unwrap_or(0)
-    };
-    // Eight rows of 96 bytes are billed 256 each (gofractally/psibase#2437:
-    // a row is billed 128 and at least 128 more): 2048 bytes, where they
-    // were 768 when a row was billed its key and value.
-    let quoted = quote(2048) as i64;
-    println!("sweeper: billing quotes a refund of {quoted} for 2048 freed bytes, {} for 256", quote(256));
 
+    let fees = |chain: &psibase::Chain| -> u64 {
+        use crate::tables::tables::FeesOwedTable;
+        (&chain.open::<_, FeesOwedTable>().get_index_pk()).into_iter().map(|row| row.amount).sum()
+    };
     let sweep = |rows: Vec<Address>| {
-        let (fuel, disk) = (fuel_of(&chain, sweeper).value, disk_consumed(&chain));
+        let (fuel, disk, owed) = (fuel_of(&chain, sweeper).value, disk_consumed(&chain), fees(&chain));
         Tokens::push_from(&chain, sweeper).sweep(doomed, rows, vec![], vec![], false).get().unwrap();
+        let owed = fees(&chain) - owed;
         chain.finish_block();
-        (fuel_of(&chain, sweeper).value as i64 - fuel as i64, disk as i64 - disk_consumed(&chain) as i64)
+        (fuel_of(&chain, sweeper).value as i64 - fuel as i64, disk as i64 - disk_consumed(&chain) as i64, owed as i64)
     };
     // Nothing there to free (the kinds 48 up were never opened): the
     // transaction's own cost.
-    let (cost, freed_nothing) = sweep((48..56u8).map(row).collect());
+    let (cost, freed_nothing, fee_nothing) = sweep((48..56u8).map(row).collect());
     // Eight rows, twice.
-    let (first, freed_first) = sweep((16..24u8).map(row).collect());
-    let (second, freed_second) = sweep((24..32u8).map(row).collect());
+    let (first, freed_first, fee_first) = sweep((16..24u8).map(row).collect());
+    let (second, freed_second, fee_second) = sweep((24..32u8).map(row).collect());
     println!(
-        "sweeper: a sweep that frees nothing changes its fuel by {cost} (disk freed {freed_nothing}); \
-         eight rows: {first} (freed {freed_first} bytes); eight more: {second} (freed {freed_second} bytes)"
+        "sweeper: a sweep that frees nothing changes its fuel by {cost} (disk freed {freed_nothing}, fees {fee_nothing}); \
+         eight rows: {first} (freed {freed_first} bytes, fees {fee_first}); eight more: {second} (freed {freed_second} bytes, fees {fee_second})"
     );
     assert!(cost < 0, "a transaction that frees nothing costs its sender: {cost}");
-    assert!(first > 0 && second > 0, "the sweeper's fuel did not grow: {first}, {second}");
+    // Eight rows of 96 bytes are billed 256 each: 2048 bytes back to the market.
     assert_eq!((freed_first - freed_nothing, freed_second - freed_nothing), (2048, 2048), "eight rows of 96 bytes, billed 256 each");
-    // WHAT IT IS PAID: billing's refund for the freed bytes, which is
-    // what billing quotes: the price of that storage now, LESS THE
-    // NETWORK'S REFUND FEE (`set_storage_refund_fee`; half on this chain,
-    // which has not set it). Its own transaction's cost comes off that. (The
-    // display index's entries, 86 bytes a row, are in the write-only
-    // database: neither charged nor refunded.)
-    for gain in [first, second] {
-        let refund = gain - cost;
-        assert!((refund - quoted).abs() * 100 <= quoted, "refund {refund}, quoted {quoted}");
+    // The sweeper's fuel fell by its transaction's cost, as when it freed
+    // nothing (to the few units by which a transaction's size differs).
+    assert!(first < 0 && second < 0, "the sweeper was credited tokens: {first}, {second}");
+    // And it holds no reserved disk for it.
+    use crate::tables::tables::DiskAccountTable;
+    let held = chain.open::<_, DiskAccountTable>().get_index_pk().get(&sweeper).unwrap_or_default();
+    assert_eq!((held.reserved, held.paid, held.cost_basis), (0, 0, 0));
+    // What the curve released for the bytes is the fee receiver's: about
+    // their price now.
+    for fee in [fee_first, fee_second] {
+        let released = fee - fee_nothing;
+        assert!((1_300_000..1_600_000).contains(&released), "released for 2048 bytes on this test chain: {released}");
     }
-    assert!((640_000..800_000).contains(&quoted), "the quote for 2048 bytes on this test chain: {quoted}");
     Ok(())
 }

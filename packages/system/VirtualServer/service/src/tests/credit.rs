@@ -403,8 +403,9 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     assert_eq!(get_user_resources(&chain, alice, &auth_alice)?.billingEvents, 0);
     assert!(get_billed_history(&chain, alice, &auth_alice).is_empty());
 
-    // A transaction that frees a row is refunded for it: its storage is
-    // told as what it wrote less what it freed.
+    // A transaction that frees a row is paid no tokens for it: the bytes
+    // return to her reserved disk (gofractally/psibase#2445). Its storage
+    // is told as what it wrote less what it freed.
     let buffer = crate::tables::tables::BufferConfig { threshold_percent: 0, capacity: 0 };
     Wrapper::push_from(&chain, alice).conf_buffer(Some(buffer)).get()?;
     let wrote = billing_events(&chain).ui[0].1;
@@ -413,9 +414,9 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     Wrapper::push_from(&chain, alice).conf_buffer(None).get()?;
     let freed = billing_events(&chain).ui[0].1;
     assert_eq!((freed.disk_bytes, freed.disk_removed), (-256, 256), "{freed:?}");
-    assert!(freed.disk_cost < 0);
-    // An account refunded more than it is charged is told a negative cost,
-    // and its credit grows: she stores a large row, and then removes it.
+    assert_eq!(freed.disk_cost, 0);
+    // She stores a large row, and then removes it: the removal costs her
+    // its bytes and its time, and her credit falls by that.
     let stored = super::helpers::store(&chain, alice, 1, 4096);
     assert!(stored.error.is_none(), "{:?}", stored.error_text());
     billing_events(&chain);
@@ -425,9 +426,9 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     let events = billing_events(&chain);
     let told = events.ui.iter().find(|(readers, _)| readers == &vec![alice]).expect("alice's").1;
     assert_eq!(told.disk_bytes, -4096);
-    assert!(told.cost < 0 && told.disk_cost < 0, "{told:?}");
+    assert!(told.cost > 0 && told.disk_cost == 0, "{told:?}");
     assert_eq!(told.cost, (told.net_cost + told.cpu_cost) as i64 + told.disk_cost);
-    assert_eq!(credit_of(&chain, alice, None), credit + told.cost.unsigned_abs());
+    assert_eq!(credit_of(&chain, alice, None), credit - told.cost.unsigned_abs());
     assert_eq!(told.credit, credit_of(&chain, alice, None));
 
     // ALICE HAS HER BILLING KEPT. From her next transaction on, each has
