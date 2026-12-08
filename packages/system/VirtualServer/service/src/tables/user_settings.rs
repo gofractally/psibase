@@ -13,9 +13,12 @@ struct ResourceRequirement {
     cpu: u64,
 }
 
-// Manually measured - Resources required for a simple token transfer
+// Resources required for a simple token transfer. Network and CPU were
+// measured by hand. Disk is in BILLED bytes (gofractally/psibase#2437): a
+// transfer that makes one new row (the receiver's balance) stores the
+// least a row is billed, 256. (It was 144, the row's key and value.)
 const SIMPLE_ACTION_REQ: ResourceRequirement = ResourceRequirement {
-    disk: 144,
+    disk: 256,
     net: 113,
     cpu: 15,
 };

@@ -66,7 +66,7 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     assert!(held.cost_in_use > big.disk() as u64);
     assert_eq!(units(&account["costBasis"]) as u64, held.cost_basis);
     assert_eq!(units(&account["avgCost"]) as u64, (held.cost_basis as u128 * DISK_PRICE_BYTES as u128 / held.reserved as u128) as u64);
-    assert_eq!(num(&account["allowance"]), 4 * 1024 * 1024);
+    assert_eq!(num(&account["allowance"]), 64 * 1024 * 1024);
     assert_eq!(num(&account["surgePpm"]), 0);
     assert!(num(&account["giveBackValueUnits"]) > 0);
     // An account's disk is told to that account.

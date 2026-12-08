@@ -410,8 +410,8 @@ namespace SystemService
          uint32_t surge_doubling_sec   = 14'400;
          uint32_t surge_halving_sec    = 3'600;
          uint32_t acct_window_blocks   = 3'600;
-         uint64_t acct_allowance       = 4 * 1024 * 1024;
-         uint32_t acct_factor_ppm      = 1'000'000;
+         uint64_t acct_allowance       = 64 * 1024 * 1024;
+         uint32_t acct_factor_ppm      = 500'000;
          uint32_t index_window_blocks  = 86'400;
          PSIO_REFLECT(DiskParams,
                       give_back_fee_ppm,

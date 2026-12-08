@@ -10,7 +10,7 @@
 //! transaction trace, every event.
 //!
 //! THE OLD SERVICE is not in the repository. It is this crate at commit
-//! 8c472338a, built by
+//! 128306174, built by
 //! `tools/vserver-baseline.sh <build-dir>`, which prints the file's path;
 //! the test is given that path in the environment variable
 //! `VSERVER_BASELINE_WASM` and checks the file against `BASELINE_SHA256`
@@ -23,6 +23,19 @@
 //! then the script's commit and the sha256 here are moved to the revision
 //! just before the next change that is meant to alter nothing, in one
 //! commit that says so.
+//!
+//! REPLACED ON PURPOSE for gofractally/psibase#2445 (the baseline was
+//! 8c472338a). #2445 changes what billing does to every transaction that
+//! stores or frees anything: each root action is settled for its own net
+//! (`finishTx` takes one figure per root action); a net increase draws on
+//! the payer's reserved disk before the market and may pay a surge fee; a
+//! net decrease returns bytes to the payer's reserved disk or to the pool
+//! of freed bytes and pays no tokens; the curve's collateral is its own
+//! state; the rows and the events are others. The service of 8c472338a
+//! cannot run under that `transact`. The baseline is the service as #2445
+//! left it, 128306174: the guard is armed for the next change that is
+//! meant to alter nothing. (It is a commit after the change and not the
+//! same commit: a commit cannot name its own hash.)
 //!
 //! REPLACED ON PURPOSE for gofractally/psibase#2437 (the baseline was
 //! 16dccc3d3). #2437 changes what billing does to every transaction that
@@ -119,8 +132,8 @@ use psibase::{
 
 /// The commit the baseline is built from and the sha256 of the build
 /// (`tools/vserver-baseline.sh`).
-const BASELINE_COMMIT: &str = "8c472338a";
-const BASELINE_SHA256: &str = "CE57F2F722D47EBAF4A6223B7BF83607E71B68D6732C64B6F2531D37FB46911B";
+const BASELINE_COMMIT: &str = "128306174";
+const BASELINE_SHA256: &str = "DAA57E1627B4B5B3F6610FB294AC8E937B8B0E56C418B09CD50C1076A5856CBE";
 
 /// The old service and the mock clock, or why the test cannot run.
 fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {

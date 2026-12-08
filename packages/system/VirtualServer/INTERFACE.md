@@ -194,8 +194,8 @@ Removed: `diskRefund`, `storageCost { refundFeePpm }`, `diskPricing { feePpm fee
 | `surge_doubling_sec` | 14,400 | The controller moves in proportion to the excess: the multiplier doubles for each 14,400 blocks' worth of target, 14.7 MB, taken above it |
 | `surge_halving_sec` | 3,600 | A rush is forgotten in a few hours |
 | `acct_window_blocks` | 3,600 | What an account took fades over about an hour |
-| `acct_allowance` | 4,194,304 bytes | Under the 14.7 MB that doubles the network's fee: one account pays its own surge before it has moved everyone's |
-| `acct_factor_ppm` | 1,000,000 | At twice the allowance, a byte costs double |
+| `acct_allowance` | 67,108,864 bytes (64 MiB) | An ordinary reservation on an idle chain pays nothing of its own: reserving 1, 4, 16 or 64 MB at once costs the curve's price alone |
+| `acct_factor_ppm` | 500,000 | At twice the allowance, a byte costs half as much again: 128 MB at once pays 11% more than the curve's price, 256 MB 52%, 1 GB 325% |
 | `index_window_blocks` | 86,400 | A day: to move the index, disk has to be held for a day |
 
 ## State

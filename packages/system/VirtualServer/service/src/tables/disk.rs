@@ -305,6 +305,21 @@ impl DiskSurge {
             .unwrap();
     }
 
+    /// THE INDEX STARTS AGAIN HERE: the points of its running sum are
+    /// dropped and one is set at this block. For a change that moves the
+    /// whole scale of the price at a stroke: the budget is the largest
+    /// 64-bit amount until `init_billing` names the token, and the price
+    /// before that is some tens of thousands of times the price after;
+    /// averaged in, it would be the index for a whole window.
+    pub fn restart_index() {
+        let Some(row) = Self::get() else {
+            return;
+        };
+        crate::db::write::<IndexPointsTable, _>()
+            .put(&IndexPoints { points: vec![IndexPoint { block: row.block, cumulative: row.cumulative }] })
+            .unwrap();
+    }
+
     fn set_params(&mut self, params: &DiskParams) {
         self.target_rate = params.surge_target_rate;
         self.blocks_avg = params.surge_blocks_avg;
@@ -365,7 +380,9 @@ impl DiskSurge {
     }
 
     /// The index: the spot price averaged over the trailing window, from
-    /// the oldest point kept that the window still holds.
+    /// the oldest point kept that the window still holds (on a chain, or
+    /// an index, younger than the window: from its first point, over the
+    /// blocks there are; with no block yet: the spot price).
     pub fn index(&self, spot: u64) -> DiskIndex {
         let points = crate::db::read::<IndexPointsTable, _>().get_index_pk().get(&()).unwrap_or_default();
         let far = self.block.saturating_sub(self.index_window_blocks);

@@ -902,10 +902,29 @@ fn the_collateral_is_what_was_paid_in_less_what_was_paid_out(chain: Chain) -> Re
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn the_index_is_the_spot_price_averaged_over_the_window(chain: Chain) -> Result<(), psibase::Error> {
     setup(&chain);
+    // A CHAIN YOUNGER THAN THE WINDOW (a day, by default): the index is
+    // the average over the blocks there are since billing was set up, and
+    // so near the spot price; not the price of before the token was
+    // named, when the budget had no bound.
+    {
+        use crate::tables::tables::IndexPointsTable;
+        chain.start_block();
+        let index: DiskIndex = ask(&chain, Wrapper::pack_from(BOB).get_disk_index());
+        let points = chain.open::<_, IndexPointsTable>().get_index_pk().get(&()).unwrap().points;
+        let row = surge(&chain);
+        assert_eq!(points.len(), 1, "one point, where billing was set up");
+        let age = row.block - points[0].block;
+        assert!(age > 0 && age < index.window_blocks, "the chain is {age} blocks old");
+        assert_eq!(index.index, row.cumulative.wrapping_sub(points[0].cumulative) / age as u64);
+        println!("INDEX on a chain {age} blocks old (window {}): {} per MB; spot {}", index.window_blocks, index.index, index.spot);
+        assert!(index.index.abs_diff(index.spot) <= index.spot / 1000, "{} against a spot price of {}", index.index, index.spot);
+        chain.finish_block();
+    }
     set_params(&chain, DiskParams { index_window_blocks: 32, ..DiskParams::default() });
     no_surge_keep_index(&chain);
     chain.finish_block();
     let mut spots = Vec::new();
+    let mut spans = Vec::new();
     let mut sum = surge(&chain).cumulative;
     for i in 0..80u32 {
         // The price a block's start reads is the price the block before
@@ -916,12 +935,37 @@ fn the_index_is_the_spot_price_averaged_over_the_window(chain: Chain) -> Result<
         sum = sum.wrapping_add(spot);
         assert_eq!(row.cumulative, sum, "block {i}");
         spots.push((row.block, spot, row.cumulative));
+        // WHAT `get_disk_index` ANSWERS AT EVERY AGE OF THE WINDOW: the
+        // average from the oldest point kept that the window still holds.
+        // Younger than the window (the first blocks after it was set):
+        // over the blocks there are. At the window and past it: over the
+        // last 30 to 32 blocks (a point is kept every 2).
+        {
+            use crate::tables::tables::IndexPointsTable;
+            let index: DiskIndex = ask(&chain, Wrapper::pack_from(BOB).get_disk_index());
+            let points = chain.open::<_, IndexPointsTable>().get_index_pk().get(&()).unwrap().points;
+            let far = row.block.saturating_sub(32);
+            let from = points.iter().find(|p| p.block >= far).or(points.last()).unwrap();
+            let span = row.block - from.block;
+            if span > 0 {
+                assert_eq!(index.index, row.cumulative.wrapping_sub(from.cumulative) / span as u64, "block {i}");
+                assert!(span <= 32, "block {i}: averaged over {span} blocks");
+                assert!(index.index.abs_diff(spot) <= spot / 1000, "block {i}: {} against a spot of {spot}", index.index);
+            } else {
+                assert_eq!(index.index, index.spot, "with no block yet: the spot price");
+            }
+            spans.push(span);
+        }
         if i % 20 == 5 {
             // Something large moves the price.
             push_actions(&chain, vec![buy(ALICE, 20_000)]);
         }
         chain.finish_block();
     }
+    println!("INDEX the blocks it was averaged over, block by block after the window was set to 32: {spans:?}");
+    assert!(spans[0] < 32, "younger than the window");
+    assert!(spans.contains(&32), "exactly at the window");
+    assert!(spans[40..].iter().all(|s| (30..=32).contains(s)), "past it: the last 30 to 32 blocks");
     chain.start_block();
     let index: DiskIndex = ask(&chain, Wrapper::pack_from(BOB).get_disk_index());
     let row = surge(&chain);
