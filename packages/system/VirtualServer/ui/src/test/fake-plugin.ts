@@ -132,6 +132,13 @@ export class FakePlugin implements ResourcesPlugin {
         };
         this.emit("billed", { live });
     }
+    /** A transaction of the account's that removed as many billed bytes as it wrote: its disk is as it was. */
+    rewrites() {
+        this.fuel -= 0.01;
+        const row: Move = { ...this.move("useReserved", 0, 0, TODAY, "Wrote 1,024 B, removed 1,024 B: no change to your disk"), kinds: "same", action: "No change", disk_text: "" };
+        if (this.historyOn) this.moves.unshift(row);
+        this.billed(row);
+    }
     /** The account stores `bytes` from its reservation: what the service does and says. */
     stores(bytes: number) {
         this.basis -= (bytes / this.reserved) * this.basis;

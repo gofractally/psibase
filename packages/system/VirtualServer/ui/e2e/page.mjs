@@ -267,7 +267,7 @@ await step(p, "a file stored from the terminal draws on the reservation, and unp
     return "hello.txt stored, then unpinned";
 });
 
-await step(p, KEEP ? "the history shows the use from the reservation and the free, neither with tokens" : "back at the page, the account's disk is as the terminal left it, and no history is kept", async () => {
+await step(p, KEEP ? "the history shows the use from the reservation and the unpin (a free, or no change), neither with tokens" : "back at the page, the account's disk is as the terminal left it, and no history is kept", async () => {
     await page.goto(`${PAGE}/`);
     await at("history").waitFor({ timeout: T });
     if (!KEEP) {
@@ -276,20 +276,29 @@ await step(p, KEEP ? "the history shows the use from the reservation and the fre
         return `${await said("own-now")}`.slice(0, 160);
     }
     // (The page reads when it opens and when asked: it is asked until the node has both.)
-    const list = await waitFor("a use and a free in the history", async () => {
+    // The unpin's row: a free, where it removed more billed bytes than it wrote; or, where it removed exactly as
+    // many (the first account of a chain: nothing of others' is in what it removes), a row that says nothing changed.
+    const unpinned = (r) => r.kinds.includes("free") || r.kinds.includes("same");
+    const list = await waitFor("a use and the unpin's row in the history", async () => {
         const all = await rows();
-        if (all.some((r) => r.kinds.includes("useReserved")) && all.some((r) => r.kinds.includes("free"))) return all;
+        if (all.some((r) => r.kinds.includes("useReserved")) && all.some(unpinned)) return all;
         await again();
         return null;
     });
     const use = list.find((r) => r.kinds.includes("useReserved"));
-    const free = list.find((r) => r.kinds.includes("free"));
+    const after = list.find(unpinned);
     check(use.cells[1].includes("Use") && use.cells[3] === "—" && /^Stored [\d,.]+ (B|MB)/.test(use.cells[7]) && use.cells[7].includes("from your reserved disk"), `the use: ${use.cells.join(" | ")}`);
-    check(free.cells[1].includes("Free") && free.cells[3] === "—" && /emoved [\d,.]+ (B|MB)/.test(free.cells[7]) && free.cells[7].includes("returned to your reserved disk"), `the free: ${free.cells.join(" | ")}`);
+    if (after.kinds.includes("free")) {
+        check(after.cells[1].includes("Free") && after.cells[3] === "—" && /emoved [\d,.]+ (B|MB)/.test(after.cells[7]) && after.cells[7].includes("returned to your reserved disk"), `the free: ${after.cells.join(" | ")}`);
+    } else {
+        check(after.cells[1] === "No change" && after.cells[2] === "—" && after.cells[3] === "—", `the row of no change: ${after.cells.join(" | ")}`);
+        const said = /^Wrote ([\d,.]+ (?:B|MB)), removed ([\d,.]+ (?:B|MB)): no change to your disk$/.exec(after.cells[7]);
+        check(said && said[1] === said[2], `the row of no change says: ${after.cells[7]}`);
+    }
     check(!list.some((r) => r.kinds.includes("useMarket")), "disk was bought from the market while a reservation covered it");
     // Every row says when.
     check(list.every((r) => /\d{4}/.test(r.cells[0])), `a row has no time: ${list.map((r) => r.cells[0]).join(", ")}`);
-    return `${use.cells.slice(1, 8).join(" | ")} ;; ${free.cells.slice(1, 8).join(" | ")}`;
+    return `${use.cells.slice(1, 8).join(" | ")} ;; ${after.cells.slice(1, 8).join(" | ")}`;
 });
 
 await step(p, `give back ${GIVE_BACK} MB: what the page quoted is what is paid`, async () => {

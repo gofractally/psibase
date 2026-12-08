@@ -331,6 +331,24 @@ describe("while the page is open", () => {
     });
 });
 
+describe("a transaction that removed as much as it wrote", () => {
+    it("is a row that says nothing changed, and changes no figure", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        const before = [said("position-reserved"), said("position-in-use")];
+        await act(async () => plugin.rewrites());
+        expect(rows()[0]).toContain("No change");
+        expect(rows()[0]).toContain("Wrote 1,024 B, removed 1,024 B: no change to your disk");
+        // No disk and no tokens are said to have moved; the disk after is what it was.
+        expect(rows()[0]).toContain("No change——109.8 MB277.9 MB");
+        expect([said("position-reserved"), said("position-in-use")]).toEqual(before);
+        // It is in the kept history too, after the page reads again.
+        await press(find("again"));
+        expect(rows()[0]).toContain("Wrote 1,024 B, removed 1,024 B: no change to your disk");
+        expect(rows().filter((row) => row.includes("No change"))).toHaveLength(1);
+    });
+});
+
 describe("an account whose history the network does not keep", () => {
     it("shows its disk as it is now, says why there is no history, and offers to have it kept", async () => {
         const plugin = new FakePlugin("alice").holds().keepsNoHistory();

@@ -139,7 +139,7 @@ export type Move = {
     block: number;
     /** Seconds since 1970; 0: not said. */
     time: Count;
-    /** Each of reserve, giveBack, useReserved, useMarket, free, pooled, redeemed that applies; empty: none. */
+    /** Each of reserve, giveBack, useReserved, useMarket, free, pooled, redeemed that applies; `same`: it wrote and removed as much; empty: it touched no disk. */
     kinds: string;
     action: string;
     disk_text: string;

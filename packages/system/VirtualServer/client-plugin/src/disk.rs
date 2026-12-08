@@ -718,6 +718,11 @@ impl Record {
     pub fn moved(&self) -> bool {
         self.from_reserve + self.from_market + self.bought + self.sold + self.freed + self.pooled + self.redeemed > 0
     }
+    /// Whether it wrote and removed billed bytes and left the account's
+    /// disk as it was: as many removed as written.
+    pub fn same(&self) -> bool {
+        !self.moved() && self.added > 0 && self.added == self.removed
+    }
 }
 
 /// One transaction's effect on the account's disk, as a view lists it.
@@ -727,7 +732,9 @@ pub struct Move {
     /// Seconds since 1970; 0: the service did not say.
     pub time: u64,
     /// What it did, each of `reserve`, `giveBack`, `useReserved`,
-    /// `useMarket`, `free`, `pooled`, `redeemed` that applies, with a space between.
+    /// `useMarket`, `free`, `pooled`, `redeemed` that applies, with a space
+    /// between; `same`: it wrote and removed as much, and the disk is as it
+    /// was; empty: it touched no disk.
     pub kinds: String,
     /// The same in a view's words: "Reserve", "Use, Free".
     pub action: String,
@@ -791,6 +798,10 @@ pub fn seconds_of(value: &Value) -> u64 {
 /// 0.2023 PSI"; "Stored 1,024 B, removed 1,614 B: 590 B returned to your
 /// reserved disk". The surge is said apart from the curve's price.
 pub fn sentence(r: &Record, token: &Token) -> String {
+    // It removed as many billed bytes as it wrote: the account's disk is as it was.
+    if r.same() {
+        return format!("Wrote {}, removed {}: no change to your disk", small(r.added), small(r.removed));
+    }
     let mut did = Vec::new();
     if r.added > 0 {
         did.push(format!("stored {}", small(r.added)));
@@ -875,8 +886,8 @@ pub fn move_of(r: &Record, token: &Token) -> Move {
     Move {
         block: r.block,
         time: r.time,
-        kinds: parts.iter().map(|part| part.0).collect::<Vec<_>>().join(" "),
-        action: action.join(", "),
+        kinds: if r.same() { "same".to_string() } else { parts.iter().map(|part| part.0).collect::<Vec<_>>().join(" ") },
+        action: if r.same() { "No change".to_string() } else { action.join(", ") },
         disk_text,
         tokens_text: if r.cost == 0 { String::new() } else { token.signed(-r.cost) },
         reserved_text: disk(r.reserved),
@@ -1349,6 +1360,14 @@ mod tests {
         let shared = Record { removed: 846, freed: 590, pooled: 256, ..Record::default() };
         assert_eq!(sentence(&shared, &token), "Removed 846 B: 590 B returned to your reserved disk. 256 B were not yours: shared among accounts that paid for disk");
         assert_eq!(sentence(&Record { removed: 256, pooled: 256, ..Record::default() }, &token), "Removed 256 B. 256 B were not yours: shared among accounts that paid for disk");
+        // As many billed bytes removed as written: a row, and it says nothing changed.
+        let same = Record { added: 1_024, removed: 1_024, reserved: 2 * MB, paid: 512, cost_basis: 2_505_306, ..Record::default() };
+        assert!(same.same() && !same.moved());
+        assert_eq!(sentence(&same, &token), "Wrote 1,024 B, removed 1,024 B: no change to your disk");
+        let row = move_of(&same, &token);
+        assert_eq!((row.kinds.as_str(), row.action.as_str(), row.disk_text.as_str(), row.tokens_text.as_str(), row.reserved_text.as_str()), ("same", "No change", "", "", "2.0 MB"));
+        // A transaction that touched no disk at all is no row's.
+        assert_eq!(move_of(&Record { reserved: 2 * MB, ..Record::default() }, &token).kinds, "");
         // A tenth of a megabyte and more is said in megabytes.
         assert_eq!((small(99_999), small(100_000), small(0)), ("99,999 B".to_string(), "0.1 MB".to_string(), "0 B".to_string()));
         assert_eq!(sentence(&Record::default(), &token), "");
