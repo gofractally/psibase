@@ -180,7 +180,7 @@ export const priceOf = (cost: Cost): string | null =>
 export const PRICE_NOTE =
     "This network charges for storage. The page cannot show the estimated cost yet; the new storage above is what is charged for.";
 export const REFUND_NOTE =
-    "This network charges for storage and refunds it, less its fee, at the price of storage when the unpin is applied. The page cannot show the estimated refund yet; the storage released above is what it is for.";
+    "This network charges for storage. The storage released returns to your reserved disk, which is used before any is bought. No tokens are paid for it.";
 
 // ---- why something did not happen ----
 

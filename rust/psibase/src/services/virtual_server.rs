@@ -151,7 +151,8 @@ pub struct BufferConfig {
 ///   uses joins the payer's BYTES PAID FOR.
 /// * A root action that removes more than it stores FREES disk: up to the
 ///   payer's bytes paid for, the bytes return to the payer's reservation,
-///   valued at half the spot price. No tokens are paid.
+///   at the payer's own average cost of its bytes in use. No tokens are
+///   paid.
 /// * Bytes a root action removes beyond its payer's bytes paid for go to
 ///   the POOL OF FREED BYTES: they are the credits of the accounts whose
 ///   rows another's transaction removed. Each deposit is divided among
@@ -160,7 +161,8 @@ pub struct BufferConfig {
 ///   transaction, coming off its bytes paid for.
 /// * `sell_disk` gives reserved bytes back: the account is paid the lesser
 ///   of their share of the cost basis less a tenth and what the curve
-///   releases, never the market price.
+///   releases, never the market price. So no account takes more tokens
+///   out of disk than it put in.
 ///
 /// A byte nobody paid for (the first block's rows, the system's own
 /// writes, anything while billing is off) moves the bytes left alone: the
@@ -716,10 +718,10 @@ mod service {
     /// * `net_surge`, `acct_surge`: the network's and the account's own
     ///   surge fee. Never returned, in no cost basis;
     /// * `basis_delta`: the change of the reservation's cost basis: for a
-    ///   free, the value the freed bytes were given; for a redemption,
-    ///   the bytes' share of the pool's basis. For bytes pooled: the
-    ///   value they entered the pool at (the account's own basis does not
-    ///   change);
+    ///   free and for a redemption, the bytes' share of the account's
+    ///   cost in use, which comes off that; for a use from the
+    ///   reservation, negative: what goes to the cost in use. 0 for bytes
+    ///   pooled;
     /// * `reserved`, `paid`, `cost_basis`: the account's reservation, its
     ///   bytes paid for and its cost basis after;
     /// * `spot_price`: the curve's price after, per MB;
@@ -833,18 +835,19 @@ pub const DISK_USE_RESERVED: u8 = 2;
 /// market.
 pub const DISK_USE_MARKET: u8 = 3;
 /// A root action's net decrease, of bytes the payer had paid for: they
-/// return to the payer's reservation, valued at a share of the spot price.
+/// return to the payer's reservation, at the payer's own average cost of
+/// its bytes in use.
 pub const DISK_FREE: u8 = 4;
 /// Reserved bytes given back to the market (`sell_disk`).
 pub const DISK_GIVE_BACK: u8 = 5;
 /// Bytes a root action removed beyond what its payer had paid for: they
-/// go to the pool of freed bytes, valued at a share of the spot price,
-/// and are divided among all accounts in proportion to their bytes paid
+/// go to the pool of freed bytes and are divided among all accounts in proportion to their bytes paid
 /// for. The payer is credited nothing but its own share.
 pub const DISK_POOLED: u8 = 6;
 /// Bytes of the pool accrued to the account, made its reserved bytes at
-/// the start of a transaction it pays for, with their share of the
-/// pool's basis; as many come off its bytes paid for.
+/// the start of a transaction it pays for, as a free of as many of its
+/// own bytes is: at its own average cost in use; as many come off its
+/// bytes paid for.
 pub const DISK_REDEEMED: u8 = 7;
 /// Bytes that were no account's while no account had paid for any byte:
 /// returned to the market, and what the curve released for them is the
@@ -892,6 +895,12 @@ pub struct DiskAccount {
     /// The billing tokens the reservation stands for, in the token's
     /// smallest unit. A give-back pays a share of it, less the fee.
     pub cost_basis: u64,
+    /// COST IN USE: the billing tokens the account's bytes paid for stand
+    /// for: what its disk in use cost it (the curve's price, never a
+    /// surge fee). A byte freed, or redeemed from the pool, returns to
+    /// the reservation with its share of this: the account's own average
+    /// cost, whatever the price has become.
+    pub cost_in_use: u64,
     /// The account's own average of bytes it took from the market: the
     /// sum of what it took, each amount decayed by `1 - 1/window` a block
     /// since. Decayed to the block `last_block`.
@@ -959,9 +968,6 @@ pub struct DiskParams {
     /// The fee on giving reserved disk back, in parts per million of its
     /// share of the cost basis.
     pub give_back_fee_ppm: u32,
-    /// What freed bytes are valued at in the reservation they return to,
-    /// in parts per million of the spot price.
-    pub freed_value_ppm: u32,
     /// The target rate: the bytes a block the network means to let be
     /// taken from the market, net of what is given back.
     pub surge_target_rate: u64,
@@ -997,7 +1003,6 @@ impl Default for DiskParams {
     fn default() -> Self {
         DiskParams {
             give_back_fee_ppm: 100_000,
-            freed_value_ppm: 500_000,
             surge_target_rate: 1_024,
             surge_blocks_avg: 60,
             surge_idle_ppm: 500_000,

@@ -277,9 +277,6 @@ pub mod tables {
         /// The fee on giving reserved bytes back, in parts per million of
         /// their share of the cost basis
         pub give_back_fee_ppm: u32,
-        /// What freed bytes are valued at in the reservation they return
-        /// to, in parts per million of the spot price
-        pub freed_value_ppm: u32,
     }
 
     /// A producer that accepts payment for resources through a node-local app.
@@ -347,8 +344,8 @@ pub mod tables {
     }
 
     /// An account's disk (gofractally/psibase#2445): one row per account
-    /// that has ever used, freed, reserved or given back. 60 bytes of
-    /// figures beside the account.
+    /// that has ever used, freed, reserved or given back. 68 bytes of
+    /// figures beside the account (76 with it).
     #[table(name = "DiskAccountTable", index = 11)]
     #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct DiskAccountRow {
@@ -360,6 +357,10 @@ pub mod tables {
         pub paid: u64,
         /// The billing tokens the reservation stands for
         pub cost_basis: u64,
+        /// COST IN USE: the billing tokens the bytes paid for stand for.
+        /// Cost follows the bytes: from the reservation into use and
+        /// back, at the average each time
+        pub cost_in_use: u64,
         /// The pool's running figure (`DiskPool::figure`) as it was when
         /// `accrued` was last brought up to date
         pub reading: u128,
@@ -382,11 +383,9 @@ pub mod tables {
     #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct DiskPool {
         /// Bytes held (B): accrued to accounts and not yet redeemed, or
-        /// not yet divided
+        /// not yet divided. Bytes only: an account that redeems is
+        /// credited at its own average cost in use
         pub bytes: u64,
-        /// Their basis in billing tokens (T): what the bytes were valued
-        /// at when they were deposited
-        pub basis: u64,
         /// The sum of every account's bytes paid for
         pub sum_paid: u64,
         /// The running figure: pool bytes per byte paid for, summed over

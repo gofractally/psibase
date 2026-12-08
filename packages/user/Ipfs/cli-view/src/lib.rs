@@ -412,7 +412,7 @@ fn draw_dialog(frame: &mut ratatui::Frame, b: &Book, area: Rect) {
                 }
             }
             lines.push(Line::from(""));
-            lines.push(Line::styled(" Unpinning later refunds the price of storage on that day, less the network's fee.", dim));
+            lines.push(Line::styled(" Unpinning later returns the storage to your reserved disk. No tokens are paid for it.", dim));
             lines.push(Line::styled(if cost.is_some() { " Enter: upload      Esc: cancel" } else { " Esc: cancel" }, bold));
             term::hit(Rect::new(inner.x, inner.y + lines.len() as u16 - 1, 16, 1), "Enter");
             term::hit(Rect::new(inner.x + 16, inner.y + lines.len() as u16 - 1, 20, 1), "Esc");
@@ -427,10 +427,10 @@ fn draw_dialog(frame: &mut ratatui::Frame, b: &Book, area: Rect) {
                 Line::from(" Files that nobody else keeps are removed from the network."),
                 Line::from(""),
                 Line::from(format!(" Storage released:   {least}{}", human(cost.bytes))),
-                Line::from(format!(" Estimated refund:   {}", price(cost, !cost.complete))),
+                Line::from(if cost.billed { " It returns to your reserved disk. No tokens are paid for it." } else { " This network does not charge for storage." }),
             ];
             if cost.billed {
-                lines.push(Line::styled(" The refund is set when the unpin is applied, at the price of storage then.", dim));
+                lines.push(Line::styled(" Reserved disk is used before any is bought.", dim));
             } else {
                 lines.push(Line::from(""));
             }

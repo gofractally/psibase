@@ -7,6 +7,8 @@ mod credit;
 mod curve_math;
 mod differential;
 mod disk;
+mod disk_market;
+mod disk_queries;
 mod helpers;
 mod query;
 mod resource_providers;

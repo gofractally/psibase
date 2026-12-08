@@ -457,21 +457,23 @@ pub mod read {
         core::cost::Rows { overhead: cost.row_overhead as u64, min_object: cost.min_object as u64 }
     }
 
-    /// The price now of a transaction's net increase of `bytes` billed
-    /// bytes and the refund now, after the network's refund fee, of a net
-    /// decrease of them, in the smallest unit of the network's billing
-    /// token: both as the resource service quotes them. They are
-    /// ESTIMATES of what a transaction will be charged or refunded: the
-    /// network settles a transaction once, for its net, at the price when
-    /// it is applied, and what others store and free in between moves
-    /// that price. None: the network does not bill.
+    /// The price now of taking `bytes` billed bytes of disk from the
+    /// market (the curve's price and the network's surge fee), in the
+    /// smallest unit of the network's billing token, as the resource
+    /// service quotes it; and what freeing them pays in tokens, which is
+    /// NOTHING (gofractally/psibase#2445): freed bytes return to the
+    /// payer's reserved disk, to be used again before any is bought.
+    /// The price is an ESTIMATE of what a transaction will be charged: an
+    /// account with reserved disk draws on that first, an account that
+    /// takes disk fast pays a surge of its own, and what others store in
+    /// between moves the price. None: the network does not bill.
     pub fn quote(bytes: u64) -> Option<(u64, u64)> {
         use psibase::services::virtual_server as vserver;
         use psibase::ServiceWrapper;
         if !billed() {
             return None;
         }
-        Some((vserver::Wrapper::call().get_disk_cost(bytes).value, vserver::Wrapper::call().disk_ref_quote(bytes).value))
+        Some((vserver::Wrapper::call().get_disk_cost(bytes).value, 0))
     }
 }
 
@@ -537,8 +539,8 @@ mod service {
         /// An estimate: what a net increase of that many billed bytes
         /// costs now, in the billing token's smallest unit.
         cost: String,
-        /// An estimate: what a net decrease of that many billed bytes
-        /// returns now, after the network's refund fee, same unit.
+        /// What freeing that many billed bytes pays in tokens: always 0.
+        /// Freed bytes return to the payer's reserved disk.
         refund: String,
     }
 
@@ -563,9 +565,11 @@ mod service {
         /// The billed bytes of the rows the unpin would release.
         bytes: u64,
         /// False: the folder is larger than one estimate reads; `bytes`
-        /// and `refund` are lower bounds.
+        /// is a lower bound.
         complete: bool,
         billed: bool,
+        /// Always 0: the released storage returns to the account's
+        /// reserved disk, and no tokens are paid for it.
         refund: String,
     }
 
@@ -675,7 +679,8 @@ mod service {
                 .collect()
         }
 
-        /// What storing `bytes` costs now, and what freeing them returns.
+        /// What storing `bytes` from the market costs now. (Freeing them
+        /// pays no tokens: `refund` is 0.)
         async fn price(&self, bytes: u64) -> Price {
             match read::quote(bytes) {
                 Some((cost, refund)) => Price { billed: true, cost: cost.to_string(), refund: refund.to_string() },
@@ -691,15 +696,16 @@ mod service {
 
         /// An estimate of what an upload costs now: `kept` billed bytes
         /// stay, and `held` more (the uploader's holds) are written by
-        /// one transaction and removed by a later one, which is charged
-        /// and then refunded less the network's refund fee.
+        /// one transaction and removed by a later one. All of them are
+        /// paid for when written; the held ones then return to the
+        /// uploader's reserved disk, which its next upload uses first.
         async fn upload_price(&self, kept: u64, held: u64) -> UploadPrice {
-            let cost = read::quote(kept.saturating_add(held)).zip(read::quote(held)).map(|(all, held)| all.0.saturating_sub(held.1));
+            let cost = read::quote(kept.saturating_add(held)).map(|all| all.0);
             UploadPrice { billed: cost.is_some(), cost: cost.unwrap_or(0).to_string() }
         }
 
         /// An estimate of what unpinning `path` from the account's files
-        /// would release, and of its refund now. Null: nothing is there.
+        /// would release. Null: nothing is there.
         async fn unpin_estimate(&self, account: AccountNumber, path: String) -> Option<UnpinEstimate> {
             let names = ipfs::core::split_path(&path).ok()?;
             let (bytes, complete) = read::unpin_estimate(account, &names, &read::rows())?;
