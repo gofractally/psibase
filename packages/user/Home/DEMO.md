@@ -209,9 +209,10 @@ the account's data from its client plugin. The house target is 2 s.
 | Profile | 87 ms | 108 ms | 88 ms | 123 ms |
 | Terminal | 116 ms | 144 ms | 138 ms | 106 ms |
 
-The dock costs one more document on a cold load (20 to 60 ms here), nothing
-when the dock is already there, and switching between loaded apps is a
-frame shown again. The first time an app is opened as an account adds the
+The dock costs one more document when its page loads with the app (15 to
+65 ms here); from a tile in a dock that is already there an app takes about
+what it takes by itself (60 to 80 ms more for the two on the legacy
+supervisor); and switching between loaded apps is a frame shown again. The first time an app is opened as an account adds the
 round at the top: three page loads (by itself that first open took 1.6 to
 2.7 s in the same browser).
 
