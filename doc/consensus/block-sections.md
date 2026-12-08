@@ -444,16 +444,21 @@ section 4.
 V: `init` (`01050100000001`, `01050100000000`), `initBefore`
 (`010400000000`, which does not decode).
 
-**R5. Services see the sections.** The block a service can read is the row
-of the block log (`DbId::blockLog`, key the block number), and the row is
-the PSSZ of `Block` as section 1 defines it, with the proofs section if the
-node has it. The node assembles no view of it as a list of
-`SignedTransaction`. Reasons:
+**R5. Services see the stored block.** The block a service can read is the
+row of the block log (`DbId::blockLog`, key the block number), and the row
+is the block in the form section 11 defines: the header plain, the
+transactions and the subjective data usually deflated, the proofs if the
+node has them. The node gives a service those bytes and nothing else: it
+assembles no view of the block as a list of `SignedTransaction`, and it
+does not inflate the row beneath the key-value natives. A service that
+reads blocks inflates them itself. (Decided by the owner: the storage
+matters more; a reader of raw blocks is a niche, and one that shows users
+each other's activity, which the chain's interface is not to do for a user
+who has not changed a node.) Reasons for no view:
 
 - A service reads the block log with the key-value natives, as bytes. A
   view would be a second encoding of every block, made at each read or
-  stored beside the first; the node would then keep, and both nodes would
-  have to agree on, two forms of one block.
+  stored beside the first.
 - A view would have to put something for the proofs on a node that has
   none. Empty lists would be false (a transaction with claims and no
   proofs is one no node accepts); sections say it as it is: `proofs`
@@ -469,8 +474,8 @@ node has it. The node assembles no view of it as a list of
   on a chain of this format in a live run. Its `transactions` field does
   not.)
 
-A program that wants transaction `i` as a `SignedTransaction` puts it
-together from entry `i` of each section; on a node without the proofs
+A program that wants transaction `i` as a `SignedTransaction` reads the
+row (section 11), and puts it together from entry `i` of each section; on a node without the proofs
 section it has no proofs to put, and says so (GraphQL: `proofs: null`;
 Explorer's `SignedTransactionQuery::proofs` is optional already). The Rust
 library has `Block::take_transactions` for it.
@@ -486,11 +491,11 @@ Consumers found, by what they read:
 
 | Reads | Where | Must change |
 |---|---|---|
-| block log rows as `Block` | `packages/user/Explorer/src/Explorer.cpp` (`blockLog()`, `BlockQuery::transactions`, the transaction search) | yes: read the sections; `proofs` null without the section |
+| block log rows as `Block` | `packages/user/Explorer/src/Explorer.cpp` (`blockLog()`, `BlockQuery::transactions`, the transaction search) | yes: read the stored form (section 11), then the sections; `proofs` null without the section |
 | the same, in a test | `packages/user/Explorer/test/Explorer-test.cpp`, `packages/psibase_tests/test/test_subjective.cpp` (`kvGet<Block>` then `pushBlock`), `packages/psibase_tests/test/test_service_count.cpp` | rebuilt against the new `block.hpp`; `test_service_count` reads `transactions[i]` |
 | Explorer's GraphQL | `packages/user/Explorer/plugin/src/block_log.rs` (`trxMerkleRoot`, `transactions { ... proofs }`), `ui/src/lib/types.ts`, `ui/src/pages/block-detail.tsx`, `ui/src/components/{blocks-table,global-search}.tsx`, `ui/src/store/live-chain.ts` | the header member's name; the rest only if the GraphQL shape changes |
 | Explorer's plugin, from another package | `packages/deprecated/Homepage/plugin/explorer`, `packages/deprecated/Homepage/ui/src/hooks/use-explorer-chain.ts` | follows Explorer |
-| block log rows as bytes | `packages/system/Db/src/Db.cpp`, `packages/system/VirtualServer/service/src/tests/differential.rs` | no |
+| block log rows as bytes | `packages/system/Db/src/Db.cpp`, `packages/system/VirtualServer/service/src/tests/differential.rs` | no: they pass on the stored row, and whoever reads it reads section 11 |
 | `SignedTransaction` only | `rust/psibase/src/tester.rs`, `rust/node/psitest/src/host.rs`, `packages/system/Transact` plugins, `packages/user/Supervisor/ui/src/host/transaction.ts`, service tests under `packages/` | no |
 | `BlockHeader.trxMerkleRoot` by name | none among the services; `rust/psibase` (`BlockHeader`, renamed here) | the C++ `block.hpp` |
 
@@ -546,6 +551,10 @@ Rust tests alter each (`rust/node/psinode/tests/block_proofs.rs`,
 `rust/node/psinode-net/tests/block_sections.rs`).
 
 ## 10. Compression (not consensus; measured)
+
+(The first measurements, with the command-line tools. What was built after
+them, and the measurement in the process that chose its codec, is section
+11.)
 
 Nothing here is part of the definition. The hashes of section 2 are over
 the bytes of the sections as they are, so whether a node compresses a
@@ -705,7 +714,8 @@ What the numbers say:
 
 **Where it could sit**, neither touching what is hashed or signed:
 
-- *The block log.* Written in `BlockContext::write_revision`
+- *The block log.* (Built since: section 11. The node does not inflate
+  beneath the natives; R5 changed.) Written in `BlockContext::write_revision`
   (`rust/node/psinode-native/src/block_context.rs`, the `kv_put` of
   `DbId::BlockLog`) and by the snapshot loader (`fork_db_snapshot.rs`);
   read in `fork_db.rs` (`kv_get::<Block, _>(DbId::BlockLog, ..)`, five
@@ -729,3 +739,142 @@ What the numbers say:
   receiver decompresses before R7, which is over the uncompressed bytes.
 - If both are wanted, one compressed form of a block can serve both: what
   is stored is what is sent to a peer that takes the same form.
+
+## 11. The stored block (not consensus; a format)
+
+The block log (`DbId::blockLog`) has one row for each block, key the block
+number (four bytes, most significant first, as before). The row's value is
+the block in this form. Ids, hashes and signatures are not over it: they
+are over the bytes sections 1 and 2 define. But both nodes write it and
+every reader of the block log reads it, services too (R5), so it is
+defined as a wire format is.
+
+```
+row  = 01                             the form
+       le32(n) header                 the PSSZ of the BlockHeader, n bytes
+       proofHash                      32 bytes, the Block's member
+       part                           transactions:   the PSSZ of vector<nested<Transaction>>
+       part                           subjectiveData: the PSSZ of vector<vector<bytes>>
+       part                           proofs:         the PSSZ of vector<vector<bytes>>
+
+part = 00                             absent
+     | 01 le32(n) bytes               as it is: n bytes
+     | 02 le32(n) le32(m) bytes       deflated: m bytes here, n bytes when inflated
+```
+
+`le32` as in section 2. "Deflated" is a raw deflate stream (RFC 1951): no
+zlib or gzip wrapper, no checksum, no dictionary. A part's bytes, as they
+are or once inflated, are the PSSZ of that member of `Block` (section 1),
+the same bytes that are inside the block's PSSZ.
+
+**S1.** The first byte is `01`. A row that begins otherwise is not a
+stored block. A block as it was stored before, its PSSZ, is refused: no
+row of that form is read.
+
+**S2.** The header is plain and at a fixed place: bytes 5 to 5 + n of the
+row. A reader that wants the header (a block's id, `previous`, a scan of
+headers) inflates nothing.
+
+**S3.** The transactions part and the subjective data part are each `01`
+or `02`, never `00`. The proofs part is `00` exactly when the block has no
+proofs section (`Block.proofs` absent: a node without proofs, section 5; a
+header-only block), and otherwise `01` or `02`.
+
+**S4.** A reader accepts `01` and `02` for every part, whatever wrote
+them. A writer chooses for each part: `02` only makes sense where it is
+shorter, and a part that does not shrink is written `01`. **Two rows of
+one block need not be the same bytes**: the level, the compressor and the
+choice of `01` or `02` are the writer's, and are not recorded. Only the
+inflated parts matter. Nothing may compare, hash or sign rows of the block
+log as bytes (S7).
+
+**S5.** A row is all of one stored block, or it is refused: it ends in the
+middle of anything; bytes follow the last part; a part's kind is not 0, 1
+or 2; a deflated part does not inflate to exactly the `n` it says (the
+stream ends before, goes on after, or does not use all `m` bytes); the
+header is not a `BlockHeader`; a part is not the PSSZ of its member; the
+three sections differ in length (R6). A reader must not allocate `n` bytes
+on the row's word before the stream has produced them. The Rust library's
+error is `block log row is not a stored block: ` and which of these.
+
+**S6.** What the Rust node writes: deflate at level 3 (the `flate2` crate
+of its lock file) for the transactions and the subjective data, each
+tried if longer than 64 bytes and kept if at least 5 bytes shorter;
+the proofs always `01` (signatures do not compress: section 10). This is
+its choice and can change without anything else changing. It is done in
+`psibase::to_stored`, on the thread that executes blocks, when the block
+is written (`BlockContext::write_revision`).
+
+Measured with the node's own code (`block_sections_measure`, the same 214
+blocks; a block is 1,360 transfers on average):
+
+| | Bytes a transfer | Of the block's bytes |
+|---|---|---|
+| the block, with proofs (its PSSZ, what the log held) | 344.0 | |
+| its row | 86.7 | 25.2 % |
+| the block without proofs | 272.0 | |
+| its row | 14.7 | 5.4 % |
+
+A block to its row: 395 us; a row to its block: 292 us (the hashes of the
+same block: 1,198 us on the same run). For the fifteen boot blocks (4.1 MB
+each on average): rows 55.1 % of the blocks, 44 ms a block to store, 6 ms
+to read. For the ten blocks of incompressible payloads (1.8 MB each): rows
+100.0 %, and 28 ms a block spent finding that out. In a live run of three
+nodes (the boot blocks and 41 signed transactions, 15 blocks) each node
+spent 34 to 37 ms a block storing blocks, the longest 118 to 126 ms (the
+first boot block, 11 MB), write included. So: for blocks of transfers the
+cost on the block thread is a third of what the hashes cost and need not
+move; for blocks of megabytes it is tens of milliseconds, and it should
+either move off that thread (the row is not needed to go on to the next
+block) or give up early on a part whose first bytes do not shrink.
+
+**S7. Where blocks cross between nodes they are not rows.** Checked in the
+Rust node; each must hold in the C++ node too.
+
+| Where | What it carries or compares | Form |
+|---|---|---|
+| The state checksum (`StateChecksum`, `on_state_checksum`, the snapshot signatures) | the roots of the service and native databases (0 and 2) only | the block log is not in it; nothing to do |
+| `BlockMessage`, `BlockHeaderMessage`, snapshot messages between peers | `SignedBlock` | PSSZ (section 1); the node inflates the row and packs the block (`ForkDb::get`) |
+| A snapshot file (`psibase create-snapshot`, with or without `--blocks`) | rows of the block log | **the PSSZ of the `Block`, as before**: the writer inflates each row (`create_snapshot.rs`, `write_db` and `header_only`), the loader stores each block in its own form (`load_snapshot.rs`). A file is the same bytes whichever node wrote it. |
+| `psinode-rs --dump-state` with database 3 | rows of the block log | the PSSZ of the `Block` (`status.rs`); the default dump is databases 0 and 2 |
+| `truncate-block-log` | whether a row holds more than its header | compares blocks, not rows |
+| State deltas | (not in this tree) | they are said to cover databases 0 and 2; not verified here |
+
+A program that reads rows directly from a node's database (a service, the
+tester's `kvGet` of the block log, a tool that opens the store) reads this
+form.
+
+**The codec, measured in the process** (one thread, the transactions and
+subjective data parts of each block compressed alone, fastest of three
+runs; the 214 transfer blocks of section 10, 271.8 bytes a transfer before;
+times for a block of 1,300 transfers; `rust/psibase` crates brotli 7.0.0,
+flate2 with miniz_oxide, zstd 0.13 with libzstd 1.5.7 in a scratch
+program):
+
+| Codec | Bytes a transfer | Ratio | Compress us a block | Decompress us a block | Boot blocks: ratio, compress MB/s |
+|---|---|---|---|---|---|
+| deflate 1 | 22.0 | 12.4 | 248 | 249 | 1.67, 148 |
+| **deflate 3** | **13.0** | **20.9** | **662** | **175** | 1.84, 60 |
+| deflate 6 | 11.6 | 23.4 | 982 | 173 | 1.88, 29 |
+| brotli 1 (window 4 MiB) | 46.4 | 5.9 | 1199 | 810 | 1.55, 124 |
+| brotli 2 | 19.1 | 14.2 | 799 | 282 | 1.99, 151 |
+| brotli 3 | 19.9 | 13.6 | 788 | 264 | 1.98, 142 |
+| brotli 4 | 18.1 | 15.0 | 929 | 236 | 2.18, 99 |
+| brotli 5 | 8.1 | 33.4 | 1671 | 157 | 2.25, 46 |
+| zstd 1 | 20.8 | 13.1 | 227 | 113 | 1.83, 743 |
+| zstd 3 | 20.4 | 13.3 | 247 | 118 | 2.10, 417 |
+
+Who has what: zlib is linked by the C++ node and built for the C++ wasm
+services (`wasm/CMakeLists.txt`); `flate2` is a dependency of `rust/psibase`
+already, for the Rust node and Rust services. brotli is in `rust/psibase`
+and a service (`BrotliSvc`) but in no C++ code. zstd is in nothing. So
+deflate is the codec all three have, and by the rule (not more than about
+1.5 ms a block on the thread that executes blocks, not more than 1.5 times
+larger than the alternative) it wins outright: at level 3 it is 0.66 ms
+and the smallest of all but brotli 5, which is over the time. What another
+codec would buy: zstd 1 is three times faster to compress (0.23 ms) for
+1.6 times the bytes; brotli 5 is 0.6 times the bytes for 2.5 times the
+time. On the boot blocks (service code and site files) deflate is the
+slowest and the largest of the three by a little; those are fifteen blocks
+of a chain's life. As everywhere in section 10, the bench repeats itself
+more than a chain would.

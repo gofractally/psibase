@@ -318,7 +318,12 @@ fn truncate_state(
     for_rows_below(&database, DbId::BlockLog, start, |num, key, value| {
         if keep.headers.contains(&num) {
             let (header, _) = header_only(num, value).map_err(|e| Refused(e.0))?;
-            if header != value {
+            // (Whether it holds more than its header is asked of the
+            // block, not of the row's bytes: a row's bytes are whatever
+            // the node that wrote it compressed them to.)
+            let whole = psibase::from_stored(value).map_err(|e| Refused(format!("block {num}: {e}")))?;
+            let header = psibase::to_stored(&header);
+            if whole != psibase::Block::header_only(whole.header.clone()) {
                 counts.blocks_reduced += 1;
                 counts.bytes_removed += (value.len() - header.len().min(value.len())) as u64;
                 if !dry_run {
