@@ -131,14 +131,14 @@ impl TestChain {
         let this = TestChain { chain, key, id };
         // A short range, so that a test reaches a checkpoint in a few
         // blocks.
-        merkle::Wrapper::push_from(&this.chain, merkle::SERVICE).setRange(RANGE).get().unwrap();
+        this.as_producers(vec![merkle::Wrapper::pack().setRange(RANGE)]).ok().unwrap();
         // Every chain begins crash-tolerant. A chain is proven to another
         // only under BFT: one producer suffices.
         // One change of consensus at a time: whatever the boot announced
         // has ended before the next is asked for.
         this.settle();
         let bft = ConsensusData::BftConsensus(BftConsensus { producers: vec![Producer { name: PRODUCER, auth: this.key.claim(), finality: None }] });
-        producers::Wrapper::push_from(&this.chain, producers::SERVICE).setConsensus(bft).get().unwrap();
+        this.as_producers(vec![producers::Wrapper::pack().setConsensus(bft)]).ok().unwrap();
         this.settle();
         let consensus = this.status().consensus;
         assert!(consensus.next.is_none() && matches!(consensus.current.data, ConsensusData::BftConsensus(_)), "the chain did not settle on BFT");
@@ -341,9 +341,23 @@ impl TestChain {
     /// Messages whose checkpoint has not been produced are left out.
     pub fn messages(&self, to: &ChainId, seqs: std::ops::Range<u64>) -> Vec<Proven> {
         let keys: Vec<String> = seqs.map(|seq| format!("\"{}\"", relay_core::hex(&message_key(to, seq)))).collect();
+        // A tester chain keeps none of a node's records of commits, so its
+        // merkle+1 is asked for the events' proofs only: every checkpoint
+        // is named as held, and this crate makes the checkpoints' proofs.
+        let mut held: Vec<String> = Vec::new();
+        for key in &keys {
+            let names = self.query(merkle::SERVICE, &format!("events(emitter: \"relay\", key: {key}) {{ block }}"));
+            if let Some(block) = names["events"].as_array().and_then(|names| names.last()).and_then(|name| name["block"].as_u64()) {
+                held.push(self.checkpoint_after(block as u32).to_string());
+            }
+        }
         let reply = self.query(
             merkle::SERVICE,
-            &format!("proofs(relay: \"relay\", keys: [{}], changesKnown: 0, checkpointsHeld: []) {{ found {{ key value }} proven {{ block checkpoint keys claim proof }} waiting {{ key why checkpoint }} }}", keys.join(", ")),
+            &format!(
+                "proofs(relay: \"relay\", keys: [{}], changesKnown: 0, checkpointsHeld: [{}]) {{ found {{ key value }} proven {{ block checkpoint keys claim proof }} waiting {{ key why checkpoint }} }}",
+                keys.join(", "),
+                held.join(", ")
+            ),
         );
         let found = reply["proofs"]["found"].as_array().unwrap().clone();
         reply["proofs"]["proven"]
@@ -362,6 +376,35 @@ impl TestChain {
                 Proven { block: proven["block"].as_u64().unwrap() as u32, checkpoint: proven["checkpoint"].as_u64().unwrap() as u32, claim, proof, messages }
             })
             .collect()
+    }
+
+    /// PUSHES A TRANSACTION SIGNED BY THE CHAIN'S PRODUCER: what an act of
+    /// the chain's own accounts needs (`merkle`, `producers`, and
+    /// `producers+3` for `relay.endorse`), since on a chain whose producer
+    /// has a key those accounts answer to that key. The actions name
+    /// their senders.
+    pub fn as_producers(&self, actions: Vec<Action>) -> TransactionTrace {
+        let trace = self.as_producers_in_block(actions);
+        self.chain.start_block();
+        trace
+    }
+
+    /// The same, leaving the block open.
+    pub fn as_producers_in_block(&self, actions: Vec<Action>) -> TransactionTrace {
+        let mut trx = Transaction { tapos: Default::default(), actions, claims: vec![self.key.claim()] };
+        self.chain.fill_tapos(&mut trx, 2);
+        let packed = psio::to_pssz(&trx);
+        let signature = self.key.sign(&psibase::sha256(&packed));
+        self.chain.push(&SignedTransaction { transaction: psio::pssz::Nested::unchecked(packed), proofs: vec![signature.into()], subjectiveData: None })
+    }
+
+    /// Creates an account that accepts any sender (it signs nothing), as
+    /// `psibase::Chain::new_account` does on a chain whose producer has no
+    /// key: here creating an account is an act of the chain's own.
+    pub fn new_account(&self, account: AccountNumber) -> Result<(), anyhow::Error> {
+        use psibase::services::accounts;
+        self.as_producers(vec![accounts::Wrapper::pack().newAccount(account, account!("auth-any"), accounts::NewAccountMode::KeepExisting)]).ok()?;
+        Ok(())
     }
 
     /// PUSHES A TRANSACTION THAT CARRIES RELAY PROOFS: each claim goes in
@@ -450,5 +493,3 @@ pub fn carry(from: &TestChain, to: &TestChain, channel: ChannelId, by: AccountNu
     Ok(delivered)
 }
 
-#[cfg(test)]
-mod tests;

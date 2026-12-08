@@ -298,8 +298,12 @@ pub fn identity() -> Result<Identity, String> {
 // a row when its block is irreversible. A key is a block number, four
 // bytes, most significant first.
 
+/// Opened through the `db` service, which lets this service read them. A
+/// node that does not keep these records refuses, and the query that
+/// asked fails: such a node cannot prove a checkpoint or a registration.
 fn records(db: DbId) -> KvHandle {
-    KvHandle::new(db, &[], KvMode::Read)
+    use psibase::ServiceWrapper;
+    unsafe { KvHandle::from_raw(KvHandle::import_raw(psibase::services::db::Wrapper::call().open(db, Vec::new(), KvMode::Read as u8))) }
 }
 
 /// The first row of a record database at or after `block`.

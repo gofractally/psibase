@@ -10,7 +10,7 @@
 
 use psibase::*;
 use relay_core::{message_key, message_leaf, ChainId, ChannelId, Message, RelayClaim, RelayProof};
-use crate::{carry, register, Proven, TestChain, RANGE};
+use relay_testing::{carry, register, Proven, TestChain, RANGE};
 
 const ALICE: AccountNumber = account!("alice");
 const ECHO: AccountNumber = account!("rly-echo");
@@ -19,20 +19,19 @@ fn two_chains() -> (TestChain, TestChain) {
     let a = TestChain::boot(1, &["RelayTest"]);
     let b = TestChain::boot(2, &["RelayTest"]);
     assert_ne!(a.id, b.id);
-    a.chain.new_account(ALICE).unwrap();
-    b.chain.new_account(ALICE).unwrap();
+    a.new_account(ALICE).unwrap();
+    b.new_account(ALICE).unwrap();
     (a, b)
 }
 
 fn send(on: &TestChain, to: &ChainId, payload: &[u8]) -> u64 {
-    let seq = rly_echo::Wrapper::push_from(&on.chain, ALICE).send(*to, ECHO, payload.to_vec()).get().unwrap();
-    on.chain.start_block();
-    seq
+    // (The pusher finishes the block: the message's block is then the head.)
+    crate::Wrapper::push_from(&on.chain, ALICE).send(*to, ECHO, payload.to_vec()).get().unwrap()
 }
 
-fn received(on: &TestChain) -> Vec<rly_echo::tables::Received> {
-    let count = rly_echo::Wrapper::push_from(&on.chain, ALICE).count().get().unwrap();
-    (0..count).map(|number| rly_echo::Wrapper::push_from(&on.chain, ALICE).received(number).get().unwrap().unwrap()).collect()
+fn received(on: &TestChain) -> Vec<crate::tables::Received> {
+    let count = crate::Wrapper::push_from(&on.chain, ALICE).count().get().unwrap();
+    (0..count).map(|number| crate::Wrapper::push_from(&on.chain, ALICE).received(number).get().unwrap().unwrap()).collect()
 }
 
 /// Sends one message from `a` and gets `a` past its checkpoint.
@@ -65,7 +64,7 @@ fn posting(a: &TestChain, b: &TestChain, channel: ChannelId, proven: &Proven) ->
 /// directions: with the channel, the sending chain and the sending
 /// service as relay gives them; a second carrying delivers nothing and is
 /// not an error.
-#[psibase::test_case(packages("Relay", "RelayTest"))]
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn a_message_is_delivered_once(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let a_on_b = register(&b, &a, ALICE)?;
@@ -87,7 +86,7 @@ fn a_message_is_delivered_once(_chain: psibase::Chain) -> Result<(), psibase::Er
 
     // The other way, and several messages, in one block and in two.
     for payload in [b"one".as_slice(), b"two", b"three"] {
-        rly_echo::Wrapper::push_from(&b.chain, ALICE).send(a.id, ECHO, payload.to_vec()).get().unwrap();
+        crate::Wrapper::push_from(&b.chain, ALICE).send(a.id, ECHO, payload.to_vec()).get().unwrap();
     }
     b.produce_to(b.checkpoint_after(b.head()));
     send(&b, &a.id, b"four");
@@ -108,7 +107,7 @@ fn a_message_is_delivered_once(_chain: psibase::Chain) -> Result<(), psibase::Er
 /// THE SAME PROOF POSTED AGAIN is skipped, not an error: a checkpoint
 /// already held and a message already delivered. The receiving service is
 /// not called a second time.
-#[psibase::test_case(packages("Relay", "RelayTest"))]
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn a_replay_is_skipped(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let channel = register(&b, &a, ALICE)?;
@@ -123,7 +122,7 @@ fn a_replay_is_skipped(_chain: psibase::Chain) -> Result<(), psibase::Error> {
 
 /// EVERYTHING THAT IS NOT EXACTLY THE PROVEN MESSAGE IS REFUSED, and
 /// nothing is delivered by any of it.
-#[psibase::test_case(packages("Relay", "RelayTest"))]
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn what_is_not_proven_is_refused(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let channel = register(&b, &a, ALICE)?;
@@ -175,7 +174,7 @@ fn what_is_not_proven_is_refused(_chain: psibase::Chain) -> Result<(), psibase::
     // another key.
     let mut bad = proofs.clone();
     if let RelayProof::Checkpoint(proof) = &mut bad[0].1 {
-        proof.confirm.commits[0].signature = crate::Key::new(9).sign(&[7u8; 32]);
+        proof.confirm.commits[0].signature = relay_testing::Key::new(9).sign(&[7u8; 32]);
     }
     assert!(b.post(&bad, actions.clone()).ok().is_err(), "a commit not signed by the producer's key");
     // The right key over another block.
@@ -217,11 +216,11 @@ fn what_is_not_proven_is_refused(_chain: psibase::Chain) -> Result<(), psibase::
 /// A MESSAGE NAMES ITS CHAIN and is refused on any other: a message for
 /// chain B, fully proven, posted on a third chain that has registered A.
 /// And a header of ANOTHER CHAIN is not a proof for this channel.
-#[psibase::test_case(packages("Relay", "RelayTest"))]
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn a_message_is_refused_on_another_chain(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let c = TestChain::boot(3, &["RelayTest"]);
-    c.chain.new_account(ALICE).unwrap();
+    c.new_account(ALICE).unwrap();
     let a_on_c = register(&c, &a, ALICE)?;
     let a_on_b = register(&b, &a, ALICE)?;
     let (_, proven) = sent_and_provable(&a, &b, b"for b only");
@@ -255,14 +254,13 @@ fn a_message_is_refused_on_another_chain(_chain: psibase::Chain) -> Result<(), p
 /// emits, through the merkle service, the very key and bytes relay would
 /// have, and it is proven to the checkpoint like any event; relay does
 /// not find its own leaf among the leaves proven.
-#[psibase::test_case(packages("Relay", "RelayTest"))]
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn an_event_not_emitted_by_relay_is_refused(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let channel = register(&b, &a, ALICE)?;
     let forged = Message { fromChain: a.id, toChain: b.id, seq: 0, fromService: ECHO, toService: ECHO, payload: b"forged".to_vec() };
     let (key, bytes) = (message_key(&b.id, 0), psio::to_pssz(&forged));
-    rly_echo::Wrapper::push_from(&a.chain, ALICE).emitRaw(key.clone(), bytes.clone()).get().unwrap();
-    a.chain.start_block();
+    crate::Wrapper::push_from(&a.chain, ALICE).emitRaw(key.clone(), bytes.clone()).get().unwrap();
     let block = a.head();
     let checkpoint = a.checkpoint_after(block);
     a.produce_to(checkpoint);
@@ -270,7 +268,7 @@ fn an_event_not_emitted_by_relay_is_refused(_chain: psibase::Chain) -> Result<()
     // The forger's event, proven as what it is: emitter rly-echo.
     let reply = a.query(
         account!("merkle"),
-        &format!("proofs(relay: \"rly-echo\", keys: [\"{}\"], changesKnown: 0, checkpointsHeld: []) {{ proven {{ checkpoint claim proof }} }}", relay_core::hex(&key)),
+        &format!("proofs(relay: \"rly-echo\", keys: [\"{}\"], changesKnown: 0, checkpointsHeld: [{checkpoint}]) {{ proven {{ checkpoint claim proof }} }}", relay_core::hex(&key)),
     );
     let proven = &reply["proofs"]["proven"][0];
     let unhex = |value: &serde_json::Value| relay_core::unhex(value.as_str().unwrap()).unwrap();
@@ -290,7 +288,7 @@ fn an_event_not_emitted_by_relay_is_refused(_chain: psibase::Chain) -> Result<()
 /// A RECEIVING SERVICE THAT FAILS undoes the delivery: nothing is marked,
 /// and the same proof can be posted again. A message to a service that
 /// does not exist is the same.
-#[psibase::test_case(packages("Relay", "RelayTest"))]
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn a_failed_receiver_undoes_the_delivery(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let channel = register(&b, &a, ALICE)?;
@@ -318,7 +316,7 @@ fn a_failed_receiver_undoes_the_delivery(_chain: psibase::Chain) -> Result<(), p
 /// chain's line of descent under this chain's id, and a first block that
 /// is not the chain's. An endorsement is made once, by this chain's
 /// producers.
-#[psibase::test_case(packages("Relay", "RelayTest"))]
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn a_registration_is_proven(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let (claim, proof) = a.descent();
@@ -341,7 +339,7 @@ fn a_registration_is_proven(_chain: psibase::Chain) -> Result<(), psibase::Error
     let mut forged = proof.clone();
     for change in &mut forged.changes {
         if let Some(signature) = &mut change.signature {
-            *signature = crate::Key::new(9).sign(&[7u8; 32]);
+            *signature = relay_testing::Key::new(9).sign(&[7u8; 32]);
         }
     }
     assert!(b.post(&[(RelayClaim::Descent(claim.clone()), RelayProof::Descent(forged))], vec![action(a.id, &claim)]).ok().is_err());
@@ -361,9 +359,9 @@ fn a_registration_is_proven(_chain: psibase::Chain) -> Result<(), psibase::Error
     // ENDORSING: this chain's producers, once.
     assert!(relay::Wrapper::push_from(&b.chain, ALICE).endorse(channel).get().unwrap_err().to_string().contains("only this chain's producers"));
     assert_eq!(relay::Wrapper::push_from(&b.chain, ALICE).endorsed(a.id).get().unwrap(), None);
-    relay::Wrapper::push_from(&b.chain, services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel).get().unwrap();
+    b.as_producers(vec![relay::Wrapper::pack_from(services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel)]).ok().unwrap();
     assert_eq!(relay::Wrapper::push_from(&b.chain, ALICE).endorsed(a.id).get().unwrap(), Some(channel));
-    assert!(relay::Wrapper::push_from(&b.chain, services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel).get().unwrap_err().to_string().contains("already endorsed"));
+    assert!(b.as_producers(vec![relay::Wrapper::pack_from(services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel)]).ok().unwrap_err().to_string().contains("already endorsed"));
     assert_eq!(b.query(relay::SERVICE, &format!("endorsed(chain: \"{}\")", relay_core::hex(&a.id)))["endorsed"], relay_core::hex(&channel));
     Ok(())
 }
@@ -372,7 +370,7 @@ fn a_registration_is_proven(_chain: psibase::Chain) -> Result<(), psibase::Error
 /// message carries the range-root leaf first in its tree; a range with no
 /// merkle event gets none, and the range after a checkpoint that carried
 /// a leaf gets none for that alone.
-#[psibase::test_case(packages("Relay", "RelayTest"))]
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn a_range_root_is_made_only_for_a_range_with_an_event(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     // Start at a checkpoint, so the ranges below are whole.
@@ -404,13 +402,14 @@ fn a_range_root_is_made_only_for_a_range_with_an_event(_chain: psibase::Chain) -
     Ok(())
 }
 
-/// NOTHING OF A PROOF IS IN WHAT THE CHAIN RUNS OR KEEPS FROM RUNNING IT:
-/// the accepted transaction's trace (every action, its arguments and its
-/// results) holds no header, no signature and no path of the proofs that
-/// were checked; they were beside the transaction, as a signature is.
+/// NOTHING OF A PROOF IS IN WHAT THE TRANSACTION RUNS: the trace of its
+/// own actions (every action and inner call, its arguments and results)
+/// holds no header, no signature and no path of the proofs that were
+/// checked; they were beside the transaction, as a signature is, and
+/// were given to the verify service alone.
 /// And the same transaction with its proofs left out is refused before
 /// any action runs: the proofs are consumed where claims are verified.
-#[psibase::test_case(packages("Relay", "RelayTest"))]
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn a_proof_is_beside_the_transaction_not_in_it(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, b) = two_chains();
     let channel = register(&b, &a, ALICE)?;
@@ -425,8 +424,15 @@ fn a_proof_is_beside_the_transaction_not_in_it(_chain: psibase::Chain) -> Result
     assert_eq!(received(&b), vec![]);
 
     let trace = b.post(&proofs, actions);
-    let ran = psio::to_pssz(&trace);
-    trace.ok()?;
+    // The trace has two parts: the check of each claim proof by the
+    // verify service, which is given the proof (that part is not run
+    // again on replay, and is no part of the chain's state); and the
+    // transaction's own actions. The second is what is looked at.
+    let (checks, run): (Vec<&ActionTrace>, Vec<&ActionTrace>) = trace.action_traces.iter().partition(|action| action.action.service == relay_core::VERIFY_RELAY);
+    assert_eq!(checks.len(), 2, "one check for each claim");
+    assert!(!run.is_empty());
+    let ran: Vec<u8> = run.iter().flat_map(|action| psio::to_pssz(*action)).collect();
+    trace.clone().ok()?;
     assert_eq!(received(&b).len(), 1);
     let within = |needle: &[u8]| ran.windows(needle.len()).any(|window| window == needle);
     let RelayProof::Checkpoint(checkpoint) = &proofs[0].1 else { panic!() };
@@ -434,7 +440,11 @@ fn a_proof_is_beside_the_transaction_not_in_it(_chain: psibase::Chain) -> Result
     assert!(!within(&checkpoint.headers[0]), "a header");
     assert!(!within(&checkpoint.confirm.commits[0].signature), "a commit's signature");
     assert!(!within(&checkpoint.consensus), "the consensus");
-    assert!(!within(&events.siblings[0]), "a hash of a path");
+    // (A sibling that is the leaf of a block with no event is 32 zero
+    // bytes, which are everywhere.)
+    for sibling in events.siblings.iter().filter(|sibling| **sibling != [0u8; 32]) {
+        assert!(!within(sibling), "a hash of a path");
+    }
     // What it does hold: the message, which is an action's argument.
     assert!(within(&proven.messages[0].message));
     Ok(())
@@ -446,19 +456,27 @@ fn a_proof_is_beside_the_transaction_not_in_it(_chain: psibase::Chain) -> Result
 /// by the code the sending chain's consensus names, and is accepted; from
 /// the next block that service is no longer that code, and relay refuses
 /// a checkpoint rather than take a proof checked by something else.
-#[psibase::test_case(packages("Relay", "RelayTest"))]
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn a_proof_counts_as_checked_by_the_code_that_checked_it(_chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (a, mut b) = two_chains();
     let channel = register(&b, &a, ALICE)?;
     let (_, first) = sent_and_provable(&a, &b, b"one");
     let (_, second) = sent_and_provable(&a, &b, b"two");
     let verify_k1 = account!("verify-k1");
-    // The smallest module there is: it checks nothing.
-    let other_code: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    // A service that accepts every call: as a verify service it would
+    // pass any signature. (module (func (export "start") (param i64))
+    // (func (export "called") (param i64 i64)))
+    let other_code: Vec<u8> = vec![
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // header
+        0x01, 0x0a, 0x02, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x02, 0x7e, 0x7e, 0x00, // types
+        0x03, 0x03, 0x02, 0x00, 0x01, // functions
+        0x07, 0x12, 0x02, 0x05, b's', b't', b'a', b'r', b't', 0x00, 0x00, 0x06, b'c', b'a', b'l', b'l', b'e', b'd', 0x00, 0x01, // exports
+        0x0a, 0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b, // bodies
+    ];
 
     b.chain.set_auto_block_start(false);
     b.chain.start_block();
-    services::setcode::Wrapper::push_from(&b.chain, verify_k1).setCode(verify_k1, 0, 0, other_code.into()).get().unwrap();
+    b.as_producers_in_block(vec![services::setcode::Wrapper::pack_from(verify_k1).setCode(verify_k1, 0, 0, other_code.into())]).ok().unwrap();
     // The same block: the proof was checked by the code as it was when
     // the block began.
     let (proofs, actions) = posting(&a, &b, channel, &first);
@@ -469,8 +487,16 @@ fn a_proof_counts_as_checked_by_the_code_that_checked_it(_chain: psibase::Chain)
 
     // A later block: this chain's verify-k1 is other code.
     let (proofs, actions) = posting(&a, &b, channel, &second);
-    let trace = b.post(&proofs, actions);
-    assert!(trace.ok().is_err(), "a checkpoint whose signatures this chain's verify service can no longer check");
+    // The proof itself would pass: the verify service now says yes to
+    // anything. What refuses it is relay: this chain's verify-k1 is not
+    // the code the sending chain's consensus names.
+    refused(b.post(&proofs, actions), "does not have the verify service verify-k1 with the code that chain's consensus names");
+    // And with a signature that is no signature at all.
+    let (mut proofs, actions) = posting(&a, &b, channel, &second);
+    if let RelayProof::Checkpoint(proof) = &mut proofs[0].1 {
+        proof.confirm.commits[0].signature = vec![0; 64];
+    }
+    refused(b.post(&proofs, actions), "does not have the verify service verify-k1 with the code that chain's consensus names");
     assert_eq!(received(&b).len(), 1);
     Ok(())
 }

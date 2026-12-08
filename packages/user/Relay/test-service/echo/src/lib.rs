@@ -67,3 +67,6 @@ pub mod service {
         ReceivedTable::read().get_index_pk().get(&number)
     }
 }
+
+#[cfg(test)]
+mod tests;

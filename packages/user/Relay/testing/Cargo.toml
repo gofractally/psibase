@@ -19,7 +19,3 @@ anyhow = "1"
 futures = "0.3"
 psibase-user-workspace-hack.workspace = true
 
-[dev-dependencies]
-relay-pkg = { path = "..", version = "0.29.0" }
-relay-test-pkg = { path = "../test-service", version = "0.29.0" }
-rly-echo = { path = "../test-service/echo", version = "0.29.0" }
