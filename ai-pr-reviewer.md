@@ -35,9 +35,10 @@ The seed signal for this label is explicit human callouts in review comments fro
 
 ## Classifier
 
-- Model: ZEV, a ~64M-parameter non-autoregressive decision model that scores a fixed set of candidate labels in one forward pass.
-- Runs locally through Rust/Candle or PyTorch. Review data does not leave the machine.
-- ZEV's context is limited to 1,024 tokens, so each input is a single review hunk plus its surrounding code, not a whole diff.
+- Model: an open-source classifier, chosen by the implementer. It must run locally and support fine-tuning on psibase PR data. Review data does not leave the machine at review time.
+- The commercial ZEV decision model (zev-decide.com) is not used, because fine-tuning it requires a paid enterprise license.
+- `zev-rs` (github.com/bhubbard/zev-rs) is a separate MIT-licensed engine, not the ZEV model. Evaluate it on its own merits like any other candidate.
+- Each input is a single review hunk plus its surrounding code, not a whole diff, sized to the chosen model's context limit.
 
 ## Output
 
@@ -69,4 +70,4 @@ The learned rules, including the positively stated AI-common-mistakes rules, are
 
 The reviewer is expected to ship as part of a developer-experience plugin for Visual Studio Code and Cursor, added to Michael's existing Cursor extension.
 
-ZEV and the TUI live in the same repository as that Cursor extension, believed to be `psibase-dev-tools` (name not yet confirmed), rather than in a standalone project.
+The classifier and the TUI live in the same repository as that Cursor extension, believed to be `psibase-dev-tools` (name not yet confirmed), rather than in a standalone project.
