@@ -1,7 +1,7 @@
 # The Resources page: where to see it
 
 gofractally/psibase#2445. A chain is running for this on the Rust node
-(`psinode-rs`), booted 2026-12-07 from branch `claude/vserver-ui` (worktree
+(`psinode-rs`), booted 2026-12-08 from branch `claude/vserver-ui` (with `claude/vserver-disk-model` cf991bcc6e and head 2539230fcd merged) (worktree
 `/Users/dlarimer/agents/app/vserver-ui`, build
 `/Users/dlarimer/agents/app/vserver-ui-build`). Node and every package are of
 that one tree. DevDefault, billing on.
@@ -22,13 +22,15 @@ that one tree. DevDefault, billing on.
    name, make the passkey. You come back to the Resources page signed in.
    (A passkey belongs to the browser that makes it: this is your own account,
    not one of the test's.)
-3. A new account has 122 PSI of fuel, and a megabyte costs about 3,300 PSI on
-   this chain, more while the surge is up. Give your account fuel from the
-   chain's treasury, then press "read again" at the top of the page:
+3. A new account has 11.25 PSI of fuel, and a megabyte costs about 125 PSI on
+   this chain, more while the surge is up: on its sign-up fuel an account can
+   reserve about 0.08 MB, or store some 350 small rows (0.032 PSI each).
+   The form starts at 1 MB. Give your account fuel from the chain's
+   treasury (100,000 PSI), then press "read again" at the top of the page:
 
    ```sh
    PSIBASE_HOST=vsui.lvh.me bash /Users/dlarimer/agents/app/vserver-ui/tools/apps-demo/fuel.sh \
-       /Users/dlarimer/agents/app/vserver-ui-build /tmp/vserver-ui/chain <your account>
+       /Users/dlarimer/agents/app/vserver-ui-build /tmp/vserver-ui/chain2 <your account>
    ```
 
 4. In "Reserve disk": type an amount in MB, read the three parts of the
@@ -47,51 +49,51 @@ that one tree. DevDefault, billing on.
   single column (8 Dec, UTC): a dot for a price, one band for the
   allocation, one candle for the surge fee. Nothing was made up to fill
   them. The ranges 7 d, 30 d, 90 d and 1 y all show that one day.
-- **The surge fee is up**, for real: the test's accounts reserved 2 MB each
-  within a few minutes, against a target growth of 88.5 MB a day averaged
-  over a minute. It was 64% of the curve's price at the last run and falls
-  by itself (it halves in about an hour of quiet). The candle shows the
-  day's rise from nothing.
-- **The pool of freed disk**: a fraction of a kilobyte, from the test's
-  unpinned files ("freed and waiting" on the allocation tile; "To the pool"
+- **The surge fee is up**, for real: one test account reserved 500 MB at
+  once, against a target growth of 2.8 GB a day averaged over a minute. It
+  was about 40% of the curve's price at the last run and falls by itself (it
+  halves in about an hour of quiet). The candle shows the day's rise from
+  nothing. An account's own surge stays at nothing: up to 1 GB at once is
+  free of it.
+- **The disk index** reads beside the spot price (125.30 against 125.46 at
+  the last run).
+- **The allocation**: 0% of 499.0 GB; about 404 MB reserved, 60.8 MB the
+  system's, a few hundred bytes freed and waiting in the pool ("To the pool"
   and "From the pool" rows in the test accounts' histories).
-- **The disk index is wrong** on this chain (millions of PSI per MB against a
-  spot price of 3,300): a fault of the service on a chain younger than the
-  index's window, reported.
 - **Not built, and saying so in their places**: the index-and-market chart,
   "Trade disk price", "Fund the pool", "Proposals", "History of changes".
   "Parameters now" is to read.
 
-The accounts the browser test made (`disk` and six letters each) have
-reservations, uses, frees and give-backs; their passkeys were in the test's
+The four accounts the browser test made (`disk` and six letters each) have
+reservations (2 MB, and one of 500 MB), uses, frees and give-backs; their passkeys were in the test's
 browser and are gone, so their own pages cannot be opened.
 
 ## The node
 
-PID 62391 (also in `/tmp/vserver-ui/chain/psinode.pid`).
+PID 74144 (also in `/tmp/vserver-ui/chain2/psinode.pid`).
 
 ```sh
 # stop
-kill $(cat /tmp/vserver-ui/chain/psinode.pid)
+kill $(cat /tmp/vserver-ui/chain2/psinode.pid)
 
 # start again, with the chain as it was
-/Users/dlarimer/agents/app/vserver-ui-build/rust/rust-node-target/release/psinode-rs /tmp/vserver-ui/chain \
-    --producer prod --host vsui.lvh.me --listen https://127.0.0.1:8809 --listen /tmp/vserver-ui/chain/socket \
+/Users/dlarimer/agents/app/vserver-ui-build/rust/rust-node-target/release/psinode-rs /tmp/vserver-ui/chain2 \
+    --producer prod --host vsui.lvh.me --listen https://127.0.0.1:8809 --listen /tmp/vserver-ui/chain2/socket \
     --tls-cert ~/.psibase-dev-ca-lvh/vsui.lvh.me.pem --tls-key ~/.psibase-dev-ca-lvh/vsui.lvh.me.key \
-    >> /tmp/vserver-ui/chain/node.log 2>&1 &
+    >> /tmp/vserver-ui/chain2/node.log 2>&1 &
 ```
 
 Node admin: https://x-admin.vsui.lvh.me:8809 (one-time password in
-`/tmp/vserver-ui/chain/admin-enroll-password.txt`).
+`/tmp/vserver-ui/chain2/admin-enroll-password.txt`).
 
 ## The browser test
 
 ```sh
 cd /tmp/vserver-ui/e2e     # holds page.mjs, signin-lib.mjs and node_modules/playwright-core
 PSIBASE_HOST=vsui.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem \
-BUILD=/Users/dlarimer/agents/app/vserver-ui-build CHAIN=/tmp/vserver-ui/chain SHOTS=/tmp/vserver-ui/shots \
+BUILD=/Users/dlarimer/agents/app/vserver-ui-build CHAIN=/tmp/vserver-ui/chain2 SHOTS=/tmp/vserver-ui/shots \
 TREE=/Users/dlarimer/agents/app/vserver-ui node page.mjs 8809
 ```
 
-Each run signs up a new account and reserves 2 MB, which raises the surge
-fee again.
+Each run signs up a new account and reserves 2 MB (`RESERVE=500 GIVE_BACK=100`
+for a burst that raises the surge fee).
