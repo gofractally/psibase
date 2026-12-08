@@ -1,0 +1,18 @@
+[package]
+name = "rly-echo-client-plugin"
+description = "The test service rly-echo's client plugin: receives a relay message in rly-echo's own transaction, with the proof attached by the relay app's plugin"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
+relay-client-api = { path = "../../client-plugin/api", version = "0.29.0" }
+relay-core = { path = "../../core", version = "0.29.0" }

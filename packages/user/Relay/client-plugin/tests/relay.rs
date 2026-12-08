@@ -286,7 +286,7 @@ impl Host {
                         }
                     }
                     (HOST, "tx_prove") => {
-                        let a: relay_client_plugin::joined::api::args::tx_prove = psio::from_pssz(&envelope.body).unwrap();
+                        let a: args::tx_prove = psio::from_pssz(&envelope.body).unwrap();
                         self.attached.push((a.handle, a.evidence));
                         (OK, Vec::new())
                     }
@@ -517,10 +517,10 @@ fn prove_into_attaches_the_evidence_and_answers_the_arguments() {
     assert!(host.asked.iter().any(|(at, _, path)| at == MERKLE_HOST && path.contains("checkpoint(number: 128, changesKnown: 3)")));
 
     // WHAT IS ATTACHED, to the caller's transaction and no other: for
-    // each claim answered, in their order.
-    assert_eq!(host.attached.len(), 1);
-    let (tx, evidence) = host.attached[0].clone();
-    assert_eq!((tx, evidence.len()), (Host::TX, 2));
+    // each claim answered, in their order (a piece a call).
+    assert!(host.attached.iter().all(|(tx, pieces)| *tx == Host::TX && pieces.len() == 1));
+    let evidence: Vec<Evidence> = host.attached.iter().flat_map(|(_, pieces)| pieces.clone()).collect();
+    assert_eq!(evidence.len(), 2);
     let claims = [RelayClaim::Checkpoint(checkpoint), RelayClaim::Events(events)];
     for (piece, claim) in evidence.iter().zip(&claims) {
         assert_eq!(piece.verify_service, "verify-rly", "relay's own verifier");
@@ -531,9 +531,10 @@ fn prove_into_attaches_the_evidence_and_answers_the_arguments() {
 
     // THE CHECKPOINT HELD HERE: no checkpoint claim, one piece.
     host.checkpoints.push((channel(), 128));
+    let before = host.attached.len();
     let proven = host.prove_into("bridge", &there(), 0).unwrap();
     assert!(proven.checkpoint.is_none());
-    assert_eq!(host.attached[1].1.len(), 1);
+    assert_eq!(host.attached.len(), before + 1);
 
     // EXPIRED, by this chain's clock: said, for the caller to act on.
     host.now = NOW + DAY;
@@ -624,7 +625,7 @@ fn prove_into_says_why_it_cannot() {
     host.other.messages.insert(1, (message(1, "wallet", b"the wallet's"), 128, true));
     assert_eq!(host.prove_into("bridge", &there(), 1).unwrap_err(), "that message is not for bridge");
     assert!(host.prove_into("bridge", &here(), 0).unwrap_err().contains("from one chain to another"));
-    assert_eq!(host.attached.len(), 1, "evidence was attached once: for the one message that was proven");
+    assert_eq!(host.attached.len(), 2, "evidence was attached for the one message that was proven: its two claims");
     assert_eq!((host.submitted.len(), host.unplayed.clone()), (0, vec![]));
 }
 

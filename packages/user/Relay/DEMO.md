@@ -7,7 +7,7 @@ their blocks to each other, and carry a message each way.
 
 | | Chain A | Chain B |
 |---|---|---|
-| Address | `https://chaina.lvh.me:8823` | `https://chainb.lvh.me:8825` |
+| Address | `https://rlya.lvh.me:8827` (`HOST_A`, `PORT_A`) | `https://rlyb.lvh.me:8829` (`HOST_B`, `PORT_B`) |
 | Node | one `psinode-rs`, producer `prod` | the same |
 | Signing | A secp256k1 block key made at start: the node holds it (`--key`), the chain is booted with it (`--block-key`) | the same, another key |
 | Consensus | BFT with the one producer (set after boot: a chain begins crash-tolerant, and is proven to another only under BFT) | the same |
@@ -23,7 +23,7 @@ which signs names under `lvh.me`.
 
 ```sh
 BUILD=/Users/dlarimer/agents/app/relay-build      # the build tree
-WORK=/tmp/relay/chains                            # must not exist, or be empty
+WORK=/tmp/relay/live                              # must not exist, or be empty
 packages/user/Relay/live/two-chains.sh $BUILD $WORK
 ```
 
@@ -37,37 +37,47 @@ It prints each chain's directory and PID. The PIDs are also in
 packages/user/Relay/live/run.sh $BUILD $WORK
 ```
 
-`rly-echo` on A sends to `rly-echo` on B and the other way; the carrier
-registers each chain on the other with the proof that its producers
-descend from its chain id, then posts each message's checkpoint and
-delivers it: the message then waits in `relay`'s inbox for `rly-echo`.
-The carrier calls no service. `rly-echo.receive(channel, seq)`, sent by
-anyone, takes the message out of the inbox; the script sends it and
-prints the inbox before and after.
+relay is given the HASH of a body, never the body. `rly-echo` on each
+chain sends a message to `rly-echo` on the other and keeps the body,
+which it answers to anyone (`relayBody`). The script:
 
-A service's inbox on a channel holds 256 messages unless the service set
-another limit for itself. A message for a full inbox is not delivered;
-the carrier prints `the receiver's inbox is full: N waiting of limit L`
-and, without `--once`, tries again later.
+| Step | |
+|---|---|
+| Registers each chain on the other | The carrier's `--register`, with the proof that the chain's producers descend from its chain id |
+| Has `rly-echo` declare its channel | `rly-echo.listen(fromChain, channel)`: a message counts only on the channel its service declared |
+| Sends a message each way | `rly-echo.send(toChain, toService, body, days)`; relay emits a record of 129 bytes with the body's hash |
+| Has each received | The carrier posts `rly-echo.receive(channel, checkpoint, events, record, body)`, with the body from `relayBody` and the proof beside the transaction. rly-echo checks the body against the record's hash |
+| Shows three refusals and a no-op | A wrong body (refused by rly-echo), the same carry again (nothing to do), a void before the message has expired (refused by relay) |
+
+A message lives a day at least, and a live chain's clock cannot be moved:
+its expiry, a void, the notice sent home and `notify` are shown on tester
+chains (`cargo-psibase test -p rly-echo`), not here.
 
 ## The carrier
 
 ```sh
 export RELAY_CARRIER_CA=~/.psibase-dev-ca-lvh/ca.pem
 $BUILD/carrier-target/aarch64-apple-darwin/release/carry \
-    https://chaina.lvh.me:8823/ https://chainb.lvh.me:8825/ --as carrier
+    https://rlya.lvh.me:8827/ https://rlyb.lvh.me:8829/ --as carrier
 ```
 
 | Option | |
 |---|---|
 | `<sending chain> <receiving chain>` | One direction a process. Run a second, the other way round, for both |
-| `--as <account>` | The account on the receiving chain that posts and pays |
+| `--as <account>` | The account that posts and pays on the receiving chain (and, with `--void`, on the sending chain for the notices) |
 | `--sign <key>` | A private key the account signs with. Without it nothing is signed, which an account that accepts any sender allows |
-| `--channel <hex>` | The channel on the receiving chain. Without it: the endorsed channel of the sending chain, else its only one |
 | `--register <name>` | Registers the sending chain first if the receiving chain has no channel for it. This is a decision to trust that chain's producers |
-| `--once` | Carries what can be carried now and stops. A message can be proven only from its checkpoint (the next block whose number is a multiple of the range length, 8 here): asked once before that block, the carrier says "waiting", carries nothing and ends; it must be asked again. Without `--once` it asks again by itself |
+| `--void` | Voids each message that has expired unaccepted by the receiving chain's clock, and carries the notice home |
+| `--from-seq <n>` | The first message number to look at; 0 unless given |
+| `--once` | Does what can be done now and stops. A message can be proven only from its checkpoint (the next block whose number is a multiple of the range length, 8 here): before that block the carrier says so and leaves it |
 | `--every <seconds>` | Between rounds; 2 unless given |
+| `--demonstrate wrong-body` or `void-early` | To show a refusal, not to carry: posts a receive with a byte added to the body, or a void of a message that has not expired |
 | `--ca <pem>` | A certificate authority to trust; or `RELAY_CARRIER_CA` |
+
+What it needs of the two chains, besides relay and merkle: the message's
+service has declared a channel on the receiving chain (`relay.listen`),
+and the sending service answers `relayBody(toChain, seq)`. Where either is
+missing it says which and leaves that message.
 
 Build: `cd packages/user/Relay/carrier && CARGO_TARGET_DIR=$BUILD/carrier-target cargo build --release --target aarch64-apple-darwin`.
 
@@ -86,17 +96,17 @@ producer's block key, so the transaction is signed with it:
 | `carrier`, and any account made with `psibase create -i <name>` | Nothing: it accepts any sender |
 | `root`, `producers`, `producers+3`, `merkle`, `accounts` | The producer's block key, `$WORK/<a|b>/block.key` (`--sign`) |
 
-A new account: `rust/release/psibase create -a http://chaina.lvh.me/ --proxy unix:$WORK/a/socket --sign $WORK/a/block.key -i alice`.
+A new account: `rust/release/psibase create -a http://rlya.lvh.me/ --proxy unix:$WORK/a/socket --sign $WORK/a/block.key -i alice`.
 
 ## Queries
 
 Public, with no session:
 
 ```sh
-curl -sS --cacert ~/.psibase-dev-ca-lvh/ca.pem https://relay.chainb.lvh.me:8825/graphql \
+curl -sS --cacert ~/.psibase-dev-ca-lvh/ca.pem https://relay.rlyb.lvh.me:8829/graphql \
     -H 'Content-Type: application/graphql' \
-    -d 'query { chainId chains { channel chain consensus changes endorsed anyOneProducer nextSeq } }'
-curl -sS --cacert ~/.psibase-dev-ca-lvh/ca.pem https://merkle.chaina.lvh.me:8823/graphql \
+    -d 'query { chainId times { now voidWindow maxDays } chains { channel chain consensus changes endorsed anyOneProducer } }'
+curl -sS --cacert ~/.psibase-dev-ca-lvh/ca.pem https://merkle.rlya.lvh.me:8827/graphql \
     -H 'Content-Type: application/graphql' \
     -d 'query { identity { chain head irreversible range consensusState } }'
 ```
@@ -107,8 +117,8 @@ Billing is on. An account pays for the transactions whose first action it
 sends, so a new account needs fuel before it can send or carry:
 
 ```sh
-cd $BUILD && rust/release/psibase create -a http://chaina.lvh.me/ --proxy unix:$WORK/a/socket --sign $WORK/a/block.key -i alice
-packages/user/Relay/live/fuel.sh $BUILD $WORK/a chaina.lvh.me alice
+cd $BUILD && rust/release/psibase create -a http://rlya.lvh.me/ --proxy unix:$WORK/a/socket --sign $WORK/a/block.key -i alice
+packages/user/Relay/live/fuel.sh $BUILD $WORK/a rlya.lvh.me alice
 ```
 
 The chain's own accounts (`merkle`, `producers`, `producers+3`) hold no
@@ -119,7 +129,7 @@ and is signed with the block key. So the endorsement above, as it is run:
 ```sh
 cd $BUILD && echo '[{"sender":"prod","service":"relay","method":"chainId","data":{}},
   {"sender":"producers+3","service":"relay","method":"endorse","data":{"channel":"<hex>"}}]' |
-    rust/release/psibase push -a http://chainb.lvh.me/ --proxy unix:$WORK/b/socket --sign $WORK/b/block.key -
+    rust/release/psibase push -a http://rlyb.lvh.me/ --proxy unix:$WORK/b/socket --sign $WORK/b/block.key -
 ```
 
 ## Stop and restart
@@ -142,34 +152,35 @@ not carried over.
 
 ## The run of 2026-12-08
 
-Chains booted with `two-chains.sh` from `claude/relay`; `run.sh` printed:
+Chains booted with `two-chains.sh` from `claude/relay-accept` at
+`e6f044539f`; `run.sh` printed (ids and channels shortened here):
 
 ```
-chain A: 0000000213f47d52485b405fa59c91979c665b3e85da60c160a43c7e004862fc
-chain B: 000000020278d8b5e1d7f6cbdacf4d01ac60aee98d6b5ced047a7759f2dc21d9
+chain A: 000000026ef35d51…
+chain B: 000000020acff021…
+times on B: {"data":{"times":{"now":"1796753698","voidWindow":604800,"maxDays":22,"clockMargin":86400}}}
+== each chain is registered on the other, and rly-echo declares its channel
+registered chain 000000026ef35d51… as channel 9e9fcc8ea9bda664…
+registered chain 000000020acff021… as channel e8317dce176a6f52…
+rly-echo on B listens to A on: 9e9fcc8ea9bda664…
+rly-echo on A listens to B on: e8317dce176a6f52…
 == sending
-A has sent to B: 1
-B has sent to A: 1
-== carrying A -> B (registers chain A on chain B if it is not)
-registered chain 0000000213f47d52485b405fa59c91979c665b3e85da60c160a43c7e004862fc as channel 49d591885ea529107f05d76badeb72acfbc29339e2867dbac6a2cee11f3ab4c7
-delivered 1 message(s) of block 534 under checkpoint 536
+the body rly-echo on A keeps for message 0: hello from chain A, message 0
+== carrying A -> B, first with a WRONG BODY (rly-echo refuses it), then as it is
+message 0 for rly-echo: not received: the receiving chain refused: service 'rly-echo' aborted with message: the body given is not the body of that message
+message 0 on B after the wrong body: processed False
+message 0 received by rly-echo
+message 0 on B: processed True
+== carrying A -> B again: nothing to do
 == carrying B -> A
-registered chain 000000020278d8b5e1d7f6cbdacf4d01ac60aee98d6b5ced047a7759f2dc21d9 as channel bedcff2f847d33ffd305b3f4609516f7ca8f34f7f100ceb82e5ad2c38e31c830
-delivered 1 message(s) of block 243 under checkpoint 248
+message 0 received by rly-echo
+message 0 on A: processed True
+== a void before expiry is refused by relay
+message 1 for rly-echo: not voided: the receiving chain refused: service 'relay' aborted with message: the message has not expired: the service it is for can still accept it
 ```
 
-Then, by hand:
-
-| | The chain answered |
-|---|---|
-| The carrier again, nothing left to carry | Nothing posted; exit 0 |
-| `relay.deliver` with no claim | "the transaction carries no events claim that names the range root held for that checkpoint" |
-| `relay.checkpoint` with no claim | "the transaction carries no checkpoint claim for that channel's chain" |
-| `relay.register` with no claim | "the transaction carries no claim that these producers descend from that chain id" |
-| A second message, carried before its checkpoint block | "waiting: the checkpoint after the event's block has not been produced yet (checkpoint 640)"; nine seconds later: "delivered 1 message(s) of block 636 under checkpoint 640" |
-
-The PIDs of that run: chain A 41109 (`/tmp/relay/chains/a`), chain B 62539
-(`/tmp/relay/chains/b`).
+The nodes of that run (pids 21546 and 22288, `/tmp/relay/live2`) were
+stopped afterwards.
 
 ## Reading one chain's queries from a page of the other
 

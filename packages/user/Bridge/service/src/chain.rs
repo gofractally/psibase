@@ -66,7 +66,9 @@ impl Chain for OnChain {
         relay::Wrapper::call().endorsed(*chain)
     }
     fn relay_send(&mut self, to_chain: &ChainId, payload: &[u8], days: u16) -> Result<u64> {
-        Ok(relay::Wrapper::call().send(*to_chain, psibase::get_service(), payload.to_vec(), days))
+        // (relay is given the hash of a body now, never the body: this line only
+        // keeps the package compiling until the bridge's own rebuild replaces it.)
+        Ok(relay::Wrapper::call().send(*to_chain, psibase::get_service(), psibase::sha256(payload), days))
     }
 
     // The token service, as the bridge. A refusal there aborts the
