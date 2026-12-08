@@ -147,10 +147,66 @@ namespace SystemService
 
    struct ReversibleBlocksRow
    {
-      psibase::BlockNum  blockNum;
-      psibase::BlockTime time;
+      psibase::BlockNum    blockNum;
+      psibase::BlockTime   time;
+      // The block's id: what a `block` or `final` reply names beside the number
+      psibase::Checksum256 id;
    };
-   PSIO_REFLECT(ReversibleBlocksRow, blockNum, time)
+   PSIO_REFLECT(ReversibleBlocksRow, blockNum, time, id)
+
+   /// The level a push is answered at (gofractally/psibase#2419; the wire
+   /// is PUSH-LEVELS.md beside this service). The query of push_transaction
+   /// names one by these words: `wait_for=none|speculative|block|final`.
+   enum class PushLevel : std::uint8_t
+   {
+      /// answered when the push is accepted; nothing was tried
+      none = 0,
+      /// answered when the trial run has finished; not applied
+      speculative = 1,
+      /// answered when a block containing the transaction is published
+      block = 2,
+      /// answered when that block is irreversible
+      final = 3,
+   };
+
+   /// A block as a reply names it
+   struct PushBlock
+   {
+      psibase::BlockNum number = 0;
+      /// 64 lower-case hex digits
+      std::string id;
+      friend bool operator==(const PushBlock&, const PushBlock&) = default;
+   };
+   PSIO_REFLECT(PushBlock, number, attr(id, utf8))
+
+   /// The reply to push_transaction once the transaction is accepted
+   /// (status 200). `outcome` is "ok" when `level` was reached; otherwise
+   /// `level` was not reached and `outcome` says why: "trial_failed",
+   /// "failed" (in a block) or "expired".
+   struct PushReply
+   {
+      /// "none", "speculative", "block" or "final"
+      std::string level;
+      std::string outcome;
+      /// The transaction id, 64 lower-case hex digits
+      std::string id;
+      /// speculative only: the head the trial ran against
+      std::optional<PushBlock> head;
+      /// block, final: the block the transaction is in
+      std::optional<PushBlock> block;
+      /// Of the trial (speculative) or of the application in the block
+      std::optional<psibase::TransactionTrace> trace;
+      /// Present iff outcome is not "ok"
+      std::optional<std::string> error;
+   };
+   PSIO_REFLECT(PushReply,
+                attr(level, utf8),
+                attr(outcome, utf8),
+                attr(id, utf8),
+                head,
+                block,
+                trace,
+                error)
 
    using ReversibleBlocksTable =
        psibase::Table<ReversibleBlocksRow, &ReversibleBlocksRow::blockNum>;
@@ -160,6 +216,7 @@ namespace SystemService
    {
       std::int32_t socket;
       bool         json = true;
+      // A PushLevel that waits: speculative, block or final
       uint8_t      waitFor;
 
       PSIO_REFLECT(TraceClientInfo, socket, json, waitFor)
@@ -170,8 +227,13 @@ namespace SystemService
       psibase::Checksum256         id;
       psibase::TimePointSec        expiration;
       std::vector<TraceClientInfo> clients;
+      // The trial's trace (packed) and the head it ran against, kept from
+      // the end of a trial that passed until the signatures are checked
+      // too, for whoever waits for `speculative`. Empty otherwise.
+      std::vector<char>        trial;
+      std::optional<PushBlock> trialHead;
    };
-   PSIO_REFLECT(TraceClientRow, id, expiration, clients)
+   PSIO_REFLECT(TraceClientRow, id, expiration, clients, trial, trialHead)
 
    using TraceClientTable = psibase::Table<TraceClientRow, &TraceClientRow::id>;
    PSIO_REFLECT_TYPENAME(TraceClientTable)

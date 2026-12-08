@@ -64,10 +64,39 @@ Block { number: u32, id: string (64 hex) }
 | `block` | `id`, `block`, `trace`, `events` | `onBlock` of that block | applied in `block`, which is published (the node holds the reply until it is: N1). `trace` and `events` are what block production saw, never the trial's. `block.number` is the caller's query floor (`Psibase-At-Least-Block`, #2425). May still be forked out. |
 | `final` | `id`, `block`, `trace`, `events` | `onBlock`, as today | the same, and `block` is irreversible. `block` is the containing block, not the block at which it became final. |
 
-`head` is in the body AND in the stamp. The node stamps the `speculative`
-reply `Psibase-Block` / `Psibase-Block-Id` with the head its run read; the
-service writes the same head into `head` (from `getStatus` in that run), so a
-caller that sees no headers (a plugin behind the supervisor) has it.
+### When `trace` is a marker, and when it is absent
+
+A reply never fails for the size of its trace. A trace of more than
+3.25 MiB packed (a transaction of about 1.6 MiB of arguments or more), or one
+that nests calls deeper than the chain allows, is neither kept nor sent:
+`trace` is then a marker with the same `error` (or none) and exactly one
+action trace, whose sender and service are `transact+1`, whose console
+text says in words that the action traces were omitted and why. `level`,
+`outcome`, `id`, `block` and `error` are complete as for any reply.
+
+`trace` is absent on `none`, on `expired`, and on a `speculative` reply for
+which no trial's trace is at hand (a transaction that is not tried; a second
+push of a transaction that is already queued).
+
+What bounds the callbacks: a chain's block holds at most 8 MiB
+(`maxBlockSize`'s ceiling; 4 MiB by default), so that is the largest
+transaction they are run for; its trace is about 16 MiB, handed to the
+service as the callback's argument in its 32 MiB of memory. The service
+reads the trace where it lies and holds nothing else of that size beside it.
+A trace that does not fit in the service's memory at all (a transaction of
+16 MiB or more, which no block holds and only a tester can apply) cannot be
+handed to the callback: that is the node's to refuse, not the service's.
+
+`head` in the body is **the trial's**: the head the trial run read. The
+service records it in `onSpecTrx` (a run and its continuation read one head,
+so `getStatus().head` there is it) and writes that into `head` whichever
+callback sends the reply. The signature checks are other runs and may read a
+later head, so the `Psibase-Block` stamp of the reply is the head of the run
+that SENT it: at or above `head.number`, not necessarily equal. A caller
+reads `head` from the body. `head` is absent where no trial was made or its
+head is not known to the run that answers (a transaction that is not tried; a
+second push of a transaction that is already queued; a failure before the
+trial ended).
 
 ### Outcomes from the service that end a request early (status 200)
 
@@ -147,7 +176,8 @@ fork). The issue's "Progress on one response" is withdrawn in its body.
 * `Psibase-In-Block` is **removed** from both nodes. The containing block is
   `block` in the body, with its id, which the header never had.
 * `Psibase-Block` / `Psibase-Block-Id` stay what they are on every answer.
-  On `speculative`: the head the trial ran against (= `head`). On `block`
+  On `speculative`: the head of the run that sent the reply, at or above
+  `head.number` (the trial's head is `head` in the body). On `block`
   and `final`: the block whose `onBlock` sent the reply, held until it is
   published; so the stamp is at or above `block.number`, and for `block` it
   equals `block`. A query sent on receipt reads `block` or later.
@@ -156,14 +186,16 @@ fork). The issue's "Progress on one response" is withdrawn in its body.
 
 Both nodes. N-numbers are the Rust node agent's.
 
-1. **N1/N3, the hold.** A reply sent from the `acceptBlock` callback
-   (`onBlock`) of block N is held until N is published as this node's head,
-   then sent stamped N; if N is never published it is dropped and the request
-   is answered `503 {"outcome":"lost",...}` as above.
-2. **N2, the trial's head.** The run of `onSpecTrx` / `onVerify` reads the
-   head the trial read (`getStatus().head` there is that head), and its
-   reply is stamped with it. If the callback can run on a later head than
-   the trial did, the callback must be given the trial's head instead.
+1. **N1/N3, the hold.** Everything sent to a socket during the
+   `acceptBlock` callback (`onBlock`) of block (N, id) is held, in order,
+   until a head is published whose chain has (N, id), then sent stamped N;
+   if another block is published at N each such socket gets, once,
+   `503 {"outcome":"lost",...}` as above. A `failed` reply, sent from
+   `onTrx`, is not held: it names no block.
+2. **N2, the trial's head.** Nothing new: a run-queue row's action and its
+   continuation run on one head, so `getStatus().head` in `onSpecTrx` is the
+   trial's head. The node carries no head from one row to another; the
+   service keeps it.
 3. **N5, stopping.** Held requests closed on shutdown are answered
    `503 {"outcome":"wait_ended",...}` rather than cut.
 4. **`Psibase-In-Block` removed** from reply stamping

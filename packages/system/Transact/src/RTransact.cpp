@@ -338,13 +338,18 @@ namespace
    // outcome (the error, or none), and one action trace, in the name of
    // this service, whose console output says where the rest went. A client
    // reads the outcome as from any trace.
-   TransactionTrace reducedTrace(psio::pssz_view<TransactionTrace> trace)
+   TransactionTrace reducedTrace(psio::pssz_view<TransactionTrace> trace, bool tooDeep = false)
    {
       TransactionTrace result;
       auto&            note = result.actionTraces.emplace_back();
       note.action.sender    = RTransact::service;
       note.action.service   = RTransact::service;
-      if (isFullSize(trace))
+      if (tooDeep)
+         note.innerTraces.push_back({ConsoleTrace{std::format(
+             "The trace of this transaction nests calls too deep for the packed reply {} sends: "
+             "its action traces are omitted. The JSON reply has them.",
+             RTransact::service.str())}});
+      else if (isFullSize(trace))
          note.innerTraces.push_back({ConsoleTrace{
              std::format("The trace of this transaction nests calls deeper than the {} that {} "
                          "keeps and sends: its action traces are omitted.",
@@ -494,13 +499,48 @@ namespace
       psibase::BlockNum  first;  // First finalized block
       size_t             count;  // Number of finalized blocks
       psibase::BlockTime time;   // Time of the last finalized block
+      // The ids of the irreversible blocks this node still knew
+      std::vector<std::pair<psibase::BlockNum, psibase::Checksum256>> ids;
+
+      std::optional<PushBlock> block(psibase::BlockNum num) const;
    };
 
-   auto finalizeBlocks(const psibase::BlockHeader& head) -> std::optional<FinalizedBlocks>
+   std::string hexId(const psibase::Checksum256& id)
    {
-      auto commitNum  = head.commitNum;
-      auto reversible = RTransact::WriteOnly{}.open<ReversibleBlocksTable>();
-      reversible.put({.blockNum = head.blockNum, .time = head.time});
+      static constexpr char digits[] = "0123456789abcdef";
+      std::string           result;
+      result.reserve(id.size() * 2);
+      for (auto byte : id)
+      {
+         auto b = static_cast<unsigned char>(byte);
+         result.push_back(digits[b >> 4]);
+         result.push_back(digits[b & 15]);
+      }
+      return result;
+   }
+
+   std::optional<PushBlock> FinalizedBlocks::block(psibase::BlockNum num) const
+   {
+      for (const auto& [n, id] : ids)
+         if (n == num)
+            return PushBlock{n, hexId(id)};
+      return {};
+   }
+
+   // The head this run reads
+   std::optional<PushBlock> currentHead()
+   {
+      if (auto stat = getOptionalStatus(); stat && stat->head)
+         return PushBlock{stat->head->header.blockNum, hexId(stat->head->blockId)};
+      return {};
+   }
+
+   auto finalizeBlocks(const psibase::BlockInfo& headInfo) -> std::optional<FinalizedBlocks>
+   {
+      const auto& head       = headInfo.header;
+      auto        commitNum  = head.commitNum;
+      auto        reversible = RTransact::WriteOnly{}.open<ReversibleBlocksTable>();
+      reversible.put({.blockNum = head.blockNum, .time = head.time, .id = headInfo.blockId});
 
       BlockTime irreversibleTime = {};
 
@@ -513,6 +553,7 @@ namespace
          if (!result)
          {
             result = FinalizedBlocks{.first = r.blockNum, .count = 1, .time = r.time};
+            result->ids.emplace_back(r.blockNum, r.id);
          }
          else
          {
@@ -522,6 +563,7 @@ namespace
             if (r.blockNum < head.blockNum)
                result->count++;
             result->time = r.time;
+            result->ids.emplace_back(r.blockNum, r.id);
          }
 
          if (r.blockNum < commitNum)
@@ -572,7 +614,91 @@ namespace
       }
    }
 
-   void sendReply(const ClaimedSockets& clients, psio::pssz_view<psibase::TransactionTrace> trace)
+   // The levels of gofractally/psibase#2419 as the query names them
+   constexpr std::string_view levelName(PushLevel level)
+   {
+      switch (level)
+      {
+         case PushLevel::none:
+            return "none";
+         case PushLevel::speculative:
+            return "speculative";
+         case PushLevel::block:
+            return "block";
+         case PushLevel::final:
+            return "final";
+      }
+      return "";
+   }
+
+   bool waitsFor(const TraceClientInfo& client, PushLevel level)
+   {
+      return client.waitFor == static_cast<std::uint8_t>(level);
+   }
+   ClientFilter atLevel(PushLevel level)
+   {
+      return [level](const TraceClientInfo& client) { return waitsFor(client, level); };
+   }
+   bool anyAtLevel(const TraceClientRow& row, PushLevel level)
+   {
+      return std::ranges::any_of(row.clients, atLevel(level));
+   }
+
+   constexpr std::string_view outcomeOk          = "ok";
+   constexpr std::string_view outcomeTrialFailed = "trial_failed";
+   constexpr std::string_view outcomeFailed      = "failed";
+   constexpr std::string_view outcomeExpired     = "expired";
+
+   constexpr std::string_view expiredWords =
+       "The transaction expired before it was in a block.";
+
+   // A reply to a push (PushReply), over a trace that is read where it lies
+   struct Answer
+   {
+      PushLevel                                                 level;
+      std::string_view                                          outcome = outcomeOk;
+      std::optional<PushBlock>                                  head    = {};
+      std::optional<PushBlock>                                  block   = {};
+      std::optional<psio::pssz_view<psibase::TransactionTrace>> trace   = {};
+      // For an outcome that is not ok and has no trace to take it from
+      std::string_view error = {};
+   };
+
+   // PushReply over a pruned trace: the same on the wire
+   struct PushReplyRef
+   {
+      std::string_view                   level;
+      std::string_view                   outcome;
+      std::string                        id;
+      std::optional<PushBlock>           head;
+      std::optional<PushBlock>           block;
+      std::optional<TransactionTraceRef> trace;
+      std::optional<std::string_view>    error;
+   };
+   PSIO_REFLECT(PushReplyRef, level, outcome, id, head, block, trace, error)
+
+   PushReplyRef makeReply(const psibase::Checksum256& id, const Answer& answer)
+   {
+      PushReplyRef reply{.level   = levelName(answer.level),
+                         .outcome = answer.outcome,
+                         .id      = hexId(id),
+                         .head    = answer.head,
+                         .block   = answer.block};
+      if (answer.trace)
+         reply.trace = PruneTrace{true}(*answer.trace);
+      if (answer.outcome != outcomeOk)
+      {
+         if (reply.trace && reply.trace->error)
+            reply.error = reply.trace->error;
+         else if (!answer.error.empty())
+            reply.error = answer.error;
+         else
+            reply.error = std::string_view{"The transaction failed."};
+      }
+      return reply;
+   }
+
+   void sendReply(const ClaimedSockets& clients, const psibase::Checksum256& id, Answer answer)
    {
       const auto& [jsonClients, binClients] = clients;
 
@@ -581,22 +707,23 @@ namespace
 
       // Also for a trace read from a row: whatever was stored, what
       // cannot be packed again here is answered reduced and never retried.
-      if (!isWhole(trace))
+      if (answer.trace && !isWhole(*answer.trace))
       {
-         auto reduced = psio::to_pssz(reducedTrace(trace));
-         return sendReply(clients, psio::pssz_view<TransactionTrace>{reduced});
+         auto reduced = psio::to_pssz(reducedTrace(*answer.trace));
+         answer.trace = psio::pssz_view<TransactionTrace>{reduced};
+         return sendReply(clients, id, answer);
       }
 
-      TransactionTraceRef pruned = PruneTrace{true}(trace);
+      PushReplyRef reply = makeReply(id, answer);
 
       ActionViewBuilder<HttpServer> http{getReceiver(), HttpServer::service};
 
       // The action is packed once; the socket, its first argument, is
       // overwritten in place for each client.
       // The reply is an HttpReply or a source of one.
-      auto send = [&](const auto& reply, const std::vector<std::int32_t>& sockets)
+      auto send = [&](const auto& httpReply, const std::vector<std::int32_t>& sockets)
       {
-         auto action = http.sendReply(0, reply);
+         auto action = http.sendReply(0, httpReply);
          auto args   = *psio::as_mutable_view(action).rawData();
          for (auto socket : sockets)
          {
@@ -607,11 +734,11 @@ namespace
 
       if (!jsonClients.empty())
       {
-         // The body is the JSON text of the trace, written into the action:
+         // The body is the JSON text of the reply, written into the action:
          // the text is measured (check) and never has a buffer of its own.
          // A trace may hold a string with no JSON text (an abort message that
          // is not UTF-8): the clients are told so rather than left waiting.
-         auto body = psio::ijson_of(pruned);
+         auto body = psio::ijson_of(reply);
          if (body.check().ok())
          {
             send(BasicHttpReply<decltype(body)>{.contentType = "application/json",
@@ -632,25 +759,137 @@ namespace
 
       if (!binClients.empty())
       {
-         // The body is the packed trace, written into the action from the
-         // views it is made of.
-         auto body = psio::packed(pruned);
-         send(BasicHttpReply<decltype(body)>{.contentType = "application/octet-stream",
-                                             .body        = std::move(body),
-                                             .headers     = allowCors()},
-              binClients);
+         // The body is the packed reply, as bytes: at most
+         // maxFullTraceSize and a little. Packed, the reply nests two
+         // levels deeper than its trace alone (the reply and its optional
+         // member), and the deepest trace there is, with an error at its
+         // deepest call, is within two levels of what a packed value may
+         // nest: such a reply is sent with the marker in place of the
+         // trace, never refused and never a trap.
+         std::vector<char> packedReply;
+         if (psio::encode_pssz_checked(psio::pssz{}, reply, packedReply).ok())
+         {
+            send(HttpReply{.contentType = "application/octet-stream",
+                           .body        = std::move(packedReply),
+                           .headers     = allowCors()},
+                 binClients);
+         }
+         else
+         {
+            check(answer.trace.has_value(), "A reply without a trace can be packed");
+            auto reduced = psio::to_pssz(reducedTrace(*answer.trace, true));
+            answer.trace = psio::pssz_view<TransactionTrace>{reduced};
+            sendReply(ClaimedSockets{{}, binClients}, id, answer);
+         }
       }
    }
 
    // This function should only be called for a transaction id that has clients waiting for it.
-   void sendReply(const psibase::Checksum256&                 id,
-                  psio::pssz_view<psibase::TransactionTrace> trace,
-                  const ClientFilter&                         clientFilter = noFilter)
+   void sendReply(const psibase::Checksum256& id,
+                  const Answer&               answer,
+                  const ClientFilter&         clientFilter = noFilter)
    {
-      sendReply(claimClientReply(id, clientFilter), trace);
+      sendReply(claimClientReply(id, clientFilter), id, answer);
    }
 
-   void sendReplies(const std::vector<psibase::Checksum256>& txids)
+   // The trial failed, or a signature did not check, or the transaction
+   // was refused before either: everyone who waits is told now, whatever
+   // level they asked for. Nothing is queued.
+   //
+   // `head` is the head the TRIAL ran against and no other. A run and its
+   // continuation read one head, so in the trial's own continuation
+   // (`trialRun`) it is the head this run reads. A signature check is
+   // another run and may read a later head: there, the head is the one
+   // that was kept when the trial ended (keepTrial), or it is not said.
+   void sendTrialFailed(const psibase::Checksum256&                 id,
+                        psio::pssz_view<psibase::TransactionTrace> trace,
+                        bool                                        trialRun)
+   {
+      std::optional<PushBlock> head;
+      if (trialRun)
+         head = currentHead();
+      else if (auto row = RTransact{}.open<TraceClientTable>().get(id))
+         head = row->trialHead;
+      sendReply(id, Answer{.level   = PushLevel::speculative,
+                           .outcome = outcomeTrialFailed,
+                           .head    = head,
+                           .trace   = trace});
+   }
+
+   // The trial has passed and the signatures are checked: whoever waits
+   // for `speculative` is told. `trace` is the trial's when this run is
+   // the trial's continuation, and `head` is then the head this run reads
+   // (a run and its continuation read one head). From any other run (a
+   // signature check, which may read a later head; a push) the trace and
+   // the head are what was kept when the trial ended (keepTrial), or are
+   // not said: no trial was made, or it was answered to whoever asked
+   // first.
+   void sendTrialPassed(const psibase::Checksum256&                               id,
+                        std::optional<psio::pssz_view<psibase::TransactionTrace>> trace)
+   {
+      auto row = RTransact{}.open<TraceClientTable>().get(id);  // a lookup: no section
+      if (!row || !anyAtLevel(*row, PushLevel::speculative))
+         return;
+      Answer answer{.level = PushLevel::speculative, .trace = trace};
+      if (trace)
+         answer.head = currentHead();
+      else
+      {
+         if (!row->trial.empty())
+            answer.trace = psio::pssz_view<TransactionTrace>{row->trial};
+         answer.head = row->trialHead;
+      }
+      sendReply(id, answer, atLevel(PushLevel::speculative));
+   }
+
+   // Must be run in a subjective transaction. A trial that passed while
+   // the signatures are still being checked: the head it ran against is
+   // kept, and its trace for whoever waits for `speculative`. This runs in
+   // the trial's continuation, which reads the head the trial read.
+   void keepTrial(const psibase::Checksum256& id, psio::pssz_view<psibase::TransactionTrace> trace)
+   {
+      auto clients = RTransact{}.open<TraceClientTable>();
+      auto row     = clients.get(id);
+      if (!row)
+         return;
+      // The head for everyone (a signature that fails later is told with
+      // it), the trace only for whoever will be sent it.
+      if (!anyAtLevel(*row, PushLevel::speculative))
+         row->trial.clear();
+      else if (isWhole(trace))
+      {
+         auto bytes = psio::bytes(trace);
+         row->trial.assign(bytes.begin(), bytes.end());
+      }
+      else
+         row->trial = psio::to_pssz(reducedTrace(trace));
+      row->trialHead = currentHead();
+      clients.put(*row);
+   }
+
+   // The transaction is applied in a block. Everyone who still waits is
+   // told at the level they asked for and no higher: `final` only when
+   // `isFinal`.
+   void sendApplied(const psibase::Checksum256&                 id,
+                    const std::optional<PushBlock>&             block,
+                    psio::pssz_view<psibase::TransactionTrace> trace,
+                    bool                                        isFinal)
+   {
+      sendReply(id, Answer{.level = PushLevel::block, .block = block, .trace = trace},
+                atLevel(PushLevel::block));
+      if (isFinal)
+      {
+         sendReply(id, Answer{.level = PushLevel::final, .block = block, .trace = trace},
+                   atLevel(PushLevel::final));
+         // Nobody is left waiting for `speculative` by now (it is answered
+         // when the transaction is queued). One that is, is told what it
+         // asked: the trial passed. The trace here is not the trial's.
+         sendReply(id, Answer{.level = PushLevel::speculative}, atLevel(PushLevel::speculative));
+      }
+   }
+
+   void sendReplies(const std::vector<psibase::Checksum256>& txids,
+                    const FinalizedBlocks&                   finalized)
    {
       auto successfulTxs = RTransact::WriteOnly{}.open<TxSuccessTable>();
       auto failedTxs     = RTransact::Subjective{}.open<TxFailedTable>();
@@ -659,15 +898,12 @@ namespace
 
       for (auto id : txids)
       {
-         // What keeps the bytes of traceView alive
-         std::optional<psio::shared_pssz<TxSuccessRecord>>  successStorage;
-         std::optional<psio::shared_pssz<TxFailedRecord>>   failedStorage;
-         std::optional<psio::shared_pssz<TransactionTrace>> expiredStorage;
-         std::optional<psio::pssz_view<TransactionTrace>>   traceView;
+         // What keeps the bytes of the trace alive
+         std::optional<psio::shared_pssz<TxSuccessRecord>> successStorage;
+         std::optional<psio::shared_pssz<TxFailedRecord>>  failedStorage;
 
          if (auto tx = successfulTxs.getView(id))
          {
-            traceView.emplace((*tx)->trace());
             successfulTxs.remove(**tx);
             successStorage = std::move(tx);
             PSIBASE_SUBJECTIVE_TX
@@ -678,6 +914,8 @@ namespace
                failedTxs.erase(id);
             }
             ++stats.succeeded;
+            sendApplied(id, finalized.block((*successStorage)->blockNum()),
+                        (*successStorage)->trace(), true);
          }
          else
          {
@@ -691,19 +929,19 @@ namespace
             }
             if (failedStorage)
             {
-               traceView.emplace((*failedStorage)->trace());
                ++stats.failed;
+               sendReply(id, Answer{.level   = PushLevel::block,
+                                    .outcome = outcomeFailed,
+                                    .trace   = (*failedStorage)->trace()});
+            }
+            else
+            {
+               ++stats.expired;
+               sendReply(id, Answer{.level   = PushLevel::block,
+                                    .outcome = outcomeExpired,
+                                    .error   = expiredWords});
             }
          }
-
-         if (!traceView)
-         {
-            expiredStorage.emplace(TransactionTrace{.error = "Transaction expired"});
-            traceView.emplace(**expiredStorage);
-            ++stats.expired;
-         }
-
-         sendReply(id, *traceView);
       }
 
       stopTracking(txids, stats);
@@ -716,13 +954,14 @@ namespace
    // Send failure traces for expired transactions. This is intended
    // to handle transactions that were not put in the queue. It should
    // be run after sending any successful traces, to avoid false positives.
-   void sendFailureTraces(TxFailedTable& failed, BlockTime finalizedTime)
+   void sendFailureTraces(TxFailedTable& failedTable, BlockTime finalizedTime)
    {
-      auto byExpiration = failed.getIndex<1>();
+      auto byExpiration = failedTable.getIndex<1>();
 
       while (true)
       {
          std::optional<std::vector<char>>                                 trace;
+         std::optional<Checksum256>                                       id;
          std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>> claimed;
          PSIBASE_SUBJECTIVE_TX
          {
@@ -731,8 +970,9 @@ namespace
                auto failedTx = *iter;
                if (failedTx.expiration <= finalizedTime)
                {
-                  failed.remove(failedTx);
+                  failedTable.remove(failedTx);
                   trace   = psio::to_pssz(failedTx.trace);
+                  id      = failedTx.id;
                   claimed = claimClientReply(failedTx.id, noFilter);
                }
             }
@@ -740,7 +980,8 @@ namespace
          if (trace)
          {
             auto traceView = psio::pssz_view<TransactionTrace>{*trace};
-            sendReply(claimed, traceView);
+            sendReply(claimed, *id,
+                      Answer{.level = PushLevel::block, .outcome = outcomeFailed, .trace = traceView});
          }
          else
          {
@@ -758,28 +999,15 @@ namespace
       // Present and empty is not a block number.
       std::optional<std::string> after;
 
-      static constexpr uint8_t final_flag   = 1;
-      static constexpr uint8_t applied_flag = 2;
-
-      [[nodiscard]] uint8_t flag() const
+      // No level named: final
+      [[nodiscard]] std::optional<PushLevel> level() const
       {
-         if (wait_for == "final")
-            return final_flag;
-         else if (wait_for == "applied")
-            return applied_flag;
-         else if (wait_for.empty())
-            return final_flag;
-         else
-            psibase::abortMessage("Invalid wait_for parameter");
-      }
-
-      static bool isApplied(const TraceClientInfo& client)
-      {
-         return client.waitFor == WaitFor::applied_flag;
-      }
-      static bool isFinal(const TraceClientInfo& client)
-      {
-         return client.waitFor == WaitFor::final_flag;
+         if (wait_for.empty() || wait_for == "final")
+            return PushLevel::final;
+         for (auto l : {PushLevel::none, PushLevel::speculative, PushLevel::block})
+            if (wait_for == levelName(l))
+               return l;
+         return {};
       }
    };
    PSIO_REFLECT(WaitFor, wait_for, after)
@@ -808,19 +1036,14 @@ namespace
 
    void reportSpeculativeFailure(psio::pssz_view<TransactionTrace> trace,
                                  const Checksum256&                 id,
-                                 TimePointSec                       expiration,
                                  std::optional<Checksum256>&        errorTxId)
    {
       auto clients = RTransact{}.open<TraceClientTable>();
       RTransact{}.open<TransactionDataTable>().erase(id);
       incFailedCount();
-      if (auto client = clients.get(id))
-      {
-         if (std::ranges::any_of(client->clients, WaitFor::isApplied))
-            errorTxId = id;
-         if (std::ranges::any_of(client->clients, WaitFor::isFinal))
-            putFailed(id, expiration, trace);
-      }
+      // Whoever waits is told at once, at every level (sendTrialFailed)
+      if (clients.get(id))
+         errorTxId = id;
    }
 
    // A transaction pushed with `after=N` is held while the head is below
@@ -982,36 +1205,28 @@ namespace
       }
    }
 
-   // A client that asks to be told when a transaction is applied, and asks
-   // after it was applied (it pushed the same transaction again), is not in
-   // TraceClientTable when onTrx answers. If the block was still being
-   // executed when it asked, it is answered here, when that block is the
-   // head: the reply is read at the block the transaction is in, and names
-   // no block as the one it is in (gofractally/psibase#2368).
-   //
-   // LIMIT. This looks once, at the end of the block the transaction is
-   // in. A second push that arrives after this has run and before the
-   // block is published to readers (the gap wakeHeld describes) reads the
-   // head before, where there is no record yet; it finds the transaction
-   // tracked, waits, and is answered when the block is final, as every
-   // such push was before this, unless a further push of the same
-   // transaction finds the record and answers all who wait. The window is
-   // the publication of one block.
-   void replyAppliedLate(BlockNum head)
+   // Whoever waits for `block` is told here, at the end of the block the
+   // transaction is in, with that block's number and id: the first moment
+   // the id exists. The node holds a reply sent from this callback until
+   // the block is published as its head, so a query sent when the reply
+   // arrives reads the block (PUSH-LEVELS.md, "the hold"); if the block is
+   // never published the node drops the reply and says so itself.
+   void answerBlock(const BlockInfo& head)
    {
-      auto clients = RTransact{}.open<TraceClientTable>();
-      auto success = RTransact::WriteOnly{}.open<TxSuccessTable>();
-      std::vector<Checksum256> late;
-      for (const auto& tx : success.getIndex<1>().subindex<Checksum256>(head))
+      auto                     clients = RTransact{}.open<TraceClientTable>();
+      auto                     success = RTransact::WriteOnly{}.open<TxSuccessTable>();
+      std::vector<Checksum256> waited;
+      for (const auto& tx : success.getIndex<1>().subindex<Checksum256>(head.header.blockNum))
       {
          // a lookup: no section
-         if (auto row = clients.get(tx.id); row && std::ranges::any_of(row->clients, WaitFor::isApplied))
-            late.push_back(tx.id);
+         if (auto row = clients.get(tx.id); row && anyAtLevel(*row, PushLevel::block))
+            waited.push_back(tx.id);
       }
-      for (const auto& id : late)
+      const PushBlock block{head.header.blockNum, hexId(head.blockId)};
+      for (const auto& id : waited)
       {
          if (auto tx = success.getView(id))
-            sendReply(id, (*tx)->trace(), WaitFor::isApplied);
+            sendApplied(id, block, (*tx)->trace(), false);
       }
    }
 
@@ -1024,8 +1239,8 @@ void RTransact::onTrx(const Checksum256& id, psio::pssz_view<TransactionTrace> t
 
    auto clients = open<TraceClientTable>();
 
-   bool waitForApplied = false;
-   bool waitForFinal   = false;
+   // The transaction failed in a block, and is in none
+   bool failedInBlock = false;
    // Lookups (this row, and the size of the transaction below) take no
    // section: this runs on the producer's thread for every transaction and
    // a section would wait for every writer.
@@ -1034,19 +1249,17 @@ void RTransact::onTrx(const Checksum256& id, psio::pssz_view<TransactionTrace> t
    {
       auto          table   = open<BlockSizeTable>();
       auto          sizeRow = table.get({}).value_or(BlockSizeRecord{0});
-      std::uint32_t txSize  = 0;
-      if (auto tx = open<TransactionDataTable>().getView(id))
-      {
-         txSize = tx->size();
-      }
+      // The size of the transaction, near enough for a soft limit: the
+      // arguments of its actions, which the trace has. The stored
+      // transaction is not read for it: that would hold the transaction's
+      // bytes a second time beside the trace, in a callback that must not
+      // run out of memory (and a transaction that came in a block from
+      // another producer is not stored here at all).
+      std::uint32_t txSize = 0;
+      for (const auto& at : trace.actionTraces())
+         txSize += at.action().rawData().size() + 16;
       sizeRow.currentBlockSize += txSize;
       table.put(sizeRow);
-   }
-
-   if (row)
-   {
-      waitForApplied = std::ranges::any_of(row->clients, WaitFor::isApplied);
-      waitForFinal   = std::ranges::any_of(row->clients, WaitFor::isFinal);
    }
 
    if (row)
@@ -1072,16 +1285,22 @@ void RTransact::onTrx(const Checksum256& id, psio::pssz_view<TransactionTrace> t
       }
       else
       {
+         // Kept until the transaction expires, for whoever pushes it
+         // again and waits.
          PSIBASE_SUBJECTIVE_TX
          {
             putFailed(id, row->expiration, trace);
          }
+         failedInBlock = true;
       }
    }
 
-   if (waitForApplied)
+   // A transaction that is applied is answered when its block has ended
+   // (onBlock: answerBlock) or is final. One that failed is answered now,
+   // to everyone, with the block's error: never with the trial's success.
+   if (failedInBlock)
    {
-      sendReply(id, trace, WaitFor::isApplied);
+      sendReply(id, Answer{.level = PushLevel::block, .outcome = outcomeFailed, .trace = trace});
    }
 #ifdef __wasm32__
    printf("memory usage: %lu\n", __builtin_wasm_memory_size(0) * 65536);
@@ -1096,7 +1315,7 @@ void RTransact::onBlock()
 
    checkReverify(stat->head->blockId);
 
-   replyAppliedLate(stat->head->header.blockNum);
+   answerBlock(*stat->head);
    wakeHeld();
 
    if (!isResMonitoring())
@@ -1104,16 +1323,14 @@ void RTransact::onBlock()
       open<BlockSizeTable>().erase({});
    }
 
-   auto finalized = finalizeBlocks(stat->head->header);
+   auto finalized = finalizeBlocks(*stat->head);
    if (!finalized)
       return;
 
-   // Reasons to send a reply:
-   // 1. The transaction was successful and is irreversible
+   // Reasons to send a reply here:
+   // 1. The transaction was successful and is irreversible (`final`)
    // 2. The transaction is expired
-
-   // On failed transactions: We cannot send a response until the transaction
-   // has expired (Implicit consensus that the tx will not be included).
+   // (`block` is answered above, a failure where it happens.)
 
    // In all cases where a reply is sent, we can stop subjectively tracking information about that tx
    //
@@ -1188,7 +1405,7 @@ void RTransact::onBlock()
       ++i;
    }
 
-   sendReplies(needsReply);
+   sendReplies(needsReply, *finalized);
    sendFailureTraces(failedTxTable, finalized->time);
 }
 
@@ -1203,8 +1420,12 @@ void RTransact::onVerify(std::uint64_t                      id,
    auto runVerifyId = open<VerifyIdTable>(KvMode::read).get({}).value_or(VerifyIdRecord{}).verifyId;
    auto errorTxId   = std::optional<Checksum256>{};
    auto broadcastTxId = std::optional<Checksum256>{};
+   auto passedTxId    = std::optional<Checksum256>{};
    PSIBASE_SUBJECTIVE_TX
    {
+      errorTxId.reset();
+      broadcastTxId.reset();
+      passedTxId.reset();
       to<XRun>().finish(id);
       if (auto row = pendingVerifies.get(id))
       {
@@ -1233,6 +1454,7 @@ void RTransact::onVerify(std::uint64_t                      id,
             {
                if (!prevVerified)
                   broadcastTxId = tx->id;
+               passedTxId = tx->id;
                queueTransaction(tx->id, tx->expiration, std::move(tx->verifies), std::nullopt);
                unverifiedTransactions.remove(*tx);
             }
@@ -1250,7 +1472,7 @@ void RTransact::onVerify(std::uint64_t                      id,
             {
                unverifiedTransactions.remove(*tx);
                cancelSpeculative(tx->speculative);
-               reportSpeculativeFailure(trace, tx->id, tx->expiration, errorTxId);
+               reportSpeculativeFailure(trace, tx->id, errorTxId);
             }
             else
             {
@@ -1263,8 +1485,12 @@ void RTransact::onVerify(std::uint64_t                      id,
    }
    if (errorTxId)
    {
-      sendReply(*errorTxId, trace, WaitFor::isApplied);
+      sendTrialFailed(*errorTxId, trace, false);
    }
+   // The trial's trace is the one that was kept (keepTrial), not this
+   // signature check's.
+   if (passedTxId)
+      sendTrialPassed(*passedTxId, std::nullopt);
    if (broadcastTxId)
       forwardStoredTransaction(*broadcastTxId);
 }
@@ -1287,8 +1513,12 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
    auto                       clients     = open<TraceClientTable>();
    std::optional<Checksum256> errorTxId;
    std::optional<Checksum256> broadcastTxId;
+   std::optional<Checksum256> passedTxId;
    PSIBASE_SUBJECTIVE_TX
    {
+      errorTxId.reset();
+      broadcastTxId.reset();
+      passedTxId.reset();
       to<XRun>().finish(id);
       if (auto row = speculative.get(id))
       {
@@ -1311,13 +1541,17 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
                    trx->verifies,
                    [](const auto& v) { return std::holds_alternative<std::uint64_t>(v); });
                if (!ready)
+               {
                   unverified.put(*trx);
+                  keepTrial(trx->id, trace);
+               }
                else if (trx->verifies.empty() ||
                         trx->verifyId == open<ReverifySignaturesTable>()
                                              .get({})
                                              .value_or(ReverifySignaturesRecord{})
                                              .verifyId)
                {
+                  passedTxId = trx->id;
                   queueTransaction(trx->id, trx->expiration, std::move(trx->verifies),
                                    std::nullopt);
                   unverified.remove(*trx);
@@ -1330,6 +1564,7 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
                   auto data = open<TransactionDataTable>().getView(trx->id);
                   check(data.has_value(), "Missing transaction data");
                   scheduleVerify(trx->id, (*data)->trx(), trx->verified, std::nullopt);
+                  keepTrial(trx->id, trace);
                }
             }
             else if (auto trx = pending.get(row->txid))
@@ -1339,6 +1574,7 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
                trx->speculative.reset();
                pending.put(*trx);
                broadcastTxId = trx->id;
+               passedTxId    = trx->id;
             }
             else
             {
@@ -1348,32 +1584,31 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
          }
          else
          {
-            TimePointSec expiration;
             if (auto trx = unverified.get(row->txid))
             {
                unverified.remove(*trx);
                auto pending = open<PendingVerifyTable>();
                cancelVerify(pending, *trx);
-               expiration = trx->expiration;
             }
             else if (auto trx = pending.get(row->txid))
             {
                pending.remove(*trx);
-               expiration = trx->expiration;
             }
             else
             {
                check(false,
                      "Speculative execution should be cancelled when a transaction is dropped");
             }
-            reportSpeculativeFailure(trace, row->txid, expiration, errorTxId);
+            reportSpeculativeFailure(trace, row->txid, errorTxId);
          }
       }
    }
    if (errorTxId)
    {
-      sendReply(*errorTxId, trace, WaitFor::isApplied);
+      sendTrialFailed(*errorTxId, trace, true);
    }
+   if (passedTxId)
+      sendTrialPassed(*passedTxId, trace);
    if (broadcastTxId)
       forwardStoredTransaction(*broadcastTxId);
 }
@@ -1470,35 +1705,49 @@ namespace
                         bool                               speculate,
                         std::optional<TraceClientInfo>     client = std::nullopt)
    {
-      // A client that waits to be told the transaction is applied, when it
-      // already is, in a block that is the head or below it (the record of
-      // it is in the state this run reads): it is told now, from the
-      // record, and the transaction is not looked at again. The reply is
-      // read at the head, which has the transaction, and names no block as
-      // the one it is in (gofractally/psibase#2368). Otherwise the client
+      // A client that waits for `block` when the transaction already is in
+      // one, the head or below it (the record of it is in the state this
+      // run reads, which is published): it is told now, from the record,
+      // and the transaction is not looked at again. Otherwise the client
       // would wait until the block is final, where every waiter is answered.
-      std::optional<psio::shared_pssz<TxSuccessRecord>> applied;
-      if (client && WaitFor::isApplied(*client))
-         applied = WriteOnly{RTransact::service, KvMode::read}.open<TxSuccessTable>().getView(id);
-      if (applied)
+      // (A client that waits for `final` joins the others below.)
+      if (client && waitsFor(*client, PushLevel::block))
       {
-         PSIBASE_SUBJECTIVE_TX
+         auto state   = WriteOnly{RTransact::service, KvMode::read};
+         auto applied = state.open<TxSuccessTable>().getView(id);
+         std::optional<ReversibleBlocksRow> block;
+         if (applied)
          {
-            addClient(id, trx, *client);
+            const BlockNum num = (*applied)->blockNum();
+            block              = state.open<ReversibleBlocksTable>().get(num);
          }
-         sendReply(id, (*applied)->trace(), WaitFor::isApplied);
-         return false;
+         if (block)
+         {
+            PSIBASE_SUBJECTIVE_TX
+            {
+               addClient(id, trx, *client);
+            }
+            sendApplied(id, PushBlock{block->blockNum, hexId(block->id)}, (*applied)->trace(),
+                        false);
+            return false;
+         }
       }
 
       bool result = true;
+      // The transaction is past its trial and its signature checks (it is
+      // queued, now or before): whoever waits for `speculative` is told.
+      bool queued = false;
       PSIBASE_SUBJECTIVE_TX
       {
+         result = true;
+         queued = false;
          if (client)
             addClient(id, trx, *client);
          auto pending = Subjective{}.open<PendingTransactionTable>();
          if (pending.get(id))
          {
             result = false;
+            queued = true;
             continue;
          }
          auto unverified = RTransact{}.open<UnverifiedTransactionTable>();
@@ -1509,6 +1758,7 @@ namespace
          }
          auto speculative = speculate ? std::optional{scheduleSpeculative(id, trx)} : std::nullopt;
          scheduleVerify(id, trx, false, speculative);
+         queued = pending.get(id).has_value();
          Subjective{}.open<TransactionDataTable>().put(TransactionDataView{id, trx});
          auto statsTable = Subjective{}.open<TxStatsTable>();
          auto stats      = statsTable.get({}).value_or(TxStatsRecord{});
@@ -1516,6 +1766,10 @@ namespace
          ++stats.total;
          statsTable.put(stats);
       }
+      // No trace: this run made no trial (the transaction is one that is
+      // not tried, or its trial was answered to whoever pushed it first).
+      if (queued && client && waitsFor(*client, PushLevel::speculative))
+         sendTrialPassed(id, std::nullopt);
       if (result && !speculate && trx.transaction()->claims().size() == 0)
       {
          forwardTransaction(trx);
@@ -2051,18 +2305,14 @@ void RTransact::onRelease(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
          dropHeld(done->id);
          if (trace.error().has_value())
          {
-            if (auto client = open<TraceClientTable>().get(done->id))
-            {
-               if (std::ranges::any_of(client->clients, WaitFor::isApplied))
-                  errorTxId = done->id;
-               if (std::ranges::any_of(client->clients, WaitFor::isFinal))
-                  putFailed(done->id, done->expiration, trace);
-            }
+            if (open<TraceClientTable>().get(done->id))
+               errorTxId = done->id;
          }
       }
    }
+   // Refused by the first check, before any trial: no head to name
    if (errorTxId)
-      sendReply(*errorTxId, trace, WaitFor::isApplied);
+      sendTrialFailed(*errorTxId, trace, false);
 }
 
 std::string RTransact::login(std::string rootHost)
@@ -2428,9 +2678,17 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
              .headers = allowCorsSubdomains(request),
          };
       };
-      auto          query    = request.query<WaitFor>();
-      const uint8_t waitFlag = query.flag();
-      BlockNum      after    = 0;
+      auto       query = request.query<WaitFor>();
+      const auto level = query.level();
+      if (!level)
+         return textReply(HttpStatus::badRequest,
+                          "wait_for is one of none, speculative, block, final");
+      // Nobody waits for a push at `none`, and a transaction is held for a
+      // later block only for a request that waits.
+      if (*level == PushLevel::none && query.after)
+         return textReply(HttpStatus::badRequest,
+                          "after needs a wait_for that waits: speculative, block or final");
+      BlockNum after = 0;
       if (query.after)
       {
          auto end = query.after->data() + query.after->size();
@@ -2465,7 +2723,23 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       }
       auto id          = psibase::sha256(packed.data(), packed.size());
       bool json        = acceptJson(request.headers);
-      auto client      = TraceClientInfo{*socket, json, waitFlag};
+      if (*level == PushLevel::none)
+      {
+         // Accepted, and nothing more is said: not tried yet.
+         bool enforceAuth = validateTransaction(id, trx);
+         pushTransaction(id, trx, enforceAuth);
+         PushReply reply{.level   = std::string{levelName(PushLevel::none)},
+                         .outcome = std::string{outcomeOk},
+                         .id      = hexId(id)};
+         HttpReply result{.contentType = json ? "application/json" : "application/octet-stream",
+                          .headers     = allowCorsSubdomains(request)};
+         if (json)
+            psio::to_ijson(reply, result.body);
+         else
+            result.body = psio::to_pssz(reply);
+         return result;
+      }
+      auto client      = TraceClientInfo{*socket, json, static_cast<std::uint8_t>(*level)};
       // A transaction that asked to be tried at or after a block this node
       // has not reached is held until it has, and nothing here looks at it
       // before that (gofractally/psibase#2368). Where it is not held it is
