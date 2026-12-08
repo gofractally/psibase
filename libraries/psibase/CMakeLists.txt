@@ -233,6 +233,7 @@ function(add suffix)
             native/src/BucketSet.cpp
             native/src/ConfigFile.cpp
             native/src/ForkDb.cpp
+            native/src/stateDelta.cpp
             native/src/log.cpp
             native/src/LogSocket.cpp
             native/src/Mount.cpp
