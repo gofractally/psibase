@@ -15,7 +15,7 @@ import os
 import time
 from predicates import *
 from services import AuthSig, Tokens, Transact, XAdmin, transfer_args
-from psinode import PrivateKey
+from psinode import PrivateKey, push_reply_trace
 from psibase import Transaction, Action
 import websockets
 from test_websocket import websocket_url
@@ -388,13 +388,12 @@ class TestUsage(unittest.TestCase):
                 Action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 100, memo))],
                 claims=[]), [key])
         def push(packed, after=None):
-            query = 'wait_for=applied' + ('&after=%d' % after if after is not None else '')
+            query = 'wait_for=block' + ('&after=%d' % after if after is not None else '')
             with user.post('/push_transaction?' + query, service='transact',
                            headers={'Content-Type': 'application/octet-stream'}, data=packed) as reply:
                 self.assertEqual(reply.status_code, 200, reply.text)
-                trace = reply.json()
-                self.assertIsNone(trace['error'])
-                return int(reply.headers['Psibase-In-Block'])
+                push_reply_trace(reply)
+                return reply.json()['block']['number']
         def head():
             return a.get_block_header()['blockNum']
         def total(name):

@@ -207,7 +207,14 @@ def push_reply_trace(response):
     requests.HTTPError.
     '''
     response.raise_for_status()
-    reply = response.json()
+    return reply_trace(response.json())
+
+def reply_trace(reply):
+    '''
+    push_reply_trace for a caller that read the body itself: reply is the
+    PushReply, or what a node says when it ends the wait (503: an outcome
+    and words), as parsed JSON.
+    '''
     trace = reply.get('trace')
     if reply['outcome'] != 'ok':
         words = reply.get('error') or reply['outcome']

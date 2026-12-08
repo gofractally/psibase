@@ -431,13 +431,14 @@ class Check:
 
     def push(self, node, packed):
         '''(applied, error text)'''
-        with node.post('/push_transaction?wait_for=applied', service='transact',
+        with node.post('/push_transaction?wait_for=block', service='transact',
                        headers={'Content-Type': 'application/octet-stream'}, data=packed) as result:
             if result.status_code != 200:
                 return (False, 'HTTP %d: %s' % (result.status_code, result.text.strip()[:300]))
-            trace = result.json()
-            if trace.get('error') is not None:
-                return (False, trace['error'])
+            try:
+                psinode.push_reply_trace(result)
+            except psinode.TransactionError as e:
+                return (False, e.trace['error'])
             return (True, None)
 
     def make_account(self, node, name, spki, verifier=None):
@@ -445,7 +446,9 @@ class Check:
         spec = {'key': spki, 'seq': 0, 'verifier': verifier}
         actions = [Action(name, 'auth-sig', 'setKeys', {'owner': spec, 'active': spec}),
                    Action(name, 'accounts', 'setAuthServ', {'authService': 'auth-sig'})]
-        # push_transaction?wait_for=applied returns before the next push
+        # On a node that does not hold the reply of the level block until
+        # its block is the head (the C++ node, until it has its half of
+        # gofractally/psibase#2419) the reply comes before the next push
         # sees the new account (doc/rust-node-review-notes.md): try again.
         for attempt in range(20):
             packed = node.pack_signed_transaction(Transaction(self.tapos(node), actions=actions, claims=[]))

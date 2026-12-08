@@ -174,10 +174,10 @@ class TestCallLimits(unittest.TestCase):
 
     @testutil.psinode_test
     def test_refusal_is_answered_at_once(self, cluster):
-        # A client that waits for its transaction to be applied is told as
-        # soon as the trial run has failed, with the cause; it does not
+        # A client that waits for its transaction to be in a block is told
+        # as soon as the trial run has failed, with the cause; it does not
         # wait for the transaction to expire.
-        from psinode import Transaction, Action
+        from psinode import Transaction, Action, TransactionError, push_reply_trace
         (a,) = cluster.complete(*testutil.generate_names(1))
         self.boot(a)
         a.wait(new_block())
@@ -186,11 +186,17 @@ class TestCallLimits(unittest.TestCase):
                               {'n': n, 'print': False, 'abortAtBottom': False, 'width': 0})], claims=[])
             packed = a.pack_signed_transaction(trx, [])
             started = time.time()
-            with a.post('/push_transaction?wait_for=applied', service='transact',
+            with a.post('/push_transaction?wait_for=block', service='transact',
                         headers={'Content-Type': 'application/octet-stream'}, data=packed) as reply:
                 took = time.time() - started
-                reply.raise_for_status()
-                self.assertIn(DEPTH % CEILING, reply.json()['error'])
+                self.assertEqual(reply.status_code, 200, reply.text)
+                body = reply.json()
+                self.assertEqual((body['level'], body['outcome']), ('speculative', 'trial_failed'))
+                self.assertIsNone(body.get('block'))
+                self.assertIn(DEPTH % CEILING, body['error'])
+                with self.assertRaises(TransactionError) as refused:
+                    push_reply_trace(reply)
+                self.assertIn(DEPTH % CEILING, refused.exception.trace['error'])
             self.assertLess(took, 1.0)
         # The trial ran once: its continuation did not fail, and the node
         # did not run it again and again until the transaction expired.

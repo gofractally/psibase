@@ -534,6 +534,26 @@ set_tests_properties(rust-node-wait-ended PROPERTIES
     TIMEOUT 400
 )
 
+# A query sent on receipt of the reply that says a transaction is in a
+# block reads that block: psinode-rs holds what onBlock answers until the
+# block is its head, on the producer and on a node that is sent the block
+# (programs/psinode/tests/test_block_reply.py;
+# packages/system/Transact/PUSH-LEVELS.md, N1). The other outcome of the
+# hold, 503 {"outcome":"lost"} for an answer made in a block that never
+# became the head, cannot be asked of a running node: it is
+# a_reply_from_a_block_that_does_not_become_the_head_is_lost in
+# node/psinode-native/tests/fork_db.rs, part of rust-node-crates.
+add_test(
+    NAME rust-node-block-reply
+    COMMAND ${rust_node_python_test} --test test_block_reply --time-limit 300
+)
+set_tests_properties(rust-node-block-reply PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
 # psinode-rs with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging
