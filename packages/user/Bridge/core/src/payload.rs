@@ -66,8 +66,11 @@ pub fn unpack(bytes: &[u8]) -> Option<BridgePayload> {
 
 /// A NOTICE's body, as relay declares it (`relay_core::Voided`): the
 /// number of the voided message among those from its chain to the chain
-/// that voided it, and that message's body hash.
+/// that voided it, and that message's body hash. CLOSED, as relay's is:
+/// exactly 40 bytes, the number least significant byte first, then the
+/// 32 bytes of the hash, with no size before them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
 pub struct Voided {
     pub seq: u64,
     pub bodyHash: [u8; 32],

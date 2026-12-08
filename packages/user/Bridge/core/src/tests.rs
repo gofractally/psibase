@@ -1525,15 +1525,15 @@ fn the_bodies_bytes() {
     assert_eq!(payload::unpack(&unknown), None);
 
     // A NOTICE's body: the voided record's number, and its body hash:
-    // 40 bytes, after the one that says so. 41 in all.
+    // 40 bytes, and nothing before them.
     let notice = payload::Voided { seq: 42, bodyHash: [0xbb; 32] };
     let bytes = payload::pack_voided(&notice);
     println!("a notice: {}", hex(&bytes));
     assert_eq!(hex(&bytes), NOTICE);
-    assert_eq!(bytes.len(), 41);
+    assert_eq!(bytes.len(), 40);
     assert_eq!(payload::unpack_voided(&bytes), Some(notice));
     // Cut short, or a byte more: not a notice.
-    assert_eq!(payload::unpack_voided(&bytes[..40]), None);
+    assert_eq!(payload::unpack_voided(&bytes[..39]), None);
     let mut longer = bytes.clone();
     longer.push(0);
     assert_eq!(payload::unpack_voided(&longer), None);
@@ -1551,8 +1551,8 @@ const RETURN_BEFORE_SENDER: &str = "0134aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 // members in order; a sender that is there: its offset, then its number.
 const LOCK_WITH_SENDER: &str = "003eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a08601000000000008070605040302013e1817161514131211";
 const RETURN_WITH_SENDER: &str = "0135aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07000000409c0000000000000807060504030201351817161514131211";
-// The fixed size in one byte (40), the number, the 32 bytes of the hash.
-const NOTICE: &str = "282a00000000000000bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+// The number, the 32 bytes of the hash.
+const NOTICE: &str = "2a00000000000000bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 // ---- random runs ----
 
