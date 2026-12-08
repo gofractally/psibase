@@ -163,7 +163,11 @@ describe("dialog 3: before an unpin", () => {
         expect(text).toContain("Files that nobody else keeps are removed from the network.");
         // A large folder: "at least".
         expect(text).toContain("Storage released: at least 310 MB");
-        expect(text).toContain("Estimated refund: not available yet");
+        // No tokens come back for storage released: it returns to the
+        // account's reserved disk (gofractally/psibase#2445).
+        expect(text).toContain("The storage released returns to your reserved disk");
+        expect(text).toContain("No tokens are paid for it.");
+        expect(text).not.toContain("refund");
         expect(text).not.toContain("1802000");
     });
     it("says no 'at least' when the estimate is whole, and no refund where nothing is charged", () => {

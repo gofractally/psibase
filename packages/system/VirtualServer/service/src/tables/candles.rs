@@ -110,6 +110,19 @@ pub fn record(sample: &Sample) {
     table.put(&row).unwrap();
 }
 
+/// THE BARS START AGAIN HERE: the open ones are dropped, and the next
+/// block opens new ones. For a change that moves the whole scale of the
+/// price at a stroke (`DiskSurge::restart_index`): the price before
+/// billing is set up is of a budget without bound, and would be the open
+/// and the high of the first bar of every resolution.
+pub fn restart() {
+    let table = crate::db::write::<CurrentCandleTable, _>();
+    if let Some(mut row) = table.get_index_pk().get(&()) {
+        row.candles.clear();
+        table.put(&row).unwrap();
+    }
+}
+
 /// The bar of `interval` that is open.
 pub fn current(interval: u32) -> Option<Candle> {
     crate::db::read::<CurrentCandleTable, _>()

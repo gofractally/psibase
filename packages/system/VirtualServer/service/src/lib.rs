@@ -350,8 +350,10 @@ mod service {
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.reduce_reserve_budget(pricing.max_reserve - max_supply);
         // (The price of disk has just fallen by the ratio of the two
-        // budgets: the index does not average across that.)
+        // budgets: the index does not average across that, and no bar
+        // spans it.)
         DiskSurge::restart_index();
+        crate::tables::candles::restart();
     }
 
     /// Get the account that receives all resource billing fees

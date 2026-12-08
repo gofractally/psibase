@@ -12,14 +12,18 @@ struct ResourceRequirement {
     cpu: u64,
 }
 
-// Resources required for a simple token transfer. Network and CPU were
-// measured by hand. Disk is in BILLED bytes (gofractally/psibase#2437): a
-// transfer that makes one new row (the receiver's balance) stores the
-// least a row is billed, 256. (It was 144, the row's key and value.)
+// Resources required for a simple token transfer, MEASURED on a live
+// chain (psinode-rs, a transfer signed with one secp256k1 key;
+// gofractally/psibase#2445): 228 bytes of network; 1 billable unit of CPU
+// (it runs well under the unit, a millisecond, and a transaction is billed
+// a whole unit at least); and, in BILLED bytes (gofractally/psibase#2437),
+// the one new row it makes, the least a row is billed: 256. (They were
+// 113, 15 and 144: the network figure was of an unsigned transfer, the
+// CPU figure of a smaller unit, the disk figure the row's key and value.)
 const SIMPLE_ACTION_REQ: ResourceRequirement = ResourceRequirement {
     disk: 256,
-    net: 113,
-    cpu: 15,
+    net: 228,
+    cpu: 1,
 };
 
 const LARGE_TX_MULTIPLIER: u8 = 10;
