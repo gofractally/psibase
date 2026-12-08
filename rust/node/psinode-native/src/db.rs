@@ -3226,13 +3226,16 @@ impl Database {
             let changes = &mut imp.pending[place.tree];
             with_placed(place.prefix, key, |key| changes.put(key, value))?;
             let bytes = changes.bytes();
-            if limit.is_some_and(|limit| bytes > limit) {
-                return fail(CHANGE_LIMIT_EXCEEDED);
-            }
+            // Logged before the limit is judged: the change is made by now,
+            // and the log holds every change made. (A session that is
+            // abandoned for the limit cuts its records with its changes.)
             if crate::state_delta::is_covered(db) {
                 if let Some(log) = &mut imp.write_log {
                     log.append(db, key, Some(value));
                 }
+            }
+            if limit.is_some_and(|limit| bytes > limit) {
+                return fail(CHANGE_LIMIT_EXCEEDED);
             }
             // (Folding early only bounds memory. A thread that is not the
             // writer makes no trees and drops its changes with the
