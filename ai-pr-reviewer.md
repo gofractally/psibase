@@ -40,6 +40,10 @@ The seed signal for this label is explicit human callouts in review comments fro
 - `zev-rs` (github.com/bhubbard/zev-rs) is a separate MIT-licensed engine, not the ZEV model. Evaluate it on its own merits like any other candidate.
 - Each input is a single review hunk plus its surrounding code, not a whole diff, sized to the chosen model's context limit.
 
+## Evaluation
+
+There is no held-out test set. The team keeps developing on GitHub, so review feedback on each new PR serves as rolling evaluation of the classifier.
+
 ## Output
 
 A list of findings, one row per finding, ranked by confidence score. Each row is tagged with its category (code style, logic issues, test issues, comment style, or AI common mistakes) shown alongside its confidence score. There is no separate severity measure. Nothing is posted to GitHub automatically.
