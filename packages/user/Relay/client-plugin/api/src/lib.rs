@@ -67,8 +67,10 @@ pub mod state {
 }
 
 /// Kinds of failure of this interface, beside the host's own
-/// (`psibase_client_plugin::kind`): the text of a failure begins with
-/// the kind and a colon.
+/// (`psibase_client_plugin::kind`). THE TEXT OF A FAILURE BEGINS WITH THE
+/// KIND AND A COLON (`no-provider: …`), and that is what a caller
+/// matches: the plugin library knows only its own kinds, so
+/// `Error::kind()` answers `plugin` for these.
 pub mod failure {
     /// A host of the other chain's provider is not on the user's list of
     /// outside hosts for (the app whose page asks, relay, the host). The
@@ -76,8 +78,9 @@ pub mod failure {
     pub use psibase_client_plugin::kind::NOT_ALLOWED;
     /// No provider of the other chain is entered ([`super::Api::set_provider`]).
     pub const NO_PROVIDER: &str = "no-provider";
-    /// The calling app's service has declared no channel for that chain
-    /// (`relay.listen`): nothing from it counts for the service yet.
+    /// Nothing says which channel: none was named, the service has
+    /// declared none for that chain (`relay.listen`), and this chain has
+    /// endorsed none; or the one named is not a channel of that chain.
     pub const NO_CHANNEL: &str = "no-channel";
     /// The message cannot be proven yet: `waiting`, or not sent.
     pub const NOT_READY: &str = "not-ready";
@@ -151,7 +154,16 @@ interface! {
         /// submit. The message
         /// must be for the calling app's service. Nothing is submitted
         /// here. Failures: [`failure`]'s and the host's.
-        fn prove_into(tx: u64, from_chain: String, seq: u64) -> Proven;
+        ///
+        /// `channel` (hex): the channel to prove it for. None: the one
+        /// the calling app's service listens on (`relay.listen`); else
+        /// the one this chain endorsed for `from_chain`; else it fails
+        /// with `no-channel`, saying which is missing. A PROOF NEEDS NO
+        /// DECLARATION: a service may declare its channel in the very
+        /// action that accepts, so a first receive from a chain is the
+        /// caller's one transaction. The chain refuses an accept on any
+        /// channel but the service's declared one.
+        fn prove_into(tx: u64, from_chain: String, seq: u64, channel: Option<String>) -> Proven;
         /// VOIDS message `seq` from `from_chain`, which expired
         /// unaccepted on the chain the caller is on: relay's own action,
         /// in relay's own transaction, with its proof. Anyone may ask,

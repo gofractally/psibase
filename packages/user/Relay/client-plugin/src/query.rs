@@ -42,6 +42,33 @@ pub async fn listening(service: &str, chain: &str) -> Result<Option<(String, u32
     Ok(Some((channel, changes as u32)))
 }
 
+/// THE CHANNEL A PROOF IS MADE FOR, with the changes of producers this
+/// chain has followed on it: the one `given` (which must be a channel of
+/// `chain` here); else the one `service` listens on; else the one this
+/// chain endorsed for `chain`. `Err` says which of those is missing.
+pub async fn channel_for(service: &str, chain: &str, given: Option<&str>) -> std::result::Result<(String, u32), String> {
+    let asked = data(format!(r#"query {{ listening(service: "{service}", chain: "{chain}") endorsed(chain: "{chain}") chains {{ channel chain changes }} }}"#)).await.map_err(|why| why.to_string())?;
+    let changes_of = |channel: &str| {
+        asked["chains"].as_array().and_then(|rows| {
+            rows.iter()
+                .find(|row| row["channel"].as_str().map(str::to_lowercase).as_deref() == Some(channel) && row["chain"].as_str().map(str::to_lowercase).as_deref() == Some(chain))
+                .and_then(|row| row["changes"].as_u64())
+        })
+    };
+    let lower = |value: &Value| value.as_str().map(str::to_lowercase);
+    let channel = match given {
+        Some(given) => given.trim().to_lowercase(),
+        None => match lower(&asked["listening"]).or_else(|| lower(&asked["endorsed"])) {
+            Some(channel) => channel,
+            None => return Err(format!("{service} has declared no channel for chain {chain}, this chain has endorsed none, and none was named: nothing says which channel to prove it for")),
+        },
+    };
+    match changes_of(&channel) {
+        Some(changes) => Ok((channel, changes as u32)),
+        None => Err(format!("{channel} is not a channel of chain {chain} on this chain")),
+    }
+}
+
 /// (processed, voided): what this chain holds of message `seq` under a
 /// channel. `expires`: the message's expiry, where its record is known:
 /// the record is then read directly, instead of looked for.

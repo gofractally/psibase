@@ -19,6 +19,10 @@ interface! {
         /// has (relay has only its hash). Answers what the relay plugin
         /// said of the message: `ready` when it was received.
         fn receive(from_chain: String, seq: u64, body: Vec<u8>) -> String;
+        /// Enters, at the relay app's plugin, the provider of `chain`
+        /// that this app's pages use (the relay plugin keeps a provider
+        /// for the app whose page asks, so it is asked from here).
+        fn set_provider(chain: String, root: String);
         fn login(user: String, service: String, chain: String);
     }
 }
@@ -28,7 +32,7 @@ struct Echo;
 impl ApiHandler for Echo {
     async fn receive(&self, from_chain: String, seq: u64, body: Vec<u8>) -> Result<String> {
         let tx = host::open_transaction().await?;
-        let proven = carrier::api::Proxy(Remote::new(carrier::SERVICE)).prove_into(tx.handle(), from_chain, seq).await?;
+        let proven = carrier::api::Proxy(Remote::new(carrier::SERVICE)).prove_into(tx.handle(), from_chain, seq, None).await?;
         if proven.state != carrier::state::READY {
             tx.drop().await?;
             return Ok(proven.state);
@@ -41,6 +45,10 @@ impl ApiHandler for Echo {
         tx.add("receive", psio::to_pssz(&(channel, checkpoint, events, record, body))).await?;
         tx.submit().await?;
         Ok(proven.state)
+    }
+
+    async fn set_provider(&self, chain: String, root: String) -> Result<()> {
+        carrier::api::Proxy(Remote::new(carrier::SERVICE)).set_provider(chain, root).await
     }
 
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {

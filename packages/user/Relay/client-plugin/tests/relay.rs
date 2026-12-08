@@ -59,6 +59,9 @@ struct Host {
     /// (service, chain) -> (channel, changes followed): what services
     /// have declared here.
     listens: BTreeMap<(String, String), (String, u32)>,
+    /// Channels of the other chain here that no service has declared:
+    /// (channel, changes followed, endorsed).
+    channels: Vec<(String, u32, bool)>,
     /// (channel, seq) -> voided: what is processed here.
     processed: BTreeMap<(String, u64), bool>,
     checkpoints: Vec<(String, u32)>,
@@ -72,7 +75,7 @@ struct Host {
     tables: Store,
     /// Every query the plugin made of its own service.
     queries: Vec<String>,
-    /// Every outside request made: (host, method, path decoded).
+    /// Every outside request made: (host, method, the query posted).
     asked: Vec<(String, String, String)>,
     /// Evidence the plugin attached to a transaction another plugin
     /// opened: (the transaction's handle, the pieces).
@@ -91,22 +94,6 @@ fn message(seq: u64, to: &str, body: &[u8]) -> Record {
     Record { fromChain: id(0xbb), toChain: id(0xaa), seq, fromService: "rly-echo".parse().unwrap(), toService: to.parse().unwrap(), expires: NOW + DAY, bodyHash: psibase::sha256(body) }
 }
 
-fn decoded(path: &str) -> String {
-    let mut out = Vec::new();
-    let bytes = path.as_bytes();
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%' {
-            out.push(u8::from_str_radix(&path[at + 1..at + 3], 16).unwrap());
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
-    }
-    String::from_utf8(out).unwrap()
-}
-
 fn quoted(text: &str, name: &str) -> String {
     text.split_once(name).unwrap().1.split('"').next().unwrap().to_string()
 }
@@ -123,6 +110,7 @@ impl Host {
         broker::reset();
         let mut host = Host {
             listens: BTreeMap::from([(("bridge".to_string(), there()), (channel(), 3))]),
+            channels: Vec::new(),
             processed: BTreeMap::new(),
             checkpoints: Vec::new(),
             sent: Vec::new(),
@@ -168,8 +156,15 @@ impl Host {
             });
         }
         if query.contains("chains {") {
-            let rows: Vec<String> = self.listens.values().map(|(channel, changes)| format!(r#"{{"channel":"{channel}","changes":{changes}}}"#)).collect();
+            let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","changes":{changes}}}"#)).collect();
+            rows.extend(self.channels.iter().map(|(channel, changes, _)| format!(r#"{{"channel":"{channel}","chain":"{}","changes":{changes}}}"#, there())));
             fields.push(format!(r#""chains":[{}]"#, rows.join(",")));
+        }
+        if query.contains("endorsed(chain: \"") {
+            fields.push(match self.channels.iter().find(|(_, _, endorsed)| *endorsed) {
+                Some((channel, _, _)) if quoted(query, "endorsed(chain: \"") == there() => format!(r#""endorsed":"{channel}""#),
+                _ => r#""endorsed":null"#.to_string(),
+            });
         }
         if query.contains("processed(channel: \"") {
             let key = (quoted(query, "processed(channel: \""), quoted(query, "seq: \"").parse::<u64>().unwrap());
@@ -269,9 +264,10 @@ impl Host {
                     }
                     (HOST, "outside") => {
                         let a: args::outside = psio::from_pssz(&envelope.body).unwrap();
-                        let path = decoded(&a.request.path);
+                        // A POST of GraphQL text to /graphql.
+                        assert_eq!((a.request.path.as_str(), a.request.content_type.as_str()), ("/graphql", "application/graphql"));
+                        let path = String::from_utf8(a.request.body.clone()).unwrap();
                         self.asked.push((a.host.clone(), a.request.method.clone(), path.clone()));
-                        assert!(a.request.body.is_empty() && a.request.content_type.is_empty());
                         // The list is for (the app whose page asked, the
                         // plugin's app, the host), matched exactly. (The
                         // host knows which page's call is open; the
@@ -280,7 +276,7 @@ impl Host {
                         if !self.allowed.contains(&(page.clone(), "relay".to_string(), a.host.clone())) {
                             failed(format!("not-allowed: {page}, through relay, may not contact {}", a.host))
                         } else {
-                            let query = path.strip_prefix("/graphql?query=query { ").and_then(|rest| rest.strip_suffix(" }")).expect("a query in the address").to_string();
+                            let query = path.strip_prefix("query { ").and_then(|rest| rest.strip_suffix(" }")).expect("a query").to_string();
                             let body = self.answer_outside(&a.host, &query).into_bytes();
                             (OK, psio::to_pssz(&OutsideResponse { status: 200, content_type: "application/json".into(), body }))
                         }
@@ -334,7 +330,10 @@ impl Host {
     /// The caller's transaction, by its handle.
     const TX: u64 = 77;
     fn prove_into(&mut self, app: &str, from: &str, seq: u64) -> Result<Proven, String> {
-        self.call(app, "prove_into", psio::to_pssz(&(Self::TX, from.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+        self.prove_on(app, from, seq, None)
+    }
+    fn prove_on(&mut self, app: &str, from: &str, seq: u64, channel: Option<&str>) -> Result<Proven, String> {
+        self.call(app, "prove_into", psio::to_pssz(&(Self::TX, from.to_string(), seq, channel.map(str::to_string)))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
     fn void(&mut self, app: &str, from: &str, seq: u64) -> Result<(), String> {
         self.call(app, "void", psio::to_pssz(&(from.to_string(), seq))).map(|_| ())
@@ -385,7 +384,7 @@ fn on_the_receiving_chain_without_a_provider() {
 /// sent; waiting, with the block from which it can be proven; ready;
 /// and, BY THIS CHAIN'S CLOCK, expired (it can be voided) and lost (the
 /// time to void has passed). The sender, the payload and the expiry are
-/// the provider's word. Only the provider's two hosts are asked, by GET.
+/// the provider's word. Only the provider's two hosts are asked.
 #[test]
 fn on_the_receiving_chain_with_a_provider() {
     let mut host = Host::start("alice").with_provider();
@@ -419,8 +418,8 @@ fn on_the_receiving_chain_with_a_provider() {
 
     for (at, method, path) in &host.asked {
         assert!(at == RELAY_HOST || at == MERKLE_HOST, "{at}");
-        assert_eq!(method, "GET");
-        assert!(path.starts_with("/graphql?query=query { "), "{path}");
+        assert_eq!(method, "POST");
+        assert!(path.starts_with("query { "), "{path}");
     }
     assert!(host.asked.iter().any(|(at, _, _)| at == RELAY_HOST) && host.asked.iter().any(|(at, _, _)| at == MERKLE_HOST));
     assert_eq!(host.unplayed, Vec::<String>::new());
@@ -609,7 +608,7 @@ fn prove_into_says_why_it_cannot() {
     let why = host.prove_into("bridge", &there(), 0).unwrap_err();
     assert!(why.starts_with("no-provider: ") && why.contains(&there()), "{why}");
     let why = host.prove_into("wallet", &there(), 0).unwrap_err();
-    assert!(why.starts_with("no-channel: wallet has declared no channel for chain"), "{why}");
+    assert!(why.starts_with("no-channel: wallet has declared no channel for chain") && why.contains("this chain has endorsed none, and none was named"), "{why}");
     assert_eq!((host.asked.len(), host.attached.len()), (0, 0));
 
     let mut host = host.with_provider();
@@ -661,4 +660,44 @@ fn a_provider_that_lies_gets_nothing_handed_on() {
     assert_eq!(host.attached.len(), 0, "nothing was attached for any of it");
     host.other.claims_about = id(0xbb);
     assert!(host.prove_into("bridge", &there(), 0).is_ok());
+}
+
+/// A PROOF NEEDS NO DECLARATION. A first receive from a chain, for a
+/// service that has declared no channel for it yet: the proof is made
+/// for the channel the caller names, or else the one this chain
+/// endorsed, and attached; the service declares its channel in the very
+/// action that accepts. So a first receive is the caller's one
+/// transaction after the user's provider is entered, not one more to
+/// declare first. A channel that is not one of that chain is refused.
+#[test]
+fn a_first_receive_needs_no_declaration() {
+    let mut host = Host::start("alice").with_provider();
+    host.listens.clear();
+    host.channels.push((chain(0x21), 2, false));
+    host.other.messages.insert(0, (message(0, "bridge", b"first"), 128, true));
+    host.other.irreversible = 128;
+
+    // Nothing declared, nothing endorsed, nothing named.
+    let why = host.prove_into("bridge", &there(), 0).unwrap_err();
+    assert!(why.starts_with("no-channel: bridge has declared no channel"), "{why}");
+    assert_eq!(host.attached.len(), 0);
+
+    // NAMED by the caller.
+    let proven = host.prove_on("bridge", &there(), 0, Some(&chain(0x21))).unwrap();
+    assert_eq!((hex(&proven.channel), proven.state.as_str()), (chain(0x21), state::READY));
+    assert_eq!(host.attached.len(), 2, "the checkpoint's and the events' evidence, for that channel");
+    // The checkpoint's proof starts from what this chain has followed on
+    // THAT channel (2 changes).
+    assert!(host.asked.iter().any(|(_, _, query)| query.contains("checkpoint(number: 128, changesKnown: 2)")));
+    // One that is not a channel of that chain here.
+    let why = host.prove_on("bridge", &there(), 0, Some(&chain(0x99))).unwrap_err();
+    assert!(why.starts_with("no-channel: ") && why.contains("is not a channel of chain"), "{why}");
+
+    // ENDORSED by this chain: used when none is named.
+    host.channels[0].2 = true;
+    assert_eq!(hex(&host.prove_into("bridge", &there(), 0).unwrap().channel), chain(0x21));
+    // DECLARED by the service: that one, before the endorsed one.
+    host.listens.insert(("bridge".into(), there()), (channel(), 3));
+    assert_eq!(hex(&host.prove_into("bridge", &there(), 0).unwrap().channel), channel());
+    assert_eq!((host.submitted.len(), host.unplayed.clone()), (0, vec![]));
 }
