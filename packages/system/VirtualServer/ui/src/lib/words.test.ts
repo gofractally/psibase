@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { axis, columnAt, columns, place, ticks } from "./scale";
-import { bytesOf, changeText, dayText, diskText, num, priceText } from "./words";
+import { barText, bytesOf, changeText, diskText, num, priceText } from "./words";
 
 describe("the page's words", () => {
     it("says disk in MB or GB, never bytes", () => {
@@ -36,7 +36,9 @@ describe("the page's words", () => {
         expect(priceText(0.0153)).toBe("0.0153");
         expect(priceText(0.000005)).toBe("0.000005");
         expect(priceText(1076.73)).toBe("1,076.73");
-        expect(dayText(20_791)).toBe("4 Dec");
+        expect(barText(20_791 * 86_400, 86_400)).toBe("4 Dec");
+        expect(barText(20_791 * 86_400, 345_600)).toBe("4 Dec");
+        expect(barText(20_791 * 86_400 + 14 * 3600, 7_200)).toBe("4 Dec 14:00");
     });
 });
 

@@ -1,7 +1,8 @@
 // The resource service's client plugin (../../client-plugin/src/lib.rs and
 // disk.rs), as this page calls it. The page is a VIEW of it: everything
-// shown is one of these answers, and each of the page's two commands is one
-// of these methods. Nothing else is asked of anything.
+// shown is one of these answers or one of its events, and each of the
+// page's commands is one of these methods. Nothing else is asked of
+// anything.
 import type { ClientPluginState } from "@psibase/common-lib";
 
 /** A whole number: as one, or as text where it does not fit a JS number. */
@@ -16,6 +17,9 @@ export type Overview = {
     cpu_usage_pct: string;
     net_text: string;
     net_usage_pct: string;
+    /** The two prices as decimals: per ms, per kB. */
+    cpu: string;
+    net: string;
     capacity: Count;
     in_use: Count;
     reserved: Count;
@@ -42,10 +46,15 @@ export type Overview = {
     block: number;
 };
 
-/** One UTC day of the network's disk. Prices are decimals, per MB. */
-export type Day = {
-    /** Days since 1970. */
-    day: number;
+/**
+ * One bar of the network's resources. Prices are decimals: disk per MB,
+ * CPU per ms, network per kB.
+ */
+export type Bar = {
+    /** The second the bar starts at, since 1970. */
+    time: number;
+    /** False: the bar is still open (the newest one). */
+    complete: boolean;
     spot_open: string;
     spot_high: string;
     spot_low: string;
@@ -54,18 +63,6 @@ export type Day = {
     surge_high: string;
     surge_low: string;
     surge_close: string;
-    in_use: Count;
-    reserved: Count;
-    system: Count;
-    /** Freed disk waiting in the pool every account shares. */
-    pool: Count;
-    capacity: Count;
-    index: string;
-};
-
-/** One UTC day of the prices of CPU time (per ms) and network use (per kB). */
-export type PriceDay = {
-    day: number;
     cpu_open: string;
     cpu_high: string;
     cpu_low: string;
@@ -74,10 +71,16 @@ export type PriceDay = {
     net_high: string;
     net_low: string;
     net_close: string;
+    in_use: Count;
+    reserved: Count;
+    system: Count;
+    pool: Count;
+    capacity: Count;
+    index: string;
 };
 
-/** One day of the account's disk at its close, in bytes. */
-export type OwnDay = { day: number; in_use: Count; reserved: Count };
+/** The account's disk at the end of one bar, in bytes. */
+export type OwnBar = { time: number; in_use: Count; reserved: Count };
 
 /** A setting of the network, in plain words. */
 export type Param = { name: string; value: string };
@@ -106,6 +109,10 @@ export type Holding = {
     surge_pct: string;
     taken_text: string;
     allowance_text: string;
+    /** Whether the network keeps a record of each of the account's transactions. */
+    history_on: boolean;
+    /** What each kept record costs; empty: nothing. */
+    history_price_text: string;
 };
 
 /** What reserving costs and giving back pays, now: estimates. */
@@ -127,17 +134,19 @@ export type Quote = {
     estimate: string;
 };
 
-/** One movement of the account's disk. */
+/** What one transaction did to the account's disk. */
 export type Move = {
     block: number;
     /** Seconds since 1970; 0: not said. */
     time: Count;
-    kind: string;
+    /** Each of reserve, giveBack, useReserved, useMarket, free, pooled, redeemed that applies; empty: none. */
+    kinds: string;
     action: string;
     disk_text: string;
-    /** Empty: no tokens moved. */
+    /** Empty: no tokens moved for disk. */
     tokens_text: string;
     reserved_text: string;
+    in_use_text: string;
     avg_cost_text: string;
     detail: string;
     reserved: Count;
@@ -145,6 +154,22 @@ export type Move = {
 };
 
 export type History = { rows: Move[]; more: boolean; cursor: string };
+
+/** The account's disk and fuel after a transaction of its own, as its billing event says it. */
+export type Live = {
+    row: Move;
+    reserved: Count;
+    in_use: Count;
+    reserved_text: string;
+    in_use_text: string;
+    avg_cost_text: string;
+    cost_in_use_text: string;
+    cost_in_use_per_mb_text: string;
+    give_back_text: string;
+    give_back_per_mb_text: string;
+    /** The fuel that remains, as a decimal. */
+    fuel_text: string;
+};
 
 /** The user's fuel: what every transaction, and a reservation, is paid from. */
 export type Fuel = {
@@ -165,21 +190,25 @@ type None = Record<string, never>;
 
 export type Methods = {
     overview: { args: None; result: Overview };
-    disk_days: { args: { days: number }; result: Day[] };
-    price_days: { args: { days: number }; result: PriceDay[] };
+    bars: { args: { days: number }; result: Bar[] };
     params: { args: None; result: Param[] };
     holding: { args: None; result: Holding };
     quote: { args: { bytes: number }; result: Quote };
     history: { args: { count: number; before: string }; result: History };
-    own_days: { args: { days: number }; result: OwnDay[] };
+    own_bars: { args: { days: number }; result: OwnBar[] };
     fuel: { args: None; result: Fuel };
     reserve: { args: { bytes: number }; result: string };
     give_back: { args: { bytes: number }; result: string };
+    keep_history: { args: { on: boolean }; result: string };
 };
 
 export type Events = {
     /** The account's disk changed by this client's own command. */
     disk_changed: None;
+    /** A transaction the account paid for was applied. */
+    billed: { live: Live };
+    /** The network's figures as of a new block. */
+    network: { overview: Overview };
 };
 
 /**
@@ -200,12 +229,15 @@ export interface ResourcesPlugin {
     onSession(handler: (state: ClientPluginState) => void): () => void;
 }
 
-/** The ranges every chart is drawn over, in days. */
+/**
+ * The ranges every chart is drawn over: the days, and the bars the service
+ * keeps for each (their length in seconds, and in words).
+ */
 export const RANGES = [
-    { days: 7, label: "7 d" },
-    { days: 30, label: "30 d" },
-    { days: 90, label: "90 d" },
-    { days: 365, label: "1 y" },
+    { days: 7, label: "7 d", seconds: 7_200, bar: "2 hours" },
+    { days: 30, label: "30 d", seconds: 28_800, bar: "8 hours" },
+    { days: 90, label: "90 d", seconds: 86_400, bar: "day" },
+    { days: 365, label: "1 y", seconds: 345_600, bar: "4 days" },
 ] as const;
 
 /** The history is read 20 rows at a time. */

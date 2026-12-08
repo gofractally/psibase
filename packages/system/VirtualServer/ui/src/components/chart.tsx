@@ -1,11 +1,11 @@
-// The page's charts, drawn as SVG here: a line, stacked areas, and one
-// candle a day. One measure to a chart. Under the pointer (or the arrow
-// keys) each gives the day's figures; with nothing pointed at, the latest
-// day's. The same figures can be opened as a table.
+// The page's charts, drawn as SVG here: a line, stacked areas, and
+// candles, one column to a bar of the range chosen. One measure to a
+// chart. Under the pointer (or the arrow keys) each gives that bar's
+// figures; with nothing pointed at, the latest bar's. The same figures can
+// be opened as a table.
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useState } from "react";
 
 import { axis, columnAt, columns, place } from "@/lib/scale";
-import { dayText } from "@/lib/words";
 
 const W = 520;
 const H = 190;
@@ -32,11 +32,13 @@ type Props = Shape & {
     /** For the tests and for `aria-label`. */
     id: string;
     title: string;
-    /** Days since 1970, oldest first: one column each. */
-    days: number[];
+    /** When each column starts, in seconds since 1970, oldest first. */
+    times: number[];
+    /** A column's time as the figures and the axis say it. */
+    stamp: (time: number) => string;
     /** A value as the axis and the figures say it. */
     format: (value: number) => string;
-    /** Said in place of the chart when there are no days. */
+    /** Said in place of the chart when there are no columns. */
     empty?: string;
     /** Whether the axis starts at zero (a quantity) or near the least value (a price). */
     fromZero?: boolean;
@@ -72,7 +74,7 @@ const extent = (props: Props): [number, number] => {
     if (props.kind === "line") all.push(...props.series.values);
     if (props.kind === "candle") for (const c of props.candles) all.push(c.high, c.low);
     if (props.kind === "stack") {
-        props.days.forEach((_, i) => all.push(props.series.reduce((sum, s) => sum + s.values[i], 0)));
+        props.times.forEach((_, i) => all.push(props.series.reduce((sum, s) => sum + s.values[i], 0)));
         if (props.ceiling) all.push(...props.ceiling.values);
         all.push(0);
     }
@@ -80,10 +82,10 @@ const extent = (props: Props): [number, number] => {
 };
 
 export const Chart = (props: Props) => {
-    const { id, title, days, format, empty, fromZero = false, least = 0 } = props;
+    const { id, title, times, stamp, format, empty, fromZero = false, least = 0 } = props;
     const [pointed, setPointed] = useState<number | null>(null);
     const [table, setTable] = useState(false);
-    const n = days.length;
+    const n = times.length;
 
     if (n === 0) {
         return (
@@ -113,7 +115,7 @@ export const Chart = (props: Props) => {
         );
     } else if (props.kind === "stack") {
         // Each series sits on the ones before it; a 2px surface line parts them.
-        const base = days.map(() => 0);
+        const base = times.map(() => 0);
         const half = n > 1 ? (xs[1] - xs[0]) / 2 : (W - RIGHT - LEFT) / 2;
         drawn = (
             <>
@@ -146,7 +148,7 @@ export const Chart = (props: Props) => {
                 {props.candles.map((c, i) => {
                     const [top, bottom] = [y(Math.max(c.open, c.close)), y(Math.min(c.open, c.close))];
                     return (
-                        <g key={days[i]}>
+                        <g key={times[i]}>
                             <line className="wick" x1={xs[i]} x2={xs[i]} y1={y(c.high)} y2={y(c.low)} />
                             <rect
                                 className={`body ${c.close >= c.open ? "up" : "down"}`}
@@ -176,7 +178,7 @@ export const Chart = (props: Props) => {
     return (
         <div className="vz-root">
             <p className="text-muted-foreground flex min-h-5 flex-wrap gap-x-3 text-xs tabular-nums" data-testid={`${id}-figures`}>
-                <span className="text-foreground font-medium">{dayText(days[shown])}</span>{" "}
+                <span className="text-foreground font-medium">{stamp(times[shown])}</span>{" "}
                 {figures(props, shown).map(([label, value]) => (
                     <span key={label}>
                         {label} <span className="text-foreground">{value}</span>{" "}
@@ -187,7 +189,7 @@ export const Chart = (props: Props) => {
                 className="vz"
                 viewBox={`0 0 ${W} ${H}`}
                 role="img"
-                aria-label={`${title}. Use the left and right arrow keys to read each day.`}
+                aria-label={`${title}. Use the left and right arrow keys to read each bar.`}
                 tabIndex={0}
                 data-testid={`${id}-chart`}
                 onPointerMove={point}
@@ -206,7 +208,7 @@ export const Chart = (props: Props) => {
                 ))}
                 {marksOfX.map((i, at) => (
                     <text key={i} x={xs[i]} y={H - 6} textAnchor={n === 1 ? "middle" : at === 0 ? "start" : at === marksOfX.length - 1 ? "end" : "middle"}>
-                        {dayText(days[i])}
+                        {stamp(times[i])}
                     </text>
                 ))}
                 {drawn}
@@ -219,7 +221,7 @@ export const Chart = (props: Props) => {
                         <table className="w-full tabular-nums" data-testid={`${id}-table`}>
                             <thead>
                                 <tr className="text-muted-foreground text-left">
-                                    <th className="py-1 pr-3 font-medium">Day</th>
+                                    <th className="py-1 pr-3 font-medium">From</th>
                                     {figures(props, 0).map(([label]) => (
                                         <th key={label} className="py-1 pr-3 text-right font-medium">
                                             {label}
@@ -228,9 +230,9 @@ export const Chart = (props: Props) => {
                                 </tr>
                             </thead>
                             <tbody>
-                                {days.map((day, i) => (
-                                    <tr key={day} className="border-t">
-                                        <td className="py-1 pr-3">{dayText(day)}</td>
+                                {times.map((time, i) => (
+                                    <tr key={time} className="border-t">
+                                        <td className="py-1 pr-3">{stamp(time)}</td>
                                         {figures(props, i).map(([label, value]) => (
                                             <td key={label} className="py-1 pr-3 text-right">
                                                 {value}

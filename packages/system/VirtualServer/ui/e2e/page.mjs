@@ -6,6 +6,9 @@
 //   a visitor is sent to sign in (the network's identity gate) and comes
 //     back to the page as the new account
 //   the tiles with the network's own figures, the parts not built saying so
+//   the network keeps no history unless asked: the page says so and offers
+//     it; the account asks (HISTORY=0: it does not, and the rows asserted
+//     on are those the page saw from the account's billing while open)
 //   reserve N MB (the quote's three parts add up to its total;
 //     afterwards the positions and the history show it, and the fuel paid
 //     what the history says)
@@ -42,6 +45,8 @@ const T = 60000;
 /** The megabytes reserved, and given back at the end. */
 const RESERVE = process.env.RESERVE ?? "2";
 const GIVE_BACK = process.env.GIVE_BACK ?? "1";
+/** Whether the account has the network keep its history. */
+const KEEP = process.env.HISTORY !== "0";
 const TREE = process.env.TREE ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
 
 const p = await person("resources", true);
@@ -51,7 +56,8 @@ const at = (id) => page.locator(`[data-testid="${id}"]`);
 const said = async (id) => ((await at(id).first().innerText({ timeout: T })) ?? "").replace(/\s+/g, " ").trim();
 /** A figure the page wrote ("1,076.7300 PSI") as a number. */
 const num = (text) => parseFloat(text.replace(/,/g, "").replace(/^[^\d.+-]*/, ""));
-const rows = () => page.locator('[data-testid="history-row"]').evaluateAll((list) => list.map((row) => ({ kind: row.dataset.kind, cells: Array.from(row.children, (cell) => cell.textContent.trim()) })));
+/** The history's rows: what each did (`kinds`), and its cells: when, action, disk, tokens, reserved after, in use after, average cost after, detail. */
+const rows = () => page.locator('[data-testid="history-row"]').evaluateAll((list) => list.map((row) => ({ kinds: (row.dataset.kind ?? "").split(" "), cells: Array.from(row.children, (cell) => cell.textContent.trim()) })));
 const waitFor = async (what, test, ms = T) => {
     const end = Date.now() + ms;
     let last;
@@ -106,7 +112,9 @@ await step(p, "the tiles show the network's own figures, the charts the days the
     check((await page.locator('[data-testid="param"]').count()) >= 10, "the parameters are not listed");
     await at("position-reserved").waitFor({ timeout: T });
     check((await said("position-reserved")).includes("0.0 MB"), `a new account holds a reservation: ${await said("position-reserved")}`);
-    check((await said("no-history")).startsWith("Nothing yet."), "a new account has a history");
+    // The network keeps no record of a transaction unless the account asks: said, with the offer.
+    check((await said("history-off")).includes("The network keeps no history of your disk"), `a new account's history: ${await said("history")}`);
+    check((await said("own-now")).includes("In use") && (await said("own-now")).includes("Reserved"), "the account's disk as it is now is not shown");
     await snap(p, "new-account");
     return Object.values(tiles).join(" | ");
 });
@@ -119,6 +127,16 @@ if (process.env.BUILD && process.env.CHAIN) {
         await page.reload();
         const after = await waitFor("more fuel", async () => ((await fuel()) > before ? await fuel() : 0));
         return `${before} → ${after} ${symbol}`;
+    });
+}
+
+if (KEEP) {
+    await step(p, "the account has the network keep its history", async () => {
+        const offer = await said("history-off");
+        await at("keep-history").click();
+        await waitFor("the history kept", async () => !(await at("history-off").count()) || Promise.reject(new Error(await said("history-problem").catch(() => "waiting"))), 90000);
+        check((await said("history")).includes("The network keeps a record of each of your transactions."), `the history's card: ${await said("history")}`);
+        return offer.match(/Each kept record costs [^.]+\.\d+ \S+|Keeping it costs nothing[^.]*/)?.[0] ?? offer;
     });
 }
 
@@ -136,13 +154,14 @@ await step(p, `reserve ${RESERVE} MB: the three parts of the price add up to the
     await waitFor("the reservation in the positions", async () => (await said("position-reserved")).includes(`${Number(RESERVE).toFixed(1)} MB`));
     const first = await waitFor("the reserve in the history", async () => {
         const list = await rows();
-        return list[0]?.kind === "reserve" ? list[0] : null;
+        return list[0]?.kinds.includes("reserve") ? list[0] : null;
     });
     check(first.cells[2] === `+${Number(RESERVE).toFixed(1)} MB`, `the history's disk: ${first.cells[2]}`);
     const paid = -num(first.cells[3]);
     // The estimate's rule: what was charged is the quote unless the curve moved; never off by more than a fiftieth.
     check(paid > 0 && Math.abs(paid - total) <= total / 50, `the history says ${paid} was paid; the quote was ${total}`);
-    check(first.cells[6].startsWith("curve "), `the history's detail: ${first.cells[6]}`);
+    check(first.cells[7].startsWith("from the curve; curve "), `the history's detail: ${first.cells[7]}`);
+    check(first.cells[4] === `${Number(RESERVE).toFixed(1)} MB`, `reserved after: ${first.cells[4]}`);
     // The reservation's value is what giving it back pays: under what it cost, not its bytes at the market's price.
     const value = num(await said("position-value"));
     check(value > 0 && value < paid, `the reservation is valued at ${value}; it cost ${paid}`);
@@ -246,25 +265,29 @@ await step(p, "a file stored from the terminal draws on the reservation, and unp
     return "hello.txt stored, then unpinned";
 });
 
-await step(p, "the history shows the use from the reservation and the free: each with no tokens, the free with its value", async () => {
+await step(p, KEEP ? "the history shows the use from the reservation and the free, neither with tokens" : "back at the page, the account's disk is as the terminal left it, and no history is kept", async () => {
     await page.goto(`${PAGE}/`);
     await at("history").waitFor({ timeout: T });
+    if (!KEEP) {
+        await at("history-off").waitFor({ timeout: T });
+        check((await rows()).length === 0, "rows are listed for an account whose history is not kept, on a page just opened");
+        return `${await said("own-now")}`.slice(0, 160);
+    }
     // (The page reads when it opens and when asked: it is asked until the node has both.)
     const list = await waitFor("a use and a free in the history", async () => {
         const all = await rows();
-        if (all.some((r) => r.kind === "useReserved") && all.some((r) => r.kind === "free")) return all;
+        if (all.some((r) => r.kinds.includes("useReserved")) && all.some((r) => r.kinds.includes("free"))) return all;
         await again();
         return null;
     });
-    const use = list.find((r) => r.kind === "useReserved");
-    const free = list.find((r) => r.kind === "free");
-    check(use.cells[1] === "Use" && use.cells[2].startsWith("-") && use.cells[3] === "—" && use.cells[6] === "from your reservation", `the use: ${use.cells.join(" | ")}`);
-    check(free.cells[1] === "Free" && free.cells[2].startsWith("+") && free.cells[3] === "—", `the free: ${free.cells.join(" | ")}`);
-    check(/^returned to your reserved disk at what it cost you: [\d,.]+ \S+ \/ MB$/.test(free.cells[6]), `the free's value: ${free.cells[6]}`);
-    check(!list.some((r) => r.kind === "useMarket"), "disk was bought from the market while a reservation covered it");
+    const use = list.find((r) => r.kinds.includes("useReserved"));
+    const free = list.find((r) => r.kinds.includes("free"));
+    check(use.cells[1].includes("Use") && use.cells[3] === "—" && use.cells[7].includes("from your reservation"), `the use: ${use.cells.join(" | ")}`);
+    check(free.cells[1].includes("Free") && free.cells[3] === "—" && free.cells[7].includes("returned to your reserved disk at what it cost you"), `the free: ${free.cells.join(" | ")}`);
+    check(!list.some((r) => r.kinds.includes("useMarket")), "disk was bought from the market while a reservation covered it");
     // Every row says when.
     check(list.every((r) => /\d{4}/.test(r.cells[0])), `a row has no time: ${list.map((r) => r.cells[0]).join(", ")}`);
-    return `${use.cells.slice(1, 7).join(" | ")} ;; ${free.cells.slice(1, 7).join(" | ")}`;
+    return `${use.cells.slice(1, 8).join(" | ")} ;; ${free.cells.slice(1, 8).join(" | ")}`;
 });
 
 await step(p, `give back ${GIVE_BACK} MB: what the page quoted is what is paid`, async () => {
@@ -280,7 +303,7 @@ await step(p, `give back ${GIVE_BACK} MB: what the page quoted is what is paid`,
     await waitFor("the give-back applied", async () => (await said("reserve-done").catch(() => "")).startsWith("Given back") || Promise.reject(new Error(await said("reserve-problem").catch(() => "waiting"))), 90000);
     const first = await waitFor("the give-back in the history", async () => {
         const list = await rows();
-        return list[0]?.kind === "giveBack" ? list[0] : null;
+        return list[0]?.kinds.includes("giveBack") ? list[0] : null;
     });
     const paid = num(first.cells[3]);
     check(first.cells[3].startsWith("+") && first.cells[2] === `-${Number(GIVE_BACK).toFixed(1)} MB`, `the history's row: ${first.cells.join(" | ")}`);

@@ -111,6 +111,27 @@ pub struct Charge {
     pub disk_removed: u64,
     /// The billed bytes it wrote to the write-only database. Not charged.
     pub write_only_bytes: u64,
+    /// What it did to the account's disk, in billed bytes: used from the
+    /// reservation (at no cost), used beyond it (bought from the market),
+    /// reserved, given back, freed into the reservation, removed beyond
+    /// the bytes paid for (to the pool), and made reserved from the pool.
+    pub disk_from_reserve: u64,
+    pub disk_from_market: u64,
+    pub disk_bought: u64,
+    pub disk_sold: u64,
+    pub disk_freed: u64,
+    pub disk_pooled: u64,
+    pub disk_redeemed: u64,
+    /// The curve's price of what was bought and used from the market, and
+    /// the surge fee on it.
+    pub disk_curve: u64,
+    pub disk_surge: u64,
+    /// The account's disk after it: reserved bytes, bytes paid for, the
+    /// reservation's cost basis and the cost of the disk in use.
+    pub reserved: u64,
+    pub paid: u64,
+    pub cost_basis: u64,
+    pub cost_in_use: u64,
 }
 table!(Charge, persistent, (u64, u64), |row| (row.account, row.newest_first));
 
@@ -141,24 +162,34 @@ pub fn newest_first(block: u32, n: usize) -> u64 {
     u64::MAX - (((block as u64) << 16) | (n as u64).min(0xffff))
 }
 
-/// The billing event in what a subscriber is sent (a packed body: the
-/// service, the type, the data), if that is what it is: a UI event (the
-/// kind bit 56) of the service's event bit 1, whose data is 97 bytes, the
-/// fields of `Charge` from `account` to `write_only_bytes` in little-endian
-/// (`psibase::services::virtual_server::Billed::pack`; the test below reads
-/// the bytes the service's own test writes).
-pub fn billed(body: &[u8], block: u32, n: usize) -> Option<Charge> {
+/// The data of a UI event of the service's event bit `bit` in what a
+/// subscriber is sent (a packed body: the service, the type, the data), if
+/// that is what the body is: a UI event is the kind bit 56.
+pub fn event_data(body: &[u8], bit: u64) -> Option<&[u8]> {
     let u16_at = |at: usize| Some(u16::from_le_bytes(body.get(at..at + 2)?.try_into().ok()?) as usize);
     let fixed = u16_at(0)?;
     if fixed < 18 {
         return None;
     }
     let ty = u64::from_le_bytes(body.get(10..18)?.try_into().ok()?);
-    if ty != (1 << 56) | 1 {
+    if ty != (1 << 56) | bit {
         return None;
     }
-    let data = body.get(2 + u16_at(18)?..)?;
-    if data.len() != 97 || data[8] > 1 {
+    body.get(2 + u16_at(18)?..)
+}
+
+/// The service's event bits: a transaction's billing, to its payer; the
+/// network's figures, to everybody, once a block.
+pub const BILLED: u64 = 1;
+pub const SUMMARY: u64 = 2;
+
+/// The billing event in what a subscriber is sent, if that is what it is:
+/// 201 bytes, the fields of `Charge` from `account` to `cost_in_use` in
+/// little-endian (`psibase::services::virtual_server::Billed::pack`; the
+/// test below reads the bytes the service's own test writes).
+pub fn billed(body: &[u8], block: u32, n: usize) -> Option<Charge> {
+    let data = event_data(body, BILLED)?;
+    if data.len() != 201 || data[8] > 1 {
         return None;
     }
     let u = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
@@ -178,7 +209,42 @@ pub fn billed(body: &[u8], block: u32, n: usize) -> Option<Charge> {
         disk_added: u(73),
         disk_removed: u(81),
         write_only_bytes: u(89),
+        disk_from_reserve: u(97),
+        disk_from_market: u(105),
+        disk_bought: u(113),
+        disk_sold: u(121),
+        disk_freed: u(129),
+        disk_pooled: u(137),
+        disk_redeemed: u(145),
+        disk_curve: u(153),
+        disk_surge: u(161),
+        reserved: u(169),
+        paid: u(177),
+        cost_basis: u(185),
+        cost_in_use: u(193),
     })
+}
+
+/// The disk's part of a charge, at `time` (the event does not say when).
+pub fn record_of(charge: &Charge, time: u64) -> disk::Record {
+    disk::Record {
+        block: charge.block,
+        time,
+        from_reserve: charge.disk_from_reserve,
+        from_market: charge.disk_from_market,
+        bought: charge.disk_bought,
+        sold: charge.disk_sold,
+        freed: charge.disk_freed,
+        pooled: charge.disk_pooled,
+        redeemed: charge.disk_redeemed,
+        curve: charge.disk_curve as i128,
+        surge: charge.disk_surge as i128,
+        cost: charge.disk_cost as i128,
+        reserved: charge.reserved,
+        paid: charge.paid,
+        cost_basis: charge.cost_basis as i128,
+        cost_in_use: charge.cost_in_use as i128,
+    }
 }
 
 interface! {
@@ -224,11 +290,13 @@ interface! {
         /// answered to anybody, signed in or not. `billing` false: the
         /// network does not bill, and nothing has a price.
         fn overview() -> disk::Overview;
-        /// The network's disk for each of the last `days` UTC days (at
-        /// most 366), oldest first: the spot price and the surge fee as
-        /// the day's open, high, low and close, and the allocation at its
-        /// close. Nobody's own.
-        fn disk_days(days: u32) -> Vec<disk::Day>;
+        /// The bars every chart draws over a range of `days` (7, 30, 90 or
+        /// 365: 84 bars of 2 hours, 90 of 8 hours, 90 of a day, 92 of 4
+        /// days), oldest first, the last one the bar still open: each
+        /// price (disk per MB, CPU per ms, network per kB) at the bar's
+        /// start and end with its highest and lowest, and the disk's
+        /// allocation at its end. One query. Nobody's own.
+        fn bars(days: u32) -> Vec<disk::Bar>;
         /// The network's settings, to read: each with its value in plain
         /// words. Nobody's own.
         fn params() -> Vec<disk::Param>;
@@ -240,17 +308,22 @@ interface! {
         /// giving `bytes` back pays now: for the signed-in account, or for
         /// nobody (the market's price alone). An estimate, and it says so.
         fn quote(bytes: u64) -> disk::Quote;
-        /// The signed-in account's movements of disk, newest first:
-        /// `count` of them (at most 100), older than `before` (a cursor
-        /// an earlier answer gave; empty: the newest).
+        /// What each of the signed-in account's transactions did to its
+        /// disk, newest first: `count` of them (at most 100), older than
+        /// `before` (a cursor an earlier answer gave; empty: the newest).
+        /// The network keeps these only for an account that asked it to
+        /// (`holding().history_on`, `keep_history`): for any other, none.
         fn history(count: u32, before: String) -> disk::History;
-        /// The signed-in account's disk at the close of each of the last
-        /// `days` UTC days, oldest first.
-        fn own_days(days: u32) -> Vec<disk::OwnDay>;
-        /// The prices of CPU time (per ms) and network use (per kB) for
-        /// each of the last `days` UTC days, oldest first: the day's
-        /// open, high, low and close. Nobody's own.
-        fn price_days(days: u32) -> Vec<disk::PriceDay>;
+        /// The signed-in account's disk at the end of each bar of a range
+        /// of `days`, oldest first, from its kept records (the newest
+        /// 1,000): empty for an account that keeps no history.
+        fn own_bars(days: u32) -> Vec<disk::OwnBar>;
+        /// Has the network keep (or stop keeping) a record of what each of
+        /// the signed-in account's transactions cost and did to its disk:
+        /// the service's `set_billing_events`. Each kept record costs
+        /// `holding().history_price_text`. For this app's own view.
+        /// Answers the transaction's id.
+        fn keep_history(on: bool) -> String;
         /// Reserves `bytes` of disk for the signed-in account, at the
         /// price the curve has when the transaction is applied (`quote`
         /// is the estimate), paid from its fuel. Where the fuel does not
@@ -276,6 +349,13 @@ pub mod events {
             /// The signed-in account's disk changed by this client's own
             /// command: read `holding`, `history` and the overview again.
             fn disk_changed();
+            /// A transaction the signed-in account paid for was applied,
+            /// as the service's billing event says it: the account's disk
+            /// and fuel after it, to show with no query.
+            fn billed(live: disk::Live);
+            /// The network's figures as of a new block, as the service
+            /// says them once a block: the overview, to show with no query.
+            fn network(overview: disk::Overview);
         }
     }
 }
@@ -359,6 +439,13 @@ struct Held {
     listening: bool,
     /// The block what is held of the resources is as of.
     stamp: Option<pcp::stamp::Stamp>,
+    /// What the network's figures are said in, and the use of CPU and
+    /// network, as the overview was last read: a block's `Summary` is
+    /// said with them.
+    scale: Option<(disk::Scale, String, String)>,
+    /// The billing token and the fee on giving back, as the holding was
+    /// last read: a billing event is said with them.
+    said_in: Option<(disk::Token, u64)>,
     /// Not 0: what is held was changed by the user's own transaction,
     /// said to be "in block N" (a block still being made): it stands on
     /// that word until this time (ms), unless a read at that block or
@@ -557,7 +644,9 @@ fn charged(charge: &Charge) {
 }
 
 /// One subscription to the service as the user: every billing event it is
-/// sent is written into the statement. Returns when the stream ends.
+/// sent is written into the statement and told to the views, and each
+/// block's figures of the network are told to the views. Returns when the
+/// stream ends.
 async fn listen(user: &str) -> Result<()> {
     // (The query is what a subscription starts with; its answer is the
     // fuel as of the block the events follow.)
@@ -566,10 +655,21 @@ async fn listen(user: &str) -> Result<()> {
         let update = update?;
         let mut n = 0;
         for body in &update.events {
+            if let Some(figures) = event_data(body, SUMMARY).and_then(disk::summary) {
+                if let Some((scale, cpu_usage, net_usage)) = HELD.with(|h| h.borrow().scale.clone()) {
+                    emit().network(disk::overview_from(&figures, &scale, &cpu_usage, &net_usage));
+                }
+                continue;
+            }
             let Some(charge) = billed(body, update.block, n) else { continue };
             n += 1;
             charged(&charge);
             Table::<Charge>::new().put(&charge).await?;
+            if let Some((token, fee_ppm)) = HELD.with(|h| h.borrow().said_in.clone()) {
+                if !charge.reserve {
+                    emit().billed(disk::live_of(&record_of(&charge, pcp::now_ms() / 1000), charge.credit, fee_ppm, &token));
+                }
+            }
         }
     }
     Ok(())
@@ -707,15 +807,18 @@ impl ApiHandler for Vserver {
         if token.is_none() || !enabled {
             return Ok(disk::Overview::default());
         }
-        disk::overview_of(&data(&host::query(disk::OVERVIEW_QUERY).await?)?)
+        start();
+        let (overview, scale) = disk::overview_of(&data(&host::query(disk::OVERVIEW_QUERY).await?)?)?;
+        HELD.with(|h| h.borrow_mut().scale = Some((scale, overview.cpu_usage_pct.clone(), overview.net_usage_pct.clone())));
+        Ok(overview)
     }
 
-    async fn disk_days(&self, days: u32) -> Result<Vec<disk::Day>> {
+    async fn bars(&self, days: u32) -> Result<Vec<disk::Bar>> {
         let (enabled, token) = billing().await?;
         if token.is_none() || !enabled {
             return Ok(Vec::new());
         }
-        disk::days_of(&data(&host::query(disk::days_query(days.clamp(1, 366))).await?)?)
+        disk::bars_of(&data(&host::query(disk::bars_query(days)).await?)?)
     }
 
     async fn params(&self) -> Result<Vec<disk::Param>> {
@@ -724,7 +827,10 @@ impl ApiHandler for Vserver {
 
     async fn holding(&self) -> Result<disk::Holding> {
         let user = own_account().await?;
-        disk::holding_of(&user, &data(&host::query(disk::holding_query(&user)).await?)?)
+        start();
+        let data = data(&host::query(disk::holding_query(&user)).await?)?;
+        HELD.with(|h| h.borrow_mut().said_in = Some((disk::Token::of(&data), disk::number(&data["diskParams"]["giveBackFeePpm"]))));
+        disk::holding_of(&user, &data)
     }
 
     async fn quote(&self, bytes: u64) -> Result<disk::Quote> {
@@ -736,17 +842,28 @@ impl ApiHandler for Vserver {
         disk::history_of(&data(&host::query(disk::history_query(&user, count.clamp(1, pcp::page::MAX_PAGE), &before)).await?)?)
     }
 
-    async fn own_days(&self, days: u32) -> Result<Vec<disk::OwnDay>> {
+    async fn own_bars(&self, days: u32) -> Result<Vec<disk::OwnBar>> {
         let user = own_account().await?;
-        disk::own_days_of(&data(&host::query(disk::own_days_query(&user, days.clamp(1, 366))).await?)?)
-    }
-
-    async fn price_days(&self, days: u32) -> Result<Vec<disk::PriceDay>> {
-        let (enabled, token) = billing().await?;
-        if token.is_none() || !enabled {
+        // The newest kept records, in one query, and the times of the
+        // range's bars.
+        let history = disk::history_of(&data(&host::query(disk::history_query(&user, 1000, "")).await?)?)?;
+        if history.rows.is_empty() {
             return Ok(Vec::new());
         }
-        disk::price_days_of(&data(&host::query(disk::price_days_query(days.clamp(1, 366))).await?)?)
+        let bars = disk::bars_of(&data(&host::query(disk::bars_query(days)).await?)?)?;
+        let times: Vec<u32> = bars.iter().map(|bar| bar.time).collect();
+        Ok(disk::own_bars(&history.rows, &times, disk::range_of(days).0, !history.more))
+    }
+
+    async fn keep_history(&self, on: bool) -> Result<String> {
+        own_view()?;
+        // The service's `set_billing_events(events: u8)`: 1, the record of
+        // each transaction is kept in the history as well; 0, it is not.
+        let mut transaction = host::transaction();
+        transaction.add("set_billing_events", psio::to_pssz(&(on as u8,)));
+        let applied = transaction.submit().await?;
+        emit().disk_changed();
+        Ok(applied.id)
     }
 
     async fn reserve(&self, bytes: u64) -> Result<String> {
@@ -913,50 +1030,49 @@ mod tests {
         assert_eq!(refill(u64::MAX - 1, u64::MAX, 100), 1);
     }
 
+    const BILLED_BYTES: &str = "00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff010000000000000000010000000000005c010000000000002c0100000000000064000000000000009c00000000000000001000000000000000020000000000005c0000000000000007000000000000004000000000000000d20400000000000038000000000000008813000000000000701700000000000070110100000000008038010000000000";
+
+    /// A body as a subscriber is sent it: the service, the type, the data.
+    fn body(ty: u64, data: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&18u16.to_le_bytes());
+        body.extend_from_slice(&0x1234u64.to_le_bytes());
+        body.extend_from_slice(&ty.to_le_bytes());
+        body.extend_from_slice(&18u16.to_le_bytes());
+        body.extend_from_slice(data);
+        body
+    }
+
     // The bytes are those the service's own test packs
     // (rust/psibase/src/services/virtual_server.rs,
     // `a_billing_event_is_these_bytes`), in the body a subscriber is sent.
     #[test]
     fn a_billing_event_is_read_from_what_a_subscriber_is_sent() {
-        let data = "00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff010000000000000000010000000000005c010000000000002c01000000000000";
+        let data = BILLED_BYTES;
         let data: Vec<u8> = (0..data.len() / 2).map(|i| u8::from_str_radix(&data[2 * i..2 * i + 2], 16).unwrap()).collect();
-        let body = |ty: u64, data: &[u8]| {
-            let mut body = Vec::new();
-            body.extend_from_slice(&18u16.to_le_bytes());
-            body.extend_from_slice(&0x1234u64.to_le_bytes());
-            body.extend_from_slice(&ty.to_le_bytes());
-            body.extend_from_slice(&18u16.to_le_bytes());
-            body.extend_from_slice(data);
-            body
-        };
+        assert_eq!(data.len(), 201);
         let ui = (1u64 << 56) | 1;
         let charge = billed(&body(ui, &data), 77, 2).expect("a billing event");
+        assert_eq!((charge.account, charge.newest_first, charge.block, charge.reserve), (0x04dfae831b2ab800, u64::MAX - ((77 << 16) | 2), 77, true));
+        assert_eq!((charge.net_bytes, charge.cpu_ns, charge.disk_bytes), (113, 1_500_000, -92));
+        assert_eq!((charge.net_cost, charge.cpu_cost, charge.disk_cost, charge.cost, charge.credit), (226, 15, -248, -7, 1));
+        assert_eq!((charge.disk_added, charge.disk_removed, charge.write_only_bytes), (256, 348, 300));
+        // The disk's part, which the event carries since reservations: in the order of the service's record.
+        let tail: Vec<u64> = (0..13).map(|i| u64::from_le_bytes(data[97 + 8 * i..105 + 8 * i].try_into().unwrap())).collect();
         assert_eq!(
-            charge,
-            Charge {
-                account: 0x04dfae831b2ab800,
-                newest_first: u64::MAX - ((77 << 16) | 2),
-                block: 77,
-                reserve: true,
-                net_bytes: 113,
-                cpu_ns: 1_500_000,
-                disk_bytes: -92,
-                net_cost: 226,
-                cpu_cost: 15,
-                disk_cost: -248,
-                cost: -7,
-                credit: 1,
-                disk_added: 256,
-                disk_removed: 348,
-                write_only_bytes: 300,
-            }
+            [charge.disk_from_reserve, charge.disk_from_market, charge.disk_bought, charge.disk_sold, charge.disk_freed, charge.disk_pooled, charge.disk_redeemed, charge.disk_curve, charge.disk_surge, charge.reserved, charge.paid, charge.cost_basis, charge.cost_in_use].to_vec(),
+            tail
         );
+        assert_eq!(tail, [100, 156, 4096, 512, 92, 7, 64, 1234, 56, 5000, 6000, 70_000, 80_000]);
+        let record = record_of(&charge, 9);
+        assert_eq!((record.from_reserve, record.reserved, record.paid, record.cost, record.time), (tail[0], tail[9], tail[10], -248, 9));
+        // The event as it was before reservations (97 bytes) is not one: nothing is read as half a record.
+        assert_eq!(billed(&body(ui, &data[..97]), 77, 0), None);
         // A history event with the same bit, another UI event, a body cut
         // short, data of another size: not one.
         assert_eq!(billed(&body((1 << 57) | 1, &data), 77, 0), None);
         assert_eq!(billed(&body((1 << 56) | 2, &data), 77, 0), None);
-        assert_eq!(billed(&body(ui, &data[..96]), 77, 0), None);
-        assert_eq!(billed(&body(ui, &data[..73]), 77, 0), None);
+        assert_eq!(billed(&body(ui, &data[..200]), 77, 0), None);
         let whole = body(ui, &data);
         for cut in 0..whole.len() {
             assert_eq!(billed(&whole[..cut], 77, 0), None);
@@ -964,6 +1080,23 @@ mod tests {
         // Newer sorts first: a later block, and a later event of a block.
         assert!(newest_first(78, 0) < newest_first(77, 5));
         assert!(newest_first(77, 1) < newest_first(77, 0));
+    }
+
+    #[test]
+    fn the_networks_figures_of_a_block_are_read_from_what_a_subscriber_is_sent() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&1235u32.to_le_bytes());
+        data.extend_from_slice(&1_796_385_600u32.to_le_bytes());
+        for figure in [170_000u64, 21_250, 125_000, 9_900_000_000, 1_500_000_000, 950_000_000, 1_100_000_000, 19_000_000_000, 164_500, 82_000, 72] {
+            data.extend_from_slice(&figure.to_le_bytes());
+        }
+        let ui = (1u64 << 56) | SUMMARY;
+        let figures = event_data(&body(ui, &data), SUMMARY).and_then(disk::summary).expect("a summary");
+        assert_eq!((figures.block, figures.spot, figures.surge_ppm, figures.pool, figures.cpu_price, figures.net_price), (1235, 170_000, 125_000, 950_000_000, 82_000, 72));
+        // It is not a billing event, and a billing event is not one.
+        assert_eq!(billed(&body(ui, &data), 77, 0), None);
+        assert_eq!(event_data(&body((1 << 56) | BILLED, &data), SUMMARY), None);
+        assert_eq!(event_data(&body(ui, &data[..95]), SUMMARY).and_then(disk::summary), None);
     }
 
     #[test]

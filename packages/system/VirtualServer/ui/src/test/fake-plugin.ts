@@ -3,11 +3,13 @@
 // account in memory that answer as the plugin does, with the plugin's own
 // words, and a record of every call, so that a test can say what the page
 // asked. The scenarios are the mock-up's: a quiet network, a surge in
-// progress, an account with a reservation, one with none, nobody signed
-// in, and a network that does not bill.
+// progress, an account with a reservation (whose history the network
+// keeps, or does not), one with none, nobody signed in, and a network that
+// does not bill. It also says what the service says while a page is open:
+// a block's figures (`block`), and a transaction's billing (`billed`).
 import type { ClientPluginState } from "@psibase/common-lib";
 
-import type { Day, Events, Fuel, History, Holding, Methods, Move, Overview, OwnDay, Param, PriceDay, Quote, ResourcesPlugin } from "@/lib/plugin";
+import { type Bar, type Events, type Fuel, type History, type Holding, type Live, type Methods, type Move, type Overview, type OwnBar, type Param, type Quote, RANGES, type ResourcesPlugin } from "@/lib/plugin";
 
 export type Call = { method: keyof Methods; args: Record<string, unknown> };
 
@@ -48,8 +50,10 @@ export class FakePlugin implements ResourcesPlugin {
     moves: Move[] = [];
     /** What a method fails with, if it is to fail. */
     failing: Partial<Record<keyof Methods, string>> = {};
-    /** How many days of figures the network has. */
-    daysKept = 400;
+    /** How many bars of figures the network has, at any resolution. */
+    barsKept = 400;
+    /** Whether the network keeps the account's history (its own choice). */
+    historyOn = true;
     private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
     private stateHandlers: ((state: ClientPluginState) => void)[] = [];
 
@@ -62,9 +66,9 @@ export class FakePlugin implements ResourcesPlugin {
         Object.assign(this, { reserved, paid, basis });
         this.moves = [
             this.move("useReserved", 23.4 * MB, 0, TODAY, "from your reservation"),
-            this.move("giveBack", 100 * MB, 753.22, TODAY - 9, "the curve released 1,400.0000 PSI; the network kept 646.7800 PSI", 133.2 * MB),
-            this.move("free", 40 * MB, 0, TODAY - 18, "returned to your reserved disk at what it cost you: 8.5600 PSI / MB", 233.2 * MB),
-            this.move("reserve", 256 * MB, -2191.99, TODAY - 77, "curve 2,191.9900 PSI + surge 0.0000 PSI", 256 * MB),
+            this.move("giveBack", 100 * MB, 753.22, TODAY - 9, "paid into your fuel", 133.2 * MB),
+            this.move("free", 40 * MB, 0, TODAY - 18, "returned to your reserved disk at what it cost you", 233.2 * MB),
+            this.move("reserve", 256 * MB, -2191.99, TODAY - 77, "from the curve; curve 2,191.9900 PSI + surge 0.0000 PSI", 256 * MB),
         ];
         return this;
     }
@@ -88,21 +92,60 @@ export class FakePlugin implements ResourcesPlugin {
     shares() {
         this.pool = 950 * MB;
         this.waiting = 12 * MB;
-        this.moves.unshift(this.move("redeemed", 5 * MB, 0, TODAY - 2, "your share of freed disk became reserved, at what your disk in use cost you: 8.5600 PSI / MB"));
+        this.moves.unshift(this.move("redeemed", 5 * MB, 0, TODAY - 2, "your share of freed disk became reserved, at what your disk in use cost you"));
         return this;
     }
 
-    private move(kind: string, bytes: number, tokens: number, day: number, detail: string, reservedAfter = this.reserved): Move {
+    /** The network keeps no history of this account. */
+    keepsNoHistory() {
+        this.historyOn = false;
+        return this;
+    }
+    /** A new block, as the service says it to everybody: the network's figures with `change` made. */
+    block(change: Partial<Pick<FakePlugin, "spot" | "surgePpm" | "inUse" | "networkReserved" | "pool">>) {
+        Object.assign(this, change);
+        this.emit("network", { overview: { ...this.overview(), block: 1_796_001 } });
+    }
+    /** A transaction of the account's, as the service says it to its payer. */
+    billed(row: Move) {
+        const live: Live = {
+            row,
+            reserved: this.reserved,
+            in_use: this.paid,
+            reserved_text: disk(this.reserved),
+            in_use_text: disk(this.paid),
+            avg_cost_text: this.reserved ? `${psi(this.basis / (this.reserved / MB))} / MB` : "",
+            cost_in_use_text: psi((this.paid / MB) * 8.56),
+            cost_in_use_per_mb_text: this.paid ? `${psi(8.56)} / MB` : "",
+            give_back_text: psi(this.basis * 0.9),
+            give_back_per_mb_text: this.reserved ? `${psi((this.basis * 0.9) / (this.reserved / MB))} / MB` : "",
+            fuel_text: fixed(this.fuel),
+        };
+        this.emit("billed", { live });
+    }
+    /** The account stores `bytes` from its reservation: what the service does and says. */
+    stores(bytes: number) {
+        this.basis -= (bytes / this.reserved) * this.basis;
+        this.reserved -= bytes;
+        this.paid += bytes;
+        this.fuel -= 0.01;
+        const row = this.move("useReserved", bytes, 0, TODAY, "from your reservation");
+        if (this.historyOn) this.moves.unshift(row);
+        this.billed(row);
+    }
+
+    move(kind: string, bytes: number, tokens: number, day: number, detail: string, reservedAfter = this.reserved): Move {
         const grows = kind === "reserve" || kind === "free" || kind === "redeemed";
         const action = { reserve: "Reserve", useReserved: "Use", useMarket: "Use", free: "Free", giveBack: "Give back", pooled: "To the pool", redeemed: "From the pool", returned: "Returned" }[kind]!;
         return {
             block: day * 8640,
             time: day * 86_400 + 43_200,
-            kind,
+            kinds: kind,
             action,
             disk_text: `${grows ? "+" : "-"}${disk(bytes)}`,
             tokens_text: tokens === 0 ? "" : `${tokens > 0 ? "+" : ""}${psi(tokens)}`,
             reserved_text: disk(reservedAfter),
+            in_use_text: disk(this.paid),
             avg_cost_text: reservedAfter > 0 ? `${psi(8.37)} / MB` : "",
             detail,
             reserved: reservedAfter,
@@ -134,7 +177,7 @@ export class FakePlugin implements ResourcesPlugin {
     private overview(): Overview {
         if (!this.billing) {
             return {
-                billing: false, symbol: "", cpu_text: "", cpu_usage_pct: "", net_text: "", net_usage_pct: "", capacity: 0, in_use: 0, reserved: 0, system: 0, left: 0,
+                billing: false, symbol: "", cpu_text: "", cpu_usage_pct: "", net_text: "", net_usage_pct: "", cpu: "", net: "", capacity: 0, in_use: 0, reserved: 0, system: 0, left: 0,
                 capacity_text: "", in_use_text: "", reserved_text: "", system_text: "", pool_text: "", left_text: "", pool: 0, allocated_pct: 0, spot: "", spot_text: "", surge: "", surge_text: "",
                 surge_on: false, surge_pct: "", index: "", index_text: "", index_window: "", block: 0,
             };
@@ -148,6 +191,8 @@ export class FakePlugin implements ResourcesPlugin {
             cpu_usage_pct: "42.0000",
             net_text: "0.90 PSI / kB",
             net_usage_pct: "1.2500",
+            cpu: "8.10",
+            net: "0.90",
             capacity: this.capacity,
             in_use: this.inUse,
             reserved: this.networkReserved,
@@ -174,16 +219,26 @@ export class FakePlugin implements ResourcesPlugin {
         };
     }
 
-    /** The network's days: the price rises 30% over 30 days; a surge on its last days if one is in progress. */
-    private days(days: number): Day[] {
-        const n = Math.min(days, this.daysKept);
+    /**
+     * The network's bars over a range: the price of disk rises 30% over the
+     * last 30 bars, CPU 85%, network falls 6%; a surge on the last three if
+     * one is in progress. The last bar is the one still open.
+     */
+    private bars(days: number): Bar[] {
+        const range = RANGES.find((r) => r.days === days)!;
+        const n = Math.min({ 7: 84, 30: 90, 90: 90, 365: 92 }[days]!, this.barsKept);
+        const end = Math.floor((TODAY * 86_400) / range.seconds) * range.seconds;
         return Array.from({ length: n }, (_, i) => {
             const ago = n - 1 - i;
             const close = this.spot / (1 + (0.3 * Math.min(ago, 30)) / 30);
             const ppm = this.surgePpm || this.pastSurgePpm;
             const peak = ppm > 0 && ago < 3 ? ((this.spot * ppm) / 1_000_000) * (1 + (2 - ago) * 0.25) : 0;
+            const cpu = 8.1 / (1 + (0.85 * Math.min(ago, 30)) / 30);
+            const net = 0.9 * (1 + (0.06 * Math.min(ago, 30)) / 30);
+            const of = (v: number) => v.toFixed(2);
             return {
-                day: TODAY - ago,
+                time: end - ago * range.seconds,
+                complete: ago > 0,
                 spot_open: fixed(close * 0.99),
                 spot_high: fixed(close * 1.02),
                 spot_low: fixed(close * 0.98),
@@ -192,6 +247,14 @@ export class FakePlugin implements ResourcesPlugin {
                 surge_high: fixed(peak),
                 surge_low: "0.0000",
                 surge_close: fixed(ago === 0 ? (this.spot * this.surgePpm) / 1_000_000 : peak * 0.5),
+                cpu_open: of(cpu),
+                cpu_high: of(cpu * 1.1),
+                cpu_low: of(cpu * 0.9),
+                cpu_close: of(cpu),
+                net_open: of(net),
+                net_high: of(net),
+                net_low: of(net),
+                net_close: of(net),
                 in_use: this.inUse - ago * 20 * MB,
                 reserved: this.networkReserved,
                 system: this.system - ago * 2 * MB,
@@ -199,17 +262,6 @@ export class FakePlugin implements ResourcesPlugin {
                 capacity: this.capacity,
                 index: fixed(close * 0.98),
             };
-        });
-    }
-
-    private priceDays(days: number): PriceDay[] {
-        const n = Math.min(days, this.daysKept);
-        return Array.from({ length: n }, (_, i) => {
-            const ago = n - 1 - i;
-            const cpu = 8.1 / (1 + (0.85 * Math.min(ago, 30)) / 30);
-            const net = 0.9 * (1 + (0.06 * Math.min(ago, 30)) / 30);
-            const of = (v: number) => v.toFixed(2);
-            return { day: TODAY - ago, cpu_open: of(cpu), cpu_high: of(cpu * 1.1), cpu_low: of(cpu * 0.9), cpu_close: of(cpu), net_open: of(net), net_high: of(net), net_low: of(net), net_close: of(net) };
         });
     }
 
@@ -234,6 +286,8 @@ export class FakePlugin implements ResourcesPlugin {
             surge_pct: `${this.ownSurgePpm / 10_000}%`,
             taken_text: "1.2 MB",
             allowance_text: "4.2 MB",
+            history_on: this.historyOn,
+            history_price_text: "0.0100 PSI",
         };
     }
 
@@ -265,16 +319,19 @@ export class FakePlugin implements ResourcesPlugin {
         };
     }
 
-    private ownDays(days: number): OwnDay[] {
-        if (this.reserved === 0 && this.paid === 0) return [];
-        const n = Math.min(days, 78);
-        return Array.from({ length: n }, (_, i) => ({ day: TODAY - (n - 1 - i), in_use: Math.round((this.paid * (i + 1)) / n), reserved: this.reserved }));
+    /** The account's disk over the range's bars, where its history is kept. */
+    private ownBars(days: number): OwnBar[] {
+        if (!this.historyOn || (this.reserved === 0 && this.paid === 0)) return [];
+        const bars = this.bars(days).slice(-78);
+        return bars.map((bar, i) => ({ time: bar.time, in_use: Math.round((this.paid * (i + 1)) / bars.length), reserved: this.reserved }));
     }
 
     private history(count: number, before: string): History {
+        // The network keeps records only for an account that asked it to.
+        const kept = this.historyOn ? this.moves : [];
         const from = before ? Number(before) : 0;
-        const rows = this.moves.slice(from, from + count);
-        return { rows, more: from + count < this.moves.length, cursor: String(from + count) };
+        const rows = kept.slice(from, from + count);
+        return { rows, more: from + count < kept.length, cursor: String(from + count) };
     }
 
     private fuelNow(): Fuel {
@@ -293,10 +350,8 @@ export class FakePlugin implements ResourcesPlugin {
             switch (method) {
                 case "overview":
                     return this.overview();
-                case "disk_days":
-                    return this.days((args as Methods["disk_days"]["args"]).days);
-                case "price_days":
-                    return this.priceDays((args as Methods["price_days"]["args"]).days);
+                case "bars":
+                    return this.bars((args as Methods["bars"]["args"]).days);
                 case "params":
                     return [
                         { name: "Replay factor", value: "5" },
@@ -314,9 +369,14 @@ export class FakePlugin implements ResourcesPlugin {
                     const a = args as Methods["history"]["args"];
                     return this.history(a.count, a.before);
                 }
-                case "own_days":
+                case "own_bars":
                     this.own();
-                    return this.ownDays((args as Methods["own_days"]["args"]).days);
+                    return this.ownBars((args as Methods["own_bars"]["args"]).days);
+                case "keep_history":
+                    this.own();
+                    this.historyOn = (args as Methods["keep_history"]["args"]).on;
+                    this.emit("disk_changed", {});
+                    return "5a5a5a5a5a5a5a5a5a5a";
                 case "fuel":
                     this.own();
                     return this.fuelNow();
@@ -328,7 +388,9 @@ export class FakePlugin implements ResourcesPlugin {
                     this.reserved += bytes;
                     this.basis += curve;
                     this.fuel -= Number(quote.total) / 10_000;
-                    this.moves.unshift(this.move("reserve", bytes, -Number(quote.total) / 10_000, TODAY, `curve ${quote.curve_text} + surge ${quote.network_surge_text}`));
+                    const row = this.move("reserve", bytes, -Number(quote.total) / 10_000, TODAY, `from the curve; curve ${quote.curve_text} + surge ${quote.network_surge_text}`);
+                    if (this.historyOn) this.moves.unshift(row);
+                    this.billed(row);
                     this.emit("disk_changed", {});
                     return "a1b2c3d4e5f60718293a";
                 }
@@ -340,7 +402,9 @@ export class FakePlugin implements ResourcesPlugin {
                     this.basis -= (bytes / this.reserved) * this.basis;
                     this.reserved -= bytes;
                     this.fuel += paid;
-                    this.moves.unshift(this.move("giveBack", bytes, paid, TODAY, "the curve released more; the network kept the rest"));
+                    const row = this.move("giveBack", bytes, paid, TODAY, "paid into your fuel");
+                    if (this.historyOn) this.moves.unshift(row);
+                    this.billed(row);
                     this.emit("disk_changed", {});
                     return "0f1e2d3c4b5a69788796";
                 }

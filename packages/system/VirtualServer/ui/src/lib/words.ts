@@ -25,9 +25,16 @@ export const priceText = (value: number): string => {
     return formatThousands(value, places, true);
 };
 
-/** "4 Dec", of days since 1970 (UTC). */
-export const dayText = (day: number): string =>
-    new Date(day * 86_400_000).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+/**
+ * When a bar starts, of seconds since 1970 (UTC): "4 Dec" for a bar of a
+ * day or more, "4 Dec 14:00" for a shorter one.
+ */
+export const barText = (time: number, seconds: number): string => {
+    const at = new Date(time * 1000);
+    const day = at.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+    if (seconds >= 86_400) return day;
+    return `${day} ${at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })}`;
+};
 
 /** "4 Dec 2026, 12:00", of seconds since 1970; "" where the time is not known. */
 export const whenText = (seconds: number | string): string => {
