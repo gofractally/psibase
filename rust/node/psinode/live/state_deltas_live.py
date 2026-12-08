@@ -111,30 +111,26 @@ class Node:
         return ['-a', 'http://psibase.localhost/', '--proxy', 'unix:' + self.socket]
 
 
-def settled(node):
-    """(head, state checksum) of a node, taken while its head did not move."""
-    for _ in range(40):
-        before = node.head()
-        checksum = node.checksum()
-        if node.head() == before:
-            return before, (checksum['serviceRoot'], checksum['nativeRoot'])
-    raise Exception('%s: the head moved under every checksum' % node.name)
-
-
 def same_state(a, b, limit=90):
-    """Whether two nodes have the same state checksum at the same head
-    (looked for until both are at one block: a sole producer makes blocks
-    all the time)."""
+    """Whether two nodes have the same state checksum at the same block.
+    Each checksum says which block's state it is of; they are asked for
+    until both nodes have answered for one block (a sole producer makes
+    blocks all the time, and the nodes need not be at one block at any
+    one moment)."""
     deadline = time.time() + limit
-    seen = None
+    seen = ({}, {})
     while time.time() < deadline:
-        seen = (settled(a), settled(b))
-        if seen[0][0] == seen[1][0]:
-            if seen[0][1] != seen[1][1]:
-                print('      block %d: %s is not %s' % (seen[0][0][0], seen[0][1], seen[1][1]))
-            return seen[0][1] == seen[1][1]
-        time.sleep(0.3)
-    print('      never at one block: %r' % (seen,))
+        for node, answers in zip((a, b), seen):
+            checksum = node.checksum()
+            answers[checksum['blockId']] = checksum
+        both = set(seen[0]) & set(seen[1])
+        if both:
+            block = max(both)
+            if seen[0][block] != seen[1][block]:
+                print('      %r is not %r' % (seen[0][block], seen[1][block]))
+            return seen[0][block] == seen[1][block]
+        time.sleep(0.05)
+    print('      never an answer of both for one block: %r, %r' % (sorted(seen[0]), sorted(seen[1])))
     return False
 
 
@@ -239,16 +235,53 @@ def main():
 
         check(same_state(a, b), 'b, which ran every block, has a\'s state at a\'s head')
 
-        # c: joined by deltas, then a peer of a
+        # A reader of the stream that takes nothing: the node reads a
+        # few deltas ahead for it and no more.
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(a.socket)
+        s.sendall(('GET /native/admin/rs/state-delta-stream HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\n'
+                   'Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n' % HOST).encode())
+        reply = s.recv(4096)
+        text = b'{"after":1}'
+        mask = b'\x01\x02\x03\x04'
+        s.sendall(bytes([0x81, 0x80 | len(text)]) + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(text)))
+        time.sleep(3)
+        streams = unix_get(a.socket, '/native/admin/rs/state-delta-streams')
+        check(reply.startswith(b'HTTP/1.1 101') and streams['threads'] == 1 and 1 <= streams['read'] <= 10 and streams['read'] < head - 2,
+              'a reader of the stream that reads nothing for 3 s: a read %d of %d deltas for it' % (streams['read'], head - 2))
+        s.close()
+        check(wait('the reader\'s thread ends', lambda: unix_get(a.socket, '/native/admin/rs/state-delta-streams')['threads'] == 0, limit=30),
+              'and its thread ends when it leaves')
+
+        # c: joined by deltas, then a peer of a. The command is killed part
+        # way (SIGKILL, three times) and run again.
         c = Node(args, 'c', peers=[a.socket])
+        kills = []
+        for delay in (0.0, 0.02, 0.07):
+            child = subprocess.Popen([sync, '--batch', '2', c.dir, a.socket], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     text=True, env=dict(os.environ, PSINODE_RS_TEST_DELTA_SYNC_PAUSE_MS='50'))
+            line = child.stderr.readline()
+            time.sleep(delay)
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+                kills.append(line.split(':')[0])
+            else:
+                kills.append('(ended before the kill)')
+        check(any(k.startswith('at block') for k in kills), 'psinode-rs-delta-sync killed part way: %s' % ', '.join(kills))
         started = time.time()
         r = subprocess.run([sync, c.dir, a.socket], capture_output=True, text=True, timeout=900)
+        resumed = [line for line in r.stderr.splitlines() if line.startswith('at block')]
+        print('      run again: %s' % (resumed[0] if resumed else 'nothing to apply'))
         check(r.returncode == 0, 'psinode-rs-delta-sync in %.1f s: %s' % (time.time() - started, (r.stdout + r.stderr).strip().replace('\n', ' | ')))
         synced_to = None
         for line in r.stdout.splitlines():
             if line.startswith('Head: block '):
                 synced_to = int(line.split()[2])
         check(synced_to is not None and synced_to >= head - 1, 'the deltas took c to block %s (a was at %d)' % (synced_to, head))
+        d = Node(args, 'd')
+        r = subprocess.run([sync, '--fetch-each', d.dir, a.socket], capture_output=True, text=True, timeout=900)
+        check(r.returncode == 0, 'the same with one request for each delta: %s' % (r.stdout + r.stderr).strip().replace('\n', ' | '))
         c.start()
         nodes.append(c)
         wait('c reaches a', lambda: c.head()[0] >= a.head()[0] - 1)

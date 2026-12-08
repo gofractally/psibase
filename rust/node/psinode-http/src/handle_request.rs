@@ -142,6 +142,10 @@ pub struct HttpConfig {
     pub get_metrics: Option<NativeGet>,
     /// The node's log for `/native/admin/log` (`websocket::LogStream`).
     pub log_stream: Option<std::sync::Arc<crate::websocket::LogStream>>,
+    /// Rust only: more streams of the node's binary, each served like the
+    /// log's to a WebSocket at its target (the whole target, on the admin
+    /// host).
+    pub extra_streams: Vec<(&'static str, std::sync::Arc<crate::websocket::LogStream>)>,
     pub get_keys: Option<NativeGet>,
     pub new_key: Option<NativePost>,
     pub unlock_keyring: Option<NativeCommand>,
@@ -205,6 +209,7 @@ impl HttpConfig {
             get_perf: None,
             get_metrics: None,
             log_stream: None,
+            extra_streams: Vec::new(),
             get_keys: None,
             new_key: None,
             unlock_keyring: None,
@@ -1217,6 +1222,21 @@ impl HttpSocket {
                     }
                     None => send(builder.not_found(&req.target)),
                 }
+            }
+            target
+                if req.is_upgrade()
+                    && config.extra_streams.iter().any(|(at, _)| at.as_bytes() == target) =>
+            {
+                if forbid_cross_origin() {
+                    return Ok(());
+                }
+                let (_, stream) = config
+                    .extra_streams
+                    .iter()
+                    .find(|(at, _)| at.as_bytes() == target)
+                    .expect("checked");
+                let link = crate::websocket::log_link(node, stream);
+                self.send_outcome(Outcome::Upgrade { response: self.accept_response(), link });
             }
             b"/native/admin/keys" => {
                 if req.method == "GET" {
