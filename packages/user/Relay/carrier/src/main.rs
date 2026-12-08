@@ -54,6 +54,11 @@ struct Args {
     /// transaction is not signed, which an account that accepts any sender allows
     #[arg(long)]
     sign: Option<String>,
+    /// The channel (hex) on the receiving chain to prove messages for. Without it: the one
+    /// each message's service has declared there, else the one that chain endorsed for the
+    /// sending chain
+    #[arg(long)]
+    channel: Option<String>,
     /// Void the messages that expired unaccepted on the receiving chain, and carry each
     /// notice home: there the same account (and key) posts on the sending chain
     #[arg(long)]
@@ -289,14 +294,27 @@ impl Carrier<'_> {
             if notices_only && !notice {
                 continue;
             }
-            // THE ONE CHANNEL IT COUNTS ON: the one its service listens on.
+            // THE CHANNEL THE PROOF IS MADE FOR: the one named; else the one
+            // its service has declared; else the one the receiving chain
+            // endorsed. A proof needs no declaration: a receiving service
+            // may declare its channel in the very action that accepts, so
+            // a first message to it is carried like any other. (The
+            // chain refuses an accept on any channel but the declared
+            // one, and a void where none is declared.)
             let service = record.toService;
-            let listening = self.to.query("relay", &format!("listening(service: \"{service}\", chain: \"{}\")", hex(&from_chain))).await?;
-            let Some(channel) = listening["listening"].as_str().and_then(unhex32) else {
-                println!("message {seq} for {service}: {service} has declared no channel for that chain on the receiving chain");
+            let asked = self.to.query("relay", &format!("listening(service: \"{service}\", chain: \"{0}\") endorsed(chain: \"{0}\")", hex(&from_chain))).await?;
+            let named = match &args.channel {
+                Some(named) => Some(unhex32(named).ok_or_else(|| anyhow!("--channel is 64 hex digits"))?),
+                None => None,
+            };
+            let Some(channel) = relay_core::channel_to_prove_for(named, asked["listening"].as_str().and_then(unhex32), asked["endorsed"].as_str().and_then(unhex32)) else {
+                println!("message {seq} for {service}: {service} has declared no channel for that chain on the receiving chain, that chain has endorsed none, and none was named (--channel)");
                 round.more = true;
                 continue;
             };
+            if !of_chain(&channels).iter().any(|row| row["channel"] == hex(&channel)) {
+                bail!("{} is not a channel of the sending chain on the receiving chain", hex(&channel));
+            }
             let held = self.to.query("relay", &format!("processed(channel: \"{}\", seq: \"{seq}\", expires: \"{}\") {{ processed voided }}", hex(&channel), record.expires)).await?;
             if held["processed"]["processed"] == true || held["processed"]["voided"] == true {
                 round.finished.push(seq);

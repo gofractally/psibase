@@ -95,6 +95,14 @@ pub mod service {
     /// any other, marked.
     #[action]
     fn receive(channel: Checksum256, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record, body: Vec<u8>) -> bool {
+        // A FIRST MESSAGE FROM A CHAIN: this service declares its channel
+        // here, in the action that accepts, if it has declared none: the
+        // one this chain endorsed for that chain, and no other. So nobody
+        // has to send a transaction first to declare it.
+        let relay = relay::Wrapper::call();
+        if relay.listening(get_service(), record.fromChain).is_none() && relay.endorsed(record.fromChain) == Some(channel) {
+            relay.listen(record.fromChain, channel);
+        }
         let Some(record) = relay::Wrapper::call().accept(channel, checkpoint, events, record) else {
             return false;
         };

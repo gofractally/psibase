@@ -942,6 +942,38 @@ fn a_record_under_one_channel_touches_no_other(_chain: psibase::Chain) -> Result
     Ok(())
 }
 
+/// A FIRST MESSAGE NEEDS NO TRANSACTION TO DECLARE A CHANNEL. A proof is
+/// made for a channel whether or not the service has declared it; the
+/// service declares in the very action that accepts (rly-echo: the
+/// channel this chain endorsed, if it has declared none). So the first
+/// message from a chain is received by one transaction. On a channel
+/// that is not the endorsed one, with nothing declared, it is refused.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn a_first_message_is_received_with_no_declaration_before_it(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    let channel = register(&b, &a, ALICE)?;
+    let listening = || relay::Wrapper::push_from(&b.chain, ALICE).listening(ECHO, a.id).get().unwrap();
+    let seq = sent_and_provable(&a, &b, b"the first from that chain");
+    assert_eq!(listening(), None);
+
+    // Proven for the channel, with nothing declared: what a carrier
+    // fetches does not depend on a declaration.
+    let first = got(&a, &b, channel, seq);
+    // Not endorsed, not declared: the service declares nothing, and relay
+    // refuses the accept.
+    refused(b.post(&first.proofs, vec![receiving(&a, channel, &first)]), "has declared no channel for that chain");
+    assert_eq!(listening(), None);
+
+    // The chain's producers endorse the channel. The same proof, the same
+    // one action: the service declares and accepts in it.
+    b.as_producers(vec![relay::Wrapper::pack_from(services::producers::PRODUCER_ACCOUNT_STRONG).endorse(channel)]).ok()?;
+    b.post(&first.proofs, vec![receiving(&a, channel, &first)]).ok()?;
+    assert_eq!(listening(), Some(channel));
+    assert_eq!(held(&b, channel, seq), (true, false));
+    assert_eq!(received(&b).len(), 1);
+    Ok(())
+}
+
 /// A CHECKPOINT WITH NO MESSAGE: how a channel is brought current with
 /// its chain's changes of producers when nothing is being accepted. The
 /// claim is an argument and its digest a claim of the transaction, as

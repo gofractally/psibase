@@ -162,6 +162,17 @@ pub fn message_leaf(toChain: &ChainId, seq: u64, message: &[u8]) -> Checksum256 
     leaf_hash(&Leaf { emitter: RELAY, key: message_key(toChain, seq), value: message.to_vec() })
 }
 
+/// WHICH CHANNEL A PROOF IS MADE FOR, by whoever fetches one (a carrier,
+/// the relay app's plugin): the one named; else the one the message's
+/// service has declared (`relay.listen`); else the one this chain
+/// endorsed for the sending chain. Nothing: none of the three. A PROOF
+/// NEEDS NO DECLARATION: a service may declare its channel in the very
+/// action that accepts, and the chain refuses an accept on any channel
+/// but the declared one.
+pub fn channel_to_prove_for(named: Option<ChannelId>, declared: Option<ChannelId>, endorsed: Option<ChannelId>) -> Option<ChannelId> {
+    named.or(declared).or(endorsed)
+}
+
 /// The channel a registration makes.
 pub fn channel_id(chain: &ChainId, consensusState: &Checksum256) -> ChannelId {
     psibase::sha256(&psio::to_pssz(&(*chain, *consensusState)))

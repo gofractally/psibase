@@ -737,3 +737,15 @@ fn a_claim_is_the_digest_of_its_variant() {
     let read: ClaimProof = psio::from_pssz(&packed).unwrap();
     assert_eq!((read.claim.digest(), read.proof), (claims[1].digest(), proof));
 }
+
+/// WHICH CHANNEL A PROOF IS MADE FOR: the one named, before the one the
+/// service declared, before the one the chain endorsed; none of them:
+/// nothing.
+#[test]
+fn a_proof_is_made_for_the_named_then_the_declared_then_the_endorsed_channel() {
+    let (named, declared, endorsed) = (hash(1), hash(2), hash(3));
+    assert_eq!(channel_to_prove_for(Some(named), Some(declared), Some(endorsed)), Some(named));
+    assert_eq!(channel_to_prove_for(None, Some(declared), Some(endorsed)), Some(declared));
+    assert_eq!(channel_to_prove_for(None, None, Some(endorsed)), Some(endorsed));
+    assert_eq!(channel_to_prove_for(None, None, None), None);
+}

@@ -67,6 +67,7 @@ $BUILD/carrier-target/aarch64-apple-darwin/release/carry \
 | `--as <account>` | The account that posts and pays on the receiving chain (and, with `--void`, on the sending chain for the notices) |
 | `--sign <key>` | A private key the account signs with. Without it nothing is signed, which an account that accepts any sender allows |
 | `--register <name>` | Registers the sending chain first if the receiving chain has no channel for it. This is a decision to trust that chain's producers |
+| `--channel <hex>` | The channel on the receiving chain to prove messages for. Without it: the one each message's service has declared, else the one that chain endorsed |
 | `--void` | Voids each message that has expired unaccepted by the receiving chain's clock, and carries the notice home |
 | `--from-seq <n>` | The first message number to look at; 0 unless given |
 | `--once` | Does what can be done now and stops. A message can be proven only from its checkpoint (the next block whose number is a multiple of the range length, 8 here): before that block the carrier says so and leaves it |

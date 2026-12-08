@@ -319,7 +319,7 @@ A sending service's own query answers `relayBody(toChain, seq)`: see
 |---|---|
 | What it posts | For each message not finished: the receiving SERVICE's `receive(channel, checkpoint, events, record, body)`, with the claims beside the transaction. Generic: it knows no service |
 | The body | From `<fromService>.<sending host>/graphql`, `relayBody(toChain, seq)`. A body that does not have the record's hash is not used. No body: the message is left, and said |
-| The channel | The one the message's service listens on. None declared: the message is left, and said |
+| The channel | `--channel` if given; else the one the message's service has declared; else the one the receiving chain endorsed for the sending chain; none of them: the message is left, and said. A proof needs no declaration: a receiving service may call `relay.listen` in its own `receive` (rly-echo does, for the endorsed channel), so a first message is carried like any other |
 | `--void` | Voids each message that has expired by the receiving chain's clock, and carries the notice home in the same run (the sending service's `receive` on the sending chain, as the same account). A notice's body is rebuilt from the voiding chain's `voided` list |
 | An account on one chain only | It says so at start: a void and a receive are posted by `--as` on the receiving chain and a notice by `--as` on the sending chain; someone with an account there can do either for anybody |
 
