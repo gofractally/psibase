@@ -1,0 +1,163 @@
+// State deltas in the node (doc/consensus/state-deltas.md, sections 1 and
+// 6): every block's delta is made, filed and named by the next header, and
+// a block whose header names another is refused.
+
+#include <psibase/bft.hpp>
+#include <psibase/cft.hpp>
+
+#include <psibase/log.hpp>
+#include <psibase/mock_routing.hpp>
+#include <psibase/mock_timer.hpp>
+#include <psibase/node.hpp>
+#include <psibase/stateDelta.hpp>
+
+#include <boost/asio/io_context.hpp>
+
+#include <fstream>
+
+#include <catch2/catch_all.hpp>
+
+#include "test_util.hpp"
+
+using namespace psibase::net;
+using namespace psibase;
+using namespace psibase::test;
+using namespace std::literals::chrono_literals;
+
+namespace
+{
+   using bft_node = node<null_link, mock_routing, bft_consensus, ForkDb>;
+   using cft_node = node<null_link, mock_routing, cft_consensus, ForkDb>;
+
+   std::optional<std::vector<unsigned char>> fileOf(ForkDb& chain, const Checksum256& id)
+   {
+      std::ifstream in{chain.deltaFile(id), std::ios::binary};
+      if (!in)
+         return std::nullopt;
+      return std::vector<unsigned char>{std::istreambuf_iterator<char>{in},
+                                        std::istreambuf_iterator<char>{}};
+   }
+}  // namespace
+
+TEST_CASE("state deltas: every header names the delta of the block before", "[deltas]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<cft_node>       nodes(ctx);
+   auto                    producers = makeAccounts({"a", "b", "c"});
+   for (auto prod : producers)
+      nodes.add(prod);
+   for (int i = 0; i < 3; ++i)
+      nodes[i].chain().stateDeltas = true;
+   // one of them takes its blocks in parts
+   nodes[2].network().ask_compressed = true;
+   nodes.connect_all();
+   boot<CftConsensus>(nodes[0], producers);
+
+   runFor(ctx, 2min);
+
+   auto final_state = nodes[0].chain().get_head_state();
+   CHECK(final_state->blockId() == nodes[1].chain().get_head_state()->blockId());
+   CHECK(final_state->blockId() == nodes[2].chain().get_head_state()->blockId());
+   const auto last = final_state->info.header.blockNum;
+   REQUIRE(last > 60);
+
+   std::size_t withRows = 0;
+   for (BlockNum num = 2; num <= last; ++num)
+   {
+      INFO("block " << num);
+      auto block = nodes[0].chain().get_block_by_num(num);
+      REQUIRE(block);
+      auto header = (*block)->block().header().unpack();
+      auto id     = BlockInfo{header}.blockId;
+      // the same file on every node, and it is the block's delta
+      auto file = fileOf(nodes[0].chain(), id);
+      REQUIRE(file);
+      for (int i = 1; i < 3; ++i)
+      {
+         auto other = fileOf(nodes[i].chain(), id);
+         REQUIRE(other);
+         CHECK(*other == *file);
+      }
+      state_delta::Reader reader{*file};
+      CHECK(reader.first() == num);
+      CHECK(reader.last() == num);
+      // 14 bytes are a delta with no row; the status row is in every one
+      CHECK(file->size() > 14);
+      if (file->size() > 200)
+         ++withRows;
+
+      if (num == 2)
+      {
+         // The first block of a chain names none
+         CHECK(!header.previousDelta.has_value());
+      }
+      if (num < last)
+      {
+         auto next = nodes[0].chain().get_block_by_num(num + 1);
+         REQUIRE(next);
+         auto named = (*next)->block().header().previousDelta().unpack();
+         REQUIRE(named.has_value());
+         auto ref = state_delta::fileId(*file).ref;
+         CHECK(named->id == ref.id);
+         CHECK(named->size == ref.size);
+         CHECK(named->size == file->size());
+      }
+   }
+   // (the boot block's delta has the services)
+   CHECK(withRows >= 1);
+}
+
+TEST_CASE("state deltas: a block whose header names another delta is refused", "[deltas]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<bft_node>       nodes{ctx};
+   nodes.add(makeAccounts({"a", "main"}));
+   nodes[0].chain().stateDeltas = true;
+   nodes.partition(NetworkPartition::all());
+   boot<BftConsensus>(nodes[0], makeAccounts({"a", "b", "c", "d"}));
+   runFor(ctx, 1s);
+
+   auto& chain  = nodes[0].chain();
+   auto  head   = [&] { return chain.get_head_state()->info.blockId; };
+   auto  rootId = head();
+   auto  own    = chain.deltaOf(chain.get_head_state());
+   REQUIRE(own.has_value());
+
+   auto bare = makeBlock(nodes.nodes[0]->head(), "b", 5);
+   auto with = [&](std::optional<StateDeltaRef> ref)
+   {
+      SignedBlock copy                 = bare.block.block->unpack();
+      copy.block.header.previousDelta = ref;
+      return BlockMessage{copy};
+   };
+   auto send = [&](const auto& message)
+   {
+      nodes[1].sendto(nodes[0].producer_name(), message);
+      ctx.poll();
+      nodes[1].sendto(nodes[0].producer_name(), makeViewChange("b", 5));
+      nodes[1].sendto(nodes[0].producer_name(), makeViewChange("d", 5));
+      ctx.poll();
+   };
+
+   // none, another id, another size
+   send(with(std::nullopt));
+   CHECK(head() == rootId);
+   auto wrong = *own;
+   wrong.id[31] ^= 1;
+   send(with(wrong));
+   CHECK(head() == rootId);
+   wrong = *own;
+   wrong.size += 1;
+   send(with(wrong));
+   CHECK(head() == rootId);
+
+   // the one this node made
+   auto good = with(own);
+   send(good);
+   CHECK(head() == BlockInfo{good.block->block().header().unpack()}.blockId);
+   CHECK(fileOf(chain, head()).has_value());
+}
