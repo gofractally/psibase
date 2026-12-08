@@ -180,6 +180,24 @@ Not in this version: light validation of the headers. The caller of the
 join must know that the headers are of the chain (their hashes link back
 from a block it trusts).
 
+### How a node gets them (not consensus)
+
+In this version a node serves its deltas over its own HTTP listener, to
+whoever may use its admin targets, and a joining database is filled by a
+tool before the node is started on it:
+
+| | |
+|---|---|
+| `GET /native/admin/rs/state-delta/<N>` | The canonical bytes of the delta of block N of the node's chain. 404 if the node does not have it |
+| `GET /native/admin/rs/state-delta/<N>/next-header` | The header of block N + 1 (PSSZ, without `authCode`). 404 if there is no such block yet |
+| `GET /native/admin/rs/state-delta/<N>/block` | Block N as the node's block log has it (PSSZ `Block`), for measuring a delta against its block |
+| `psinode-rs-delta-sync [--trusted-head ID] DATABASE ADDRESS` | Fetches the headers from the block after the database's head, checks that each builds on the one before (and, with `--trusted-head`, stops at that block and fails if the chain does not reach it), then fetches and applies each delta as above. Run again, it goes on from where the database is |
+
+A node finds a block by its number in its block log, so a node that
+itself joined by deltas serves only the blocks it has run since. Deltas
+are files (`state-deltas/<block id>.delta` in the database's directory),
+so any file host could serve them; nothing here does.
+
 ## 6. Limits of this version
 
 | | |

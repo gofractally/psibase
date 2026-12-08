@@ -206,6 +206,16 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
         .map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
     let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache.clone()));
+    // State deltas (doc/consensus/state-deltas.md): every block this node
+    // builds or runs has its delta made, on a thread of its own, and kept
+    // in a file beside the database's.
+    *system_context.state_deltas.borrow_mut() = Some(Rc::new(
+        psinode_native::state_deltas::StateDeltas::new(
+            shared.share(),
+            Some(psinode_native::state_deltas::directory_of(&shared.directory())),
+        )
+        .map_err(|e| e.to_string())?,
+    ));
     // History events are indexed by the node-local service x-index
     // (`main.cpp`: `system->eventIndexer`), in a system context of its own
     // on the same database that keeps no trace. It is made at the first
