@@ -45,6 +45,13 @@ fn send(on: &TestChain, to: &ChainId, payload: &[u8]) -> u64 {
     send_to(on, to, ECHO, payload, 1)
 }
 
+/// The block a message is in, as the sending chain's merkle service says.
+fn block_of(on: &TestChain, to: &ChainId, seq: u64) -> u32 {
+    let key = relay_core::hex(&relay_core::message_key(to, seq));
+    let names = on.query(account!("merkle"), &format!("events(emitter: \"relay\", key: \"{key}\") {{ block }}"));
+    names["events"].as_array().and_then(|names| names.last()).and_then(|name| name["block"].as_u64()).expect("the message's event") as u32
+}
+
 /// Sends one message from `a` and gets `a` past its checkpoint.
 fn sent_and_provable(a: &TestChain, b: &TestChain, payload: &[u8]) -> u64 {
     let seq = send(a, &b.id, payload);
@@ -156,11 +163,21 @@ fn a_message_is_accepted_once(_chain: psibase::Chain) -> Result<(), psibase::Err
     let a_on_b = heard(&b, &a);
     let b_on_a = heard(&a, &b);
 
+    // (Wherever the chain's boot ended: start just after a checkpoint, so
+    // that the message's block is not the one before its checkpoint.)
+    a.produce_to(a.checkpoint_after(a.head()));
     let seq = send(&a, &b.id, b"hello from a");
     assert_eq!(seq, 0);
-    // Not provable until the checkpoint after its block.
-    assert!(receivable(&a, &b, a_on_b, 0).is_none());
-    a.produce_to(a.checkpoint_after(a.head()));
+    // NOT PROVABLE UNTIL THE CHECKPOINT AFTER ITS BLOCK: computed from
+    // the block the message is in, not assumed.
+    let block = block_of(&a, &b.id, seq);
+    let checkpoint = a.checkpoint_after(block);
+    assert!(a.head() < checkpoint, "the message's block {block}, the head {}, the checkpoint {checkpoint}", a.head());
+    a.produce_to(checkpoint - 1);
+    assert_eq!(a.head(), checkpoint - 1);
+    assert!(receivable(&a, &b, a_on_b, 0).is_none(), "one block before its checkpoint");
+    a.produce_to(checkpoint);
+    assert!(receivable(&a, &b, a_on_b, 0).is_some(), "at its checkpoint");
     assert_eq!(held(&b, a_on_b, 0), (false, false));
     assert!(receive(&a, &b, a_on_b, 0)?);
     let kept = received(&b);
