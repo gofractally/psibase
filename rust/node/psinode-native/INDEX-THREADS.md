@@ -38,10 +38,15 @@ may read and write them), `src/native_functions.rs` (`index_event`,
 
 - There are four index threads. The number is one constant:
   `DbId::NUM_INDEX_THREADS` in `rust/psibase/src/db.rs`.
-- The numbers 17 to 19 are provisional. The mapping from a thread to its
-  database is two functions in that file, `DbId::events(thread)` and
-  `DbId::events_thread()`. Nothing else names the numbers. **It awaits the
-  owner's word** (the pages say 16 + n; the owner leans to 2 and up).
+- Two sets of numbers, not to be confused. **In the state-delta format**
+  the owner has decided: 0 `native`, 1 `service`, 2 to 5 `events0` to
+  `events3`. This branch does not write `events` databases into state
+  deltas, so it uses those numbers nowhere. **The number a service passes
+  to `kvOpen`** (`DbId`: 17 to 19 here for `events1` to `events3`, and 1,
+  the existing `writeOnly`, for `events0`) is still open and provisional.
+  The mapping from a thread to its `DbId` is two functions in that file,
+  `DbId::events(thread)` and `DbId::events_thread()`. Nothing else names
+  the numbers.
 - Part `11` to `13` of a block's entry is written only once its thread has
   stored something. A reader takes a missing part as an empty database. So
   a chain without index requests stores what it stored before.
@@ -79,11 +84,57 @@ rows there).
 | A received block being executed, B on P | P's entry, where P is B's own parent on B's fork | The same as on the node that produced B |
 | A query or RPC run | The head's entry, H | The index as of the end of H. The same block as the `main` state the query reads |
 | A trial run of a transaction | The head's entry, H (the run pretends to be in H + 1) | The index as of the end of H. The block that later holds the transaction may be on a later parent, and then reads a later index: like the block's time, this differs between the trial and the block |
-| The `onBlock` callbacks of B | P's entry still | The index as of P. The trees of B become B's after them |
+| A pushed transaction's trial, on the producer as on any node | The head it runs on, H | See [A pushed transaction](#a-pushed-transaction) below |
+| The `onBlock` callbacks of B | P's entry still | The index as of P. A choice, not forced: see [The `onBlock` callbacks](#the-onblock-callbacks) below |
 | A fork switch | Nothing is switched: every block's entry has its own parts | A block on fork A reads fork A's index, a block on fork B reads fork B's. Tested |
 | Catch-up (blocks executed without each being published) | The block before in the run | The same as when executed one by one. The parts are in the state that is stored at the end of the run. Not tested live |
 | After a restart | The stored entry of the parent | The same. A block that was not finished left nothing |
 | An index service on thread n | P's entry for its own database, plus its own writes of this block so far | Its own index as it stands. It cannot open any other database |
+
+### A pushed transaction
+
+A pushed transaction is run twice, and the two runs may read different
+index state.
+
+- **The trial.** The node that receives it, the producer or any other,
+  runs it once in run mode `speculative` (`run_queue.rs`, `run_action`) on
+  a block context made on its head, H. A read of `events1` to `events3`
+  there gives the index as of the end of H on that node. Nothing the trial
+  does is kept, and nothing of it is in any block. Its index requests are
+  numbered from 0 and given to no index thread.
+- **In the block.** When a producer puts the transaction into block B on
+  parent P, it executes it again (`BlockContext::push_transaction`), and
+  every node that receives B executes it again too. That run reads
+  `events` as of the end of P. Only this read is consensus.
+- P may be later than H, or on another fork, and nodes may have had
+  different heads at the trial. So the trial can succeed where the block
+  run fails, or the reverse, as with any state a transaction reads.
+
+### The `onBlock` callbacks
+
+The callbacks of B read `events` as of P. **This is a choice** made to
+keep one rule for everything a block runs ("the block before"), and the
+page states it. It is not forced by the order of steps.
+
+- The order in `write_revision` is: join, header, status row and block
+  log, `onBlock` callbacks, then the threads' trees are put into the
+  block's state (`adopt_events`, `adopt_root`). The trees exist from the
+  join on. Only my placing of the last step after the callbacks makes them
+  read P.
+- **What it would take** for them to read B's index: move that step (the
+  loop over `joined.revisions`) to before `call_on_block`. About ten
+  lines. `adopt_events` needs the block's top-level write session and no
+  write by the chain thread to that database, and both hold at that point.
+- **Is it safe?** For `events1` to `events3`, yes: after the join their
+  content is the same on every node, and the callbacks are node-local runs
+  whose writes to chain state are not allowed, so nothing they read can
+  change the block. It would also agree with a query, which reads B's
+  index as soon as B is the head. For `events0` there is one thing to
+  settle first: a callback may itself put rows to `writeOnly`, and those
+  are put on top of thread 0's tree; today that happens after the
+  callbacks, and the tree would have to be taken in before them with their
+  puts still on top. I did not try it.
+- Not changed. The rule in the code is "P".
 
 ## Index requests
 
@@ -97,7 +148,8 @@ rows there).
   fails; a producer that took it from its queue puts it off to a later
   block instead (the rule the node already has for the other events).
 - `thread` is 1, 2 or 3. 0 is refused ([choice 2](#where-the-page-could-not-be-built-as-written-was-silent-or-i-chose)). 4 and up are refused.
-- `key` is at most 32 bytes. `value` is at most the size of a UI event.
+- `key` is at most 64 bytes (`MAX_INDEX_KEY`; PB-E-O28, settled by the
+  owner). `value` is at most the size of a UI event.
   `flags` bit 0 makes it a tombstone, and `value` is then not read.
 - The numbers are counted the same in a block, a replay and a trial run,
   whether or not the node has index threads.
@@ -376,7 +428,8 @@ thread 0.
     tombstone.
 12. **The handler's name and arguments** (`index`, sender 0, with the block
     number added) are mine. The page lists the inputs and not the call.
-13. **Key length 32** is the page's recommendation (PB-E-O28, open).
+13. **Key length 64**, as the owner settled for a merkle event's key
+    (PB-E-O28). One constant, `MAX_INDEX_KEY`. Tested at 64 and 65.
 14. **The 65,536th event** (PB-E-O8, open): as recommended, the producer
     leaves the transaction for a later block; on a node that follows such a
     block is invalid.
