@@ -307,6 +307,15 @@ namespace psibase
 
       void clearTemporary();
 
+      // The keys the open write session wrote or removed in the `native`
+      // and `service` databases are kept from here on, in the order of
+      // the writes and without those of a nested session that was
+      // abandoned: what a block's state delta is made from
+      // (doc/consensus/state-deltas.md, section 2). takeWritten gives
+      // them up; a session that ends drops them.
+      void logWrites(bool on);
+      std::vector<std::pair<DbId, std::vector<char>>> takeWritten();
+
       // TODO: kvPutRaw, kvRemoveRaw: return deltas
       // TODO: getters: pass in input buffers instead of returning KVResult
 
