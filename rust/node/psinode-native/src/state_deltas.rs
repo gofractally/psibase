@@ -182,6 +182,15 @@ impl StateDeltas {
         let (records, receive_records) = channel();
         let (closed, receive_closed) = channel();
         let slot = Arc::new(Slot { made: Mutex::new(None), ready: Condvar::new() });
+        // Blocks whose delta was named and whose file is written need no
+        // slot any more.
+        {
+            let known = self.shared.known.borrow();
+            self.shared.pending.borrow_mut().retain(|block_id, slot| {
+                let stored = matches!(&*slot.made.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok((_, None))));
+                !(stored && known.0.contains_key(block_id))
+            });
+        }
         database.set_write_log(records)?;
         self.jobs
             .as_ref()
