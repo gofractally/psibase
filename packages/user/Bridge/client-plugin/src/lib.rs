@@ -555,35 +555,22 @@ impl ApiHandler for Bridge {
         // proof. The relay app's plugin fetches the proof from the
         // sending chain and attaches it; where it cannot, its sentence is
         // the answer, unchanged.
-        let mut tx = host::open_transaction().await?;
-        let answer = match the_carrier().prove_into(tx.handle(), from_chain.clone(), seq).await {
-            // THE FIRST TRANSFER FROM THAT CHAIN: the relay app proves a
-            // message for the channel the bridge has declared, and the
-            // bridge has declared none yet. It declares the one this
-            // chain's producers endorsed (a transaction of its own), and
-            // the proof is asked for again.
-            // (The relay app's own kinds of failure are not ones the
-            // plugin library reads out of a failure: the kind is the
-            // text's first word.)
-            Err(error) if error.text().starts_with(&format!("{}: ", carrier::failure::NO_CHANNEL)) => {
-                tx.drop().await?;
-                if query::channel(&from_chain).await?.is_none() {
-                    return Err(Error::new(NO_CHANNEL));
-                }
-                let first = host::open_transaction().await?;
-                let action = logic::listen(&from);
-                first.add(action.method, action.data).await?;
-                first.submit().await.map_err(plain)?;
-                tx = host::open_transaction().await?;
-                the_carrier().prove_into(tx.handle(), from_chain.clone(), seq).await
-            }
-            other => other,
-        };
-        let answer = match answer {
+        // (A FIRST TRANSFER FROM A CHAIN needs nothing more: where the
+        // bridge has declared no channel yet, the relay app proves for
+        // the channel this chain's producers endorsed, and the bridge's
+        // `receive` declares it before it accepts.)
+        let tx = host::open_transaction().await?;
+        let answer = match the_carrier().prove_into(tx.handle(), from_chain.clone(), seq, None).await {
             Ok(answer) => answer,
             Err(error) => {
                 tx.drop().await?;
-                return Err(error);
+                // (The relay app's own kinds of failure are not ones the
+                // plugin library reads out of a failure: the kind is the
+                // text's first word.)
+                return Err(match error.text().starts_with(&format!("{}: ", carrier::failure::NO_CHANNEL)) {
+                    true => Error::new(NO_CHANNEL),
+                    false => error,
+                });
             }
         };
         match answer.state.as_str() {
@@ -709,6 +696,20 @@ impl ApiHandler for Bridge {
         }
         // Relay's own action, in relay's own transaction: its plugin's.
         the_carrier().void(logic::hex(&from), seq).await?;
+        emit().transfers_changed();
+        Ok(())
+    }
+
+    async fn provider(&self, chain: String) -> Result<String> {
+        own()?;
+        the_carrier().provider(logic::hex(&chain_of(&chain)?)).await
+    }
+
+    async fn set_provider(&self, chain: String, root: String) -> Result<()> {
+        mine()?;
+        // Kept by the relay app's plugin, for this app's pages: it is
+        // the relay app that asks the other chain.
+        the_carrier().set_provider(logic::hex(&chain_of(&chain)?), root.trim().to_string()).await?;
         emit().transfers_changed();
         Ok(())
     }

@@ -66,6 +66,10 @@ struct Played {
     refuse: Option<String>,
     /// What `add_link` and `transfer` find for a link.
     found: Option<api::Waiting>,
+    /// The provider kept for each chain (the relay app's plugin keeps
+    /// them; the bridge's passes them on), and what reading one fails with.
+    providers: std::collections::BTreeMap<String, String>,
+    refuse_provider: Option<String>,
     /// (method, its arguments in words), for everything but the reads of a load.
     asked: Vec<(String, String)>,
     /// How many times everything was read.
@@ -206,6 +210,28 @@ impl Played {
                 let a: args::transfer = psio::from_pssz(&envelope.body).unwrap();
                 self.asked.push(("transfer".to_string(), format!("{}|{}|{}", a.from_chain, a.seq, a.body)));
                 (OK, psio::to_pssz(self.found.as_ref().unwrap()))
+            }
+            "provider" => {
+                let a: args::provider = psio::from_pssz(&envelope.body).unwrap();
+                self.asked.push(("provider".to_string(), a.chain.clone()));
+                match &self.refuse_provider {
+                    Some(why) => refused(why),
+                    None => (OK, psio::to_pssz(&self.providers.get(&a.chain).cloned().unwrap_or_default())),
+                }
+            }
+            "set_provider" => {
+                let a: args::set_provider = psio::from_pssz(&envelope.body).unwrap();
+                self.asked.push(("set_provider".to_string(), format!("{}|{}", a.chain, a.root)));
+                match &self.refuse {
+                    Some(why) => refused(why),
+                    None => {
+                        match a.root.trim().is_empty() {
+                            true => self.providers.remove(&a.chain),
+                            false => self.providers.insert(a.chain, a.root.trim().to_string()),
+                        };
+                        (OK, Vec::new())
+                    }
+                }
             }
             "forget_link" => {
                 let a: args::forget_link = psio::from_pssz(&envelope.body).unwrap();
@@ -362,7 +388,7 @@ fn it_opens_on_what_was_received_when_something_is_in_a_deposit() {
     let played = Played { deposits: vec![deposit()], waiting: vec![waiting(4, state::READY)], ..Default::default() }.open();
     assert!(played.screen.starts_with("Received, not yet in your balance"), "{}", played.screen);
     assert_eq!(played.row_with("Enter take into balance"), "▸ 10.00 wrapped #12 Enter take into balance");
-    assert!(played.hint.starts_with("↑↓ a row   Enter take into balance, or receive   v void one that expired   l open a link   f forget"), "{}", played.hint);
+    assert_eq!(played.hint, "↑↓ a row   Enter take into balance, or receive   v void one that expired   l open a link   p the other chain's provider   f forget   r read again   Esc back");
 }
 
 #[test]
@@ -574,7 +600,7 @@ fn a_waiting_transfer_shows_what_its_link_says_and_how_far_it_is_on_the_row_belo
         (state_of(state::VOIDED), "Voided: it was not received in time. Its sender takes it back."),
         (state_of(state::LOST), "Expired, and the time to void it has passed."),
         (state_of(state::NOT_SENT), "That chain knows no such transfer."),
-        (state_of(state::NOT_RECEIVED), "Not received here yet."),
+        (state_of(state::NOT_RECEIVED), "Not received here yet. p enters where that chain is reached, to see more and to receive it."),
         (unknown, "Not known: no provider of that chain is entered: enter one in the Relay app"),
     ];
     let mut played = Played::default().open();
@@ -773,6 +799,119 @@ fn a_link_opened_with_nobody_signed_in_is_shown_and_not_kept() {
     played.key("f");
     assert!(played.asked().is_empty());
     assert!(!played.screen.contains("number 9"), "{}", played.screen);
+}
+
+// ---- the provider of the other chain ----
+
+/// The rows a person would find cut at 80 columns: as wide as the
+/// screen, with words in them (the link's rows have none).
+fn cut_at_eighty(screen: &str) -> Vec<&str> {
+    screen.lines().filter(|line| line.trim_end().chars().count() >= 80 && line.trim_end().contains(' ')).collect()
+}
+
+#[test]
+fn p_opens_one_field_with_the_provider_kept_and_enter_keeps_what_is_typed() {
+    let mut played = Played { deposits: vec![deposit()], waiting: vec![waiting(4, state::NOT_RECEIVED)], ..Default::default() }.open_at(80, 40);
+    played.providers.insert(there(), "old.example".to_string());
+    // NO LINK ROW IS SELECTED (the deposit is): p does nothing.
+    let before = played.screen.clone();
+    played.key("p");
+    assert!(played.asked().is_empty());
+    assert_eq!(played.screen, before);
+
+    // ON A TRANSFER'S ROW: the plugin is asked what is kept for ITS chain,
+    // and one field opens with it, to be changed.
+    played.key("Down");
+    let screen = played.key("p").to_string();
+    assert_eq!(played.asked(), [said("provider", &there())]);
+    assert_eq!(played.hint, "type the root host of a network that runs that chain (example.org:8443)   Enter keep   Esc cancel");
+    assert!(screen.contains("\nThe provider of chain bbbbbbbb…\n"), "{screen}");
+    assert!(words(&screen).contains("To receive a transfer, this chain is shown that the other chain really sent it. That is fetched from a network that runs the other chain: type its address, as in example.org:8443. Before it is first used, two of its hosts (relay. and merkle. before that address) must be on your list of outside hosts for the bridge."), "{screen}");
+    assert_eq!(screen.lines().filter(|line| line.starts_with("  Root host")).collect::<Vec<_>>(), ["  Root host   old.example"]);
+    // The cursor is after what is kept, and nothing is cut at 80 columns.
+    let row = screen.lines().position(|line| line.starts_with("  Root host")).unwrap();
+    assert_eq!(played.cursor, Some(("  Root host   old.example".len() as u16, row as u16)));
+    assert_eq!(cut_at_eighty(&screen), Vec::<&str>::new(), "{screen}");
+    // The list is still above it.
+    assert!(screen.contains("Waiting for you") && screen.contains("number 4"), "{screen}");
+
+    // TYPED OVER, AND ENTER: the plugin is given the chain and the root.
+    for _ in 0.."old.example".len() {
+        played.key("Backspace");
+    }
+    played.keys("chain-b.example:8443");
+    assert!(played.screen.contains("  Root host   chain-b.example:8443"));
+    assert!(played.asked().is_empty(), "typing asks nothing");
+    let screen = played.key("Enter").to_string();
+    assert_eq!(played.asked(), [said("set_provider", &format!("{}|chain-b.example:8443", there()))]);
+    assert_eq!((played.green.as_str(), played.red.as_str()), ("Kept: chain bbbbbbbb… is reached through chain-b.example:8443.", ""));
+    assert!(!screen.contains("Root host") && !screen.contains("The provider of chain"), "the field is closed: {screen}");
+    assert!(played.hint.starts_with("↑↓ a row"), "{}", played.hint);
+    assert_eq!(played.loads, 2, "and everything is read again: what could not be said of the transfer may be known now");
+
+    // AGAIN: what was kept is there. EMPTIED, AND ENTER: none is kept.
+    played.key("Down");
+    assert!(played.key("p").contains("  Root host   chain-b.example:8443"));
+    for _ in 0.."chain-b.example:8443".len() {
+        played.key("Backspace");
+    }
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("provider", &there()), said("set_provider", &format!("{}|", there()))]);
+    assert_eq!(played.green, "No provider is kept for chain bbbbbbbb… now.");
+    assert!(played.providers.is_empty());
+}
+
+#[test]
+fn esc_leaves_the_provider_as_it_was_and_a_refusal_is_shown_in_red_with_the_field_open() {
+    let mut played = Played { waiting: vec![waiting(4, state::NOT_RECEIVED)], ..Default::default() }.open_at(80, 40);
+    played.key("w");
+    // Nothing is kept: the field opens empty.
+    let screen = played.key("p").to_string();
+    assert_eq!(screen.lines().filter(|line| line.starts_with("  Root host")).collect::<Vec<_>>(), ["  Root host"]);
+    // ESC: nothing is kept, and only the read was asked.
+    played.keys("chain-b.example");
+    let screen = played.key("Esc").to_string();
+    assert_eq!(played.asked(), [said("provider", &there())]);
+    assert!(!screen.contains("Root host") && played.providers.is_empty(), "{screen}");
+    assert!(played.hint.starts_with("↑↓ a row"), "{}", played.hint);
+
+    // A REFUSAL OF WHAT WAS TYPED: in red, in its own words; the field
+    // stays open with what was typed.
+    played.key("p");
+    played.keys("not a host");
+    played.refuse = Some("that is not a host: give the root host of a network that runs that chain".to_string());
+    let screen = played.key("Enter").to_string();
+    assert_eq!(played.asked(), [said("provider", &there()), said("set_provider", &format!("{}|not a host", there()))]);
+    assert_eq!((played.red.as_str(), played.green.as_str()), ("that is not a host: give the root host of a network that runs that chain", ""));
+    assert!(screen.contains("  Root host   not a host") && screen.contains("The provider of chain bbbbbbbb…"), "{screen}");
+    assert_eq!(cut_at_eighty(&screen), Vec::<&str>::new(), "{screen}");
+    assert_eq!(played.hint, "type the root host of a network that runs that chain (example.org:8443)   Enter keep   Esc cancel");
+    // Not signed in (a session that ended): said as what to do.
+    played.refuse = Some(NOT_SIGNED_IN.to_string());
+    played.key("Enter");
+    assert_eq!(played.red, "Sign in to send, and to receive what waits for you.");
+    // Corrected: kept. (Spaces around what was typed are not part of it.)
+    played.refuse = None;
+    for _ in 0.."not a host".len() {
+        played.key("Backspace");
+    }
+    played.keys(" chain-b.example ");
+    played.key("Enter");
+    assert_eq!(played.asked().last(), Some(&said("set_provider", &format!("{}| chain-b.example ", there()))));
+    assert_eq!(played.green, "Kept: chain bbbbbbbb… is reached through chain-b.example.");
+
+    // WHAT IS KEPT CANNOT BE READ (the relay app is not there): said in
+    // red, and no field opens.
+    played.refuse_provider = Some("no such app: relay".to_string());
+    let screen = played.key("p").to_string();
+    assert_eq!(played.red, "no such app: relay");
+    assert!(!screen.contains("Root host"), "{screen}");
+    // And with no transfer in the list, p does nothing at all.
+    played.waiting.clear();
+    played.key("r");
+    played.asked();
+    played.key("p");
+    assert!(played.asked().is_empty());
 }
 
 // ---- wrapped and locked ----

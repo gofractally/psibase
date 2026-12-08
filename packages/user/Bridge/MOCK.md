@@ -147,9 +147,11 @@ chain has been told:
   token into the balance. They are never one transaction: a proof goes
   only with this app's own actions. If the second does not go through,
   the amount is under "Received, not yet in your balance".
-- The relay app needs a provider of the sending chain, which the person
-  enters in the relay app once. Where none is entered, or the transfer
-  cannot be proven yet, the press shows the relay app's own sentence.
+- The page needs to know where the sending chain is reached (its
+  "provider": the address of a network that runs it). The person enters
+  it once, on the bridge's own page, and allows two of its hosts. Where
+  none is entered, or the transfer was sent only a moment ago, the press
+  says so.
 - Before anything is signed the page says so if the link is not this
   transfer's ("the link may be of another transfer"), or if the bridge
   would refuse it, with why.

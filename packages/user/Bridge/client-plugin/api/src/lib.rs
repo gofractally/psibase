@@ -257,11 +257,6 @@ interface! {
         /// never one. If the second is not applied the amount is in the
         /// deposit, and `take` finishes it.
         ///
-        /// THE FIRST TRANSFER FROM A CHAIN takes one transaction more,
-        /// before the two: the bridge's `listen`, which declares to the
-        /// relay app the channel the bridge accepts that chain on. The
-        /// relay app proves a transfer only for a declared channel.
-        ///
         /// One the relay app says was received here already is answered
         /// so, and nothing is signed.
         ///
@@ -280,6 +275,17 @@ interface! {
         /// expired here unreceived: the relay app's own transaction. The
         /// chain then sends its sender a notice.
         fn void(from_chain: String, seq: u64);
+        /// THE PROVIDER OF ANOTHER CHAIN: the root host of a network that
+        /// runs it (`example.org`, `example.org:8443`), which the relay
+        /// app asks for a transfer's proof. The relay app's plugin keeps
+        /// it, for this app's pages and the signed-in user; empty: none
+        /// (and `set_provider` with an empty root removes it). The two
+        /// hosts it asks, `relay.<root>` and `merkle.<root>`, must be on
+        /// the user's list of outside hosts for the bridge through the
+        /// relay app: the host asks the user, or refuses with
+        /// `not-allowed` and names the host.
+        fn provider(chain: String) -> String;
+        fn set_provider(chain: String, root: String);
         /// RECEIVED, NOT YET IN THE BALANCE: everything the bridge holds
         /// for the user.
         fn deposits() -> Vec<Deposit>;

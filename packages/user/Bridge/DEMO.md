@@ -20,9 +20,10 @@ Each is one `psinode-rs` node (this tree's build) with one producer
 Bridge. Each chain is registered on the other and each chain's producers
 have endorsed the channel for the other.
 
-**Accounts**, on both chains: `alice`, `bob` and `carrier`. They have no
+**Accounts**, on both chains: `alice`, `bob` and `carrier` (and `dave` on
+A, `carol` with a key on B, for section 3). The first three have no
 keys: they accept any sender, so the command line tool pushes as them
-through the chain's socket with no signature. All three have fuel.
+through the chain's socket with no signature. All have fuel.
 
 **What is there now.** Token 3 on chain A (two decimal places; `alice`
 holds it) is the demo's token; its wrapped token on chain B is token 2.
@@ -31,7 +32,8 @@ to `nosuchacct`, an account that does not exist on B. (The commands of
 section 2 were tried once as written, so alice has 1.00 in her deposit
 on A; the numbers you see go on from there.) Token 2 on chain A
 has 10.00 locked that nobody has carried yet (transfer number 0): you
-can carry it yourself, below.
+can carry it yourself, below. Token 5 on chain A is dave's, for section 3: 2.00
+locked behind 2.00 of wrapped token 3 on B, which carol holds.
 
 ## 1. Run the whole thing again
 
@@ -152,7 +154,70 @@ was never carried:
 carry https://brga.lvh.me:8831/ https://brgb.lvh.me:8833/ --as bob --from-seq 0 --once
 ```
 
-## 3. Other things to ask the chains
+## 3. Receive through the terminal client (the real plugin)
+
+This goes through the bridge's client plugin and the relay app's plugin
+in the terminal client `clpsi`, as a page would: the relay app's plugin
+fetches the proof from chain A and attaches it to the bridge's
+transaction. It was run once on this pair as written below, with the
+account `carol` on chain B and a transfer from `dave` on chain A (both
+made for it; alice and bob were not touched): it printed
+`applied in block 1100` and
+`{"text":"Received: 3.00 wrapped #3 is in your balance.","taken":true}`.
+
+The terminal client and the two plugins come from this tree's build
+(`--dev`): the packages installed on the pair have the plugins as they
+were before the last two merges.
+
+```
+CL=/Users/dlarimer/agents/app/bridge-build/clpsi-target/release/clpsi
+SRC=/Users/dlarimer/agents/app/bridge/packages/user
+export CLPSI_HOME=/tmp/bridge/try/clpsi-home CLPSI_PASSPHRASE=bridge-trial
+C() { "$CL" -a https://brgb.lvh.me:8833 --cacert $HOME/.psibase-dev-ca-lvh/ca.pem --dev "bridge=$SRC/Bridge/client-plugin/dist" --dev "relay=$SRC/Relay/client-plugin/dist" "$@"; }
+C whoami          # carol on https://brgb.lvh.me:8833 (already signed in; `C login carol` if not)
+```
+
+Send carol something from chain A first (as dave, whose token on A is
+number 5), and get its number N and its body as section 2 shows
+(`"sender":"dave"`, `"token_id":5`, `"token":5`, `"receiver":"carol"`).
+A link carries the body as base64; from the hex `relayBody` answers:
+
+```
+BODY=$(printf '%s' <the hex> | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=')
+```
+
+Then, as carol on chain B:
+
+```
+C call bridge provider '{"chain":"'$ID_A'"}'          # "brga.lvh.me:8831": entered already, and its two hosts allowed
+C call bridge transfer '{"from_chain":"'$ID_A'","seq":N,"body":"'$BODY'"}'   # what the link says, and "state":"ready"
+C call bridge receive  '{"from_chain":"'$ID_A'","seq":N,"body":"'$BODY'"}' --yes
+C call bridge deposits '{}'
+C call bridge send '{"token":"3","amount":"1.00","to_chain":"'$ID_A'","receiver":"dave","days":1}' --yes
+C call bridge sent '{"page":{"first":20}}'
+```
+
+`receive` prints `bridge carries evidence: a proof of … bytes for
+verify-rly, attached by relay`, then `applied in block …`, then the
+plugin's sentence. A second `receive` of the same number answers "It was
+received here already." `send` answers the link with the body in it.
+
+For an account that has not done it yet, the provider is entered and its
+hosts allowed like this (before that, `receive` answers
+`no-provider: …`, and then `… is not on your list of outside hosts for
+bridge through relay`):
+
+```
+C call bridge set_provider '{"chain":"'$ID_A'","root":"brga.lvh.me:8831"}'
+C outside allow bridge relay.brga.lvh.me:8831 --via relay
+C outside allow bridge merkle.brga.lvh.me:8831 --via relay
+```
+
+Not run: the bridge's full-screen view (`C open bridge`). It needs a
+terminal a person sits at; its screens are tested against a played
+plugin only.
+
+## 4. Other things to ask the chains
 
 ```
 ask bridge.brgb.lvh.me:8833 "wrappedTokens { homeChain homeToken token }"
@@ -199,9 +264,9 @@ and then run `demo.sh` once with `ENDORSE=1` before the line of section 1
 ## What this demo does not show
 
 - **The page.** It is not built: `MOCK.md` has its layout.
-- **The terminal view and the client plugin.** They are tested against
-  played counterparts only. Nothing here goes through a browser or clpsi:
-  the carrier program and the command line tool do everything.
+- **The terminal view.** Its screens are tested against a played plugin
+  only. The client plugin has run for real through `clpsi call`
+  (section 3): receive, send, the provider. Nothing has run in a browser.
 - **A void, its notice and a take-back on a live clock**: a day is
   needed. Shown on tester chains.
 - **A link.** The page's way to hand a transfer on is a link that

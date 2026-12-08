@@ -53,6 +53,9 @@ enum Mode {
     Waiting(usize),
     /// The same screen, typing or pasting a link.
     Link(String),
+    /// The same screen, typing the provider of a chain (its id): the
+    /// root host of a network that runs it.
+    Provider { chain: String, root: String, back: usize },
     /// Screen 4: which wrapped token is selected.
     Holdings(usize),
 }
@@ -90,7 +93,8 @@ fn plugin() -> api::api::Proxy<Remote> {
 const MENU_HINT: &str = "w received and waiting   s send   o on its way   h wrapped and locked   Esc leave";
 const SEND_HINT: &str = "Tab the next field   Enter send   Esc back";
 const SENT_HINT: &str = "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
-const WAITING_HINT: &str = "↑↓ a row   Enter take into balance, or receive   v void one that expired   l open a link   f forget   r read again   Esc back";
+const WAITING_HINT: &str = "↑↓ a row   Enter take into balance, or receive   v void one that expired   l open a link   p the other chain's provider   f forget   r read again   Esc back";
+const PROVIDER_HINT: &str = "type the root host of a network that runs that chain (example.org:8443)   Enter keep   Esc cancel";
 const LINK_HINT: &str = "paste the link the sender gave you   Enter open   Esc cancel";
 const HOLDINGS_HINT: &str = "↑↓ a wrapped token   b send it back   r read again   Esc back";
 
@@ -101,6 +105,7 @@ fn hint_of(mode: &Mode) -> &'static str {
         Mode::Sent(_) => SENT_HINT,
         Mode::Waiting(_) => WAITING_HINT,
         Mode::Link(_) => LINK_HINT,
+        Mode::Provider { .. } => PROVIDER_HINT,
         Mode::Holdings(_) => HOLDINGS_HINT,
     }
 }
@@ -151,7 +156,7 @@ fn waiting_state(row: &api::Waiting) -> String {
         state::VOIDED => "Voided: it was not received in time. Its sender takes it back.".to_string(),
         state::LOST => "Expired, and the time to void it has passed.".to_string(),
         state::NOT_SENT => "That chain knows no such transfer.".to_string(),
-        state::NOT_RECEIVED => "Not received here yet.".to_string(),
+        state::NOT_RECEIVED => "Not received here yet. p enters where that chain is reached, to see more and to receive it.".to_string(),
         _ => format!("Not known: {}", row.problem),
     }
 }
@@ -301,7 +306,7 @@ fn redraw() {
                         }
                     }
                 }
-                Mode::Waiting(_) | Mode::Link(_) => {
+                Mode::Waiting(_) | Mode::Link(_) | Mode::Provider { .. } => {
                     let selected = match &ui.mode {
                         Mode::Waiting(selected) => Some(*selected),
                         _ => None,
@@ -342,6 +347,13 @@ fn redraw() {
                         lines.push(Line::styled("Open a transfer by its link", head));
                         lines.push(Line::from(format!("  Link   {text}")));
                         cursor = Some((9 + text.chars().count() as u16, (lines.len() - 1) as u16));
+                    }
+                    if let Mode::Provider { chain, root, .. } = &ui.mode {
+                        lines.push(Line::from(""));
+                        lines.push(Line::styled(format!("The provider of chain {}", short(chain)), head));
+                        note(&mut lines, "To receive a transfer, this chain is shown that the other chain really sent it. That is fetched from a network that runs the other chain: type its address, as in example.org:8443. Before it is first used, two of its hosts (relay. and merkle. before that address) must be on your list of outside hosts for the bridge.", dim);
+                        lines.push(Line::from(format!("  Root host   {root}")));
+                        cursor = Some((14 + root.chars().count() as u16, (lines.len() - 1) as u16));
                     }
                 }
                 Mode::Holdings(selected) => {
@@ -599,6 +611,18 @@ impl ViewHandler for View {
                     "Esc" | "q" => enter(Mode::Menu),
                     "r" => reload().await,
                     "l" => enter(Mode::Link(String::new())),
+                    "p" => {
+                        if let Some(row) = link {
+                            // What is kept now is shown, to be changed.
+                            match plugin().provider(row.from_chain.clone()).await {
+                                Ok(root) => {
+                                    say(Ok(String::new()));
+                                    enter(Mode::Provider { chain: row.from_chain.clone(), root, back: selected });
+                                }
+                                Err(error) => say(Err(error)),
+                            }
+                        }
+                    }
                     "f" => {
                         if let Some(row) = link {
                             if with(|ui| ui.shown.take().is_some_and(|shown| shown.seq == row.seq && shown.from_chain == row.from_chain)) {
@@ -673,6 +697,26 @@ impl ViewHandler for View {
                 _ => {
                     if typed(&mut text, &key) {
                         with(|ui| ui.mode = Mode::Link(text));
+                    }
+                }
+            },
+            Mode::Provider { chain, mut root, back } => match code {
+                // (Back on the transfer it was opened from.)
+                "Esc" => enter(Mode::Waiting(back)),
+                "Enter" => {
+                    let kept = plugin().set_provider(chain.clone(), root.clone()).await;
+                    if kept.is_ok() {
+                        enter(Mode::Waiting(back));
+                        reload().await;
+                    }
+                    say(kept.map(|_| match root.trim().is_empty() {
+                        true => format!("No provider is kept for chain {} now.", short(&chain)),
+                        false => format!("Kept: chain {} is reached through {}.", short(&chain), root.trim()),
+                    }));
+                }
+                _ => {
+                    if typed(&mut root, &key) {
+                        with(|ui| ui.mode = Mode::Provider { chain, root, back });
                     }
                 }
             },
