@@ -132,7 +132,7 @@ namespace psibase
       ///
       /// ```
       /// auto eventANumber = this->emit().history().myEvent(a, s);
-      /// auto eventCNumber = this->emit().merkle().credit(from, to, amount);
+      /// auto place = this->emit().merkle().credit(from, to, amount);  // its place in the block
       /// ```
       ///
       /// These functions return a `psibase::EventNumber`, aka `uint64_t`, which uniquely identifies the event. This number supports lookup; see [Service::events].
@@ -150,7 +150,7 @@ namespace psibase
       /// ```
       /// EventEmitter<MyService> emitter;
       /// auto eventANumber = emitter.history().myEvent(a, s);
-      /// auto eventCNumber = emitter.merkle().credit(from, to, amount);
+      /// auto place = emitter.merkle().credit(from, to, amount);  // its place in the block
       /// ```
       template <typename DerivedService>
       EventEmitter<DerivedService> emit(this const DerivedService&)
