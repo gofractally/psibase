@@ -5,7 +5,8 @@
 //! subscription's answer and its events by their number (the socket's
 //! one ordered channel), an answer over HTTP by the node's reply headers
 //! `Psibase-Block` (the number) and `Psibase-Block-Id` (its id), and an
-//! applied transaction by the block it was applied in. State a plugin
+//! applied transaction by the block it is in, which the reply to its push
+//! names in its body (number and id). State a plugin
 //! keeps of the chain is tagged with the block it is as of, and:
 //!
 //! - what is of a HIGHER block replaces what is held;
@@ -96,11 +97,13 @@ pub enum Verdict {
 
 /// The rule for a row the client itself wrote.
 ///
-/// A transaction's "in block N" (the node's `Psibase-In-Block`) is
-/// PROVISIONAL: block N is still being produced when the reply is sent,
-/// and may never be finished (its producer failed) or may be replaced (a
-/// fork). So a row written from an own transaction is tagged (N, no id)
-/// and `provisional_until` a time [`PROVISIONAL_MS`] later, and:
+/// A transaction's "in block N" is the block the node's reply to its
+/// push named (`PushReply::block`, number and id: the push waits for
+/// `block`, gofractally/psibase#2419). Block N is published when the
+/// reply is sent, and may still be replaced (a fork). A host that names
+/// the id tags the row (N, id); one that names only the number tags it
+/// (N, no id). Either way the row is PROVISIONAL and `provisional_until`
+/// a time [`PROVISIONAL_MS`] later, and:
 ///
 /// - a read stamped below N is older: [`Verdict::Keep`];
 /// - a read stamped at N or above that has the write confirms it and

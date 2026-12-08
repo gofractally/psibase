@@ -179,8 +179,8 @@ USERS = []
 
 def applied_block(stderr):
     """The block `clpsi call` says its transaction was applied in: the
-    node's own word. 0 where clpsi named none ("applied (the node did not
-    say in which block ...)"): a block is never made from anything else."""
+    block the node's reply to the push named. 0 if clpsi said no such
+    line (no transaction was applied)."""
     said = [line for line in stderr.splitlines() if line.startswith('clpsi: applied in block ')]
     return int(said[-1].split()[4]) if said else 0
 

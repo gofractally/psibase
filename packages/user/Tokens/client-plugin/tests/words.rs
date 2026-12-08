@@ -294,7 +294,7 @@ fn liveness_is_said_from_what_was_heard_and_when() {
     assert!(show::liveness(api::sync::FAILED, "refused", 0, 0, 0, 2).text.contains("cannot be read now: refused"));
     assert_eq!(show::liveness(api::sync::STARTING, "", 0, 0, 0, 2).label, "Connecting");
     assert_eq!(show::receipt_text("Sent 5.0000 PSI to @bob", Some(12)), "Sent 5.0000 PSI to @bob: applied in block 12");
-    // Applied, and the host named no block (it can: the node's reply had no `Psibase-In-Block`).
+    // Applied, and the host named no block (`host::Applied::block` is optional).
     assert_eq!(show::receipt_text("Saved", None), "Saved: applied");
     assert_eq!(show::receipt_text("Saved", Some(0)), "Saved: applied");
     // Not known to be applied is never "applied".
