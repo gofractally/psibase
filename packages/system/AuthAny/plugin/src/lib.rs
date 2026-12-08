@@ -1,8 +1,13 @@
 #[allow(warnings)]
 mod bindings;
+mod errors;
+use errors::ErrorType::Unauthorized;
 
+use bindings::exports::auth_any::plugin::session::Guest as Session;
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
-use bindings::host::types::types as CommonTypes;
+use bindings::host::client::api as Client;
+use bindings::host::login::auth_svc as HostLogin;
+use bindings::host::types::types::{self as CommonTypes, Pem};
 
 struct AuthAny;
 
@@ -13,6 +18,15 @@ impl HookUserAuth for AuthAny {
 
     fn on_user_auth_proof(_: String, _: Vec<u8>) -> Result<Option<Proof>, CommonTypes::Error> {
         Ok(None)
+    }
+}
+
+impl Session for AuthAny {
+    fn add_account(account_name: String, _private_key: Pem) -> Result<(), CommonTypes::Error> {
+        if Client::get_sender() != "host" {
+            return Err(Unauthorized("session::add_account").into());
+        }
+        HostLogin::add_account(&account_name)
     }
 }
 

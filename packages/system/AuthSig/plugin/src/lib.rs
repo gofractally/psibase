@@ -9,7 +9,9 @@ mod types;
 use trust::*;
 
 // Other plugins
+use bindings::host::client::api as Client;
 use bindings::host::crypto::keyvault as HostCrypto;
+use bindings::host::login::auth_svc as HostLogin;
 use bindings::host::types::types as HostTypes;
 use bindings::host::types::types::{Keypair, Pem};
 use bindings::transact::plugin::api as Transact;
@@ -17,7 +19,7 @@ use bindings::transact::plugin::api as Transact;
 // Exported interfaces
 use bindings::exports::auth_sig::plugin::{
     actions::Guest as Actions, api::Guest as Api, keyvault::Guest as KeyVault,
-    queries::Guest as Queries,
+    queries::Guest as Queries, session::Guest as Session,
 };
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 
@@ -76,6 +78,20 @@ impl HookUserAuth for AuthSig {
         let public_key = HostCrypto::to_der(&get_pubkey(&account_name)?)?;
         let signature = AuthSig::sign(transaction_hash, public_key)?;
         Ok(Some(Proof { signature }))
+    }
+}
+
+impl Session for AuthSig {
+    fn add_account(account_name: String, private_key: Pem) -> Result<(), HostTypes::Error> {
+        if Client::get_sender() != "host" {
+            return Err(Unauthorized("session::add_account".to_string()).into());
+        }
+
+        if !Self::can_authorize(private_key.clone(), account_name.clone()) {
+            return Err(AuthorizationFailed(account_name).into());
+        }
+        HostCrypto::import_key(&private_key)?;
+        HostLogin::add_account(&account_name)
     }
 }
 

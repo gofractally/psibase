@@ -1,0 +1,14 @@
+package auth-any:plugin;
+
+interface session {
+    use host:types/types.{error, pem};
+
+    /// Adds `account-name` to the accounts known on this device. `private-key` is ignored.
+    ///
+    /// Can only be called by `host`.
+    add-account: func(account-name: string, private-key: pem) -> result<_, error>;
+}
+
+world imports {
+    import session;
+}

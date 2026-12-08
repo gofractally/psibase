@@ -3,14 +3,14 @@ mod bindings;
 
 mod errors;
 mod helpers;
-mod import;
 mod session;
 
 use errors::ErrorType::NotConnected;
 use helpers::*;
 
-use bindings::exports::host::login::admin::{Credential, Guest as Admin};
+use bindings::exports::host::login::admin::Guest as Admin;
 use bindings::exports::host::login::api::Guest as Api;
+use bindings::exports::host::login::auth_svc::Guest as AuthSvc;
 use bindings::host::accounts::admin as HostAccounts;
 use bindings::host::client::api as Client;
 use bindings::host::prompt::api as Prompt;
@@ -18,7 +18,7 @@ use bindings::host::types::types::Error;
 
 struct HostLogin;
 
-/// Login, connect, and import orchestration.
+/// Login and connect orchestration.
 impl Api for HostLogin {
     fn login(user: String) -> Result<(), Error> {
         let app = get_assert_top_level_app("login", &[])?;
@@ -53,12 +53,15 @@ impl Api for HostLogin {
     }
 }
 
-impl Admin for HostLogin {
-    fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, Error)>> {
-        check_caller(&[HOST_APP, "homepage"], "import-existing@host:login/admin");
-        import::import_existing(credentials)
+impl AuthSvc for HostLogin {
+    fn add_account(account: String) -> Result<(), Error> {
+        check_auth_service(&account, "add-account@host:login/auth-svc")?;
+        HostAccounts::connect(&account, HOST_APP);
+        Ok(())
     }
+}
 
+impl Admin for HostLogin {
     fn login_to_app(user: String, app: String) -> Result<(), Error> {
         check_caller(&[HOST_APP], "login-to-app@host:login/admin");
         session::login(&user, &app)

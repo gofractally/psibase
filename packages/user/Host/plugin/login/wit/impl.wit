@@ -8,9 +8,8 @@ world impl {
     include accounts:query/imports;
 
     import transact:query-auth/api;
-    import auth-sig:plugin/api;
-    import auth-sig:plugin/keyvault;
 
     export admin;
     export api;
+    export auth-svc;
 }

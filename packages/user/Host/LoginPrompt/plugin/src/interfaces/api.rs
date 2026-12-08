@@ -13,6 +13,7 @@ use crate::bindings::tokens::plugin::{
 };
 use crate::bindings::transact::plugin::api as Transact;
 use crate::errors::ErrorType;
+use crate::import;
 use crate::plugin::LoginPrompt;
 use crate::HOST_APP;
 use psibase::services::accounts as AccountsService;
@@ -34,7 +35,7 @@ impl Api for LoginPrompt {
 
     fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, Error)>> {
         assert_eq!(Client::get_sender(), Client::get_receiver());
-        HostLoginAdmin::import_existing(&credentials)
+        import::import_existing(credentials)
     }
 
     fn create_account(account_name: String) -> Result<String, Error> {

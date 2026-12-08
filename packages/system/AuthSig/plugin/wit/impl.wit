@@ -6,9 +6,11 @@ world impl {
     include host:http/imports;
     include host:crypto/imports;
     include permissions:plugin/imports;
+    import host:login/auth-svc;
 
     include transact:plugin/hook-user-auth;
 
+    export session;
     export keyvault;
     export actions;
     export api;

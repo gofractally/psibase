@@ -1,10 +1,19 @@
 package host:login-prompt;
 
 interface api {
-    use host:types/types.{error};
-    use host:login/admin.{credential};
+    use host:types/types.{error, pem};
     use tokens:plugin/types.{system-token-info, user-balance};
     use name-market:plugin/types.{markets-overview};
+
+    record credential {
+        /// The name of the account
+        account: string,
+        /// The private key in PEM format used to authorize the account
+        key: pem,
+    }
+
+    /// The account name and error of each credential that failed to import
+    type credential-errors = list<tuple<string, error>>;
 
     /// Returns whether or not an account can currently be created.
     ///
@@ -15,8 +24,16 @@ interface api {
 
     /// Import a pre-existing account(s) to this device.
     ///
-    /// Full docs available at `host:login/admin.import-existing`.
-    import-existing: func(credentials: list<credential>) -> result<_, list<tuple<string, error>>>;
+    /// Each account is added through its auth service, which verifies that the private
+    /// key can authorize the account when that auth service uses keys.
+    ///
+    /// Returns:
+    /// * On success, returns nothing,
+    /// * If any credentials fail validation, returns a list of tuples containing the account name
+    ///   and the error that caused the failure.
+    ///
+    /// Any credentials that fails validation will not be imported.
+    import-existing: func(credentials: list<credential>) -> result<_, credential-errors>;
 
     /// Creates a new account, returns the private key used to authorize it.
     ///
