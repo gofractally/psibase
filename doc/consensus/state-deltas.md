@@ -324,6 +324,8 @@ snapshot file, which both nodes read.
 | `rust/node/psinode/live/state_deltas_restart_live.py` | Section 6 on real nodes, with the delta thread made late: a producer killed just after a block, and while transactions come in, makes its head's delta again and goes on producing, and a peer accepts its blocks; a peer killed just after a block has the file; a producer stopped cleanly has the file |
 | `rust/node/psinode/src/bin/psinode-rs-delta-bench.rs` | Not a test: the time to reach a chain's head by running every block and by applying every delta |
 
+The tests of merging, of the delta set and of joining from one are in section 12.
+
 ## 9. Measured
 
 One chain, one machine (shared with other work: load average 9 to 34
@@ -620,3 +622,57 @@ a head whose delta it cannot name if no block follows.
 | `rust/node/psinode/live/state_delta_merge_live.py` | On real nodes with F = 4, L = 1 and a small rate, under load: a producer's sets come to hold a base that moved and two levels; a peer that ran every block has the same set at every checkpoint; a node joined from the set has the producer's state, and goes on to the same sets; the producer killed while a merge's file is half written starts again and still agrees at every checkpoint; a node joins from a set made after that |
 | `psinode-rs-delta-merge` | Not a test: section 11's tool |
 | `psinode-rs-delta-bench --mode set` | Not a test: the time to join from a set and the tail |
+
+## 13. Measured: merging and joining from a set
+
+The bench chain of section 9 (blocks 2 to 335, 111.3 MB of block deltas),
+release build, one thread, store sync `none`, on a machine under heavy
+other load (load average over 200 during the runs): differences of less
+than twice are not reliable.
+
+**Through the merge** (`psinode-rs-delta-merge --report`), bytes a second
+on one thread:
+
+| Run | Merge (compare, join, copy), of input | Hash (sha256 of each 1 MiB), of output | Write, of output | All three, of input |
+|---|---|---|---|---|
+| F = 4, L = 1: 110 merges of 2 to 5 inputs, 421 MB in | 1,728 MB/s | 209 MB/s | 3,382 MB/s | 177 MB/s |
+| F = 16, L = 1: 23 merges of up to 16 inputs, 255 MB in | 2,261 MB/s | 263 MB/s | 2,761 MB/s | 218 MB/s |
+| F = 16, L = 2: one merge of 254 block deltas, 85 MB in | 176 to 304 MB/s | 253 to 378 MB/s | 3,650 MB/s | 101 to 162 MB/s |
+
+Hashing bounds it. The merge looks at every cursor for each key, so a
+merge of 254 inputs is several times slower than one of 16. Compression
+is not built and not in any id; `zstd -3` (the CLI, 1.5.7, one thread,
+each 1 MiB alone) on a merged delta did 394 MB/s at 2.15 to 1 on the
+boot's rows (mostly service code) and 436 MB/s at 2.82 to 1 on a delta of 64 blocks of transfers.
+
+**A level-L delta beside the sum of its block deltas:**
+
+| Blocks | Sum of the block deltas | Merged | |
+|---|---|---|---|
+| Boot, 2 to 15 | 56,734,148 | 56,710,383 | 1.000 |
+| 16 blocks of 1,333 transfers (240 to 255) | 2,202,803 | 2,175,898 | 0.988 |
+| 64 blocks of transfers (192 to 255) | 8,881,496 | 8,768,484 | 0.987 |
+| 128 blocks of transfers (128 to 255) | 16,769,159 | 16,541,458 | 0.986 |
+| 16 blocks with no transaction but the block's own (32 to 47) | 14,860 | 6,356 | 0.428 |
+| 2 to 255, F = 16, L = 2 | 85,142,337 | 84,456,015 | 0.992 |
+
+The bench's transfers are between accounts that are each written once
+or twice in the run, so nearly every record is of another row and
+merging saves only the rows every block writes. A load that writes the
+same rows again and again is not measured.
+
+**Joining** (`psinode-rs-delta-bench`, the same session, two runs each):
+
+| | Time |
+|---|---|
+| Every block's delta, 64 to a publication (`--mode deltas --batch 64`) | 1.16 s, 1.29 s |
+| The set at block 255 with F = 16, L = 2 (one delta of 84.5 MB, each chunk hashed, its id checked, one transaction), then the 78 block deltas after it (`--mode set`) | 0.90 s, 0.92 s (the set 0.66 s) |
+| The set at block 331 with F = 4, L = 1 (the base of 105.5 MB and one delta of 4.6 MB), then 2 block deltas | 0.89 s, 0.90 s |
+
+The first row was 0.52 s when section 9 was measured, on a machine less
+loaded: the figures of this table compare with each other, not with
+section 9. On this chain a set saves little: the deltas are nearly all
+of rows written once, so the set is as many bytes as the block deltas.
+Hashing is 35% of joining from a set, the store's revision 43%.
+Over the stream on real nodes (`state_delta_merge_live.py`): a set of
+35.8 MB at block 147 in 7 deltas, and 3 block deltas after it, in 0.35 s.
