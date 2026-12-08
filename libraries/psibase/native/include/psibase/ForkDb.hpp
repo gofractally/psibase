@@ -369,11 +369,20 @@ namespace psibase
          }
          if (info.header.newConsensus)
          {
+            // The auth services the header's change is against: those of
+            // the change that is pending, if one is (this header then
+            // replaces it), else the current producers'. It is what the
+            // producer listed authCode against (updateAuthServices in
+            // BlockContext.cpp) and what initAuthState below uses for a
+            // block read from the database. Against the current set a
+            // replaced change whose first announcement brought in a verify
+            // service was refused: "Missing required code".
+            auto base     = (nextProducers ? nextProducers : producers)->authState;
             nextProducers = std::make_shared<ProducerSet>(*info.header.newConsensus);
-            if (producers->authState)
+            if (base)
             {
                nextProducers->authState =
-                   BlockAuthState::next(systemContext, writer, producers->authState, info.header);
+                   BlockAuthState::next(systemContext, writer, base, info.header);
             }
             else
             {
