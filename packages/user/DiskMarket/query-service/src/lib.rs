@@ -483,7 +483,7 @@ mod service {
             // Fees in the last 30 days: no row is kept for it; the stored
             // `marked` events carry the running total.
             let then = s.time.saturating_sub(FEE_SPAN);
-            let old = rows(format!("SELECT fees FROM \"history.diskmarket.marked\" WHERE time <= {then} ORDER BY ROWID DESC LIMIT 1"), vec![])?;
+            let old = rows(format!("SELECT fees FROM \"history.diskmarket.marked\" WHERE \"time\" <= {then} ORDER BY ROWID DESC LIMIT 1"), vec![])?;
             let fees_30d = m.fees.saturating_sub(old.first().map_or(0, |row| number(row, "fees")));
             let (index, index_units) = t(s.index.index);
             let (spot, spot_units) = t(s.index.spot);
@@ -789,7 +789,7 @@ mod service {
             let query = if seconds == 0 {
                 format!("SELECT ROWID, * FROM {table} ORDER BY ROWID DESC LIMIT {first}")
             } else {
-                format!("SELECT ROWID, * FROM {table} WHERE ROWID IN (SELECT MAX(ROWID) FROM {table} GROUP BY time / {seconds}) ORDER BY ROWID DESC LIMIT {first}")
+                format!("SELECT ROWID, * FROM {table} WHERE ROWID IN (SELECT MAX(ROWID) FROM {table} GROUP BY \"time\" / {seconds}) ORDER BY ROWID DESC LIMIT {first}")
             };
             let mut found = rows(query, vec![])?;
             found.reverse();

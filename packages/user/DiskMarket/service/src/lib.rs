@@ -6,6 +6,8 @@
 
 pub mod chain;
 #[cfg(test)]
+mod manipulation_tests;
+#[cfg(test)]
 mod tests;
 
 use psibase::services::tokens::{Address, BENEFICIARY_WITHDRAWS, KEEP_ZERO, KIND_FIRST_FREE, TRUSTEE_WITHDRAWS};

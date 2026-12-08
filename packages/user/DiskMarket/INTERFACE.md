@@ -59,6 +59,7 @@ brings that account's holdings through any settlement it has not been through.
 
 | Action | Who | Does |
 |---|---|---|
+| `start()` | Anyone | Starts the first period if the market has none and the network has a billing token: the service accepts the token and offers accounts their funds here, so that a first deposit can be made. Every other action does the same when it is the first; a deposit cannot be, so the plugin puts `start` before the first deposit. Does nothing once started |
 | `make(units: u64) -> u64` | Any account | Makes `units` pairs: takes their collateral from the sender's funds, gives the sender that many LONG and SHORT. Answers the tokens taken |
 | `unmake(units: u64) -> u64` | Any account | Unmakes `units` pairs the sender holds both halves of: pays their collateral into the sender's funds. Answers the tokens paid |
 | `buy_long(units: u64, max_cost: u64) -> u64` | Any account | Buys `units` LONG from the pool. Answers the tokens taken, fee included. Fails if they are more than `max_cost` |
@@ -162,6 +163,7 @@ pub struct Position {
 pub struct Settlement {     // one row per period settled, kept
     pub period: u32,
     pub block: u32,
+    pub time: u32,          // the block's time, in seconds
     pub index: u64,
     pub k: u64,             // the cap of the period that ended
     pub k_next: u64,
@@ -211,40 +213,55 @@ app reads them through the plugin.
 
 | Query | Gives | Auth |
 |---|---|---|
-| `market` | `started`, `token { id precision symbol }`, `block`, `index`, `spot`, `indexWindowBlocks`, `cap`, `period`, `periodStart`, `periodEnd`, `blocksLeft`, `settlementDue`, `longPrice` (the pool's), `shortPrice` (the cap less it), `pairs`, `openLong` and `openShort` (held outside the pool), `poolTokens`, `poolLong`, `poolShort`, `poolValue`, `shares`, `shareValue` (of 1,000,000 share units), `subsidyShares`, `subsidyHolder`, `feesEarned`, `owed`, `feePpm`, `pairFeePpm` | None |
+| `market` | `started`, `token { id precision symbol }`, `block`, `index`, `spot`, `indexWindowBlocks`, `cap`, `period`, `periodStart`, `periodEnd`, `blocksLeft`, `settlementDue`, `longPrice` (the pool's), `shortPrice` (the cap less it), `pairs`, `openLong` and `openShort` (held outside the pool), `poolTokens`, `poolLong`, `poolShort`, `poolValue`, `shares`, `shareValue` (of 1,000,000 share units), `subsidyShares`, `subsidyHolder`, `feesEarned`, `fees30d` (fees the pool kept in the last 30 days: `feesEarned` less what it stood at in the newest stored `marked` event that is 30 days old or older; all of it while the market is younger. No row is kept for it), `owed`, `feePpm`, `pairFeePpm` | None |
 | `quote(side, buy, units)` | `side` is `long` or `short`; `units` is claim units as digits. `possible`, `reason` (in words, when not), `tokens` (what the account pays if buying, receives if selling), `fee`, `collateral` (SHORT only: the collateral made or released), `averagePrice` per MB, `priceBefore`, `priceAfter` (LONG, the pool's), `shortPriceBefore`, `shortPriceAfter`, `units` | None |
 | `pairQuote(units)` | `tokens` to make that many pairs now, `fee` | None |
 | `fundQuote(amount, account)` | `amount` is tokens as digits. `possible`, `reason`, `shares`, `pairsMade`, `sharesBefore`, `sharesAfter` (the account's), `allShares` and `allSharesAfter`, `partBeforePpm`, `partAfterPpm`, `valueBefore`, `valueAfter` | The account, if one is named. Without one the account's figures are 0 |
 | `withdrawQuote(shares, account)` | `possible`, `reason`, `tokens`, `longInKind`, `shortInKind`, `inKindValue` (at the pool's price), `sharesAfter`, `partAfterPpm`, `valueAfter` | As `fundQuote` |
-| `position(account)` | `funds` (what the service holds for it), `long { units averageCost cost value valueAtIndex gain }`, `short { ... }` (`averageCost` per MB, `value` at the pool's price), `shares`, `partPpm`, `shareValue`, `shareCost`, `period`, `unsettled` (settlements it has not been through; the figures are shown as if it had), `settlementPayment` (tokens `roll` would pay now), `costKnown` (false when the account has more history than the query read) | The account |
-| `series(seconds, first)` | The chart: the newest `first` points (at most 500), oldest first, one per `seconds` of time (the last `marked` event of each; 0: every event). `time`, `block`, `period`, `index`, `cap`, `longPrice`, `shortPrice`, `poolValueUnits`, `pairsUnits`, `feesUnits` | None |
+| `position(account)` | `funds` (what the service holds for it), `long { units averageCost cost value valueAtIndex gain gainNegative }`, `short { ... }` (`averageCost` per MB, `value` at the pool's price, `gain` is `value` less `cost` without its sign, which is `gainNegative`), `shares`, `partPpm`, `shareValue`, `shareCost`, `period`, `unsettled` (settlements it has not been through; the figures are shown as if it had), `settlementPayment` (tokens `roll` would pay now), `costKnown` (false when the account has more history than the query read) | The account |
+| `series(seconds, first)` | The chart: the newest `first` points (at most 500), oldest first, one per `seconds` of time (the last `marked` event of each; 0: every event). `time`, `block`, `period`, `index`, `cap`, `longPrice`, `shortPrice`, `poolTokensUnits`, `poolLongUnits`, `poolShortUnits`, `poolValueUnits`, `pairsUnits`, `shares`, `feesUnits` | None |
 | `history(account, first, after)` | The account's `moved` events, newest first, a connection of at most 100 a page. `id`, `kind` (the name), `units`, `tokens`, `fee`, `price`, `long`, `short`, `shares`, `period`, `block`, `time` | The account |
-| `settlements(first)` | The newest settlements, newest first, at most 100: `period`, `block`, `index`, `cap`, `capNext`, `longWorth`, `shortWorth`, `keptPpm`, `longPaid` and `shortPaid` per MB | None |
+| `settlements(first)` | The newest settlements, newest first, at most 100: `period`, `block`, `time` (seconds: where the mark goes on a chart), `index`, `cap`, `capNext`, `longWorth`, `shortWorth`, `keptPpm`, `longPaid` and `shortPaid` per MB | None |
 | `params` | `Params` | None |
 
 Average cost is not stored on chain. The query folds the account's own
 `moved` events (the newest 1,000) into it.
+
+Not given: a funder's own fees over a span. A share of the pool times the
+pool's fees over the span is right only if the share did not change in it, and
+the true figure needs every stored `marked` event of the span read against the
+funder's share at each. `shareValue` less `shareCost` is the funder's gain so
+far, fees included.
+
+A quote is of the market as stored. While `settlementDue` is true the next
+action settles first, and its figures may differ.
 
 ## The client plugin (`diskmarket`'s `/client-plugin.wasm`)
 
 Typed methods with values ready to show. Reads about the signed-in account
 and every method that sends a transaction are for this app's own view and
 for `vserver`'s plugin on a request `vserver`'s own view started (the status
-page is `vserver`'s). The public reads are any plugin's to call.
+page is `vserver`'s): sender `vserver`, origin `vserver`. Anybody else is
+refused before the node is asked. The public reads (`market`, `quote`,
+`series`, `settlements`) are any plugin's to call. Amounts are as a person
+types them: claims in MB (`1.5`), tokens in the token's places.
 
 | Method | Gives or does |
 |---|---|
-| `market() -> MarketView` | The market in words and figures: index, the pool's price for a claim that gains when disk gets dearer (LONG) and for one that gains when it gets cheaper (SHORT), the cap, when the period ends, the pool's size, fees earned |
-| `quote(side, buy, amount) -> QuoteView` | `amount` as typed, in MB. What it costs or pays, the fee, the price after |
-| `fund_quote(amount) -> FundView`, `withdraw_quote(part) -> WithdrawView` | The funder's share before and after |
+| `market() -> MarketView` | The market in figures ready to show: index, spot, the pool's price for a claim that gains when disk gets dearer (LONG) and for one that gains when it gets cheaper (SHORT), the cap, when the period ends (`ends_in`: "12 days"), the pool's size, fees earned in all and in 30 days (`fees_30d`) |
+| `quote(side, buy, amount) -> QuoteView` | `side` is `long` or `short`; `amount` as typed, in MB. What it costs or pays, the fee, the price before and after, and the whole as a sentence |
+| `fund_quote(amount) -> FundView`, `withdraw_quote(part) -> WithdrawView` | The funder's share before and after. `part`: percent of the account's share (`50`), or `all` |
 | `position() -> PositionView` | The account's funds, claims at average cost and value now, and its share |
-| `series(seconds, first) -> Vec<Point>` | The chart |
+| `series(seconds, first) -> Vec<Point>` | The chart: decimals, and the same as whole numbers for plotting |
+| `settlements(first) -> Vec<SettlementView>` | The newest settlements, each with its `time` (seconds) for a mark on the chart, what each claim was worth, the part held on, and a sentence |
 | `history(page) -> Connection<Entry>` | The account's movements, each as a sentence |
-| `trade(side, buy, amount, limit) -> Receipt` | Deposits what the trade needs and the account's funds lack (the wallet's `deposit_into`, same transaction), then the action. `limit`: the most to pay or the least to receive, as typed; empty for the quote's figure with 1% of room |
+| `trade(side, buy, amount, limit) -> Receipt` | Deposits what the trade needs and the account's funds lack (the wallet's `deposit_into`, same transaction; `start` before it where the market has not started), then the action. `limit`: the most to pay or the least to receive, as typed; empty for the quote's figure with 1% of room |
 | `make(amount) -> Receipt`, `unmake(amount) -> Receipt` | A pair |
-| `fund(amount) -> Receipt`, `withdraw(part) -> Receipt` | The pool |
+| `fund(amount) -> Receipt`, `withdraw(part) -> Receipt` | The pool. `part` as in `withdraw_quote` |
 | `collect() -> Receipt` | `roll` for the account |
 | `take_out(amount) -> Receipt` | The account's funds here back to its balance (the wallet's `withdraw_from`); empty for all |
+
+The types are in `client-plugin/api/src/lib.rs` (`diskmarket-client-api`).
 
 ## Parameters
 

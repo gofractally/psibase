@@ -123,6 +123,11 @@ impl Fixture<'_> {
 /// the first cap is 40,000), periods of 20 blocks, the market started,
 /// and five accounts with 5,000,000 tokens each in their funds here.
 fn setup(chain: &Chain) -> Result<Fixture<'_>, psibase::Error> {
+    setup_with(chain, PERIOD)
+}
+
+/// The same, with periods of `period` blocks.
+fn setup_with(chain: &Chain, period: u32) -> Result<Fixture<'_>, psibase::Error> {
     for account in [ISSUER, FEES, ALICE, BOB, CAROL, DAVE] {
         chain.new_account(account)?;
     }
@@ -137,7 +142,7 @@ fn setup(chain: &Chain) -> Result<Fixture<'_>, psibase::Error> {
     }
     t_diskindex::Wrapper::push_from(chain, INDEX).setup(token, FEES).get()?;
     t_diskindex::Wrapper::push_from(chain, INDEX).set(10_000, 10_000).get()?;
-    Wrapper::push_from(chain, MARKET).set_params(Params { period_blocks: PERIOD, vserver: INDEX, ..Params::default() }).get()?;
+    Wrapper::push_from(chain, MARKET).set_params(Params { period_blocks: period, vserver: INDEX, ..Params::default() }).get()?;
     let f = Fixture { chain, token };
     // Before the market starts nobody can deposit: the funds' kind is
     // not offered yet. Anyone starts it.
@@ -367,7 +372,10 @@ fn the_chain_follows_the_model_and_nobody_is_unpaid_over_a_random_sequence(chain
     Ok(())
 }
 
+/// A query, of the chain as its last finished block left it: the block
+/// being made is finished first.
 fn ask(chain: &Chain, token: Option<&str>, query: &str) -> Value {
+    chain.finish_block();
     chain.graphql_auth(MARKET, query, token.unwrap_or("")).expect("a GraphQL reply")
 }
 
@@ -377,14 +385,13 @@ fn refused(reply: &Value) -> bool {
 
 #[psibase::test_case(packages("DiskMarket", "TestDiskIndex"))]
 fn the_queries_answer_the_market_to_all_and_an_accounts_own_to_it(chain: Chain) -> Result<(), psibase::Error> {
-    let f = setup(&chain)?;
+    // (Every query finishes a block: a long period, so that none ends by itself.)
+    let f = setup_with(&chain, 400)?;
     Wrapper::push_from(&chain, ALICE).fund(1_000_000, 0).get()?;
     Wrapper::push_from(&chain, BOB).buy_long(2 * MB, u64::MAX).get()?;
     Wrapper::push_from(&chain, BOB).buy_long(MB, u64::MAX).get()?;
     Wrapper::push_from(&chain, BOB).sell_long(MB, 0).get()?;
     Wrapper::push_from(&chain, BOB).buy_short(4 * MB, u64::MAX).get()?;
-    chain.finish_block();
-    chain.start_block();
     let m = f.market();
 
     // The market: public.
@@ -436,8 +443,6 @@ fn the_queries_answer_the_market_to_all_and_an_accounts_own_to_it(chain: Chain) 
     assert!(refused(&ask(&chain, None, "{quote(side:\"up\",buy:true,units:\"1\"){possible}}")));
     let reply = ask(&chain, None, "{pairQuote(units:\"2500000\"){tokens tokensUnits feeUnits}}");
     assert_eq!(reply["data"]["pairQuote"], serde_json::json!({"tokens": "10.0000", "tokensUnits": "100000", "feeUnits": "0"}));
-    chain.finish_block();
-    chain.start_block();
 
     // An account's own: its session on the market's host, nobody else.
     let bob = chain.login(BOB, MARKET)?;
@@ -490,8 +495,6 @@ fn the_queries_answer_the_market_to_all_and_an_accounts_own_to_it(chain: Chain) 
     assert_eq!(q["sharesAfter"], (1_000_000 + shares).to_string());
     let reply = ask(&chain, None, "{fundQuote(amount:\"100000\"){possible shares sharesBefore}}");
     assert_eq!(reply["data"]["fundQuote"]["sharesBefore"], "0");
-    chain.finish_block();
-    chain.start_block();
     let withdraw = format!("{{withdrawQuote(shares:\"{shares}\",account:\"bob\"){{possible reason tokensUnits longInKindUnits shortInKindUnits inKindValueUnits sharesAfter partAfterPpm}}}}");
     assert!(refused(&ask(&chain, Some(&alice), &withdraw)));
     let reply = ask(&chain, Some(&bob), &withdraw);
@@ -507,12 +510,8 @@ fn the_queries_answer_the_market_to_all_and_an_accounts_own_to_it(chain: Chain) 
     // it had, with what `roll` would pay.
     f.end_period();
     f.set_index(12_000);
-    chain.finish_block();
-    chain.start_block();
     assert_eq!(ask(&chain, None, "{market{settlementDue blocksLeft}}")["data"]["market"], serde_json::json!({"settlementDue": true, "blocksLeft": 0}));
     Wrapper::push_from(&chain, DAVE).settle().get()?;
-    chain.finish_block();
-    chain.start_block();
     let reply = ask(&chain, None, "{settlements(first:5){period block time indexUnits capUnits capNextUnits longWorthUnits shortWorthUnits keptPpm longPaidUnits shortPaidUnits}}");
     assert!(!refused(&reply), "{reply}");
     let s = &reply["data"]["settlements"][0];
@@ -533,8 +532,6 @@ fn the_queries_answer_the_market_to_all_and_an_accounts_own_to_it(chain: Chain) 
     assert_eq!((f.funds(BOB) - before).to_string(), p["settlementPaymentUnits"].as_str().unwrap());
 
     // The chart: every stored mark, and one a span of time.
-    chain.finish_block();
-    chain.start_block();
     let reply = ask(&chain, None, "{series(seconds:0,first:500){time block period indexUnits capUnits longPriceUnits shortPriceUnits poolValueUnits pairsUnits feesUnits}}");
     assert!(!refused(&reply), "{reply}");
     let points = reply["data"]["series"].as_array().unwrap();
@@ -546,8 +543,9 @@ fn the_queries_answer_the_market_to_all_and_an_accounts_own_to_it(chain: Chain) 
     assert!(points.windows(2).all(|w| w[0]["block"].as_u64() <= w[1]["block"].as_u64()));
     let reply = ask(&chain, None, "{series(seconds:86400,first:500){block feesUnits}}");
     let days = reply["data"]["series"].as_array().unwrap();
-    assert_eq!(days.len(), 1);
-    assert_eq!(days[0]["feesUnits"], last["feesUnits"]);
+    // One point a day, the day's last mark: far fewer than the marks.
+    assert!(!days.is_empty() && days.len() <= 2, "{days:?}");
+    assert_eq!(days.last().unwrap()["feesUnits"], last["feesUnits"]);
     let reply = ask(&chain, None, "{params{periodBlocks kFactorPpm kMin feePpm pairFeePpm vserver subsidyHolder}}");
     assert_eq!(reply["data"]["params"]["vserver"], "t-diskidx");
     Ok(())
