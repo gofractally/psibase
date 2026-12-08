@@ -21,14 +21,26 @@ namespace psibase::net
    // are disjoint from block signatures.
    // message types 1-31 are used for routing messages
    // message types 32-63 are used for consensus messages
+   // The first message of a connection: the protocol version and the form
+   // the node takes blocks in (doc/consensus/block-sections.md, sections 4
+   // and 12)
    struct InitMessage
    {
       static constexpr unsigned type = 1;
       std::uint32_t             version;
+      // The node has the proofs sections: it is sent blocks with them
+      bool proofs = true;
+      // The node asks for blocks as BlockPartsMessage
+      bool compressed = false;
 
-      std::string to_string() const { return "init: version=" + std::to_string(version); }
+      std::string to_string() const
+      {
+         return "init: version=" + std::to_string(version) +
+                " proofs=" + (proofs ? "true" : "false") +
+                " compressed=" + (compressed ? "true" : "false");
+      }
    };
-   PSIO_REFLECT(InitMessage, version);
+   PSIO_REFLECT(InitMessage, version, proofs, compressed);
 
    template <typename T>
    concept has_block_id = requires(T& t) { t.block_id; };
@@ -49,7 +61,13 @@ namespace psibase::net
       // Usage metering: who owns the connection a message arrived on
       auto connectionUsage(peer_id peer) { return peers().usage(peer); }
       explicit routing_base(boost::asio::io_context& ctx) {}
-      static const std::uint32_t protocol_version = 0;
+      static const std::uint32_t protocol_version = 2;
+      // What this node says of itself, the same on all its connections.
+      // It verifies proofs, so it has the sections.
+      static constexpr bool has_proofs = true;
+      // W1: it asks for every block in compressed parts
+      bool ask_compressed = true;
+      bool asks_compressed() const { return ask_compressed; }
       // This is used solely for type deduction
       auto get_message_impl()
       {
@@ -87,7 +105,12 @@ namespace psibase::net
          return async_send(id, msg, [](const std::error_code&) {});
       }
       struct connection;
-      void connect(peer_id id) { async_send(id, InitMessage{.version = protocol_version}); }
+      void connect(peer_id id)
+      {
+         async_send(id, InitMessage{.version    = protocol_version,
+                                    .proofs     = has_proofs,
+                                    .compressed = ask_compressed});
+      }
       void disconnect(peer_id id) {}
       template <template <typename...> class L, typename... T>
       static constexpr bool check_message_uniqueness(L<T...>*)
@@ -172,6 +195,9 @@ namespace psibase::net
             peers().disconnect(peer);
             return;
          }
+         // No block is sent before this: a block follows a hello message,
+         // which follows it
+         consensus().set_block_form(peer, msg.proofs, msg.compressed);
       }
       template <typename T>
       void verify_signature(const SignedMessage<T>& msg)
