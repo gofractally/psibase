@@ -32,45 +32,71 @@ bytes are in [`RECEIPT-FORMAT.md`](RECEIPT-FORMAT.md), with vectors in
 **Commitment**: the root a header carries. **Receipts**: keeping the leaves
 and building the path for one of them.
 
-| | Now (this branch) | Once indexers exist (#2405) |
-|---|---|---|
-| Emitting | `merkle.emit(type, data, parties)`, a cross-service call | the node's emit path; the handler is repointed |
-| Commitment | the tree in `events`, read by `transact` at the end of each transaction, **unchanged** | the merkle indexer's root, collected when the producer waits for the indexer threads before closing the block |
-| Receipts | the `merkle` service: leaves in its write-only tables, read only by queries | the same service as an indexer, in its own root |
+How a block is finished today, in both nodes (`BlockContext::writeRevision`,
+`psinode-native/src/block_context.rs`): the header is closed **first**.
+`eventMerkleRoot` is copied from the status row, the block id is computed,
+the producer signs, the block and the status rows are written; only then
+does the block wait for the node's indexer, which is handed the block's
+history events (not its merkle events) and whose result is adopted beside
+the state. So nothing an indexer thread computes can reach the header of
+the block it is indexing: the indexer sees a block's events after the
+block's id exists. #2405 section 8 and the design book (events, PB-E6) say
+the producer collects the root from the indexer threads; as built, the wait
+is before the block's revision is written, not before its header is closed.
 
-**What happens to the commitment when events are delivered to an indexer
-thread.** Three ways were considered.
+That leaves three real choices for the commitment.
 
-1. The commitment stays synchronous (a service or the node hashes each event
-   as it is emitted) and only receipts move to the indexer.
-2. A later block's header commits to block N's events. A verifier then needs
-   two headers and a rule for how many blocks later; a receipt cannot be
-   handed out until that later block, and every proof is longer.
-3. The producer waits for the indexer threads before it closes a block and
-   takes the root from the merkle indexer, so block N's header still commits
-   to block N's events. This is what #2405 section 8 and the design book
-   (events, PB-E6) already say.
+| | (a) in the transaction, by a service | (b) a later block commits | (c) close the header after the indexer |
+|---|---|---|---|
+| What computes the root | a service called synchronously (today `events`), on the transaction thread | the merkle indexer, after the block | the merkle indexer, before the header is closed |
+| Which header carries block N's root | N | N+1 (through the status row, at the start of N+1) | N |
+| A receipt | one header (N), one path | the header of N+1, a path, and the number N the leaves belong to; the verifier checks N+1's `previous` chain or is told N+1 is final | as (a) |
+| What a holder waits for | block N published | block N+1 published; the last block before a pause has no proof until the next block is made | block N published |
+| Nodes | nothing | both nodes: the indexer's root written into the next block's status row, a rule for a block whose indexer failed or is behind | both nodes: reorder block finishing; a consensus-path change |
+| Cost | the transaction thread pays for the tree (below) | none on the transaction thread | an indexer thread's latency is added to closing every block |
 
-**Recommended: 3**, as #2405 has it, with the present tree as the fixed
-format. The root stays in the same block; a receipt is one header and one
-path; nothing a verifier holds changes. It costs the producer a wait at the
-end of each block for a thread that only hashes. If that wait ever proves too
-long, 1 is the fallback (the node appends the leaf hash at emit: both nodes
-already have this tree for `trxMerkleRoot`), and it changes nothing in a
-receipt either. 2 is not recommended.
+**What (a) costs, measured** on a chain booted from head (Rust node, a
+loaded machine, one sample each, from the trace of a transfer pushed with
+`PROVE`): the call that takes one merkle event (number it, store it, hash
+the leaf, append) 55 µs; `saveMerkle`, which `transact` makes in **every**
+transaction whether or not it emitted anything, 4.5 µs. The hashing itself
+is one SHA-256 of the leaf and at most 16 of 65 bytes; nearly all of the
+cost is the two cross-service calls and the row writes.
+
+**Recommended: (a), now and for the longer term**, with the store moved off
+the transaction thread when that is possible.
+
+- This branch is (a) and needs nothing from the nodes.
+- "Repoint the handler once the emit infrastructure catches up" can mean,
+  under (a): the leaf **store**, the party index and proof-making move to an
+  indexer on its own thread and root, fed by the node's emit path. The
+  **root** stays computed in the transaction: what remains on the
+  transaction thread is one leaf hash and the append (the row writes and the
+  store, most of the 55 µs, leave). It cannot mean that the root itself is
+  computed by an indexer.
+- Under (b) repointing can mean everything, root included, at the price of
+  a longer receipt, a one-block wait, and a new rule in both nodes. Not
+  recommended: the receipt is what other chains hold, and it should be the
+  simplest thing that proves the event.
+- Under (c) repointing can also mean everything, with today's receipt, but
+  every block's closing then waits for an indexer thread. That is a change
+  to how both nodes finish a block, which the owner would have to ask of
+  the node directly. Worth it only if the tree must be replaceable by
+  upgrading a service (PB-E5): the bytes of the tree are pinned by every
+  verifier on every other chain, so in practice it cannot change freely
+  anyway.
 
 **Why the tree stays in `events` on this branch.** `transact` calls the
 registered event indexer (`events`) for the root in every transaction, and
 the names a transaction calls are pinned in
 `doc/consensus/vectors/service-count.json` (`chain.after: ["events"]`).
-Moving the tree into `merkle` now would change that list to `["merkle"]`,
-and it would change again when the node takes the root from the indexer
-thread. So for now `merkle` forms the leaf and hands its hash to `events`
+Moving the tree into `merkle` would change that list to `["merkle"]`. So
+`merkle` forms the leaf and hands its hash to `events`
 (`events.merkleLeaf`, which only `merkle` may call), and `transact` is not
 touched. The header commits to exactly what it did before: same leaf bytes,
 same tree. The price is one more call (`merkle` → `events`) in a transaction
-that emits a merkle event. The alternative, registering `merkle` as the
-holder of the tree now, is a decision for the owner (see the end).
+that emits a merkle event. Registering `merkle` as the holder of the tree is
+a decision for the owner (see the end).
 
 ## 2. What a service calls
 
@@ -205,8 +231,8 @@ emission.
 |---|---|
 | The leaf, the tree, the receipt format, `verify`, the queries, the wallet | The store: from write-only tables to the indexer thread's own root |
 | The entitlement rule | The call: `merkle.emit` becomes a message to the `merkle` indexer; `parties` travel in it |
-| | The commitment: from the tree in `events` to the indexer's root at the close of the block; `transact` stops calling `events.saveMerkle`, and the pinned list of what a transaction calls loses `events` (one consensus change, in both nodes) |
-| | Numbering: the event's `id` is assigned on the chain thread (the design book's event number, PB-E7) instead of by the service |
+| The commitment (under (a)): a service on the transaction thread appends the leaf hash; `transact` reads the root | |
+| Numbering: the `id` is in the leaf, so it is assigned where the leaf is hashed, on the transaction thread | |
 | | Expiry and its billing |
 
 `merkle` keeps nothing in objective state that an action reads back except
@@ -233,13 +259,14 @@ its counter row, so nothing else has to be untangled.
    and its tree; `doc/consensus/vectors/service-count.json` `chain.after`
    becomes `["merkle"]` (counts unchanged: pre 7, post 1), with the tests
    that read it.
-2. **Commitment once events go to indexer threads**: the producer waits and
-   takes the indexer's root (recommended, as #2405), or the node hashes at
-   emit.
+2. **Commitment once events go to indexer threads**: (a) stays in the
+   transaction (recommended), (b) the next block's header, or (c) both nodes
+   close the header after the indexer (section 1).
 3. **The leaf.** Kept as it is today: `{id, service, type, data}`. The design
    book proposes `{emitter, key, value}` hashed without the `00` prefix, and
-   relies on the path for position, which the tree does not give. If the
-   keyed leaf is wanted, it should keep a number in the leaf or put the count
-   in the header.
+   relies on the path for position, which the tree does not give. Closing
+   that gap (the count in the root or in the header, or a number in every
+   leaf) changes the root's bytes, so it is one decision with any change of
+   the tree. Nothing is changed here.
 4. **Retention**: how many days, and whether expiry waits for the indexer.
 5. **`PushReply.receipts`** at level `block` (#2419).
