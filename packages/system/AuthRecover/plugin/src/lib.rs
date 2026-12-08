@@ -4,9 +4,11 @@ mod helpers;
 use helpers::*;
 
 use bindings::exports::auth_recover::plugin::{
-    actions::Guest as Actions, keyvault::Guest as KeyVault,
+    actions::Guest as Actions, keyvault::Guest as KeyVault, session::Guest as Session,
 };
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
+use bindings::host::login::auth_svc as HostLogin;
+use psibase_plugin::host::client;
 
 use bindings::host::crypto::keyvault as HostCrypto;
 use bindings::transact::plugin::api as Transact;
@@ -59,6 +61,27 @@ impl HookUserAuth for AuthRecoverPlugin {
         let public_key = HostCrypto::to_der(&get_pubkey(&account_name)?)?;
         let signature = HostCrypto::sign(&transaction_hash, &public_key)?;
         Ok(Some(Proof { signature }))
+    }
+}
+
+impl Session for AuthRecoverPlugin {
+    fn add_account(
+        account_name: String,
+        private_key: HostTypes::Pem,
+    ) -> Result<(), HostTypes::Error> {
+        if client::get_sender() != "host" {
+            return Err(ErrorType::Unauthorized("session::add_account").into());
+        }
+
+        // Account pubkey PEM is CRLF; pub_from_priv emits LF.
+        let derived_pem = HostCrypto::pub_from_priv(&private_key)?;
+        let derived = HostCrypto::to_der(&derived_pem)?;
+        let on_chain = HostCrypto::to_der(&get_pubkey(&account_name)?)?;
+        if derived != on_chain {
+            return Err(ErrorType::AuthorizationFailed(&account_name).into());
+        }
+        HostCrypto::import_key(&private_key)?;
+        HostLogin::add_account(&account_name)
     }
 }
 

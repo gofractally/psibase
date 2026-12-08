@@ -10,6 +10,8 @@ world impl {
     include accounts:query/imports;
     include auth-sig:plugin/imports;
     include auth-any:plugin/imports;
+    include auth-none:plugin/imports;
+    include auth-recover:plugin/imports;
     include name-market:plugin/imports;
     include tokens:plugin/imports;
 

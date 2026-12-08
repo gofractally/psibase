@@ -1,8 +1,9 @@
 #[allow(warnings)]
 mod bindings;
 
+use bindings::exports::auth_none::plugin::session::Guest as Session;
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
-use bindings::host::types::types as CommonTypes;
+use bindings::host::types::types::{self as CommonTypes, Pem};
 
 struct AuthNone;
 
@@ -23,6 +24,12 @@ impl HookUserAuth for AuthNone {
     }
 
     fn on_user_auth_proof(_: String, _: Vec<u8>) -> Result<Option<Proof>, CommonTypes::Error> {
+        Err(denied())
+    }
+}
+
+impl Session for AuthNone {
+    fn add_account(_: String, _: Pem) -> Result<(), CommonTypes::Error> {
         Err(denied())
     }
 }
