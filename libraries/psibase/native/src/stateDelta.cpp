@@ -1,5 +1,7 @@
 #include <psibase/stateDelta.hpp>
 
+#include <psibase/db.hpp>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -630,5 +632,59 @@ namespace psibase::state_delta
       for (const auto& standing : _merged)
          set.push_back({standing.first, standing.last, standing.file});
       return set;
+   }
+   Applied apply(Database& database, View delta)
+   {
+      Reader  reader{delta};
+      Applied applied{.first = reader.first(), .last = reader.last()};
+      // The reader has refused every number the form does not define. Of
+      // those it defines this node applies native and service: `events0`
+      // here is the history index, each node's own.
+      auto covered = [](std::uint32_t number)
+      {
+         if (number == dbNative)
+            return DbId::native;
+         if (number == dbService)
+            return DbId::service;
+         throw Fault("state delta: database " + std::to_string(number) + " (events" +
+                     std::to_string(number - dbEvents0) +
+                     ") is in the delta and this node cannot apply an events database yet");
+      };
+      auto chars = [](View v)
+      { return std::span<const char>{reinterpret_cast<const char*>(v.data()), v.size()}; };
+      while (auto record = reader.next())
+      {
+         auto db = covered(record->database);
+         switch (record->kind)
+         {
+            case Kind::put:
+               database.kvPutRaw(db, chars(record->key), chars(record->body));
+               ++applied.records[0];
+               break;
+            case Kind::remove:
+               database.kvRemoveRaw(db, chars(record->key));
+               ++applied.records[1];
+               break;
+            case Kind::part:
+            {
+               auto row = database.kvGetRaw(db, chars(record->key));
+               if (!row)
+                  throw Fault("state delta: a part record of a row that is not there");
+               if (row->size() != record->valueLength)
+                  throw Fault(
+                      "state delta: a part record of a row whose value has another length");
+               Bytes value(row->begin(), row->end());
+               auto  x = decodeRuns(record->body, record->valueLength);
+               for (std::size_t i = 0; i < value.size(); ++i)
+                  value[i] ^= x[i];
+               database.kvPutRaw(db, chars(record->key), chars(value));
+               ++applied.records[2];
+               break;
+            }
+            default:
+               throw Fault("state delta: a record of an unknown kind");
+         }
+      }
+      return applied;
    }
 }  // namespace psibase::state_delta
