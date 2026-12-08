@@ -369,20 +369,18 @@ changes a verify service's code or the proof wasm configuration announces
 announcement: `start` is the later block. The earlier announcement has no
 record.
 
-Two things the node does with such a chain today, shown by tests and not
-changed here (they are the consensus code's, and the C++ node's):
+A node that joins from a snapshot refuses the headers if it is sent both
+announcements ("Already in joint consensus"). It joins if it is sent the
+last one alone, which is what a sender sends for a change that has ended
+(the consensus change row starts at the last announcement). Shown by a
+test and not changed here: it is the consensus code's, and the C++ node's.
 
-* A node that joins from a snapshot refuses the headers if it is sent
-  both announcements ("Already in joint consensus"). It joins if it is
-  sent the last one alone, which is what a sender sends for a change that
-  has ended (the consensus change row starts at the last announcement).
-* If the first announcement brought in a verify service, the header of
-  the second one, as a producer makes it, is refused by every node that
-  follows the chain ("Missing required code"): the producer lists in
-  `authCode` the code that is new against the *pending* consensus, and
-  `BlockHeaderState::next` wants the code that is new against the
-  *current* producers'. The same when the second announcement changes
-  only the proof wasm configuration.
+(Until the fix that goes with this note, the header of a second
+announcement was refused, "Missing required code", when the first one had
+brought in a verify service: the producer listed in `authCode` the code new
+against the *pending* consensus and `BlockHeaderState::next` wanted the
+code new against the *current* producers'. It now judges against the
+pending consensus too.)
 
 ## `firstBlock` (98)
 
