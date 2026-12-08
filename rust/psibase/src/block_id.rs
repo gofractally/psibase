@@ -16,6 +16,149 @@ pub fn block_id(header: &BlockHeader) -> Checksum256 {
     id
 }
 
+/// Why bytes are not a packed [`BlockHeader`]
+/// ([`header_without_auth_code`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackedHeaderError(pub &'static str);
+
+impl core::fmt::Display for PackedHeaderError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "not a packed block header: {}", self.0)
+    }
+}
+
+impl std::error::Error for PackedHeaderError {}
+
+/// The fixed-size members of a packed header, `previous` to
+/// `eventMerkleRoot`: 156 bytes after the four of the fixed part's size.
+const HEADER_FIXED_MEMBERS: usize = 156;
+/// The places after them, in order: `newConsensus`, `authCode`,
+/// `previousDelta`.
+const AUTH_CODE_PLACE: usize = 1;
+const KNOWN_PLACES: usize = 3;
+
+/// The bytes a block's id is the hash of (`hashed` of
+/// doc/consensus/header-v2.md, section 2), from a header's packed bytes:
+/// the header packed with `authCode` absent and every other member as it
+/// is, `previousDelta` included. Nothing is decoded and packed again, so
+/// a member this build does not know (a place after `previousDelta`) is
+/// kept as it is.
+///
+/// Borrowed when the bytes are that already (a header without
+/// `authCode`: a light record's, the first block's). Otherwise:
+///
+/// * `authCode` is the last place the header has: the place is dropped,
+///   and that of `newConsensus` before it if that member is absent (PSSZ
+///   leaves absent optionals at the end out);
+/// * a place follows it (`previousDelta`): the code is replaced by the
+///   one byte `00`, and the places after it point that much earlier.
+///
+/// THE ONE implementation of the rule: [`block_id`] and
+/// [`BlockInfo::make_block_id`] are this function on the header they
+/// pack. An error, never a panic, for bytes that are not a packed header.
+pub fn header_without_auth_code(packed: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, PackedHeaderError> {
+    use std::borrow::Cow;
+    let err = |why| Err(PackedHeaderError(why));
+    // The members are held to their types here (nothing is copied); what
+    // follows only finds where they lie.
+    if psio::validate_pssz::<BlockHeader>(packed).is_err() {
+        return err("its bytes are not those of a header");
+    }
+    let le32 = |at: usize| u32::from_le_bytes([packed[at], packed[at + 1], packed[at + 2], packed[at + 3]]) as usize;
+    if packed.len() < 4 + HEADER_FIXED_MEMBERS {
+        return err("it ends before its fixed members do");
+    }
+    let fixed = le32(0);
+    if fixed < HEADER_FIXED_MEMBERS || (fixed - HEADER_FIXED_MEMBERS) % 4 != 0 {
+        return err("the size of its fixed part is not that of a header");
+    }
+    if fixed > packed.len() - 4 {
+        return err("it ends in its fixed part");
+    }
+    // Offsets and lengths below are from the start of the fixed part.
+    let body = &packed[4..];
+    let places = (fixed - HEADER_FIXED_MEMBERS) / 4;
+    let offset = |place: usize| le32(4 + HEADER_FIXED_MEMBERS + 4 * place);
+    // Where the bytes of a place end: where the next begin, or the header.
+    let end = |place: usize| if place + 1 < places { offset(place + 1) } else { body.len() };
+    let mut at = fixed;
+    for place in 0..places {
+        // (In order, without gaps: the first begins where the fixed part
+        // ends, each next where the one before ended.)
+        if offset(place) != at {
+            return err("a member is not where the one before it ends");
+        }
+        at = end(place);
+        if at < offset(place) || at > body.len() {
+            return err("a member ends outside the header");
+        }
+    }
+    if places == 0 && body.len() != fixed {
+        return err("bytes follow its last member");
+    }
+    if (1..=KNOWN_PLACES).contains(&places) && end(places - 1) == offset(places - 1) {
+        return err("its last member is absent and has a place");
+    }
+    if places <= AUTH_CODE_PLACE {
+        return Ok(Cow::Borrowed(packed));
+    }
+    let code = &body[offset(AUTH_CODE_PLACE)..end(AUTH_CODE_PLACE)];
+    let put32 = |out: &mut Vec<u8>, n: usize| out.extend_from_slice(&(n as u32).to_le_bytes());
+    if places == AUTH_CODE_PLACE + 1 {
+        // The last place: present (checked above), so `01` and the code.
+        if code[0] != 1 {
+            return err("authCode is neither absent nor present");
+        }
+        let consensus = &body[fixed..offset(AUTH_CODE_PLACE)];
+        let mut out = Vec::with_capacity(4 + HEADER_FIXED_MEMBERS + 4 + consensus.len());
+        if consensus.is_empty() {
+            put32(&mut out, HEADER_FIXED_MEMBERS);
+            out.extend_from_slice(&body[..HEADER_FIXED_MEMBERS]);
+        } else {
+            put32(&mut out, HEADER_FIXED_MEMBERS + 4);
+            out.extend_from_slice(&body[..HEADER_FIXED_MEMBERS]);
+            put32(&mut out, HEADER_FIXED_MEMBERS + 4);
+            out.extend_from_slice(consensus);
+        }
+        return Ok(Cow::Owned(out));
+    }
+    match code {
+        [0] => Ok(Cow::Borrowed(packed)),
+        [1, ..] => {
+            let less = code.len() - 1;
+            let mut out = Vec::with_capacity(packed.len() - less);
+            out.extend_from_slice(&packed[..4 + HEADER_FIXED_MEMBERS + 4 * (AUTH_CODE_PLACE + 1)]);
+            for place in AUTH_CODE_PLACE + 1..places {
+                put32(&mut out, offset(place) - less);
+            }
+            out.extend_from_slice(&body[fixed..offset(AUTH_CODE_PLACE)]);
+            out.push(0);
+            out.extend_from_slice(&body[end(AUTH_CODE_PLACE)..]);
+            Ok(Cow::Owned(out))
+        }
+        _ => err("authCode is neither absent nor present"),
+    }
+}
+
+/// The block number of a packed header: its second member.
+pub fn packed_header_block_num(packed: &[u8]) -> Result<BlockNum, PackedHeaderError> {
+    match packed.get(4 + 32..4 + 36) {
+        Some(bytes) => Ok(BlockNum::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+        None => Err(PackedHeaderError("it ends before its fixed members do")),
+    }
+}
+
+/// The id of the block whose header these packed bytes are, with or
+/// without `authCode`: the SHA-256 of [`header_without_auth_code`], with
+/// the block number, most significant byte first, over its first four
+/// bytes. For a light record's header, which is those bytes already, it
+/// is the hash of the bytes as stored.
+pub fn packed_header_block_id(packed: &[u8]) -> Result<Checksum256, PackedHeaderError> {
+    let mut id = sha256(&header_without_auth_code(packed)?);
+    id[..4].copy_from_slice(&packed_header_block_num(packed)?.to_be_bytes());
+    Ok(id)
+}
+
 /// The block number an id carries (C++ `getBlockNum`, `ForkDb.hpp`).
 pub fn get_block_num(id: &Checksum256) -> BlockNum {
     BlockNum::from_be_bytes([id[0], id[1], id[2], id[3]])
@@ -49,22 +192,12 @@ impl BlockInfo {
     /// The hash an id is made from, before the block number is written over
     /// its first four bytes (C++ `BlockInfo::makeBlockId`).
     pub fn make_block_id(header: &BlockHeader) -> Checksum256 {
-        // authCode can be megabytes of wasm: copy everything but it.
-        let without_code = BlockHeader {
-            previous: header.previous,
-            blockNum: header.blockNum,
-            time: header.time,
-            producer: header.producer,
-            term: header.term,
-            commitNum: header.commitNum,
-            consensusState: header.consensusState,
-            trxHash: header.trxHash,
-            eventMerkleRoot: header.eventMerkleRoot,
-            newConsensus: header.newConsensus.clone(),
-            authCode: None,
-            previousDelta: header.previousDelta,
-        };
-        sha256(&psio::to_pssz(&without_code))
+        // (A header with authCode, megabytes of wasm at times, is packed
+        // with it and the code then left out: such a block is rare, and
+        // the rule is in one place.)
+        let packed = psio::to_pssz(header);
+        let hashed = header_without_auth_code(&packed).expect("a header this library packed");
+        sha256(&hashed)
     }
 }
 
@@ -272,6 +405,130 @@ mod tests {
         eventMerkleRoot: Checksum256,
         newConsensus: Option<crate::Consensus>,
         authCode: Option<Vec<crate::BlockHeaderCode>>,
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// (name, header, hashed, id) of doc/consensus/vectors/block-header-v2.json
+    fn header_vectors() -> Vec<(String, Vec<u8>, Vec<u8>, Vec<u8>)> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../doc/consensus/vectors/block-header-v2.json");
+        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let cases = file["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 7);
+        cases
+            .iter()
+            .map(|case| {
+                let bytes = |name: &str| unhex(case[name].as_str().unwrap());
+                (case["name"].as_str().unwrap().to_string(), bytes("header"), bytes("hashed"), bytes("id"))
+            })
+            .collect()
+    }
+
+    /// `header_without_auth_code` and `packed_header_block_id` on every
+    /// case of the vectors: from the header as a block has it, and from
+    /// the bytes that are hashed.
+    #[test]
+    fn the_hashed_bytes_and_the_id_come_from_the_packed_header() {
+        use std::borrow::Cow;
+        for (name, header, hashed, id) in header_vectors() {
+            let got = header_without_auth_code(&header).unwrap();
+            assert_eq!(&got[..], &hashed[..], "{name}");
+            // Copied only where there is a code to leave out.
+            assert_eq!(matches!(got, Cow::Borrowed(_)), header == hashed, "{name}");
+            assert_eq!(packed_header_block_id(&header).unwrap().to_vec(), id, "{name}");
+
+            // Bytes that lack authCode already come back as they are, and
+            // their id is the hash of them as they are.
+            let again = header_without_auth_code(&hashed).unwrap();
+            assert!(matches!(again, Cow::Borrowed(_)), "{name}");
+            assert_eq!(&again[..], &hashed[..], "{name}");
+            assert_eq!(packed_header_block_id(&hashed).unwrap().to_vec(), id, "{name}");
+            let mut plain = sha256(&hashed);
+            plain[..4].copy_from_slice(&packed_header_block_num(&hashed).unwrap().to_be_bytes());
+            assert_eq!(plain.to_vec(), id, "{name}");
+
+            // It is what the id of the decoded header is made with.
+            let decoded: BlockHeader = psio::from_pssz(&header).unwrap();
+            assert_eq!(block_id(&decoded).to_vec(), id, "{name}");
+            assert_eq!(BlockInfo::make_block_id(&decoded), sha256(&hashed), "{name}");
+            assert_eq!(packed_header_block_num(&header).unwrap(), decoded.blockNum, "{name}");
+        }
+    }
+
+    /// Bytes that are not a packed header are an error, not a panic: a
+    /// header cut short anywhere, bytes after it, places that point
+    /// elsewhere, an authCode that is neither absent nor present.
+    #[test]
+    fn what_is_not_a_packed_header_is_refused() {
+        for (name, header, hashed, _) in header_vectors() {
+            for bytes in [&header, &hashed] {
+                let mut headers = 0;
+                for cut in 0..bytes.len() {
+                    let cut_short = &bytes[..cut];
+                    // (A cut can leave a header: an authCode that is the
+                    // last member, cut where a shorter code would end.
+                    // Then the answer is that header's.)
+                    match psio::from_pssz::<BlockHeader>(cut_short) {
+                        Ok(decoded) if psio::to_pssz(&decoded) == cut_short => {
+                            headers += 1;
+                            let fixed = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+                            assert!(cut > 4 + fixed, "{name} cut to {cut}");
+                            let without = BlockHeader { authCode: None, ..decoded };
+                            assert_eq!(
+                                &header_without_auth_code(cut_short).unwrap()[..],
+                                &psio::to_pssz(&without)[..],
+                                "{name} cut to {cut}"
+                            );
+                        }
+                        _ => {
+                            assert!(header_without_auth_code(cut_short).is_err(), "{name} cut to {cut}");
+                            assert!(packed_header_block_id(cut_short).is_err(), "{name} cut to {cut}");
+                        }
+                    }
+                }
+                // Only a cut in the code itself, the header's last bytes,
+                // leaves a header: none where the bytes hashed are cut.
+                assert!(headers == 0 || bytes != &hashed, "{name}");
+                // Every byte of the size and of the places changed: an
+                // error or a header, never a panic.
+                for at in (0..4).chain(4 + HEADER_FIXED_MEMBERS..bytes.len().min(4 + HEADER_FIXED_MEMBERS + 16)) {
+                    for value in [0u8, 1, 0x7f, 0xff] {
+                        let mut changed = bytes.to_vec();
+                        changed[at] = value;
+                        let _ = header_without_auth_code(&changed);
+                    }
+                }
+            }
+            // (previousDelta is 40 bytes or none; a first block's header
+            // ends with its fixed members.)
+            if header[0] == 168 || header.len() == 4 + HEADER_FIXED_MEMBERS {
+                let mut longer = header.clone();
+                longer.push(0);
+                assert!(header_without_auth_code(&longer).is_err(), "{name} with a byte after it");
+            }
+        }
+        assert_eq!(packed_header_block_num(&[0; 39]), Err(PackedHeaderError("it ends before its fixed members do")));
+        assert!(header_without_auth_code(&[]).is_err());
+
+        // With previousDelta, an absent authCode is the one byte 00: a
+        // place with no byte, or another first byte, is no header.
+        let vectors = header_vectors();
+        let (_, with_delta, ..) = vectors.iter().find(|v| v.0 == "previousDelta").unwrap();
+        let code_at = with_delta.len() - 41;
+        assert_eq!(with_delta[code_at], 0);
+        let mut other = with_delta.clone();
+        other[code_at] = 2;
+        assert!(header_without_auth_code(&other).is_err());
+        let mut none = with_delta.clone();
+        none.remove(code_at);
+        // (previousDelta's place then points one byte too far)
+        assert!(header_without_auth_code(&none).is_err());
+        let at = 4 + HEADER_FIXED_MEMBERS + 8;
+        let moved = u32::from_le_bytes(none[at..at + 4].try_into().unwrap()) - 1;
+        none[at..at + 4].copy_from_slice(&moved.to_le_bytes());
+        assert!(header_without_auth_code(&none).is_err());
     }
 
     #[test]
