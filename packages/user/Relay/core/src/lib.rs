@@ -34,12 +34,41 @@ pub const VERIFY_RELAY: AccountNumber = AccountNumber::new(psibase::account_raw!
 /// The longest payload (relay.md RL-O7).
 pub const MAX_PAYLOAD: usize = 1024;
 
-/// One message as a carrier hands it to `relay.deliver`: the key of its
-/// merkle event on the sending chain, and its bytes as emitted there.
+/// HOW LONG AFTER ITS EXPIRY A MESSAGE CAN BE VOIDED, in seconds: seven
+/// days. Both chains use it: the receiving chain opens the void window
+/// for this long, and the sending chain keeps the message's proof this
+/// much longer than the message lives. A constant of `relay`, the same
+/// on every chain, so that the two agree with no member in a message.
+pub const VOID_WINDOW: i64 = 7 * 86_400;
+
+/// HOW FAR THE TWO CHAINS' CLOCKS MAY DIFFER, as far as keeping a proof
+/// goes, in seconds: one day. The sending chain keeps a proof this much
+/// longer again than `expires + VOID_WINDOW`, which are judged on the
+/// receiving chain's clock. Nothing about what is accepted depends on it.
+pub const CLOCK_MARGIN: i64 = 86_400;
+
+/// The longest a proof is kept on a sending chain, in days (the merkle
+/// service's).
+pub const PROOF_DAYS: u16 = 30;
+
+/// THE LONGEST A MESSAGE LIVES, in days: what is left of the proof's 30
+/// days after the void window and the clock margin: 22.
+pub const MAX_DAYS: u16 = PROOF_DAYS - ((VOID_WINDOW + CLOCK_MARGIN) / 86_400) as u16;
+
+/// THE PAYLOAD OF A VOID NOTICE: the message `relay` on a chain sends
+/// back when a message that chain was to receive expired there and was
+/// voided. It is sent to the service that sent the voided message, by
+/// `relay` itself: a message whose `fromService` is `relay` is a notice,
+/// and no other service can send one. It names the voided message as its
+/// sender knows it: the chain it was for is the notice's `fromChain`.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-pub struct Carried {
-    pub key: Vec<u8>,
-    pub message: Vec<u8>,
+pub struct Voided {
+    /// The voided message's number among those from its chain to the
+    /// chain that voided it.
+    pub seq: u64,
+    /// SHA-256 of the voided message's bytes: the pssz of the whole
+    /// [`Message`], every member, `expires` included, as emitted.
+    pub hash: Checksum256,
 }
 
 /// ONE MESSAGE (relay.md "A message"). Its pssz bytes are the value of
@@ -58,6 +87,11 @@ pub struct Message {
     pub fromService: AccountNumber,
     /// The service that is to receive.
     pub toService: AccountNumber,
+    /// WHEN THE MESSAGE EXPIRES: seconds since 1970, set by the sending
+    /// chain's `relay` from its block time. The RECEIVING chain compares
+    /// it with its own block time: before it the message can be
+    /// accepted; from it, for [`VOID_WINDOW`] seconds, it can be voided.
+    pub expires: i64,
     /// Bytes the two services agree on. `relay` does not read them.
     #[psio(max = 1024)]
     pub payload: Vec<u8>,

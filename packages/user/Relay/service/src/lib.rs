@@ -2,30 +2,37 @@
 //! `services/relay.md`; a calling service's view: `../INTERFACE.md`).
 //!
 //! `relay` carries a message from a service on one chain to a service on
-//! another. On the sending chain it numbers the message and emits it as
-//! one merkle event. On the receiving chain it accepts the message on a
-//! proof, records the delivery and puts the message in an inbox, from
-//! which the receiving service takes it. `relay` calls no service.
+//! another. On the sending chain it numbers the message, gives it an
+//! expiry, and emits it as one merkle event. On the receiving chain THE
+//! SERVICE THE MESSAGE IS FOR calls `accept`, in the transaction that
+//! carries the proof: `relay` checks the proof's claims, that the
+//! message has not expired and has not been processed, records that it
+//! now has, and answers. `relay` calls no service and keeps no message.
+//! A message that expires unaccepted can be voided, once, in a window
+//! after its expiry, and the sending service is told.
 //!
-//! WHAT `relay` READS OF A PROOF: THE CLAIMS OF THE TRANSACTION, AND
-//! NOTHING ELSE. A header, a signature and a path are claim proofs: the
-//! node gives them to the verify service `verify-rly` with the claim,
-//! before the transaction runs, and `relay` never sees them. `relay`
-//! compares each claim with what it holds, and computes every leaf hash
-//! itself from the message it is given.
+//! NOBODY WAITS ON ANYBODY: there is no order, no inbox and no limit. A
+//! receiving service that fails undoes only the transaction it failed
+//! in.
+//!
+//! WHAT `relay` READS OF A PROOF: THE CLAIMS, AND NOTHING ELSE. A claim
+//! is an argument of the action; its 32-byte digest is a claim of the
+//! transaction, which the node gave to `verify-rly` with the claim's
+//! proof before any action ran. A header, a signature and a path are
+//! claim proofs: `relay` never sees them, and NO BYTE OF A PROOF IS EVER
+//! WRITTEN TO STATE. What is kept comes from claims and from messages.
 #![allow(non_snake_case)]
 
 pub use relay_core as core;
-pub use relay_core::{Carried, ChainId, ChannelId, Message, MAX_PAYLOAD};
+pub use relay_core::{ChainId, ChannelId, Message, Voided, CLOCK_MARGIN, MAX_DAYS, MAX_PAYLOAD, PROOF_DAYS, VOID_WINDOW};
 
-/// How many messages may wait in one service's inbox on one channel,
-/// unless the service has set its own limit: at 1,088 bytes a row at
-/// most, 256 rows are at most 279 kB a channel.
-pub const INBOX_LIMIT: u32 = 256;
+/// How long a checkpoint's range root is kept, in seconds, from when it
+/// was saved: as long as any message under it can still be accepted or
+/// voided, which is the proof's 30 days.
+pub const CHECKPOINT_LIFE: i64 = PROOF_DAYS as i64 * 86_400;
 
-/// How many messages one row of the delivery record covers: a bit each
-/// (relay.md "What relay keeps": 4,096, a row of 512 bytes).
-pub const DELIVERED_ROW: u64 = 4096;
+/// How many expired records are dropped for each record written.
+pub const DROPPED_FOR_ONE: usize = 2;
 
 #[psibase::service_tables]
 pub mod tables {
@@ -85,153 +92,104 @@ pub mod tables {
         pub next: u64,
     }
 
-    /// A checkpoint held (relay.md "Checkpoints").
+    /// A CHECKPOINT'S RANGE ROOT, kept so that the next message of the
+    /// range needs no second checkpoint proof. The root is the CLAIM's:
+    /// nothing of the proof is here. Dropped once `drop` has passed
+    /// (this chain's block time), two for each one saved.
     #[table(name = "CheckpointTable", index = 2)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Checkpoint {
         pub channel: ChannelId,
         pub checkpoint: u32,
         pub rangeRoot: Checksum256,
+        /// Seconds since 1970: when it was saved, and `CHECKPOINT_LIFE`.
+        pub drop: i64,
     }
     impl Checkpoint {
         #[primary_key]
         fn pk(&self) -> (ChannelId, u32) {
             (self.channel, self.checkpoint)
         }
-    }
 
-    /// WHAT HAS BEEN DELIVERED ON A CHANNEL (relay.md "Delivered"): one
-    /// bit a message, in rows of 4,096 numbers. Bit `seq % 4096` of row
-    /// `seq / 4096` (least significant bit of each byte first) is set
-    /// when the message is proven here, and is never cleared: in the
-    /// inbox or taken, it is not delivered again. A row is made when the
-    /// first of its numbers is delivered. Any number at any time: there
-    /// is no window and no order.
-    #[table(name = "DeliveredTable", index = 3)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Delivered {
-        pub channel: ChannelId,
-        /// `seq / 4096`.
-        pub row: u64,
-        /// 512 bytes.
-        pub bits: Vec<u8>,
-    }
-    impl Delivered {
-        #[primary_key]
-        fn pk(&self) -> (ChannelId, u64) {
-            (self.channel, self.row)
-        }
-
-        pub fn has(&self, at: u64) -> bool {
-            self.bits.get((at / 8) as usize).is_some_and(|byte| byte >> (at % 8) & 1 == 1)
-        }
-
-        pub fn set(&mut self, at: u64) {
-            if let Some(byte) = self.bits.get_mut((at / 8) as usize) {
-                *byte |= 1 << (at % 8);
-            }
+        #[secondary_key(1)]
+        fn by_drop(&self) -> (i64, ChannelId, u32) {
+            (self.drop, self.channel, self.checkpoint)
         }
     }
 
-    /// THE INBOX (relay.md): a delivered message, until the service it is
-    /// for takes it: the sending service and the payload. `relay` calls
-    /// no service: the receiving service takes its message with `take`,
-    /// in an action of its own, and the row goes.
-    #[table(name = "InboxTable", index = 4)]
+    /// A MESSAGE THAT HAS BEEN PROCESSED: accepted, or voided. One record
+    /// for a message of a chain, WHICHEVER CHANNEL proved it: the same
+    /// message is never processed twice. It holds the message's expiry
+    /// and nothing else. Dropped once `expires + VOID_WINDOW` has passed
+    /// (after which the message can be neither accepted nor voided), two
+    /// for each one written.
+    #[table(name = "ProcessedTable", index = 3)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Inbox {
-        pub channel: ChannelId,
-        pub toService: AccountNumber,
+    pub struct Processed {
+        /// The chain the message is from.
+        pub chain: ChainId,
         pub seq: u64,
+        pub expires: i64,
+    }
+    impl Processed {
+        #[primary_key]
+        fn pk(&self) -> (ChainId, u64) {
+            (self.chain, self.seq)
+        }
+
+        #[secondary_key(1)]
+        fn by_expiry(&self) -> (i64, ChainId, u64) {
+            (self.expires, self.chain, self.seq)
+        }
+    }
+
+    /// A MESSAGE THAT WAS VOIDED HERE, kept for good: what `notify` needs
+    /// to tell the sending service again. Its key is 40 bytes and its
+    /// value 40.
+    #[table(name = "VoidedTable", index = 4)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct VoidedRow {
+        /// The chain the message was from.
+        pub chain: ChainId,
+        pub seq: u64,
+        /// The service that sent it there: who is told.
         pub fromService: AccountNumber,
-        pub payload: Vec<u8>,
+        /// SHA-256 of the message's bytes.
+        pub hash: Checksum256,
     }
-    impl Inbox {
+    impl VoidedRow {
         #[primary_key]
-        fn pk(&self) -> (ChannelId, AccountNumber, u64) {
-            (self.channel, self.toService, self.seq)
+        fn pk(&self) -> (ChainId, u64) {
+            (self.chain, self.seq)
         }
     }
 
-    /// HOW MANY MESSAGES WAIT in a service's inbox on a channel. Kept by
-    /// `deliver` and `take`. For one channel and one service: a count
-    /// across channels would let a channel of anyone's making fill a
-    /// service's inbox for the true one.
-    #[table(name = "WaitingTable", index = 5)]
+    /// THE CHANNEL A SERVICE LISTENS ON for a chain: the one channel on
+    /// which a message of that chain for that service is accepted or
+    /// voided. Declared by the service for itself, once.
+    #[table(name = "ListenTable", index = 5)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Waiting {
-        pub channel: ChannelId,
-        pub toService: AccountNumber,
-        pub count: u32,
-    }
-    impl Waiting {
-        #[primary_key]
-        fn pk(&self) -> (ChannelId, AccountNumber) {
-            (self.channel, self.toService)
-        }
-    }
-
-    /// THE LIMIT A SERVICE SET for its own inbox on each channel. No row:
-    /// `INBOX_LIMIT`. Zero: it accepts nothing.
-    #[table(name = "InboxLimitTable", index = 6)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct InboxLimit {
-        #[primary_key]
+    pub struct Listen {
         pub service: AccountNumber,
-        pub limit: u32,
+        pub chain: ChainId,
+        pub channel: ChannelId,
     }
-}
-
-/// What became of one message given to `deliver`: the action returns one
-/// of these for each message, in the order given.
-pub mod outcome {
-    /// Delivered by this call: marked, and in the inbox.
-    pub const DELIVERED: u8 = 0;
-    /// It was delivered before: nothing was done.
-    pub const ALREADY: u8 = 1;
-    /// LEFT OUT: the inbox of the service it is for, on this channel, is
-    /// full. Not marked, not kept: the same proof delivers it later.
-    pub const INBOX_FULL: u8 = 2;
-
-    /// What `deliver` answered in a transaction's trace: one outcome for
-    /// each message of each `deliver` in it, in order. What a carrier
-    /// reads after it posts.
-    pub fn of(trace: &psibase::TransactionTrace) -> Vec<u8> {
-        fn within(action: &psibase::ActionTrace, out: &mut Vec<u8>) {
-            if action.action.service == crate::SERVICE && action.action.method == psibase::MethodNumber::from("deliver") {
-                out.extend(psio::from_pssz::<Vec<u8>>(&action.raw_retval).unwrap_or_default());
-            }
-            for inner in &action.inner_traces {
-                if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
-                    within(inner, out);
-                }
-            }
+    impl Listen {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, ChainId) {
+            (self.service, self.chain)
         }
-        let mut out = Vec::new();
-        trace.action_traces.iter().for_each(|action| within(action, &mut out));
-        out
     }
-}
-
-/// A message as the service it is for takes it out of the inbox.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-pub struct Received {
-    /// The chain it was sent on: the channel's chain.
-    pub fromChain: ChainId,
-    /// The service that sent it there.
-    pub fromService: psibase::AccountNumber,
-    /// The bytes as sent. The receiver validates them as its own type.
-    pub payload: Vec<u8>,
 }
 
 #[psibase::service(name = "relay", tables = "tables")]
 #[allow(non_snake_case)]
 pub mod service {
     use crate::tables::*;
-    use crate::{Carried, Received, DELIVERED_ROW, INBOX_LIMIT};
+    use crate::{CHECKPOINT_LIFE, DROPPED_FOR_ONE};
     use psibase::services::{merkle, producers, transact};
     use psibase::*;
-    use relay_core::{channel_id, message_key, message_leaf, ChainId, ChannelId, CheckpointClaim, DescentClaim, EventsClaim, Message, RelayClaim, MAX_PAYLOAD};
+    use relay_core::{channel_id, message_key, message_leaf, ChainId, ChannelId, CheckpointClaim, DescentClaim, EventsClaim, Message, RelayClaim, Voided, CLOCK_MARGIN, MAX_DAYS, MAX_PAYLOAD, PROOF_DAYS, RELAY, VOID_WINDOW};
 
     fn own_chain() -> ChainId {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
@@ -276,6 +234,13 @@ pub mod service {
     /// transaction's claims is read.
     fn carried(claim: &RelayClaim) -> bool {
         claim.is_among(&transact::Wrapper::call().getTransaction().claims)
+    }
+
+    /// This chain's block time, in seconds since 1970: the one clock by
+    /// which a message is accepted, voided or neither.
+    fn now() -> i64 {
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap().current.time.floor::<psio::time::Seconds>().ticks()
     }
 
     /// THIS CHAIN'S ID: the id of its first block, which the node keeps in
@@ -368,44 +333,97 @@ pub mod service {
         table.put(&row).unwrap();
     }
 
+    /// A SERVICE DECLARES THE CHANNEL IT LISTENS ON for a chain: the
+    /// caller, for itself. A message of `fromChain` for the caller is
+    /// then accepted, and voided, on that channel and on no other:
+    /// whatever another channel of that chain proves counts for nothing
+    /// for this service. Declaring the same channel again does nothing
+    /// and is not an error; ANOTHER channel for a chain already declared
+    /// is refused (which channel a service hears a chain on cannot be
+    /// changed yet).
+    #[action]
+    fn listen(fromChain: ChainId, channel: ChannelId) {
+        let Some(row) = ChainTable::read().get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        if row.chain != fromChain {
+            abort_message("that channel is of another chain");
+        }
+        let table = ListenTable::read_write();
+        match table.get_index_pk().get(&(get_sender(), fromChain)) {
+            Some(declared) if declared.channel == channel => return,
+            Some(_) => abort_message("this service has declared another channel for that chain: it cannot be changed yet"),
+            None => {}
+        }
+        table.put(&Listen { service: get_sender(), chain: fromChain, channel }).unwrap();
+    }
+
+    /// The channel `service` listens on for `fromChain`, if it has
+    /// declared one.
+    #[action]
+    fn listening(service: AccountNumber, fromChain: ChainId) -> Option<ChannelId> {
+        ListenTable::read().get_index_pk().get(&(service, fromChain)).map(|row| row.channel)
+    }
+
+    /// The message as `send` and `notify` emit it.
+    fn emit(toChain: ChainId, fromService: AccountNumber, toService: AccountNumber, payload: Vec<u8>, days: u16) -> u64 {
+        let table = SentTable::read_write();
+        let seq = table.get_index_pk().get(&toChain).map_or(0, |row| row.next);
+        table.put(&Sent { chain: toChain, next: seq + 1 }).unwrap();
+        let expires = now() + days as i64 * 86_400;
+        let message = Message { fromChain: own_chain(), toChain, seq, fromService, toService, expires, payload };
+        // The proof is kept past the expiry by the void window and the
+        // clock margin: a void in its window can still be proven.
+        let keep = days + ((VOID_WINDOW + CLOCK_MARGIN) / 86_400) as u16;
+        merkle::Wrapper::call().emit(0, message_key(&toChain, seq), psio::to_pssz(&message), keep.min(PROOF_DAYS));
+        seq
+    }
+
     /// SENDS A MESSAGE to `toService` on the chain `toChain`. Any service
     /// may call. `fromService` is the caller. `payload`: at most 1024
-    /// bytes. `days`: how long the sending chain keeps the proof, 1 to 30.
-    /// Returns the message's number among those from this chain to
-    /// `toChain`, from 0.
+    /// bytes. `days`: how long the message lives, 1 to 22: it EXPIRES at
+    /// this chain's block time plus the days, and the expiry is in the
+    /// message. Returns the message's number among those from this chain
+    /// to `toChain`, from 0.
+    ///
+    /// Until it expires (by the receiving chain's clock) the service it
+    /// is for can accept it there. For seven days after, anyone can void
+    /// it there, and this service is then sent a notice (`Voided`). A
+    /// message neither accepted nor voided by then is neither, for good.
     ///
     /// Sending needs no channel and no registration: a message is tied to
     /// a channel only where a receiving chain proves it on one.
     #[action]
     fn send(toChain: ChainId, toService: AccountNumber, payload: Vec<u8>, days: u16) -> u64 {
-        let fromChain = own_chain();
-        if toChain == fromChain {
+        if toChain == own_chain() {
             abort_message("a message is for another chain");
         }
         if payload.len() > MAX_PAYLOAD {
             abort_message("a payload is at most 1024 bytes");
         }
-        let table = SentTable::read_write();
-        let seq = table.get_index_pk().get(&toChain).map_or(0, |row| row.next);
-        table.put(&Sent { chain: toChain, next: seq + 1 }).unwrap();
-        let message = Message { fromChain, toChain, seq, fromService: get_sender(), toService, payload };
-        merkle::Wrapper::call().emit(0, message_key(&toChain, seq), psio::to_pssz(&message), days);
-        seq
+        if !(1..=MAX_DAYS).contains(&days) {
+            abort_message("a message lives 1 to 22 days");
+        }
+        if get_sender() == RELAY {
+            abort_message("relay sends no message of this kind to itself");
+        }
+        emit(toChain, get_sender(), toService, payload, days)
     }
 
-    /// TAKES A CHECKPOINT on a channel. Anyone may call. `claim`: that
-    /// the channel's chain, from the consensus `claim.fromConsensus`,
-    /// came by `claim.changes` changes of producers to
-    /// `claim.toConsensus`, under which the checkpoint block
-    /// `claim.checkpoint` is final and has the range root
-    /// `claim.rangeRoot`. The transaction carries the claim's digest as a
-    /// claim for `verify-rly`, which checked it against its proof.
-    /// `relay` requires that the claim starts from the consensus the
-    /// channel holds, saves the range root, and takes the claim's
-    /// `toConsensus` and count of changes as held. A checkpoint already
-    /// held is skipped.
-    #[action]
-    fn checkpoint(channel: ChannelId, claim: CheckpointClaim) {
+    /// Drops up to two processed records whose message can no longer be
+    /// accepted or voided: found by their expiry, oldest first.
+    fn drop_processed(now: i64) {
+        let table = ProcessedTable::read_write();
+        let expired: Vec<Processed> = table.get_index_by_expiry().range((i64::MIN, [0u8; 32], 0)..(now - VOID_WINDOW + 1, [0u8; 32], 0)).take(DROPPED_FOR_ONE).collect();
+        for row in expired {
+            table.erase(&(row.chain, row.seq));
+        }
+    }
+
+    /// Saves a checkpoint's range root from its claim, and takes the
+    /// claim's `toConsensus` and count of changes as held; drops up to
+    /// two checkpoints whose time has passed.
+    fn take_checkpoint(channel: ChannelId, claim: CheckpointClaim, now: i64) {
         let table = ChainTable::read_write();
         let Some(mut row) = table.get_index_pk().get(&channel) else {
             abort_message("there is no such channel");
@@ -440,144 +458,177 @@ pub mod service {
         } else if claim.toConsensus != row.consensus {
             abort_message("a checkpoint that followed no change of producers must end at the consensus it starts from");
         }
-        held.put(&Checkpoint { channel, checkpoint: claim.checkpoint, rangeRoot: claim.rangeRoot }).unwrap();
+        let passed: Vec<Checkpoint> = held.get_index_by_drop().range((i64::MIN, [0u8; 32], 0)..(now + 1, [0u8; 32], 0)).take(DROPPED_FOR_ONE).collect();
+        for old in passed {
+            held.erase(&(old.channel, old.checkpoint));
+        }
+        held.put(&Checkpoint { channel, checkpoint: claim.checkpoint, rangeRoot: claim.rangeRoot, drop: now + CHECKPOINT_LIFE }).unwrap();
     }
 
-    /// DELIVERS MESSAGES proven on a channel: marks each delivered and
-    /// puts it in the inbox of the service it is for. Anyone may call.
-    /// `claim`: that the leaves `claim.leaves` lie in one block under the
-    /// range root `claim.rangeRoot` of the checkpoint `claim.checkpoint`
-    /// of the channel's chain. The transaction carries the claim's digest
-    /// as a claim for `verify-rly`, which checked it against its proof.
-    /// `relay` requires that the claim names the range root it saved for
-    /// that checkpoint, computes each message's leaf itself (emitter
-    /// `relay`, the key of its `toChain` and `seq`, its bytes) and
-    /// requires it among the claim's leaves. A message for another chain
-    /// is refused.
-    ///
-    /// NO SERVICE IS CALLED (relay.md RL-R26): a delivery cannot be made
-    /// to fail by the service the message is for. That service takes its
-    /// message with `take`, in an action of its own. A message already
-    /// delivered on the channel is skipped, not an error. Any number at
-    /// any time (RL-R25): a message that is never delivered, or never
-    /// taken, holds back no other.
-    ///
-    /// A FULL INBOX: a service's inbox on a channel holds a limited
-    /// number of messages (256, or the limit the service set for
-    /// itself). A message for a service whose inbox on this channel is
-    /// full is NOT delivered: it is not marked and not kept, the rest of
-    /// the messages given go on, and the same proof delivers it later,
-    /// once that service has taken something.
-    ///
-    /// RETURNS, for each message in the order given, what became of it
-    /// (`relay::outcome`): 0 delivered now, 1 already delivered, 2 left
-    /// out because the inbox is full. A carrier is not done with a
-    /// message that was left out.
-    #[action]
-    fn deliver(channel: ChannelId, claim: EventsClaim, messages: Vec<Carried>) -> Vec<u8> {
-        let mut outcomes = Vec::with_capacity(messages.len());
+    /// THE ONE CHECK OF A MESSAGE AGAINST ITS PROOF, the same for
+    /// `accept` and for `void`: the channel is the one the service the
+    /// message is for listens on for the message's chain; the checkpoint
+    /// claim, if given, is taken; the events claim is the transaction's,
+    /// is of the channel's chain, and names the range root held for its
+    /// checkpoint; the message is from that chain, for this chain; and
+    /// its leaf, computed here from its bytes (emitter `relay`, the key
+    /// of its `toChain` and `seq`, the pssz of the whole message), is
+    /// among the claim's leaves.
+    fn proven(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, message: &Message, now: i64) {
         let Some(row) = ChainTable::read().get_index_pk().get(&channel) else {
             abort_message("there is no such channel");
         };
-        if claim.chain != row.chain {
+        match ListenTable::read().get_index_pk().get(&(message.toService, row.chain)) {
+            Some(declared) if declared.channel == channel => {}
+            Some(_) => abort_message("the service the message is for listens to that chain on another channel"),
+            None => abort_message("the service the message is for has declared no channel for that chain"),
+        }
+        if let Some(claim) = checkpoint {
+            take_checkpoint(channel, claim, now);
+        }
+        if events.chain != row.chain {
             abort_message("the events claim is of another chain than the channel's");
         }
-        let Some(saved) = CheckpointTable::read().get_index_pk().get(&(channel, claim.checkpoint)) else {
-            abort_message("that checkpoint is not held on the channel: post the checkpoint first");
+        let Some(saved) = CheckpointTable::read().get_index_pk().get(&(channel, events.checkpoint)) else {
+            abort_message("that checkpoint is not held on the channel: give its claim");
         };
-        if claim.rangeRoot != saved.rangeRoot {
+        if events.rangeRoot != saved.rangeRoot {
             abort_message("the events claim names another range root than the one held for that checkpoint");
         }
-        let proven = claim.clone();
-        if !carried(&RelayClaim::Events(claim)) {
+        let leaves = events.leaves.clone();
+        if !carried(&RelayClaim::Events(events)) {
             abort_message("the transaction carries no events claim that is the one given");
         }
-        let claim = proven;
-        let here = own_chain();
-        for carried in messages {
-            // Validated before any member is read: the bytes come from
-            // another chain.
-            let Ok(message) = psio::from_pssz::<Message>(&carried.message) else {
-                abort_message("a message's bytes are not a message");
-            };
-            if message.payload.len() > MAX_PAYLOAD {
-                abort_message("a message's bytes are not a message");
-            }
-            if message.fromChain != row.chain {
-                abort_message("a message is not from the channel's chain");
-            }
-            if message.toChain != here {
-                abort_message("a message is for another chain");
-            }
-            if carried.key != message_key(&message.toChain, message.seq) {
-                abort_message("a message's key is not the key of its chain and number");
-            }
-            // The leaf is computed here, never taken from the carrier.
-            let leaf = message_leaf(&message.toChain, message.seq, &carried.message);
-            if !claim.leaves.contains(&leaf) {
-                abort_message("a message is not among the leaves proven");
-            }
-
-            let table = DeliveredTable::read_write();
-            let (at_row, at) = (message.seq / DELIVERED_ROW, message.seq % DELIVERED_ROW);
-            let mut record = table.get_index_pk().get(&(channel, at_row)).unwrap_or(Delivered { channel, row: at_row, bits: vec![0u8; (DELIVERED_ROW / 8) as usize] });
-            if record.has(at) {
-                outcomes.push(crate::outcome::ALREADY);
-                continue;
-            }
-            // The inbox of the service it is for, on this channel: full,
-            // and the message waits for another day, unmarked.
-            let waiting = WaitingTable::read_write();
-            let count = waiting.get_index_pk().get(&(channel, message.toService)).map_or(0, |row| row.count);
-            if count >= limit_of(message.toService) {
-                outcomes.push(crate::outcome::INBOX_FULL);
-                continue;
-            }
-            waiting.put(&Waiting { channel, toService: message.toService, count: count + 1 }).unwrap();
-            record.set(at);
-            table.put(&record).unwrap();
-            InboxTable::read_write().put(&Inbox { channel, toService: message.toService, seq: message.seq, fromService: message.fromService, payload: message.payload }).unwrap();
-            outcomes.push(crate::outcome::DELIVERED);
+        if message.payload.len() > MAX_PAYLOAD {
+            abort_message("a message's payload is at most 1024 bytes");
         }
-        outcomes
+        if message.fromChain != row.chain {
+            abort_message("a message is not from the channel's chain");
+        }
+        if message.toChain != own_chain() {
+            abort_message("a message is for another chain");
+        }
+        // The leaf is computed here, never taken from the caller.
+        if !leaves.contains(&message_leaf(&message.toChain, message.seq, &psio::to_pssz(message))) {
+            abort_message("a message is not among the leaves proven");
+        }
     }
 
-    fn limit_of(service: AccountNumber) -> u32 {
-        InboxLimitTable::read().get_index_pk().get(&service).map_or(INBOX_LIMIT, |row| row.limit)
-    }
-
-    /// SETS THE CALLER'S OWN INBOX LIMIT: how many messages may wait for
-    /// it on each channel. Only a service sets its own: only it knows how
-    /// fast it takes. Zero: nothing is delivered for it. Messages already
-    /// waiting stay; a lower limit only stops more from arriving.
-    #[action]
-    fn setInboxLimit(limit: u32) {
-        InboxLimitTable::read_write().put(&InboxLimit { service: get_sender(), limit }).unwrap();
-    }
-
-    /// TAKES A MESSAGE OUT OF THE INBOX: message `seq` of the channel, if
-    /// it is there AND IS FOR THE CALLER. A receiving service calls this
-    /// from an action of its own. The message is given once and its row
-    /// is removed; it stays marked delivered, so its proof cannot put it
-    /// back. Nothing: it has not been delivered, it was taken already, or
-    /// it is for another service.
+    /// ACCEPTS A MESSAGE: called by THE SERVICE THE MESSAGE IS FOR, from
+    /// an action of its own, in the transaction that carries the proof.
     ///
-    /// If the caller's action fails after this, its whole transaction
-    /// fails and the message is in the inbox as before: the proof need
-    /// not be posted again, and a receiver that always fails holds back
-    /// nobody else's message.
+    /// `channel`: the channel the caller listens on for the message's
+    /// chain (`listen`). `events`: the claim that the message's leaf is
+    /// under a checkpoint's range root. `checkpoint`: the claim of that
+    /// checkpoint; not needed when its range root is already held here
+    /// (somebody's earlier `accept` or `void` under the same checkpoint
+    /// left it). Each claim's digest is a claim of the transaction for
+    /// `verify-rly`. `message`: the message itself.
+    ///
+    /// ANSWERS THE MESSAGE, and records that it is processed, when: the
+    /// caller is `message.toService`; the proof holds (`proven` above);
+    /// this chain's block time is before `message.expires`; and it has
+    /// not been processed. ANSWERS NOTHING, and changes nothing, when it
+    /// has been processed already (accepted or voided): that is not a
+    /// failure, so a transaction that receives and then does more goes
+    /// through when somebody received a block earlier.
+    ///
+    /// FAILS for a wrong caller, a wrong channel, a claim that is missing
+    /// or is not the transaction's, a message that is not proven, and a
+    /// message that has expired.
+    ///
+    /// NOTHING ELSE IS DONE: no service is called, nothing of the message
+    /// is kept. If the caller's action fails after this, its transaction
+    /// is undone and the message is as it was, to be accepted later with
+    /// the same proof. Nobody else's message is touched either way.
     #[action]
-    fn take(channel: ChannelId, seq: u64) -> Option<Received> {
-        let inbox = InboxTable::read_write();
-        let message = inbox.get_index_pk().get(&(channel, get_sender(), seq))?;
-        let fromChain = ChainTable::read().get_index_pk().get(&channel)?.chain;
-        inbox.erase(&(channel, get_sender(), seq));
-        let waiting = WaitingTable::read_write();
-        if let Some(mut row) = waiting.get_index_pk().get(&(channel, get_sender())) {
-            row.count = row.count.saturating_sub(1);
-            waiting.put(&row).unwrap();
+    fn accept(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, message: Message) -> Option<Message> {
+        if get_sender() != message.toService {
+            abort_message("only the service a message is for accepts it");
         }
-        Some(Received { fromChain, fromService: message.fromService, payload: message.payload })
+        let now = now();
+        proven(channel, checkpoint, events, &message, now);
+        let table = ProcessedTable::read_write();
+        if table.get_index_pk().get(&(message.fromChain, message.seq)).is_some() {
+            return None;
+        }
+        if now >= message.expires {
+            abort_message("the message has expired: it can no longer be accepted");
+        }
+        drop_processed(now);
+        table.put(&Processed { chain: message.fromChain, seq: message.seq, expires: message.expires }).unwrap();
+        Some(message)
+    }
+
+    /// VOIDS A MESSAGE THAT EXPIRED UNACCEPTED, and tells the service
+    /// that sent it. Anyone may call: it is not the receiving service's
+    /// to refuse.
+    ///
+    /// The message is checked against its proof EXACTLY AS `accept`
+    /// checks it (`proven` above), on the channel the service it is for
+    /// listens on: a void is made only of a message the other chain's
+    /// `relay` really sent, and only where that service would have
+    /// accepted it. A service that has declared no channel for the chain
+    /// has nothing voided.
+    ///
+    /// ALLOWED ONLY IN THE WINDOW: this chain's block time is at or after
+    /// `message.expires` and before `message.expires + VOID_WINDOW`.
+    /// REFUSED if the message has been processed (accepted, or voided
+    /// already). A notice (a message from `relay`) is never voided.
+    ///
+    /// It records the message as processed, keeps for good that it was
+    /// voided, and sends the notice: see `notify`.
+    #[action]
+    fn void(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, message: Message) {
+        if message.fromService == RELAY {
+            abort_message("a notice is not voided");
+        }
+        let now = now();
+        proven(channel, checkpoint, events, &message, now);
+        if now < message.expires {
+            abort_message("the message has not expired: the service it is for can still accept it");
+        }
+        if now >= message.expires + VOID_WINDOW {
+            abort_message("the time in which the message could be voided has passed");
+        }
+        let table = ProcessedTable::read_write();
+        if table.get_index_pk().get(&(message.fromChain, message.seq)).is_some() {
+            abort_message("the message has been processed: it was accepted, or voided already");
+        }
+        drop_processed(now);
+        table.put(&Processed { chain: message.fromChain, seq: message.seq, expires: message.expires }).unwrap();
+        let hash = sha256(&psio::to_pssz(&message));
+        VoidedTable::read_write().put(&VoidedRow { chain: message.fromChain, seq: message.seq, fromService: message.fromService, hash }).unwrap();
+        tell(message.fromChain, message.seq);
+    }
+
+    fn tell(chain: ChainId, seq: u64) {
+        let Some(row) = VoidedTable::read().get_index_pk().get(&(chain, seq)) else {
+            abort_message("no such message was voided here");
+        };
+        emit(chain, RELAY, row.fromService, psio::to_pssz(&Voided { seq, hash: row.hash }), MAX_DAYS);
+    }
+
+    /// SENDS THE NOTICE OF A VOID AGAIN. Anyone may call, at any time: a
+    /// notice is an ordinary message with an expiry of its own (22
+    /// days), and one that expired uncarried is simply sent again.
+    ///
+    /// THE NOTICE: a message whose `fromService` is `relay`. That member
+    /// is set by the sending chain's `relay` from its caller and never by
+    /// the caller, and `relay` sends in its own name only here: so NO
+    /// SERVICE CAN SEND A MESSAGE THAT READS AS A NOTICE. It goes to the service that sent the
+    /// voided message, on the chain it was sent from. Its payload is the
+    /// pssz of `Voided { seq, hash }`: the voided message's number among
+    /// those from that chain to this one, and the SHA-256 of its bytes
+    /// (the pssz of the whole message, every member). The chain that
+    /// voided it is the notice's `fromChain`. It is accepted like any
+    /// message, and is never voided itself.
+    ///
+    /// The same void can be told more than once: THE SERVICE THAT IS
+    /// TOLD keeps its own record of what it has undone.
+    #[action]
+    fn notify(fromChain: ChainId, seq: u64) {
+        tell(fromChain, seq);
     }
 
     /// The channel this chain's producers endorsed for `chain`, if any.
