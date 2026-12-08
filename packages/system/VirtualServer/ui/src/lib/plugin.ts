@@ -98,8 +98,9 @@ export type Holding = {
     give_back_text: string;
     give_back_per_mb_text: string;
     give_back_fee_pct: string;
-    freed_text: string;
-    freed_pct: string;
+    /** What the disk in use cost, and that per MB (empty: none is in use). */
+    cost_in_use_text: string;
+    cost_in_use_per_mb_text: string;
     spot_text: string;
     surge_on: boolean;
     surge_pct: string;

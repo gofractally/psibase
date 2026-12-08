@@ -9,8 +9,8 @@
 //     afterwards the positions and the history show it, and the fuel paid
 //     what the history says)
 //   a file stored from the terminal page (cli.<network>) draws on the
-//     reservation: a Use with no tokens; unpinned, a Free with its value
-//     and no tokens
+//     reservation: a Use with no tokens; unpinned, a Free at what the
+//     bytes cost and no tokens
 //   the same account's figures on the terminal's Disk screen
 //   give back: what the page quoted is what was paid (the estimate's rule:
 //     nothing moved the curve in between, so the same to the last digit
@@ -242,7 +242,7 @@ await step(p, "the history shows the use from the reservation and the free: each
     const free = list.find((r) => r.kind === "free");
     check(use.cells[1] === "Use" && use.cells[2].startsWith("-") && use.cells[3] === "—" && use.cells[6] === "from your reservation", `the use: ${use.cells.join(" | ")}`);
     check(free.cells[1] === "Free" && free.cells[2].startsWith("+") && free.cells[3] === "—", `the free: ${free.cells.join(" | ")}`);
-    check(/valued at [\d,.]+ \S+ \/ MB \(spot [\d,.]+/.test(free.cells[6]), `the free's value: ${free.cells[6]}`);
+    check(/^returned to your reserved disk at what it cost you: [\d,.]+ \S+ \/ MB$/.test(free.cells[6]), `the free's value: ${free.cells[6]}`);
     check(!list.some((r) => r.kind === "useMarket"), "disk was bought from the market while a reservation covered it");
     // Every row says when.
     check(list.every((r) => /\d{4}/.test(r.cells[0])), `a row has no time: ${list.map((r) => r.cells[0]).join(", ")}`);

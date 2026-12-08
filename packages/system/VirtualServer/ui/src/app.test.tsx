@@ -161,7 +161,8 @@ describe("an account with a reservation", () => {
         expect(reserved).toContain("A rise in the price adds nothing.");
         expect(reserved).not.toContain("1,846");
         expect(said("position-in-use")).toContain("277.9 MB");
-        expect(said("position-in-use")).toContain("valued at 8.4100 PSI / MB (50% of spot). No tokens are paid.");
+        expect(said("position-in-use")).toContain("8.5600 PSI / MB");
+        expect(said("position-in-use")).toContain("It cost you 2,378.8240 PSI. If freed: returns to your reserved disk at what it cost you. No tokens are paid.");
         expect(said("own-surge")).toContain("You pay no surge of your own now");
     });
 
@@ -171,7 +172,7 @@ describe("an account with a reservation", () => {
         expect(list.map((row) => row.match(/(Use|Give back|Free|Reserve)/)?.[0])).toEqual(["Use", "Give back", "Free", "Reserve"]);
         expect(list[2]).toContain("+40.0 MB");
         expect(list[2]).toContain("—");
-        expect(list[2]).toContain("valued at 7.4350 PSI / MB");
+        expect(list[2]).toContain("returned to your reserved disk at what it cost you: 8.5600 PSI / MB");
         expect(list[1]).toContain("-100.0 MB");
         expect(list[1]).toContain("+753.2200 PSI");
         expect(list[3]).toContain("-2,191.9900 PSI");
@@ -267,7 +268,7 @@ describe("disk that others freed", () => {
         expect(said("own-waiting")).toBe("12.0 MB waiting: your share of freed disk becomes reserved with your next transaction.");
         expect(rows()[0]).toContain("From the pool");
         expect(rows()[0]).toContain("+5.0 MB");
-        expect(rows()[0]).toContain("your share of freed disk became reserved, valued at 7.4350 PSI / MB");
+        expect(rows()[0]).toContain("your share of freed disk became reserved, at what your disk in use cost you: 8.5600 PSI / MB");
         // The allocation's chart draws the pool as a band of its own.
         expect(said("allocated-figures")).toBe("4 Dec system 1.1 GB in use 8.8 GB reserved 1.5 GB freed, waiting 950.0 MB capacity 19.0 GB");
     });

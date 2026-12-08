@@ -210,7 +210,13 @@ fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usiz
             }
             lines.push(Line::from(format!("  Giving all of the reservation back pays {} now.", h.give_back_text)));
             lines.push(Line::styled(format!("  That is your average cost less {}, never more than the curve releases: a rise in the price adds nothing.", h.give_back_fee_pct), dim));
-            lines.push(Line::styled(format!("  Disk you free returns to your reservation valued at {} ({} of the curve's price). No tokens are paid.", h.freed_text, h.freed_pct), dim));
+            lines.push(Line::styled(
+                match h.cost_in_use_per_mb_text.is_empty() {
+                    true => "  Disk you free returns to your reservation at what it cost you. No tokens are paid.".to_string(),
+                    false => format!("  Your disk in use cost {} ({}): disk you free returns to your reservation at that. No tokens are paid.", h.cost_in_use_text, h.cost_in_use_per_mb_text),
+                },
+                dim,
+            ));
             lines.push(Line::from(""));
             match &d.asking {
                 None => {

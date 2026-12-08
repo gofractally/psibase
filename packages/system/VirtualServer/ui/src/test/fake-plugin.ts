@@ -63,7 +63,7 @@ export class FakePlugin implements ResourcesPlugin {
         this.moves = [
             this.move("useReserved", 23.4 * MB, 0, TODAY, "from your reservation"),
             this.move("giveBack", 100 * MB, 753.22, TODAY - 9, "the curve released 1,400.0000 PSI; the network kept 646.7800 PSI", 133.2 * MB),
-            this.move("free", 40 * MB, 0, TODAY - 18, "returned to your reservation, valued at 7.4350 PSI / MB (spot 14.8700 PSI)", 233.2 * MB),
+            this.move("free", 40 * MB, 0, TODAY - 18, "returned to your reserved disk at what it cost you: 8.5600 PSI / MB", 233.2 * MB),
             this.move("reserve", 256 * MB, -2191.99, TODAY - 77, "curve 2,191.9900 PSI + surge 0.0000 PSI", 256 * MB),
         ];
         return this;
@@ -88,7 +88,7 @@ export class FakePlugin implements ResourcesPlugin {
     shares() {
         this.pool = 950 * MB;
         this.waiting = 12 * MB;
-        this.moves.unshift(this.move("redeemed", 5 * MB, 0, TODAY - 2, "your share of freed disk became reserved, valued at 7.4350 PSI / MB"));
+        this.moves.unshift(this.move("redeemed", 5 * MB, 0, TODAY - 2, "your share of freed disk became reserved, at what your disk in use cost you: 8.5600 PSI / MB"));
         return this;
     }
 
@@ -227,8 +227,8 @@ export class FakePlugin implements ResourcesPlugin {
             give_back_text: psi(giveBack),
             give_back_per_mb_text: this.reserved ? `${psi(giveBack / (this.reserved / MB))} / MB` : "",
             give_back_fee_pct: "10%",
-            freed_text: `${psi(this.spot / 2)} / MB`,
-            freed_pct: "50%",
+            cost_in_use_text: psi((this.paid / MB) * 8.56),
+            cost_in_use_per_mb_text: this.paid ? `${psi(8.56)} / MB` : "",
             spot_text: `${psi(this.spot)} / MB`,
             surge_on: this.ownSurgePpm > 0,
             surge_pct: `${this.ownSurgePpm / 10_000}%`,
@@ -302,7 +302,6 @@ export class FakePlugin implements ResourcesPlugin {
                         { name: "Replay factor", value: "5" },
                         { name: "Objective storage", value: "19.0 GB" },
                         { name: "Disk: fee on giving back", value: "10%" },
-                        { name: "Disk: value of freed bytes", value: "50% of spot" },
                         { name: "Disk surge: target growth", value: "88.5 MB a day" },
                     ] satisfies Param[];
                 case "holding":

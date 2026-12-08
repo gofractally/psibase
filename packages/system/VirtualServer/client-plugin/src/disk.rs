@@ -443,11 +443,11 @@ pub struct Holding {
     pub give_back_per_mb_text: String,
     /// The network's fee on giving back ("10%").
     pub give_back_fee_pct: String,
-    /// What a megabyte the account frees is valued at as it returns to the
-    /// reservation ("8.4100 PSI / MB"), and that as a share of the spot
-    /// price ("50%").
-    pub freed_text: String,
-    pub freed_pct: String,
+    /// What the account's disk in use cost it, and that per MB ("8.5600
+    /// PSI / MB"; empty: none is in use): what a megabyte it frees returns
+    /// to its reservation at.
+    pub cost_in_use_text: String,
+    pub cost_in_use_per_mb_text: String,
     /// The curve's price of a megabyte now.
     pub spot_text: String,
     /// The account's own surge on its next byte from the market, as a
@@ -462,7 +462,7 @@ pub struct Holding {
 
 pub fn holding_query(account: &str) -> String {
     format!(
-        r#"query {{ billingToken {{ precision symbol }} diskAccount(account: "{account}") {{ reserved paid redeemable costBasis avgCost taken allowance surgePpm giveBackValue }} diskState {{ spotPrice }} diskParams {{ giveBackFeePpm freedValuePpm }} }}"#
+        r#"query {{ billingToken {{ precision symbol }} diskAccount(account: "{account}") {{ reserved paid redeemable costBasis costInUse avgCost taken allowance surgePpm giveBackValue }} diskState {{ spotPrice }} diskParams {{ giveBackFeePpm }} }}"#
     )
 }
 
@@ -472,7 +472,7 @@ pub fn holding_of(account: &str, data: &Value) -> Result<Holding> {
     let (reserved, in_use) = (number(&row["reserved"]), number(&row["paid"]));
     let spot = units(&state["spotPrice"], token.decimals)?;
     let give_back = units(&row["giveBackValue"], token.decimals)?;
-    let freed_ppm = number(&params["freedValuePpm"]);
+    let cost_in_use = units(&row["costInUse"], token.decimals)?;
     let surge_ppm = number(&row["surgePpm"]);
     let held = reserved > 0;
     let waiting = number(&row["redeemable"]);
@@ -488,8 +488,8 @@ pub fn holding_of(account: &str, data: &Value) -> Result<Holding> {
         give_back_text: token.amount(give_back),
         give_back_per_mb_text: if held { token.per(give_back * MB as i128 / reserved as i128, "MB") } else { String::new() },
         give_back_fee_pct: percent(number(&params["giveBackFeePpm"])),
-        freed_text: token.per(spot * freed_ppm as i128 / 1_000_000, "MB"),
-        freed_pct: percent(freed_ppm),
+        cost_in_use_text: token.amount(cost_in_use),
+        cost_in_use_per_mb_text: if in_use > 0 { token.per(cost_in_use * MB as i128 / in_use as i128, "MB") } else { String::new() },
         spot_text: token.per(spot, "MB"),
         surge_on: surge_ppm > 0,
         surge_pct: percent(surge_ppm),
@@ -661,33 +661,24 @@ fn move_of(node: &Value, token: &Token) -> Result<Move> {
     let bytes = number(&node["bytes"]);
     let (reserved, in_use) = (number(&node["reserved"]), number(&node["paid"]));
     let tokens = amount("tokens")?;
-    let (curve, surge, basis_delta, spot) = (amount("curve")?, amount("netSurge")? + amount("acctSurge")?, amount("basisDelta")?, amount("spotPrice")?);
+    let (curve, surge, basis_delta) = (amount("curve")?, amount("netSurge")? + amount("acctSurge")?, amount("basisDelta")?);
     let per_mb = |total: i128| if bytes == 0 { 0 } else { total * MB as i128 / bytes as i128 };
     let (action, disk_text, tokens_text, detail) = match kind.as_str() {
         "reserve" => ("Reserve", disk_change(bytes, true), token.signed(-tokens), format!("curve {} + surge {}", token.amount(curve), token.amount(surge))),
         "useReserved" => ("Use", disk_change(bytes, false), String::new(), "from your reservation".to_string()),
         "useMarket" => ("Use", disk(bytes), token.signed(-tokens), format!("from the market: curve {} + surge {}", token.amount(curve), token.amount(surge))),
-        "free" => (
-            "Free",
-            disk_change(bytes, true),
-            String::new(),
-            format!("returned to your reservation, valued at {} (spot {})", token.per(per_mb(basis_delta), "MB"), token.amount(spot)),
-        ),
+        // (`basisDelta`: for a free and for a share of the pool, what
+        // those bytes had cost the account, moved from its cost in use to
+        // its reservation; nothing for bytes it put in the pool.)
+        "free" => ("Free", disk_change(bytes, true), String::new(), format!("returned to your reserved disk at what it cost you: {}", token.per(per_mb(basis_delta), "MB"))),
         // (`tokens` is negative: what the account was paid.)
         "giveBack" => ("Give back", disk_change(bytes, false), token.signed(-tokens), format!("the curve released {}; the network kept {}", token.amount(curve), token.amount(curve + tokens))),
-        // (`basisDelta`: for `pooled` the value the bytes entered the pool
-        // at, for `redeemed` their share of the pool's value.)
-        "pooled" => (
-            "To the pool",
-            disk(bytes),
-            String::new(),
-            format!("you removed rows you had not paid for: the disk is shared among all accounts, valued at {}", token.per(per_mb(basis_delta), "MB")),
-        ),
+        "pooled" => ("To the pool", disk(bytes), String::new(), "you removed rows you had not paid for: the disk is shared among all accounts".to_string()),
         "redeemed" => (
             "From the pool",
             disk_change(bytes, true),
             String::new(),
-            format!("your share of freed disk became reserved, valued at {}", token.per(per_mb(basis_delta), "MB")),
+            format!("your share of freed disk became reserved, at what your disk in use cost you: {}", token.per(per_mb(basis_delta), "MB")),
         ),
         "returned" => ("Returned", disk(bytes), String::new(), "removed rows nobody had paid for: back to the market, nothing to you".to_string()),
         other => return Err(Error::new(format!("the resource service's history has a movement of a kind not known here: {other}"))),
@@ -744,7 +735,7 @@ pub struct Param {
     pub value: String,
 }
 
-pub const PARAMS_QUERY: &str = "query { getNetworkVariables { blockReplayFactor perBlockSysCpuNs objStorageBytes } storageCost { rowOverhead minObject } cpuPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } networkPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } diskParams { giveBackFeePpm freedValuePpm surgeTargetRate surgeBlocksAvg surgeIdlePpm surgeCongestedPpm surgeDoublingSec surgeHalvingSec acctWindowBlocks acctAllowance acctFactorPpm indexWindowBlocks } }";
+pub const PARAMS_QUERY: &str = "query { getNetworkVariables { blockReplayFactor perBlockSysCpuNs objStorageBytes } storageCost { rowOverhead minObject } cpuPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } networkPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } diskParams { giveBackFeePpm surgeTargetRate surgeBlocksAvg surgeIdlePpm surgeCongestedPpm surgeDoublingSec surgeHalvingSec acctWindowBlocks acctAllowance acctFactorPpm indexWindowBlocks } }";
 
 pub fn params_of(data: &Value) -> Vec<Param> {
     let mut out = Vec::new();
@@ -773,7 +764,6 @@ pub fn params_of(data: &Value) -> Vec<Param> {
     if !disk_params.is_null() {
         let n = |field: &str| number(&disk_params[field]);
         say("Disk: fee on giving back", percent(n("giveBackFeePpm")));
-        say("Disk: value of freed bytes", format!("{} of spot", percent(n("freedValuePpm"))));
         say("Disk surge: target growth", format!("{} a day", disk(n("surgeTargetRate").saturating_mul(86_400))));
         say("Disk surge: growth averaged over", blocks_as_time(n("surgeBlocksAvg")));
         say("Disk surge: falls below and rises above", format!("{} · {} of target", percent(n("surgeIdlePpm")), percent(n("surgeCongestedPpm"))));
@@ -909,8 +899,8 @@ mod tests {
     #[test]
     fn a_reservations_value_is_what_giving_it_back_pays() {
         let data = json!({ "billingToken": psi(),
-            "diskAccount": { "reserved": 109_800_000, "paid": 277_900_000, "accrued": 12_000_000, "redeemable": 12_000_000, "costBasis": "919.0260", "avgCost": "8.3700", "taken": 1_200_000, "allowance": 4_194_304, "surgePpm": 0, "giveBackValue": "827.1234" },
-            "diskState": { "spotPrice": "16.8200" }, "diskParams": { "giveBackFeePpm": 100_000, "freedValuePpm": 500_000 } });
+            "diskAccount": { "reserved": 109_800_000, "paid": 277_900_000, "accrued": 12_000_000, "redeemable": 12_000_000, "costBasis": "919.0260", "costInUse": "2378.8240", "avgCost": "8.3700", "taken": 1_200_000, "allowance": 4_194_304, "surgePpm": 0, "giveBackValue": "827.1234" },
+            "diskState": { "spotPrice": "16.8200" }, "diskParams": { "giveBackFeePpm": 100_000 } });
         let h = holding_of("alice", &data).unwrap();
         assert_eq!((h.reserved_text.as_str(), h.in_use_text.as_str()), ("109.8 MB", "277.9 MB"));
         assert_eq!((h.waiting, h.waiting_text.as_str()), (12_000_000, "12.0 MB"));
@@ -918,14 +908,16 @@ mod tests {
         // Not 109.8 MB at 16.82.
         assert_eq!(h.give_back_text, "827.1234 PSI");
         assert_eq!(h.give_back_per_mb_text, "7.5330 PSI / MB");
-        assert_eq!((h.give_back_fee_pct.as_str(), h.freed_text.as_str(), h.freed_pct.as_str()), ("10%", "8.4100 PSI / MB", "50%"));
+        assert_eq!(h.give_back_fee_pct, "10%");
+        // What the 277.9 MB in use cost: what a megabyte of it returns to the reservation at when freed.
+        assert_eq!((h.cost_in_use_text.as_str(), h.cost_in_use_per_mb_text.as_str()), ("2,378.8240 PSI", "8.5600 PSI / MB"));
         assert!(!h.surge_on);
         assert_eq!((h.taken_text.as_str(), h.allowance_text.as_str()), ("1.2 MB", "4.2 MB"));
         // An account with none.
         let mut none = data.clone();
-        none["diskAccount"] = json!({ "reserved": 0, "paid": 0, "costBasis": "0", "avgCost": "0", "taken": 0, "allowance": 4_194_304, "surgePpm": 250_000, "giveBackValue": "0" });
+        none["diskAccount"] = json!({ "reserved": 0, "paid": 0, "redeemable": 0, "costBasis": "0", "costInUse": "0", "avgCost": "0", "taken": 0, "allowance": 4_194_304, "surgePpm": 250_000, "giveBackValue": "0" });
         let h = holding_of("bob", &none).unwrap();
-        assert_eq!((h.avg_cost_text.as_str(), h.give_back_per_mb_text.as_str(), h.give_back_text.as_str()), ("", "", "0.0000 PSI"));
+        assert_eq!((h.avg_cost_text.as_str(), h.give_back_per_mb_text.as_str(), h.give_back_text.as_str(), h.cost_in_use_per_mb_text.as_str()), ("", "", "0.0000 PSI", ""));
         assert!(h.surge_on);
         assert_eq!(h.surge_pct, "25%");
     }
@@ -978,7 +970,7 @@ mod tests {
             node("giveBack", 100 * MB, "-753.2200", "1400.0000", "-837.0000", 133_200_000, 0, "1114.8840", 86_400 * 78),
             node("useMarket", 5 * MB, "75.0000", "74.0000", "0", 0, 5 * MB, "0", 86_400 * 80),
             node("returned", 2 * MB, "0", "30.0000", "0", 0, 5 * MB, "0", 86_400 * 81),
-            node("pooled", 3 * MB, "0", "0", "22.3050", 0, 5 * MB, "0", 86_400 * 82),
+            node("pooled", 3 * MB, "0", "0", "0", 0, 5 * MB, "0", 86_400 * 82),
             node("redeemed", 12 * MB, "0", "0", "89.2200", 12 * MB, 0, "89.2200", 86_400 * 83),
         ] } });
         let h = history_of(&data).unwrap();
@@ -1000,14 +992,14 @@ mod tests {
         );
         let reserve = &h.rows[7];
         assert_eq!((reserve.reserved_text.as_str(), reserve.avg_cost_text.as_str(), reserve.detail.as_str()), ("256.0 MB", "8.5624 PSI / MB", "curve 2,191.9900 PSI + surge 0.0000 PSI"));
-        // A free: the value it was given, and no tokens.
-        assert_eq!(h.rows[5].detail, "returned to your reservation, valued at 7.4350 PSI / MB (spot 14.8700 PSI)");
+        // A free: what the bytes had cost, moved to the reservation; no tokens.
+        assert_eq!(h.rows[5].detail, "returned to your reserved disk at what it cost you: 7.4350 PSI / MB");
         assert_eq!(h.rows[4].detail, "the curve released 1,400.0000 PSI; the network kept 646.7800 PSI");
         assert_eq!(h.rows[3].avg_cost_text, "");
         // The pool: what an account's transaction put in, and its own share made reserved by itself.
-        assert_eq!(h.rows[0].detail, "your share of freed disk became reserved, valued at 7.4350 PSI / MB");
+        assert_eq!(h.rows[0].detail, "your share of freed disk became reserved, at what your disk in use cost you: 7.4350 PSI / MB");
         assert_eq!((h.rows[0].reserved_text.as_str(), h.rows[0].avg_cost_text.as_str()), ("12.0 MB", "7.4350 PSI / MB"));
-        assert_eq!(h.rows[1].detail, "you removed rows you had not paid for: the disk is shared among all accounts, valued at 7.4350 PSI / MB");
+        assert_eq!(h.rows[1].detail, "you removed rows you had not paid for: the disk is shared among all accounts");
         // A kind this plugin was not built for is not passed off as another.
         let odd = json!({ "billingToken": psi(), "diskHistory": { "edges": [node("lent", 1, "0", "0", "0", 0, 0, "0", 1)] } });
         assert!(history_of(&odd).is_err());
@@ -1046,7 +1038,7 @@ mod tests {
             "storageCost": { "rowOverhead": 128, "minObject": 128 },
             "cpuPricing": { "doublingTimeSec": 600, "halvingTimeSec": 1800, "thresholds": { "idlePct": "45.0000", "congestedPct": "55.0000" } },
             "networkPricing": null,
-            "diskParams": { "giveBackFeePpm": 100_000, "freedValuePpm": 500_000, "surgeTargetRate": 1024, "surgeBlocksAvg": 60, "surgeIdlePpm": 500_000, "surgeCongestedPpm": 1_000_000,
+            "diskParams": { "giveBackFeePpm": 100_000, "surgeTargetRate": 1024, "surgeBlocksAvg": 60, "surgeIdlePpm": 500_000, "surgeCongestedPpm": 1_000_000,
                 "surgeDoublingSec": 14_400, "surgeHalvingSec": 3_600, "acctWindowBlocks": 3_600, "acctAllowance": 4_194_304, "acctFactorPpm": 1_000_000, "indexWindowBlocks": 86_400 } });
         let params = params_of(&data);
         let value = |name: &str| params.iter().find(|p| p.name == name).map(|p| p.value.as_str()).unwrap_or("(none)");
@@ -1057,7 +1049,6 @@ mod tests {
         assert_eq!(value("CPU: doubling and halving time"), "600 s · 1,800 s");
         assert_eq!(value("Network: doubling and halving time"), "(none)");
         assert_eq!(value("Disk: fee on giving back"), "10%");
-        assert_eq!(value("Disk: value of freed bytes"), "50% of spot");
         assert_eq!(value("Disk surge: target growth"), "88.5 MB a day");
         assert_eq!(value("Disk surge: account allowance"), "4.2 MB");
         assert_eq!(value("Disk index: averaged over"), "1 day");

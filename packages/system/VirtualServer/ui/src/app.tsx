@@ -152,11 +152,12 @@ const Positions = ({ own }: { own: Own }) => {
                         <tr className="border-t" data-testid="position-in-use">
                             <td className="py-1 pr-3 whitespace-nowrap">Disk in use</td>
                             <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.in_use_text}</td>
-                            <td className="py-1 pr-3 text-right">—</td>
+                            <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.cost_in_use_per_mb_text || "—"}</td>
                             <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.spot_text}</td>
                             <td className="py-1 pr-3 text-right">—</td>
                             <td className="text-muted-foreground py-1">
-                                If freed: returns to your reservation valued at {holding.freed_text} ({holding.freed_pct} of spot). No tokens are paid.
+                                {holding.cost_in_use_per_mb_text ? `It cost you ${holding.cost_in_use_text}. ` : ""}If freed: returns to your reserved disk at
+                                what it cost you. No tokens are paid.
                             </td>
                         </tr>
                     </tbody>
