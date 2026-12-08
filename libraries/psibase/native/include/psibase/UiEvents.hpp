@@ -818,10 +818,17 @@ namespace psibase
          // being switched to): nothing of it is delivered until it is
          // finished, after its subscribers were told to read again
          bool deferred = false;
-         // Part of it reached nobody (it was written over, or was never
-         // written): nothing more of it is delivered, and everyone reads
-         // again when it is finished
-         bool                       lost      = false;
+         // Part of it reached nobody (it was written over, or its start
+         // went by unseen): nothing more of it is delivered, and
+         // everyone reads again when it is finished
+         bool lost = false;
+         // Events of it were not written (nobody was subscribed when
+         // they were emitted, or the ring had no room). What is written
+         // from then on is delivered as it comes: whoever subscribes and
+         // then sends a transaction is sent its events. The block is not
+         // whole all the same, so everyone reads again when it is
+         // finished (gofractally/psibase#2451).
+         bool                       holed     = false;
          std::uint32_t              delivered = 0;
          std::vector<StreamedBlock> held;
       } cur;
