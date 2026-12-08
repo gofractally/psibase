@@ -303,7 +303,7 @@ snapshot file, which both nodes read.
 
 | | |
 |---|---|
-| Merged deltas, the base, confirmation by producers, pruning | Not built |
+| Confirmation of a delta set by producers (`DeltaCommit`, `deltaSet` in a header), pruning of replaced files and of blocks | Not built |
 | Transaction delta size, recorded and charged | Not built |
 | Compression of stored and sent deltas | None |
 | A delta of a block that a fork replaced | Its file stays |
@@ -347,3 +347,69 @@ with `full` 79.4 s and 4.30 s, or 0.78 s with 64 deltas to a
 publication. Over the stream from a node on the same machine the whole
 chain took 1.35 to 2.26 s (five runs), with one request for each delta
 2.02 to 2.36 s.
+
+## 10. Merging
+
+The deltas of adjoining ranges, oldest first, give the delta of the whole
+range. The design is `doc/src/psibase/state-deltas.md`, "The merge"; this
+is what is built (`rust/node/psinode-native/src/state_delta_merge.rs`).
+The vectors are `vectors/state-delta-merge.json`: every rule below has a
+case there, every refusal too.
+
+`merge(inputs, toBase)` gives canonical bytes (section 2) or refuses. A
+refused merge has no output.
+
+1. **Inputs.** Each input is a delta as section 2 defines one; an input
+   that is not (another magic or version, databases or keys out of order,
+   a length not in its shortest form, runs that are not well formed,
+   bytes after the end) refuses the merge. There are two inputs or more;
+   with `toBase`, one or more. Fewer refuses.
+2. **Adjoining.** The first block of each input is the last block of the
+   input before it, plus one. Otherwise the merge is refused.
+3. **Header.** Magic and version as in section 2 (nothing but the range
+   marks a delta as merged or as the base), the first block of the first
+   input, the last block of the last input.
+4. **Order.** One cursor an input. At each step the lowest (database
+   number, key) under any cursor is taken, the key compared as unsigned
+   bytes, from every input that has it; those cursors move on. The
+   output has one record or none for it (rules 6 to 9).
+5. **Database records.** `01` and the database's number is written
+   before the first row record that is written for that database. A
+   database of which no row record is written has none.
+6. **Newest record is a put:** the record is the output, byte for byte.
+   Older records of the key are not looked at (not their kind, not their
+   lengths).
+7. **Newest record is a remove:** the record is the output, byte for
+   byte; with `toBase` there is no output. Older records are not looked
+   at.
+8. **Newest record is a part, and no other input has the key:** the
+   record is the output, byte for byte (its runs are not written again).
+   With `toBase` the merge is refused.
+9. **Newest record is a part, and an older input has the key:** let `n`
+   be its value length and `x` be `n` zero bytes. Going from the newest
+   to the oldest input that has the key:
+   - a part: its value length must be `n`, or the merge is refused; its
+     literal bytes are exclusive-ored into `x` at their places;
+   - a put: its value length must be `n`, or the merge is refused. The
+     output is a put: tag `02`, key, `n`, and the put's value
+     exclusive-or `x`. Older records are not looked at;
+   - a remove: the merge is refused.
+
+   If the oldest input that has the key was reached and it was a part:
+   with `toBase` the merge is refused; otherwise the output is a part:
+   tag `04`, key, `n`, and the runs of `x` by section 3. It is a part
+   whatever its length beside a put's. If `x` is all zero bytes the runs
+   are one run, `n` zero bytes and no literal: the bytes `n`, `00` after
+   the value length (for `n` = 4: `04 04 00`). If `n` is 0 there are no
+   runs: the record ends with the value length `00`.
+10. **End.** `00` when no cursor has a record.
+
+Consequences the tests hold: the bytes are the same in any grouping
+(merge A, B, C at once; A with B, then C; A with the merge of B and C;
+and into the base, the base of a first part with the rest merged in);
+the merged delta applied to the state before its range gives the state
+after it.
+
+Not as the design has it: an input is read whole into memory (or mapped),
+and a value with parts over it is held whole while it is joined. The
+output is produced a step at a time.

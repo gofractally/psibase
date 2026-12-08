@@ -190,6 +190,42 @@ impl Writer {
         self.counts[0] += 1;
     }
 
+    /// A put record, whatever the row was before.
+    pub fn put(&mut self, database: u32, key: &[u8], value: &[u8]) {
+        self.row(database, key);
+        self.key(TAG_PUT, key);
+        put_varuint(&mut self.out, value.len() as u64);
+        self.out.extend_from_slice(value);
+        self.counts[0] += 1;
+    }
+
+    /// A remove record.
+    pub fn remove(&mut self, database: u32, key: &[u8]) {
+        self.row(database, key);
+        self.key(TAG_REMOVE, key);
+        self.counts[1] += 1;
+    }
+
+    /// A part record of this exclusive-or, whatever its length beside the
+    /// put's: what a merge writes (`state_delta_merge.rs`).
+    pub fn part(&mut self, database: u32, key: &[u8], xor: &[u8]) {
+        self.row(database, key);
+        self.key(TAG_PART, key);
+        put_varuint(&mut self.out, xor.len() as u64);
+        put_part_runs(&mut self.out, |i| xor[i], xor.len());
+        self.counts[2] += 1;
+    }
+
+    /// A part record with these bytes after the value's length, as they
+    /// are (for tests of runs that the run rule would not write).
+    pub fn part_with_runs(&mut self, database: u32, key: &[u8], len: usize, runs: &[u8]) {
+        self.row(database, key);
+        self.key(TAG_PART, key);
+        put_varuint(&mut self.out, len as u64);
+        self.out.extend_from_slice(runs);
+        self.counts[2] += 1;
+    }
+
     /// The canonical bytes.
     pub fn finish(mut self) -> Vec<u8> {
         self.out.push(TAG_END);
@@ -217,13 +253,13 @@ impl std::fmt::Display for Malformed {
 }
 impl std::error::Error for Malformed {}
 
-struct Input<'a> {
-    bytes: &'a [u8],
-    at: usize,
+pub(crate) struct Input<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) at: usize,
 }
 
 impl<'a> Input<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Malformed> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], Malformed> {
         if self.bytes.len() - self.at < n {
             return Err(Malformed("the bytes end inside a record"));
         }
@@ -231,13 +267,13 @@ impl<'a> Input<'a> {
         self.at += n;
         Ok(out)
     }
-    fn byte(&mut self) -> Result<u8, Malformed> {
+    pub(crate) fn byte(&mut self) -> Result<u8, Malformed> {
         Ok(self.take(1)?[0])
     }
-    fn u32(&mut self) -> Result<u32, Malformed> {
+    pub(crate) fn u32(&mut self) -> Result<u32, Malformed> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
     }
-    fn varuint(&mut self) -> Result<u64, Malformed> {
+    pub(crate) fn varuint(&mut self) -> Result<u64, Malformed> {
         let mut v = 0u64;
         let mut shift = 0;
         loop {
@@ -258,7 +294,7 @@ impl<'a> Input<'a> {
             }
         }
     }
-    fn length(&mut self) -> Result<usize, Malformed> {
+    pub(crate) fn length(&mut self) -> Result<usize, Malformed> {
         let v = self.varuint()?;
         if v > u32::MAX as u64 {
             return Err(Malformed("a length is longer than any row"));
@@ -269,7 +305,7 @@ impl<'a> Input<'a> {
 
 /// Reads the runs of a part record of a value of `len` bytes and calls
 /// `literal(position, bytes)` for each literal run. Returns the bytes read.
-fn read_runs<'a>(
+pub(crate) fn read_runs<'a>(
     input: &mut Input<'a>,
     len: usize,
     mut literal: impl FnMut(usize, &'a [u8]),
