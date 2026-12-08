@@ -51,36 +51,13 @@ pub struct BilledEvent {
     disk_removed: u64,
     #[serde(deserialize_with = "deserialize_number_from_string")]
     write_only_bytes: u64,
+    /// 1: the transaction did something to the account's disk.
     #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_from_reserve: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_from_market: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_bought: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_sold: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_freed: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_pooled: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_redeemed: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_curve: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    disk_surge: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    reserved: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    paid: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    cost_basis: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    cost_in_use: u64,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    block_num: u32,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    time_sec: u32,
+    disk_moved: u8,
+    /// What it did, the account's disk after it, the block and its time
+    /// (`DiskRecord`): as the history gives a record, an object or its
+    /// JSON text.
+    disk: serde_json::Value,
     /// The record's number in the history: the cursor of `diskHistory`.
     #[serde(default, deserialize_with = "deserialize_number_from_string")]
     id: u64,
@@ -92,6 +69,22 @@ fn signed_decimal(units: i64) -> String {
         format!("-{abs}")
     } else {
         abs.to_string()
+    }
+}
+
+impl BilledEvent {
+    /// A figure of the record's `disk`.
+    fn disk(&self, name: &str) -> u64 {
+        let parsed;
+        let disk = match self.disk.as_str() {
+            Some(text) => {
+                parsed = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+                &parsed
+            }
+            None => &self.disk,
+        };
+        let figure = &disk[name];
+        figure.as_u64().or_else(|| figure.as_str()?.parse().ok()).unwrap_or(0)
     }
 }
 
@@ -195,97 +188,102 @@ impl BilledEvent {
         self.disk_cost.to_string()
     }
 
+    /// Whether it did anything to the account's disk.
+    pub async fn disk_moved(&self) -> bool {
+        self.disk_moved != 0
+    }
+
     /// The block it was in.
     pub async fn block(&self) -> u32 {
-        self.block_num
+        self.disk("block_num") as u32
     }
 
     /// That block's time, in seconds since 1970.
     pub async fn time(&self) -> u32 {
-        self.time_sec
+        self.disk("time_sec") as u32
     }
 
     /// WHAT IT DID TO THE ACCOUNT'S DISK, in billed bytes. Used from its
     /// reserved disk, at no cost.
     pub async fn disk_from_reserve(&self) -> u64 {
-        self.disk_from_reserve
+        self.disk("from_reserve")
     }
 
     /// Used beyond its reserved disk: bought from the market.
     pub async fn disk_from_market(&self) -> u64 {
-        self.disk_from_market
+        self.disk("from_market")
     }
 
     /// Reserved (`buy_disk`): bought from the market.
     pub async fn disk_bought(&self) -> u64 {
-        self.disk_bought
+        self.disk("bought")
     }
 
     /// Given back to the market (`sell_disk`).
     pub async fn disk_sold(&self) -> u64 {
-        self.disk_sold
+        self.disk("sold")
     }
 
     /// Freed into its reserved disk.
     pub async fn disk_freed(&self) -> u64 {
-        self.disk_freed
+        self.disk("freed")
     }
 
     /// Removed beyond what the account had paid for: gone to the pool of
     /// freed bytes.
     pub async fn disk_pooled(&self) -> u64 {
-        self.disk_pooled
+        self.disk("pooled")
     }
 
     /// Made its reserved disk from the pool, at the transaction's start.
     pub async fn disk_redeemed(&self) -> u64 {
-        self.disk_redeemed
+        self.disk("redeemed")
     }
 
     /// What the bytes from the market cost on the curve.
     pub async fn disk_curve(&self) -> String {
-        signed_decimal(self.disk_curve as i64)
+        signed_decimal(self.disk("curve") as i64)
     }
 
     pub async fn disk_curve_units(&self) -> String {
-        self.disk_curve.to_string()
+        self.disk("curve").to_string()
     }
 
     /// The surge fee on them.
     pub async fn disk_surge(&self) -> String {
-        signed_decimal(self.disk_surge as i64)
+        signed_decimal(self.disk("surge") as i64)
     }
 
     pub async fn disk_surge_units(&self) -> String {
-        self.disk_surge.to_string()
+        self.disk("surge").to_string()
     }
 
     /// THE ACCOUNT'S DISK AFTER IT: bytes reserved.
     pub async fn reserved(&self) -> u64 {
-        self.reserved
+        self.disk("reserved")
     }
 
     /// Bytes paid for.
     pub async fn paid(&self) -> u64 {
-        self.paid
+        self.disk("paid")
     }
 
     /// The cost basis of the reservation.
     pub async fn cost_basis(&self) -> String {
-        signed_decimal(self.cost_basis as i64)
+        signed_decimal(self.disk("cost_basis") as i64)
     }
 
     pub async fn cost_basis_units(&self) -> String {
-        self.cost_basis.to_string()
+        self.disk("cost_basis").to_string()
     }
 
     /// The cost in use.
     pub async fn cost_in_use(&self) -> String {
-        signed_decimal(self.cost_in_use as i64)
+        signed_decimal(self.disk("cost_in_use") as i64)
     }
 
     pub async fn cost_in_use_units(&self) -> String {
-        self.cost_in_use.to_string()
+        self.disk("cost_in_use").to_string()
     }
 }
 
@@ -1035,9 +1033,7 @@ impl Query {
         const MOST: i32 = 1000;
         let backwards = last.is_some();
         let count = last.or(first).unwrap_or(MOST).clamp(0, MOST) as usize;
-        let mut condition = "account = ? AND (disk_added > 0 OR disk_removed > 0 OR disk_bought > 0 \
-                             OR disk_sold > 0 OR disk_redeemed > 0)"
-            .to_string();
+        let mut condition = "account = ? AND disk_moved > 0".to_string();
         if let Some(before) = before {
             condition += &format!(" AND ROWID < {before}");
         }

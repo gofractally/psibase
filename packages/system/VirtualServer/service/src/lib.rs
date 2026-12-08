@@ -178,7 +178,7 @@ mod service {
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
         virtual_server::{
-            Candle, DiskAccount, DiskIndex, DiskParams, Fuel, StorageCost, Summary, BILLING_HISTORY, BILLING_QUIET,
+            Candle, DiskAccount, DiskIndex, DiskParams, DiskRecord, Fuel, StorageCost, Summary, BILLING_HISTORY, BILLING_QUIET,
         },
     };
     use psibase::{abort_message, *};
@@ -1156,21 +1156,8 @@ mod service {
         disk_added: u64,
         disk_removed: u64,
         write_only_bytes: u64,
-        disk_from_reserve: u64,
-        disk_from_market: u64,
-        disk_bought: u64,
-        disk_sold: u64,
-        disk_freed: u64,
-        disk_pooled: u64,
-        disk_redeemed: u64,
-        disk_curve: u64,
-        disk_surge: u64,
-        reserved: u64,
-        paid: u64,
-        cost_basis: u64,
-        cost_in_use: u64,
-        block_num: u32,
-        time_sec: u32,
+        disk_moved: u8,
+        disk: DiskRecord,
     ) {
     }
 
