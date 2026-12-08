@@ -10,7 +10,7 @@
 //! transaction trace, every event.
 //!
 //! THE OLD SERVICE is not in the repository. It is this crate at commit
-//! cf991bcc6, built by
+//! 82d2bf00a, built by
 //! `tools/vserver-baseline.sh <build-dir>`, which prints the file's path;
 //! the test is given that path in the environment variable
 //! `VSERVER_BASELINE_WASM` and checks the file against `BASELINE_SHA256`
@@ -23,6 +23,17 @@
 //! then the script's commit and the sha256 here are moved to the revision
 //! just before the next change that is meant to alter nothing, in one
 //! commit that says so.
+//!
+//! REPLACED ONCE MORE for gofractally/psibase#2445 (the baseline was
+//! cf991bcc6), for what changed on purpose after it: an account's fuel is
+//! in its account row with its disk, read once and written once a
+//! transaction; a refill happens at the start of a transaction when the
+//! fuel affords less CPU than a block holds, and no longer at the network
+//! and CPU charges (the floor setting is gone); `get_resources` answers
+//! two figures; no event is emitted for a disk movement, and the billing
+//! record carries the disk figures; the curve, the pool and the surge
+//! figures are one row; the block's start emits a UI event and keeps the
+//! open bars. The baseline is the service as that left it, 82d2bf00a.
 //!
 //! REPLACED ON PURPOSE for gofractally/psibase#2445 (the baseline was
 //! 8c472338a). #2445 changes what billing does to every transaction that
@@ -132,8 +143,8 @@ use psibase::{
 
 /// The commit the baseline is built from and the sha256 of the build
 /// (`tools/vserver-baseline.sh`).
-const BASELINE_COMMIT: &str = "cf991bcc6";
-const BASELINE_SHA256: &str = "F63E0E51F2D809958BEC417F7B6D0D2A43FB6B0DA34B48A01A67343409589993";
+const BASELINE_COMMIT: &str = "82d2bf00a";
+const BASELINE_SHA256: &str = "84DDBE7619B4C43D895CF6B6EB97927D0620AFFA6323ADEA80EF61914017AD03";
 
 /// The old service and the mock clock, or why the test cannot run.
 fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
@@ -433,8 +444,7 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
         chain.start_block();
     }
 
-    // An account without fuel, refused at each place a charge is checked:
-    // bandwidth and CPU.
+    // An account without fuel, charged for bandwidth and for CPU: refused.
     did("no fuel: bandwidth", as_transact().useNetSys(carol, 100).trace, Some(REFUSED));
     did("no fuel: CPU", as_transact().useCpuSys(carol, 1).trace, Some(REFUSED));
     // (Storage is charged at settlement from what the transaction really
@@ -514,9 +524,12 @@ fn the_service_does_what_it_did_before_its_reads_were_removed(
         let trace = &new_traces.iter().find(|(n, _)| *n == name).unwrap().1;
         refused_in(trace).unwrap_or_default()
     };
-    assert_eq!(refused("no fuel: bandwidth"), "usenetsys");
-    assert_eq!(refused("no fuel: CPU"), "usecpusys");
-    assert_eq!(refused("too little fuel: CPU again"), "usecpusys");
+    // (A charge told by hand for an account that is not the transaction's
+    // payer is refused when the transaction is settled: the escrow is not
+    // read where bandwidth and CPU are charged, gofractally/psibase#2445.)
+    assert_eq!(refused("no fuel: bandwidth"), "finishtx");
+    assert_eq!(refused("no fuel: CPU"), "finishtx");
+    assert_eq!(refused("too little fuel: CPU again"), "finishtx");
 
     // Every event, block by block.
     let (new_events, old_events) = (new.take_events(), old.take_events());
