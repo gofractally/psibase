@@ -154,12 +154,12 @@ fn state_of(shared: &SharedDatabase, revision: &ConstRevisionPtr) -> State {
     let database = Database::new(shared.clone(), revision.clone());
     let _reading = database.start_read().unwrap();
     let mut state = State::new();
-    for db in state_delta::COVERED {
+    for db in [psibase::DbId::Native, psibase::DbId::Service] {
         let mut key = Vec::new();
         while let Some(row) = database.kv_greater_equal_raw(db, &key, 0).unwrap() {
             key = row.key.clone();
             key.push(0);
-            state.insert((db as u32, row.key), row.value);
+            state.insert((state_delta::number_of(db).unwrap(), row.key), row.value);
         }
     }
     state
@@ -330,8 +330,8 @@ fn every_header_names_the_delta_of_the_block_before_and_a_validating_node_agrees
     let delta_of = |num: u32| &named[num as usize - 2].1;
     // (genesis and block 3 make rows only)
     assert!(named[1].0.size > 2 << 20, "block 3's delta is a file of three blocks: {}", named[1].0.size);
-    assert!(kinds(delta_of(3), 0).values().all(|kind| *kind == "put"));
-    let service = kinds(delta_of(4), 0);
+    assert!(kinds(delta_of(3), 1).values().all(|kind| *kind == "put"));
+    let service = kinds(delta_of(4), 1);
     let kind = |key: &[u8]| service.get(key).copied();
     assert_eq!(kind(b"alice"), Some("part"));
     assert_eq!(kind(b"bob"), Some("part"));
@@ -343,12 +343,12 @@ fn every_header_names_the_delta_of_the_block_before_and_a_validating_node_agrees
     assert_eq!(kind(b"big00"), Some("part"), "written with the value it had");
     assert_eq!(kind(b"big01"), Some("part"));
     assert_eq!(service.len(), 8);
-    assert_eq!(states[2].get(&(0, b"alice".to_vec())).unwrap()[8], 980u64.to_le_bytes()[0]);
+    assert_eq!(states[2].get(&(1, b"alice".to_vec())).unwrap()[8], 980u64.to_le_bytes()[0]);
     assert!(named[2].0.size < 1000, "block 4 rewrote 200 kB of rows that did not change: {}", named[2].0.size);
-    assert_eq!(kinds(delta_of(5), 0), BTreeMap::from([(b"bob".to_vec(), "part")]), "changed and restored: a record");
-    assert!(kinds(delta_of(6), 0).is_empty());
+    assert_eq!(kinds(delta_of(5), 1), BTreeMap::from([(b"bob".to_vec(), "part")]), "changed and restored: a record");
+    assert!(kinds(delta_of(6), 1).is_empty());
     // every block writes the status row, and it keeps its length from block 4 on
-    assert!(!kinds(delta_of(6), 2).is_empty());
+    assert!(!kinds(delta_of(6), 0).is_empty());
 
     // A second node runs the blocks: it makes the same deltas, which is
     // what lets it accept each next header.
@@ -393,7 +393,7 @@ fn every_header_names_the_delta_of_the_block_before_and_a_validating_node_agrees
         let delta = match named.get(i) {
             Some((reference, bytes)) => {
                 let mut counts = [0; 3];
-                for db in [0, 2] {
+                for db in [0, 1] {
                     for kind in kinds(bytes, db).values() {
                         counts[["put", "remove", "part"].iter().position(|k| k == kind).unwrap()] += 1;
                     }

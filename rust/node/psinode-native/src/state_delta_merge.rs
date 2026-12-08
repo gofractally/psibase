@@ -15,7 +15,7 @@
 //! ([`Merge::step`]).
 
 use crate::state_delta::{
-    is_covered_number, put_part_runs, put_varuint, read_runs, Input, Malformed, MAGIC, NOT_COVERED, NO_ROW, TAG_DATABASE, TAG_END, TAG_PART, TAG_PUT,
+    is_defined, put_part_runs, put_varuint, read_runs, Input, Malformed, MAGIC, NOT_COVERED, NO_ROW, TAG_DATABASE, TAG_END, TAG_PART, TAG_PUT,
     TAG_REMOVE, VERSION,
 };
 
@@ -82,7 +82,7 @@ fn advance(bytes: &[u8], cursor: &mut Cursor, index: usize) -> Result<(), Refuse
                 if cursor.no_row {
                     return Err(bad(Malformed(NO_ROW)));
                 }
-                if !is_covered_number(database) {
+                if !is_defined(database) {
                     return Err(bad(Malformed(NOT_COVERED)));
                 }
                 if cursor.database.is_some_and(|d| d >= database) {
@@ -412,9 +412,9 @@ mod tests {
         writer.finish()
     }
 
-    /// One row `k` of `service`, a block a record, from block 10.
+    /// One row `k` of `service` (database 1), a block a record, from block 10.
     fn of_k(records: &[R]) -> Vec<Vec<u8>> {
-        records.iter().enumerate().map(|(i, r)| delta(10 + i as u32, 10 + i as u32, &[(0, b"k", r.clone())])).collect()
+        records.iter().enumerate().map(|(i, r)| delta(10 + i as u32, 10 + i as u32, &[(1, b"k", r.clone())])).collect()
     }
 
     type Case = (&'static str, bool, Vec<Vec<u8>>);
@@ -445,13 +445,13 @@ mod tests {
             ("into the base: remove, put", true, of_k(&[Remove, Put(&[7])])),
             ("into the base, refused: part, part (no put beneath)", true, of_k(&[Part(&[0, 0, 0xff, 0]), Part(&[0x0f, 0, 0, 0])])),
             ("into the base, refused: remove, part", true, of_k(&[Remove, Part(&[0, 0, 0xff, 0])])),
-            ("into the base: one input, a remove left out", true, vec![delta(2, 15, &[(0, b"a", Put(b"x")), (0, b"k", Remove), (2, b"n", Put(b"y"))])]),
+            ("into the base: one input, a remove left out", true, vec![delta(2, 15, &[(0, b"n", Put(b"y")), (1, b"a", Put(b"x")), (1, b"k", Remove)])]),
             ("into the base: one input with no row", true, vec![delta(2, 15, &[])]),
-            ("into the base, refused: one input with a part", true, vec![delta(2, 15, &[(0, b"a", Put(b"x")), (0, b"k", Part(&[0, 0, 0xff, 0]))])]),
+            ("into the base, refused: one input with a part", true, vec![delta(2, 15, &[(1, b"a", Put(b"x")), (1, b"k", Part(&[0, 0, 0xff, 0]))])]),
             (
                 "into the base: a database whose rows are all removed has no database record",
                 true,
-                vec![delta(2, 15, &[(0, b"k", Put(b"x")), (2, b"n", Put(b"y"))]), delta(16, 31, &[(0, b"k", Remove)])],
+                vec![delta(2, 15, &[(0, b"n", Put(b"y")), (1, b"k", Put(b"x"))]), delta(16, 31, &[(1, b"k", Remove)])],
             ),
             (
                 "into the base, refused: a part of a row the base does not hold",
@@ -491,14 +491,14 @@ mod tests {
                 vec![delta(10, 10, &[]), unhex("5053534401 0b000000 0b000000 01 00000000 01 02000000 02 01 61 00 00".replace(' ', "").as_str())],
             ),
             (
-                "refused: an input with a database that is not covered (1)",
+                "refused: an input with a database number that is not defined (6)",
                 false,
-                vec![unhex("5053534401 0a000000 0a000000 01 01000000 02 01 61 00 00".replace(' ', "").as_str()), delta(11, 11, &[])],
+                vec![unhex("5053534401 0a000000 0a000000 01 06000000 02 01 61 00 00".replace(' ', "").as_str()), delta(11, 11, &[])],
             ),
             (
-                "refused: an input with a database that is not covered (3), after one that is",
+                "refused: an input with a database number that is not defined (16), after one that is",
                 false,
-                vec![unhex("5053534401 0a000000 0a000000 01 02000000 02 01 61 00 01 03000000 02 01 61 00 00".replace(' ', "").as_str()), delta(11, 11, &[])],
+                vec![unhex("5053534401 0a000000 0a000000 01 05000000 02 01 61 00 01 10000000 02 01 61 00 00".replace(' ', "").as_str()), delta(11, 11, &[])],
             ),
             (
                 "refused: an input that ends inside a record",
@@ -517,42 +517,63 @@ mod tests {
             ),
         ];
         cases.push((
-            "three inputs, two databases: keys in one, two and three of them",
+            "three inputs, native (0) before service (1): keys in one, two and three of them",
             false,
             vec![
                 delta(
                     16,
                     31,
                     &[
-                        (0, b"", Put(b"empty key")),
-                        (0, b"a", Put(&[1, 2, 3, 4, 5, 6, 7, 8])),
-                        (0, b"b", Remove),
-                        (0, b"d", Part(&[0, 0, 0, 0, 1, 0, 0, 0])),
-                        (2, &[0x01], Put(b"native")),
+                        (0, &[0x01], Put(b"native")),
+                        (1, b"", Put(b"empty key")),
+                        (1, b"a", Put(&[1, 2, 3, 4, 5, 6, 7, 8])),
+                        (1, b"b", Remove),
+                        (1, b"d", Part(&[0, 0, 0, 0, 1, 0, 0, 0])),
                     ],
                 ),
                 delta(
                     32,
                     47,
                     &[
-                        (0, b"a", Part(&[0xf0, 0, 0, 0, 0, 0, 0, 0])),
-                        (0, b"b", Put(b"again")),
-                        (0, b"c", Put(b"only here")),
-                        (2, &[0x01], Remove),
-                        (2, &[0x01, 0x00], Put(b"")),
+                        (0, &[0x01], Remove),
+                        (0, &[0x01, 0x00], Put(b"")),
+                        (1, b"a", Part(&[0xf0, 0, 0, 0, 0, 0, 0, 0])),
+                        (1, b"b", Put(b"again")),
+                        (1, b"c", Put(b"only here")),
                     ],
                 ),
                 delta(
                     48,
                     63,
                     &[
-                        (0, b"a", Part(&[0, 0, 0, 0, 0, 0, 0, 0x0f])),
-                        (0, b"d", Part(&[0, 0, 0, 0, 0, 0, 0, 2])),
-                        (0, &[0xff], Remove),
-                        (2, &[0x02], Part(&[0, 0, 9])),
+                        (0, &[0x02], Part(&[0, 0, 9])),
+                        (1, b"a", Part(&[0, 0, 0, 0, 0, 0, 0, 0x0f])),
+                        (1, b"d", Part(&[0, 0, 0, 0, 0, 0, 0, 2])),
+                        (1, &[0xff], Remove),
                     ],
                 ),
             ],
+        ));
+        cases.push((
+            "events databases: events0 (2) and events3 (5) are merged as any database",
+            false,
+            vec![
+                delta(16, 31, &[(1, b"k", Put(b"service")), (2, b"e", Put(&[1, 2, 3, 4])), (5, b"z", Put(b"old"))]),
+                delta(32, 47, &[(0, b"n", Put(b"native")), (2, b"e", Part(&[0, 0, 0xff, 0])), (5, b"y", Remove), (5, b"z", Put(b"new"))]),
+            ],
+        ));
+        cases.push((
+            "events databases, into the base: every database from 0 to 5, removes left out",
+            true,
+            vec![
+                delta(2, 15, &[(0, b"n", Put(b"0")), (1, b"k", Put(b"1")), (2, b"e", Put(&[1, 2, 3, 4])), (3, b"e", Put(b"3")), (4, b"e", Put(b"4")), (5, b"z", Put(b"5"))]),
+                delta(16, 31, &[(2, b"e", Part(&[0, 0, 0xff, 0])), (3, b"e", Remove), (5, b"y", Remove)]),
+            ],
+        ));
+        cases.push((
+            "refused: an input whose databases are service (1) and then native (0)",
+            false,
+            vec![unhex("5053534401 0a000000 0a000000 01 01000000 02 01 61 00 01 00000000 02 01 61 00 00".replace(' ', "").as_str()), delta(11, 11, &[])],
         ));
         cases
     }
@@ -561,7 +582,7 @@ mod tests {
         let mut out = String::new();
         out.push_str("{\n");
         out.push_str("  \"definition\": \"doc/consensus/state-deltas.md, section 10\",\n");
-        out.push_str("  \"note\": \"bytes are lower-case hex; inputs are deltas (doc/consensus/vectors/state-deltas.json), oldest first; toBase: the output is the base; a refused merge has output, size and id null; reason is the Rust node's text and is not part of the rule\",\n");
+        out.push_str("  \"note\": \"bytes are lower-case hex; a database number is 0 native, 1 service, 2 to 5 events0 to events3; inputs are deltas (doc/consensus/vectors/state-deltas.json), oldest first; toBase: the output is the base; a refused merge has output, size and id null; reason is the Rust node's text and is not part of the rule\",\n");
         out.push_str("  \"vectors\": [\n");
         let cases = cases();
         for (i, (name, to_base, inputs)) in cases.iter().enumerate() {
@@ -651,7 +672,7 @@ mod tests {
             let slices: Vec<&[u8]> = inputs.iter().map(Vec::as_slice).collect();
             merge(&slices, false).map(|bytes| bytes[HEADER..].to_vec())
         };
-        let k = |rest: &[u8]| Ok([&[1, 0, 0, 0, 0][..], rest, &[0]].concat());
+        let k = |rest: &[u8]| Ok([&[1, 1, 0, 0, 0][..], rest, &[0]].concat());
         assert_eq!(records(&[Put(&[0xaa, 0xaa]), Part(&[0, 1]), Remove, Put(&[0xbb])]), k(&[2, 1, b'k', 1, 0xbb]));
         assert_eq!(
             records(&[Put(&[1, 2, 3, 4]), Part(&[0, 0, 0xff, 0]), Part(&[0x0f, 0, 0, 0])]),
@@ -711,7 +732,7 @@ mod tests {
             for block in 0..blocks {
                 let mut changes: BTreeMap<(u32, Vec<u8>), Option<Vec<u8>>> = BTreeMap::new();
                 for _ in 0..random.next(12) {
-                    let key = (random.next(2) as u32 * 2, vec![b'a' + random.next(6) as u8]);
+                    let key = (random.next(3) as u32, vec![b'a' + random.next(6) as u8]);
                     let after = match (random.next(5), state.get(&key)) {
                         (0, _) => None,
                         (1 | 2, Some(before)) => {
