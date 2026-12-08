@@ -21,10 +21,11 @@ mod common;
 
 use common::open;
 use psibase::{
-    AccountNumber, BftConsensus, Block, BlockHeader, Checksum256, Claim, Consensus, ConsensusData,
-    Producer, SignedBlock,
+    AccountNumber, BftConsensus, Block, BlockHeader, BlockInfo, Checksum256, Claim, Consensus, ConsensusData,
+    DbId, Producer, SignedBlock, StatusRow,
 };
 use psinode::node::Node;
+use psinode_native::db::Database;
 use psinode_native::fork_db::ForkDb;
 use psinode_net::{
     BlockMessage, CommitMessage, Message, PrepareMessage, ProducerConfirm, SignedMessage,
@@ -110,6 +111,23 @@ impl Script {
         self.recv(Message::ViewChange(SignedMessage::new(&msg, Vec::new())));
     }
 
+    /// A view change with no prepares that names `best_prepared` as prepared
+    /// in `best_prepared_term`, whatever the two are. (The producers of
+    /// this chain have no key, so the empty proof is the producer's valid
+    /// signature: the message is signed by `producer` as any other here.)
+    fn bare_view_change(&mut self, producer: &str, term: u32, best_prepared: Checksum256, best_prepared_term: u32) {
+        let msg = ViewChangeMessage {
+            term,
+            producer: account(producer),
+            signer: Claim::default(),
+            best_prepared,
+            best_prepared_term,
+            prepares: Vec::new(),
+            nextPrepares: None,
+        };
+        self.recv(Message::ViewChange(SignedMessage::new(&msg, Vec::new())));
+    }
+
     fn prepare(&mut self, producer: &str, id: &Checksum256) {
         let msg = PrepareMessage {
             block_id: *id,
@@ -148,14 +166,40 @@ impl Script {
 /// The node as producer `b` on a chain whose block 2 makes `{a, b, c, d}`
 /// the BFT producers, with every producer in term 2 (leader `c`).
 fn script() -> (Script, Checksum256) {
+    script_with(false)
+}
+
+/// `block_log`: each block is written to the block log of its state, as
+/// execution by the chain's services does. A block behind the last
+/// irreversible one, whose state the node has dropped, is then still known
+/// to it by number (`ForkDb::get_block_id`, `ForkDb::get`).
+fn script_with(block_log: bool) -> (Script, Checksum256) {
     common::record_log();
     let dir = tempfile::tempdir().unwrap();
-    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
-    let chain = ForkDb::new_for_test(
-        system_context,
-        Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
-    )
-    .unwrap();
+    let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+    let executor: psinode_native::fork_db::TestExecutor = if block_log {
+        Box::new(move |prev, block| {
+            let db = Database::new(shared.clone(), prev.revision.clone().expect("the block before was executed"));
+            let session = db.start_write(shared.create_writer())?;
+            db.kv_put(DbId::BlockLog, &block.block.header.blockNum, &block.block)?;
+            // (The store tells the states of dead forks from the others by
+            // the block each builds on, which it reads here.)
+            let before = db.kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key())?;
+            let status = StatusRow {
+                // (the id of the chain's first block, as `ForkDb::chain_id`
+                // has it for a chain that is not executed)
+                chainId: before.map_or_else(|| id_of(block), |row| row.chainId),
+                current: block.block.header.clone(),
+                head: Some(BlockInfo::new(block.block.header.clone())),
+                consensus: Default::default(),
+            };
+            db.kv_put(StatusRow::DB, &psibase::status_key(), &status)?;
+            Ok(session.write_revision(&id_of(block))?)
+        })
+    } else {
+        Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed")))
+    };
+    let chain = ForkDb::new_for_test(system_context, executor).unwrap();
     // (Started as producer `b` with the operator's word that it has signed
     // nothing: the directory and the chain are new. Without it a producer
     // that learns its chain from a peer and has no consensus record waits,
@@ -296,6 +340,224 @@ fn a_later_term_takes_the_producer_to_the_other_fork() {
         .filter_map(|(_, _, text)| text.strip_prefix("Signed prepare: ").map(str::to_string))
         .collect();
     assert_eq!(signed.len(), 2, "{signed:?}");
+}
+
+// ---- A leader's view change that names no block it proves ----
+//
+// (gofractally/psibase#2450.) The leader's view change sets the limit the
+// view is ready under (`is_term_ready`): the producers whose view change
+// names a block no better than the leader's are counted. When the leader
+// names a block the node has, the term and the prepares are checked
+// (`validate_view_change`). When it names no block (the zero id), or a
+// committed block the node holds no state for, nothing is checked and the
+// view starts from the node's last irreversible block; the term in such a
+// message must then be 0, as an honest producer sends it. With any other
+// term a faulty leader would raise the limit above every honest view change
+// and start the view below a block a quorum has signed commits for.
+
+/// What the node (`b`) signs for a block `B` of the leader of term 3 (`d`)
+/// that is a sibling of a block `E` of term 2 the node has committed, after
+/// `d`'s view change named `forged` with no prepares: (prepared, committed).
+///
+/// `E` is at height `3 + committed`: the first `committed` blocks above the
+/// root are made irreversible first.
+fn signs_for_a_sibling_of_its_committed_block(committed: u32, forged: impl Fn(&Script, &Checksum256) -> (Checksum256, u32)) -> (bool, bool) {
+    let (mut script, root) = script_with(committed != 0);
+    // Blocks of term 2 that every producer commits: irreversible.
+    let mut parent = root;
+    for num in 3..3 + committed {
+        parent = script.block(&block(&parent, num, 2, "c", 0));
+        for producer in ["a", "c"] {
+            script.prepare(producer, &parent);
+        }
+        for producer in ["a", "c"] {
+            script.commit(producer, &parent);
+        }
+        assert_eq!(script.node.chain.commit_index(), num);
+    }
+    let last_irreversible = script.node.chain.commit_index();
+    let height = 3 + committed;
+
+    // View 2: E is prepared by a quorum (a, b, c). The node sees it and
+    // signs its commit. The commits of the others do not arrive: E is not
+    // irreversible for the node.
+    let e = block(&parent, height, 2, "c", 0);
+    let id_e = script.block(&e);
+    assert!(script.prepared_by_me(&id_e));
+    script.prepare("a", &id_e);
+    script.prepare("c", &id_e);
+    assert!(script.committed_by_me(&id_e));
+    assert_eq!(script.node.chain.commit_index(), last_irreversible);
+
+    // View 3, leader d. The honest producers name E with its prepares, and
+    // so does the node itself.
+    for producer in ["a", "c"] {
+        script.view_change(producer, 3, Some((&id_e, 2, &["a", "b", "c"])));
+    }
+    assert_eq!(script.node.current_term, 3);
+    // d names something it proves nothing about.
+    let (best_prepared, best_prepared_term) = forged(&script, &root);
+    script.bare_view_change("d", 3, best_prepared, best_prepared_term);
+
+    // d's block B in term 3, beside E.
+    let b = block(&parent, height, 3, "d", 0);
+    let id_b = script.block(&b);
+    assert_ne!(id_b, id_e);
+    let prepared = script.prepared_by_me(&id_b);
+    // The others prepare B (a and c as they would if they were treated as
+    // this node was).
+    for producer in ["a", "c", "d"] {
+        script.prepare(producer, &id_b);
+    }
+    let result = (prepared || script.prepared_by_me(&id_b), script.committed_by_me(&id_b));
+    // What the node signed for E stands whatever it did for B.
+    assert!(script.committed_by_me(&id_e));
+    if result == (false, false) {
+        // The view is not ready, and stays on the block the node saw
+        // prepared.
+        assert_eq!(*script.node.chain.get_head_state().block_id(), id_e);
+    }
+    result
+}
+
+/// The counterexample of the issue: the leader names no block and the
+/// highest term there is.
+#[test]
+fn a_leader_that_names_no_block_in_a_term_does_not_take_the_producer_off_its_committed_block() {
+    let (prepared, committed) = signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), u32::MAX));
+    assert!(
+        !prepared && !committed,
+        "the node committed E in term 2 and then, for E's sibling B in term 3: signed a prepare: {prepared}, signed a commit: {committed}"
+    );
+}
+
+/// The other branch: the leader names an irreversible block the node holds
+/// no state for, and a term.
+#[test]
+fn a_leader_that_names_a_pruned_block_in_a_term_does_not_take_the_producer_off_its_committed_block() {
+    let (prepared, committed) = signs_for_a_sibling_of_its_committed_block(1, |script, root| {
+        // The root (block 2) is behind the irreversible block 3: the node
+        // knows its id and has dropped its state.
+        assert!(script.node.chain.get_state(root).is_none(), "the state of the root is still held");
+        assert_eq!(script.node.chain.get_block_id(2).unwrap(), *root);
+        (*root, u32::MAX)
+    });
+    assert!(
+        !prepared && !committed,
+        "the node committed E in term 2 and then, for E's sibling B in term 3: signed a prepare: {prepared}, signed a commit: {committed}"
+    );
+}
+
+/// Which terms go unproven: 0 with no block; 0 or the block's own term (the
+/// node reads it from the block it keeps) with an irreversible block.
+#[test]
+fn only_term_0_or_the_blocks_own_term_goes_unproven() {
+    // No block: every term but 0 is refused, the lowest that would do too.
+    assert_eq!(signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), 3)), (false, false));
+    // An irreversible block without state: a term that is not the block's.
+    // (The root is of term 0; block 3 is of term 2.)
+    assert_eq!(signs_for_a_sibling_of_its_committed_block(1, |_, root| (*root, 3)), (false, false));
+    let block_3 = |script: &Script, _: &Checksum256| {
+        let id = script.node.chain.get_block_id(3).unwrap();
+        assert!(script.node.chain.get_state(&id).is_none(), "the state of block 3 is still held");
+        id
+    };
+    assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), 3)), (false, false));
+    assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), u32::MAX)), (false, false));
+
+    // What is let through is what an honest producer sends, and it is
+    // below the honest producers' view changes, which name E: they are not
+    // counted, and the view is not ready.
+    assert_eq!(signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), 0)), (false, false));
+    assert_eq!(signs_for_a_sibling_of_its_committed_block(1, |_, root| (*root, 0)), (false, false));
+    // (The block's own term, 2, is E's term too: E is above it by its id,
+    // which begins with the block number.)
+    assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), 2)), (false, false));
+}
+
+/// What honest producers send is as good as before: a leader that has seen
+/// nothing prepared names no block and term 0, and its view is ready.
+#[test]
+fn an_honest_leader_that_names_no_block_has_its_view() {
+    let (mut script, root) = script();
+    for producer in ["a", "c", "d"] {
+        script.view_change(producer, 3, None);
+    }
+    assert_eq!(script.node.current_term, 3);
+    let id = script.block(&block(&root, 3, 3, "d", 0));
+    assert_eq!(*script.node.chain.get_head_state().block_id(), id);
+    assert!(script.prepared_by_me(&id));
+    script.prepare("a", &id);
+    script.prepare("d", &id);
+    assert!(script.committed_by_me(&id));
+}
+
+/// Blocks 3..=`last` of term 2 on the root, each irreversible, and one more
+/// on top that only the node prepares: the node has dropped the state of
+/// every block below `last`. The ids, from the root.
+fn irreversible_chain(script: &mut Script, root: Checksum256, last: u32) -> Vec<Checksum256> {
+    let mut ids = vec![root];
+    for num in 3..=last {
+        let id = script.block(&block(ids.last().unwrap(), num, 2, "c", 0));
+        for producer in ["a", "c"] {
+            script.prepare(producer, &id);
+        }
+        for producer in ["a", "c"] {
+            script.commit(producer, &id);
+        }
+        assert_eq!(script.node.chain.commit_index(), num);
+        ids.push(id);
+    }
+    let top = script.block(&block(ids.last().unwrap(), last + 1, 2, "c", 0));
+    ids.push(top);
+    for (i, id) in ids.iter().enumerate() {
+        let num = 2 + i as u32;
+        assert_eq!(script.node.chain.get_state(id).is_none(), num < last, "block {num}");
+        assert_eq!(script.node.chain.get_block_id(num).unwrap(), *id);
+    }
+    ids
+}
+
+/// And a leader whose best prepared block is behind the irreversible block
+/// and that has dropped it too names it with term 0 (`make_view_change`: no
+/// state, no prepares).
+#[test]
+fn an_honest_leader_that_names_a_pruned_block_has_its_view() {
+    let (mut script, root) = script_with(true);
+    let ids = irreversible_chain(&mut script, root, 3);
+
+    // (The node's own view change names block 3, above the leader's: the
+    // three others make the quorum.)
+    script.view_change("a", 3, None);
+    script.view_change("c", 3, None);
+    assert_eq!(script.node.current_term, 3);
+    script.bare_view_change("d", 3, root, 0);
+    let id = script.block(&block(ids.last().unwrap(), 5, 3, "d", 0));
+    assert_eq!(*script.node.chain.get_head_state().block_id(), id);
+    assert!(script.prepared_by_me(&id));
+}
+
+/// A leader that still holds a block names it with the block's term and
+/// its prepares. A node for which the block is behind its last
+/// irreversible block has dropped the state and cannot check the prepares;
+/// the term is the block's (the node reads it from the block it keeps),
+/// and the view is ready.
+#[test]
+fn an_honest_leader_that_names_a_block_this_node_pruned_has_its_view() {
+    let (mut script, root) = script_with(true);
+    let ids = irreversible_chain(&mut script, root, 4);
+    let id3 = ids[1];
+
+    // a, c and d have seen block 3 prepared and no block above it. (The
+    // node's own view change names block 4: the three others make the
+    // quorum.)
+    for producer in ["a", "c", "d"] {
+        script.view_change(producer, 3, Some((&id3, 2, &["a", "b", "c"])));
+    }
+    assert_eq!(script.node.current_term, 3);
+    let id = script.block(&block(ids.last().unwrap(), 6, 3, "d", 0));
+    assert_eq!(*script.node.chain.get_head_state().block_id(), id);
+    assert!(script.prepared_by_me(&id));
 }
 
 // ---- A threshold of confirmations is a threshold of distinct producers ----
