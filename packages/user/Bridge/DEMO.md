@@ -1,5 +1,7 @@
 # A bridge demo you can run
 
+**The pair lives under `/tmp`: a restart of the machine removes it.** Then boot a new pair (see "Stopping the pair").
+
 gofractally/psibase#2449. Two chains are running on this machine with the
 bridge of this branch (`claude/bridge-accept`) and the relay that proves
 a hash. A token goes from one to the other and back, from a terminal.
