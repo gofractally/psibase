@@ -9,22 +9,23 @@ publish.workspace = true
 [package.metadata.psibase]
 server = "r-tokens"
 plugins = ["tokens-plugin"]
-# The site: the web UI, and the client plugin (`/client-plugin.wasm`, which
-# the build puts in ../client-plugin/dist).
+# The site (the web UI; the client plugin, `/client-plugin.wasm`, and the
+# terminal view, `/cli.view.wasm`, which the build puts in
+# ../client-plugin/dist; the legacy plugin) is kept in Files: the folder
+# `site` of this account's files in `ipfs`, which the query service serves
+# (`serve_site`). An install makes it the site in the transaction that
+# sets this package's code (gofractally/psibase#2443).
+site-store = "files"
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder (Ipfs/SITES.md):
+    # `_spa` (the page is one document for every address under it) and
+    # `_csp` (the wallet's content policy).
+    { src = "../site-settings", dst = "/" },
 ]
 postinstall = [
     { sender = "tokens", service = "tokens", method = "init", data = {} },
-    { sender = "tokens", service = "sites", method = "enablespa", data = { enable = true } },
-    # The wallet's pages may hold the key vault's frame (`frame-src`: the
-    # supervisor, as every app, and `vault.{{root}}`), which gives a round
-    # of signing in begun from the wallet's menu the request it needs
-    # before the visitor leaves (common-lib, account.ts;
-    # gofractally/psibase#2390). Every other line is the default policy
-    # (Sites), word for word: a policy is set whole.
-    { sender = "tokens", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
     # One address's activity is read from an index (the query service's
     # `history` with a trustee, a kind or a tag): the stored `transferred`
     # event's from-side (columns 1, 2, 5, 7: trustee, beneficiary, kind,

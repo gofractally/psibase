@@ -28,6 +28,25 @@ pub const DEFAULT_PAGE: i32 = 50;
 /// The node strips it from every request that did not come that way.
 pub const VIA_HEADER: &str = "X-Psibase-Via";
 
+/// The folder of the app's files that holds its pages.
+pub const SITE_FOLDER: &str = "site";
+
+/// A token's icon (`/icon/<token>`) is a file an issuer put in `sites`
+/// under this account (the service's `setIcon`), not a file of the site.
+pub fn is_icon(request: &psibase::HttpRequest) -> bool {
+    request.path().starts_with("/icon/")
+}
+
+/// A file of the site, for a request this service does not answer itself.
+/// None: `sites` is asked next (the shared library under `/common/`, a
+/// token's icon).
+pub fn site_file(request: &psibase::HttpRequest) -> Option<psibase::HttpReply> {
+    if is_icon(request) {
+        return None;
+    }
+    psibase::serve_site(request, SITE_FOLDER)
+}
+
 /// Whether the request was made by another app's page, through the node.
 pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
     request.headers.iter().any(|header| header.matches(VIA_HEADER))
@@ -790,6 +809,11 @@ mod service {
         None.or_else(|| serve_pql(&request, &root))
             .or_else(|| serve_graphql(&request, root))
             .or_else(|| serve_graphiql(&request))
+            // Everything else is a file of the site: the folder `site` of
+            // this app's files in Files (`ipfs`), which a package install
+            // switches in the transaction that sets this service's code
+            // (gofractally/psibase#2443).
+            .or_else(|| crate::site_file(&request))
     }
 }
 

@@ -42,9 +42,13 @@ pub mod service {
             let root = crate::gql::Query { user };
             return serve_pql(&request, &root).or_else(|| serve_graphql(&request, root));
         }
-        // Returning None delegates unhandled paths to native Sites, including
-        // the account's uploaded index.html and the page's files.
+        // Everything else is a file of the site: the page, the client
+        // plugin and the terminal view, in the folder `site` of this
+        // app's files in Files (`ipfs`), which a package install switches
+        // in the transaction that sets this service's code
+        // (gofractally/psibase#2443).
         serve_action_templates::<exchange::Wrapper>(&request)
             .or_else(|| serve_pack_action::<exchange::Wrapper>(&request))
+            .or_else(|| serve_site(&request, "site"))
     }
 }

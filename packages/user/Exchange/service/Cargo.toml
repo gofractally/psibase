@@ -8,7 +8,11 @@ publish.workspace = true
 server = "r-exchange"
 # The exchange's site: its page (../ui/dist), and its client plugin and
 # terminal view (`/client-plugin.wasm`, `/cli.view.wasm`, which the build puts
-# in ../client-plugin/dist).
+# in ../client-plugin/dist). It is kept in Files: the folder `site` of this
+# account's files in `ipfs`, which the query service serves (`serve_site`).
+# An install makes it the site in the transaction that sets this package's
+# code (gofractally/psibase#2443).
+site-store = "files"
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
