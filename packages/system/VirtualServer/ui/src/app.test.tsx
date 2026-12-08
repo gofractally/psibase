@@ -133,6 +133,7 @@ describe("a surge in progress", () => {
         expect(said("tile-spot")).toContain("16.8200");
         expect(said("surge-figures")).toBe("4 Dec start 0.6308 high 3.15 low 0.00 end 2.10");
         // 64 MB at 16.82: the curve's price, then each surge by itself.
+        await type(find<HTMLInputElement>("amount"), "64");
         expect(said("quote-curve")).toBe("1,076.4800 PSI");
         expect(said("quote-network-surge")).toBe("134.5600 PSI");
         expect(said("quote-account-surge")).toBe("53.8240 PSI");
@@ -196,7 +197,7 @@ describe("an account with a reservation", () => {
     it("reserves: the three parts add up, the command is one call, and the page reads again", async () => {
         const plugin = new FakePlugin("alice").holds();
         await show(plugin);
-        expect(plugin.made("quote").at(-1)).toEqual({ bytes: 64_000_000 });
+        expect(plugin.made("quote").at(-1)).toEqual({ bytes: 1_000_000 });
         await type(find<HTMLInputElement>("amount"), "10");
         expect(plugin.made("quote").at(-1)).toEqual({ bytes: 10_000_000 });
         expect(said("quote-curve")).toBe("168.2000 PSI");
@@ -223,6 +224,7 @@ describe("an account with a reservation", () => {
         const plugin = new FakePlugin("alice").holds();
         plugin.fuel = 100;
         await show(plugin);
+        await type(find<HTMLInputElement>("amount"), "64");
         expect(said("fuel-note")).toContain("That is less than this costs: what is missing is moved from your balance in the same transaction, and you are asked first.");
     });
 
@@ -304,7 +306,7 @@ describe("nobody signed in", () => {
         // Nothing of an account was asked for.
         for (const method of ["holding", "history", "own_days", "fuel", "reserve", "give_back"] as const) expect(plugin.made(method)).toEqual([]);
         // The market's price is still quoted, without an account's surge.
-        expect(said("quote-total")).toBe("1,076.4800 PSI");
+        expect(said("quote-total")).toBe("16.8200 PSI");
         expect(said("quote-account-surge")).toBe("sign in to see");
         expect(find("send")).toBeNull();
         await press(find("reserve-sign-in"));

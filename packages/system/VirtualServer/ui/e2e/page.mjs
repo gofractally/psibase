@@ -3,9 +3,10 @@
 // with DevDefault and billing on (tools/apps-demo/demo-chain.sh). What is
 // asserted is WHAT THE PAGE SHOWS:
 //
-//   nobody signed in: the tiles with the network's own figures, the
-//     account's parts inviting sign-in, the parts not built saying so
-//   signed in: reserve N MB (the quote's three parts add up to its total;
+//   a visitor is sent to sign in (the network's identity gate) and comes
+//     back to the page as the new account
+//   the tiles with the network's own figures, the parts not built saying so
+//   reserve N MB (the quote's three parts add up to its total;
 //     afterwards the positions and the history show it, and the fuel paid
 //     what the history says)
 //   a file stored from the terminal page (cli.<network>) draws on the
@@ -74,34 +75,8 @@ const fuel = async () => num((await said("whoami")).split("fuel ")[1] ?? "");
 
 let symbol = "";
 
-await step(p, "nobody signed in: the network's prices and its disk show, with real figures", async () => {
+await step(p, `a visitor is sent to sign in (this network's pages are for its accounts) and comes back to the page as ${NAME}`, async () => {
     await page.goto(`${PAGE}/`);
-    await at("tiles").waitFor({ timeout: T });
-    const tiles = {};
-    for (const id of ["cpu", "net", "spot", "surge", "allocated", "index"]) tiles[id] = await said(`tile-${id}`);
-    check(/^CPU\s*[\d,.]+\s*\S+ \/ ms/.test(tiles.cpu), `the CPU tile: ${tiles.cpu}`);
-    check(/^Network\s*[\d,.]+\s*\S+ \/ kB/.test(tiles.net), `the network tile: ${tiles.net}`);
-    check(/^Disk, spot\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.spot) && num(tiles.spot.replace("Disk, spot", "")) > 0, `the spot tile: ${tiles.spot}`);
-    check(/^Disk surge\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.surge), `the surge tile: ${tiles.surge}`);
-    check(/^Disk allocated\s*\d+% of [\d,.]+ (MB|GB)/.test(tiles.allocated) && /in use, .* reserved, .* system$/.test(tiles.allocated), `the allocation tile: ${tiles.allocated}`);
-    check(/^Disk index\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.index), `the index tile: ${tiles.index}`);
-    symbol = tiles.spot.match(/([A-Z]+) \/ MB/)?.[1] ?? "";
-    // The charts drew the days the node has (a new chain: today).
-    for (const chart of ["allocated", "spot", "surge", "cpu", "net"]) check(/\d/.test(await said(`${chart}-figures`)), `the ${chart} chart shows no figures`);
-    check(!/\d{7,}/.test(await page.locator("main").innerText()), "a count of bytes is shown");
-    // The account's parts invite sign-in; nothing of an account shows.
-    for (const part of ["own-disk", "positions", "history"]) check(await at(part).locator("[data-signed-out]").isVisible(), `${part} does not invite sign-in`);
-    check(!(await at("whoami").count()), "an account shows");
-    // The market's price is quoted to anybody.
-    check(num(await said("quote-total")) > 0, "no price is quoted");
-    for (const part of ["index-market", "trade", "fund", "proposals", "changes"]) check((await at(part).innerText()).includes("Not available yet."), `${part} does not say it is not built`);
-    check((await page.locator('[data-testid="param"]').count()) >= 10, "the parameters are not listed");
-    await snap(p, "signed-out");
-    return Object.values(tiles).join(" | ");
-});
-
-await step(p, `signing in from the page comes back to it as ${NAME}`, async () => {
-    await at("header-sign-in").click();
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
     await carryOn(p, NAME, { host: `vserver.${root}` });
@@ -109,9 +84,31 @@ await step(p, `signing in from the page comes back to it as ${NAME}`, async () =
     // The page holds no credential: nothing of one is in what a page can read.
     const kept = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]));
     check(!/PRIVATE KEY|"token"|Bearer /i.test(kept), `the page holds a credential: ${kept.slice(0, 200)}`);
+    return await said("whoami");
+});
+
+await step(p, "the tiles show the network's own figures, the charts the days the node has, and the parts not built say so", async () => {
+    await at("tiles").waitFor({ timeout: T });
+    const tiles = {};
+    for (const id of ["cpu", "net", "spot", "surge", "allocated", "index"]) tiles[id] = await said(`tile-${id}`);
+    check(/^CPU\s*[\d,.]+\s*\S+ \/ ms/.test(tiles.cpu), `the CPU tile: ${tiles.cpu}`);
+    check(/^Network\s*[\d,.]+\s*\S+ \/ kB/.test(tiles.net), `the network tile: ${tiles.net}`);
+    check(/^Disk, spot\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.spot) && num(tiles.spot.replace("Disk, spot", "")) > 0, `the spot tile: ${tiles.spot}`);
+    check(/^Disk surge\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.surge), `the surge tile: ${tiles.surge}`);
+    check(/^Disk allocated\s*\d+%\s*of [\d,.]+ (MB|GB)/.test(tiles.allocated) && /in use, .* reserved, .* system/.test(tiles.allocated), `the allocation tile: ${tiles.allocated}`);
+    check(/^Disk index\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.index), `the index tile: ${tiles.index}`);
+    symbol = tiles.spot.match(/([A-Z]+) \/ MB/)?.[1] ?? "";
+    // The charts drew the days the node has (a new chain: today).
+    for (const chart of ["allocated", "spot", "surge", "cpu", "net"]) check(/\d/.test(await said(`${chart}-figures`)), `the ${chart} chart shows no figures`);
+    check(!/\d{7,}/.test(await page.locator("main").innerText()), "a count of bytes is shown");
+    check(num(await said("quote-total")) > 0, "no price is quoted");
+    for (const part of ["index-market", "trade", "fund", "proposals", "changes"]) check((await at(part).innerText()).includes("Not available yet."), `${part} does not say it is not built`);
+    check((await page.locator('[data-testid="param"]').count()) >= 10, "the parameters are not listed");
     await at("position-reserved").waitFor({ timeout: T });
     check((await said("position-reserved")).includes("0.0 MB"), `a new account holds a reservation: ${await said("position-reserved")}`);
-    return await said("whoami");
+    check((await said("no-history")).startsWith("Nothing yet."), "a new account has a history");
+    await snap(p, "new-account");
+    return Object.values(tiles).join(" | ");
 });
 
 if (process.env.BUILD && process.env.CHAIN) {
@@ -199,11 +196,20 @@ await step(p, "the terminal's Disk screen shows the same account's figures as th
     const onPage = { reserved: (await said("position-reserved")).match(/[\d,.]+ MB/)[0], value: await said("position-value"), spot: (await said("tile-spot")).match(/[\d,.]+/)[0] };
     await page.goto(`${CLI}/`);
     await page.waitForFunction(() => window.__cli?.ready === true, null, { timeout: T });
-    // (The first time an app is entered the network asks "Continue as <account>": one press.)
-    await page.waitForTimeout(1500);
-    if (new URL(page.url()).host !== `cli.${root}`) await carryOn(p, NAME, { host: `cli.${root}` });
-    await page.waitForFunction(() => window.__cli?.ready === true, null, { timeout: T });
-    await until((t) => t.includes(`signed in as ${NAME}`), "the landing page, signed in");
+    // The terminal is another app: entered from its own "Sign in" row, where the network asks one thing,
+    // "Continue as <account>" (one press; no name and no passkey).
+    if (!(await screen()).includes(`signed in as ${NAME}`)) {
+        await until((t) => t.includes("Sign in"), "the landing page");
+        await key("Enter");
+        const end = Date.now() + T;
+        for (;;) {
+            if (new URL(page.url()).host === `cli.${root}` && (await screen().catch(() => "")).includes(`signed in as ${NAME}`)) break;
+            if (Date.now() > end) throw new Error("the terminal was not entered as the account");
+            const go = page.locator("button.si-btn", { hasText: `Continue as ${NAME}` });
+            if (await go.isVisible().catch(() => false)) await go.click();
+            await page.waitForTimeout(200);
+        }
+    }
     await open("vserver", (t) => t.includes("Your resources") && t.includes("d   Disk"));
     const text = await pressUntil("d", (t) => t.includes("The price of a megabyte now") && /Reserved\s+[\d,.]+ MB/.test(t) && t.includes("b   Reserve disk"), "the Disk screen");
     check(new RegExp(`Reserved\\s+${onPage.reserved.replace(".", "\\.")}`).test(text), `the terminal's reservation is not the page's ${onPage.reserved}:\n${text}`);
@@ -217,8 +223,17 @@ await step(p, "the terminal's Disk screen shows the same account's figures as th
 
 await step(p, "a file stored from the terminal draws on the reservation, and unpinning it frees the disk", async () => {
     await open("ipfs", (t) => /no files yet|Your files|↑↓ Enter open/i.test(t));
-    await pressUntil("u", "ipfs asks for files of yours", "the terminal's own question");
-    const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: T }), key("Enter")]);
+    await until((t) => /u upload/.test(t), "the view's keys on the status bar");
+    // The terminal asks in its own words before any chooser; the browser's chooser follows its answer. (A
+    // chooser the headless browser did not raise leaves "Nothing was chosen": asked again, as a person would.)
+    let chooser;
+    for (let i = 0; !chooser; ++i) {
+        await page.waitForTimeout(1000);
+        await key("u");
+        await until("ipfs asks for files of yours", "the terminal's own question", 30000);
+        [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15000 }).catch(() => null), key("Enter")]);
+        if (!chooser && i >= 3) throw new Error("the browser's file chooser did not open");
+    }
     await chooser.setFiles([{ name: "hello.txt", mimeType: "text/plain", buffer: Buffer.from("hello from the resources test\n".repeat(20)) }]);
     await until(/hello\.txt/, "the chosen file, before it is uploaded");
     await until(/Enter:? upload/i, "what the upload costs", 60000);
@@ -234,9 +249,12 @@ await step(p, "a file stored from the terminal draws on the reservation, and unp
 await step(p, "the history shows the use from the reservation and the free: each with no tokens, the free with its value", async () => {
     await page.goto(`${PAGE}/`);
     await at("history").waitFor({ timeout: T });
+    // (The page reads when it opens and when asked: it is asked until the node has both.)
     const list = await waitFor("a use and a free in the history", async () => {
         const all = await rows();
-        return all.some((r) => r.kind === "useReserved") && all.some((r) => r.kind === "free") ? all : null;
+        if (all.some((r) => r.kind === "useReserved") && all.some((r) => r.kind === "free")) return all;
+        await again();
+        return null;
     });
     const use = list.find((r) => r.kind === "useReserved");
     const free = list.find((r) => r.kind === "free");

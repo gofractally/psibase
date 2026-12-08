@@ -9,7 +9,7 @@ import { dayText } from "@/lib/words";
 
 const W = 520;
 const H = 190;
-const LEFT = 46;
+const LEFT = 68;
 const RIGHT = 10;
 const TOP = 10;
 const BOTTOM = 22;
@@ -40,6 +40,8 @@ type Props = Shape & {
     empty?: string;
     /** Whether the axis starts at zero (a quantity) or near the least value (a price). */
     fromZero?: boolean;
+    /** The least the axis reaches, whatever the figures: so that an empty chart has a scale that says something. */
+    least?: number;
 };
 
 /** The figures of column `i`: what the pointer shows, and a row of the table. */
@@ -78,7 +80,7 @@ const extent = (props: Props): [number, number] => {
 };
 
 export const Chart = (props: Props) => {
-    const { id, title, days, format, empty, fromZero = false } = props;
+    const { id, title, days, format, empty, fromZero = false, least = 0 } = props;
     const [pointed, setPointed] = useState<number | null>(null);
     const [table, setTable] = useState(false);
     const n = days.length;
@@ -92,7 +94,7 @@ export const Chart = (props: Props) => {
     }
 
     const [min, max] = extent(props);
-    const { marks, low, high } = axis(min, max, fromZero || props.kind === "stack");
+    const { marks, low, high } = axis(min, Math.max(max, least), fromZero || props.kind === "stack");
     const xs = columns(n, LEFT, W - RIGHT);
     const y = (value: number) => place(value, low, high, H - BOTTOM, TOP);
     const shown = pointed !== null && pointed < n ? pointed : n - 1;
@@ -120,9 +122,12 @@ export const Chart = (props: Props) => {
                     s.values.forEach((v, i) => (base[i] += v));
                     const to = [...base];
                     // A single day is a band across the plot: an area needs width.
-                    const at = (i: number, side: -1 | 1) => (n === 1 ? xs[i] + side * half : xs[i]);
-                    const upper = to.map((v, i) => `${at(i, -1).toFixed(1)},${y(v).toFixed(1)}${n === 1 ? ` ${at(i, 1).toFixed(1)},${y(v).toFixed(1)}` : ""}`);
-                    const lower = from.map((v, i) => `${n === 1 ? `${at(i, -1).toFixed(1)},${y(v).toFixed(1)} ` : ""}${at(i, 1).toFixed(1)},${y(v).toFixed(1)}`).reverse();
+                    if (n === 1) {
+                        const [top, bottom] = [y(to[0]), y(from[0])];
+                        return <rect key={s.label} className={`area f${s.color}`} x={xs[0] - half} y={top} width={2 * half} height={Math.max(0, bottom - top)} />;
+                    }
+                    const upper = to.map((v, i) => `${xs[i].toFixed(1)},${y(v).toFixed(1)}`);
+                    const lower = from.map((v, i) => `${xs[i].toFixed(1)},${y(v).toFixed(1)}`).reverse();
                     return <polygon key={s.label} className={`area f${s.color}`} points={[...upper, ...lower].join(" ")} />;
                 })}
                 {props.ceiling && (

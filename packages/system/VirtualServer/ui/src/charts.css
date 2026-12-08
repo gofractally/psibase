@@ -24,6 +24,11 @@
     font-size: 10px;
     font-variant-numeric: tabular-nums;
 }
+@media (max-width: 640px) {
+    .vz text {
+        font-size: 13px;
+    }
+}
 .vz .grid {
     stroke: var(--border);
     stroke-width: 1;

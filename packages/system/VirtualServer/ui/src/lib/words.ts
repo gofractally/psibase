@@ -15,8 +15,8 @@ export const num = (text: string | number): number => {
 export const diskText = (bytes: number): string => {
     if (bytes >= 1000 * MB) return `${formatThousands(bytes / (1000 * MB), 1, true)} GB`;
     if (bytes === 0 || bytes >= MB / 10) return `${(bytes / MB).toFixed(1)} MB`;
-    const thousandths = Math.round(bytes / 1000);
-    return thousandths === 0 ? "under 0.001 MB" : `${(thousandths / 1000).toFixed(3)} MB`;
+    // (Under a thousandth of a megabyte: to the last digit.)
+    return `${(bytes / MB).toFixed(bytes < 1000 ? 6 : 3)} MB`;
 };
 
 /** A price with as many decimals as it needs to say something. */

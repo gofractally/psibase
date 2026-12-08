@@ -90,7 +90,7 @@ const History = ({ rows, more, onOlder }: { rows: Move[]; more: boolean; onOlder
                                 <td className="py-1 pr-3 text-right whitespace-nowrap">{move.tokens_text || "—"}</td>
                                 <td className="py-1 pr-3 text-right whitespace-nowrap">{move.reserved_text}</td>
                                 <td className="py-1 pr-3 text-right whitespace-nowrap">{move.avg_cost_text || "—"}</td>
-                                <td className="text-muted-foreground py-1">{move.detail}</td>
+                                <td className="text-muted-foreground min-w-64 py-1">{move.detail}</td>
                             </tr>
                         ))}
                     </tbody>
@@ -132,7 +132,7 @@ const Positions = ({ own }: { own: Own }) => {
                             <td className="py-1 pr-3 text-right whitespace-nowrap" data-testid="position-value">
                                 {holding.give_back_text}
                             </td>
-                            <td className="text-muted-foreground py-1">
+                            <td className="text-muted-foreground min-w-64 py-1">
                                 What giving it back pays: your average cost less {holding.give_back_fee_pct}, and never more than the curve releases. A
                                 rise in the price adds nothing.
                             </td>
@@ -144,7 +144,7 @@ const Positions = ({ own }: { own: Own }) => {
                                 <td className="py-1 pr-3 text-right">—</td>
                                 <td className="py-1 pr-3 text-right">—</td>
                                 <td className="py-1 pr-3 text-right">—</td>
-                                <td className="text-muted-foreground py-1">
+                                <td className="text-muted-foreground min-w-64 py-1">
                                     Your share of disk that others freed. It becomes reserved with your next transaction, by itself.
                                 </td>
                             </tr>
@@ -155,7 +155,7 @@ const Positions = ({ own }: { own: Own }) => {
                             <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.cost_in_use_per_mb_text || "—"}</td>
                             <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.spot_text}</td>
                             <td className="py-1 pr-3 text-right">—</td>
-                            <td className="text-muted-foreground py-1">
+                            <td className="text-muted-foreground min-w-64 py-1">
                                 {holding.cost_in_use_per_mb_text ? `It cost you ${holding.cost_in_use_text}. ` : ""}If freed: returns to your reserved disk at
                                 what it cost you. No tokens are paid.
                             </td>
@@ -338,6 +338,7 @@ export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
                                         { label: "reserved", color: 2, values: ownDays.map((d) => Number(d.reserved)) },
                                     ]}
                                     format={diskText}
+                                    least={1_000_000}
                                     empty="You have used and reserved no disk in this range."
                                 />
                                 {Number(own.holding.value?.waiting ?? 0) > 0 && (

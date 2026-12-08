@@ -20,7 +20,8 @@ pub const MB: u64 = 1_000_000;
 // Words
 
 /// Disk in MB or GB, never bytes: "109.8 MB", "8.8 GB"; an amount under a
-/// tenth of a megabyte with three decimals ("0.004 MB").
+/// tenth of a megabyte with three decimals ("0.004 MB"), and one under a
+/// thousandth to the last digit ("0.000512 MB").
 pub fn disk(bytes: u64) -> String {
     if bytes >= 1000 * MB {
         let tenths = (bytes as u128 + 50 * MB as u128) / (100 * MB as u128);
@@ -28,12 +29,10 @@ pub fn disk(bytes: u64) -> String {
     } else if bytes == 0 || bytes >= MB / 10 {
         let tenths = (bytes + MB / 20) / (MB / 10);
         format!("{}.{} MB", tenths / 10, tenths % 10)
+    } else if bytes >= 1000 {
+        format!("0.{:03} MB", ((bytes + 500) / 1000).min(999))
     } else {
-        let thousandths = (bytes + 500) / 1000;
-        match thousandths {
-            0 => "under 0.001 MB".to_string(),
-            n => format!("0.{n:03} MB"),
-        }
+        format!("0.{bytes:06} MB")
     }
 }
 
@@ -798,7 +797,8 @@ mod tests {
         assert_eq!(disk(19_000_000_000), "19.0 GB");
         assert_eq!(disk(1_234_000_000_000), "1,234.0 GB");
         assert_eq!(disk(4_096), "0.004 MB");
-        assert_eq!(disk(100), "under 0.001 MB");
+        assert_eq!(disk(100), "0.000100 MB");
+        assert_eq!(disk(99_999), "0.100 MB");
         assert_eq!(disk_change(40 * MB, true), "+40.0 MB");
         assert_eq!(disk_change(23_400_000, false), "-23.4 MB");
     }
