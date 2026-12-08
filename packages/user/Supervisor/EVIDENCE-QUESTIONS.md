@@ -1,8 +1,70 @@
-# Evidence questions from the relay's carrier
+# Evidence: attaching a proof to another app's transaction
 
-For the coordinator, to take to the owner. Facts from the code as it is on this
-branch; nothing here is built or changed. Where it says "my reading" it is not a
-fact of the code. Sibling of `OUTSIDE-HOSTS.md` (gofractally/psibase#2456).
+## The plugin-side call (BUILT; this is the contract)
+
+```rust
+// rust/psibase_client_plugin/src/host.rs
+impl SharedTransaction {
+    /// Attaches evidence to the transaction, and NO action.
+    pub async fn evidence(&self, verify_service: impl Into<String>, claim: Vec<u8>, proof: Vec<u8>) -> Result<()>;
+}
+// The host call under it:  fn tx_prove(handle: u64, evidence: Vec<Evidence>);
+// Evidence { verify_service: String, claim: Vec<u8> /* 1..=64 bytes */, proof: Vec<u8> }
+```
+
+The pattern, for the relay ("bridge client app asks relay client plugin to add the
+claim, like exchange asking wallet"):
+
+```rust
+// bridge's plugin, serving its own view's request:
+let tx = host::open_transaction().await?;
+tx.add("receive", psio::to_pssz(&(channel, checkpoint, events, message))).await?;
+relay::proxy().prove_into(tx.handle(), /* what to prove */).await?;   // relay's own method
+tx.submit().await?;                                                   // signed UNASKED
+
+// relay's plugin, in `prove_into(tx: u64, ...)`:
+host::join_transaction(tx).evidence("verify-rly", sha256_of_the_claim.to_vec(), proof).await?;
+```
+
+What a plugin author needs to know:
+
+- **Who may attach:** the opener, or a plugin serving a request the opener made for that
+  transaction. The handle alone is not enough ("this transaction is not yours to attach
+  evidence to: its opener did not ask you").
+- **Whose verifier:** each piece is the ATTACHING plugin's. Its verify service must be
+  that plugin's app's own account or an account of its own package, never a key
+  verifier. Relay's plugin may attach `verify-rly`; bridge's plugin may not ("verify-rly
+  is not a verify service of bridge's").
+- **Attached evidence needs no question to the user**, because it adds no action: the
+  transaction is still only the page's own app's actions, which are signed unasked
+  with or without a proof.
+- **Attached evidence and another app's ACTION cannot share one transaction.** If any
+  plugin adds an action of another service (the wallet's `deposit_into` or
+  `accept_into`, or relay adding relay's own action), the transaction has to be
+  confirmed or be under a standing permission, and with evidence it is then REFUSED
+  ("a transaction with evidence is one app's own: it is not confirmed and not under a
+  permission"). An app that needs a deposit and a proof uses two transactions, until
+  CONFIRMED is opened to evidence, which this does not do.
+- **Bounds are the transaction's, over everybody who attaches:** 8 pieces, 1 MiB of
+  proofs together (a browser's signer: 256 KiB a proof), a claim of 1 to 64 bytes.
+- The first `evidence` of an app's plugin may wait while the host reads from the chain
+  which verify services are that app's; the call has no time limit of the plugin's.
+- Not from the network's terminal page (no evidence is signed there), and not for an
+  account whose auth asks for anything but one key claim.
+
+Where it is: `host.rs` (`tx_prove`, `SharedTransaction::evidence`); the broker
+(`broker.rs`: `tx_prove`, `Submit.evidence_by`); the browser's check (`consent.ts`: each
+piece against the list of the app that attached it, `by`); clpsi follows the broker;
+`client-plugins.md`, evidence rule 2. Tests: the broker's six (`tx_prove`), the check's
+five (`evidence.test.ts`, "ATTACHED"), the host's (`host-evidence.test.ts`), clpsi's
+driver test, and two steps "ATTACHED" in `client-host.mjs`.
+
+# The questions that led here
+
+
+Written for the coordinator before section D was built: A to C describe the code as
+it was before `tx_prove` (the rule of A still holds, now for the app whose plugin
+attaches). Where it says "my reading" it is not a fact of the code. Sibling of `OUTSIDE-HOSTS.md` (gofractally/psibase#2456).
 
 The case as it now stands: the RECEIVING app's own action carries the proof.
 Under bridge's page, bridge's plugin submits `bridge.receive(...)` with evidence
@@ -148,7 +210,7 @@ on**, at the three levels there are today:
   claim; the same plugin under an app whose package does not is refused with
   "… is not a verify service of …'s" and NOTHING is pushed.
 
-## D. Evidence on a joined transaction: the design (not built)
+## D. Evidence on a joined transaction: the design (BUILT as written; the contract is at the top)
 
 The owner's words: "bridge client app asks relay client plugin to add / check the
 claim like exchange asking wallet". Bridge's plugin opens its own transaction with

@@ -1733,6 +1733,50 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 }
                 return refused.join(" | ");
             });
+            // EVIDENCE ATTACHED BY ANOTHER APP'S PLUGIN (`SharedTransaction::evidence`, the host call `tx_prove`;
+            // ../../EVIDENCE-QUESTIONS.md, D): the page of one app (the second test app) has its plugin open ITS OWN
+            // transaction with its own action, and hands it to the plugin of another (the shop), which attaches a
+            // claim of ITS OWN verify service and adds no action. The test plugin's `prove_with(with, method,
+            // their_method, verify, claim, proof)` does that (`with` empty: the opener attaches it itself;
+            // `their_method`: the other plugin also adds that action of its own). Held to what is PUSHED.
+            const OTHER_N = accountNumber(OTHER);
+            const proveWith = (args) => pushedBy(() => otherTab.evaluate((args) => window.plugin.call("prove_with", args), { method: "anything", their_method: "", claim: CLAIM, proof: PROOF, ...args }));
+            await step(`ATTACHED: ${OTHER}'s page, ${OTHER}'s own action, and ${SHOP}'s plugin, handed the transaction, attaches ${SHOP}'s own verifier's claim: it is signed UNASKED and pushed with the signer's claim first, then the attached claim and proof; every action is ${OTHER}'s`, async () => {
+                expect(!!otherTab, `the page of ${OTHER} was not opened`);
+                const { result, sent } = await proveWith({ with: SHOP, verify: SHOP });
+                expect(result.ok, `the call failed: ${said(result)}`);
+                const [, words_] = pair(result.value);
+                expect(sent.length === 1, `pushed ${sent.length} transaction(s); the plugin said: ${words_}`);
+                const [p] = sent;
+                expect(p.actions.filter((a) => !isRefill(a) && !isRefresh(a)).every((a) => a.service === OTHER_N && a.sender === ME), `the pushed actions are ${words(sent)}`);
+                expect(p.claims?.length === 2 && p.proofs?.length === 2, `pushed ${p.claims?.length} claim(s) and ${p.proofs?.length} proof(s)`);
+                expect(SIGNERS.includes(p.claims[0].service), "the first claim is not the signer's key");
+                expect(p.claims[1].service === SHOP_N && hexOf(p.claims[1].data) === CLAIM, `the second claim is of service #${p.claims[1].service}, ${hexOf(p.claims[1].data)}`);
+                expect(p.proofs[1].toString("utf8") === PROOF, `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
+                // (Whether the chain applies it is the chain's: ${OTHER}'s account runs no service here. The host said nothing against it.)
+                expect(!/^host: |evidence: |declined: /.test(words_), `refused by the host: ${words_}`);
+                return `claims: [the signer's key, ${SHOP} "${CLAIM_TEXT}" (attached by ${SHOP}'s plugin)]; actions: ${words(sent)}; the node: ${words_.slice(0, 100)}`;
+            });
+            await step(`ATTACHED: refused, and NOTHING is pushed: ${OTHER}'s plugin attaching ${SHOP}'s verifier ITSELF; ${SHOP}'s plugin attaching a key verifier or another app's account; and the two that cannot share a transaction: attached evidence and the other plugin's own ACTION`, async () => {
+                const refused = [];
+                for (const [args, why] of [
+                    [{ with: "", verify: SHOP }, new RegExp(`not attached: .*${SHOP} is not a verify service of ${OTHER}'s`)],
+                    [{ with: SHOP, verify: "verify-sig" }, /not attached: .*checks the signatures of accounts/],
+                    [{ with: SHOP, verify: "tokens" }, new RegExp(`not attached: .*tokens is not a verify service of ${SHOP}'s`)],
+                    [{ with: SHOP, verify: OTHER }, new RegExp(`not attached: .*${OTHER} is not a verify service of ${SHOP}'s`)],
+                    [{ with: SHOP, verify: SHOP, claim: "00".repeat(65) }, /not attached: .*a claim is 1 to 64 bytes/],
+                    // The joiner attaches AND adds an action of its own service: the transaction would have to be confirmed.
+                    [{ with: SHOP, verify: SHOP, their_method: "anything" }, /a transaction with evidence is one app's own/],
+                ]) {
+                    const { result, sent } = await proveWith(args);
+                    expect(result.ok, `prove_with ${JSON.stringify(args)} failed as a call: ${said(result)}`);
+                    const [made, words_] = pair(result.value);
+                    expect(!made && sent.length === 0, `prove_with ${JSON.stringify(args)}: ${made ? "applied" : "not applied"}, pushed ${sent.length}: ${words_}`);
+                    expect(why.test(words_), `prove_with ${JSON.stringify(args)}: refused, but with: ${words_}`);
+                    refused.push(words_.slice(0, 80));
+                }
+                return refused.join(" | ");
+            });
             // ------------------------------------------------------------------
             // APPROVE: the wallet's approval page, /approve.html, against the real wallet plugin and this host.
             //
