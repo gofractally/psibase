@@ -36,6 +36,9 @@ pub mod threads;
 pub mod tls;
 pub mod websocket;
 
+/// The WebSocket library, for a client of this server's streams.
+pub use tokio_tungstenite::tungstenite;
+
 use handle_request::{proxy_service, HttpConfig};
 use node::{job_queue, JobQueue, Logger, Node, NodeExecutor};
 use psibase::{AccountNumber, Action, HostConfigRow, MethodNumber};

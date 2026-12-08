@@ -506,6 +506,13 @@ pub struct LogStream {
     pub deliver: Box<dyn Fn(u64, &mut dyn FnMut(&[u8]) -> bool) + Send + Sync>,
     /// The reader is gone.
     pub close: Box<dyn Fn(u64) + Send + Sync>,
+    /// Each record is a binary message, not a text message (the stream of
+    /// state deltas, `extra_streams`).
+    pub binary: bool,
+    /// Records are taken from the source while fewer than this many wait
+    /// to be written to the reader: what a reader that does not read can
+    /// make the connection hold.
+    pub outbox: usize,
 }
 
 /// The link of a reader of the log. Like the health stream's, its key
