@@ -45,6 +45,8 @@ A ranked list of findings, one row per finding, each with its category and a con
 
 The tool ships with a terminal UI from the start.
 
+The TUI framework is left to the implementer; use whichever works best.
+
 - Findings are listed in confidence order.
 - The user multi-selects rows and sends them to Claude Opus 5.5 (medium effort) to produce fixes.
 - Each accepted fix is committed immediately as its own commit and pushed to the PR branch.
