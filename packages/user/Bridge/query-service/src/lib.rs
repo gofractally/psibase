@@ -3,11 +3,18 @@
 //! them. They say nothing of any account.
 #![allow(non_snake_case)]
 
-use bridge::tables::{OpenedTable, VaultTable, WrappedTable};
+use bridge::tables::{OpenedTable, VaultTable, VoidedTable, WrappedTable};
 use psibase::Table;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str, most: usize) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || text.len() > 2 * most || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()).collect()
 }
 
 fn unhex32(text: &str) -> Option<[u8; 32]> {
@@ -48,6 +55,9 @@ pub struct SentTransfer {
     /// A token of this chain was locked; false: a wrapped token is on its
     /// way home.
     pub locked: bool,
+    /// The message's body (hex): what whoever carries it, or asks for
+    /// its refund, brings.
+    pub body: String,
 }
 
 /// What the bridge holds for an account in one token.
@@ -81,49 +91,52 @@ pub struct Said {
     pub sender: Option<String>,
 }
 
-/// A message the bridge holds.
+/// A transfer of this chain that was voided where it was for.
 #[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
-pub struct HeldSeen {
-    /// The channel it came on (hex), and that channel's chain (hex id).
+pub struct VoidSeen {
+    /// The channel its notice was received on (hex), and the chain that
+    /// voided it (hex id).
     pub channel: String,
-    pub from_chain: String,
-    /// Its number on the channel (decimal text).
+    pub to_chain: String,
+    /// The transfer's number among those from this chain to that one
+    /// (decimal text).
     pub seq: String,
-    /// Why it is held: `bridge_core::reason`'s number, and its words.
-    pub reason: u8,
-    pub why: String,
-    #[graphql(flatten)]
-    pub said: Said,
+    /// The body hash the notice named (hex): `refund` takes the body
+    /// that hashes to it.
+    pub body_hash: String,
+    /// Its sender has been given it back.
+    pub refunded: bool,
 }
 
-/// What `receive` would do now with a message, were it waiting for the
-/// bridge on a channel.
+/// What `receive` would do now with a message from a chain's service,
+/// were its record proven and not processed.
 #[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
 pub struct Judged {
-    /// "applied", "sent-back", "held", "dropped", or "not-taken" (no
-    /// channel of its chain is endorsed yet: it would be left where it is).
+    /// "received" (a transfer, into its receiver's deposit), "recorded"
+    /// (a notice of a void), "refused", or "no-channel" (this chain's
+    /// producers have endorsed no channel for that chain: refused too).
     pub would: String,
-    /// With "held" and "dropped": the reason's number and its words; 0 and empty otherwise.
+    /// With "refused": the reason's number and its words; 0 and empty otherwise.
     pub reason: u8,
     pub why: String,
     #[graphql(flatten)]
     pub said: Said,
 }
 
-/// The most rows one `held` gives.
+/// The most rows one `voided` gives.
 pub const MAX_ROWS: usize = 50;
 
 fn said(payload: &[u8]) -> Said {
     use bridge::chain::OnChain;
     use bridge_core::{BridgePayload, Chain};
-    let here = OnChain.chain_id();
+    let here = OnChain::new().chain_id();
     let account = |number: u64| psibase::AccountNumber::new(number).to_string();
     match bridge_core::payload::unpack(payload) {
         Some(BridgePayload::Lock(lock)) => Said {
             kind: Some("lock".into()),
             home_chain: Some(hex(&lock.token.home)),
             home_token: Some(lock.token.token),
-            token: OnChain.wrapped(&lock.token.home, lock.token.token),
+            token: OnChain::new().wrapped(&lock.token.home, lock.token.token),
             amount: Some(lock.amount.to_string()),
             receiver: Some(account(lock.receiver)),
             sender: lock.sender.map(account),
@@ -141,26 +154,31 @@ fn said(payload: &[u8]) -> Said {
     }
 }
 
-/// What `receive` would do now with a message that waits on `channel`:
-/// the rules' own reads (`bridge_core::judge`), and nothing moved.
-fn would(channel: &[u8; 32], from_service: psibase::AccountNumber, payload: &[u8]) -> (&'static str, u8) {
+/// What `receive` would do now with a body from `from_service` on chain
+/// `from`: the rules' own reads (`bridge_core::judge`), and nothing
+/// moved. It says nothing of the record's proof, of its expiry, or of
+/// whether relay has processed it: those are relay's.
+fn would(from: &[u8; 32], from_service: psibase::AccountNumber, body: &[u8]) -> (&'static str, u8) {
     use bridge_core::{reason, Chain, Verdict};
-    let mut chain = bridge::chain::OnChain;
-    let Some(from) = chain.channel_chain(channel) else { return ("not-taken", 0) };
-    let Some(accepted) = chain.endorsed(&from) else { return ("not-taken", 0) };
-    if accepted != *channel {
-        return ("dropped", reason::WRONG_CHANNEL);
+    let mut chain = bridge::chain::OnChain::new();
+    if chain.endorsed(from).is_none() {
+        return ("no-channel", 0);
+    }
+    if from_service == relay::SERVICE {
+        return match bridge_core::payload::unpack_voided(body) {
+            Some(_) if bridge_core::REFUNDS_VOIDED => ("recorded", 0),
+            Some(_) => ("refused", reason::NO_REFUNDS),
+            None => ("refused", reason::MALFORMED),
+        };
     }
     if from_service != bridge::SERVICE {
-        return ("dropped", reason::NOT_BRIDGE);
+        return ("refused", reason::NOT_BRIDGE);
     }
-    match bridge_core::judge(&mut chain, &from, payload) {
-        Ok(Verdict::Mint { .. } | Verdict::Release { .. }) => ("applied", 0),
-        Ok(Verdict::SendBack { .. }) => ("sent-back", 0),
-        Ok(Verdict::Hold(why)) => ("held", why),
-        Ok(Verdict::Drop(why)) => ("dropped", why),
+    match bridge_core::judge(&mut chain, from, body) {
+        Ok(Verdict::Mint { .. } | Verdict::Release { .. }) => ("received", 0),
+        Ok(Verdict::Refuse(why)) => ("refused", why),
         // (The rules' reads do not fail; were one to, `receive` would.)
-        Err(_) => ("fails", 0),
+        Err(_) => ("refused", 0),
     }
 }
 
@@ -274,52 +292,51 @@ mod service {
             Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).map(|channel| hex(&channel)))
         }
 
-        /// The messages the bridge took from relay's inbox and holds: on
-        /// one channel (hex) from number `first` on, or (no channel named)
-        /// on every channel; the lowest first, at most 50: each with why,
-        /// and what it says where it can be read.
-        /// `apply(channel, seq)` tries one again.
-        async fn held(&self, channel: Option<String>, first: Option<String>) -> async_graphql::Result<Vec<HeldSeen>> {
-            use bridge_core::Chain;
+        /// THE BODY OF A MESSAGE THE BRIDGE SENT (hex), by the chain it is
+        /// for (hex) and its number (decimal text). Null: the bridge sent
+        /// no such message, or this node no longer has its `sent` event
+        /// (history, which a node may prune). The name and arguments are
+        /// the ones every service that sends over relay answers, so that
+        /// a carrier can ask any of them.
+        async fn relay_body(&self, to_chain: String, seq: String) -> async_graphql::Result<Option<String>> {
+            let to_chain = hex(&chain_of(&to_chain)?);
+            let seq: u64 = seq.parse().map_err(|_| async_graphql::Error::new("a number is decimal text"))?;
+            let query = "SELECT * FROM \"history.bridge.sent\" WHERE CAST(seq AS TEXT) = ?".to_string();
+            let reply = psibase::services::r_events::Wrapper::call().sqlQuery(query, vec![seq.to_string().into()]);
+            let rows: Vec<serde_json::Value> = serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
+            Ok(rows.iter().find(|row| digits(&row["toChain"]).to_lowercase() == to_chain).map(|row| digits(&row["body"]).to_lowercase()))
+        }
+
+        /// The transfers of this chain that were voided where they were
+        /// for, by the notices received: on one channel (hex) from number
+        /// `first` on, or (no channel named) on every channel; the lowest
+        /// first, at most 50. `refund(channel, seq, body)` gives one back.
+        async fn voided(&self, channel: Option<String>, first: Option<String>) -> async_graphql::Result<Vec<VoidSeen>> {
             let first: u64 = first.map_or(Ok(0), |text| text.parse()).map_err(|_| async_graphql::Error::new("a number is decimal text"))?;
             let (from, to) = match channel {
                 Some(channel) => {
                     let channel = chain_of(&channel).map_err(|_| async_graphql::Error::new("a channel id is 32 bytes of hex"))?;
                     ((channel, first), (channel, u64::MAX))
                 }
-                // Every channel's, by channel and number.
                 None => (([0u8; 32], 0), ([0xffu8; 32], u64::MAX)),
             };
-            Ok(bridge::tables::HeldTable::with_service(bridge::SERVICE)
+            Ok(VoidedTable::with_service(bridge::SERVICE)
                 .get_index_pk()
                 .range(from..=to)
                 .take(MAX_ROWS)
-                .map(|row| HeldSeen {
-                    channel: hex(&row.channel),
-                    from_chain: bridge::chain::OnChain.channel_chain(&row.channel).map(|chain| hex(&chain)).unwrap_or_default(),
-                    seq: row.seq.to_string(),
-                    reason: row.reason,
-                    why: bridge_core::reason::words(row.reason).to_string(),
-                    said: said(&row.payload),
-                })
+                .map(|row| VoidSeen { channel: hex(&row.channel), to_chain: hex(&row.chain), seq: row.seq.to_string(), body_hash: hex(&row.bodyHash), refunded: row.paid })
                 .collect())
         }
 
-        /// WHAT `receive` WOULD DO NOW with a message that waits for the
-        /// bridge on `channel` (hex), sent by `fromService` with these
-        /// bytes (`payload`, hex): the rules' own reads, and nothing
-        /// moved. And what the message says. The caller brings the
-        /// message: a service cannot read relay's inbox (relay+1's
-        /// `inbox` lists it; `relay.take` is the only way in for a
-        /// service, and it takes).
-        async fn judged(&self, channel: String, from_service: AccountNumber, payload: String) -> async_graphql::Result<Judged> {
-            let channel = chain_of(&channel).map_err(|_| async_graphql::Error::new("a channel id is 32 bytes of hex"))?;
-            if payload.len() % 2 != 0 || payload.len() > 4096 || !payload.is_ascii() {
-                return Err(async_graphql::Error::new("a payload is hex, at most 2048 bytes"));
-            }
-            let bytes: Option<Vec<u8>> = (0..payload.len() / 2).map(|i| u8::from_str_radix(&payload[2 * i..2 * i + 2], 16).ok()).collect();
-            let bytes = bytes.ok_or_else(|| async_graphql::Error::new("a payload is hex, at most 2048 bytes"))?;
-            let (would, reason) = would(&channel, from_service, &bytes);
+        /// WHAT `receive` WOULD DO NOW with a message from `fromService`
+        /// on chain `fromChain` (hex id) whose body is `body` (hex): the
+        /// rules' own reads, and nothing moved. And what the body says.
+        /// It says nothing of the record: whether it is proven, has
+        /// expired or was processed is relay's to answer.
+        async fn judged(&self, from_chain: String, from_service: AccountNumber, body: String) -> async_graphql::Result<Judged> {
+            let from = chain_of(&from_chain)?;
+            let bytes = unhex(&body, 2048).ok_or_else(|| async_graphql::Error::new("a body is hex, at most 2048 bytes"))?;
+            let (would, reason) = would(&from, from_service, &bytes);
             let why = if reason == 0 { String::new() } else { bridge_core::reason::words(reason).to_string() };
             Ok(Judged { would: would.to_string(), reason, why, said: said(&bytes) })
         }
@@ -401,6 +418,7 @@ mod service {
                     amount: digits(&row["amount"]),
                     receiver: digits(&row["receiver"]),
                     locked: truth(&row["locked"]),
+                    body: digits(&row["body"]).to_lowercase(),
                 })
                 .collect())
         }

@@ -6,12 +6,29 @@
 //! the rules' READS (`bridge_core::judge`) over this same binding.
 
 use crate::tables::*;
-use bridge_core::{Account, Addr, Amount, Chain, ChainId, ChannelId, Event, Held, Look, Received, Result, Tid, TokenInfo, Wrapped};
+use bridge_core::{Account, Addr, Amount, Chain, ChainId, ChannelId, Event, Look, Received, Result, Tid, TokenInfo, Wrapped};
+use relay::core::{CheckpointClaim, EventsClaim};
+use relay::Record;
 use psibase::services::token_types::Precision;
 use psibase::services::tokens::{Address, Wrapper as Tokens};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
-pub struct OnChain;
+/// The chain, and THE RECORD THE RUNNING ACTION WAS CALLED WITH, with
+/// its claims: what `relay.accept` is asked about, once. No other action
+/// has one.
+#[derive(Default)]
+pub struct OnChain {
+    offered: Option<(Option<CheckpointClaim>, EventsClaim, Record)>,
+}
+
+impl OnChain {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn with(checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record) -> Self {
+        Self { offered: Some((checkpoint, events, record)) }
+    }
+}
 
 fn n(a: Account) -> AccountNumber {
     AccountNumber::new(a)
@@ -29,6 +46,12 @@ impl Chain for OnChain {
     fn bridge(&self) -> Account {
         crate::SERVICE.value
     }
+    fn relay(&self) -> Account {
+        relay::SERVICE.value
+    }
+    fn hash(&self, bytes: &[u8]) -> [u8; 32] {
+        psibase::sha256(bytes)
+    }
     fn wrapped(&self, home_chain: &ChainId, home_token: Tid) -> Option<Tid> {
         WrappedTable::with_service(crate::SERVICE).get_index_by_home().get(&(*home_chain, home_token)).map(|row| row.token)
     }
@@ -44,20 +67,17 @@ impl Chain for OnChain {
     fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
         VaultTable::read_write().put(&VaultRow { tagHi: (tag >> 64) as u64, tagLo: tag as u64, chain: *chain }).unwrap();
     }
-    fn held(&self, channel: &ChannelId, seq: u64) -> Option<Held> {
-        HeldTable::with_service(crate::SERVICE).get_index_pk().get(&(*channel, seq)).map(|row| Held { payload: row.payload, reason: row.reason })
+    fn voided(&self, channel: &ChannelId, seq: u64) -> Option<bridge_core::VoidedRow> {
+        VoidedTable::with_service(crate::SERVICE).get_index_pk().get(&(*channel, seq)).map(|row| bridge_core::VoidedRow { chain: row.chain, hash: row.bodyHash, paid: row.paid })
     }
-    fn put_held(&mut self, channel: &ChannelId, seq: u64, held: &Held) {
-        HeldTable::read_write().put(&HeldRow { channel: *channel, seq, reason: held.reason, payload: held.payload.clone() }).unwrap();
-    }
-    fn remove_held(&mut self, channel: &ChannelId, seq: u64) {
-        HeldTable::read_write().erase(&(*channel, seq));
+    fn put_voided(&mut self, channel: &ChannelId, seq: u64, row: &bridge_core::VoidedRow) {
+        VoidedTable::read_write().put(&VoidedRow { channel: *channel, seq, chain: row.chain, bodyHash: row.hash, paid: row.paid }).unwrap();
     }
     fn emit(&mut self, event: Event) {
         let history = crate::Wrapper::emit().history();
         match event {
-            Event::Sent { seq, to_chain, token, amount, sender, receiver, locked } => {
-                history.sent(seq, to_chain, token, amount, n(sender), n(receiver), locked);
+            Event::Sent { seq, to_chain, token, amount, sender, receiver, locked, body } => {
+                history.sent(seq, to_chain, token, amount, n(sender), n(receiver), locked, body);
             }
             Event::Arrived { from_chain, token, amount, receiver, minted } => {
                 history.arrived(from_chain, token, amount, n(receiver), minted);
@@ -65,14 +85,11 @@ impl Chain for OnChain {
             Event::WrappedCreated { wrapped } => {
                 history.wrappedCreated(wrapped.home_chain, wrapped.home_token, wrapped.local);
             }
-            Event::Held { channel, seq, reason } => {
-                history.held(channel, seq, reason);
+            Event::Voided { channel, seq, to_chain } => {
+                history.voided(channel, seq, to_chain);
             }
-            Event::Dropped { channel, seq, reason } => {
-                history.dropped(channel, seq, reason);
-            }
-            Event::SentBack { channel, seq, to_chain, answer, amount, receiver } => {
-                history.sentBack(channel, seq, to_chain, answer, amount, n(receiver));
+            Event::Refunded { channel, seq, to_chain, token, amount, sender } => {
+                history.refunded(channel, seq, to_chain, token, amount, n(sender));
             }
         }
     }
@@ -84,15 +101,19 @@ impl Chain for OnChain {
     fn endorsed(&mut self, chain: &ChainId) -> Option<ChannelId> {
         relay::Wrapper::call().endorsed(*chain)
     }
-    fn channel_chain(&mut self, channel: &ChannelId) -> Option<ChainId> {
-        relay::Wrapper::call().channel(*channel).map(|row| row.chain)
+    fn listen(&mut self, chain: &ChainId, channel: &ChannelId) -> Result<()> {
+        relay::Wrapper::call().listen(*chain, *channel);
+        Ok(())
     }
-    fn take(&mut self, channel: &ChannelId, seq: u64) -> Option<Received> {
-        // (Relay looks the message up under the caller: the bridge.)
-        relay::Wrapper::call().take(*channel, seq).map(|m| Received { from_chain: m.fromChain, from_service: m.fromService.value, payload: m.payload })
+    fn relay_accept(&mut self, channel: &ChannelId) -> Option<Received> {
+        // (Relay requires that its caller, the bridge, is the service the
+        // record is for; and refuses, failing the transaction, what is
+        // not proven on `channel` or has expired.)
+        let (checkpoint, events, record) = self.offered.take().expect("only `receive` accepts, and once");
+        relay::Wrapper::call().accept(*channel, checkpoint, events, record).map(|r| Received { from_chain: r.fromChain, from_service: r.fromService.value, body_hash: r.bodyHash })
     }
-    fn relay_send(&mut self, to_chain: &ChainId, payload: &[u8], days: u16) -> Result<u64> {
-        Ok(relay::Wrapper::call().send(*to_chain, crate::SERVICE, payload.to_vec(), days))
+    fn relay_send(&mut self, to_chain: &ChainId, body_hash: &[u8; 32], days: u16) -> Result<u64> {
+        Ok(relay::Wrapper::call().send(*to_chain, crate::SERVICE, *body_hash, days))
     }
 
     fn account_exists(&mut self, account: Account) -> bool {
