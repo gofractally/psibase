@@ -37,6 +37,9 @@ export class FakePlugin implements ResourcesPlugin {
     system = 1_100 * MB;
     inUse = 8_800 * MB;
     networkReserved = 1_500 * MB;
+    /** Freed disk in the pool, and the account's share of it that waits. */
+    pool = 0;
+    waiting = 0;
     /** The account: bytes reserved and in use, and what the reservation cost. */
     reserved = 0;
     paid = 0;
@@ -81,9 +84,17 @@ export class FakePlugin implements ResourcesPlugin {
         for (const handler of this.stateHandlers) handler(this.state());
     }
 
+    /** Disk others freed: 950 MB in the pool, 12 MB of it this account's, and an earlier share already made reserved. */
+    shares() {
+        this.pool = 950 * MB;
+        this.waiting = 12 * MB;
+        this.moves.unshift(this.move("redeemed", 5 * MB, 0, TODAY - 2, "your share of freed disk became reserved, valued at 7.4350 PSI / MB"));
+        return this;
+    }
+
     private move(kind: string, bytes: number, tokens: number, day: number, detail: string, reservedAfter = this.reserved): Move {
-        const grows = kind === "reserve" || kind === "free";
-        const action = { reserve: "Reserve", useReserved: "Use", useMarket: "Use", free: "Free", giveBack: "Give back", returned: "Returned" }[kind]!;
+        const grows = kind === "reserve" || kind === "free" || kind === "redeemed";
+        const action = { reserve: "Reserve", useReserved: "Use", useMarket: "Use", free: "Free", giveBack: "Give back", pooled: "To the pool", redeemed: "From the pool", returned: "Returned" }[kind]!;
         return {
             block: day * 8640,
             time: day * 86_400 + 43_200,
@@ -124,12 +135,12 @@ export class FakePlugin implements ResourcesPlugin {
         if (!this.billing) {
             return {
                 billing: false, symbol: "", cpu_text: "", cpu_usage_pct: "", net_text: "", net_usage_pct: "", capacity: 0, in_use: 0, reserved: 0, system: 0, left: 0,
-                capacity_text: "", in_use_text: "", reserved_text: "", system_text: "", left_text: "", allocated_pct: 0, spot: "", spot_text: "", surge: "", surge_text: "",
+                capacity_text: "", in_use_text: "", reserved_text: "", system_text: "", pool_text: "", left_text: "", pool: 0, allocated_pct: 0, spot: "", spot_text: "", surge: "", surge_text: "",
                 surge_on: false, surge_pct: "", index: "", index_text: "", index_window: "", block: 0,
             };
         }
         const surge = (this.spot * this.surgePpm) / 1_000_000;
-        const left = this.capacity - this.system - this.inUse - this.networkReserved;
+        const left = this.capacity - this.system - this.inUse - this.networkReserved - this.pool;
         return {
             billing: true,
             symbol: "PSI",
@@ -141,11 +152,13 @@ export class FakePlugin implements ResourcesPlugin {
             in_use: this.inUse,
             reserved: this.networkReserved,
             system: this.system,
+            pool: this.pool,
             left,
             capacity_text: disk(this.capacity),
             in_use_text: disk(this.inUse),
             reserved_text: disk(this.networkReserved),
             system_text: disk(this.system),
+            pool_text: disk(this.pool),
             left_text: disk(left),
             allocated_pct: Math.floor(((this.capacity - left) * 100) / this.capacity),
             spot: fixed(this.spot),
@@ -180,7 +193,7 @@ export class FakePlugin implements ResourcesPlugin {
                 surge_low: "0.0000",
                 surge_close: fixed(ago === 0 ? (this.spot * this.surgePpm) / 1_000_000 : peak * 0.5),
                 in_use: this.inUse - ago * 20 * MB,
-                reserved: this.networkReserved,
+                reserved: this.networkReserved + this.pool,
                 system: this.system - ago * 2 * MB,
                 capacity: this.capacity,
                 index: fixed(close * 0.98),
@@ -207,6 +220,8 @@ export class FakePlugin implements ResourcesPlugin {
             in_use: this.paid,
             reserved_text: disk(this.reserved),
             in_use_text: disk(this.paid),
+            waiting: this.waiting,
+            waiting_text: disk(this.waiting),
             avg_cost_text: this.reserved ? `${psi(this.basis / (this.reserved / MB))} / MB` : "",
             give_back_text: psi(giveBack),
             give_back_per_mb_text: this.reserved ? `${psi(giveBack / (this.reserved / MB))} / MB` : "",

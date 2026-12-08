@@ -176,6 +176,9 @@ fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usiz
     lines.push(Line::styled("The network's disk", head));
     lines.push(Line::from(format!("  {}% of {} is allocated", o.allocated_pct, o.capacity_text)));
     lines.push(Line::styled(format!("  in use {}  ·  reserved {}  ·  system, unpaid {}  ·  left {}", o.in_use_text, o.reserved_text, o.system_text, o.left_text), dim));
+    if o.pool > 0 {
+        lines.push(Line::styled(format!("  {} was freed and waits to become the reservations of the accounts it is shared among", o.pool_text), dim));
+    }
     lines.push(Line::from(""));
     lines.push(Line::styled("The price of a megabyte now", head));
     match &d.one {
@@ -202,6 +205,9 @@ fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usiz
                 if h.avg_cost_text.is_empty() { String::new() } else { format!("   average cost {}", h.avg_cost_text) }
             )));
             lines.push(Line::from(format!("  In use    {:>12}", h.in_use_text)));
+            if h.waiting > 0 {
+                lines.push(Line::from(format!("  Waiting   {:>12}   your share of freed disk: becomes reserved with your next transaction", h.waiting_text)));
+            }
             lines.push(Line::from(format!("  Giving all of the reservation back pays {} now.", h.give_back_text)));
             lines.push(Line::styled(format!("  That is your average cost less {}, never more than the curve releases: a rise in the price adds nothing.", h.give_back_fee_pct), dim));
             lines.push(Line::styled(format!("  Disk you free returns to your reservation valued at {} ({} of the curve's price). No tokens are paid.", h.freed_text, h.freed_pct), dim));

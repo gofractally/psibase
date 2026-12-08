@@ -20,11 +20,14 @@ export type Overview = {
     in_use: Count;
     reserved: Count;
     system: Count;
+    /** Freed disk waiting in the pool every account shares. */
+    pool: Count;
     left: Count;
     capacity_text: string;
     in_use_text: string;
     reserved_text: string;
     system_text: string;
+    pool_text: string;
     left_text: string;
     allocated_pct: number;
     spot: string;
@@ -52,6 +55,7 @@ export type Day = {
     surge_low: string;
     surge_close: string;
     in_use: Count;
+    /** Allocated and not stored: reserved by accounts, and the pool of freed disk. */
     reserved: Count;
     system: Count;
     capacity: Count;
@@ -84,6 +88,9 @@ export type Holding = {
     in_use: Count;
     reserved_text: string;
     in_use_text: string;
+    /** The account's share of freed disk that its next transaction makes reserved; 0: none. */
+    waiting: Count;
+    waiting_text: string;
     /** Empty: nothing is reserved. */
     avg_cost_text: string;
     /** What giving all of it back pays now: the reservation's value. */

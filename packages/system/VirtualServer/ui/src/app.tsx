@@ -54,7 +54,7 @@ const Tiles = ({ overview, network, label }: { overview: Overview; network: Netw
                 id="tile-allocated"
                 label="Disk allocated"
                 text={`${overview.allocated_pct}% of ${overview.capacity_text}`}
-                below={`${overview.in_use_text} in use, ${overview.reserved_text} reserved, ${overview.system_text} system`}
+                below={`${overview.in_use_text} in use, ${overview.reserved_text} reserved, ${overview.system_text} system${Number(overview.pool) > 0 ? `, ${overview.pool_text} freed and waiting` : ""}`}
             />
             <Tile id="tile-index" label="Disk index" text={overview.index_text} below={`${overview.index_window} average of spot`} />
         </div>
@@ -137,6 +137,18 @@ const Positions = ({ own }: { own: Own }) => {
                                 rise in the price adds nothing.
                             </td>
                         </tr>
+                        {Number(holding.waiting) > 0 && (
+                            <tr className="border-t" data-testid="position-waiting">
+                                <td className="py-1 pr-3 whitespace-nowrap">Freed disk, waiting</td>
+                                <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.waiting_text}</td>
+                                <td className="py-1 pr-3 text-right">—</td>
+                                <td className="py-1 pr-3 text-right">—</td>
+                                <td className="py-1 pr-3 text-right">—</td>
+                                <td className="text-muted-foreground py-1">
+                                    Your share of disk that others freed. It becomes reserved with your next transaction, by itself.
+                                </td>
+                            </tr>
+                        )}
                         <tr className="border-t" data-testid="position-in-use">
                             <td className="py-1 pr-3 whitespace-nowrap">Disk in use</td>
                             <td className="py-1 pr-3 text-right whitespace-nowrap">{holding.in_use_text}</td>
@@ -244,7 +256,7 @@ export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
                             entries={[
                                 { label: "system, unpaid", swatch: "k3" },
                                 { label: "in use", swatch: "k1" },
-                                { label: "reserved", swatch: "k2" },
+                                { label: "reserved, and freed disk waiting", swatch: "k2" },
                                 { label: "dashed: capacity", swatch: null },
                             ]}
                         />
@@ -324,6 +336,11 @@ export const App = ({ plugin }: { plugin: ResourcesPlugin }) => {
                                     format={diskText}
                                     empty="You have used and reserved no disk in this range."
                                 />
+                                {Number(own.holding.value?.waiting ?? 0) > 0 && (
+                                    <p className="text-muted-foreground pt-1 text-xs" data-testid="own-waiting">
+                                        {own.holding.value?.waiting_text} waiting: your share of freed disk becomes reserved with your next transaction.
+                                    </p>
+                                )}
                             </>
                         )}
                     </Card>

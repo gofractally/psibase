@@ -259,6 +259,26 @@ describe("an account with a reservation", () => {
     });
 });
 
+describe("disk that others freed", () => {
+    it("shows the pool in the allocation, the account's share that waits, and a share made reserved in the history", async () => {
+        await show(new FakePlugin("alice").holds().shares());
+        expect(said("tile-allocated")).toBe("Disk allocated65%of 19.0 GB8.8 GB in use, 1.5 GB reserved, 1.1 GB system, 950.0 MB freed and waiting");
+        expect(said("position-waiting")).toBe("Freed disk, waiting12.0 MB———Your share of disk that others freed. It becomes reserved with your next transaction, by itself.");
+        expect(said("own-waiting")).toBe("12.0 MB waiting: your share of freed disk becomes reserved with your next transaction.");
+        expect(rows()[0]).toContain("From the pool");
+        expect(rows()[0]).toContain("+5.0 MB");
+        expect(rows()[0]).toContain("your share of freed disk became reserved, valued at 7.4350 PSI / MB");
+        // The allocation's chart draws the pool with what is reserved: both are allocated and not stored.
+        expect(said("allocated-figures")).toContain("reserved 2.5 GB");
+    });
+
+    it("says nothing of a share where none waits", async () => {
+        await show(new FakePlugin("alice").holds());
+        expect(find("position-waiting")).toBeNull();
+        expect(find("own-waiting")).toBeNull();
+    });
+});
+
 describe("an account with no reservation", () => {
     it("shows nothing held, nothing to give back and an empty history", async () => {
         await show(new FakePlugin("bob"));
