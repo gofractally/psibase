@@ -375,6 +375,7 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
             let _ = events.send(HubEvent::ShutdownRequested);
         })
     });
+    http.log_stream = Some(crate::logging::http_log_stream());
     http.extra_get.push((STATUS_TARGET, {
         let status = args.status.clone();
         Box::new(move |_| status.lock().unwrap_or_else(|e| e.into_inner()).clone().into_bytes())

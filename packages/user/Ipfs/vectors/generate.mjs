@@ -7,8 +7,8 @@
 //     node <this file> <scratch dir> > vectors.json
 //
 // (run with the scratch directory as cwd so that the packages resolve).
-// vectors/xipfs-check.sh then asks the node's own uploader (packages/local/XIpfs/tools/upload.py)
-// for the id of each input left in the scratch directory.
+// vectors/xipfs-check.py then asks the node's own uploader (packages/local/XIpfs/tools/upload.py)
+// for the id of each input (it makes them itself; the scratch directory is not needed for it).
 // Each input is `size` bytes of the pattern below; nothing but its size is
 // needed to make it again.
 import { createRequire } from 'node:module';

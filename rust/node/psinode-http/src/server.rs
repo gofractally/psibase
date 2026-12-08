@@ -1888,6 +1888,9 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                 bytes.extend_from_slice(b"\r\n");
                 if stream.write_all(&bytes).await.is_err() || stream.flush().await.is_err() {
                     let key = link.key;
+                    if let Some((log, id)) = &link.log {
+                        (log.close)(*id);
+                    }
                     svc.shared
                         .executor
                         .post(Box::new(move |node| websocket::on_closed(node, key)));
@@ -1960,11 +1963,11 @@ pub(crate) async fn websocket_session(
     // (C++ `uiCloseCode`, `closeReason`). Such a peer may not be reading
     // at all (which is why it is too slow), so the whole of the close has
     // a deadline (C++ `uiCloseDeadline`).
-    async fn close(ws: &mut WebSocketStream<BoxStream>, said: Option<(u16, &'static str)>) {
+    async fn close(ws: &mut WebSocketStream<BoxStream>, said: Option<(u16, std::borrow::Cow<'static, str>)>) {
         let frame = match said {
             Some((code, reason)) => CloseFrame {
                 code: CloseCode::from(code),
-                reason: reason.into(),
+                reason: reason.as_ref().into(),
             },
             None => CloseFrame {
                 code: CloseCode::Normal,
@@ -2016,14 +2019,36 @@ pub(crate) async fn websocket_session(
     let mut draining = false;
     // The event hub closed the socket: what the close frame says, and by
     // when the connection ends whatever the peer does.
-    let mut said: Option<(u16, &'static str)> = None;
+    let mut said: Option<(u16, std::borrow::Cow<'static, str>)> = None;
     let mut deadline: Option<tokio::time::Instant> = None;
+    // A reader of the log (`websocket::LogStream`): records wait for it.
+    // They are taken while fewer than this many messages wait to be
+    // written, so a reader that does not read holds that many and the
+    // log keeps (and bounds) the rest.
+    const LOG_OUTBOX: usize = 64;
+    let mut pump = false;
     enum Step {
         Command(Option<WsCommand>),
         Flushed(bool),
         Incoming(Option<Result<Message, tokio_tungstenite::tungstenite::Error>>),
     }
     loop {
+        if let (Some((log, id)), true, false) = (&link.log, pump, draining) {
+            if outbox.len() < LOG_OUTBOX {
+                let mut full = false;
+                (log.deliver)(*id, &mut |record| {
+                    if outbox.len() >= LOG_OUTBOX {
+                        full = true;
+                        return false;
+                    }
+                    let text = String::from_utf8_lossy(record).into_owned();
+                    outbox.push_back((Message::Text(text.into()), None, 0));
+                    true
+                });
+                // All taken: the log says when there is more.
+                pump = full;
+            }
+        }
         if writing.is_none() {
             if let Some((message, written, event)) = outbox.pop_front() {
                 // (The stream takes one message at a time: the last was
@@ -2034,7 +2059,7 @@ pub(crate) async fn websocket_session(
                 }
                 writing = Some((written, event));
             } else if draining {
-                Box::pin(close(&mut ws, said)).await;
+                Box::pin(close(&mut ws, said.take())).await;
                 break;
             }
         }
@@ -2091,13 +2116,14 @@ pub(crate) async fn websocket_session(
                 outbox.push_back((Message::Binary(data.into()), None, bytes));
             }
             Step::Command(Some(WsCommand::ReadNext)) => reading = true,
+            Step::Command(Some(WsCommand::Pump)) => pump = true,
             Step::Command(Some(WsCommand::Close) | None) => draining = true,
             Step::Command(Some(WsCommand::CloseWith { code, reason, drop_pending })) => {
                 if drop_pending {
                     // All but the message being written, if one is
                     outbox.clear();
                 }
-                said = Some((code, reason));
+                said = Some((code, reason.into()));
                 draining = true;
                 deadline = Some(tokio::time::Instant::now() + Duration::from_secs(1));
             }
@@ -2116,6 +2142,25 @@ pub(crate) async fn websocket_session(
                 }
             }
             Step::Incoming(message) => match message {
+                // A reader of the log sends its configuration.
+                Some(Ok(Message::Text(text))) if link.log.is_some() => {
+                    let (log, id) = link.log.as_ref().expect("checked");
+                    match (log.configure)(*id, text.as_str()) {
+                        Ok(()) => pump = true,
+                        Err(why) => {
+                            // (A close frame's reason is at most 123 bytes.)
+                            let mut end = why.len().min(120);
+                            while !why.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            said = Some((1008, why[..end].to_string().into()));
+                            outbox.clear();
+                            draining = true;
+                            deadline = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                        }
+                    }
+                }
+                Some(Ok(Message::Binary(_))) if link.log.is_some() => {}
                 Some(Ok(Message::Text(text))) => {
                     reading = false;
                     let data = text.as_bytes().to_vec();
@@ -2165,6 +2210,9 @@ pub(crate) async fn websocket_session(
                 None => break,
             },
         }
+    }
+    if let Some((log, id)) = &link.log {
+        (log.close)(*id);
     }
     post(Box::new(move |node| websocket::on_closed(node, key)));
 }

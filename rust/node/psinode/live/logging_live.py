@@ -35,10 +35,10 @@ HTTP request" record at debug). Checked:
 (share/psibase/packages): without them psinode-rs has no HTTP server, and a
 request is not a record.
 
-The admin log stream (`/native/admin/log`) is not attached to the socket
-side yet (LOGGING.md, section 6): this script checks that the upgrade is
-still refused, so that whoever attaches it finds this place and adds the
-reading of the stream here.
+The admin log stream (`/native/admin/log`, LOGGING.md, section 6) is read
+here too: nothing before a configuration, the records its filter passes in
+its format, a second configuration, a bad one (closed with 1008), and a
+reader that reads nothing.
 
 The node is the script's own: started here, stopped here by its pid.
 """
@@ -48,6 +48,7 @@ import os
 import re
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -92,6 +93,72 @@ def check(condition, what):
     if not condition:
         raise Failed(what)
     print('ok: ' + what, flush=True)
+
+
+class LogReader:
+    """A WebSocket on /native/admin/log, on the node's unix socket."""
+
+    def __init__(self, path):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.settimeout(10)
+        self.s.connect(path)
+        self.s.sendall(b'GET /native/admin/log HTTP/1.1\r\nHost: x-admin.psibase.localhost\r\n'
+                       b'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
+                       b'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
+        self.data = b''
+        while b'\r\n\r\n' not in self.data:
+            chunk = self.s.recv(4096)
+            if not chunk:
+                break
+            self.data += chunk
+        head, _, self.data = self.data.partition(b'\r\n\r\n')
+        status = head.split(b'\r\n')[0].decode(errors='replace')
+        check(' 101 ' in status and b's3pPLMBiTxaQ9kYGzzhZRbK+xOo=' in head,
+              'the upgrade of /native/admin/log is accepted: "%s"' % status)
+
+    def send(self, text):
+        payload = text.encode()
+        mask = os.urandom(4)
+        head = bytes([0x81])
+        head += bytes([0x80 | len(payload)]) if len(payload) < 126 else bytes([0x80 | 126]) + struct.pack('>H', len(payload))
+        self.s.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def frames(self, quiet):
+        """What arrives until nothing has for `quiet` seconds:
+        [(1, text) | (8, (code, reason))]."""
+        out = []
+        self.s.settimeout(quiet)
+        while True:
+            while True:
+                data = self.data
+                if len(data) < 2:
+                    break
+                n, at = data[1] & 0x7f, 2
+                if n == 126:
+                    if len(data) < 4:
+                        break
+                    n, at = struct.unpack('>H', data[2:4])[0], 4
+                elif n == 127:
+                    if len(data) < 10:
+                        break
+                    n, at = struct.unpack('>Q', data[2:10])[0], 10
+                if len(data) < at + n:
+                    break
+                opcode, payload, self.data = data[0] & 0x0f, data[at:at + n], data[at + n:]
+                if opcode == 1:
+                    out.append((1, payload.decode()))
+                elif opcode == 8:
+                    out.append((8, (struct.unpack('>H', payload[:2])[0], payload[2:].decode())))
+            try:
+                chunk = self.s.recv(65536)
+            except (socket.timeout, ConnectionError):
+                return out
+            if not chunk:
+                return out
+            self.data += chunk
+
+    def close(self):
+        self.s.close()
 
 
 class Node:
@@ -263,14 +330,61 @@ def run(args):
               and re.match(r'^\d{4}-\d\d-\d\dT', sample['TimeStamp']) and sample['Severity'] in ('debug', 'info'),
               'a request record has Request, Response, RemoteEndpoint, TimeStamp and Severity')
 
-        # The stream is not attached: the upgrade is not accepted.
-        status = node.request('/native/admin/log',
-                              headers='Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
-                                      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n')
-        check(status is not None and ' 101 ' not in status,
-              'the log stream is not attached yet: the upgrade is answered "%s" (when it is attached, read it here)' % status)
+        # 3b. The admin log stream (LOGGING.md, section 6)
+        reader = LogReader(node.socketpath)
+        node.request('/native/admin/status?before', quiet=True)
+        check(reader.frames(0.7) == [], 'a reader of /native/admin/log is sent nothing before it has sent a configuration')
+        reader.send(json.dumps({'filter': 'Channel = http', 'format': '{Json}'}))
+        time.sleep(0.3)
+        for i in range(5):
+            node.request('/native/admin/status?stream%d' % i, quiet=True)
+        got = [json.loads(text) for opcode, text in reader.frames(1.0) if opcode == 1]
+        targets = [r['Request']['Target'] for r in got if r.get('Message') == 'Handled HTTP request']
+        check([t for t in targets if '?stream' in t] == ['/native/admin/status?stream%d' % i for i in range(5)],
+              'configured, it gets each record its filter passes as one text message, in order: %s' % targets)
+        # (The JSON format has no Channel member; the http channel's records
+        # are the requests.)
+        check(all('Request' in r for r in got), 'and no record its filter does not pass: %s' % [r for r in got if 'Request' not in r][:2])
+        reader.send(json.dumps({'filter': 'Channel = http', 'format': '{Severity}|{Message}'}))
+        time.sleep(0.3)
+        node.request('/native/admin/status?again', quiet=True)
+        texts = [text for opcode, text in reader.frames(1.0) if opcode == 1]
+        check(texts and all(re.match(r'^(debug|info)\|Handled HTTP request$', t) for t in texts),
+              'a second configuration replaces the first: %s' % texts[-3:])
+        reader.close()
+
+        bad = LogReader(node.socketpath)
+        bad.send('{"filter": "Severity >="}')
+        closes = [text for opcode, text in bad.frames(2.0) if opcode == 8]
+        check(len(closes) == 1 and closes[0][0] == 1008 and closes[0][1],
+              'a configuration that does not parse closes the socket with code 1008 and a reason: %s' % closes)
+        bad.close()
+
+        # A reader that takes nothing holds nobody up, and is forgotten
+        # when it goes.
+        idle = LogReader(node.socketpath)
+        idle.send(json.dumps({'filter': 'Severity >= debug', 'format': '{Json}'}))
+        t = time.time()
+        for i in range(400):
+            node.request('/native/admin/status?idle%d' % i, quiet=True)
+        check(time.time() - t < 30 and node.request('/native/admin/status') is not None,
+              'with a reader that reads nothing, 400 requests are answered (%.1f s)' % (time.time() - t))
+        idle.close()
+        check(node.request('/native/admin/status') is not None, 'and after it has gone')
 
         # 4. The end
+        # (A request's record is written after its reply: let the last one
+        # land, or it may rotate the file between the listing and the stop.)
+        time.sleep(0.5)
+        # (And leave room in the open file for what the node logs as it
+        # stops: a file that fills then is rotated by size first, and the
+        # counter below is one more.)
+        for i in range(200):
+            path = node.path('logs', 'node.log')
+            if os.path.exists(path) and os.path.getsize(path) < ROTATION_SIZE // 2:
+                break
+            node.request('/native/admin/status?room=%d' % i, quiet=True)
+            time.sleep(0.05)
         open_lines = whole_lines(node.path('logs', 'node.log'))
         newest = max(int(ROTATED.match(name).group(2)) for name in listing(old))
         status = node.stop()
@@ -279,7 +393,7 @@ def run(args):
         check(not os.path.exists(node.path('timed', 'now.log')), 'the timed file was rotated at the end')
         names = listing(old)
         last = 'node-%s-%03d.log' % (time.strftime('%Y%m%d', time.gmtime()), newest + 1)
-        check(len(names) <= MAX_FILES and names[-1][-7:] == last[-7:], 'its rotated name has the next counter: %s' % names[-1])
+        check(len(names) <= MAX_FILES and names[-1][-7:] == last[-7:], 'its rotated name has the next counter: %s (expected %s; open file had %d lines)' % (names, last, len(open_lines)))
         final = whole_lines(os.path.join(old, names[-1]))
         check(final[:len(open_lines)] == open_lines, 'the rotated file is the file that was being written')
         check(os.path.getsize(node.path('http.json')) > 0, 'a file with no target and no pattern stays where it is')
