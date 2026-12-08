@@ -403,86 +403,17 @@ pub fn apply_part(before: &[u8], len: usize, runs: &[u8]) -> Result<Vec<u8>, Mal
 
 // ---- the IPFS file and its id --------------------------------------------
 //
-// The same file as the `ipfs` service stores (`packages/user/Ipfs/core`,
-// `build_tree`): CIDv1, sha2-256, raw leaves, chunks of 1 MiB, a balanced
-// dag-pb UnixFS file of at most 174 links a node. That crate belongs to
-// the workspace of the packages, which the node's workspace does not
-// depend on; the few functions are repeated here and a test holds them to
-// the same vectors (`packages/user/Ipfs/vectors`).
+// The same file as the `ipfs` service stores: the IPFS profile
+// unixfs-v1-2025 (CIDv1, sha2-256, raw leaves, chunks of 1 MiB, a balanced
+// dag-pb UnixFS file of at most 1,024 links a node). The builder is the
+// service's own (`psibase::files_format`, which is
+// `packages/user/Ipfs/core`), held to `packages/user/Ipfs/vectors`.
+
+use psibase::files_format;
 
 /// A block of the file is at most this many bytes; every block but the
 /// last is exactly this many.
-pub const CHUNK: usize = 1_048_576;
-/// The most links one node of the file's tree holds.
-pub const MAX_LINKS: usize = 174;
-
-const RAW: u8 = 0x55;
-const DAG_PB: u8 = 0x70;
-
-struct Link {
-    codec: u8,
-    digest: Checksum256,
-    /// The bytes of the file under this link.
-    size: u64,
-    /// The bytes of every block under this link, itself included.
-    tsize: u64,
-}
-
-/// The bytes of a UnixFS file node over `links`, as kubo writes them.
-fn file_node(links: &[Link]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(links.len() * 48 + 16);
-    for link in links {
-        let mut body = Vec::with_capacity(46);
-        body.extend_from_slice(&[0x0a, 36, 1, link.codec, 0x12, 0x20]);
-        body.extend_from_slice(&link.digest);
-        body.extend_from_slice(&[0x12, 0x00, 0x18]);
-        put_varuint(&mut body, link.tsize);
-        out.push(0x12);
-        put_varuint(&mut out, body.len() as u64);
-        out.extend_from_slice(&body);
-    }
-    let mut data = vec![0x08, 0x02, 0x18];
-    put_varuint(&mut data, links.iter().map(|l| l.size).sum());
-    for link in links {
-        data.push(0x20);
-        put_varuint(&mut data, link.size);
-    }
-    out.push(0x0a);
-    put_varuint(&mut out, data.len() as u64);
-    out.extend_from_slice(&data);
-    out
-}
-
-/// The root of the file over these chunks (the sha256 and the length of
-/// each, in order): its sha256, whether it is a node (false: the file is
-/// one chunk and the root is the chunk), and the nodes of the tree,
-/// children before parents.
-pub fn file_root(chunks: &[(Checksum256, u32)]) -> (Checksum256, bool, Vec<Vec<u8>>) {
-    assert!(!chunks.is_empty(), "a file has at least one chunk (an empty file has one empty chunk)");
-    if chunks.len() == 1 {
-        return (chunks[0].0, false, Vec::new());
-    }
-    let mut level: Vec<Link> = chunks
-        .iter()
-        .map(|(digest, n)| Link { codec: RAW, digest: *digest, size: *n as u64, tsize: *n as u64 })
-        .collect();
-    let mut nodes = Vec::new();
-    loop {
-        let mut above = Vec::with_capacity(level.len() / MAX_LINKS + 1);
-        for group in level.chunks(MAX_LINKS) {
-            let bytes = file_node(group);
-            let digest = psibase::sha256(&bytes);
-            let size = group.iter().map(|l| l.size).sum();
-            let tsize = bytes.len() as u64 + group.iter().map(|l| l.tsize).sum::<u64>();
-            nodes.push(bytes);
-            above.push(Link { codec: DAG_PB, digest, size, tsize });
-        }
-        if above.len() == 1 {
-            return (above[0].digest, true, nodes);
-        }
-        level = above;
-    }
-}
+pub const CHUNK: usize = files_format::CHUNK;
 
 /// The sha256 and the length of each block of the file of `bytes`.
 pub fn chunks_of(bytes: &[u8]) -> Vec<(Checksum256, u32)> {
@@ -496,33 +427,18 @@ pub fn chunks_of(bytes: &[u8]) -> Vec<(Checksum256, u32)> {
 /// their IPFS file, and their length. A delta of 1 MiB or less is one
 /// block, and its id is the sha256 of its bytes.
 pub fn reference(bytes: &[u8]) -> StateDeltaRef {
-    StateDeltaRef { id: file_root(&chunks_of(bytes)).0, size: bytes.len() as u64 }
+    StateDeltaRef { id: files_format::build_tree(&chunks_of(bytes)).0.digest, size: bytes.len() as u64 }
 }
 
 /// The content id of a delta as IPFS tools write it (CIDv1, base32 lower
 /// case): what a plain IPFS client asks for. The codec follows from the
 /// size: a delta of one block is a raw leaf, a larger one a dag-pb node.
 pub fn cid_text(reference: &StateDeltaRef) -> String {
-    const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let codec = if reference.size as usize <= CHUNK { RAW } else { DAG_PB };
-    let mut bytes = vec![1, codec, 0x12, 0x20];
-    bytes.extend_from_slice(&reference.id);
-    let mut out = String::with_capacity(59);
-    out.push('b');
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for b in bytes {
-        acc = (acc << 8) | b as u32;
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            out.push(BASE32[((acc >> bits) & 31) as usize] as char);
-        }
-        acc &= (1 << bits) - 1;
+    if reference.size as usize <= CHUNK {
+        files_format::Cid::raw(reference.id).to_string()
+    } else {
+        files_format::Cid::node(reference.id).to_string()
     }
-    if bits > 0 {
-        out.push(BASE32[((acc << (5 - bits)) & 31) as usize] as char);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -542,9 +458,8 @@ mod tests {
     }
 
     /// The file's id is the content id kubo and ipfs-unixfs-importer
-    /// compute: the vectors the `ipfs` service is held to, up to two
-    /// levels of nodes here (the 30 GB files of `deep.json` are the
-    /// service's own test).
+    /// compute: the vectors the `ipfs` service is held to, up to one
+    /// node here.
     #[test]
     fn the_id_is_the_content_id_the_ipfs_tools_compute() {
         let text = include_str!("../../../../packages/user/Ipfs/vectors/vectors.json");
@@ -552,9 +467,10 @@ mod tests {
         let mut checked = 0;
         for case in vectors["vectors"].as_array().unwrap() {
             let size = case["size"].as_u64().unwrap() as usize;
-            // (the three of 174 MiB take a minute unoptimized: one is enough
-            // to cross from one node to two levels)
-            if size > 6 << 20 && size != 182_452_225 {
+            // (175 MiB: one node of 175 links, the first size whose id is
+            // not what it was at 174 links a node. The sizes of two levels
+            // are over a GiB: they are the builder's own crate's tests.)
+            if size > 6 << 20 && size != 183_500_800 {
                 continue;
             }
             let bytes = pattern(size);

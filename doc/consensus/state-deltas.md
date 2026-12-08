@@ -137,10 +137,12 @@ its place.
 ## 4. The file and the id
 
 The canonical bytes are stored as one IPFS file exactly as the `ipfs`
-service stores a file (`packages/user/Ipfs/FORMAT.md`): chunks of
-1,048,576 bytes (the last may be shorter), raw leaves, a balanced dag-pb
-UnixFS tree of at most 174 links a node, CIDv1, sha2-256. Nothing is
-compressed before it is hashed.
+service stores a file (`packages/user/Ipfs/FORMAT.md`), which is the IPFS
+profile unixfs-v1-2025 (IPIP-0499): chunks of 1,048,576 bytes (the last
+may be shorter), raw leaves, a balanced dag-pb UnixFS tree of at most
+1,024 links a node, CIDv1, sha2-256. Nothing is compressed before it is
+hashed. So a delta of up to 1,024 MiB is one node over its chunks, and a
+second level of nodes starts above that.
 
 1. `id` is the sha2-256 of the file's root block. For a delta of at most
    1,048,576 bytes the root is the one chunk and `id` is the sha2-256 of
