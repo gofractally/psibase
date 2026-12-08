@@ -359,6 +359,11 @@ fn rust_and_cpp_declare_the_same_types() {
     same_schema_and_bytes::<VMOptions>(&mut f, "VMOptions");
     same_schema_and_bytes::<WasmConfigRow>(&mut f, "WasmConfigRow");
     same_schema_and_bytes::<ConsensusChangeRow>(&mut f, "ConsensusChangeRow");
+    // The block header and the records that hold one (doc/consensus/header-v2.md)
+    same_schema_and_bytes::<StateDeltaRef>(&mut f, "StateDeltaRef");
+    same_schema_and_bytes::<BlockHeader>(&mut f, "BlockHeader");
+    same_schema_and_bytes::<BlockInfo>(&mut f, "BlockInfo");
+    same_schema_and_bytes::<StatusRow>(&mut f, "StatusRow");
     same_schema_and_bytes::<ProducerChangeFinality>(&mut f, "ProducerChangeFinality");
     same_schema_and_bytes::<ProducerChangeRecord>(&mut f, "ProducerChangeRecord");
     same_schema_and_bytes::<ScheduledSnapshotRow>(&mut f, "ScheduledSnapshotRow");
