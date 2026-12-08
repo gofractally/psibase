@@ -473,6 +473,36 @@ pub struct BlockHeader {
     // It MAY contain code that is unchanged from the previous block
     // authCode MUST NOT be included when calculating a block hash.
     pub authCode: Option<Vec<BlockHeaderCode>>,
+
+    // The state delta of the block before this one: the rows that block
+    // wrote in the covered databases, in canonical form
+    // (doc/consensus/state-deltas.md). Absent in the first block of a
+    // chain, which has no block before it; set in every other block.
+    // It is part of the block hash. A trailing optional: a header
+    // without it has the bytes it had before the member existed.
+    pub previousDelta: Option<StateDeltaRef>,
+}
+
+/// What names a state delta (doc/consensus/state-deltas.md): the sha256 of
+/// the root of its IPFS file, and the length of its canonical bytes.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(definition_will_not_change)]
+pub struct StateDeltaRef {
+    pub id: Checksum256,
+    pub size: u64,
 }
 
 /// A block: its header and its body in three parallel sections, each with

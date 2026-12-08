@@ -62,6 +62,7 @@ impl BlockInfo {
             eventMerkleRoot: header.eventMerkleRoot,
             newConsensus: header.newConsensus.clone(),
             authCode: None,
+            previousDelta: header.previousDelta,
         };
         sha256(&psio::to_pssz(&without_code))
     }

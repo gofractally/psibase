@@ -55,6 +55,7 @@ pub mod published;
 pub mod run_queue;
 pub mod section_stats;
 pub mod socket;
+pub mod state_delta;
 pub mod system_context;
 pub mod transaction_context;
 pub mod ui_event_stream;
