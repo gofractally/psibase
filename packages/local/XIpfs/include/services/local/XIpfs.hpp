@@ -43,12 +43,14 @@ namespace LocalService
       static constexpr auto service = psibase::AccountNumber{"x-ipfs"};
 
       // The size of a part of a file. A content id depends on it: this is
-      // what `ipfs add --cid-version=1 --raw-leaves --chunker=size-1048576`
+      // what `ipfs add --cid-version=1 --raw-leaves --chunker=size-1048576
+      // --max-file-links=1024` (the profile unixfs-v1-2025)
       // produces.
       static constexpr std::uint64_t partSize = 1024 * 1024;
-      // The links of a node of a file: the IPFS tools' number.
-      static constexpr std::size_t maxLinks = 174;
-      // The levels of nodes over a file's parts: 174^4 MiB
+      // The links of a node of a file: the IPFS profile unixfs-v1-2025
+      // (IPIP-0499), as are the part size, CIDv1, sha2-256 and raw leaves.
+      static constexpr std::size_t maxLinks = 1024;
+      // The levels of nodes over a file's parts: 1024^4 MiB
       static constexpr unsigned maxDepth = 4;
       // A node (a directory listing, or the list of a file's parts) is at
       // most this large; it is read into this service to be interpreted.
