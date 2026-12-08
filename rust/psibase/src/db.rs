@@ -95,9 +95,37 @@ pub enum DbId {
     /// Subjective tables that are local to the transaction/query/callback
     /// context.
     Temporary,
+
+    /// Node records: proofs that blocks are irreversible
+    ///
+    /// Written by the node when a block becomes irreversible on it; never
+    /// by a service. Not part of consensus and not part of the chain's
+    /// state. Readable by privileged services in RPC and callback modes.
+    ///
+    /// Key: the number of the block a proof is of, as in `BlockLog`.
+    /// Value: the node's `BlockConfirm` of that block, as it holds it.
+    /// A node has a row only for a block it holds a proof of, and drops
+    /// rows after a time, except a proof that a producer change rests on.
+    /// See `rust/node/psinode-native/LIGHT-RECORDS.md`.
+    BlockConfirm = BEGIN_NODE_RECORDS,
+
+    /// Node records: one row for each change of the producers
+    ///
+    /// Key: the number of the block that started the change. Value:
+    /// [`crate::ProducerChangeRecord`]. Kept for good. Written and read as
+    /// `BlockConfirm` is.
+    ProducerChange,
+
+    /// Node records: the header of the chain's first block (block 2)
+    ///
+    /// One row; its key is the block's number. Value: the header packed
+    /// without `authCode`; its id is the chain id. Written and read as
+    /// `BlockConfirm` is.
+    FirstBlock,
 }
 
 const BEGIN_INDEPENDENT: u32 = 64;
+const BEGIN_NODE_RECORDS: u32 = 96;
 
 
 impl DbId {
@@ -113,6 +141,11 @@ impl DbId {
     /// One past the last independent database (C++ `endIndependent`);
     /// `Temporary` has this number.
     pub const END_INDEPENDENT: u32 = BEGIN_INDEPENDENT + 4;
+    /// The first of the node's record databases: written by the node
+    /// alone, read by privileged services outside blocks.
+    pub const BEGIN_NODE_RECORDS: u32 = BEGIN_NODE_RECORDS;
+    /// One past the last of the node's record databases.
+    pub const END_NODE_RECORDS: u32 = BEGIN_NODE_RECORDS + 3;
 
     /// The database with this number, if there is one.
     pub fn from_u32(value: u32) -> Option<DbId> {
@@ -128,6 +161,9 @@ impl DbId {
             66 => DbId::Session,
             67 => DbId::NativeSession,
             68 => DbId::Temporary,
+            96 => DbId::BlockConfirm,
+            97 => DbId::ProducerChange,
+            98 => DbId::FirstBlock,
             _ => return None,
         })
     }
@@ -135,5 +171,10 @@ impl DbId {
     /// Whether the database is part of a chain revision.
     pub fn is_chain_database(self) -> bool {
         (self as u32) < Self::NUM_CHAIN_DATABASES
+    }
+
+    /// Whether the database is one of the node's records.
+    pub fn is_node_record(self) -> bool {
+        (self as u32) >= Self::BEGIN_NODE_RECORDS && (self as u32) < Self::END_NODE_RECORDS
     }
 }
