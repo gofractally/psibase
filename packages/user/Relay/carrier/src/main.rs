@@ -138,7 +138,7 @@ struct Carrier {
     from: Node,
     to: Node,
     account: AccountNumber,
-    key: Option<psibase::AnyPrivateKey>,
+    key: Option<std::sync::Arc<dyn psibase::Signer>>,
 }
 
 impl Carrier {
@@ -149,12 +149,12 @@ impl Carrier {
         let mut claims: Vec<psibase::Claim> = proofs.iter().map(|(claim, _)| psibase::Claim { service: relay_core::VERIFY_RELAY, rawData: claim.clone().into() }).collect();
         let mut carried: Vec<Vec<u8>> = proofs.into_iter().map(|(_, proof)| proof).collect();
         if let Some(key) = &self.key {
-            claims.push(key.key.get_claim());
+            claims.push(key.get_claim());
         }
         let trx = Transaction { tapos: self.to.tapos().await?, actions, claims };
         let packed = psio::to_pssz(&trx);
         if let Some(key) = &self.key {
-            carried.push(key.key.sign(&packed));
+            carried.push(key.sign(&packed));
         }
         let signed = SignedTransaction { transaction: psio::pssz::Nested::unchecked(packed), proofs: carried.into_iter().map(Into::into).collect(), subjectiveData: None };
         self.to.push(&signed).await
@@ -284,7 +284,7 @@ async fn main() -> anyhow::Result<()> {
         from: Node { root: args.from.clone(), client: client.clone() },
         to: Node { root: args.to.clone(), client },
         account: AccountNumber::from_exact(&args.account).map_err(|_| anyhow!("{} is not an account name", args.account))?,
-        key: args.sign.as_deref().map(|key| psibase::load_private_key(key).map(|key| psibase::AnyPrivateKey { key })).transpose().map_err(|why| anyhow!("the key cannot be read: {why}"))?,
+        key: args.sign.as_deref().map(|key| psibase::load_private_key(key)).transpose().map_err(|why| anyhow!("the key cannot be read: {why}"))?,
     };
     loop {
         match carrier.round(&args).await {

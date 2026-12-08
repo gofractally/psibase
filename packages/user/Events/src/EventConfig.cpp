@@ -1,6 +1,7 @@
 #include <services/user/Events.hpp>
 
 #include <psibase/dispatch.hpp>
+#include <psibase/nativeTables.hpp>
 #include <services/system/Transact.hpp>
 #include <services/user/EventIndex.hpp>
 #include <algorithm>
@@ -309,7 +310,7 @@ void Events::startBlock()
    // this block's tree. A chain without the merkle service has no range
    // tree and starts its blocks as before.
    static constexpr AccountNumber merkle{"merkle"};
-   auto code = kvGet<CodeRow>(CodeRow::db, codeKey(merkle));
+   auto code = Native::tables(KvMode::read).open<CodeTable>().get(merkle);
    if (code && code->codeHash != Checksum256{})
    {
       if (auto leaf = to<MerkleBlockStart>(merkle).blockStart())
