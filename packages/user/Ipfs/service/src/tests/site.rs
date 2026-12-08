@@ -350,3 +350,35 @@ fn a_site_is_for_visitors_with_no_session_only_if_its_account_made_itself_public
     assert_eq!(get(&chain, "alice", "/logo.png").status, 401);
     Ok(())
 }
+
+/// What the supervisor asks before it uses a plugin file it kept: the
+/// content id each named `.wasm` of an app's site has now, in one request
+/// (gofractally/psibase#2443). The id is the file's ETag at the app's own
+/// address. Nothing but a named `.wasm` of a `site` folder is answered.
+#[psibase::test_case(packages("Ipfs", "IpfsSiteTest"))]
+fn the_ids_of_named_plugin_files_of_sites_are_answered_in_one_request_and_nothing_else_is(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let app = account!("site-app");
+    let wasm: &[u8] = b"\0asm one";
+    publish(&chain, app, "/site", &[("index.html", b"<p>app</p>"), ("plugin.wasm", wasm), ("notes.txt", b"private notes")]);
+    Wrapper::push_from(&chain, app).mkdir("/other".into()).get()?;
+    put(&chain, app, "/other/secret.wasm", b"\0asm elsewhere");
+    chain.finish_block();
+    let post = |body: &str| {
+        chain
+            .http(&HttpRequest { host: format!("ipfs.{HOST}"), method: "POST".into(), target: "/plugin-ids".into(), contentType: "application/json".into(), body: body.as_bytes().to_vec().into(), headers: Vec::new() })
+            .unwrap()
+    };
+    let reply = post(
+        r#"{"files":[{"site":"site-app","path":"/plugin.wasm"},{"site":"site-app","path":"/missing.wasm"},{"site":"site-app","path":"/notes.txt"},{"site":"site-app","path":"/../other/secret.wasm"},{"site":"nobody","path":"/plugin.wasm"},{"site":"Not A Name","path":"/plugin.wasm"}]}"#,
+    );
+    assert_eq!(reply.status, 200);
+    let answer: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    let id = core::handle_of(wasm).to_string();
+    assert_eq!(answer, serde_json::json!({ "ids": [id, null, null, null, null, null] }), "only the named .wasm of the site folder");
+    // It is what a GET of the file at the app's own address names as its version.
+    assert_eq!(header(&get(&chain, "site-app", "/plugin.wasm"), "ETag"), format!("\"{id}\""));
+    assert_eq!(post("not json").status, 400);
+    let many: Vec<String> = (0..257).map(|_| r#"{"site":"site-app","path":"/plugin.wasm"}"#.to_string()).collect();
+    assert_eq!(post(&format!(r#"{{"files":[{}]}}"#, many.join(","))).status, 400, "at most 256 in one request");
+    Ok(())
+}

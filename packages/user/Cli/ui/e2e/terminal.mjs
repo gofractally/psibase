@@ -69,7 +69,14 @@ const last = async () => (await screen()).split("\n").filter((l) => l.trim()).at
  * (../../live/both-hosts.sh holds clpsi to the same file, by the hash clpsi keeps what it ran under).
  */
 const PACKAGE = { tokens: "Tokens", vserver: "VirtualServer", profiles: "Profiles", ipfs: "Ipfs", www: "Www", symbol: "Symbol", contacts: "Contacts" };
-const onSite = (app, file) => execFileSync("unzip", ["-p", `${process.env.PACKAGES}/${PACKAGE[app]}.psi`, `data/${app}/${file}`], { maxBuffer: 64 << 20 });
+// (In the package the file is under `site/` for an app whose site is kept in Files, `data/` for one in `sites`.)
+const onSite = (app, file) => {
+    const psi = `${process.env.PACKAGES}/${PACKAGE[app]}.psi`;
+    const names = execFileSync("unzip", ["-Z1", psi], { encoding: "utf8" }).split("\n");
+    const name = [`site/${app}/${file}`, `data/${app}/${file}`].find((n) => names.includes(n));
+    if (!name) throw new Error(`${psi} has no ${file} for ${app}`);
+    return execFileSync("unzip", ["-p", psi, name], { maxBuffer: 64 << 20 });
+};
 const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 /** The number of an app's card on the landing page. */
 const cardOf = async (app) => {

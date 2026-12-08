@@ -100,8 +100,8 @@ describe("asking sites for the current versions", () => {
             vi.fn(async () => new Response(JSON.stringify(body), { status: ok ? 200 : 500 })),
         );
 
-    it("is one request, and leaves out names that are not plain", async () => {
-        answer({ hashes: [V1 + "0".repeat(48), null] });
+    it("is one request when sites knows every file, and leaves out names that are not plain", async () => {
+        answer({ hashes: [V1 + "0".repeat(48), V2 + "0".repeat(48)] });
         const versions = await currentVersions(files);
         const calls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
         expect(calls.length).toBe(1);
@@ -113,7 +113,44 @@ describe("asking sites for the current versions", () => {
         ]);
         expect(sent).not.toContain("bad");
         expect(versions?.get(fileKey(files[0]!))).toBe(V1);
-        expect(versions?.has(fileKey(files[1]!))).toBe(false);
+        expect(versions?.get(fileKey(files[1]!))).toBe(V2);
+    });
+    it("asks Files, once, for the files sites does not know: a site kept in Files names a file by its content id", async () => {
+        const ID = "bafkreigkmbztslxhdw6ruljvnq6kuiz7r6bivyl7r6f2qvyo4nerxyjivm";
+        const calls: { url: string; body: string }[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init: RequestInit) => {
+                calls.push({ url: String(url), body: String(init.body) });
+                return String(url).includes("/plugin-hashes")
+                    ? new Response(JSON.stringify({ hashes: [null, V1 + "0".repeat(48)] }))
+                    : new Response(JSON.stringify({ ids: [ID] }));
+            }),
+        );
+        const versions = await currentVersions(files);
+        expect(calls.length).toBe(2);
+        expect(calls[1]!.url).toContain("ipfs");
+        expect(calls[1]!.url).toContain("/plugin-ids");
+        expect(JSON.parse(calls[1]!.body).files).toEqual([{ site: "tokens", path: "/plugin.wasm" }]);
+        expect(versions?.get(fileKey(files[0]!))).toBe(ID);
+        expect(versions?.get(fileKey(files[1]!))).toBe(V1);
+        // The id is a version a file is kept under, as the node's ETag names it.
+        expect(versionOf(`"${ID}"`)).toBe(ID);
+        await keepFile(URL_A, `"${ID}"`, new Uint8Array([7]));
+        expect(await keptFile(URL_A, ID)).toEqual(new Uint8Array([7]));
+    });
+    it("goes on with what sites said when Files has no answer", async () => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string) =>
+                String(url).includes("/plugin-hashes")
+                    ? new Response(JSON.stringify({ hashes: [null, V1 + "0".repeat(48)] }))
+                    : new Response("no such service", { status: 404 }),
+            ),
+        );
+        const versions = await currentVersions(files);
+        expect(versions?.has(fileKey(files[0]!))).toBe(false);
+        expect(versions?.get(fileKey(files[1]!))).toBe(V1);
     });
     it("is nothing when the question fails", async () => {
         answer({ error: "sign-in required" }, false);

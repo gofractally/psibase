@@ -751,6 +751,42 @@ mod service {
         query.split('&').find_map(|pair| pair.split_once('=').filter(|(key, _)| *key == name).map(|(_, value)| value))
     }
 
+    /// `POST /plugin-ids`: the content id of each named plugin file of an
+    /// app's site, in one request. The body is what `sites` takes at its
+    /// `/plugin-hashes` (`{"files":[{"site":"tokens","path":"/plugin.wasm"}]}`);
+    /// the answer is `{"ids":[...]}`, in the same order, null for a file
+    /// that is not in the folder `site` of that account's files. It says
+    /// about each file what a GET of it at the app's own address says (its
+    /// ETag is this id), for names ending in ".wasm" only, and lists
+    /// nothing: a path must be named to be answered. The supervisor asks
+    /// it at start-up for the plugin files it keeps copies of
+    /// (gofractally/psibase#2443).
+    fn plugin_ids(request: &HttpRequest) -> HttpReply {
+        const MOST: usize = 256;
+        let asked: Option<Vec<(String, String)>> = serde_json::from_slice::<serde_json::Value>(&request.body).ok().and_then(|body| {
+            body.get("files")?.as_array()?.iter().map(|file| Some((file.get("site")?.as_str()?.to_string(), file.get("path")?.as_str()?.to_string()))).collect()
+        });
+        let mut reply = match asked {
+            Some(files) if files.len() <= MOST => {
+                let ids: Vec<Option<String>> = files
+                    .iter()
+                    .map(|(site, path)| {
+                        if !path.ends_with(".wasm") || path.contains(['?', '#']) {
+                            return None;
+                        }
+                        let account = AccountNumber::from_exact(site).ok()?;
+                        read::resolve(account, crate::site::SITE_FOLDER, path).filter(|found| found.kind == "file").map(|found| found.handle)
+                    })
+                    .collect();
+                json(200, serde_json::json!({ "ids": ids }))
+            }
+            Some(_) => json(400, serde_json::json!({ "error": "too many files asked about" })),
+            None => json(400, serde_json::json!({ "error": "the body is {\"files\":[{\"site\":...,\"path\":...}]}" })),
+        };
+        reply.headers = psibase::allow_cors_with_origin("*");
+        reply
+    }
+
     fn serve_files(request: &HttpRequest) -> Option<HttpReply> {
         let target = request.target.to_string_lossy();
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
@@ -765,6 +801,9 @@ mod service {
                 return Some(reply);
             };
             return Some(HttpReply { status: 200, contentType: "application/octet-stream".into(), body: bytes.into(), headers: psibase::allow_cors_with_origin("*") });
+        }
+        if request.method == "POST" && path == "/plugin-ids" {
+            return Some(plugin_ids(request));
         }
         if request.method != "GET" && request.method != "HEAD" {
             return None;

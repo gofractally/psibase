@@ -19,6 +19,16 @@
 // A file that changes while a page is open is not swapped under it: the
 // page keeps running what it loaded, as before.
 //
+//
+// AN APP WHOSE SITE IS IN FILES (the `ipfs` service; the folder `site` of
+// the app's account, gofractally/psibase#2443) names a file's version by
+// its content id: the ETag is the id, and Files is asked, in one more
+// request for all such files (`/plugin-ids`), what id each path of a
+// `site` folder has now. That one IS content-addressed: the id is the hash of the file. It
+// is asked only for the files `sites` does not know. (An app whose server
+// serves another folder than `site` gets no saving: the id asked about is
+// not the one its host names, so the file is asked of the node as before.)
+//
 // Everything here is only a saving. Any failure (no Cache API, the header
 // not readable, the question refused) leaves the plain request, as before.
 import { siblingUrl } from "@psibase/common-lib";
@@ -26,8 +36,11 @@ import { siblingUrl } from "@psibase/common-lib";
 import { guestFetchOptions } from "../guest-session";
 
 const CACHE = "psibase-plugin-files-v1";
-// The node's ETag: the first 8 bytes of the file's hash, in hex.
-const VERSION = /^[0-9a-f]{16}$/;
+// The node's ETag. From `sites`: the first 8 bytes of the file's hash, in
+// hex. From Files: the file's content id (CIDv1, base32, lower case).
+const HASH_VERSION = /^[0-9a-f]{16}$/;
+const ID_VERSION = /^b[a-z2-7]{58}$/;
+const VERSION = /^(?:[0-9a-f]{16}|b[a-z2-7]{58})$/;
 // What a service name or a plugin's path is made of.
 const PLAIN = /^[a-z0-9./_-]+$/i;
 // The node answers for at most 256.
@@ -84,16 +97,55 @@ export const currentVersions = async (
         const { hashes } = (await res.json()) as { hashes?: (string | null)[] };
         if (!Array.isArray(hashes) || hashes.length !== asked.length) return undefined;
         const versions = new Map<string, string>();
+        const unknown: FileId[] = [];
         asked.forEach((f, i) => {
             const hash = hashes[i];
             const version =
-                typeof hash === "string" ? versionOf(hash.slice(0, 16)) : undefined;
-            if (version) versions.set(fileKey(f), version);
+                typeof hash === "string" ? hash.slice(0, 16).toLowerCase() : undefined;
+            if (version && HASH_VERSION.test(version)) versions.set(fileKey(f), version);
+            else unknown.push(f);
         });
+        // What `sites` does not know may be a file of a site kept in Files.
+        for (const [key, id] of await idsInFiles(unknown)) versions.set(key, id);
         return versions;
     } catch {
         return undefined;
     }
+};
+
+/**
+ * The content id each of `files` has now in the folder `site` of its
+ * service's files, in one request to Files. A file that is not there is
+ * absent; so is every file if the question could not be asked or answered
+ * (a network without Files): those are asked of the node as before.
+ */
+const idsInFiles = async (files: FileId[]): Promise<Map<string, string>> => {
+    const ids = new Map<string, string>();
+    if (files.length === 0) return ids;
+    try {
+        const url = siblingUrl(null, "ipfs", "/plugin-ids");
+        const options = guestFetchOptions(url);
+        const res = await fetch(url, {
+            method: "POST",
+            headers: {
+                ...((options?.headers as Record<string, string>) ?? {}),
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+                files: files.map((f) => ({ site: f.service, path: f.path })),
+            }),
+        });
+        if (!res.ok) return ids;
+        const answer = (await res.json()) as { ids?: (string | null)[] };
+        if (!Array.isArray(answer.ids) || answer.ids.length !== files.length) return ids;
+        files.forEach((f, i) => {
+            const id = answer.ids![i];
+            if (typeof id === "string" && ID_VERSION.test(id)) ids.set(fileKey(f), id);
+        });
+    } catch {
+        // Only a saving.
+    }
+    return ids;
 };
 
 export const fileKey = (f: FileId) => `${f.service}${f.path}`;

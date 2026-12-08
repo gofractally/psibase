@@ -376,6 +376,12 @@ namespace SystemService
          // and lists nothing.
          if (app == AccountNumber{"sites"})
             return path == "/plugin-hashes";
+         // The same question for an app whose site is kept in Files (the
+         // folder `site` of its account's files): the content id of each
+         // named plugin file. As above, it says what a GET of the file
+         // says, for names ending in ".wasm", and lists nothing.
+         if (app == AccountNumber{"ipfs"})
+            return path == "/plugin-ids";
          // Whether an account exists and which service authorizes it.
          if (app == AccountNumber{"accounts"})
             return path == "/graphql";

@@ -39,7 +39,12 @@ failed=0
 # app, its package, what its screen must show (clpsi's --keys: `_` is a space)
 while read -r app package marker; do
     # The file as the app's package put it on the app's site (a site's files are given to who is signed in).
-    site=$(unzip -p "$BUILD/share/psibase/packages/$package.psi" "data/$app/cli.view.wasm" | shasum -a 256 | cut -d' ' -f1)
+    # (Under `site/` for an app whose site is kept in Files, `data/` for one in `sites`.)
+    psi="$BUILD/share/psibase/packages/$package.psi"
+    name="data/$app/cli.view.wasm"
+    names=$(unzip -Z1 "$psi")
+    if grep -qx "site/$app/cli.view.wasm" <<< "$names"; then name="site/$app/cli.view.wasm"; fi
+    site=$(unzip -p "$psi" "$name" | shasum -a 256 | cut -d' ' -f1)
     out="$WORK/$NAME.$app.screen"
     if "$CLPSI" "${NODE[@]}" open "$app" --headless --size 110x30 --keys "until:$marker dump" > "$out" 2> "$out.err" && grep -q "$(echo "$marker" | tr _ ' ')" "$out"; then
         # clpsi keeps what it ran by the hash of the file (`cache/<sha256>.cwasm`).
