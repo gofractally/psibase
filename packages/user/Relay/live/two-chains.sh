@@ -92,14 +92,14 @@ boot() { # name host port
     }
     settled
     # The range length, then BFT with the one producer. Each is an act of an
-    # account of the chain's own, proposed by the producer.
+    # account of the chain's own, which answers to the producer's key.
     echo "[{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
-        P push $api --proposer prod - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
+        P push $api --sign "$dir/block.key" - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
     echo "[{\"sender\":\"producers\",\"service\":\"producers\",\"method\":\"setConsensus\",\"data\":{\"consensus\":{\"BftConsensus\":{\"producers\":[{\"name\":\"prod\",\"auth\":$claim}]}}}}]" |
-        P push $api --proposer prod - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
+        P push $api --sign "$dir/block.key" - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
     settled bft
     # An account that carries and sends: it accepts any sender, and signs nothing.
-    P create $api -i carrier > "$dir/carrier.log" 2>&1 || { echo "creating the account carrier on chain $name failed; see $dir/carrier.log" >&2; }
+    P create $api --sign "$dir/block.key" -i carrier > "$dir/carrier.log" 2>&1 || { echo "creating the account carrier on chain $name failed; see $dir/carrier.log" >&2; }
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
 }
 

@@ -65,12 +65,22 @@ Build: `cd packages/user/Relay/carrier && CARGO_TARGET_DIR=$BUILD/carrier-target
 ## Endorsing a channel
 
 `relay.endorse(channel)` is sent by the chain's producers, the account
-`producers+3`. On these chains the producer proposes it:
+`producers+3`. On these chains the chain's own accounts answer to the
+producer's block key, so the transaction is signed with it:
 
 ```sh
 cd $BUILD && echo '[{"sender":"producers+3","service":"relay","method":"endorse","data":{"channel":"<hex>"}}]' |
-    rust/release/psibase push -a http://chainb.lvh.me/ --proxy unix:$WORK/b/socket --proposer prod -
+    rust/release/psibase push -a http://chainb.lvh.me/ --proxy unix:$WORK/b/socket --sign $WORK/b/block.key -
 ```
+
+## Accounts and signing
+
+| Account | Signs with |
+|---|---|
+| `carrier`, and any account made with `psibase create -i <name>` | Nothing: it accepts any sender |
+| `root`, `producers`, `producers+3`, `merkle`, `accounts` | The producer's block key, `$WORK/<a|b>/block.key` (`--sign`) |
+
+A new account: `rust/release/psibase create -a http://chaina.lvh.me/ --proxy unix:$WORK/a/socket --sign $WORK/a/block.key -i alice`.
 
 ## Queries
 
