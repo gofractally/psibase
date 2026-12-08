@@ -267,9 +267,10 @@ namespace psibase::vm_consensus_replay
       {
          if (directory.empty()) return;
          uint64_t claims = 0;
-         for (auto& trx : block.transactions)
+         check(block.proofs.has_value(), "cannot capture block without its proofs section");
+         for (size_t n = 0; n < block.transactions.size(); ++n)
          {
-            check(trx.subjectiveData.has_value(), "cannot capture block without exact subjective data");
+            auto trx = block.signedTransaction(n);
             check(trx.proofs.size() == trx.transaction->claims().size(), "cannot capture malformed proof counts");
             claims += trx.proofs.size();
          }
