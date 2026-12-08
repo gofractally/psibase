@@ -25,6 +25,7 @@ mod floor_record;
 mod handoff;
 mod keep;
 mod node;
+mod outside;
 mod reflect;
 mod screen;
 mod signin;
@@ -133,6 +134,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The outside hosts each app may contact: your list on this network
+    Outside {
+        #[command(subcommand)]
+        command: Option<OutsideCommand>,
+    },
     /// Forget who is signed in
     Logout,
     /// Who is signed in, and where
@@ -228,6 +234,29 @@ enum VaultCommand {
     Stop,
     /// Whether it runs
     Status,
+}
+
+#[derive(Subcommand)]
+enum OutsideCommand {
+    /// Show the list (the default)
+    List,
+    /// Let an app contact a host outside the network: https://<host>, exactly that host
+    Allow {
+        /// The app whose view you are in when it asks
+        app: String,
+        /// The host: a domain name, with a port if it is not 443
+        host: String,
+        /// The app whose plugin makes the request, where it is another app's (called by the first)
+        #[arg(long)]
+        via: Option<String>,
+    },
+    /// Take an allowance back
+    Remove {
+        app: String,
+        host: String,
+        #[arg(long)]
+        via: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -500,6 +529,35 @@ async fn run(cli: Cli) -> Result<()> {
             let key = key.unwrap_or_else(|| account.clone());
             let chain = sign_in(&mut context, &account, &key).await?;
             println!("signed in as {account} on {} (network {}…)", context.args.api, &chain[..chain.len().min(16)]);
+            Ok(())
+        }
+        Command::Outside { command } => {
+            let home = Home::locate()?;
+            let session = Session::load(&home);
+            let (Some(chain), Some(user)) = (&session.chain, &session.user) else { bail!("sign in first: the list is an account's on a network") };
+            let list = outside::List::of(&home, chain, user);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            match command.unwrap_or(OutsideCommand::List) {
+                OutsideCommand::List => {
+                    let rows = list.list();
+                    if rows.is_empty() {
+                        println!("no app may contact a host outside the network");
+                    }
+                    for row in rows {
+                        println!("{}", outside::allowance_text(&row.app, &row.via, &row.host, "may contact"));
+                    }
+                }
+                OutsideCommand::Allow { app, host, via } => {
+                    let via = via.unwrap_or_else(|| app.clone());
+                    list.set(&app, &via, &host, true, now)?;
+                    println!("{}. {}", outside::allowance_text(&app, &via, &host, "may contact"), outside::ALLOWING_MEANS);
+                }
+                OutsideCommand::Remove { app, host, via } => {
+                    let via = via.unwrap_or_else(|| app.clone());
+                    list.set(&app, &via, &host, false, now)?;
+                    println!("{}", outside::allowance_text(&app, &via, &host, "may no longer contact"));
+                }
+            }
             Ok(())
         }
         Command::Logout => {

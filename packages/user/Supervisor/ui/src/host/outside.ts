@@ -1,11 +1,11 @@
 // A REQUEST TO A HOST OUTSIDE THIS NETWORK (gofractally/psibase#2456;
 // ../../../OUTSIDE-HOSTS.md is the contract). A plugin has no network of its
 // own: it asks the host (`outside`), the host checks the user's list
-// (outside-store.ts) and, in a browser, the `/host.html` frame of the page
-// that asked makes the request, because that page's policy is the only one
-// of the supervisor's that allows `https:`. This file is what that frame
-// runs, and the rules of a request that both hosts keep (clpsi:
-// rust/clpsi/src/outside.rs).
+// (outside-store.ts) and, in a browser, hands the request through the
+// `/host.html` frame of the page that asked to that frame's child
+// `/outside.html` (../outside-frame.ts), the ONE page of the supervisor's
+// whose policy allows `https:`. This file is what that page runs, and the
+// rules of a request that both hosts keep (clpsi: rust/clpsi/src/outside.rs).
 //
 // WHAT A REQUEST IS: `https://<host><path>`, GET or POST, with a content type
 // for its body and NOTHING ELSE of ours: no cookie, no Authorization, no
@@ -146,6 +146,23 @@ export const fetchOutside = async (
     } finally {
         env.clearTimeout(timer);
     }
+};
+
+/**
+ * What `/outside.html` does with one request it is handed (../outside-frame.ts): it reads the user's list
+ * ITSELF (`has`) and makes the request only for a host that is on it, whoever asked.
+ */
+export const outsideIfAllowed = async (
+    who: { chain: string; user: string; app: string; via: string },
+    request: OutsideRequest,
+    has: (chain: string, user: string, app: string, via: string, host: string) => Promise<boolean>,
+    env?: OutsideEnv,
+): Promise<OutsideResponse> => {
+    const fault = requestFault(request);
+    if (fault) throw refused(fault);
+    if (!who.user || !(await has(who.chain, who.user, who.app, who.via, request.host)))
+        throw new Error(failure(NOT_ALLOWED, `${allowanceText(who.app, who.via, request.host, "may not contact")}: it is not on your list of outside hosts`));
+    return fetchOutside(request, env);
 };
 
 /** "Bridge may contact H", or "Bridge, through Relay, may contact H": how the list and a refusal say one allowance. */

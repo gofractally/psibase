@@ -17,8 +17,7 @@
 // user allowed it for.
 //
 // It answers only its own parent, only a parent of its own origin.
-import { failure } from "./host/failure";
-import { NOT_ALLOWED, type OutsideRequest, allowanceText, fetchOutside, requestFault } from "./host/outside";
+import { type OutsideRequest, outsideIfAllowed } from "./host/outside";
 import { idbOutside } from "./host/outside-store";
 
 /** What the parent posts (`n`: its own number for the request). */
@@ -41,13 +40,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         body: r.body instanceof Uint8Array ? r.body : new Uint8Array(),
     };
     const [chain, user, app, via] = [text(ask.chain), text(ask.user), text(ask.app), text(ask.via)];
-    void (async () => {
-        const fault = requestFault(request);
-        if (fault) throw new Error(failure("host", fault));
-        if (!user || !(await store.has(chain, user, app, via, request.host)))
-            throw new Error(failure(NOT_ALLOWED, `${allowanceText(app, via, request.host, "may not contact")}: it is not on your list of outside hosts`));
-        return fetchOutside(request);
-    })().then(
+    outsideIfAllowed({ chain, user, app, via }, request, store.has).then(
         (response) => answer({ ok: true, answer: response }),
         (e) => answer({ ok: false, error: String((e as Error)?.message ?? e) }),
     );

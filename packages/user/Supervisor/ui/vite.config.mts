@@ -135,6 +135,12 @@ export default defineConfig((config) => ({
                     path.resolve(appDirectory, "src/guest-session.ts"),
                     path.resolve(appDirectory, "src/host/origin.ts"),
                 ],
+                // What /outside.html runs beside its own few lines (gofractally/psibase#2456): the rules of an
+                // outside request and the user's list. A chunk of its own so that the page that may connect to
+                // any https host loads these and NOT the host's ("client-host"), which would otherwise take them in.
+                "outside-page": ["src/host/outside.ts", "src/host/outside-store.ts", "src/host/storage-keys.ts", "src/host/failure.ts"].map((file) =>
+                    path.resolve(appDirectory, file),
+                ),
                 "client-host": [
                     "src/host/frame.ts",
                     "src/host/token-reader.ts",

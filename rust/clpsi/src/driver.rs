@@ -459,6 +459,9 @@ pub enum QuestionKind {
     Pick { call: u64, options: host::PickOptions },
     /// `host.save_file`: the chooser, for where a file is kept.
     Save { call: u64, name: String },
+    /// `host.outside` for a host that is not on the user's list: clpsi's
+    /// own question. Yes is remembered and the request is made.
+    Outside { call: u64, app: String, via: String, host: String, request: host::OutsideRequest },
 }
 
 impl Question {
@@ -466,6 +469,7 @@ impl Question {
         match &self.kind {
             QuestionKind::Ask { choices, .. } => choices.clone(),
             QuestionKind::Sign { .. } => vec!["Sign and send".to_string(), "Cancel".to_string()],
+            QuestionKind::Outside { .. } => vec!["Allow, and remember".to_string(), "Not now".to_string()],
             QuestionKind::Passphrase { .. } | QuestionKind::Pick { .. } | QuestionKind::Save { .. } => vec![],
         }
     }
@@ -477,7 +481,7 @@ impl Question {
     /// The number of the plugin's request it answers.
     pub fn call(&self) -> u64 {
         match &self.kind {
-            QuestionKind::Ask { call, .. } | QuestionKind::Sign { call } | QuestionKind::Passphrase { call } | QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. } => *call,
+            QuestionKind::Ask { call, .. } | QuestionKind::Sign { call } | QuestionKind::Passphrase { call } | QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. } | QuestionKind::Outside { call, .. } => *call,
         }
     }
     pub fn is_secret(&self) -> bool {
@@ -652,6 +656,8 @@ pub struct Driver {
     pub broker: Broker,
     pub apps: Apps,
     node: Node,
+    /// What makes requests to hosts outside the network ([`crate::outside`]); none: it could not be made, and none is.
+    outside: Option<crate::outside::Client>,
     home: Home,
     pub user: String,
     pub chain: String,
@@ -912,6 +918,7 @@ impl Driver {
         Driver {
             broker,
             apps,
+            outside: crate::outside::Client::new(node.cacert()).ok(),
             node,
             vault: VaultClient::new(&home),
             home,
@@ -1717,6 +1724,47 @@ impl Driver {
                 drop(lock);
                 self.broker.host_reply(id, OK, psio::to_pssz(&applied));
             }
+            // A REQUEST TO A HOST OUTSIDE THE NETWORK ([`crate::outside`];
+            // gofractally/psibase#2456). THE RULE, as every host keeps it:
+            //   - only inside a call a VIEW started (`root`): a
+            //     subscription's update, a timer and an event have none;
+            //   - the host must be on the USER's list for (the view's app,
+            //     the app whose plugin asks, the host), exactly as written;
+            //   - not on the list: the user is asked HERE, in clpsi's own
+            //     words, at the terminal whose view's request led to it; a
+            //     yes is remembered. Nobody there to ask (a script, `--yes`
+            //     or not: it answers a plugin's questions, not this one):
+            //     refused, with the kind that says the three.
+            "outside" => {
+                let a: args::outside = psio::from_pssz(&call.body).map_err(bad)?;
+                if call.root == 0 {
+                    return Err(anyhow!("{}", failure(kind::HOST, "an outside host is contacted only for what a view asked: no view asked for this")));
+                }
+                if self.user.is_empty() {
+                    return Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, "sign in first")));
+                }
+                if let Some(fault) = crate::outside::request_fault(&a.host, &a.request) {
+                    return Err(anyhow!("{}", failure(kind::HOST, fault)));
+                }
+                let (app, via) = (call.origin.clone(), call.app.clone());
+                if crate::outside::List::of(&self.home, &self.chain, &self.user).has(&app, &via, &a.host) {
+                    self.outside_request(id, a.host, a.request);
+                    return Ok(());
+                }
+                let seat = self.whose(call.root);
+                if self.unattended_of(seat).is_some() {
+                    return Err(anyhow!("{}", crate::outside::not_allowed(&app, &via, &a.host)));
+                }
+                self.ask(seat, Question {
+                    app: app.clone(),
+                    title: format!("Allow {}?", crate::outside::allowance_text(&app, &via, &a.host, "to contact")),
+                    lines: vec![
+                        crate::outside::ALLOWING_MEANS.to_string(),
+                        format!("Requests go to https://{} and nowhere else, with nothing of this network's in them.", a.host),
+                    ],
+                    kind: QuestionKind::Outside { call: id, app, via, host: a.host, request: a.request },
+                });
+            }
             // The user's own files ([`crate::files`]): the chooser is
             // clpsi's, shown at the terminal whose view's request led
             // here, and only for a request the app's OWN view started.
@@ -1906,6 +1954,18 @@ impl Driver {
         self.tables.get_mut(service).unwrap()
     }
 
+    /// Has the request made, for a host that is on the list; the answer goes to the plugin when it comes.
+    fn outside_request(&mut self, id: u64, host: String, request: host::OutsideRequest) {
+        let Some(client) = self.outside.clone() else {
+            return self.broker.host_fail(id, &failure(kind::HOST, "this client can make no outside request"));
+        };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = client.fetch(&host, request).await.map(|answer| psio::to_pssz(&answer));
+            let _ = tx.send(Msg::Done { id, result });
+        });
+    }
+
     // -----------------------------------------------------------------
     // Questions
 
@@ -1950,6 +2010,18 @@ impl Driver {
 
     fn decide(&mut self, seat: Option<SeatId>, question: Question, answer: Answer) {
         match (question.kind, answer) {
+            // Yes: on the list from now on, and the request is made.
+            (QuestionKind::Outside { call, app, via, host, request }, Answer::Choice(0)) => {
+                match crate::outside::List::of(&self.home, &self.chain, &self.user).set(&app, &via, &host, true, self.now()) {
+                    Ok(()) => self.outside_request(call, host, request),
+                    Err(error) => self.broker.host_fail(call, &failure(kind::HOST, format!("your list of outside hosts could not be written: {error:#}"))),
+                }
+            }
+            (QuestionKind::Outside { call, app, via, host, .. }, Answer::Gone) => {
+                self.broker.host_fail(call, &no_terminal(format!("nobody is here to be asked: {}", crate::outside::allowance_text(&app, &via, &host, "may not contact"))))
+            }
+            // Anything else is no: nothing is remembered, and it is asked again the next time.
+            (QuestionKind::Outside { call, app, via, host, .. }, _) => self.broker.host_fail(call, &crate::outside::not_allowed(&app, &via, &host)),
             // Nobody was there to answer: the host's own refusal, and
             // nothing is kept of what was asked about.
             (QuestionKind::Ask { call, .. }, Answer::Gone) => {
@@ -2935,6 +3007,102 @@ pub(crate) mod tests {
     }
 
     const NOT_CHOSEN: &str = "that is not a file you chose for this app";
+
+    #[tokio::test]
+    async fn an_outside_host_is_contacted_only_from_the_users_list_which_the_terminal_asks_for_once_and_remembers() {
+        let (mut driver, plugin, one, _two, home) = two_terminals("outside");
+        driver.outside = Some(crate::outside::Client::plain());
+        let (host, mut seen) = crate::outside::tests::serve(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok".to_vec()).await;
+        let request = host::OutsideRequest { method: "GET".into(), path: "/proof?block=7".into(), content_type: String::new(), body: vec![] };
+        let list = || crate::outside::List::of(&Home(home.0.clone()), "c0ffee", "alice").list();
+        let asked = |driver: &Driver| driver.question(1).map(|q| (q.app.clone(), q.title.clone(), q.lines.clone(), q.choices()));
+
+        // Of the plugin's own accord (a subscription's update, a timer, an event): no view asked. Refused, nobody is asked.
+        asks_host(&mut driver, &plugin, "shop", None, 20, "outside", &(host.clone(), request.clone()));
+        assert!(refusal(&plugin, 20).starts_with("host: an outside host is contacted only for what a view asked"), "{}", refusal(&plugin, 20));
+        assert!(driver.question(1).is_none() && driver.question(2).is_none());
+
+        // The view asked, and the host is not on the list: clpsi's own question, at the terminal whose view asked.
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 21, "outside", &(host.clone(), request.clone()));
+        let (app, title, lines, choices) = asked(&driver).expect("the question");
+        assert_eq!((app.as_str(), title), ("shop", format!("Allow shop to contact {host}?")));
+        assert_eq!(lines[0], "It can send that host anything it knows about you here.");
+        assert_eq!(choices, ["Allow, and remember", "Not now"]);
+        assert!(driver.question(2).is_none() && plugin.replies(21).is_empty());
+        // No: refused with the kind of its own, nothing is remembered, nothing was sent.
+        driver.answer(1, Answer::Choice(1));
+        assert_eq!(refusal(&plugin, 21), format!("not-allowed: shop may not contact {host}: it is not on your list of outside hosts. It can send that host anything it knows about you here."));
+        assert!(list().is_empty() && seen.try_recv().is_err());
+
+        // Asked again the next time; yes: on the list, and the request is made.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 22, "outside", &(host.clone(), request.clone()));
+        assert!(asked(&driver).is_some());
+        driver.answer(1, Answer::Choice(0));
+        for _ in 0..200 {
+            if !plugin.replies(22).is_empty() {
+                break;
+            }
+            driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(answer_of::<host::OutsideResponse>(&plugin, 22), host::OutsideResponse { status: 200, content_type: "text/plain".into(), body: b"ok".to_vec() });
+        assert!(seen.recv().await.unwrap().starts_with("GET /proof?block=7 HTTP/1.1\r\n"));
+        assert_eq!(list().iter().map(|r| (r.app.as_str(), r.via.as_str(), r.host.as_str())).collect::<Vec<_>>(), [("shop", "shop", host.as_str())]);
+
+        // Remembered: not asked a second time.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 23, "outside", &(host.clone(), request.clone()));
+        assert!(driver.question(1).is_none());
+        for _ in 0..200 {
+            if !plugin.replies(23).is_empty() {
+                break;
+            }
+            driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(answer_of::<host::OutsideResponse>(&plugin, 23).status, 200);
+
+        // Exactly that host: another port of it is another host, and is asked about.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 24, "outside", &("outside.localhost:1".to_string(), request.clone()));
+        assert_eq!(asked(&driver).unwrap().1, "Allow shop to contact outside.localhost:1?");
+        driver.answer(1, Answer::Dismiss);
+        assert!(refusal(&plugin, 24).starts_with("not-allowed: shop may not contact outside.localhost:1"));
+
+        // What is not a request to a named host is refused before anybody is asked.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 25, "outside", &("127.0.0.1:80".to_string(), request.clone()));
+        assert!(refusal(&plugin, 25).starts_with("host: an outside host is named, not numbered"));
+        let put = host::OutsideRequest { method: "PUT".into(), ..request.clone() };
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 26, "outside", &(host.clone(), put));
+        assert!(refusal(&plugin, 26).starts_with("host: an outside request is a GET or a POST"));
+        assert!(driver.question(1).is_none());
+
+        // ANOTHER APP'S VIEW (mall's view asked mall's plugin, which asked shop's): shop's own allowance, given in
+        // shop's view, does not apply. The question names both, and its yes is for that pairing only.
+        let mall = a_mall(&mut driver);
+        let through = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 5);
+        asks_host(&mut driver, &plugin, "shop", Some(through), 27, "outside", &(host.clone(), request.clone()));
+        let (app, title, _, _) = asked(&driver).expect("asked for the pairing");
+        assert_eq!((app.as_str(), title), ("mall", format!("Allow mall, through shop, to contact {host}?")));
+        driver.answer(1, Answer::Choice(1));
+        assert!(refusal(&plugin, 27).starts_with(&format!("not-allowed: mall, through shop, may not contact {host}")));
+        assert_eq!(list().len(), 1);
+
+        // Nobody to ask (a script, with `--yes` or without: that answers a plugin's questions, not this one): refused.
+        for (number, approve) in [(28u64, true), (29, false)] {
+            driver.terminal(1).unattended = Some(Unattended { approve });
+            asks_host(&mut driver, &plugin, "shop", Some(serving), number, "outside", &("outside.localhost:2".to_string(), request.clone()));
+            assert!(refusal(&plugin, number).starts_with("not-allowed: shop may not contact outside.localhost:2"), "{}", refusal(&plugin, number));
+            assert!(driver.question(1).is_none());
+        }
+        // (What is on the list is still served there.)
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 30, "outside", &(host.clone(), request.clone()));
+        for _ in 0..200 {
+            if !plugin.replies(30).is_empty() {
+                break;
+            }
+            driver.step(Duration::from_millis(50)).await;
+        }
+        assert_eq!(answer_of::<host::OutsideResponse>(&plugin, 30).status, 200);
+        assert_eq!(list().len(), 1, "nothing else was remembered");
+    }
 
     fn options(multiple: bool) -> host::PickOptions {
         host::PickOptions { title: "add to @alice".to_string(), multiple, files: true, folders: true }
