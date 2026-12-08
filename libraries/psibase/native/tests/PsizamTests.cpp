@@ -850,7 +850,7 @@ TEST_CASE("A block being produced takes transactions up to the chain's size limi
    // The first transaction always fits, however large.
    CHECK(block.fits(sized(100000)));
    // After that, only what stays within the limit.
-   block.current.transactions.push_back(small);
+   block.current.transactions.push_back(small.transaction);
    block.transactionBytes = base;
    CHECK(block.fits(sized(100)));
    CHECK(block.fits(sized(1000 - 2 * base + 100)));
@@ -864,7 +864,7 @@ TEST_CASE("A block being produced takes transactions up to the chain's size limi
    auto received = [&](std::size_t count, std::uint64_t bytes, bool genesis)
    {
       block.isGenesisBlock = genesis;
-      block.current.transactions.assign(count, small);
+      block.current.transactions.assign(count, small.transaction);
       block.transactionBytes = bytes;
       block.checkBlockSize();
    };
@@ -2331,7 +2331,10 @@ TEST_CASE("A deferred transaction leaves no result and is applied once its code 
 
    // What a node that had the module all along records.
    psibase::TransactionTrace              expected;
-   std::vector<psibase::SignedTransaction> expectedBlock;
+   // The three sections of a block's body, packed
+   auto sectionsOf = [](const psibase::Block& block)
+   { return psio::to_pssz(std::tuple(block.transactions, block.subjectiveData, block.proofs)); };
+   std::vector<char> expectedBlock;
    {
       TempDirectory artifacts;
       NativeService fixture{artifacts.path / "modules"};
@@ -2342,7 +2345,7 @@ TEST_CASE("A deferred transaction leaves no result and is applied once its code 
       fixture.block.deferUncompiledCode = true;
       REQUIRE_NOTHROW(
           fixture.block.pushTransaction(psibase::SignedTransaction{pushed}, expected, std::nullopt));
-      expectedBlock = fixture.block.current.transactions;
+      expectedBlock = sectionsOf(fixture.block.current);
    }
 
    CompileGate   gate;
@@ -2381,7 +2384,7 @@ TEST_CASE("A deferred transaction leaves no result and is applied once its code 
    CHECK_FALSE(trace.error.has_value());
    CHECK(trace.error == expected.error);
    CHECK(trace.actionTraces.size() == expected.actionTraces.size());
-   CHECK(psio::to_pssz(fixture.block.current.transactions) == psio::to_pssz(expectedBlock));
+   CHECK(sectionsOf(fixture.block.current) == expectedBlock);
 }
 
 TEST_CASE("A node applying a block does not wait for a compile where the code is stored")

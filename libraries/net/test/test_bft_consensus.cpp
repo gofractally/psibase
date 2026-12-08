@@ -245,6 +245,47 @@ TEST_CASE("fork before invalid 1", "[bft]")
    CHECK(node.head().blockId == block2.id());
 }
 
+// A block whose body is not the one its header names is refused when it
+// arrives (doc/consensus/block-sections.md, R7), and it is not kept: the
+// same id with its right body is still taken afterwards.
+TEST_CASE("a block with an altered body is refused on arrival", "[bft]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+   auto                  root = node.headState();
+   auto                  good = makeBlock(root, "b", 5);
+   auto                  rootId = node.head().blockId;
+
+   auto altered = [&](auto&& change)
+   {
+      SignedBlock copy = good.block.block->unpack();
+      change(copy.block);
+      BlockMessage result{copy};
+      // The header is untouched, so the id is the same
+      REQUIRE(BlockInfo{result.block->block().header().unpack()}.blockId == good.id());
+      return result;
+   };
+
+   using Catch::Matchers::ContainsSubstring;
+   // no proofs section
+   CHECK_THROWS_WITH(node.send(altered([](Block& b) { b.proofs.reset(); })),
+                     ContainsSubstring("block has no proofs section"));
+   CHECK(node.head().blockId == rootId);
+   // a proofs hash that the header's trxHash does not cover
+   CHECK_THROWS_WITH(node.send(altered([](Block& b) { b.proofHash[0] ^= 1; })),
+                     ContainsSubstring("block body does not match trxHash"));
+   CHECK(node.head().blockId == rootId);
+   // sections that differ in length
+   CHECK_THROWS_WITH(node.send(altered([](Block& b) { b.subjectiveData.emplace_back(); })),
+                     ContainsSubstring("block body does not match trxHash"));
+   CHECK(node.head().blockId == rootId);
+
+   node.send(good);
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("d", 5));
+   CHECK(node.head().blockId == good.id());
+}
+
 //     ------- B
 // root
 //     --- X ----- A
