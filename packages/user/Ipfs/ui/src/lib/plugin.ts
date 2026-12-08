@@ -157,7 +157,7 @@ export const all = async <T>(
 ): Promise<T[]> => {
     const out: T[] = [];
     let page = PAGE;
-    // (A folder holds at most some 7000 entries: 15 pages.)
+    // (A folder holds at most 5,825 entries: 12 pages.)
     for (let i = 0; i < 64; i++) {
         const got = await read(page);
         out.push(...got.edges.map((edge) => edge.node));

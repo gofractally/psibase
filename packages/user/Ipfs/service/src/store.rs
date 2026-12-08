@@ -1,6 +1,6 @@
 //! What the actions do. Every loop here is bounded by a stated limit: the
 //! chunks of one action, the links of one node, the names of one path,
-//! the entries of one folder (`core::MAX_FOLDER_WEIGHT`), the steps of one
+//! the entries of one folder (`core::MAX_FOLDER_BYTES`), the steps of one
 //! release.
 
 use crate::core::{self, Cid, Entry, Link, CHUNK, DAG_PB, MAX_CHUNKS_PER_ACTION, MAX_LINKS, RAW};
@@ -277,7 +277,7 @@ pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
 
 pub fn make_node(sender: AccountNumber, hash: Checksum256, depth: u8, children: Vec<Checksum256>) {
     require(depth >= 1 && depth <= 8, "a node's depth is 1 to 8");
-    require(!children.is_empty() && children.len() <= MAX_LINKS, "a node has 1 to 174 children");
+    require(!children.is_empty() && children.len() <= MAX_LINKS, "a node has 1 to 1024 children");
     let me = Cid::node(hash);
     let nodes = NodeTable::new();
     let holds = HoldTable::new();

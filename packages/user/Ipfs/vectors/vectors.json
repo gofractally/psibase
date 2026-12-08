@@ -1,7 +1,57 @@
 {
-  "parameters": "CIDv1, sha2-256, raw leaves, fixed chunks of 1048576 bytes, balanced dag-pb UnixFS file, at most 174 links a node, base32 lower case",
+  "parameters": "IPFS profile unixfs-v1-2025 (IPIP-0499): CIDv1, sha2-256, raw leaves, fixed chunks of 1048576 bytes, balanced dag-pb UnixFS file, at most 1024 links a node, base32 lower case",
   "kubo": "0.43.2",
   "importer": "17.1.1",
+  "options": {
+    "kubo, every option": {
+      "file": "ipfs add -n -Q --cid-version=1 --hash=sha2-256 --raw-leaves --chunker=size-1048576 --max-file-links=1024 (the input on stdin)",
+      "folder": "ipfs add -n -Q --cid-version=1 --hash=sha2-256 --raw-leaves --chunker=size-1048576 --max-file-links=1024 -r -H --empty-dirs=true --max-directory-links=0 --max-hamt-fanout=256 <dir>",
+      "ipfs config Import (set key by key: setup-explicit.sh)": {
+        "BatchMaxNodes": null,
+        "BatchMaxSize": null,
+        "CidVersion": 1,
+        "FastProvideDAG": null,
+        "FastProvideRoot": null,
+        "FastProvideWait": null,
+        "HashFunction": "sha2-256",
+        "UnixFSChunker": "size-1048576",
+        "UnixFSDAGLayout": "balanced",
+        "UnixFSDirectoryMaxLinks": 0,
+        "UnixFSFileMaxLinks": 1024,
+        "UnixFSHAMTDirectoryMaxFanout": 256,
+        "UnixFSHAMTDirectorySizeEstimation": "block",
+        "UnixFSHAMTDirectorySizeThreshold": "256KiB",
+        "UnixFSPBNodeFieldOrder": "links-first",
+        "UnixFSRawLeaves": true
+      }
+    },
+    "kubo, the profile": {
+      "setup": "ipfs config profile apply unixfs-v1-2025",
+      "file": "ipfs add -n -Q (the input on stdin)",
+      "folder": "ipfs add -n -Q -r -H <dir>",
+      "ipfs config Import (as the profile left it)": {
+        "BatchMaxNodes": null,
+        "BatchMaxSize": null,
+        "CidVersion": 1,
+        "FastProvideDAG": null,
+        "FastProvideRoot": null,
+        "FastProvideWait": null,
+        "HashFunction": "sha2-256",
+        "UnixFSChunker": "size-1048576",
+        "UnixFSDAGLayout": "balanced",
+        "UnixFSDirectoryMaxLinks": 0,
+        "UnixFSFileMaxLinks": 1024,
+        "UnixFSHAMTDirectoryMaxFanout": 256,
+        "UnixFSHAMTDirectorySizeEstimation": "block",
+        "UnixFSHAMTDirectorySizeThreshold": "256KiB",
+        "UnixFSPBNodeFieldOrder": "links-first",
+        "UnixFSRawLeaves": true
+      }
+    },
+    "importer, every option": "cidVersion: 1, rawLeaves: true, leafType: 'file', reduceSingleLeafToSelf: true, layout: balanced({ maxChildrenPerNode: 1024 }), chunker: fixedSize({ chunkSize: 1048576 }), fieldOrder: 'links-first', wrapWithDirectory: false; for folders also shardSplitStrategy: 'block-bytes', shardSplitThresholdBytes: 262144, shardFanoutBits: 8",
+    "importer, the profile": "profile: 'unixfs-v1-2025' (and wrapWithDirectory: false)"
+  },
+  "agreement": "each id was computed four times and is the same: by each tool with every option given one by one, and by each tool with the profile by its name",
   "pattern": "byte i = (i * 2654435761 mod 2^32) >> 24",
   "vectors": [
     {
@@ -62,13 +112,31 @@
       "size": 182452225,
       "sha256": "6199aeceeb0dec8425f830fb9f380de8978f3964b8a7d791345c07dd7ff555b9",
       "chunks": 175,
-      "cid": "bafybeigaqxbciwpfydgqpiedgv5zz64xss4mifd3ewxwrr37yzsoo4h2fe"
+      "cid": "bafybeiah6mmh5e6vdchrzq7co35vpv6f3dqqltpgynenyurskda2ggotiq"
     },
     {
       "size": 183500800,
       "sha256": "927b54b0164b7057de5d15be976f75a8c4adbd1206362958cfbcd4083facd738",
       "chunks": 175,
-      "cid": "bafybeiclplpapfzw555wz7dk6n2iy2irhdn3ojcc4sh4sewo3ze6ts4kli"
+      "cid": "bafybeiewzr345nx3a2b35fekul3p2jcrnh3ljbyfcf6j7b7eaw7wnwvlqe"
+    },
+    {
+      "size": 1073741824,
+      "sha256": "53b2c4a46a3277e988d6250c262f37dc13bd032c1f52c6b3816504af825214d2",
+      "chunks": 1024,
+      "cid": "bafybeibq2vi6j5x77hyqdf4cxtd2lgvb7362l34oxlqqjvjtn5vcv7bvby"
+    },
+    {
+      "size": 1073741825,
+      "sha256": "c4ab21daa98ba32f032ff2dfca082117337d3938c2a21f046e6966df2ed0ae8b",
+      "chunks": 1025,
+      "cid": "bafybeictnnqhe7payl7apczmljskej2ks5bvtcbw2uf6j6snyeydxafr5i"
+    },
+    {
+      "size": 1074790400,
+      "sha256": "fd858647315731162062ee862a0556b0fb1a4002623746f32850958a3787445f",
+      "chunks": 1025,
+      "cid": "bafybeiglr6g7k36bgguxa2t4767oyxd5m2wbsm5u7ca5ufymvxsuqo3vmm"
     }
   ]
 }

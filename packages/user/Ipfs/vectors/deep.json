@@ -1,7 +1,11 @@
 {
-  "parameters": "as vectors.json; every tree here has three levels (a root over nodes over nodes over chunks)",
+  "parameters": "as vectors.json; large files. At 1024 links a node a tree of three levels starts above 1 TiB (1048577 chunks); `levels` says how many each tree here has. The case of 3 levels was made in a run of its own (its `made` says how)",
   "kubo": "0.43.2",
   "importer": "17.1.1",
+  "options": {
+    "kubo": "ipfs add -n -Q --cid-version=1 --hash=sha2-256 --raw-leaves --chunker=size-1048576 --max-file-links=1024 (the input on stdin)",
+    "importer": "cidVersion: 1, rawLeaves: true, leafType: 'file', reduceSingleLeafToSelf: true, layout: balanced({ maxChildrenPerNode: 1024 }), chunker: fixedSize({ chunkSize: 1048576 }), fieldOrder: 'links-first', wrapWithDirectory: false; for folders also shardSplitStrategy: 'block-bytes', shardSplitThresholdBytes: 262144, shardFanoutBits: 8"
+  },
   "fills": {
     "zeros": "every byte 0",
     "pattern": "byte i = (i * 2654435761 mod 2^32) >> 24"
@@ -11,19 +15,30 @@
       "fill": "zeros",
       "size": 31747735552,
       "chunks": 30277,
-      "cid": "bafybeiccz663prmzey7cnrrtlkw4lb3bg4odescj3vczpatmwcjmiuntve"
+      "levels": 2,
+      "cid": "bafybeicnyrpysl3qx5jitukd3c25fvgmh52y7b3zpidei6zuuhosq6d454"
     },
     {
       "fill": "pattern",
       "size": 31747735552,
       "chunks": 30277,
-      "cid": "bafybeih3rko3ktcmshrxjwwb5goozwcbqbauvnr2gsayazzsn2h2cycwu4"
+      "levels": 2,
+      "cid": "bafybeibiquw4422qvjxgpeiavemq4nafvrwq76mflmaydfpbzvzxyqhewe"
     },
     {
       "fill": "pattern",
       "size": 31931236357,
       "chunks": 30453,
-      "cid": "bafybeifjdulnssabcj3uir45zvqr6gq7mmicwdsndbxqtg3tifl6fbpufi"
+      "levels": 2,
+      "cid": "bafybeidw4iriljzy2swypjmjmfsybkgcwfrxpkjeeaes36w6aid4jexn3e"
+    },
+    {
+      "fill": "zeros",
+      "size": 1099512676352,
+      "chunks": 1048577,
+      "levels": 3,
+      "cid": "bafybeihridvrm2nvexia4tedgnkw5k4bb3k56ee5v4g62s32fec2j3jodi",
+      "made": "a run of its own (hours; nothing kept), with every option given and NOT with the profile by its name: kubo 0.43.2 `ipfs add -n -Q --cid-version=1 --raw-leaves --chunker=size-1048576 --max-file-links=1024` (the input on stdin, a repository with kubo's default Import configuration) and ipfs-unixfs-importer 17.1.1 `cidVersion: 1, rawLeaves: true, layout: balanced({ maxChildrenPerNode: 1024 }), chunker: fixedSize({ chunkSize: 1048576 }), wrapWithDirectory: false`; the two agree"
     }
   ]
 }

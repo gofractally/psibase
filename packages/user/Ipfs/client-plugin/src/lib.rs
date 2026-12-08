@@ -35,8 +35,9 @@ pub const MAX_PIECE: usize = 4 << 20;
 /// How many chunks ahead of the first one not known to be stored the
 /// store is asked about at a time.
 const WINDOW: usize = 64;
-/// The most `mkNode` actions in one transaction.
-const NODES_PER_TRANSACTION: usize = 16;
+/// The most `mkNode` actions in one transaction: 3 nodes are at most
+/// 3,072 children (98 KiB of hashes) for the store to look up.
+const NODES_PER_TRANSACTION: usize = 3;
 /// The most `putFolder` actions in one transaction of a `publish`, and
 /// the most bytes of names and ids they carry together (a quarter of a block).
 const FOLDERS_PER_TRANSACTION: usize = 16;
@@ -217,9 +218,9 @@ async fn reload(at_least: Option<u32>) -> Result<Opened> {
     let mut entries = Vec::new();
     let mut after = String::new();
     let mut found = false;
-    // A folder holds at most 7084 entries (and so few only with names
-    // of one byte): 36 pages of 200.
-    for _ in 0..36 {
+    // A folder holds at most `MAX_ENTRIES` entries (5,825, and so many
+    // only with names of one byte): 30 pages of 200.
+    for _ in 0..core::MAX_ENTRIES.div_ceil(200) {
         let page = node::folder(&opened.account, &opened.path, &after, at_least).await?;
         let Some(page) = page else { break };
         found = true;
@@ -489,7 +490,7 @@ impl ApiHandler for Files {
         let mut bytes = 0;
         for folder in missing {
             let entries: Vec<ipfs::EntryIn> = folder.entries.iter().map(|entry| ipfs::EntryIn { name: entry.link_name().into_owned(), id: entry.cid.to_string() }).collect();
-            let size = core::folder_weight(&folder.entries) + 32 * entries.len();
+            let size = core::folder_bytes(&folder.entries) + 24 * entries.len();
             if !groups.last().unwrap().is_empty() && (groups.last().unwrap().len() >= FOLDERS_PER_TRANSACTION || bytes + size > FOLDER_BYTES_PER_TRANSACTION) {
                 groups.push(Vec::new());
                 bytes = 0;
