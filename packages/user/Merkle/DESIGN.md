@@ -42,14 +42,15 @@ Checked against phase 1's rules:
 
 ## Differences from the pages, each with its reason
 
-1. **Where the root is computed.** The pages: by the merkle service on its
-   index thread, collected by the producer at the close of each sub-block
-   (PB-E5, E6). Here: the block's tree is appended inside the transaction and
+1. **Where the root is computed.** INTENDED (the pages, PB-E5 and E6, now
+   being prototyped in the Rust node on its own branch): the merkle service
+   runs on an index thread, the producer joins the index threads at the
+   close, before the header is closed, and takes the root from the merkle
+   service's thread into the header of the same block. CURRENT (this
+   branch, phase 1): the block's tree is appended inside the transaction and
    `transact` writes its root to the status row after every transaction, as
-   before this branch. Reason: as both nodes are built, a block's header is
-   closed, signed and written **before** the indexer is given the block, so
-   nothing an indexer computes can be in that block's header. Changing that
-   order is a change to how both nodes finish a block.
+   before this branch, because today's nodes close and sign a header before
+   the indexer is given the block. The receipt is the same either way.
 2. **Who holds the tree.** `merkle` forms the leaf and hands its hash to
    `events` (`events.merkleLeaf`, callable by `merkle` only); the tree's row
    stays in `events`. Reason: `transact` asks the registered event indexer
@@ -116,23 +117,37 @@ with queries that then require a login.
   own write-only rows, so it cannot find what to drop, and a second table of
   expiries in objective state is not its job (it is the index's). This is
   where the build stands, not a design choice.
-- **For the index to run for real** the node must hand merkle events to
-  index code as it hands history events to `events.deliver` (sender
-  `x-index`, a run that can read the database it writes). That needs, in
-  both nodes: (a) merkle events in the block's event buffer (today a merkle
-  event is a service call and the node never sees it; `emitEvent` has the
-  kinds history and UI); (b) the indexer delivering a block's merkle events,
-  in order, to `merkle` (emitter, key, value, days, with the block's number
-  and time), in a database that is `merkle`'s own in that run. `merkle` then
-  calls `merkle_core::index::insert` per event and serves from it. The root
-  is a separate matter (difference 1).
+- **What the service needs from the node to supply the root from its own
+  thread** (the intended design):
+  - *Handed to it, per event, in event-number order within its partition:*
+    the emitter (set by the node), the key, the value, the stated gas (or
+    days) and the event's number; and per block, the block's number and
+    time, and where the block starts and ends (so that its tree starts
+    empty and its root is asked for once all the block's events are in).
+    Today a merkle event is a service call the node never sees
+    (`emitEvent` has the kinds history and UI): it must become an index
+    request in the block's event buffer.
+  - *Returned at the join:* 32 bytes, the partition's root for the block:
+    `merkle_core::partition_root(count, root of the leaf hashes)`, the zero
+    hash for a block with no merkle event. The node writes it where
+    `transact` writes it today (`eventMerkleRoot`); `transact` then stops
+    calling `events.saveMerkle`, `events` loses its tree, and the pinned
+    list of what a transaction calls loses `events`.
+  - *What it may read and write:* a database that is its own in that run
+    and no other: the kept events, the key index and the queue of expiries
+    (`merkle_core::index`: each insert first drops up to two expired
+    events), and the edge of the block's tree between events (or its
+    memory, for a service that cannot fail, PB-E14). Never chain state.
+  - *Must not fail:* a merkle event is never left out of the root (PB-E12).
+  - Queries then read that database (as history queries read the history
+    index's) and the block log for the header.
 - Not built: gas and the price per day; the record of failures; partitions;
   the range tree and checkpoints; the wallet's receipt; Explorer's view.
 
 ## Decisions open (none is taken here)
 
-1. The root once events reach an index thread: stays in the transaction, or
-   both nodes close the header after the indexer.
+1. (Settled by the pages: the root comes from the index thread at the
+   join. Nothing to decide; it waits for the node.)
 2. `merkle` registered as the holder of the tree (changes the pinned
    service-count list).
 3. The count in the root (PB-E-O30).
