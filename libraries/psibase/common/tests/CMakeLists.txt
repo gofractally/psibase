@@ -8,11 +8,13 @@ if(DEFINED IS_NATIVE)
         token.cpp
         wif.cpp
         site_files.cpp
+        block_header_v2.cpp
     )
     # wif.cpp reads the vectors that the Rust, TypeScript and Python tests
     # also read.
     target_compile_definitions(psibase-common-tests PRIVATE
         PSIBASE_WIF_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/wif-vectors.json"
+        PSIBASE_BLOCK_HEADER_V2_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/block-header-v2.json"
         PSIBASE_FILES_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/user/Ipfs/vectors")
     target_link_libraries(psibase-common-tests psibase Catch2::Catch2WithMain Threads::Threads )
     set_target_properties(psibase-common-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
