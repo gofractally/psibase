@@ -1,24 +1,22 @@
-import type {
-    BlockHeader,
-    BlockRecord,
-    TransactionRecord,
-    TransactionWithContext,
-} from "@/lib/types";
+import type { BlockHeader, BlockRecord, ForkObservation } from "@/lib/types";
 
 import { parseChainTime } from "@/lib/format";
 import { fetchBlocks } from "@/lib/queries";
 
 export type LiveStatus = "connecting" | "live" | "stalled" | "error";
 
+/** One block of the live window: what its header says, and its size. */
 export interface BlockPoint {
     blockNum: number;
     time: number;
-    txs: number;
-    actions: number;
-    userTxs: number;
-    userActions: number;
+    /** Seconds since the block before it. */
     interval: number | null;
     producer: string;
+    /** Bytes of the block as the node stores it. */
+    size: number;
+    headerSize: number;
+    /** The header has an event root: merkle events were emitted in this block. */
+    hasEvents: boolean;
 }
 
 export interface ProducerStats {
@@ -29,14 +27,13 @@ export interface ProducerStats {
     share: number;
 }
 
-export interface ThroughputStats {
-    txCount: number;
-    actionCount: number;
-    tps: number;
-    txPerMinute: number;
-    actionsPerMinute: number;
-    /** `null` when no block in the window carried a counted transaction. */
-    busiestBlock: BlockPoint | null;
+export interface SizeStats {
+    totalBytes: number;
+    avgBytes: number;
+    maxBytes: number;
+    /** `null` when the window is empty. */
+    largestBlock: BlockPoint | null;
+    bytesPerSecond: number;
 }
 
 export interface ChainStats {
@@ -45,16 +42,13 @@ export interface ChainStats {
     avgInterval: number;
     medianInterval: number;
     maxInterval: number;
-    throughput: {
-        all: ThroughputStats;
-        /** Excludes system transactions. */
-        user: ThroughputStats;
-    };
+    sizes: SizeStats;
     producers: ProducerStats[];
-    serviceActivity: { service: string; count: number }[];
     series: BlockPoint[];
     commitLag: number;
     term: number;
+    /** Blocks of the window whose header has an event root. */
+    eventBlocks: number;
 }
 
 export interface LiveChainState {
@@ -67,9 +61,14 @@ export interface LiveChainState {
     seeded: boolean;
     version: number;
     stats: ChainStats;
-    recentTransactions: TransactionWithContext[];
-    /** Buffered separately so system transactions don't evict user ones. */
-    recentUserTransactions: TransactionWithContext[];
+    /**
+     * Blocks this page held that were replaced by others at the same height,
+     * newest first. Only what this page saw since it was opened, from the
+     * node it is connected to.
+     */
+    forks: ForkObservation[];
+    /** When this page started watching. */
+    watchingSince: number;
 }
 
 const WINDOW = 720; // blocks kept in memory (~12 min at 1 block/s)
@@ -77,43 +76,15 @@ const SEED = 300;
 const POLL_MS = 1000;
 const HIDDEN_POLL_MS = 5000;
 const STALL_MS = 6000;
-const TX_HISTORY = 400;
+/** How far back the window is checked again when the chain no longer continues it. */
+const FORK_RECHECK = 60;
+const FORK_HISTORY = 100;
 
-/**
- * The only system transaction is the block-start transaction, which is always
- * first in the block. Its contents are redacted, so position is the only signal.
- */
-export const isSystemTransaction = (index: number) => index === 0;
+const ZERO_HASH = /^0+$/;
 
-/** Blocks whose transactions couldn't be queried are treated as having none. */
-export const transactionsOf = (block: BlockRecord) => block.transactions ?? [];
-
-export const flattenTransactions = (
-    block: BlockRecord,
-): TransactionWithContext[] =>
-    transactionsOf(block).map((trx: TransactionRecord, index) => ({
-        id: trx.id,
-        blockNum: block.header.blockNum,
-        blockId: block.id,
-        blockTime: block.header.time,
-        producer: block.header.producer,
-        index,
-        numActions: trx.numActions,
-        transaction: trx.transaction,
-        isSystem: isSystemTransaction(index),
-    }));
-
-export const countActions = (block: BlockRecord) =>
-    transactionsOf(block).reduce((n, trx) => n + trx.numActions, 0);
-
-export const countUserTransactions = (block: BlockRecord) =>
-    transactionsOf(block).filter((_, i) => !isSystemTransaction(i)).length;
-
-export const countUserActions = (block: BlockRecord) =>
-    transactionsOf(block).reduce(
-        (n, trx, i) => (isSystemTransaction(i) ? n : n + trx.numActions),
-        0,
-    );
+/** Whether a header's event root says merkle events were emitted in the block. */
+export const hasEventRoot = (header: BlockHeader) =>
+    !!header.eventMerkleRoot && !ZERO_HASH.test(header.eventMerkleRoot);
 
 const median = (values: number[]) => {
     if (values.length === 0) return 0;
@@ -124,13 +95,12 @@ const median = (values: number[]) => {
         : (sorted[mid - 1] + sorted[mid]) / 2;
 };
 
-const emptyThroughput = (): ThroughputStats => ({
-    txCount: 0,
-    actionCount: 0,
-    tps: 0,
-    txPerMinute: 0,
-    actionsPerMinute: 0,
-    busiestBlock: null,
+const emptySizes = (): SizeStats => ({
+    totalBytes: 0,
+    avgBytes: 0,
+    maxBytes: 0,
+    largestBlock: null,
+    bytesPerSecond: 0,
 });
 
 const emptyStats = (): ChainStats => ({
@@ -139,53 +109,13 @@ const emptyStats = (): ChainStats => ({
     avgInterval: 0,
     medianInterval: 0,
     maxInterval: 0,
-    throughput: { all: emptyThroughput(), user: emptyThroughput() },
+    sizes: emptySizes(),
     producers: [],
-    serviceActivity: [],
     series: [],
     commitLag: 0,
     term: 0,
+    eventBlocks: 0,
 });
-
-const computeThroughput = (
-    series: BlockPoint[],
-    txsOf: (p: BlockPoint) => number,
-    actionsOf: (p: BlockPoint) => number,
-): ThroughputStats => {
-    if (series.length === 0) return emptyThroughput();
-
-    let txCount = 0;
-    let actionCount = 0;
-    let busiest: BlockPoint | null = null;
-    for (const p of series) {
-        txCount += txsOf(p);
-        actionCount += actionsOf(p);
-        if (txsOf(p) > (busiest ? txsOf(busiest) : 0)) busiest = p;
-    }
-
-    // Trailing 60 seconds
-    const last = series[series.length - 1].time;
-    const cutoff = last - 60_000;
-    let recentTx = 0;
-    let recentActions = 0;
-    let recentSpan = 0;
-    for (let i = series.length - 1; i >= 0; i--) {
-        if (series[i].time < cutoff) break;
-        recentTx += txsOf(series[i]);
-        recentActions += actionsOf(series[i]);
-        recentSpan = last - series[i].time;
-    }
-    const spanSec = Math.max(1, recentSpan / 1000);
-
-    return {
-        txCount,
-        actionCount,
-        tps: recentTx / spanSec,
-        txPerMinute: (recentTx / spanSec) * 60,
-        actionsPerMinute: (recentActions / spanSec) * 60,
-        busiestBlock: busiest,
-    };
-};
 
 const computeStats = (blocks: BlockRecord[]): ChainStats => {
     if (blocks.length === 0) return emptyStats();
@@ -193,9 +123,11 @@ const computeStats = (blocks: BlockRecord[]): ChainStats => {
     const series: BlockPoint[] = [];
     const intervals: number[] = [];
     const producerMap = new Map<string, ProducerStats>();
-    const serviceMap = new Map<string, number>();
 
     let prevTime: number | null = null;
+    let totalBytes = 0;
+    let largest: BlockPoint | null = null;
+    let eventBlocks = 0;
 
     for (const block of blocks) {
         const time = parseChainTime(block.header.time).getTime();
@@ -204,19 +136,19 @@ const computeStats = (blocks: BlockRecord[]): ChainStats => {
         if (interval !== null) intervals.push(interval);
         prevTime = time;
 
-        for (const { service, count } of block.actionsReceived) {
-            serviceMap.set(service, (serviceMap.get(service) ?? 0) + count);
-        }
-        series.push({
+        const point: BlockPoint = {
             blockNum: block.header.blockNum,
             time,
-            txs: transactionsOf(block).length,
-            actions: countActions(block),
-            userTxs: countUserTransactions(block),
-            userActions: countUserActions(block),
             interval,
             producer: block.header.producer,
-        });
+            size: block.size,
+            headerSize: block.headerSize,
+            hasEvents: hasEventRoot(block.header),
+        };
+        series.push(point);
+        totalBytes += point.size;
+        if (!largest || point.size > largest.size) largest = point;
+        if (point.hasEvents) eventBlocks++;
 
         const p = producerMap.get(block.header.producer) ?? {
             name: block.header.producer,
@@ -251,17 +183,18 @@ const computeStats = (blocks: BlockRecord[]): ChainStats => {
         avgInterval,
         medianInterval: median(intervals),
         maxInterval: intervals.length ? Math.max(...intervals) : 0,
-        throughput: {
-            all: computeThroughput(series, (p) => p.txs, (p) => p.actions),
-            user: computeThroughput(series, (p) => p.userTxs, (p) => p.userActions),
+        sizes: {
+            totalBytes,
+            avgBytes: totalBytes / blocks.length,
+            maxBytes: largest?.size ?? 0,
+            largestBlock: largest,
+            bytesPerSecond: totalBytes / windowSeconds,
         },
         producers,
-        serviceActivity: [...serviceMap.entries()]
-            .map(([service, count]) => ({ service, count }))
-            .sort((a, b) => b.count - a.count),
         series,
         commitLag: head.blockNum - head.commitNum,
         term: head.term,
+        eventBlocks,
     };
 };
 
@@ -277,8 +210,8 @@ const initialState = (): LiveChainState => ({
     seeded: false,
     version: 0,
     stats: emptyStats(),
-    recentTransactions: [],
-    recentUserTransactions: [],
+    forks: [],
+    watchingSince: Date.now(),
 });
 
 class LiveChainStore {
@@ -287,7 +220,6 @@ class LiveChainStore {
     private timer: ReturnType<typeof setTimeout> | null = null;
     private running = false;
     private inFlight = false;
-    private viewer: string | null | undefined = undefined;
     private generation = 0;
     /** The service caps pages by size, so the seed may cover fewer than SEED blocks. */
     private hasOlder = false;
@@ -302,16 +234,6 @@ class LiveChainStore {
         };
     };
 
-    /**
-     * Which transactions are redacted depends on who is logged in, so the
-     * window must be refetched when the logged-in user changes.
-     */
-    setViewer = (viewer: string | null) => {
-        const previous = this.viewer;
-        this.viewer = viewer;
-        if (previous !== undefined && previous !== viewer) this.reset();
-    };
-
     start() {
         if (this.running) return;
         this.running = true;
@@ -324,16 +246,6 @@ class LiveChainStore {
         document.removeEventListener("visibilitychange", this.onVisibility);
         if (this.timer) clearTimeout(this.timer);
         this.timer = null;
-    }
-
-    private reset() {
-        this.generation++;
-        if (this.timer) clearTimeout(this.timer);
-        this.timer = null;
-        this.inFlight = false;
-        this.hasOlder = false;
-        this.emit({ ...initialState(), version: this.state.version });
-        if (this.running) void this.tick();
     }
 
     private onVisibility = () => {
@@ -407,24 +319,66 @@ class LiveChainStore {
         if (older.length === 0) return;
 
         const merged = [...older, ...this.state.blocks].slice(-WINDOW);
-        const olderTxs = older.flatMap(flattenTransactions).reverse();
-        this.emit({
-            blocks: merged,
-            stats: computeStats(merged),
-            recentTransactions: [
-                ...this.state.recentTransactions,
-                ...olderTxs,
-            ].slice(0, TX_HISTORY),
-            recentUserTransactions: [
-                ...this.state.recentUserTransactions,
-                ...olderTxs.filter((t) => !t.isSystem),
-            ].slice(0, TX_HISTORY),
+        this.emit({ blocks: merged, stats: computeStats(merged) });
+    }
+
+    /**
+     * The chain no longer continues the window: some of the blocks held here
+     * were undone and others took their place. Reads the end of the window
+     * again, notes which blocks were replaced, and returns the window as the
+     * node has it now.
+     */
+    private async reconcile(
+        generation: number,
+        blocks: BlockRecord[],
+    ): Promise<{ blocks: BlockRecord[]; forks: ForkObservation[] } | null> {
+        const lastNum = blocks[blocks.length - 1].header.blockNum;
+        const connection = await fetchBlocks({
+            le: lastNum,
+            last: Math.min(FORK_RECHECK, blocks.length),
         });
+        if (generation !== this.generation) return null;
+        const current = new Map(
+            connection.edges.map((e) => [e.node.header.blockNum, e.node]),
+        );
+        const seenAt = Date.now();
+        const forks: ForkObservation[] = [];
+        const kept: BlockRecord[] = [];
+        for (const held of blocks) {
+            const now = current.get(held.header.blockNum);
+            if (!now) {
+                // Older than what was read again, or no longer on the chain
+                if (held.header.blockNum < (connection.edges[0]?.node.header.blockNum ?? 0))
+                    kept.push(held);
+                continue;
+            }
+            if (now.id !== held.id) {
+                forks.push({
+                    blockNum: held.header.blockNum,
+                    seenAt,
+                    abandoned: [
+                        {
+                            id: held.id,
+                            producer: held.header.producer,
+                            time: held.header.time,
+                        },
+                    ],
+                    adopted: {
+                        id: now.id,
+                        producer: now.header.producer,
+                        time: now.header.time,
+                    },
+                });
+            }
+            kept.push(now);
+        }
+        return { blocks: kept, forks: forks.reverse() };
     }
 
     /** Returns whether more new blocks are waiting than one page could hold. */
     private async poll(generation: number): Promise<boolean> {
-        const { blocks, seeded } = this.state;
+        const { seeded } = this.state;
+        let { blocks, forks } = this.state;
         const lastNum = blocks.length
             ? blocks[blocks.length - 1].header.blockNum
             : null;
@@ -440,17 +394,22 @@ class LiveChainStore {
             .filter((b) => lastNum === null || b.header.blockNum > lastNum);
         const now = Date.now();
 
+        // The next block names the block before it. If that is not the last
+        // block held here, the chain switched to another branch below it.
+        if (
+            incoming.length > 0 &&
+            lastNum !== null &&
+            incoming[0].header.blockNum === lastNum + 1 &&
+            incoming[0].header.previous !== blocks[blocks.length - 1].id
+        ) {
+            const reconciled = await this.reconcile(generation, blocks);
+            if (!reconciled) return false;
+            blocks = reconciled.blocks;
+            forks = [...reconciled.forks, ...forks].slice(0, FORK_HISTORY);
+        }
+
         if (incoming.length > 0) {
             const merged = [...blocks, ...incoming].slice(-WINDOW);
-            const newTxs = incoming.flatMap(flattenTransactions).reverse();
-            const recentTransactions = [
-                ...newTxs,
-                ...this.state.recentTransactions,
-            ].slice(0, TX_HISTORY);
-            const recentUserTransactions = [
-                ...newTxs.filter((t) => !t.isSystem),
-                ...this.state.recentUserTransactions,
-            ].slice(0, TX_HISTORY);
             this.emit({
                 blocks: merged,
                 head: merged[merged.length - 1].header,
@@ -460,8 +419,7 @@ class LiveChainStore {
                 lastPollAt: now,
                 seeded: true,
                 stats: computeStats(merged),
-                recentTransactions,
-                recentUserTransactions,
+                forks,
             });
         } else {
             const stalled =

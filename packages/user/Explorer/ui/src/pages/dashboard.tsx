@@ -1,16 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
 import {
-    ArrowLeftRight,
     Boxes,
     Gauge,
-    Layers,
+    HardDrive,
     Radio,
     ShieldCheck,
     Timer,
+    Waypoints,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 
-import { formatDuration, formatNumber, formatSeconds } from "@/lib/format";
+import {
+    formatBytes,
+    formatDuration,
+    formatNumber,
+    formatSeconds,
+} from "@/lib/format";
 import { fetchNetworkName, fetchProducersInfo } from "@/lib/queries";
 import { useLiveChain } from "@/store/use-live-chain";
 
@@ -18,12 +23,10 @@ import { AccountLink } from "@/components/account-link";
 import { BlockStrip } from "@/components/block-strip";
 import { BlocksTable } from "@/components/blocks-table";
 import { BlockActivityChart } from "@/components/charts/block-activity-chart";
-import { ServiceActivityChart } from "@/components/charts/service-activity-chart";
 import { DocLabel } from "@/components/doc-link";
 import { Panel } from "@/components/page-header";
 import { ProducerRing } from "@/components/producer-ring";
 import { StatCard } from "@/components/stat-card";
-import { TransactionsTable } from "@/components/transactions-table";
 import { DOC_PATHS, consensusDocPath } from "@/lib/docs";
 
 import { Button } from "@shared/shadcn/ui/button";
@@ -31,7 +34,7 @@ import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 export const DashboardPage = () => {
     const state = useLiveChain();
-    const { blocks, head, stats, recentUserTransactions, status } = state;
+    const { blocks, head, stats, status } = state;
 
     const { data: producersInfo } = useQuery({
         queryKey: ["producers", "info"],
@@ -46,13 +49,11 @@ export const DashboardPage = () => {
 
     const producerNames = producersInfo?.producers.map((p) => p.name) ?? [];
     const latestBlocks = blocks.slice(-10).reverse();
-    const latestTxs = recentUserTransactions.slice(0, 10);
     const intervals = stats.series
         .map((p) => p.interval)
         .filter((v): v is number => v !== null)
         .slice(-60);
-    const throughput = stats.throughput.user;
-    const txSpark = stats.series.slice(-60).map((p) => p.userTxs);
+    const sizeSpark = stats.series.slice(-60).map((p) => p.size);
     const activeProducers = stats.producers.length;
 
     return (
@@ -116,19 +117,23 @@ export const DashboardPage = () => {
                         spark={intervals}
                     />
                     <StatCard
-                        label="Transactions / min"
-                        icon={ArrowLeftRight}
+                        label="Block size"
+                        icon={HardDrive}
                         accent="var(--chart-1)"
-                        value={throughput.txPerMinute.toFixed(1)}
-                        sub={`${throughput.tps.toFixed(2)} tx/s · ${formatNumber(throughput.txCount)} user tx in window`}
-                        spark={txSpark}
+                        value={formatBytes(Math.round(stats.sizes.avgBytes))}
+                        sub={`largest ${formatBytes(stats.sizes.maxBytes)} · ${formatBytes(Math.round(stats.sizes.bytesPerSecond))}/s`}
+                        spark={sizeSpark}
                     />
                     <StatCard
-                        label="Actions / min"
-                        icon={Layers}
+                        label="Merkle events"
+                        icon={Waypoints}
                         accent="var(--chart-4)"
-                        value={throughput.actionsPerMinute.toFixed(1)}
-                        sub={`${formatNumber(throughput.actionCount)} user actions in window`}
+                        value={
+                            <Link to="/merkle-events" className="hover:underline">
+                                {formatNumber(stats.eventBlocks)}
+                            </Link>
+                        }
+                        sub="blocks in window with an event root"
                     />
                     <StatCard
                         label={
@@ -174,7 +179,7 @@ export const DashboardPage = () => {
 
             <Panel
                 title="Network heartbeat"
-                description="One cell per block, colored by provider; height shows transactions carried"
+                description="One cell per block, colored by provider; height shows the size of the block"
                 actions={
                     <div className="text-muted-foreground flex items-center gap-3 text-[11px]">
                         {stats.producers.slice(0, 4).map((p) => (
@@ -199,8 +204,8 @@ export const DashboardPage = () => {
 
             <div className="grid gap-4 xl:grid-cols-3">
                 <Panel
-                    title="Activity"
-                    description="User transactions per block (bars) and block interval (line)"
+                    title="Blocks"
+                    description="Size of each block (bars) and time since the block before it (line)"
                     className="xl:col-span-2"
                     bodyClassName="px-2 pt-3 pb-1"
                 >
@@ -231,45 +236,20 @@ export const DashboardPage = () => {
                 </Panel>
             </div>
 
-            <div className="grid gap-4 xl:grid-cols-2">
-                <Panel
-                    title="Latest blocks"
-                    actions={
-                        <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
-                            <Link to="/blocks">View all</Link>
-                        </Button>
-                    }
-                >
-                    <BlocksTable blocks={latestBlocks} compact />
-                </Panel>
-                <Panel
-                    title="Latest transactions"
-                    description="System block-start transactions hidden. Contents are shown only for transactions you're a party to"
-                    actions={
-                        <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
-                            <Link to="/transactions">View all</Link>
-                        </Button>
-                    }
-                >
-                    <TransactionsTable
-                        transactions={latestTxs}
-                        compact
-                        emptyMessage="No user transactions in the recent window yet"
-                    />
-                </Panel>
-            </div>
-
             <Panel
-                title="Activity by service"
-                description="Actions received in window, including system transactions"
-                bodyClassName="p-4"
+                title="Latest blocks"
+                actions={
+                    <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
+                        <Link to="/blocks">View all</Link>
+                    </Button>
+                }
             >
-                <ServiceActivityChart data={stats.serviceActivity} height={200} />
+                <BlocksTable blocks={latestBlocks} compact />
             </Panel>
 
             <div className="text-muted-foreground flex items-center gap-2 text-[11px]">
                 <Gauge className="size-3.5" />
-                Statistics are computed client-side from the rolling window of recent blocks.
+                Figures are worked out on this page from the headers and sizes of recent blocks. Explorer does not show what is inside a block.
             </div>
         </div>
     );

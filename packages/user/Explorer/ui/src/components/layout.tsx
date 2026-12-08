@@ -5,8 +5,6 @@ import { AppSidebar } from "@/components/app-sidebar";
 import { GlobalSearch } from "@/components/global-search";
 import { LiveIndicator } from "@/components/live-indicator";
 
-import { useViewerSync } from "@/hooks/use-viewer-sync";
-import { shortHash } from "@/lib/format";
 
 import { cn } from "@shared/lib/utils";
 import {
@@ -27,8 +25,10 @@ import {
 const SECTION_LABELS: Record<string, string> = {
     me: "My dashboard",
     blocks: "Blocks",
-    transactions: "Transactions",
-    tx: "Transactions",
+    "merkle-events": "Merkle events",
+    consensus: "Consensus",
+    forks: "Forks",
+    "time-gaps": "Time gaps",
     providers: "Providers",
     services: "Services",
     network: "Network",
@@ -37,7 +37,6 @@ const SECTION_LABELS: Record<string, string> = {
 };
 
 const SECTION_LINKS: Record<string, string> = {
-    tx: "/transactions",
     accounts: "/services",
 };
 
@@ -57,11 +56,7 @@ const useCrumbs = () => {
         const leaf = decodeURIComponent(rest.join("/"));
         crumbs.push({
             label:
-                section === "tx"
-                    ? shortHash(leaf, 8, 8)
-                    : section === "blocks"
-                      ? `#${leaf}`
-                      : leaf,
+                section === "blocks" ? `#${leaf}` : leaf,
         });
     }
     return crumbs;
@@ -69,7 +64,6 @@ const useCrumbs = () => {
 
 export const Layout = () => {
     const crumbs = useCrumbs();
-    useViewerSync();
     return (
         <SidebarProvider>
             <AppSidebar variant="inset" />
