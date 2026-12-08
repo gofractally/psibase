@@ -201,6 +201,8 @@ pub struct BlockUsageEvent {
     #[serde(deserialize_with = "deserialize_number_from_string")]
     disk_reserved: u64,
     #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_pool: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
     disk_unpaid: u64,
     #[serde(deserialize_with = "deserialize_number_from_string")]
     disk_capacity: u64,
@@ -258,6 +260,11 @@ impl BlockUsageEvent {
     /// Bytes accounts hold reserved and unused.
     pub async fn disk_reserved(&self) -> u64 {
         self.disk_reserved
+    }
+
+    /// Bytes in the pool of freed bytes.
+    pub async fn disk_pool(&self) -> u64 {
+        self.disk_pool
     }
 
     /// Bytes stored that nobody paid for.
@@ -575,8 +582,13 @@ pub struct DiskDay {
     surge_high: Decimal,
     surge_low: Decimal,
     surge_close: Decimal,
+    /// Bytes stored, the unpaid ones among them.
     used: u64,
+    /// Bytes accounts hold reserved and unused.
     reserved: u64,
+    /// Bytes in the pool of freed bytes.
+    pool: u64,
+    /// Bytes stored that nobody paid for.
     unpaid: u64,
     capacity: u64,
     index: Decimal,
@@ -663,6 +675,8 @@ struct EdgeRow {
     #[serde(deserialize_with = "deserialize_number_from_string")]
     disk_reserved: u64,
     #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_pool: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
     disk_unpaid: u64,
     #[serde(deserialize_with = "deserialize_number_from_string")]
     disk_capacity: u64,
@@ -710,7 +724,7 @@ fn day_rows(since: u32) -> async_graphql::Result<Vec<(DayRow, EdgeRow, EdgeRow)>
     let edges: Vec<EdgeRow> = sql(
         format!(
             "SELECT ROWID AS id, spot_price, surge_fee, cpu_price, net_price, disk_used, disk_reserved, \
-             disk_unpaid, disk_capacity, disk_index FROM {SUMMARIES} WHERE ROWID IN ({})",
+             disk_pool, disk_unpaid, disk_capacity, disk_index FROM {SUMMARIES} WHERE ROWID IN ({})",
             ids.join(", ")
         ),
         vec![],
@@ -736,6 +750,7 @@ impl EdgeRow {
             net_price: self.net_price,
             disk_used: self.disk_used,
             disk_reserved: self.disk_reserved,
+            disk_pool: self.disk_pool,
             disk_unpaid: self.disk_unpaid,
             disk_capacity: self.disk_capacity,
             disk_index: self.disk_index,
@@ -1083,6 +1098,7 @@ impl Query {
                 surge_close: amount(close.surge_fee),
                 used: close.disk_used,
                 reserved: close.disk_reserved,
+                pool: close.disk_pool,
                 unpaid: close.disk_unpaid,
                 capacity: close.disk_capacity,
                 index: amount(close.disk_index),

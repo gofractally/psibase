@@ -1243,10 +1243,11 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -
 /// fuel. The numbers are printed: what the node counts as freed, and
 /// what the sweeper is credited.
 // SWEEPING A CANCELLED TOKEN FREES ROWS THE SWEEPER DID NOT PAY FOR
-// (gofractally/psibase#2445, VS-R36): the bytes return to the market, what
-// the curve releases for them is a network fee, and the sweeper is
-// credited nothing: it pays for its transaction. (Before, the sweeper was
-// refunded the price of the freed bytes less a fee, and sweeping paid.)
+// (gofractally/psibase#2445, VS-R36): the bytes go to the pool of freed
+// bytes, to be redeemed by the accounts that have paid for disk; the
+// sweeper is credited nothing and pays for its transaction. (Before, the
+// sweeper was refunded the price of the freed bytes less a fee, and
+// sweeping paid.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
@@ -1305,11 +1306,12 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chai
     use crate::tables::tables::DiskAccountTable;
     let held = chain.open::<_, DiskAccountTable>().get_index_pk().get(&sweeper).unwrap_or_default();
     assert_eq!((held.reserved, held.paid, held.cost_basis), (0, 0, 0));
-    // What the curve released for the bytes is the fee receiver's: about
-    // their price now.
-    for fee in [fee_first, fee_second] {
-        let released = fee - fee_nothing;
-        assert!((1_300_000..1_600_000).contains(&released), "released for 2048 bytes on this test chain: {released}");
-    }
+    // Nothing went to the fee receiver for the bytes: they are in the
+    // pool, for the accounts that have paid for disk.
+    assert!((fee_first - fee_nothing).abs() < 100 && (fee_second - fee_nothing).abs() < 100, "{fee_nothing}, {fee_first}, {fee_second}");
+    use crate::tables::tables::DiskPoolTable;
+    let pool = chain.open::<_, DiskPoolTable>().get_index_pk().get(&()).unwrap();
+    println!("sweeper: the pool holds {} bytes at a basis of {}", pool.bytes, pool.basis);
+    assert_eq!(pool.bytes, 4096);
     Ok(())
 }

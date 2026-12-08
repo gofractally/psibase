@@ -18,7 +18,8 @@ use super::helpers::{
 use crate::tables::capacity_limit_pricing::Curve;
 use crate::tables::disk::{account_surge, basis_share, give_back_split, network_surge};
 use crate::tables::tables::{
-    CapacityPricing, CapacityPricingTable, DiskAccountRow, DiskAccountTable, DiskSurge, DiskSurgeTable,
+    CapacityPricing, CapacityPricingTable, DiskAccountRow, DiskAccountTable, DiskPool, DiskPoolTable,
+    DiskSurge, DiskSurgeTable,
 };
 use crate::Wrapper;
 use psibase::services::token_types::{Quantity, TID};
@@ -57,6 +58,20 @@ pub(super) fn pricing(chain: &Chain) -> CapacityPricing {
 }
 pub(super) fn surge(chain: &Chain) -> DiskSurge {
     chain.open::<_, DiskSurgeTable>().get_index_pk().get(&()).expect("disk surge")
+}
+pub(super) fn pool(chain: &Chain) -> DiskPool {
+    chain.open::<_, DiskPoolTable>().get_index_pk().get(&()).unwrap_or_default()
+}
+/// (P, E, R) of an account: bytes paid for, bytes accrued from the pool
+/// (brought up to date), bytes reserved.
+pub(super) fn per(chain: &Chain, account: AccountNumber) -> (u64, u64, u64) {
+    let row = disk_of(chain, account);
+    (row.paid, row.accrued_at(&pool(chain)), row.reserved)
+}
+/// A transaction of `who` that stores nothing: its start redeems what
+/// the pool has accrued to it.
+pub(super) fn transacts(chain: &Chain, who: AccountNumber) -> Ran {
+    run(chain, vec![Wrapper::pack_from(who).conf_buffer(None)])
 }
 pub(super) fn disk_of(chain: &Chain, account: AccountNumber) -> DiskAccountRow {
     chain
@@ -180,7 +195,7 @@ fn left_after(ran: &Ran, from_market: i64) -> u64 {
     (ran.before.0.remaining_capacity as i64 - from_market - ran.system) as u64
 }
 
-pub(super) fn ask<T: psio::pssz::PsszUnpack<psio::Pssz>>(chain: &Chain, action: Action) -> T {
+pub(super) fn ask<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(chain: &Chain, action: Action) -> T {
     let trace = chain.run_action(RunMode::RPC, false, action);
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     psio::from_pssz::<T>(&trace.action_traces[0].raw_retval).unwrap()
@@ -204,7 +219,23 @@ pub(super) fn sound(label: &str, chain: &Chain, token: TID) {
     let accounts: Vec<DiskAccountRow> = (&chain.open::<_, DiskAccountTable>().get_index_pk()).into_iter().collect();
     let reserved: u64 = accounts.iter().map(|a| a.reserved).sum();
     let paid: u64 = accounts.iter().map(|a| a.paid).sum();
-    assert_eq!(reserved, p.reserved, "{label}: reserved bytes");
+    let the_pool = pool(chain);
+    assert_eq!(reserved + the_pool.bytes, p.reserved, "{label}: reserved bytes and the pool's");
+    assert_eq!(paid, the_pool.sum_paid, "{label}: the sum of bytes paid for");
+    // THE POOL IS NEVER OVER-DIVIDED: what has accrued to the accounts
+    // and what is not yet divided is no more than the pool holds. The
+    // rounding is always against the accounts.
+    let accrued: u64 = accounts.iter().map(|a| a.accrued_at(&the_pool)).sum();
+    assert!(
+        accrued + the_pool.undivided <= the_pool.bytes,
+        "{label}: {accrued} accrued and {} undivided of {} in the pool",
+        the_pool.undivided,
+        the_pool.bytes
+    );
+    for a in &accounts {
+        assert!(a.accrued <= a.paid, "{label}: {} has {} accrued and {} paid for", a.account, a.accrued, a.paid);
+    }
+    assert!(the_pool.bytes > 0 || the_pool.basis == 0, "{label}: a basis with no bytes");
     assert!(paid <= p.used(), "{label}: {paid} bytes paid for, {} stored", p.used());
     assert!(p.remaining_capacity + p.reserved <= p.max_capacity, "{label}: more left and reserved than there is");
     // What the curve can be made to release, by giving back everything
@@ -311,8 +342,7 @@ fn use_beyond_the_reservation(chain: Chain) -> Result<(), psibase::Error> {
 }
 
 // FREE n, of which c = min(n, P) are the account's own: R += c; P -= c;
-// C += c x spot x 1/2; no tokens. The other n - c return to the curve and
-// what it releases goes to the fee receiver.
+// C += c x spot x 1/2; no tokens. The other n - c go to the pool.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn free(chain: Chain) -> Result<(), psibase::Error> {
     let token = setup(&chain);
@@ -337,38 +367,25 @@ fn free(chain: Chain) -> Result<(), psibase::Error> {
     assert_eq!(ran.fees, ran.billed.net_cost + ran.billed.cpu_cost);
 
     // Bob, who has stored nothing, removes a row alice paid for: P = 0,
-    // so c = 0. All of it returns to the market; bob is credited nothing;
-    // what the curve releases is a network fee.
+    // so c = 0. All of it goes to the pool, at half of spot; bob is
+    // credited nothing; the curve is not touched and no tokens move.
     let n2 = row(5000);
     run(&chain, vec![put(ALICE, 2, 5000)]);
     let ran = run(&chain, vec![remove(BOB, 2)]);
-    let released = curve(&ran.before.0).release_of(n2);
-    println!("FREE {n2} bytes by an account that paid for none: returned to the market, {released} to the fee receiver");
-    assert!(released > 0);
+    let value = curve(&ran.before.0).value_at_spot(n2, 500_000);
+    println!("FREE {n2} bytes by an account that paid for none: to the pool, at a basis of {value}");
     assert_eq!(ran.disk(), 0);
     assert_eq!((ran.after.1.reserved, ran.after.1.paid, ran.after.1.cost_basis), (0, 0, 0));
-    assert_eq!(ran.after.0.collateral, ran.before.0.collateral - released);
-    assert_eq!(ran.after.0.remaining_capacity, left_after(&ran, -(n2 as i64)));
-    assert_eq!(ran.fees, ran.billed.net_cost + ran.billed.cpu_cost + released);
-    // (Alice still has the bytes on her count: no row says who paid for
-    // which. Over all accounts the bytes paid for never exceed the stored.)
-    assert_eq!(disk_of(&chain, ALICE).paid, n2);
-
-    // Partly her own: she has paid for n2 (the row bob removed), and now
-    // removes two rows of n2 each that BOB wrote: c = n2 are credited to
-    // her, the other n2 return to the market.
-    run(&chain, vec![put(BOB, 3, 5000), put(BOB, 4, 5000)]);
-    let ran = run(&chain, vec![remove(ALICE, 3), remove(ALICE, 4)]);
-    // The first root action's n2 are her own (credited at half of spot,
-    // the curve untouched); the second's are beyond what she paid for.
-    let value = curve(&ran.before.0).value_at_spot(n2, 500_000);
-    let released = curve(&ran.before.0).release_of(n2);
-    assert_eq!(ran.before.1.paid, n2);
-    assert_eq!(ran.after.1.paid, 0);
-    assert_eq!(ran.after.1.reserved, ran.before.1.reserved + n2);
-    assert_eq!(ran.after.1.cost_basis, ran.before.1.cost_basis + value);
-    assert_eq!(ran.after.0.collateral, ran.before.0.collateral - released);
-    assert_eq!(ran.fees, ran.billed.net_cost + ran.billed.cpu_cost + released);
+    assert_eq!(ran.after.0.collateral, ran.before.0.collateral);
+    assert_eq!(ran.after.0.remaining_capacity, left_after(&ran, 0));
+    assert_eq!(ran.fees, ran.billed.net_cost + ran.billed.cpu_cost, "nothing to the fee receiver");
+    let held = pool(&chain);
+    assert_eq!((held.bytes, held.basis), (n2, value));
+    // Allocated and not stored: counted with the reserved bytes.
+    assert_eq!(ran.after.0.reserved, ran.before.0.reserved + n2);
+    // The bytes are still alice's count, and all of the deposit accrues
+    // to her: she is the only account that has paid for a byte.
+    assert_eq!(per(&chain, ALICE), (n2, n2, n));
     sound("free", &chain, token);
     Ok(())
 }
@@ -500,73 +517,247 @@ fn a_use_followed_by_a_free_is_paid_for(chain: Chain) -> Result<(), psibase::Err
 }
 
 // WITHIN A ROOT ACTION, with a bytes added and r removed and P the payer's
-// bytes paid for: c = min(r, P) are the payer's own; the other r - c
-// return to the market; the net a - c is used if above zero. Rows another
-// account paid for do not cover what the payer adds.
+// bytes paid for: c = min(r, P) are the payer's own; the other r - c go
+// to the pool; the net a - c is used if above zero and freed if below.
+// Up to P, bytes added and removed cancel. Rows another account paid for
+// do not cover what the payer adds.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
-fn removed_bytes_beyond_the_bytes_paid_for_do_not_cancel(chain: Chain) -> Result<(), psibase::Error> {
-    let token = setup(&chain);
+fn within_a_root_action_only_the_payers_own_bytes_cancel(chain: Chain) -> Result<(), psibase::Error> {
+    let dave = account!("dave");
+    let token = setup_with(&chain, &[ALICE, BOB, dave], 20_000_0000);
     let n = row(3000);
-    // Bob pays for a row. Alice, who has paid for nothing, replaces it by
-    // one of her own of the same cost IN ONE ROOT ACTION (`swap` removes
-    // one row and writes another): a = r = n, P = 0, so c = 0. The n
-    // removed return to the market, and her n are bought from it.
-    run(&chain, vec![put(BOB, 1, 3000)]);
-    let ran = run(&chain, vec![Storage::pack_from(ALICE).swap(1, 2, 20, 3000)]);
-    assert_eq!((ran.billed.disk_added, ran.billed.disk_removed), (n, n));
-    let released = curve(&ran.before.0).release_of(n);
-    let after_return = Curve::new(
-        ran.before.0.collateral - released,
-        ran.before.0.remaining_capacity + n,
-        ran.before.0.max_reserve,
-        ran.before.0.max_capacity,
-        ran.before.0.curve_d,
-    );
-    let cost = after_return.cost_of(n);
-    println!("P = 0: removes {n} of another's, adds {n}: {released} released to the fee receiver, pays {cost} to the market");
-    assert_eq!(ran.disk(), cost as i64, "she takes what she writes from the market");
-    assert_eq!((ran.after.1.reserved, ran.after.1.paid), (0, n));
-    assert_eq!(ran.fees, ran.billed.net_cost + ran.billed.cpu_cost + released);
-    // The curve got its bytes back and gave them out again: where it was.
-    assert_eq!(ran.after.0.remaining_capacity, left_after(&ran, 0));
-    assert!(cost >= released && cost - released <= 2);
+    let swap = |who: AccountNumber, from: u8, to: u8, value: u32| Storage::pack_from(who).swap(from, to, 20, value);
 
-    // Now she HAS paid for n. The same swap again: c = n, everything
-    // cancels: no tokens, no change to her reservation, the curve untouched.
-    let ran = run(&chain, vec![Storage::pack_from(ALICE).swap(2, 3, 20, 3000)]);
+    // Alice has paid for n. She replaces her row by another of the same
+    // cost IN ONE ROOT ACTION (`swap` removes one row and writes another):
+    // a = r = n, c = n: everything cancels. No tokens, no change to her
+    // reservation or its basis, the curve untouched.
+    run(&chain, vec![put(ALICE, 1, 3000)]);
+    let ran = run(&chain, vec![swap(ALICE, 1, 2, 3000)]);
     assert_eq!((ran.billed.disk_added, ran.billed.disk_removed, ran.disk()), (n, n, 0));
     assert_eq!(ran.after.1, ran.before.1);
     assert_eq!(ran.after.0.collateral, ran.before.0.collateral);
     assert_eq!(ran.fees, ran.billed.net_cost + ran.billed.cpu_cost);
-    // A swap for a larger row: the net 2000 is used. For a smaller: freed.
-    let ran = run(&chain, vec![Storage::pack_from(ALICE).swap(3, 4, 20, 5000)]);
+    // For a larger row: the net 2000 is used. For a smaller: freed.
+    let ran = run(&chain, vec![swap(ALICE, 2, 3, 5000)]);
     assert_eq!(ran.disk(), curve(&ran.before.0).cost_of(2000) as i64);
     assert_eq!(ran.after.1.paid, n + 2000);
-    let ran = run(&chain, vec![Storage::pack_from(ALICE).swap(4, 5, 20, 1000)]);
+    let ran = run(&chain, vec![swap(ALICE, 3, 4, 1000)]);
     assert_eq!((ran.disk(), ran.after.1.reserved, ran.after.1.paid), (0, 4000, row(1000)));
     assert_eq!(ran.after.1.cost_basis, curve(&ran.before.0).value_at_spot(4000, 500_000));
+    assert_eq!(pool(&chain).bytes, 0, "nothing of this went to the pool");
+
+    // Bob has paid for nothing. He replaces alice's row by one of his own
+    // of the same cost in one root action: a = r = n1, P = 0, so c = 0.
+    // His n1 are bought from the market, and the n1 removed go to the pool.
+    let n1 = row(1000);
+    let ran = run(&chain, vec![swap(BOB, 4, 5, 1000)]);
+    let cost = curve(&ran.before.0).cost_of(n1);
+    assert_eq!((ran.billed.disk_added, ran.billed.disk_removed), (n1, n1));
+    println!("P = 0: removes {n1} of another's and adds {n1} in one root action: pays {cost} to the market; {n1} bytes to the pool");
+    assert_eq!(ran.disk(), cost as i64, "he takes what he writes from the market");
+    assert_eq!((ran.after.1.reserved, ran.after.1.paid), (0, n1));
+    assert_eq!(ran.fees, ran.billed.net_cost + ran.billed.cpu_cost);
+    assert_eq!(ran.after.0.remaining_capacity, left_after(&ran, n1 as i64));
+    // The deposit was divided between the two accounts that have paid for
+    // bytes, alice (n1) and bob (n1 now): half each.
+    assert_eq!(pool(&chain).bytes, n1);
+    assert_eq!(per(&chain, ALICE), (n1, n1 / 2, 4000));
+    assert_eq!(per(&chain, BOB), (n1, n1 / 2, 0));
 
     // VS-O36, AS SPECIFIED AND OPEN: a root action that adds a row and
     // removes it again pays for the part beyond what its payer has paid
-    // for, though nothing is left stored. Bob has n bytes on his count
-    // (the row alice swapped away), far less than the row he makes.
-    let carol_like = BOB;
-    let held = disk_of(&chain, carol_like);
+    // for, though nothing is left stored.
     let big = row(20_000);
-    let ran = run(&chain, vec![Storage::pack_from(carol_like).flash(9, 20, 20_000)]);
-    let own = big.min(held.paid);
-    let released = curve(&ran.before.0).release_of(big - own);
+    let stored = pricing(&chain).used();
+    let ran = run(&chain, vec![Storage::pack_from(dave).flash(9, 20, 20_000)]);
     println!(
-        "VS-O36: adds and removes {big} bytes in one root action with {} bytes paid for: {} returned to the market ({released} to the fee receiver), {} used, disk cost {}; nothing is left stored",
-        held.paid, big - own, big - own, ran.disk()
+        "VS-O36: adds and removes {big} bytes in one root action with nothing paid for: disk cost {} (the market's price of {big}); {big} bytes go to the pool; nothing is left stored",
+        ran.disk()
     );
     assert_eq!((ran.billed.disk_added, ran.billed.disk_removed), (big, big));
-    assert!(ran.disk() > 0);
-    // (His bytes paid for grow by what he bought, as for any use: the
-    // rule counts what was paid for, and the node does not say that the
-    // rows are gone.)
-    assert_eq!(ran.after.1.paid, held.paid + (big - own));
-    sound("removed beyond paid", &chain, token);
+    assert_eq!(ran.disk(), curve(&ran.before.0).cost_of(big) as i64);
+    assert_eq!(ran.after.1.paid, big, "his bytes paid for grow by what he bought, as for any use");
+    assert_eq!(pool(&chain).bytes, n1 + big);
+    assert_eq!(pricing(&chain).used() as i64, stored as i64 + ran.system);
+    sound("within a root action", &chain, token);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// The pool of freed bytes: the three tables of the specification
+// ---------------------------------------------------------------------
+
+// THE WHOLE OF AN ACCOUNT'S ROWS REMOVED BY ANOTHER. A pays for rows; B,
+// which has paid for nothing, removes them.
+//
+// | Step                         | A: P, E, R | B: P, E, R | Pool B |
+// | A writes n                   | n, 0, 0    | 0, 0, 0    | 0      |
+// | B removes them               | n, n, 0    | 0, 0, 0    | n      |
+// | A's next transaction starts  | 0, 0, n    | 0, 0, 0    | 0      |
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn pool_the_whole_of_an_accounts_rows_removed_by_another(chain: Chain) -> Result<(), psibase::Error> {
+    let token = setup(&chain);
+    let n = row(10_000);
+    let (a, b) = (ALICE, BOB);
+    let wrote = run(&chain, vec![put(a, 1, 10_000)]);
+    assert_eq!((per(&chain, a), per(&chain, b), pool(&chain).bytes), ((n, 0, 0), (0, 0, 0), 0));
+
+    let removed = run(&chain, vec![remove(b, 1)]);
+    let value = curve(&removed.before.0).value_at_spot(n, 500_000);
+    assert_eq!((per(&chain, a), per(&chain, b), pool(&chain).bytes), ((n, n, 0), (0, 0, 0), n));
+    assert_eq!(pool(&chain).basis, value, "at half of the spot price when the rows were removed");
+    assert_eq!(removed.disk(), 0);
+    assert_eq!(removed.after.0.collateral, removed.before.0.collateral, "the curve releases nothing");
+
+    // VS-O38, OPEN: until A transacts the bytes sit in the pool: allocated,
+    // stored by nobody, usable by nobody.
+    let p = pricing(&chain);
+    println!(
+        "VS-O38: {n} bytes accrued to an account that has not transacted since: pool {} bytes (basis {}), counted as allocated ({} reserved and pooled); they stay so for as long as it does not transact",
+        pool(&chain).bytes, pool(&chain).basis, p.reserved
+    );
+    for _ in 0..20 {
+        chain.start_block();
+        chain.finish_block();
+    }
+    assert_eq!((per(&chain, a), pool(&chain).bytes), ((n, n, 0), n));
+
+    let ran = transacts(&chain, a);
+    assert_eq!((per(&chain, a), per(&chain, b), pool(&chain).bytes), ((0, 0, n), (0, 0, 0), 0));
+    // A stands as if it had removed its own rows: the reservation's basis
+    // is half of spot at the removal. No tokens moved.
+    assert_eq!(ran.after.1.cost_basis, value);
+    assert_eq!(ran.disk(), 0);
+    assert_eq!(pool(&chain).basis, 0);
+    println!("POOL 1: A paid {} for {n} bytes; B removed them; A's next transaction left it {n} reserved at a basis of {value}", wrote.disk());
+    // Redeeming gave reserved bytes: storing n again costs her nothing.
+    let again = run(&chain, vec![put(a, 2, 10_000)]);
+    assert_eq!((again.disk(), per(&chain, a)), (0, (n, 0, 0)));
+    sound("pool 1", &chain, token);
+    Ok(())
+}
+
+// TWO ACCOUNTS' ROWS REMOVED BY A THIRD. A and B each pay for n. C, which
+// has paid for nothing, removes all 2n.
+//
+// | Step                         | A: P, E, R | B: P, E, R | Pool B |
+// | C removes 2n. Divided n, n   | n, n, 0    | n, n, 0    | 2n     |
+// | A's next transaction starts  | 0, 0, n    | n, n, 0    | n      |
+// | B's next transaction starts  | 0, 0, n    | 0, 0, n    | 0      |
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn pool_two_accounts_rows_removed_by_a_third(chain: Chain) -> Result<(), psibase::Error> {
+    let c = account!("carol");
+    let token = setup_with(&chain, &[ALICE, BOB, c], 20_000_0000);
+    let n = row(5000);
+    let (a, b) = (ALICE, BOB);
+    run(&chain, vec![put(a, 1, 5000)]);
+    run(&chain, vec![put(b, 2, 5000)]);
+
+    // (One root action removes both rows' worth: two actions, each all
+    // beyond C's own, deposited one after the other; each divided n/2, n/2.)
+    let removed = run(&chain, vec![remove(c, 1), remove(c, 2)]);
+    assert_eq!(removed.disk(), 0);
+    assert_eq!((per(&chain, a), per(&chain, b), per(&chain, c)), ((n, n, 0), (n, n, 0), (0, 0, 0)));
+    let basis = pool(&chain).basis;
+    assert_eq!(pool(&chain).bytes, 2 * n);
+
+    let ran = transacts(&chain, a);
+    assert_eq!((per(&chain, a), per(&chain, b), pool(&chain).bytes), ((0, 0, n), (n, n, 0), n));
+    assert_eq!(ran.after.1.cost_basis, basis / 2);
+    transacts(&chain, b);
+    assert_eq!((per(&chain, a), per(&chain, b), pool(&chain).bytes), ((0, 0, n), (0, 0, n), 0));
+    assert_eq!(disk_of(&chain, b).cost_basis, basis - basis / 2);
+    assert_eq!(pool(&chain).basis, 0);
+    println!("POOL 2: 2 x {n} bytes removed by a third account at a basis of {basis}: each of the two that paid has {n} reserved");
+    sound("pool 2", &chain, token);
+    Ok(())
+}
+
+// ONE ACCOUNT'S ROWS REMOVED, ANOTHER'S LEFT. A and B each pay for n. C
+// removes A's rows only.
+//
+// | Step                                   | A: P, E, R     | B: P, E, R     | Pool B |
+// | C removes A's n. Divided n/2 and n/2   | n, n/2, 0      | n, n/2, 0      | n      |
+// | Each transacts                         | n/2, 0, n/2    | n/2, 0, n/2    | 0      |
+// | B removes its own n: n/2 own, n/2 pooled | n/2, n/2, n/2 | 0, 0, n       | n/2    |
+// | A transacts                            | 0, 0, n        | 0, 0, n        | 0      |
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn pool_one_accounts_rows_removed_anothers_left(chain: Chain) -> Result<(), psibase::Error> {
+    let c = account!("carol");
+    let token = setup_with(&chain, &[ALICE, BOB, c], 20_000_0000);
+    let n = row(5000);
+    let h = n / 2;
+    assert_eq!(h * 2, n);
+    let (a, b) = (ALICE, BOB);
+    run(&chain, vec![put(a, 1, 5000)]);
+    run(&chain, vec![put(b, 2, 5000)]);
+
+    run(&chain, vec![remove(c, 1)]);
+    assert_eq!((per(&chain, a), per(&chain, b), pool(&chain).bytes), ((n, h, 0), (n, h, 0), n));
+
+    transacts(&chain, a);
+    transacts(&chain, b);
+    assert_eq!((per(&chain, a), per(&chain, b), pool(&chain).bytes), ((h, 0, h), (h, 0, h), 0));
+
+    // B removes its own row of n: h are its own, h are deposited. Only A
+    // has bytes paid for.
+    let ran = run(&chain, vec![remove(b, 2)]);
+    assert_eq!(ran.disk(), 0);
+    assert_eq!((per(&chain, a), per(&chain, b), pool(&chain).bytes), ((h, h, h), (0, 0, n), h));
+
+    transacts(&chain, a);
+    assert_eq!((per(&chain, a), per(&chain, b), pool(&chain).bytes), ((0, 0, n), (0, 0, n), 0));
+    println!("POOL 3: B was credited early for half of rows it still held, and A late by the same amount: each ends with {n} reserved");
+    assert_eq!(per(&chain, c), (0, 0, 0));
+    sound("pool 3", &chain, token);
+    Ok(())
+}
+
+// ROUNDING IS AGAINST THE ACCOUNTS, AND NO ACCOUNT THAT HAS PAID FOR
+// NOTHING IS CREDITED. A small deposit against a large sum of bytes paid
+// for, and bytes paid for that do not divide.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn pool_division_rounds_against_the_accounts(chain: Chain) -> Result<(), psibase::Error> {
+    use crate::tables::disk::{accrues, divide, FIGURE_ONE};
+    // The arithmetic alone. 256 bytes among 19 GB of bytes paid for: all
+    // but a byte is divided, and the byte is carried.
+    let (rise, left) = divide(256, 19_000_000_000);
+    assert!(left <= 1, "{left} undivided");
+    assert!(rise > 0);
+    // An account with a megabyte of the 19 GB gets its part rounded down:
+    // 256 x 1e6 / 19e9 = 0.0135 bytes: nothing, this time.
+    assert_eq!(accrues(1_000_000, rise), 0);
+    // After 100 such deposits its figure has risen by 1.35 bytes: one byte.
+    assert_eq!(accrues(1_000_000, rise * 100), 1);
+    // Three equal accounts and a deposit of 100: 33 each; one byte stays
+    // in the pool, no account's.
+    let (rise, left) = divide(100, 3000);
+    assert_eq!(3 * accrues(1000, rise) + left, 99);
+    // Exact where it divides.
+    assert_eq!(divide(10, 10), (FIGURE_ONE, 0));
+    assert_eq!(divide(5, 10), (FIGURE_ONE / 2, 0));
+    assert_eq!(divide(7, 0), (0, 7));
+
+    // On a chain: three accounts with 256, 512 and 5148 bytes paid for; a
+    // fourth removes a row of 256.
+    let (c, d) = (account!("carol"), account!("dave"));
+    let token = setup_with(&chain, &[ALICE, BOB, c, d], 20_000_0000);
+    run(&chain, vec![put(ALICE, 1, 0)]);
+    run(&chain, vec![put(BOB, 2, 0), put(BOB, 3, 0)]);
+    run(&chain, vec![put(c, 4, 5000)]);
+    run(&chain, vec![remove(d, 1)]);
+    let total = 256 + 512 + 5148u64;
+    let shares = [per(&chain, ALICE).1, per(&chain, BOB).1, per(&chain, c).1];
+    let exact = [256.0 * 256.0 / total as f64, 256.0 * 512.0 / total as f64, 256.0 * 5148.0 / total as f64];
+    let held = pool(&chain);
+    println!("POOL ROUNDING: 256 bytes among {total} paid for: accrued {shares:?} (exactly {exact:.3?}), undivided {}, dust {}", held.undivided, 256 - shares.iter().sum::<u64>() - held.undivided);
+    for (share, exact) in shares.iter().zip(exact) {
+        assert!((*share as f64) <= exact && exact - (*share as f64) < 1.0);
+    }
+    assert!(shares.iter().sum::<u64>() + held.undivided <= 256);
+    assert_eq!(per(&chain, d), (0, 0, 0));
+    sound("pool rounding", &chain, token);
     Ok(())
 }
 
@@ -910,9 +1101,10 @@ fn a_rush_over_many_accounts_raises_the_network_surge(chain: Chain) -> Result<()
     Ok(())
 }
 
-// A GIVE-BACK AND A RETURN COUNT AS NEGATIVE in the network's measure.
+// A GIVE-BACK COUNTS AS NEGATIVE in the network's measure; bytes that go
+// to the pool are not counted.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
-fn bytes_given_back_and_returned_lower_the_measure(chain: Chain) -> Result<(), psibase::Error> {
+fn bytes_given_back_lower_the_measure_and_pooled_bytes_do_not(chain: Chain) -> Result<(), psibase::Error> {
     setup(&chain);
     set_params(&chain, surge_params());
     chain.start_block();
@@ -921,12 +1113,14 @@ fn bytes_given_back_and_returned_lower_the_measure(chain: Chain) -> Result<(), p
     assert_eq!(surge(&chain).taken, 900);
     ok(push_actions(&chain, vec![sell(ALICE, 400)]));
     assert_eq!(surge(&chain).taken, 500);
-    // Alice pays for a row; bob (P = 0) removes it: returned to the market.
+    // Alice pays for a row; bob (P = 0) removes it: it goes to the pool,
+    // which is not the market: the measure does not move.
     ok(push_actions(&chain, vec![put(ALICE, 1, 500)]));
     let taken = surge(&chain).taken;
     assert_eq!(taken, 500 + (row(500) - 500) as i64, "500 from her reservation, the rest from the market");
     ok(push_actions(&chain, vec![remove(BOB, 1)]));
-    assert_eq!(surge(&chain).taken, taken - row(500) as i64);
+    assert_eq!(surge(&chain).taken, taken);
+    assert_eq!(pool(&chain).bytes, row(500));
     Ok(())
 }
 

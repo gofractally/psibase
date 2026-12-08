@@ -670,9 +670,10 @@ mod service {
     ///   time and of network, in the billing token's smallest unit;
     /// * `disk_used`: bytes stored, the unpaid ones among them;
     /// * `disk_reserved`: bytes accounts hold reserved and unused;
+    /// * `disk_pool`: bytes in the pool of freed bytes;
     /// * `disk_unpaid`: bytes stored that nobody paid for;
     /// * `disk_capacity`: all there is. What is left is the capacity less
-    ///   the used and the reserved;
+    ///   the used, the reserved and the pool's;
     /// * `spot_price`: the curve's price of the next byte;
     /// * `surge_fee`: the network surge fee on a byte taken from the
     ///   market, `spot_price * surge_ppm / 1000000`;
@@ -688,6 +689,7 @@ mod service {
         net_price: u64,
         disk_used: u64,
         disk_reserved: u64,
+        disk_pool: u64,
         disk_unpaid: u64,
         disk_capacity: u64,
         spot_price: u64,
