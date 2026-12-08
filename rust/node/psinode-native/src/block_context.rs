@@ -206,6 +206,9 @@ pub struct BlockContext {
     /// (`ConfigRow`, as the block before left it).
     cannot_fail_count: Cell<u32>,
     cannot_fail_tx_start: Cell<u32>,
+    /// Which services were index services that cannot fail when the
+    /// block began, as far as this block has asked.
+    cannot_fail_services: RefCell<std::collections::BTreeMap<AccountNumber, bool>>,
     max_cannot_fail: Cell<[u32; 2]>,
     /// The block's index work, where the node has index threads and the
     /// block is one of the chain's (`keep_ui_events`).
@@ -318,6 +321,7 @@ impl BlockContext {
             index_tx_start: Cell::new(0),
             cannot_fail_count: Cell::new(0),
             cannot_fail_tx_start: Cell::new(0),
+            cannot_fail_services: RefCell::default(),
             max_cannot_fail: Cell::new([
                 ConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK,
                 ConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION,
@@ -445,6 +449,7 @@ impl BlockContext {
             self.index_tx_start.set(0);
             self.cannot_fail_count.set(0);
             self.cannot_fail_tx_start.set(0);
+            self.cannot_fail_services.borrow_mut().clear();
             self.max_cannot_fail.set([
                 config.cannot_fail_events_per_block(),
                 config.cannot_fail_events_per_transaction(),
@@ -1546,12 +1551,25 @@ impl BlockContext {
             ));
         }
         // One thread is for the services that cannot fail, and they are
-        // indexed nowhere else. What a service is, is read where the
-        // transaction is: the same on every node.
-        let trusted = self
-            .db
-            .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?
-            .is_some_and(|row| row.flags & CodeRow::INDEX_CANNOT_FAIL != 0);
+        // indexed nowhere else. What a service is, is what it was when
+        // the block began: the state its index thread reads its code
+        // from. So a flag set or taken away in a block holds from the
+        // next block on, like the code itself.
+        let known = self.cannot_fail_services.borrow().get(&service).copied();
+        let trusted = match known {
+            Some(trusted) => trusted,
+            None => {
+                let parent = Database::new(self.system_context.shared_database.clone(), self.db.get_base_revision());
+                let trusted = {
+                    let _session = parent.start_read()?;
+                    parent
+                        .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?
+                        .is_some_and(|row| row.flags & CodeRow::INDEX_CANNOT_FAIL != 0)
+                };
+                self.cannot_fail_services.borrow_mut().insert(service, trusted);
+                trusted
+            }
+        };
         if thread == ConfigRow::CANNOT_FAIL_INDEX_THREAD {
             check(
                 trusted,

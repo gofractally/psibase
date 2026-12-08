@@ -639,6 +639,12 @@ For any other execution nothing is checked or charged.
 | `socketOpen`, `socketSend`, `socketSetFlags`, `socketSubscribe` | Refused |
 | `emitEvent`, `indexEvent`, `eventsRegion`, `eventsWait` | Refused: an index service makes no events and is not the history index |
 
+- **Cost of the check for everything else.** Every host call of every
+  execution now passes one test of a flag before it runs. Measured on the
+  transaction path with no index threads, release, load average 8.9 to
+  9.4 (not clean): 148,000 to 173,000 transactions a second with the
+  check, 152,000 to 173,000 without it, over three loads and two to
+  three runs each. No difference outside the spread between runs.
 - A refused call fails the event ("an index service cannot call NAME").
 - A call the event cannot pay for fails it ("the event is out of gas"),
   with all its gas gone.
@@ -729,8 +735,13 @@ Tests: `the_record_has_these_sizes`, `a_record_expands_to_what_was_packed`,
    constant). An `indexEvent` to thread 1 whose target is not a
    cannot-fail service fails the transaction. An `indexEvent` to thread 2
    or 3 whose target is a cannot-fail service fails the transaction. On
-   every node, in trial runs too. What the target is, is read from the
-   chain's state where the transaction is.
+   every node, in trial runs too. What the target is, is what it was
+   when the block began: the parent block's state, which is also where its
+   index thread reads its code. So a flag set in block B is refused in B
+   and holds from B+1; a flag taken away in B still sends B's requests to
+   thread 1, where they run as cannot-fail. Tested
+   (`a_service_is_what_it_was_when_the_block_began`). The chain thread
+   reads the parent state once a service a block and remembers it.
 2. **No gas there.** `gas` must be 0 in an `indexEvent` to thread 1;
    anything else fails the transaction. Thread 1's engine counts no gas.
    (Counting is a setting of the engine, not a rewrite of the module. One
@@ -803,7 +814,41 @@ Needed by merkle: a service is not told which event is its last of a block.
   returns 0.09 us, a database transaction 0.2 to 0.5 us. About 2 to 4 us
   a block for each service, on its thread.
 
-### The event root (proposal, NOT BUILT)
+### The event root: what is built today, and the proposal
+
+**Built (since the first prototype): a host call.** `indexSetRoot(root)`,
+32 bytes, callable only by a cannot-fail service on its index thread.
+
+- The node keeps the last value a thread's services set in the block. If
+  the event that set it fails, the value goes back to what it was before
+  the event.
+- At the join the node takes each thread's value and combines them in
+  thread order (`combine_roots`). No thread set one: the combined root is
+  zero.
+- The value is per block. Nothing is carried from one block to the next:
+  a block in which no event calls it has no root from that thread.
+- It is **not** in the header unless `IndexThreads::root_in_header` is
+  set. Nothing sets it. It stays off until the owner says yes.
+
+**Which to keep: the host call or a fixed key.**
+
+| | Host call (built) | Fixed key (proposed) |
+|---|---|---|
+| A block with no event for the service | No root, unless the service runs every block | The key still holds the last root |
+| What the node needs | Nothing after the join: it has the value | One read of the thread's database after the join |
+| The service's key space | Untouched | One reserved key |
+| A wrong size | Refused at the call | Has to be checked at the read; a bad row is a rule of its own |
+
+Recommendation: keep the host call **if** the end-of-block step is built,
+because then the root service runs in every block and sets the root
+there, and the node never has to remember a root between blocks. If the
+end-of-block step is not built, the fixed key is the one that works, for
+the first row of the table. With thread 1 now the only thread that can
+set a root, "exactly one root" needs only "one service on thread 1 may
+call it", which a consensus row can name in either design.
+
+The proposal as first written:
+
 
 - A fixed key in the thread's database, with a value of 32 bytes.
 - The node reads it after the join. No key: the root is zero.

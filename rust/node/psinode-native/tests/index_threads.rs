@@ -493,6 +493,8 @@ fn genesis(load: Load) -> SignedTransaction {
                 ),
             ),
             service("idxroot", privileged | CodeRow::INDEX_CANNOT_FAIL, store(DbId::Events1, true)),
+            // (as `idxroot`, and not one that cannot fail)
+            service("idxlate", privileged, store(DbId::Events1, false)),
             service("idxslow", privileged, slow(DbId::Events2)),
             service("idxforge", privileged, forging(DbId::Events3)),
             service(
@@ -694,12 +696,20 @@ impl Node {
     /// Applies a block in which the chain's limits were set to `row` (the
     /// tests write the row as the node, not by a transaction).
     fn apply_setting(&mut self, block: &Block, row: Option<psibase::ConfigRow>) -> Result<Checksum256, String> {
+        self.apply_changing(block, &|bc| {
+            if let Some(row) = &row {
+                bc.db.kv_put(psibase::ConfigRow::DB, &row.key(), row).unwrap();
+            }
+        })
+    }
+
+    /// Applies a block at whose start `change` was made to the chain's
+    /// state (as the node, not by a transaction).
+    fn apply_changing(&mut self, block: &Block, change: &dyn Fn(&BlockContext)) -> Result<Checksum256, String> {
         let bc = BlockContext::new(&self.system_context, self.revision.clone(), self.writer.clone(), false).unwrap();
         bc.keep_ui_events.set(true);
         bc.start_block(block.clone()).map_err(|e| e.to_string())?;
-        if let Some(row) = row {
-            bc.db.kv_put(psibase::ConfigRow::DB, &row.key(), &row).unwrap();
-        }
+        change(&bc);
         bc.exec_all_in_block().map_err(|e| e.to_string())?;
         let (revision, id) = bc
             .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
@@ -1243,6 +1253,60 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     let (block, _) = cheat.finish(&bc);
     let error = honest.apply(&block).unwrap_err();
     assert!(error.contains("block exceeds maxCannotFailEventsPerBlock (7)"), "{error}");
+}
+
+/// What a service is (one that cannot fail, or not) is what it was when
+/// the block began, for the transaction that makes the request and for
+/// the thread that indexes it alike: a flag set or taken away in a block
+/// holds from the next block on, as the service's code does.
+#[test]
+fn a_service_is_what_it_was_when_the_block_began() {
+    let mut producer = Node::new("class-parent", Mode::Threads);
+    let mut follower = Node::new("class-parent-follower", Mode::Threads);
+    let (genesis_block, _) = producer.produce_genesis(Load::Requests(1, 1, "idxlate", 0));
+    follower.apply(&genesis_block).unwrap();
+    let flag = |set: bool| {
+        move |bc: &BlockContext| {
+            let key = psibase::code_key(account("idxlate"));
+            let mut row: CodeRow = bc.db.kv_get(CodeRow::DB, &key).unwrap().unwrap();
+            if set {
+                row.flags |= CodeRow::INDEX_CANNOT_FAIL;
+            } else {
+                row.flags &= !CodeRow::INDEX_CANNOT_FAIL;
+            }
+            bc.db.kv_put(CodeRow::DB, &key, &row).unwrap();
+        }
+    };
+    let refused = "only an index service that cannot fail is indexed on the thread";
+
+    // The flag is set in this block: a request in it is still refused
+    let bc = producer.begin();
+    flag(true)(&bc);
+    let (_, result) = bc.push_transaction(transaction(1), true, true);
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains(refused), "{error}");
+    let (block, id) = producer.finish(&bc);
+    assert_eq!(follower.apply_changing(&block, &flag(true)).unwrap(), id);
+    // In the next block it is taken, and indexed
+    let (block, id) = producer.produce(1);
+    assert_eq!(follower.apply(&block).unwrap(), id);
+    assert_eq!(stored(&producer.rows(DbId::Events1)).len(), 1);
+
+    // The flag is taken away in this block: a request in it still goes to
+    // thread 1 and is indexed as one that cannot fail
+    let bc = producer.begin();
+    flag(false)(&bc);
+    let (trace, result) = bc.push_transaction(transaction(2), true, true);
+    result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    let (block, id) = producer.finish(&bc);
+    assert_eq!(follower.apply_changing(&block, &flag(false)).unwrap(), id);
+    assert_eq!(stored(&producer.rows(DbId::Events1)).len(), 2);
+    assert_eq!(follower.events(), producer.events());
+    // In the next block it is refused
+    let bc = producer.begin();
+    let (_, result) = bc.push_transaction(transaction(3), true, true);
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains(refused), "{error}");
 }
 
 /// A failed event's row holds the event (its key and its value) and can be
