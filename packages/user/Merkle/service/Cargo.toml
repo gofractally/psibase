@@ -8,6 +8,16 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-merkle"
+# A MERKLE EVENT IS PUBLIC BY DECLARATION, AND ITS PROOF IS FETCHED BY OTHER
+# CHAINS AND RELAYERS, WHICH CANNOT SIGN IN. So this account's host answers
+# visitors with no session, even on a node that otherwise sends them to
+# sign in. Everything the query service answers is such a query (a block's
+# merkle events, an event's proof, the events under a key): it serves no
+# page and nothing else. (The account, not the visitor, answers for these
+# requests.)
+postinstall = [
+    { sender = "merkle", service = "http-server", method = "setPublic", data = { isPublic = true } },
+]
 
 [dependencies]
 merkle-core = { path = "../core", version = "0.29.0" }

@@ -53,8 +53,7 @@ fn the_headers_root_is_the_root_of_the_blocks_events(chain: psibase::Chain) -> R
         assert_eq!(header.eventMerkleRoot, merkle_core::partition_root(count as u64, merkle_core::root(&hashes)), "a block with {count} merkle events");
         assert_eq!(count == 0, header.eventMerkleRoot == [0u8; 32]);
 
-        // What anyone sees of the block: the count, the root, and of each
-        // event its emitter and its leaf's hash. No key, no value.
+        // The block: the count, the root, and each leaf's emitter and hash.
         let told = query(&chain, &format!("block(number: {}) {{ number count root leaves {{ emitter hash }} }}", header.blockNum));
         let seen: Vec<serde_json::Value> =
             leaves.iter().map(|leaf| serde_json::json!({ "emitter": leaf.emitter.to_string(), "hash": hex(&leaf_hash(leaf)) })).collect();
@@ -136,5 +135,44 @@ fn the_tree_takes_leaves_from_the_merkle_service_only(chain: psibase::Chain) -> 
     assert!(error.to_string().contains("merkle.emit"), "{error}");
     chain.start_block();
     assert_eq!(head(&chain).eventMerkleRoot, [0u8; 32]);
+    Ok(())
+}
+
+/// PROOFS ARE GIVEN WITH NO SESSION, on a node that otherwise sends a
+/// signed-out visitor to sign in: a merkle event is public by declaration
+/// and its proof is fetched by other chains and relayers, which cannot
+/// sign in. Another service's query stays refused.
+#[psibase::test_case(packages("Merkle"))]
+fn a_proof_is_fetched_with_no_session_on_a_gated_node(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    chain.new_account(ALICE)?;
+    chain.start_block();
+    emit(&chain, ALICE, b"k", b"v");
+    chain.start_block();
+    let block = head(&chain).blockNum;
+
+    let reply = chain.http(&HttpRequest {
+        host: "x-http.psibase.io".into(),
+        method: "PUT".into(),
+        target: "/identity_gate".into(),
+        contentType: "application/json".into(),
+        body: br#"{"required":true}"#.to_vec().into(),
+        headers: Vec::new(),
+    })?;
+    assert_eq!(reply.status, 200);
+
+    // Another service's query: refused for nobody.
+    let other = chain.post(account!("accounts"), "/graphql", HttpBody::graphql("query { __typename }"))?;
+    assert_eq!(other.status, 401, "the gate is on");
+
+    // The merkle service's: answered, and the proof verifies.
+    let found = receipt(&query(&chain, &format!("proof(emitter: \"alice\", key: \"{}\")", hex(b"k"))), "proof");
+    assert_eq!(verify(&found).unwrap().block, block);
+    let listed = query(&chain, &format!("blockEvents(block: {block}) {{ event emitter key value hash }}"));
+    assert_eq!(
+        listed["data"]["blockEvents"],
+        serde_json::json!([{ "event": 0, "emitter": "alice", "key": hex(b"k"), "value": hex(b"v"), "hash": hex(&leaf_hash(&Leaf { emitter: ALICE, key: b"k".to_vec(), value: b"v".to_vec() })) }])
+    );
+    // It serves no page.
+    assert_eq!(chain.get(Wrapper::SERVICE, "/")?.status, 404);
     Ok(())
 }

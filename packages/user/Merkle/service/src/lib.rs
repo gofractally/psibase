@@ -120,10 +120,7 @@ pub mod service {
     /// The leaf is (the caller, `key`, `value`) and nothing else. It is
     /// under the event root of this block's header.
     ///
-    /// AS PUBLIC AS ITS KEY: whoever can name the emitter and the key is
-    /// given the value and the proof. An event meant for its parties only
-    /// takes a key only they can compute, and a value that cannot be
-    /// guessed and tried against the leaf's hash.
+    /// PUBLIC: anyone is given the value and the proof, with no session.
     ///
     /// Returns the leaf's place in its partition's tree for this block,
     /// from 0: what a path proves. PROVISIONAL (events.md PB-E-O34): it is

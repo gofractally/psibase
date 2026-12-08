@@ -2,8 +2,8 @@
 //! the design book's events page, "The index of proof inputs").
 //!
 //! A merkle event is public by declaration: its sender chose to emit it
-//! (privacy page). Anyone who knows an event's emitter and key is given
-//! its proof. Nothing here lists events by account.
+//! (privacy page). Its proof is given to anyone, with no session: its
+//! readers are other chains and relayers, which cannot sign in.
 
 use merkle::tables::{BlockTable, ByKeyTable, EventRow, EventTable, HashTable};
 use merkle_core::{leaf_hash, Leaf, Receipt};
@@ -27,11 +27,10 @@ pub struct BlockEvents {
     /// Hex: the `eventMerkleRoot` of the block's header.
     pub root: String,
     /// Of each event, in order: who emitted it and its leaf's hash.
-    /// Never its key or its value: an event is as public as its key.
     pub leaves: Vec<LeafSeen>,
 }
 
-/// What anyone may see of a merkle event without naming its key.
+/// A leaf of a block's tree: what a path is made from.
 #[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
 pub struct LeafSeen {
     pub emitter: AccountNumber,
@@ -73,6 +72,37 @@ pub fn block_events(number: u32) -> BlockEvents {
         root: merkle_core::hex(&root),
         leaves: leaves.into_iter().map(|(emitter, hash)| LeafSeen { emitter, hash: merkle_core::hex(&hash) }).collect(),
     }
+}
+
+/// One merkle event of a block, in full.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct EventSeen {
+    pub event: u32,
+    pub emitter: AccountNumber,
+    /// Hex.
+    pub key: String,
+    /// Hex.
+    pub value: String,
+    /// Hex: the leaf's hash.
+    pub hash: String,
+    /// When its proof expires: seconds since 1970.
+    pub expires: i64,
+}
+
+pub fn block_events_full(block: u32) -> Vec<EventSeen> {
+    let table = events();
+    let index = table.get_index_pk();
+    (0..count_in(block))
+        .filter_map(|event| index.get(&(block, event)))
+        .map(|row| EventSeen {
+            event: row.event,
+            emitter: row.emitter,
+            key: merkle_core::hex(&row.key),
+            value: merkle_core::hex(&row.value),
+            hash: merkle_core::hex(&leaf_hash(&as_leaf(&row))),
+            expires: row.expires,
+        })
+        .collect()
 }
 
 /// The events kept under (emitter, key), oldest first; the last 100.
@@ -142,6 +172,13 @@ mod service {
             block_events(number)
         }
 
+        /// A block's merkle events in full, in order: emitter, key and
+        /// value (hex) and leaf hash. For an explorer. A merkle event is
+        /// public: its sender chose to emit it.
+        async fn block_events(&self, block: u32) -> Vec<EventSeen> {
+            block_events_full(block)
+        }
+
         /// The proof of the latest event under (emitter, key): the text
         /// of a receipt. `key` is hex.
         async fn proof(&self, emitter: AccountNumber, key: String) -> async_graphql::Result<String> {
@@ -160,8 +197,12 @@ mod service {
         }
     }
 
+    /// ANSWERED WITH NO SESSION (the `merkle` account makes its host
+    /// public at install): a merkle event is public by declaration and its
+    /// proof is fetched by other chains and relayers, which cannot sign
+    /// in. So nothing but those queries is served here: no page, no file.
     #[action]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
-        None.or_else(|| serve_graphql(&request, Query)).or_else(|| serve_graphiql(&request))
+        serve_graphql(&request, Query)
     }
 }

@@ -320,18 +320,30 @@ impl Ledger for Chain {
         }
     }
     fn prove(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8]) {
-        // NO MERKLE EVENT IS EMITTED YET (gofractally/psibase#2447). A
-        // merkle event is as public as its key: whoever can name the key
-        // is given the value and the proof by the merkle service. A
-        // transfer is for its parties, so its key must be one only they
-        // can compute and its value must not be guessable from the
-        // transfer's facts. Nothing a transfer carries today gives that
-        // (it needs an unguessable value the sender's wallet makes and the
-        // receiver is handed in the transfer's own event). Until it does,
-        // a transfer that asks to be proven is recorded as every transfer
-        // is and is under no event root: a leaking receipt is worse than
-        // none. The flags and standing orders are kept as they are.
-        let _ = (token, from, to, amount, memo, data);
+        // A merkle event: consensus, in the block's event tree, provable
+        // to another chain. It goes to the merkle service
+        // (gofractally/psibase#2447). A MERKLE EVENT IS PUBLIC: whoever
+        // names this service and the key is given the value and its proof
+        // without signing in (its readers are other chains and relayers).
+        // THE KEY is what both sides and a relayer can compute again
+        // (`crate::proof_key`); THE VALUE is the packed `proven` record,
+        // memo and data included.
+        let n = AccountNumber::new;
+        let event = crate::service::psio_merkle_events::args::proven {
+            token_id: token,
+            a: n(from.trustee),
+            b: n(from.beneficiary),
+            c: n(to.trustee),
+            d: n(to.beneficiary),
+            from_kind: from.kind,
+            to_kind: to.kind,
+            from_tag: crate::tag_text(from.tag),
+            to_tag: crate::tag_text(to.tag),
+            amount,
+            memo: memo.to_string(),
+            data: data.to_vec(),
+        };
+        psibase::services::merkle::Wrapper::call().emit(0, crate::proof_key(token, from.beneficiary, to.beneficiary), psio::to_pssz(&event), crate::PROOF_DAYS);
     }
 }
 

@@ -1500,12 +1500,12 @@ fn one_accounts_activity_is_read_by_its_address(chain: psibase::Chain) -> Result
 }
 
 
-/// The actions of a transaction that are calls to the `events` service's
-/// `event`: its merkle events. (A history event and a UI event go to the
+/// The actions of a transaction that are calls to the `merkle` service's
+/// `emit`: its merkle events. (A history event and a UI event go to the
 /// node directly and are no action.)
 fn merkle_events(trace: &TransactionTrace) -> usize {
     fn count(action: &ActionTrace) -> usize {
-        let here = (action.action.service == account!("events") && action.action.method == MethodNumber::from("event")) as usize;
+        let here = (action.action.service == account!("merkle") && action.action.method == MethodNumber::from("emit")) as usize;
         here + action
             .inner_traces
             .iter()

@@ -65,14 +65,15 @@ with merkle.emit"). `events.merkleLeaf(leaf) -> u32` is for `merkle` only.
 - Appends the leaf's hash to the block's tree; keeps the event under
   (emitter, key, block number, place) with its expiry: this block's time
   plus `days`.
-- An event is as public as its key: whoever can name the emitter and the key
-  is given the value and the proof.
+- A merkle event is public: anyone is given its value and its proof, with
+  no session.
 
-## `r-merkle` (queries; anyone, no account)
+## `r-merkle` (queries; anyone, with no session, on a gated node too)
 
 | | |
 |---|---|
-| `block(number) { number count root leaves { emitter hash } }` | a block's merkle events: how many, their root, and of each its emitter and leaf hash. Never a key or a value |
+| `block(number) { number count root leaves { emitter hash } }` | a block's merkle events: how many, their root, each leaf's emitter and hash |
+| `blockEvents(block) { event emitter key value hash expires }` | a block's merkle events in full, in order (key, value, hash in hex): for an explorer |
 | `proof(emitter, key)` | the receipt (JSON text) of the latest event under the key; `key` is hex |
 | `proofAt(emitter, key, block, event)` | the same for one exact event |
 | `events(emitter, key) { block event }` | what is kept under a key, oldest first (the last 100) |

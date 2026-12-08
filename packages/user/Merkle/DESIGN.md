@@ -37,7 +37,7 @@ Checked against phase 1's rules:
 | The root in the block's header | Yes, in the same block: computed inside the transaction (difference 1) |
 | Expiry at the block's time plus the days stated (PB-E16, settled) | Recorded with each event. **Nothing is dropped** (see the development state) |
 | The rule for dropping (the owner's): before inserting a new event the index drops up to two expired ones, earliest first; no sweep, no timer | Written as the index's own code (`merkle_core::index`), over a store that is the index's own, and tested there. It does not run on a chain yet |
-| Who is given a proof: anyone who can name (emitter, key); no list by account (privacy.md; PB-E-O31, O32 proposed) | Yes. A block's view (`block(number)`) gives each event's emitter and leaf hash, never a key or a value |
+| Who is given a proof: anyone, with no session (privacy.md: public by declaration; the owner's decision) | Yes. `blockEvents(block)` lists a block's merkle events in full, for an explorer |
 | A receipt and its check | `merkle_core::verify`: leaf, path, header's event root, block id. Pure; the same code in the query and the tests, and usable by a page's plugin |
 
 ## Differences from the pages, each with its reason
@@ -87,18 +87,27 @@ Checked against phase 1's rules:
   a number, 8 bytes** (PB-E-O33, proposed) and one day. Consequence: every
   such event of that service is listed with its value and proof to anyone
   who asks. It suits only events meant for everyone.
-- **Tokens emits no merkle event on this branch.** An event is as public as
-  its key, and a transfer is for its parties. A key only they can compute
-  needs an unguessable value made by the sender's wallet and handed to the
-  receiver in the transfer's own event; the value must carry enough of it
-  that the transfer cannot be guessed and tried against the leaf's hash.
-  Nothing a transfer carries today gives that: `data` could by convention,
-  but it is an action argument (in the block and the trace for whoever may
-  read the transaction), a transfer proven by a standing order has no
-  wallet-made secret at all, and a transaction id is not unguessable to
-  someone who knows the transfer. So `prove` does nothing for now, with a
-  note in the code; the `PROVE` flag and standing orders are unchanged. The
-  wallet's receipt follows that decision and is not built.
+- **Tokens' `proven`** goes through `merkle.emit`. Key: the token and the
+  two beneficiaries (`tokens::proof_key`: token u32, the beneficiary the
+  funds left, the beneficiary they are at; 20 bytes, little-endian), which
+  both people and a relayer can compute. Value: the packed `proven` record
+  (token, both addresses, amount, memo, data), in clear. Kept 30 days. The
+  key does not tell one account's addresses apart: transfers between two
+  accounts in one token are separate events under one key, each found by
+  its block and place (`events`, `proofAt`).
+
+## Who is given a proof (the owner's decision for now)
+
+Merkle events are **public**. No audience, no parties, no unguessable keys.
+A proof is fetched **without signing in**, because its reader is another
+chain or a relayer, which cannot do a browser sign-in. So the `merkle`
+account makes its host public at install (`http-server.setPublic`), and the
+query service serves nothing but those queries: no page, no file. Asking for
+a receipt therefore makes that transfer's facts public and provable to
+anyone; the wallet must say so where a person asks for one and where an
+address has a standing order. Named by the owner as a possible later
+addition, not planned: an `Audience` on a merkle event, as UI events have,
+with queries that then require a login.
 
 ## Development state
 
@@ -127,6 +136,5 @@ Checked against phase 1's rules:
 2. `merkle` registered as the holder of the tree (changes the pinned
    service-count list).
 3. The count in the root (PB-E-O30).
-4. The key and value of Tokens' `proven` (PB-E-O31, O32), and with it the
-   wallet's receipt.
+4. Tokens' key: whether it should tell an account's addresses apart.
 5. The SDK emitter's default key (PB-E-O33); the returned number (PB-E-O34).
