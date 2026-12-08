@@ -24,10 +24,9 @@ pub struct Lock {
     pub amount: u64,
     /// An account's number (`AccountNumber` on the wire).
     pub receiver: u64,
-    /// WHO SENT IT, on the chain it came from: where the amount goes back
-    /// to if the receiver is not an account (bridge.md BR-O8). Set on
-    /// every message a person sends; absent on an answer, which is
-    /// therefore never answered in turn.
+    /// WHO SENT IT, on the chain it came from: who is given the amount
+    /// back if the message is not received in time and voided. Set on
+    /// every message.
     pub sender: Option<u64>,
 }
 
@@ -69,4 +68,21 @@ pub fn unpack(bytes: &[u8]) -> Option<BridgePayload> {
         return None;
     }
     psio::from_pssz::<BridgePayload>(bytes).ok()
+}
+
+/// A NOTICE's payload, as relay declares it (`relay_core::Voided`): the
+/// number of the voided message among those from its chain to the chain
+/// that voided it, and that message's payload, unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct Voided {
+    pub seq: u64,
+    pub payload: Vec<u8>,
+}
+
+pub fn unpack_voided(bytes: &[u8]) -> Option<Voided> {
+    psio::from_pssz::<Voided>(bytes).ok()
+}
+
+pub fn pack_voided(voided: &Voided) -> Vec<u8> {
+    psio::to_pssz(voided)
 }
