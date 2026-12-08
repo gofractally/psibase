@@ -1,0 +1,29 @@
+{
+  "parameters": "as vectors.json; every tree here has three levels (a root over nodes over nodes over chunks)",
+  "kubo": "0.43.2",
+  "importer": "17.1.1",
+  "fills": {
+    "zeros": "every byte 0",
+    "pattern": "byte i = (i * 2654435761 mod 2^32) >> 24"
+  },
+  "vectors": [
+    {
+      "fill": "zeros",
+      "size": 31747735552,
+      "chunks": 30277,
+      "cid": "bafybeiccz663prmzey7cnrrtlkw4lb3bg4odescj3vczpatmwcjmiuntve"
+    },
+    {
+      "fill": "pattern",
+      "size": 31747735552,
+      "chunks": 30277,
+      "cid": "bafybeih3rko3ktcmshrxjwwb5goozwcbqbauvnr2gsayazzsn2h2cycwu4"
+    },
+    {
+      "fill": "pattern",
+      "size": 31931236357,
+      "chunks": 30453,
+      "cid": "bafybeifjdulnssabcj3uir45zvqr6gq7mmicwdsndbxqtg3tifl6fbpufi"
+    }
+  ]
+}

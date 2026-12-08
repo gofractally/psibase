@@ -139,6 +139,9 @@ pub enum WsCommand {
     Event { data: Vec<u8> },
     /// The message in hand was taken: read the next one.
     ReadNext,
+    /// Records wait for a reader of the log ([`LogStream`]): the
+    /// connection takes them.
+    Pump,
     Close,
     /// The event hub closes the socket, with a close code and a reason the
     /// client is told. `drop_pending`: what waits to be written is dropped
@@ -448,7 +451,7 @@ pub(crate) fn health_link(node: &Node, max_bytes: usize, max_ms: u64) -> (Arc<He
             max_bytes,
             max_ms,
         }),
-        WsLink { key, commands: rx },
+        WsLink { key, commands: rx, log: None },
     )
 }
 
@@ -479,6 +482,54 @@ pub struct WsLink {
     /// [`on_message`], [`on_closed`]).
     pub key: u64,
     pub commands: CommandReceiver,
+    /// The socket is a reader of the node's log, with this id
+    /// ([`LogStream`]): the connection serves it itself.
+    pub log: Option<(Arc<LogStream>, u64)>,
+}
+
+/// The node's log as a reader's socket sees it (`/native/admin/log`; C++
+/// `LogQueue`, x-admin's log page). The node's binary owns the log and
+/// gives these; every one may be called on any thread.
+///
+/// The reader is sent nothing until it has sent a configuration, a text
+/// message `{"filter": <text>, "format": <text>}`; each record is then one
+/// text message. A configuration that does not parse closes the socket
+/// with code 1008 and the reason as text.
+pub struct LogStream {
+    /// A reader has connected. The second argument is called, on a thread
+    /// that logs, when a record is put on the reader's empty queue.
+    pub open: Box<dyn Fn(u64, Box<dyn Fn() + Send + Sync>) + Send + Sync>,
+    /// A message from the reader. `Err`: the reason to close with.
+    pub configure: Box<dyn Fn(u64, &str) -> std::result::Result<(), String> + Send + Sync>,
+    /// Gives the reader's records to the function, oldest first, while it
+    /// answers `true` (taken).
+    pub deliver: Box<dyn Fn(u64, &mut dyn FnMut(&[u8]) -> bool) + Send + Sync>,
+    /// The reader is gone.
+    pub close: Box<dyn Fn(u64) + Send + Sync>,
+}
+
+/// The link of a reader of the log. Like the health stream's, its key
+/// names no socket of the node's socket set: the connection does all of
+/// it (`server.rs`), on its own thread, and takes records only when it has
+/// room for them, so nobody waits for a reader.
+pub(crate) fn log_link(node: &Node, log: &Arc<LogStream>) -> WsLink {
+    // (An id of the process: the log's readers are not one node thread's.)
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let key = node.next_websocket.get();
+    node.next_websocket.set(key + 1);
+    let (tx, rx) = commands();
+    (log.open)(
+        id,
+        Box::new(move || {
+            tx.send(WsCommand::Pump);
+        }),
+    );
+    WsLink {
+        key,
+        commands: rx,
+        log: Some((log.clone(), id)),
+    }
 }
 
 /// C++ `WebSocket::P2PState`.
@@ -547,7 +598,7 @@ impl WebSocket {
             ui_sink: RefCell::new(None),
         });
         node.websockets.borrow_mut().insert(key, socket.clone());
-        (socket, WsLink { key, commands: rx })
+        (socket, WsLink { key, commands: rx, log: None })
     }
 
     /// C++ `WebSocket::handleP2P`: whether the message in hand is the peer

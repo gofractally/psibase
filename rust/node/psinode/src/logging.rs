@@ -332,16 +332,32 @@ pub fn forget_peer(peer: i32) {
 // ---------------------------------------------------------------------------
 // The admin log stream (`/native/admin/log`): the source side.
 //
-// ATTACH HERE. The WebSocket side is not written (the socket set was being
-// moved off the block thread when this was; LOGGING.md, "The admin log
-// stream"). It needs these four calls and nothing else of the log:
+// The WebSocket side is `psinode-http` (`websocket::LogStream`, served by
+// the connection in `server.rs`), which is given [`http_log_stream`]:
 //
 //   upgrade accepted         stream_open(socket_id, wake)
 //   a text message arrives   stream_configure(socket_id, text)
 //                              Err(e): close the socket, code 1008, reason e.0
-//   woken, or writable again stream_deliver(&mut |socket_id, frame| ...)
+//   woken, or writable again stream_deliver_to(socket_id, &mut |frame| ...)
 //                              one text message per frame
 //   the socket closes        stream_close(socket_id)
+
+/// The four calls as the HTTP server takes them.
+pub fn http_log_stream() -> std::sync::Arc<psinode_http::websocket::LogStream> {
+    std::sync::Arc::new(psinode_http::websocket::LogStream {
+        open: Box::new(stream_open),
+        configure: Box::new(|id, text| stream_configure(id, text).map_err(|e| e.0)),
+        deliver: Box::new(|id, send| {
+            stream_deliver_to(id, &mut |frame| if send(frame) { Sent::Yes } else { Sent::Later });
+        }),
+        close: Box::new(stream_close),
+    })
+}
+
+/// One reader's records: [`stream_deliver`] for the socket `socket_id`.
+pub fn stream_deliver_to(socket_id: u64, send: &mut dyn FnMut(&[u8]) -> Sent) -> usize {
+    Logger::global().stream_deliver(socket_id, send)
+}
 
 /// A reader has connected; it is sent nothing until its first
 /// configuration. `wake` is called on a thread that logs, when a record is

@@ -137,6 +137,8 @@ pub struct HttpConfig {
     pub push_boot: Option<PushBoot>,
     pub get_perf: Option<NativeGet>,
     pub get_metrics: Option<NativeGet>,
+    /// The node's log for `/native/admin/log` (`websocket::LogStream`).
+    pub log_stream: Option<std::sync::Arc<crate::websocket::LogStream>>,
     pub get_keys: Option<NativeGet>,
     pub new_key: Option<NativePost>,
     pub unlock_keyring: Option<NativeCommand>,
@@ -195,6 +197,7 @@ impl HttpConfig {
             push_boot: None,
             get_perf: None,
             get_metrics: None,
+            log_stream: None,
             get_keys: None,
             new_key: None,
             unlock_keyring: None,
@@ -964,7 +967,16 @@ impl HttpSocket {
             crate::websocket::MAX_HEALTH_PENDING_BYTES,
             health.stream_idle_ms(),
         );
-        // What Beast's accept writes (as `accept_web_socket`).
+        let response = self.accept_response();
+        // Frames wait in the connection's queue until it has written the
+        // handshake reply.
+        health.service.subscribe(sink);
+        self.send_outcome(Outcome::Upgrade { response, link });
+    }
+
+    /// What Beast's accept writes (as `accept_web_socket`), for a
+    /// WebSocket of the node's own.
+    fn accept_response(&self) -> Response {
         let mut response = Response::new(101, self.req.version);
         response.headers.set("Upgrade", "websocket");
         response.headers.set("Connection", "upgrade");
@@ -974,10 +986,7 @@ impl HttpSocket {
             tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.trim_ascii()),
         );
         response.headers.set("Server", SERVER);
-        // Frames wait in the connection's queue until it has written the
-        // handshake reply.
-        health.service.subscribe(sink);
-        self.send_outcome(Outcome::Upgrade { response, link });
+        response
     }
 
     /// `GET /native/admin/health/range?from=&to=&points=`. The request is
@@ -1202,8 +1211,13 @@ impl HttpSocket {
                     return Ok(());
                 }
                 // The log stream is the node binary's (it owns the log).
-                // Until it is wired, the endpoint is not here.
-                send(builder.not_found(&req.target));
+                match &config.log_stream {
+                    Some(log) => {
+                        let link = crate::websocket::log_link(node, log);
+                        self.send_outcome(Outcome::Upgrade { response: self.accept_response(), link });
+                    }
+                    None => send(builder.not_found(&req.target)),
+                }
             }
             b"/native/admin/keys" => {
                 if req.method == "GET" {

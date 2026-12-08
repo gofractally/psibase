@@ -650,6 +650,62 @@ mod tests {
         }
     }
 
+    /// `vectors/deep.json`: files whose tree has three levels, which the
+    /// same two implementations computed (`vectors/generate-deep.mjs`).
+    /// About 30 GB each, and none of it is kept: a chunk of zeros is every
+    /// chunk of such a file, and the pattern repeats every 4096 chunks.
+    #[test]
+    fn a_tree_of_three_levels_has_the_id_the_ipfs_tools_compute() {
+        three_levels("zeros");
+    }
+
+    /// The same for the inputs that are not zeros: 4096 different chunks
+    /// to hash, three minutes unoptimized (`cargo test --release -- --ignored`: seconds).
+    #[test]
+    #[ignore = "hashes 4 GiB: minutes in an unoptimized build"]
+    fn a_tree_of_three_levels_of_the_pattern_has_the_id_the_ipfs_tools_compute() {
+        three_levels("pattern");
+    }
+
+    fn three_levels(fill: &str) {
+        let deep: serde_json::Value = serde_json::from_str(include_str!("../../vectors/deep.json")).unwrap();
+        let cases = deep["vectors"].as_array().unwrap();
+        assert!(cases.len() >= 3);
+        let cases: Vec<_> = cases.iter().filter(|case| case["fill"] == fill).collect();
+        assert!(!cases.is_empty());
+        let mut of_pattern: Vec<Digest> = Vec::new();
+        for case in cases {
+            let size = case["size"].as_u64().unwrap();
+            let count = size.div_ceil(CHUNK as u64);
+            assert_eq!(count, case["chunks"].as_u64().unwrap());
+            assert!(count > (MAX_LINKS * MAX_LINKS) as u64, "three levels");
+            let zeros = case["fill"] == "zeros";
+            if !zeros && of_pattern.is_empty() {
+                // (chunk k starts at byte k * 2^20: only k mod 4096 is in the pattern)
+                of_pattern = (0..4096u32)
+                    .map(|k| sha256(&(0..CHUNK as u32).map(|i| ((k << 20 | i).wrapping_mul(0x9e37_79b1) >> 24) as u8).collect::<Vec<u8>>()))
+                    .collect();
+            }
+            let of_zeros = sha256(&vec![0u8; CHUNK]);
+            let tail = (size - (count - 1) * CHUNK as u64) as usize;
+            let chunks: Vec<(Digest, u32)> = (0..count)
+                .map(|k| {
+                    if k + 1 == count && tail != CHUNK {
+                        let at = (k as u32 % 4096) << 20;
+                        let bytes: Vec<u8> = (0..tail as u32).map(|i| if zeros { 0 } else { ((at | i).wrapping_mul(0x9e37_79b1) >> 24) as u8 }).collect();
+                        (sha256(&bytes), tail as u32)
+                    } else {
+                        (if zeros { of_zeros } else { of_pattern[k as usize % 4096] }, CHUNK as u32)
+                    }
+                })
+                .collect();
+            let (root, nodes) = build_tree(&chunks);
+            assert_eq!(root.to_string(), case["cid"].as_str().unwrap(), "{} bytes of {}", size, case["fill"]);
+            assert_eq!(nodes.last().unwrap().depth, 3);
+            assert_eq!(nodes.last().unwrap().size, size);
+        }
+    }
+
     #[test]
     fn a_content_id_is_read_back_and_nothing_else_is() {
         for (_, text) in VECTORS {
