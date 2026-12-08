@@ -171,10 +171,10 @@ endorsed.
 
 | Action | Who | |
 |---|---|---|
-| `register(chainId, name, consensus, changes) -> ChannelId` | Anyone | Adds a channel. The transaction carries a `DescentClaim` for that chain id, `consensus` (the consensusState now in force there) and `changes` (its count of producer changes since its first block). `relay` keeps no address of the other chain: where its nodes are is each user's own to know |
+| `register(chainId, name, claim: DescentClaim) -> ChannelId` | Anyone | Adds a channel. `claim`: that the chain `chainId` has the consensus `claim.consensus` in force after `claim.changes` changes of producers since its first block. The transaction carries the claim's digest. `relay` keeps no address of the other chain: where its nodes are is each user's own to know |
 | `endorse(channel)` | This chain's producers (`producers+3`) | Marks the channel services use by default for its chain id. Once per chain id |
-| `checkpoint(channel)` | Anyone | The transaction carries a `CheckpointClaim` for the channel's chain. Saves its range root, and takes its `toConsensus` and count of changes as held. One already held is skipped |
-| `deliver(channel, checkpoint, messages) -> Vec<u8>` | Anyone | The transaction carries an `EventsClaim` for the channel's chain and the checkpoint. `messages`: each `{ key, message }`, the event's key and bytes on the sending chain. Marks each message delivered and puts it in the inbox of the service it is for. Calls no service. One already delivered is skipped. Any number at any time: there is no order and no window. Returns, for each message in the order given, what became of it: 0 delivered now, 1 already delivered, 2 left out because the inbox of its service on the channel is full (`relay::outcome`). A carrier is not done with a message that was left out |
+| `checkpoint(channel, claim: CheckpointClaim)` | Anyone | `claim`: the checkpoint of the channel's chain, its range root, and the consensus it starts from and ends at. The transaction carries the claim's digest. Saves the range root, and takes `toConsensus` and the count of changes as held. One already held is skipped |
+| `deliver(channel, claim: EventsClaim, messages) -> Vec<u8>` | Anyone | `claim`: the leaves of one block under the range root held for the checkpoint `claim.checkpoint`. The transaction carries the claim's digest. `messages`: each `{ key, message }`, the event's key and bytes on the sending chain. Marks each message delivered and puts it in the inbox of the service it is for. Calls no service. One already delivered is skipped. Any number at any time: there is no order and no window. Returns, for each message in the order given, what became of it: 0 delivered now, 1 already delivered, 2 left out because the inbox of its service on the channel is full (`relay::outcome`). A carrier is not done with a message that was left out |
 | `setInboxLimit(n)` | A service, for itself | The most messages that wait for it on one channel. Zero: nothing is delivered for it |
 
 ### What relay keeps of deliveries
@@ -194,17 +194,24 @@ endorsed.
 
 ## Proofs
 
-Every proof travels as a claim of the transaction with its claim proof
-beside it, exactly where a signature travels: never as an action's
-argument. `relay` reads the transaction's claims (through `transact`'s
-`getTransaction`) and nothing of a proof. The node gives each claim and its
-proof to the verify service `verify-rly` before the transaction runs.
-`verify-rly` reads no state.
+A CLAIM IS 32 BYTES, AND WHAT IT CLAIMS IS AN ACTION'S ARGUMENT. A
+transaction that stands on a proof carries three things for it:
+
+| Where | What | Who reads it |
+|---|---|---|
+| The transaction's claims | `Claim { service: verify-rly, rawData: sha256(pssz(variant<CheckpointClaim, EventsClaim, DescentClaim>)) }`: 32 bytes | The node, which gives it to `verify-rly` with its proof before any action runs; and `relay`, through `transact`'s `getTransaction` |
+| An argument of the relay action | The claim itself: `checkpoint(channel, claim)`, `deliver(channel, claim, messages)`, `register(chainId, name, claim)` | `relay`: it computes the digest of its argument and requires the transaction to carry exactly that claim: the service `verify-rly` and those 32 bytes. It reads nothing else of the claims |
+| Beside the transaction, where a signature goes | The claim proof: `pssz(ClaimProof { claim: the variant, proof: variant<CheckpointProof, EventsProof, DescentProof> })` | `verify-rly`: it requires that the claim in the proof hashes to the transaction's claim, then checks the proof against it. It reads no state |
+
+So everything a transaction asserts is in an action's arguments, where a
+person can be shown it, and stays there after the proof is pruned.
 
 | | |
 |---|---|
-| A claim | `Claim { service: verify-rly, rawData: pssz(variant<CheckpointClaim, EventsClaim, DescentClaim>) }` |
-| Its claim proof | `pssz(variant<CheckpointProof, EventsProof, DescentProof>)`, of the claim's kind |
+| What is hashed | The pssz of the VARIANT, which begins with the index of its kind (0 checkpoint, 1 events, 2 descent): never the bare claim. A claim of one kind never has another kind's bytes, so no other byte is put before it |
+| The same 32 bytes under another verify service | Prove nothing: `relay` looks for its claim under `verify-rly` only |
+| What `merkle+1` gives a carrier | As before: the claim's bytes (`pssz` of the variant) and the proof's bytes. The carrier hashes the first, and packs the two together as the claim proof (`relay_core::ClaimProof::pack`) |
+| What it adds to a transaction | The claim was once in the claims; now its digest is, and the claim is in the action and in the proof. Measured (`the_cost_of_a_delivery` prints it). A checkpoint claim, 138 bytes: 307 bytes with its proof (169 more), 169 once the proof is pruned (31 more). An events claim of one message, 105 bytes: 237 with its proof (132 more), 132 once pruned (27 more) |
 | The types | `relay_core` (`core/src/lib.rs`, `core/src/change.rs`): relay.md's, member for member |
 | A header or a consensus inside a proof | Declared as bytes: the same bytes on the wire as the node's type in that place, read as carried and never encoded again |
 | A message's key | The pssz bytes of (`toChain`, `seq`): 41 bytes: the byte 40, the chain id, the number little-endian |
@@ -305,6 +312,7 @@ app's plugin asks through the broker.
 ```rust
 fn carried(from_chain: String, to_chain: String, seq: u64) -> Carried;  // { state, ready_at_block, from_service, payload }
 fn carry(from_chain: String, seq: u64);
+fn waiting(channel: String, first: u64) -> Waiting;   // the calling app's own inbox on the channel
 fn provider(chain: String) -> String;            // the root host entered for the chain; empty: none
 fn set_provider(chain: String, root: String);    // empty root: removes it
 ```
@@ -336,19 +344,25 @@ chain's `merkle+1` to say, and a plugin asks only its own service.
 
 | | |
 |---|---|
-| What it submits | ONE transaction of relay's own actions, shown to the user: `checkpoint` (if this chain lacks the checkpoint) and `deliver` with the one message, each claim and proof as evidence for `verify-rly`. Never an action of the service the message is for: the message then waits in the inbox, and taking it is the caller's to arrange |
+| What it submits | ONE transaction of relay's own actions, shown to the user: `checkpoint` (if this chain lacks the checkpoint) and `deliver` with the one message, each with its claim as an argument; the evidence is each claim's 32-byte digest for `verify-rly`, with the claim and its proof beside it. Never an action of the service the message is for: the message then waits in the inbox, and taking it is the caller's to arrange |
 | A chain with no channel here | The same transaction begins with `register`, with the proof that the chain's producers descend from its chain id. The user is asked first, in the client's own question: "Receiving this message also adds chain <id> to this chain's list of chains it can hear from. It trusts nobody by that." A no is `declined`, and nothing is sent |
 | Already delivered | Answers; nothing is asked of anybody and nothing is sent |
 | `no-provider: …` | No provider of that chain is entered |
 | `not-ready: …` | Not sent, or its checkpoint block is not final yet (the words say which block) |
 | `inbox-full: the receiver's inbox is full: N waiting of limit L …` | Asked before the transaction, so nothing is paid for. If the inbox fills between the look and the transaction, the transaction is applied, `deliver` leaves the message out, and the same failure is answered. The host tells a plugin that a transaction was applied, not what an action returned: the plugin asks this chain whether the message is marked |
 
-NOT YET POSSIBLE ON A REAL HOST, two things outside this package:
+NOT YET POSSIBLE IN A BROWSER, from another app's page: the browser host
+signs a transaction that carries evidence only when every action is of
+the page's own app (`packages/user/Supervisor/ui/src/host/consent.ts`),
+and a carry from the bridge's page is relay's actions. That rule is the
+host's to settle. In the terminal client a carry asked of relay itself
+(`clpsi call relay carry …`) is relay's own.
 
-| | |
-|---|---|
-| The `outside` call | The plugin library's (`host::outside`, merged from `claude/app-outside-hosts`); played in the plugin's tests. No page has carried through it yet |
-| A claim's size | The plugin library refuses evidence whose claim is over 64 bytes (`host::MAX_CLAIM`). Relay's claims are larger: a checkpoint claim about 140 bytes, an events claim 68 and 32 for each message, a descent claim 69 and 40 for each verify service. `submit_with` refuses them until that bound is raised |
+`waiting(channel, first) -> Waiting { waiting, limit, full, messages: [{ seq, from_service, payload }] }`:
+THE CALLING APP'S OWN INBOX on a channel. The service asked of `relay+1`
+is the app whose plugin calls, by the broker's word; the call has no
+argument that names a service, so a plugin learns of its own app's inbox
+here and of no other. At most 50 messages a call, lowest first.
 
 ## Queries
 
@@ -457,7 +471,6 @@ bytes, for the chain's real headers.
 
 | | relay.md | Here | Why |
 |---|---|---|---|
-| Registration | `register(chainId, name, consensus, changes)` | The same; the chain of changes is the claim proof `DescentClaim` / `DescentProof` | `relay` reads claims only |
 | `endorse`, `endorsed` | Deleted on the page, with lanes and a channel's line proposed (RL-O38) | Still here, unchanged | Waits for the owner's decision. Nothing in the inbox, `take` or the delivery record depends on endorsement |
 | `lines(chain)` | A query | Not built | The same |
 | `channel`, `chainId` | Queries | Also actions | A service cannot read `relay`'s tables |

@@ -106,6 +106,24 @@ pub async fn has_checkpoint(chain: &str, channel: &str, number: u32) -> Result<b
     data(format!(r#"query {{ hasCheckpoint(chain: "{chain}", number: {number}, channel: "{channel}") }}"#)).await?["hasCheckpoint"].as_bool().ok_or_else(|| left_out("whether the checkpoint is held"))
 }
 
+/// A service's inbox on the channel, from message number `first`.
+pub async fn inbox_of(channel: &str, service: &str, first: u64) -> Result<crate::api::Waiting> {
+    let data = data(format!(r#"query {{ inbox(channel: "{channel}", service: "{service}", first: "{first}") {{ waiting limit full messages {{ seq fromService payload }} }} }}"#)).await?;
+    let inbox = &data["inbox"];
+    let mut messages = Vec::new();
+    for row in inbox["messages"].as_array().ok_or_else(|| left_out("the waiting messages"))? {
+        messages.push(crate::api::WaitingMessage {
+            seq: row["seq"].as_str().and_then(|n| n.parse().ok()).ok_or_else(|| left_out("a message's number"))?,
+            from_service: row["fromService"].as_str().ok_or_else(|| left_out("who sent a message"))?.to_string(),
+            payload: row["payload"].as_str().and_then(relay_core::unhex).ok_or_else(|| left_out("a message's bytes"))?,
+        });
+    }
+    match (inbox["waiting"].as_u64(), inbox["limit"].as_u64(), inbox["full"].as_bool()) {
+        (Some(waiting), Some(limit), Some(full)) => Ok(crate::api::Waiting { waiting: waiting as u32, limit: limit as u32, full, messages }),
+        _ => Err(left_out("how full the inbox is")),
+    }
+}
+
 /// How many messages wait in a service's inbox on the channel, and the
 /// most that may.
 pub async fn inbox(channel: &str, service: &str) -> Result<(u64, u64)> {

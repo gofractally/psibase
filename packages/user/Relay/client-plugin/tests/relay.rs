@@ -12,8 +12,8 @@ use psibase_client_plugin::host::{Action, Applied, Evidence, OutsideResponse};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use relay_client_plugin::__dispatcher as plugin;
-use relay_client_plugin::api::{state, Carried};
-use relay_core::{channel_id, hex, message_key, CheckpointClaim, DescentClaim, EventsClaim, Message, RelayClaim};
+use relay_client_plugin::api::{state, Carried, Waiting, WaitingMessage};
+use relay_core::{channel_id, hex, message_key, CheckpointClaim, CheckpointProof, ClaimProof, DescentClaim, DescentProof, EventsClaim, EventsProof, Message, RelayClaim, RelayProof};
 use std::collections::BTreeMap;
 
 fn id(byte: u8) -> [u8; 32] {
@@ -82,6 +82,8 @@ struct Host {
     allowed: Vec<(String, String, String)>,
     other: Other,
     tables: Store,
+    /// Every query the plugin made of its own service.
+    queries: Vec<String>,
     /// Every outside request made: (host, method, path decoded).
     asked: Vec<(String, String, String)>,
     /// Every transaction submitted.
@@ -142,6 +144,7 @@ impl Host {
             allowed: Vec::new(),
             other: Other { id: there(), messages: BTreeMap::new(), irreversible: 100, changes: 3, arrived: BTreeMap::new(), claims_about: id(0xbb) },
             tables: Store::default(),
+            queries: Vec::new(),
             asked: Vec::new(),
             submitted: Vec::new(),
             fills_meanwhile: None,
@@ -175,6 +178,7 @@ impl Host {
 
     /// `relay+1` of this chain, played: the fields the plugin asks.
     fn answer_query(&mut self, query: &str) -> String {
+        self.queries.push(query.to_string());
         let mut fields = Vec::new();
         if query.contains("chainId") {
             fields.push(format!(r#""chainId":"{}""#, here()));
@@ -201,7 +205,16 @@ impl Host {
         }
         if query.contains("inbox(channel: \"") {
             let (channel, service) = (quoted(query, "inbox(channel: \""), quoted(query, "service: \""));
-            fields.push(format!(r#""inbox":{{"waiting":{},"limit":{}}}"#, self.waiting(&channel, &service), self.limit(&channel, &service)));
+            let (waiting, limit) = (self.waiting(&channel, &service), self.limit(&channel, &service));
+            let first = if query.contains("first: \"") { quoted(query, "first: \"").parse::<u64>().unwrap() } else { 0 };
+            let messages: Vec<String> = self
+                .held
+                .iter()
+                .filter(|((of, seq), held)| *of == channel && held.to == service && !held.taken && *seq >= first)
+                .take(50)
+                .map(|((_, seq), held)| format!(r#"{{"seq":"{seq}","fromService":"{}","payload":"{}"}}"#, held.from, hex(&held.payload)))
+                .collect();
+            fields.push(format!(r#""inbox":{{"waiting":{waiting},"limit":{limit},"full":{},"messages":[{}]}}"#, waiting >= limit, messages.join(",")));
         }
         if query.contains("sent(toChain: \"") {
             let to = quoted(query, "sent(toChain: \"");
@@ -251,7 +264,7 @@ impl Host {
                             r#""proofs":{{"found":[{{"key":"{key}","value":"{}"}}],"proven":[{{"checkpoint":{checkpoint},"keys":["{key}"],"claim":"{}","proof":"{}"}}],"waiting":[]}}"#,
                             hex(&psio::to_pssz(message)),
                             hex(&psio::to_pssz(&claim)),
-                            hex(b"an events proof")
+                            hex(&psio::to_pssz(&RelayProof::Events(EventsProof::default())))
                         )
                     }
                 });
@@ -260,11 +273,11 @@ impl Host {
                 let asked = number(query, "checkpoint(number: ") as u32;
                 let known = number(query, "changesKnown: ") as u32;
                 let claim = RelayClaim::Checkpoint(CheckpointClaim { chain: other.claims_about, fromConsensus: consensus(), toConsensus: consensus(), changes: other.changes - known, checkpoint: asked, rangeRoot: id(0x33) });
-                fields.push(format!(r#""checkpoint":{{"claim":"{}","proof":"{}"}}"#, hex(&psio::to_pssz(&claim)), hex(b"a checkpoint proof")));
+                fields.push(format!(r#""checkpoint":{{"claim":"{}","proof":"{}"}}"#, hex(&psio::to_pssz(&claim)), hex(&psio::to_pssz(&RelayProof::Checkpoint(CheckpointProof::default())))));
             }
             if query.contains("descent {") {
                 let claim = RelayClaim::Descent(DescentClaim { chain: other.claims_about, consensus: consensus(), changes: other.changes, anyOneProducer: false, verifiers: Vec::new() });
-                fields.push(format!(r#""descent":{{"claim":"{}","proof":"{}"}}"#, hex(&psio::to_pssz(&claim)), hex(b"a descent proof")));
+                fields.push(format!(r#""descent":{{"claim":"{}","proof":"{}"}}"#, hex(&psio::to_pssz(&claim)), hex(&psio::to_pssz(&RelayProof::Descent(DescentProof::default())))));
             }
         }
         assert!(!fields.is_empty(), "{at} was asked what it does not answer: {query}");
@@ -275,24 +288,36 @@ impl Host {
     /// the plugin can tell: a channel, a checkpoint, a delivery (or a
     /// message left out for a full inbox).
     fn apply(&mut self, actions: &[Action], evidence: &[Evidence]) {
-        let claims: Vec<RelayClaim> = evidence.iter().map(|piece| psio::from_pssz(&piece.claim).expect("a relay claim")).collect();
+        // What verify-rly does first: each claim is 32 bytes, the digest
+        // of the claim that its proof holds.
+        let claims: Vec<RelayClaim> = evidence
+            .iter()
+            .map(|piece| {
+                let held: ClaimProof = psio::from_pssz(&piece.proof).expect("a claim with its proof");
+                assert_eq!(piece.claim, held.claim.digest().to_vec(), "the transaction's claim is the digest of the claim proven");
+                held.claim
+            })
+            .collect();
+        // What relay does: the action's own claim must be one of them.
+        let carried = |claim: RelayClaim| assert!(claims.contains(&claim), "the action's claim is not one the transaction carries");
         for action in actions {
             match action.method.as_str() {
                 "register" => {
-                    let (chain, _name, consensus, changes): ([u8; 32], String, [u8; 32], u32) = psio::from_pssz(&action.data).unwrap();
-                    assert!(claims.iter().any(|claim| matches!(claim, RelayClaim::Descent(claim) if claim.chain == chain && claim.consensus == consensus && claim.changes == changes)));
-                    self.channels.push((hex(&channel_id(&chain, &consensus)), hex(&chain), false, changes));
+                    let (chain, _name, claim): ([u8; 32], String, DescentClaim) = psio::from_pssz(&action.data).unwrap();
+                    assert_eq!(claim.chain, chain);
+                    carried(RelayClaim::Descent(claim.clone()));
+                    self.channels.push((hex(&channel_id(&chain, &claim.consensus)), hex(&chain), false, claim.changes));
                 }
                 "checkpoint" => {
-                    let (channel,): ([u8; 32],) = psio::from_pssz(&action.data).unwrap();
-                    let number = claims.iter().find_map(|claim| if let RelayClaim::Checkpoint(claim) = claim { Some(claim.checkpoint) } else { None }).expect("a checkpoint claim");
-                    self.checkpoints.push((hex(&channel), number));
+                    let (channel, claim): ([u8; 32], CheckpointClaim) = psio::from_pssz(&action.data).unwrap();
+                    carried(RelayClaim::Checkpoint(claim.clone()));
+                    self.checkpoints.push((hex(&channel), claim.checkpoint));
                 }
                 "deliver" => {
-                    let (channel, checkpoint, messages): ([u8; 32], u32, Vec<relay_core::Carried>) = psio::from_pssz(&action.data).unwrap();
+                    let (channel, claim, messages): ([u8; 32], EventsClaim, Vec<relay_core::Carried>) = psio::from_pssz(&action.data).unwrap();
                     let channel = hex(&channel);
-                    assert!(self.checkpoints.contains(&(channel.clone(), checkpoint)), "the checkpoint is held before the delivery");
-                    assert!(claims.iter().any(|claim| matches!(claim, RelayClaim::Events(claim) if claim.checkpoint == checkpoint)));
+                    assert!(self.checkpoints.contains(&(channel.clone(), claim.checkpoint)), "the checkpoint is held before the delivery");
+                    carried(RelayClaim::Events(claim));
                     for carried in messages {
                         let message: Message = psio::from_pssz(&carried.message).unwrap();
                         assert_eq!(carried.key, message_key(&message.toChain, message.seq));
@@ -406,6 +431,9 @@ impl Host {
     }
     fn set_provider(&mut self, app: &str, chain: &str, root: &str) -> Result<(), String> {
         self.call(app, "set_provider", psio::to_pssz(&(chain.to_string(), root.to_string()))).map(|_| ())
+    }
+    fn inbox_of(&mut self, app: &str, channel: &str, first: u64) -> Result<Waiting, String> {
+        self.call(app, "waiting", psio::to_pssz(&(channel.to_string(), first))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
     fn provider(&mut self, app: &str, chain: &str) -> Result<String, String> {
         self.call(app, "provider", psio::to_pssz(&(chain.to_string(),))).map(|bytes| psio::from_pssz(&bytes).unwrap())
@@ -583,15 +611,19 @@ fn carry_delivers_in_relays_own_transaction() {
     assert_eq!(host.methods(), vec![vec!["checkpoint".to_string(), "deliver".to_string()]]);
     let (actions, evidence) = host.submitted[0].clone();
     assert!(evidence.iter().all(|piece| piece.verify_service == "verify-rly"));
-    assert_eq!(evidence.iter().map(|piece| piece.proof.clone()).collect::<Vec<_>>(), vec![b"a checkpoint proof".to_vec(), b"an events proof".to_vec()]);
+    // Each piece: 32 bytes, and beside them the claim with its proof.
+    assert!(evidence.iter().all(|piece| piece.claim.len() == 32));
+    let kinds: Vec<(bool, bool)> = evidence.iter().map(|piece| psio::from_pssz::<ClaimProof>(&piece.proof).unwrap()).map(|held| (matches!(held.claim, RelayClaim::Checkpoint(_)), matches!(held.proof, RelayProof::Checkpoint(_)))).collect();
+    assert_eq!(kinds, vec![(true, true), (false, false)], "the checkpoint, then the events");
     // The checkpoint's proof was asked for from the changes this chain
     // has followed (3).
     assert!(host.asked.iter().any(|(at, _, path)| at == MERKLE_HOST && path.contains("checkpoint(number: 128, changesKnown: 3)")));
     assert!(host.asked.iter().any(|(_, _, path)| path.contains("changesKnown: 3, checkpointsHeld: []")));
     // The delivery: the channel, the checkpoint, the one message with the
     // key of its chain and number and its bytes as the other chain has them.
-    let (of, checkpoint, messages): ([u8; 32], u32, Vec<relay_core::Carried>) = psio::from_pssz(&actions[1].data).unwrap();
-    assert_eq!((hex(&of), checkpoint), (channel(), 128));
+    let (of, claim, messages): ([u8; 32], EventsClaim, Vec<relay_core::Carried>) = psio::from_pssz(&actions[1].data).unwrap();
+    assert_eq!((hex(&of), claim.checkpoint, claim.chain), (channel(), 128, id(0xbb)));
+    assert_eq!(evidence[1].claim, RelayClaim::Events(claim).digest().to_vec(), "the action's claim is the one the transaction carries");
     assert_eq!(messages, vec![relay_core::Carried { key: message_key(&id(0xaa), 0), message: psio::to_pssz(&message(0, "bridge", b"five tokens")) }]);
     // In the inbox, not taken.
     assert_eq!(host.carried(&there(), &here(), 0).unwrap().state, state::DELIVERED);
@@ -632,11 +664,12 @@ fn carry_registers_a_chain_with_its_first_message() {
     assert_eq!(host.questions.len(), 2);
     assert_eq!(host.methods(), vec![vec!["register".to_string(), "checkpoint".to_string(), "deliver".to_string()]]);
     let (actions, evidence) = host.submitted[0].clone();
-    assert_eq!(evidence.iter().map(|piece| piece.proof.clone()).collect::<Vec<_>>(), vec![b"a descent proof".to_vec(), b"a checkpoint proof".to_vec(), b"an events proof".to_vec()]);
-    let (registered, name, held, changes): ([u8; 32], String, [u8; 32], u32) = psio::from_pssz(&actions[0].data).unwrap();
-    assert_eq!((registered, name.as_str(), held, changes), (id(0xbb), "chain bbbbbbbb", consensus(), 3));
+    assert_eq!(evidence.len(), 3, "the descent, the checkpoint, the events");
+    let (registered, name, claim): ([u8; 32], String, DescentClaim) = psio::from_pssz(&actions[0].data).unwrap();
+    assert_eq!((registered, name.as_str(), claim.chain, claim.consensus, claim.changes), (id(0xbb), "chain bbbbbbbb", id(0xbb), consensus(), 3));
+    assert_eq!(evidence[0].claim, RelayClaim::Descent(claim).digest().to_vec());
     // The checkpoint and the delivery name the channel that registration makes.
-    let (of,): ([u8; 32],) = psio::from_pssz(&actions[1].data).unwrap();
+    let (of, _): ([u8; 32], CheckpointClaim) = psio::from_pssz(&actions[1].data).unwrap();
     assert_eq!(hex(&of), channel());
     // The checkpoint's proof starts from the consensus registered.
     assert!(host.asked.iter().any(|(_, _, path)| path.contains("checkpoint(number: 128, changesKnown: 3)")));
@@ -725,4 +758,43 @@ fn a_provider_that_lies_gets_nothing_submitted() {
     host.other.claims_about = id(0xbb);
     assert_eq!(host.carry(&there(), 0), Ok(()));
     assert_eq!(host.submitted.len(), 1);
+}
+
+/// WHAT WAITS FOR THE CALLER: the inbox of the app whose plugin calls,
+/// and of no other. The call has no argument that names a service; the
+/// service asked of relay is the caller's, by the broker's word. Paged
+/// from the number given.
+#[test]
+fn an_app_is_told_of_its_own_inbox_only() {
+    let mut host = Host::start("alice");
+    let held = |to: &str, payload: &[u8]| Held { to: to.into(), from: "rly-echo".into(), payload: payload.to_vec(), taken: false };
+    host.held.insert((channel(), 2), held("bridge", b"two"));
+    host.held.insert((channel(), 5), held("bridge", b"five"));
+    host.held.insert((channel(), 6), Held { taken: true, ..held("bridge", b"taken") });
+    host.held.insert((channel(), 3), held("wallet", b"the wallet's"));
+    host.limits.insert((channel(), "bridge".into()), 2);
+    let message = |seq: u64, payload: &[u8]| WaitingMessage { seq, from_service: "rly-echo".into(), payload: payload.to_vec() };
+
+    assert_eq!(host.inbox_of("bridge", &channel(), 0), Ok(Waiting { waiting: 2, limit: 2, full: true, messages: vec![message(2, b"two"), message(5, b"five")] }));
+    // From a number on.
+    assert_eq!(host.inbox_of("bridge", &channel(), 3).unwrap().messages, vec![message(5, b"five")]);
+    // Another app's plugin: its own, and nothing of bridge's.
+    assert_eq!(host.inbox_of("wallet", &channel(), 0), Ok(Waiting { waiting: 1, limit: 256, full: false, messages: vec![message(3, b"the wallet's")] }));
+    // An app with nothing waiting.
+    assert_eq!(host.inbox_of("shop", &channel(), 0), Ok(Waiting { waiting: 0, limit: 256, full: false, messages: vec![] }));
+
+    // The service relay was asked about is the caller, each time.
+    let asked: Vec<String> = host.queries.iter().filter(|query| query.contains("inbox(")).map(|query| quoted(query, "service: \"")).collect();
+    assert_eq!(asked, vec!["bridge", "bridge", "wallet", "shop"]);
+    // A caller that puts a name where the number goes changes nothing
+    // it can use: the arguments are a channel and a number, and a third
+    // is not read.
+    let extra = psio::to_pssz(&(channel(), 0u64, "wallet".to_string()));
+    match host.call("bridge", "waiting", extra) {
+        Ok(bytes) => assert_eq!(psio::from_pssz::<Waiting>(&bytes).unwrap().waiting, 2, "bridge's own"),
+        Err(why) => assert!(why.contains("bad arguments"), "{why}"),
+    }
+    assert_eq!(host.queries.iter().filter(|query| query.contains("service: \"wallet\"")).count(), 1, "the wallet's inbox was asked for once, by the wallet");
+    assert!(host.inbox_of("bridge", "abc", 0).unwrap_err().contains("a channel is named by its id"));
+    assert_eq!((host.asked.len(), host.submitted.len(), host.unplayed.clone()), (0, 0, vec![]));
 }

@@ -10,8 +10,10 @@
 //! message numbers are not delivered, the checkpoints held), computes
 //! the keys of those messages, fetches their proofs from the sending
 //! chain's `merkle+1`, and posts `checkpoint` (if the receiving chain
-//! lacks it) and `deliver` in one transaction. Each proof travels as a
-//! claim of the transaction with its claim proof beside it.
+//! lacks it) and `deliver` in one transaction. Each claim travels three
+//! ways: its 32-byte digest as a claim of the transaction, the claim
+//! itself as an argument of the action that stands on it, and the claim
+//! with its proof beside the transaction, where a signature goes.
 //!
 //! IT DELIVERS AND CALLS NOBODY. A delivered message waits in relay's
 //! inbox for the service it is for, which takes it in an action of its
@@ -34,7 +36,7 @@ use anyhow::{anyhow, bail, Context};
 use clap::Parser;
 use psibase::{AccountNumber, Action, ServiceWrapper, SignedTransaction, Tapos, TimePointSec, Transaction};
 use relay::Carried;
-use relay_core::{hex, message_key, unhex, unhex32, ChainId, ChannelId, DescentClaim, RelayClaim};
+use relay_core::{hex, message_key, unhex, unhex32, ChainId, ChannelId, ClaimProof, RelayClaim, RelayProof};
 use reqwest::Url;
 use serde_json::Value;
 
@@ -144,6 +146,14 @@ fn hash(value: &Value, what: &str) -> anyhow::Result<[u8; 32]> {
     unhex32(text(value, what)?).ok_or_else(|| anyhow!("a node's answer has a {what} that is not 32 bytes of hex"))
 }
 
+/// A claim and its proof as a node's `merkle+1` gives them (`claim`,
+/// `proof`: hex of their pssz), read.
+fn claim_and_proof(given: &Value) -> anyhow::Result<(RelayClaim, RelayProof)> {
+    let claim = psio::from_pssz::<RelayClaim>(&bytes(&given["claim"], "claim")?).map_err(|_| anyhow!("a node's answer has a claim that cannot be read"))?;
+    let proof = psio::from_pssz::<RelayProof>(&bytes(&given["proof"], "proof")?).map_err(|_| anyhow!("a node's answer has a proof that cannot be read"))?;
+    Ok((claim, proof))
+}
+
 struct Carrier {
     from: Node,
     to: Node,
@@ -152,12 +162,12 @@ struct Carrier {
 }
 
 impl Carrier {
-    /// One transaction on the receiving chain: the relay claims with
-    /// their proofs, then the account's own key and signature if it has
-    /// one.
-    async fn post(&self, proofs: Vec<(Vec<u8>, Vec<u8>)>, actions: Vec<Action>) -> anyhow::Result<Value> {
-        let mut claims: Vec<psibase::Claim> = proofs.iter().map(|(claim, _)| psibase::Claim { service: relay_core::VERIFY_RELAY, rawData: claim.clone().into() }).collect();
-        let mut carried: Vec<Vec<u8>> = proofs.into_iter().map(|(_, proof)| proof).collect();
+    /// One transaction on the receiving chain: the digests of the relay
+    /// claims, each with its claim and proof beside it, then the
+    /// account's own key and signature if it has one.
+    async fn post(&self, proofs: Vec<(RelayClaim, RelayProof)>, actions: Vec<Action>) -> anyhow::Result<Value> {
+        let mut claims: Vec<psibase::Claim> = proofs.iter().map(|(claim, _)| claim.to_claim()).collect();
+        let mut carried: Vec<Vec<u8>> = proofs.iter().map(|(claim, proof)| ClaimProof::pack(claim, proof)).collect();
         if let Some(key) = &self.key {
             claims.push(key.get_claim());
         }
@@ -191,13 +201,13 @@ impl Carrier {
     /// of descent its node gives.
     async fn register(&self, name: &str) -> anyhow::Result<()> {
         let descent = self.from.query("merkle", "descent { claim proof }").await.context("the sending chain's node does not give the proof that its producers descend from its chain id")?;
-        let (claim, proof) = (bytes(&descent["descent"]["claim"], "claim")?, bytes(&descent["descent"]["proof"], "proof")?);
-        let Ok(RelayClaim::Descent(DescentClaim { chain, consensus, changes, .. })) = psio::from_pssz::<RelayClaim>(&claim) else {
+        let (claim, proof) = claim_and_proof(&descent["descent"])?;
+        let RelayClaim::Descent(descent) = claim.clone() else {
             bail!("the sending chain's node gave something that is not a descent claim");
         };
-        let action = relay::Wrapper::pack_from(self.account).register(chain, name.into(), consensus, changes);
+        let action = relay::Wrapper::pack_from(self.account).register(descent.chain, name.into(), descent.clone());
         self.post(vec![(claim, proof)], vec![action]).await?;
-        println!("registered chain {} as channel {}", hex(&chain), hex(&relay_core::channel_id(&chain, &consensus)));
+        println!("registered chain {} as channel {}", hex(&descent.chain), hex(&relay_core::channel_id(&descent.chain, &descent.consensus)));
         Ok(())
     }
 
@@ -297,11 +307,19 @@ impl Carrier {
                         continue;
                     }
                 };
-                carried.push((bytes(&fetched["checkpoint"]["claim"], "claim")?, bytes(&fetched["checkpoint"]["proof"], "proof")?));
-                actions.push(relay::Wrapper::pack_from(self.account).checkpoint(channel));
+                let (claim, proof) = claim_and_proof(&fetched["checkpoint"])?;
+                let RelayClaim::Checkpoint(of) = claim.clone() else {
+                    bail!("the sending chain's node gave something that is not a checkpoint claim");
+                };
+                carried.push((claim, proof));
+                actions.push(relay::Wrapper::pack_from(self.account).checkpoint(channel, of));
             }
-            carried.push((bytes(&proven["claim"], "claim")?, bytes(&proven["proof"], "proof")?));
-            actions.push(relay::Wrapper::pack_from(self.account).deliver(channel, checkpoint, messages.iter().map(|(_, _, message)| message.clone()).collect()));
+            let (claim, proof) = claim_and_proof(&proven)?;
+            let RelayClaim::Events(of) = claim.clone() else {
+                bail!("the sending chain's node gave something that is not an events claim");
+            };
+            carried.push((claim, proof));
+            actions.push(relay::Wrapper::pack_from(self.account).deliver(channel, of, messages.iter().map(|(_, _, message)| message.clone()).collect()));
             let trace = self.post(carried, actions).await?;
             // WHAT BECAME OF EACH: the chain's own answer, message by
             // message. A message that was left out is not done.

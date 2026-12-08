@@ -15,8 +15,10 @@
 //! else. relay on the chain keeps no address of any chain.
 //!
 //! WHAT IT SUBMITS: relay's own actions (`register`, `checkpoint`,
-//! `deliver`) with the proofs as evidence, in one transaction the user
-//! is shown. Never an action of the service a message is for.
+//! `deliver`), each with its claim as an argument, in one transaction
+//! the user is shown; the transaction's evidence is each claim's 32-byte
+//! digest with the claim and its proof beside it. Never an action of the
+//! service a message is for.
 
 pub use relay_client_api as api;
 
@@ -112,6 +114,19 @@ fn inbox_full(service: &str, waiting: u64, limit: u64) -> Error {
 }
 
 impl ApiHandler for Relay {
+    async fn waiting(&self, channel: String, first: u64) -> Result<api::Waiting> {
+        let channel = chain_of(&channel).map_err(|_| Error::new("a channel is named by its id: 64 hex digits"))?;
+        // WHOSE INBOX: the app whose plugin calls, by the broker's word.
+        // Nothing the caller says names a service.
+        // (`<app>` for an app's plugin, `<app>/view` for one of its views.)
+        let sender = host::sender();
+        let caller = sender.split('/').next().unwrap_or_default();
+        if caller.is_empty() || caller == "host" {
+            return Err(Error::new("an inbox is asked for by the app it is for"));
+        }
+        query::inbox_of(&channel, caller, first).await
+    }
+
     async fn carried(&self, from_chain: String, to_chain: String, seq: u64) -> Result<Carried> {
         let (from, to) = (chain_of(&from_chain)?, chain_of(&to_chain)?);
         let here = query::chain_id().await?;
@@ -154,16 +169,17 @@ impl ApiHandler for Relay {
         let (channel, changes, new) = match channel {
             Some(channel) => (channel.channel, channel.changes, false),
             None => {
-                let (descent, claim, proof) = other::descent(&root, &from).await?;
-                tx.evidence(verify.clone(), claim, proof);
-                tx.add("register", psio::to_pssz(&(descent.chain, format!("chain {}", &from[..8]), descent.consensus, descent.changes)));
-                (relay_core::hex(&relay_core::channel_id(&descent.chain, &descent.consensus)), descent.changes, true)
+                let (descent, evidence) = other::descent(&root, &from).await?;
+                let made = (relay_core::hex(&relay_core::channel_id(&descent.chain, &descent.consensus)), descent.changes, true);
+                tx.evidence(verify.clone(), evidence.digest, evidence.proof);
+                tx.add("register", psio::to_pssz(&(descent.chain, format!("chain {}", &from[..8]), descent)));
+                made
             }
         };
         let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
 
         let proven = other::proven(&root, &from, &here, seq, changes).await?;
-        let (Some((carried, message)), Some((events_claim, events_proof)), true) = (proven.message.clone(), proven.events.clone(), proven.ready()) else {
+        let (Some((carried, message)), Some((events_claim, events)), true) = (proven.message.clone(), proven.events.clone(), proven.ready()) else {
             return Err(Error::of(
                 failure::NOT_READY,
                 match proven.checkpoint {
@@ -182,12 +198,12 @@ impl ApiHandler for Relay {
             }
         }
         if new || !query::has_checkpoint(&from, &channel, proven.checkpoint).await? {
-            let (claim, proof) = other::checkpoint(&root, &from, proven.checkpoint, changes).await?;
-            tx.evidence(verify.clone(), claim, proof);
-            tx.add("checkpoint", psio::to_pssz(&(channel_id,)));
+            let (claim, evidence) = other::checkpoint(&root, &from, proven.checkpoint, changes).await?;
+            tx.evidence(verify.clone(), evidence.digest, evidence.proof);
+            tx.add("checkpoint", psio::to_pssz(&(channel_id, claim)));
         }
-        tx.evidence(verify, events_claim, events_proof);
-        tx.add("deliver", psio::to_pssz(&(channel_id, proven.checkpoint, vec![carried])));
+        tx.evidence(verify, events.digest, events.proof);
+        tx.add("deliver", psio::to_pssz(&(channel_id, events_claim, vec![carried])));
         // A CARRY THAT ALSO REGISTERS says so, in the client's own
         // question, before anything is signed.
         if new {

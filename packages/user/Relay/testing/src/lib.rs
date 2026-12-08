@@ -34,7 +34,7 @@ use psibase::{Push, ServiceWrapper};
 use psibase::{account, AccountNumber, Action, BftConsensus, BlockHeader, Chain, Checksum256, Claim, Consensus, ConsensusData, DbId, JointConsensus, PendingConsensus, Producer, SignedTransaction, StatusRow, Transaction, TransactionTrace};
 use relay::Carried;
 use relay_core::{
-    block_signing_hash, channel_id, commit_signing_hash, key_services, message_key, settled, BlockConfirm, ChainId, ChannelId, CheckpointClaim, CheckpointProof, DescentClaim, DescentProof, EventPath,
+    block_signing_hash, channel_id, commit_signing_hash, key_services, message_key, settled, BlockConfirm, ChainId, ChannelId, CheckpointClaim, ClaimProof, CheckpointProof, DescentClaim, DescentProof, EventPath,
     EventsClaim, EventsProof, ProducerChange, ProducerConfirm, RelayClaim, RelayProof, Verifier,
 };
 
@@ -439,15 +439,28 @@ impl TestChain {
         Ok(())
     }
 
-    /// PUSHES A TRANSACTION THAT CARRIES RELAY PROOFS: each claim goes in
-    /// the transaction's claims and its proof beside it, exactly where a
-    /// signature goes. The trace says whether it was accepted.
+    /// PUSHES A TRANSACTION WITH THESE CLAIMS AND CLAIM PROOFS AS THEY
+    /// ARE: for a test that gives a claim or a proof relay's carriers
+    /// never would.
+    pub fn post_raw(&self, claims: Vec<Claim>, proofs: Vec<Vec<u8>>, actions: Vec<Action>) -> TransactionTrace {
+        let mut trx = Transaction { tapos: Default::default(), actions, claims };
+        self.chain.fill_tapos(&mut trx, 2);
+        let trace = self.chain.push(&SignedTransaction { transaction: psio::pssz::Nested::new(&trx).unwrap(), proofs: proofs.into_iter().map(Into::into).collect(), subjectiveData: None });
+        self.chain.start_block();
+        trace
+    }
+
+    /// PUSHES A TRANSACTION THAT CARRIES RELAY PROOFS: each claim's digest
+    /// goes in the transaction's claims, and the claim with its proof
+    /// beside it, exactly where a signature goes. The actions carry the
+    /// claims as arguments (`actions_for`). The trace says whether it was
+    /// accepted.
     pub fn post(&self, proofs: &[(RelayClaim, RelayProof)], actions: Vec<Action>) -> TransactionTrace {
         let mut trx = Transaction { tapos: Default::default(), actions, claims: proofs.iter().map(|(claim, _)| claim.to_claim()).collect() };
         self.chain.fill_tapos(&mut trx, 2);
         let trace = self.chain.push(&SignedTransaction {
             transaction: psio::pssz::Nested::new(&trx).unwrap(),
-            proofs: proofs.iter().map(|(_, proof)| psio::to_pssz(proof).into()).collect(),
+            proofs: proofs.iter().map(|(claim, proof)| ClaimProof::pack(claim, proof).into()).collect(),
             subjectiveData: None,
         });
         self.chain.start_block();
@@ -461,7 +474,7 @@ impl TestChain {
         self.chain.fill_tapos(&mut trx, 2);
         self.chain.push(&SignedTransaction {
             transaction: psio::pssz::Nested::new(&trx).unwrap(),
-            proofs: proofs.iter().map(|(_, proof)| psio::to_pssz(proof).into()).collect(),
+            proofs: proofs.iter().map(|(claim, proof)| ClaimProof::pack(claim, proof).into()).collect(),
             subjectiveData: None,
         })
     }
@@ -486,10 +499,25 @@ impl TestChain {
 /// its chain id.
 pub fn register(on: &TestChain, of: &TestChain, by: AccountNumber) -> Result<ChannelId, anyhow::Error> {
     let (claim, proof) = of.descent();
-    let action = relay::Wrapper::pack_from(by).register(of.id, "test".into(), claim.consensus, claim.changes);
+    let action = relay::Wrapper::pack_from(by).register(of.id, "test".into(), claim.clone());
     let channel = channel_id(&of.id, &claim.consensus);
     on.post(&[(RelayClaim::Descent(claim), RelayProof::Descent(proof))], vec![action]).ok()?;
     Ok(channel)
+}
+
+/// THE RELAY ACTION EACH CLAIM STANDS UNDER, in the claims' order, as
+/// `by`: `checkpoint(channel, claim)` for a checkpoint claim,
+/// `deliver(channel, claim, messages)` for an events claim, and
+/// `register(chain, "test", claim)` for a descent claim.
+pub fn actions_for(channel: ChannelId, by: AccountNumber, proofs: &[(RelayClaim, RelayProof)], messages: &[Carried]) -> Vec<Action> {
+    proofs
+        .iter()
+        .map(|(claim, _)| match claim {
+            RelayClaim::Checkpoint(claim) => relay::Wrapper::pack_from(by).checkpoint(channel, claim.clone()),
+            RelayClaim::Events(claim) => relay::Wrapper::pack_from(by).deliver(channel, claim.clone(), messages.to_vec()),
+            RelayClaim::Descent(claim) => relay::Wrapper::pack_from(by).register(claim.chain, "test".into(), claim.clone()),
+        })
+        .collect()
 }
 
 /// What `relay.deliver` answered in a posted transaction: for each
@@ -526,16 +554,13 @@ pub fn carry(from: &TestChain, to: &TestChain, channel: ChannelId, by: AccountNu
         let chain = relay_core::hex(&from.id);
         let has = to.query(relay::SERVICE, &format!("hasCheckpoint(chain: \"{chain}\", number: {}, channel: \"{}\")", proven.checkpoint, relay_core::hex(&channel)))["hasCheckpoint"].as_bool().unwrap();
         let mut proofs = Vec::new();
-        let mut actions = Vec::new();
         if !has {
             let (claim, proof) = from.checkpoint(proven.checkpoint, &held);
             proofs.push((RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)));
-            actions.push(relay::Wrapper::pack_from(by).checkpoint(channel));
         }
         let seqs: Vec<u64> = proven.messages.iter().map(seq_of).collect();
         proofs.push((RelayClaim::Events(proven.claim.clone()), RelayProof::Events(proven.proof.clone())));
-        actions.push(relay::Wrapper::pack_from(by).deliver(channel, proven.checkpoint, std::mem::take(&mut proven.messages)));
-        let trace = to.post(&proofs, actions);
+        let trace = to.post(&proofs, actions_for(channel, by, &proofs, &std::mem::take(&mut proven.messages)));
         let results = outcomes(&trace);
         trace.ok()?;
         delivered.extend(seqs.into_iter().zip(results).filter(|(_, result)| *result == relay::outcome::DELIVERED).map(|(seq, _)| seq));

@@ -231,7 +231,7 @@ pub mod service {
     use crate::{Carried, Received, DELIVERED_ROW, INBOX_LIMIT};
     use psibase::services::{merkle, producers, transact};
     use psibase::*;
-    use relay_core::{channel_id, message_key, message_leaf, ChainId, ChannelId, EventsClaim, Message, RelayClaim, MAX_PAYLOAD};
+    use relay_core::{channel_id, message_key, message_leaf, ChainId, ChannelId, CheckpointClaim, DescentClaim, EventsClaim, Message, RelayClaim, MAX_PAYLOAD};
 
     fn own_chain() -> ChainId {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
@@ -270,9 +270,12 @@ pub mod service {
         }
     }
 
-    /// The claims of the transaction now running that are relay's.
-    fn claims() -> Vec<RelayClaim> {
-        transact::Wrapper::call().getTransaction().claims.iter().filter_map(RelayClaim::from_claim).collect()
+    /// WHETHER THE TRANSACTION NOW RUNNING CARRIES THIS CLAIM: its digest,
+    /// as a claim for `verify-rly`, which the node had checked against
+    /// its proof before any action ran. Nothing else of the
+    /// transaction's claims is read.
+    fn carried(claim: &RelayClaim) -> bool {
+        claim.is_among(&transact::Wrapper::call().getTransaction().claims)
     }
 
     /// THIS CHAIN'S ID: the id of its first block, which the node keeps in
@@ -286,39 +289,39 @@ pub mod service {
     /// messages proven from it. Anyone may (relay.md RL-O1).
     ///
     /// `chainId`: the id of the other chain's first block. `name`: a
-    /// label. `consensus`: the consensusState now in force on that chain.
-    /// `changes`: how many changes of producers it has had since its
-    /// first block. `relay` keeps no address of the other chain: where
-    /// its nodes are is each user's own to know.
+    /// label. `claim`: that the chain `claim.chain`, which must be
+    /// `chainId`, has the consensus `claim.consensus` in force after
+    /// `claim.changes` changes of producers since that block.
+    /// `relay` keeps no address of the other chain: where its nodes are
+    /// is each user's own to know.
     ///
-    /// The transaction carries a `DescentClaim` for that chain id,
-    /// consensus and count, which `verify-rly` has checked against its
-    /// proof: the first block's header, whose id is the chain id and
-    /// which names the first producers, and every change of producers
-    /// since, each proven by the set before it. A registration is not an
-    /// assertion.
+    /// THE TRANSACTION CARRIES THE CLAIM'S DIGEST as a claim for
+    /// `verify-rly`, which checked it against its proof: the first
+    /// block's header, whose id is the chain id and which names the first
+    /// producers, and every change of producers since, each proven by the
+    /// set before it. A registration is not an assertion.
     ///
     /// THIS IS THE TRUST DECISION (RL-R17): what the proof does not
     /// cover is a false line of descent signed with keys of producers
     /// long retired. A channel for a crash-tolerant consensus is marked
     /// `anyOneProducer`.
     #[action]
-    fn register(chainId: ChainId, name: String, consensus: Checksum256, changes: u32) -> ChannelId {
+    fn register(chainId: ChainId, name: String, claim: DescentClaim) -> ChannelId {
         if chainId == own_chain() {
             abort_message("a chain does not register itself");
+        }
+        if claim.chain != chainId {
+            abort_message("the claim is of another chain than the one to register");
         }
         if name.len() > 64 {
             abort_message("a name is at most 64 bytes");
         }
-        let proven = claims().into_iter().find_map(|claim| match claim {
-            RelayClaim::Descent(claim) if claim.chain == chainId && claim.consensus == consensus && claim.changes == changes => Some(claim),
-            _ => None,
-        });
-        let Some(proven) = proven else {
+        let proven = claim.clone();
+        if !carried(&RelayClaim::Descent(claim)) {
             abort_message("the transaction carries no claim that these producers descend from that chain id");
-        };
+        }
         require_verifiers(&proven.verifiers);
-        let channel = channel_id(&chainId, &consensus);
+        let channel = channel_id(&proven.chain, &proven.consensus);
         let table = ChainTable::read_write();
         if table.get_index_pk().get(&channel).is_some() {
             abort_message("that chain is already registered with these producers");
@@ -326,11 +329,11 @@ pub mod service {
         table
             .put(&Channel {
                 channel,
-                chain: chainId,
-                start: consensus,
+                chain: proven.chain,
+                start: proven.consensus,
                 name,
-                consensus,
-                changes,
+                consensus: proven.consensus,
+                changes: proven.changes,
                 endorsed: false,
                 anyOneProducer: proven.anyOneProducer,
                 descentProven: true,
@@ -390,79 +393,67 @@ pub mod service {
         seq
     }
 
-    /// TAKES A CHECKPOINT on a channel. Anyone may call. The transaction
-    /// carries a `CheckpointClaim` for the channel's chain, which
-    /// `verify-rly` has checked against its proof. `relay` requires that
-    /// the claim starts from the consensus the channel holds, saves the
-    /// range root, and takes the claim's `toConsensus` and count of
-    /// changes as held. One already held is skipped.
+    /// TAKES A CHECKPOINT on a channel. Anyone may call. `claim`: that
+    /// the channel's chain, from the consensus `claim.fromConsensus`,
+    /// came by `claim.changes` changes of producers to
+    /// `claim.toConsensus`, under which the checkpoint block
+    /// `claim.checkpoint` is final and has the range root
+    /// `claim.rangeRoot`. The transaction carries the claim's digest as a
+    /// claim for `verify-rly`, which checked it against its proof.
+    /// `relay` requires that the claim starts from the consensus the
+    /// channel holds, saves the range root, and takes the claim's
+    /// `toConsensus` and count of changes as held. A checkpoint already
+    /// held is skipped.
     #[action]
-    fn checkpoint(channel: ChannelId) {
+    fn checkpoint(channel: ChannelId, claim: CheckpointClaim) {
         let table = ChainTable::read_write();
         let Some(mut row) = table.get_index_pk().get(&channel) else {
             abort_message("there is no such channel");
         };
-        let mut found = false;
-        for claim in claims() {
-            let RelayClaim::Checkpoint(claim) = claim else { continue };
-            if claim.chain != row.chain {
-                continue;
-            }
-            found = true;
-            let held = CheckpointTable::read_write();
-            if let Some(saved) = held.get_index_pk().get(&(channel, claim.checkpoint)) {
-                if saved.rangeRoot != claim.rangeRoot {
-                    abort_message("another range root is held for that checkpoint");
-                }
-                continue;
-            }
-            // The claim starts from the consensus held; or it followed no
-            // change and names the consensus held.
-            if claim.fromConsensus != row.consensus {
-                abort_message("the checkpoint does not start from the consensus held for that channel");
-            }
-            require_verifiers(&row.verifiers);
-            if claim.changes != 0 {
-                row.consensus = claim.toConsensus;
-                row.changes = row.changes.saturating_add(claim.changes);
-                // A checkpoint is proven only by a BFT set.
-                row.anyOneProducer = false;
-                table.put(&row).unwrap();
-            } else if claim.toConsensus != row.consensus {
-                abort_message("a checkpoint that followed no change of producers must end at the consensus it starts from");
-            }
-            held.put(&Checkpoint { channel, checkpoint: claim.checkpoint, rangeRoot: claim.rangeRoot }).unwrap();
+        if claim.chain != row.chain {
+            abort_message("the checkpoint claim is of another chain than the channel's");
         }
-        if !found {
-            abort_message("the transaction carries no checkpoint claim for that channel's chain");
+        let proven = claim.clone();
+        if !carried(&RelayClaim::Checkpoint(claim)) {
+            abort_message("the transaction carries no checkpoint claim that is the one given");
         }
-    }
-
-    /// The claim a delivery stands on: an `EventsClaim` of this
-    /// transaction for the channel's chain and the checkpoint, naming the
-    /// range root the channel holds for it.
-    fn proven(channel: &Channel, checkpoint: u32) -> EventsClaim {
-        let Some(saved) = CheckpointTable::read().get_index_pk().get(&(channel.channel, checkpoint)) else {
-            abort_message("that checkpoint is not held on the channel: post the checkpoint first");
-        };
-        for claim in claims() {
-            if let RelayClaim::Events(claim) = claim {
-                if claim.chain == channel.chain && claim.checkpoint == checkpoint && claim.rangeRoot == saved.rangeRoot {
-                    return claim;
-                }
+        let claim = proven;
+        let held = CheckpointTable::read_write();
+        if let Some(saved) = held.get_index_pk().get(&(channel, claim.checkpoint)) {
+            if saved.rangeRoot != claim.rangeRoot {
+                abort_message("another range root is held for that checkpoint");
             }
+            return;
         }
-        abort_message("the transaction carries no events claim that names the range root held for that checkpoint")
+        // The claim starts from the consensus held; or it followed no
+        // change and names the consensus held.
+        if claim.fromConsensus != row.consensus {
+            abort_message("the checkpoint does not start from the consensus held for that channel");
+        }
+        require_verifiers(&row.verifiers);
+        if claim.changes != 0 {
+            row.consensus = claim.toConsensus;
+            row.changes = row.changes.saturating_add(claim.changes);
+            // A checkpoint is proven only by a BFT set.
+            row.anyOneProducer = false;
+            table.put(&row).unwrap();
+        } else if claim.toConsensus != row.consensus {
+            abort_message("a checkpoint that followed no change of producers must end at the consensus it starts from");
+        }
+        held.put(&Checkpoint { channel, checkpoint: claim.checkpoint, rangeRoot: claim.rangeRoot }).unwrap();
     }
 
     /// DELIVERS MESSAGES proven on a channel: marks each delivered and
     /// puts it in the inbox of the service it is for. Anyone may call.
-    /// The transaction carries an `EventsClaim` for the channel's chain
-    /// and the checkpoint, which `verify-rly` has checked against its
-    /// proof. `relay` requires that the claim names the range root it
-    /// saved, computes each message's leaf itself (emitter `relay`, the
-    /// key of its `toChain` and `seq`, its bytes) and requires it among
-    /// the claim's leaves. A message for another chain is refused.
+    /// `claim`: that the leaves `claim.leaves` lie in one block under the
+    /// range root `claim.rangeRoot` of the checkpoint `claim.checkpoint`
+    /// of the channel's chain. The transaction carries the claim's digest
+    /// as a claim for `verify-rly`, which checked it against its proof.
+    /// `relay` requires that the claim names the range root it saved for
+    /// that checkpoint, computes each message's leaf itself (emitter
+    /// `relay`, the key of its `toChain` and `seq`, its bytes) and
+    /// requires it among the claim's leaves. A message for another chain
+    /// is refused.
     ///
     /// NO SERVICE IS CALLED (relay.md RL-R26): a delivery cannot be made
     /// to fail by the service the message is for. That service takes its
@@ -483,12 +474,25 @@ pub mod service {
     /// out because the inbox is full. A carrier is not done with a
     /// message that was left out.
     #[action]
-    fn deliver(channel: ChannelId, checkpoint: u32, messages: Vec<Carried>) -> Vec<u8> {
+    fn deliver(channel: ChannelId, claim: EventsClaim, messages: Vec<Carried>) -> Vec<u8> {
         let mut outcomes = Vec::with_capacity(messages.len());
         let Some(row) = ChainTable::read().get_index_pk().get(&channel) else {
             abort_message("there is no such channel");
         };
-        let claim = proven(&row, checkpoint);
+        if claim.chain != row.chain {
+            abort_message("the events claim is of another chain than the channel's");
+        }
+        let Some(saved) = CheckpointTable::read().get_index_pk().get(&(channel, claim.checkpoint)) else {
+            abort_message("that checkpoint is not held on the channel: post the checkpoint first");
+        };
+        if claim.rangeRoot != saved.rangeRoot {
+            abort_message("the events claim names another range root than the one held for that checkpoint");
+        }
+        let proven = claim.clone();
+        if !carried(&RelayClaim::Events(claim)) {
+            abort_message("the transaction carries no events claim that is the one given");
+        }
+        let claim = proven;
         let here = own_chain();
         for carried in messages {
             // Validated before any member is read: the bytes come from

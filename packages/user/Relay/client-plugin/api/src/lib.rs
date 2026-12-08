@@ -92,8 +92,37 @@ pub struct Carried {
     pub payload: Vec<u8>,
 }
 
+/// A message that waits in an inbox ([`Waiting::messages`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct WaitingMessage {
+    pub seq: u64,
+    /// The service that sent it, on the sending chain.
+    pub from_service: String,
+    /// The bytes as sent.
+    pub payload: Vec<u8>,
+}
+
+/// THE CALLING APP'S OWN INBOX on a channel ([`Api::waiting`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Waiting {
+    /// How many messages wait there.
+    pub waiting: u32,
+    /// The most that may. At it, a delivery for the app's service on
+    /// this channel is left out until the service takes something.
+    pub limit: u32,
+    pub full: bool,
+    /// The waiting messages from the number asked, lowest first: at most
+    /// 50. Ask again from the last number plus one.
+    pub messages: Vec<WaitingMessage>,
+}
+
 interface! {
     pub trait Api = "relay.carrier" {
+        /// WHAT WAITS FOR THE CALLER: the inbox, on `channel` (hex), of
+        /// the service of THE APP WHOSE PLUGIN CALLS, from message number
+        /// `first`. There is no argument that names a service: a plugin
+        /// learns of its own app's inbox here and of no other.
+        fn waiting(channel: String, first: u64) -> Waiting;
         /// Message number `seq` from `from_chain` to `to_chain` (chain ids
         /// in hex; one of the two is the chain the caller is on). See the
         /// table above for what is answered on which chain. Fails with

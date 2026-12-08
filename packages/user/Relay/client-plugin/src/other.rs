@@ -9,7 +9,7 @@
 
 use psibase_client_plugin::host::{self, OutsideRequest};
 use psibase_client_plugin::{kind, Error, Result};
-use relay_core::{hex, message_key, unhex, unhex32, Carried, ChainId, Message, RelayClaim};
+use relay_core::{hex, message_key, unhex, unhex32, Carried, ChainId, CheckpointClaim, ClaimProof, DescentClaim, EventsClaim, Message, RelayClaim, RelayProof};
 use serde_json::Value;
 
 /// A provider's root host as it is kept: a DNS name, optionally `:port`,
@@ -147,8 +147,9 @@ pub struct Proven {
     /// not said.
     pub checkpoint: u32,
     /// Its block and its path to the checkpoint's range root: the events
-    /// claim and its proof. None: not provable yet.
-    pub events: Option<(Vec<u8>, Vec<u8>)>,
+    /// claim, and what goes beside the transaction for it. None: not
+    /// provable yet.
+    pub events: Option<(EventsClaim, Evidence)>,
     /// The last block of that chain its node says cannot be undone.
     pub irreversible: u32,
 }
@@ -160,11 +161,22 @@ impl Proven {
     }
 }
 
-/// A claim the provider gave, read: it must be one of relay's and about
+/// WHAT A TRANSACTION CARRIES FOR ONE CLAIM: the claim's digest, as the
+/// transaction's claim for `verify-rly`, and beside it the claim with
+/// its proof. The claim itself goes in the action that stands on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evidence {
+    pub digest: Vec<u8>,
+    pub proof: Vec<u8>,
+}
+
+/// A claim and its proof as the provider gave them (`claim`, `proof`:
+/// hex of their pssz), read: the claim must be one of relay's and about
 /// `chain`. (This chain's verify service checks it against its proof;
 /// this is only so that nothing else is handed over.)
-fn claim_of(bytes: &[u8], chain: &ChainId, at: &str) -> Result<RelayClaim> {
-    let claim = psio::from_pssz::<RelayClaim>(bytes).map_err(|_| left_out(at, "a claim that can be read"))?;
+fn claim_of(given: &Value, chain: &ChainId, at: &str) -> Result<(RelayClaim, Evidence)> {
+    let claim = psio::from_pssz::<RelayClaim>(&bytes_of(&given["claim"], at, "the claim")?).map_err(|_| left_out(at, "a claim that can be read"))?;
+    let proof = psio::from_pssz::<RelayProof>(&bytes_of(&given["proof"], at, "the proof")?).map_err(|_| left_out(at, "a proof that can be read"))?;
     let of = match &claim {
         RelayClaim::Checkpoint(claim) => claim.chain,
         RelayClaim::Events(claim) => claim.chain,
@@ -173,7 +185,8 @@ fn claim_of(bytes: &[u8], chain: &ChainId, at: &str) -> Result<RelayClaim> {
     if of != *chain {
         return Err(Error::new(format!("{at} gave a claim about another chain")));
     }
-    Ok(claim)
+    let evidence = Evidence { digest: claim.digest().to_vec(), proof: ClaimProof::pack(&claim, &proof) };
+    Ok((claim, evidence))
 }
 
 /// Message `seq` from `chain` to `here`, as `chain`'s merkle service has
@@ -207,12 +220,11 @@ pub async fn proven(root: &str, chain: &str, here: &str, seq: u64, changes: u32)
         out.message = Some((Carried { key: key.clone(), message: bytes }, message));
     }
     if let Some(proven) = proofs["proven"].as_array().and_then(|proven| proven.iter().find(|proven| proven["keys"].as_array().is_some_and(|keys| keys.iter().any(is_key)))) {
-        let (claim, proof) = (bytes_of(&proven["claim"], &at, "the claim")?, bytes_of(&proven["proof"], &at, "the proof")?);
-        let RelayClaim::Events(read) = claim_of(&claim, &from, &at)? else {
+        let (RelayClaim::Events(read), evidence) = claim_of(proven, &from, &at)? else {
             return Err(left_out(&at, "an events claim"));
         };
         out.checkpoint = read.checkpoint;
-        out.events = Some((claim, proof));
+        out.events = Some((read, evidence));
     } else if let Some(waiting) = proofs["waiting"].as_array().and_then(|waiting| waiting.iter().find(|waiting| is_key(&waiting["key"]))) {
         out.checkpoint = waiting["checkpoint"].as_u64().unwrap_or(0) as u32;
     }
@@ -220,27 +232,26 @@ pub async fn proven(root: &str, chain: &str, here: &str, seq: u64, changes: u32)
 }
 
 /// The proof of checkpoint `number` of `chain`, from the consensus this
-/// chain holds after `changes` changes: the claim and its proof.
-pub async fn checkpoint(root: &str, chain: &str, number: u32, changes: u32) -> Result<(Vec<u8>, Vec<u8>)> {
+/// chain holds after `changes` changes: the claim, and what goes beside
+/// the transaction for it.
+pub async fn checkpoint(root: &str, chain: &str, number: u32, changes: u32) -> Result<(CheckpointClaim, Evidence)> {
     let at = merkle_host(root);
     let from = unhex32(chain).ok_or_else(|| Error::new("a chain id is 64 hex digits"))?;
     let data = ask(&at, chain, &format!("checkpoint(number: {number}, changesKnown: {changes}) {{ claim proof }}")).await?;
-    let (claim, proof) = (bytes_of(&data["checkpoint"]["claim"], &at, "the claim")?, bytes_of(&data["checkpoint"]["proof"], &at, "the proof")?);
-    match claim_of(&claim, &from, &at)? {
-        RelayClaim::Checkpoint(read) if read.checkpoint == number => Ok((claim, proof)),
+    match claim_of(&data["checkpoint"], &from, &at)? {
+        (RelayClaim::Checkpoint(read), evidence) if read.checkpoint == number => Ok((read, evidence)),
         _ => Err(left_out(&at, "the checkpoint asked for")),
     }
 }
 
 /// The proof that `chain`'s producers descend from its chain id: the
-/// claim read, and the claim and proof as bytes.
-pub async fn descent(root: &str, chain: &str) -> Result<(relay_core::DescentClaim, Vec<u8>, Vec<u8>)> {
+/// claim, and what goes beside the transaction for it.
+pub async fn descent(root: &str, chain: &str) -> Result<(DescentClaim, Evidence)> {
     let at = merkle_host(root);
     let from = unhex32(chain).ok_or_else(|| Error::new("a chain id is 64 hex digits"))?;
     let data = ask(&at, chain, "descent { claim proof }").await?;
-    let (claim, proof) = (bytes_of(&data["descent"]["claim"], &at, "the claim")?, bytes_of(&data["descent"]["proof"], &at, "the proof")?);
-    match claim_of(&claim, &from, &at)? {
-        RelayClaim::Descent(read) => Ok((read, claim, proof)),
+    match claim_of(&data["descent"], &from, &at)? {
+        (RelayClaim::Descent(read), evidence) => Ok((read, evidence)),
         _ => Err(left_out(&at, "a descent claim")),
     }
 }

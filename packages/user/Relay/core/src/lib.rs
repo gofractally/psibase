@@ -150,8 +150,21 @@ pub struct DescentProof {
     pub changes: Vec<ProducerChange>,
 }
 
-/// WHAT A TRANSACTION'S CLAIM HOLDS: `Claim { service: verify-rly,
-/// rawData: pssz(RelayClaim) }`.
+/// WHAT RELAY CLAIMS, one of three kinds.
+///
+/// A TRANSACTION'S CLAIM IS ITS DIGEST: `Claim { service: verify-rly,
+/// rawData: sha256(pssz(RelayClaim)) }`, 32 bytes. The claim itself
+/// travels twice beside it: as an argument of the relay action that
+/// stands on it, which computes the digest and requires the transaction
+/// to carry it; and inside the claim proof ([`ClaimProof`]), where
+/// `verify-rly` computes the same digest before it checks the proof. So
+/// everything a transaction asserts is in an action's arguments, and
+/// stays there after the proof is pruned.
+///
+/// NO DOMAIN BYTE is put before the bytes hashed: the pssz of this
+/// variant begins with the index of its kind, so a claim of one kind
+/// never has the bytes of another; and the digest means something only
+/// as a claim for `verify-rly`, which hashes nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub enum RelayClaim {
     Checkpoint(CheckpointClaim),
@@ -160,22 +173,40 @@ pub enum RelayClaim {
 }
 
 impl RelayClaim {
-    /// The claim as a transaction carries it.
-    pub fn to_claim(&self) -> psibase::Claim {
-        psibase::Claim { service: VERIFY_RELAY, rawData: psio::to_pssz(self).into() }
+    /// The 32 bytes a transaction's claim holds.
+    pub fn digest(&self) -> Checksum256 {
+        psibase::sha256(&psio::to_pssz(self))
     }
 
-    /// Reads a transaction's claim. `None` if it is not one of relay's.
-    pub fn from_claim(claim: &psibase::Claim) -> Option<RelayClaim> {
-        if claim.service != VERIFY_RELAY {
-            return None;
-        }
-        psio::from_pssz::<RelayClaim>(&claim.rawData).ok()
+    /// The claim as a transaction carries it.
+    pub fn to_claim(&self) -> psibase::Claim {
+        psibase::Claim { service: VERIFY_RELAY, rawData: self.digest().to_vec().into() }
+    }
+
+    /// Whether a transaction's claims hold this one.
+    pub fn is_among(&self, claims: &[psibase::Claim]) -> bool {
+        let digest = self.digest();
+        claims.iter().any(|claim| claim.service == VERIFY_RELAY && claim.rawData[..] == digest[..])
     }
 }
 
-/// WHAT A CLAIM PROOF HOLDS: the pssz bytes of this. Its kind must be the
-/// claim's kind.
+/// WHAT A CLAIM PROOF HOLDS: the pssz bytes of this. The claim, whose
+/// digest must be the transaction's claim, and the proof of it, whose
+/// kind must be the claim's kind.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct ClaimProof {
+    pub claim: RelayClaim,
+    pub proof: RelayProof,
+}
+
+impl ClaimProof {
+    /// The bytes that go beside the transaction for `claim`.
+    pub fn pack(claim: &RelayClaim, proof: &RelayProof) -> Vec<u8> {
+        psio::to_pssz(&ClaimProof { claim: claim.clone(), proof: proof.clone() })
+    }
+}
+
+/// THE PROOF OF A CLAIM, by kind: the second member of a [`ClaimProof`].
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub enum RelayProof {
     Checkpoint(CheckpointProof),
