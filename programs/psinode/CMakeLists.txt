@@ -34,6 +34,13 @@ target_link_libraries(psibase-precompile psibase)
 target_link_directories(psibase-precompile PUBLIC ${ICU_LIBRARY_DIR})
 set_target_properties(psibase-precompile PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
 
+# The merges and delta sets of a chain's state deltas, from a directory of
+# block-delta files; see delta_merge.cpp.
+add_executable(psibase-delta-merge delta_merge.cpp)
+target_link_libraries(psibase-delta-merge psibase)
+target_link_directories(psibase-delta-merge PUBLIC ${ICU_LIBRARY_DIR})
+set_target_properties(psibase-delta-merge PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+
 # The process statistics of /native/admin/perf on macOS (MachPerf.hpp),
 # checked against a process that knows what it holds.
 if(APPLE)

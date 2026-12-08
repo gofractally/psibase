@@ -18,6 +18,8 @@
 #include <psibase/headerValidation.hpp>
 #include <psibase/log.hpp>
 #include <psibase/serviceEntry.hpp>
+#include <psibase/stateDelta.hpp>
+#include <fstream>
 #include <psio/to_hex.hpp>
 
 #include <ranges>
@@ -1009,6 +1011,64 @@ namespace psibase
          storedRows.erase(state->blockId());
          states.erase(state->blockId());
       }
+      // ---- state deltas (doc/consensus/state-deltas.md) ----
+      //
+      // A block's delta is a file, `state-deltas/<block id>.delta` beside
+      // the database, as in the Rust node. It is made on the thread that
+      // runs the block and written before the block can be head.
+      // Whether this node makes, names and checks state deltas. A node
+      // does (psinode turns it on before it runs a block). Off, a header
+      // carries the member it is given and a produced block has none:
+      // tests that build blocks by hand, which cannot know a delta.
+      bool                  stateDeltas = false;
+      std::filesystem::path deltaFile(const id_type& id) const
+      {
+         return systemContext->sharedDatabase.directory() / "state-deltas" /
+                (psio::to_hex(id.begin(), id.end()) + ".delta");
+      }
+      void keepDelta(const id_type& id, const BlockContext& ctx)
+      {
+         auto path = deltaFile(id);
+         std::filesystem::create_directories(path.parent_path());
+         auto partial = path;
+         partial += ".partial";
+         {
+            std::ofstream out{partial, std::ios::binary | std::ios::trunc};
+            out.write(reinterpret_cast<const char*>(ctx.delta.data()), ctx.delta.size());
+            out.close();
+            if (!out)
+               throw std::runtime_error("the state delta of block " +
+                                        std::to_string(getBlockNum(id)) +
+                                        " cannot be written: " + partial.string());
+         }
+         std::filesystem::rename(partial, path);
+         deltaRefs[id] = ctx.deltaRef;
+      }
+      // What names the delta of `block` as this node made it: what the
+      // header of the next block carries. None for a state with no block
+      // (the first block's header has none).
+      std::optional<StateDeltaRef> deltaOf(const BlockHeaderState* block)
+      {
+         if (block->blockNum() < 2)
+            return std::nullopt;
+         auto id = block->blockId();
+         if (auto pos = deltaRefs.find(id); pos != deltaRefs.end())
+            return pos->second;
+         // After a stop: the file
+         std::ifstream in{deltaFile(id), std::ios::binary};
+         if (!in)
+            throw std::runtime_error(
+                "this node does not have the state delta of block " +
+                std::to_string(block->blockNum()) +
+                " (a state from a snapshot has none): it cannot make or check the next block");
+         std::vector<unsigned char> bytes{std::istreambuf_iterator<char>{in},
+                                          std::istreambuf_iterator<char>{}};
+         auto          ref = state_delta::fileId(bytes).ref;
+         StateDeltaRef result{ref.id, ref.size};
+         deltaRefs[id] = result;
+         return result;
+      }
+
       // The block in its stored form (doc/consensus/block-sections.md,
       // section 11), for a peer that asked for blocks in parts: the row
       // it came in, else the row this node wrote or would write for it.
@@ -1377,6 +1437,13 @@ namespace psibase
                using clock    = std::chrono::steady_clock;
                const auto t0  = clock::now();
                auto claim = validateBlockSignature(prev, state->info, blockPtr->signature());
+               // The header must name this node's delta of the block before
+               // (doc/consensus/state-deltas.md, section 1, rule 5)
+               if (stateDeltas)
+               {
+                  ctx.makeDelta     = true;
+                  ctx.previousDelta = deltaOf(prev);
+               }
                ctx.start(blockPtr->block().unpack());
                // A block that came in parts is written in those parts
                if (auto row = storedRows.find(state->blockId()); row != storedRows.end())
@@ -1390,6 +1457,9 @@ namespace psibase
                                                           state->getProdsAuthRevision());
                // The row that was written is the one that is sent
                storedRows[state->blockId()] = ctx.storedRow;
+               // The delta's file is written before the block can be head
+               if (stateDeltas)
+                  keepDelta(id, ctx);
                // Where validating a block spends its time. Checking the
                // transactions' signatures and executing them are separate
                // passes; a node that trusts a block's signatures already
@@ -2407,6 +2477,7 @@ namespace psibase
                PSIBASE_LOG(blockLogger, debug) << "GC " << msg;
                f(iter->first);
                storedRows.erase(iter->first);
+               deltaRefs.erase(iter->first);
                auto state_iter = states.find(iter->first);
                if (state_iter != states.end())
                {
@@ -2539,6 +2610,12 @@ namespace psibase
          assert(!blockContext);
          blockContext.emplace(*systemContext, head->revision, writer, true);
          blockContext->keepUiEvents = true;
+         // The header names this node's delta of the block it builds on
+         if (stateDeltas)
+         {
+            blockContext->makeDelta     = true;
+            blockContext->previousDelta = deltaOf(head);
+         }
          blockContext->start(std::forward<A>(a)...);
          blockContext->callStartBlock();
       }
@@ -2798,6 +2875,11 @@ namespace psibase
             assert(blockContext->current.header.previous == head->blockId());
             auto [revision, id] =
                 blockContext->writeRevision(prover, *claim, head->getNextAuthRevision());
+            // The delta's file is written before the head moves, so the
+            // node can name its head's delta after any stop
+            // (doc/consensus/state-deltas.md, section 6)
+            if (stateDeltas)
+               keepDelta(id, *blockContext);
             systemContext->sharedDatabase.setHead(*writer, revision);
             releaseHeldSends(blockContext->current.header.blockNum, id);
             assert(head->blockId() == blockContext->current.header.previous);
@@ -3199,6 +3281,9 @@ namespace psibase
       // The stored form of some of `blocks`: of those that came in parts,
       // were written or were sent in parts
       std::map<Checksum256, StoredRow> storedRows;
+      // What names the state delta of some of `blocks`; the rest are in
+      // their files
+      std::map<Checksum256, StateDeltaRef> deltaRefs;
       std::map<Checksum256, BlockHeaderState>                   states;
 
       std::map<decltype(std::declval<BlockHeaderState>().order()), Checksum256> byOrderIndex;
