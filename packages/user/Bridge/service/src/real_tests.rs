@@ -21,7 +21,7 @@
 
 use crate::Wrapper;
 use bridge_core::payload::{self, BridgePayload, Lock, Return, TokenRef};
-use bridge_core::{reason, KIND_DEPOSIT, KIND_POOL};
+use bridge_core::{reason, KIND_DEPOSIT};
 use psibase::services::producers::PRODUCER_ACCOUNT_STRONG;
 use psibase::services::token_types::Precision;
 use psibase::*;
@@ -65,9 +65,6 @@ fn unhex(text: &str) -> Vec<u8> {
 
 fn deposit(account: AccountNumber) -> Address {
     Address { trustee: BRIDGE, beneficiary: account, kind: KIND_DEPOSIT, tag: String::new() }
-}
-fn the_pool() -> Address {
-    Address { trustee: BRIDGE, beneficiary: BRIDGE, kind: KIND_POOL, tag: String::new() }
 }
 
 /// One transaction of several actions; the whole refusal if it fails.
@@ -188,8 +185,14 @@ impl Net {
     fn in_deposit(&self, on: usize, account: AccountNumber, token: u32) -> u64 {
         tokens::Wrapper::push_from(&self.chains[on].chain, account).getEscrow(token, deposit(account)).get().unwrap().amount.value
     }
+    /// What the bridge took back of a wrapped token and has not given
+    /// out again. The token ledger shows the pool only to the bridge
+    /// (a party of it), and nobody signs as the bridge here: it is what
+    /// was issued, less what was retired, less the supply the bridge
+    /// answers (`supply` is issued less retired less the pool).
     fn in_pool(&self, on: usize, token: u32) -> u64 {
-        tokens::Wrapper::push_from(&self.chains[on].chain, BRIDGE).getEscrow(token, the_pool()).get().unwrap().amount.value
+        let row = tokens::Wrapper::push_from(&self.chains[on].chain, alice()).getToken(token).get().unwrap().unwrap();
+        row.issued - row.retired - self.supply(on, token)
     }
     /// All that was ever minted of a token: the token ledger's total, which only grows.
     fn issued(&self, on: usize, token: u32) -> u64 {

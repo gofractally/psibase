@@ -299,6 +299,16 @@ impl Net {
         }
     }
 
+    /// RELAY'S `void` and nothing before it: the one push, at the time
+    /// the chain's clock was just set to.
+    fn void_now(&self, to: usize, from: usize, record: &Record) -> Result<(), String> {
+        let done = Relay::push_from(&self.chains[to], mallory()).void(ch(to, from, 0), None, no_proof(record), record.clone());
+        match done.trace.error_text().map(plain) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     /// THE BRIDGE'S `refund`, by anybody (mallory: not the sender).
     fn refund(&self, on: usize, channel: Checksum256, seq: u64, body: &[u8]) -> Result<bool, String> {
         let done = Wrapper::push_from(&self.chains[on], mallory()).refund(channel, seq, body.to_vec());
@@ -315,11 +325,17 @@ impl Net {
 
     /// Every chain's clock goes on: by `seconds`, AND TEN MINUTES MORE.
     /// The tester chains' clocks are not one clock: each chain's time
-    /// goes on by a second with each of its own blocks, and a chain that
-    /// has made more blocks is some seconds ahead. An expiry is set by
-    /// the sending chain's clock and judged by the receiving chain's, so
-    /// exactly a day later on the receiving chain can still be before
-    /// it. A test that means "it has expired" passes the difference too.
+    /// goes on by a second with each of its own blocks (every push a
+    /// test makes, a read included, is a block), and a chain that has
+    /// made more blocks is ahead: MEASURED in the Lock test below, A is
+    /// 8 s ahead of B when the record is read. An expiry is set by the
+    /// sending chain's clock and judged by the receiving chain's, so
+    /// exactly a day later on the receiving chain is still some seconds
+    /// before it, and the transfer is rightly still accepted: that is
+    /// the difference, not the boundary (which the Lock test and
+    /// `a_transfer_is_received_in_the_last_second_before_it_expires`
+    /// pin to the second). A test that only means "long expired" passes
+    /// ten minutes more than the difference could be.
     /// (This is the difference relay's `CLOCK_MARGIN`, one day, is for,
     /// but the margin does nothing here: it only makes the SENDING chain
     /// keep a proof a day longer. What is accepted or voided is judged
@@ -328,6 +344,20 @@ impl Net {
         for chain in &self.chains {
             chain.start_block_after(Seconds::from_ticks(seconds + 600).into());
         }
+    }
+
+    /// A chain's block time, seconds since 1970: what relay reads.
+    fn now(&self, on: usize) -> i64 {
+        self.chains[on].kv_get::<StatusRow, _>(StatusRow::DB, &status_key()).unwrap().unwrap().current.time.floor::<psio::time::Seconds>().ticks()
+    }
+    /// Moves one chain's clock to `time`: what is pushed next runs then.
+    /// (Each push ends its block and opens the next, a second on: after
+    /// one push the clock may be there already.)
+    fn at(&self, on: usize, time: i64) {
+        if self.now(on) != time {
+            self.chains[on].start_block_at(TimePointUSec::from_ticks(time * 1_000_000));
+        }
+        assert_eq!(self.now(on), time);
     }
 
     fn take_out(&self, on: usize, account: AccountNumber, token: u32) -> u64 {
@@ -645,9 +675,20 @@ fn a_lock_not_received_in_time_is_voided_and_refunded_from_the_vault_once(chain:
     assert_eq!(Wrapper::push_from(&net.chains[B], mallory()).listen(id(A)).get()?, on_b);
     assert_eq!(net.void(B, A, &record), Err("the message has not expired: the service it is for can still accept it".into()));
 
-    // Nobody carries it. A day on it has expired: relay refuses it.
-    net.pass(DAY);
-    assert_eq!(net.carry(A, 0, B), Err("the message has expired: it can no longer be accepted".into()));
+    // THE TWO CLOCKS, MEASURED. The expiry was set by A's clock at the
+    // send; it is judged by B's.
+    let (a_now, b_now) = (net.now(A), net.now(B));
+    println!("CLOCKS: A {a_now}, B {b_now}, A ahead of B by {} s; the record expires at {} = {} s after B's now", a_now - b_now, record.expires, record.expires - b_now);
+    // THE RULE AT THE BOUNDARY, by B's clock: voided iff expires <= time;
+    // accepted iff time < expires. One second before: not voidable.
+    // (Every push a test makes, a read included, is a block, and a block
+    // is a second: so the clock is set, and then ONE push is made.)
+    net.at(B, record.expires - 1);
+    assert_eq!(net.void_now(B, A, &record), Err("the message has not expired: the service it is for can still accept it".into()));
+    println!("CLOCKS: after that one push B is at {}, the expiry at {}", net.now(B), record.expires);
+    // Nobody carries it. At its expiry, to the second, relay refuses it.
+    net.at(B, record.expires);
+    assert_eq!(net.receive(B, on_b, &record, &body), Err("the message has expired: it can no longer be accepted".into()));
     assert_eq!(net.wrapped(B, A, t), None);
     // VOIDED on B, by anybody, with the record alone.
     let notice = net.void(B, A, &record).unwrap();
@@ -708,6 +749,24 @@ fn a_lock_not_received_in_time_is_voided_and_refunded_from_the_vault_once(chain:
     // The voided Lock is never received: relay answers that it was processed.
     assert_eq!(net.receive(B, on_b, &record, &body), Ok(false));
     assert_eq!(net.wrapped(B, A, t), None);
+    net.check();
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
+fn a_transfer_is_received_in_the_last_second_before_it_expires(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut net = Net::new(chain, 2, true)?;
+    let t = net.home_token(A);
+    net.deposit_and_send(A, alice(), t, 1000, B, bob()).unwrap();
+    let record = net.record(A, B, 0);
+    // By B's clock, one second before the expiry: still received.
+    let body = net.body(A, B, 0);
+    net.at(B, record.expires - 1);
+    assert_eq!(net.receive(B, ch(B, A, 0), &record, &body), Ok(true));
+    assert_eq!(net.quantities(A, t, B), (1000, 1000, 0, 0));
+    // And then never voided, in the window or out of it.
+    net.at(B, record.expires + 5);
+    assert_eq!(net.void_now(B, A, &record), Err("the message has been processed: it was accepted, or voided already".into()));
     net.check();
     Ok(())
 }
