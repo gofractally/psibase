@@ -68,7 +68,7 @@ struct Told {
 fn run(chain: &Chain, actions: Vec<Action>) -> Told {
     // (Her first transaction takes her escrow into her credit: then the
     // credit does not fall by what the transaction cost.)
-    let had_row = super::helpers::credit_row(chain, ALICE, None).is_some();
+    let had_row = super::helpers::account_row(chain, ALICE).is_some();
     let before = credit_of(chain, ALICE, None);
     let trace = push(chain, actions);
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
@@ -254,9 +254,9 @@ fn the_systems_own_writes_are_not_the_users(chain: Chain) -> Result<(), psibase:
     // Her first transaction: her escrow is taken and her credit row made,
     // before her action runs. It removes nothing and writes one row of
     // her own.
-    assert!(super::helpers::credit_row(&chain, ALICE, None).is_none());
+    assert!(super::helpers::account_row(&chain, ALICE).is_none());
     let first = run(&chain, vec![put(1, 20, 1000)]);
-    assert!(super::helpers::credit_row(&chain, ALICE, None).is_some());
+    assert!(super::helpers::account_row(&chain, ALICE).is_some());
     assert_eq!((first.billed.disk_added, first.billed.disk_removed), (1148, 0), "her row and nothing else");
     // The system's: the credit row and the record of the transaction, a
     // row each of the least cost.

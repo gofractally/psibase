@@ -71,7 +71,7 @@ fn update_average_usage(
     num_blocks_to_average: u8,
     capacity: u64,
     diff_adjust_id: u32,
-) -> u32 {
+) -> (u32, u64) {
     let n = num_blocks_to_average as u128;
 
     // Exponential moving average (https://en.wikipedia.org/wiki/Exponential_smoothing):
@@ -87,11 +87,13 @@ fn update_average_usage(
     //   then we lose the real multiple.
     let ppm = ppm.min(u32::MAX as u128) as u32;
 
-    DiffAdjust::call().increment(diff_adjust_id, ppm);
+    // (The controller answers its value before it takes this figure in:
+    // the price the block before was charged at.)
+    let price = DiffAdjust::call().increment(diff_adjust_id, ppm);
 
     *last_block_usage = 0;
 
-    ppm
+    (ppm, price)
 }
 
 fn capacity(resource: ResourceType) -> u64 {
@@ -175,10 +177,12 @@ impl RateLimitPricing {
             .expect(&format!("{} usage overflow", resource.name()))
     }
 
-    pub fn new_block(&mut self) -> u32 {
+    /// Once a block, at its start. Returns the block before's use, in
+    /// parts per million of the capacity, and the price it was charged at.
+    pub fn new_block(&mut self) -> (u32, u64) {
         let resource = self.resource();
 
-        let last_block_usage_ppm = update_average_usage(
+        let last_block = update_average_usage(
             &mut self.avg_usage,
             &mut self.current_usage,
             self.num_blocks_to_average,
@@ -187,7 +191,7 @@ impl RateLimitPricing {
         );
         self.save();
 
-        last_block_usage_ppm
+        last_block
     }
 
     pub fn price(&self) -> u64 {

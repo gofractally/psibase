@@ -62,6 +62,9 @@ pub(super) struct BilledRecord {
     pub cost: String,
     pub costUnits: String,
     pub creditUnits: String,
+    pub reserved: u64,
+    pub paid: u64,
+    pub costBasisUnits: String,
 }
 
 #[derive(Deserialize)]
@@ -201,7 +204,7 @@ pub(super) fn get_billed_history(
             &format!(
                 r#"query {{
                     billedHistory(account: "{account}", last: 1000) {{
-                        edges {{ node {{ account reserve netBytes cpuMs diskBytes netCost cpuCost diskCost cost costUnits creditUnits }} }}
+                        edges {{ node {{ account reserve netBytes cpuMs diskBytes netCost cpuCost diskCost cost costUnits creditUnits reserved paid costBasisUnits }} }}
                     }}
                 }}"#
             ),

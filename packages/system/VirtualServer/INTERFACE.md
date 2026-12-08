@@ -1,8 +1,8 @@
 # VirtualServer: the disk interface
 
-gofractally/psibase#2445. What `vserver` offers for disk reservations, the surge
-fee and the disk price index: actions, settlement, events, queries, types and
-parameters. The specification is the design book's `services/virtual-server.md`;
+gofractally/psibase#2445. What `vserver` offers for fuel, disk reservations, the
+surge fee, the disk price index and the bars of the network's resources:
+actions, settlement, events, queries, types and parameters. The specification is the design book's `services/virtual-server.md`;
 this note is the interface as built, for whoever builds on it.
 
 Declarations: `rust/psibase/src/services/virtual_server.rs` (Rust),
@@ -21,7 +21,7 @@ Declarations: `rust/psibase/src/services/virtual_server.rs` (Rust),
 
 | Action | Who | Does |
 |---|---|---|
-| `buy_disk(bytes: u64)` | Any account, for itself | Reserve. Takes `bytes` from the curve. The sender's reservation grows by `bytes` and its cost basis by the curve's price. The sender's fuel pays the curve's price and the surge fee. Fails if the fuel does not cover it |
+| `buy_disk(bytes: u64)` | Any account, for itself | Reserve. Takes `bytes` from the curve. The sender's reservation grows by `bytes` and its cost basis by the curve's price. The sender's fuel pays the curve's price and the surge fee, with the rest of what the transaction costs: if the fuel, refilled from its escrow, does not cover it, the transaction is refused when it is settled |
 | `sell_disk(bytes: u64)` | Any account, for itself | Give back. Returns `bytes` of the sender's reservation to the curve. The sender's fuel is credited the lesser of `bytes x cost basis / reserved x (1 - give_back_fee)` and what the curve releases. The rest of what the curve releases is the fee receiver's |
 | `get_disk_account(user) -> DiskAccount` | `user` | The reservation and its cost basis, the bytes paid for and their cost in use, the bytes accrued from the pool, the account's own average of bytes taken |
 | `get_disk_cost(bytes: u64) -> Quantity` | Anyone | The full price for the SENDER of taking `bytes` from the market now: curve + network surge + the sender's account surge. What `buy_disk(bytes)` charges |
@@ -30,9 +30,29 @@ Declarations: `rust/psibase/src/services/virtual_server.rs` (Rust),
 | `get_disk_params() -> DiskParams` | Anyone | The parameters |
 | `set_disk_params(params: DiskParams)` | The service itself | Sets all of them |
 | `get_storage_cost() -> StorageCost` | Anyone | `row_overhead`, `min_object` |
+| `get_resources(user) -> Fuel` | `user` | Two figures: the account's `fuel`, and what waits in its fuel `escrow` in `tokens` to be taken into it at the next refill. (It answered their sum as a `Quantity`) |
+| `set_billing_params(history_price: Quantity, quiet_discount_ppm: u32)` | The service itself | What a kept record of billing costs, and the discount for an account that is sent none. (It had a first argument `floor`: gone, see Fuel) |
+| `set_billing_events(events: u8)` | Any account, for itself | 0: a UI event for each transaction, nothing kept (the default). 1 (`BILLING_HISTORY`): the record is kept in the history as well. 2 (`BILLING_QUIET`): no event |
 
 Removed: `set_storage_refund_fee`, `StorageCost.refund_fee_ppm`, the refund of
-tokens on a net decrease.
+tokens on a net decrease; the `floor` of `set_billing_params` and of
+`getBillingConfig`.
+
+## Fuel
+
+Fuel is a number in the account's row, the row that holds its disk (State).
+Charging a transaction changes the number and moves no token.
+
+| Rule | As built |
+|---|---|
+| Paying for it | A `tokens` transfer of the billing token to `vserver.<account>.fuel` (`fuel_address`), by anyone. `vserver` is not called |
+| Refill | All that waits in the escrow is taken into `vserver`'s own balance, in one transfer, and added to the fuel |
+| When | At the start of a transaction, if the fuel affords less CPU than a block holds (fuel < the block's billable CPU units x the CPU price: 196 units of the token at the least price, so an account that has anything to speak of is never read). At settlement, if the fuel does not cover what the transaction cost. On `refresh_res`, and when a reserve is closed. The escrow is read at no other time |
+| Charges | Network, CPU, disk from the market and `buy_disk` are added up; settlement asks for the sum once, refills if short, and refuses the transaction if still short |
+| One early refusal | The charge for the transaction's size comes before its actions run. When the start of the transaction already took the escrow and the fuel still does not cover that charge, the transaction is refused there, with no further read |
+| A reserve | A number of its own, in a row of its own (`vserver.<account>.<reserve>.<tag>` is its escrow). Removed when empty. `del_res_sub` adds it to the main fuel |
+| What backs it | `vserver`'s balance of the billing token = the sum of every account's fuel + every reserve's + the disk collateral + fees not yet paid over. Held after every step of the long random test |
+
 
 ## Settlement
 
@@ -52,14 +72,30 @@ each, with `a` bytes added, `r` removed and `P` the payer's bytes paid for:
 Before any of this, when `transact` names the payer (`setBillableAcc`), what the
 pool has accrued to the payer is redeemed: `x = min(E, P)` bytes become its
 reserved bytes, as a free of `x` of its own bytes would: with their share of
-its cost in use, and off its bytes paid for. No action asks for it. It writes only when `x > 0`.
+its cost in use, and off its bytes paid for. No action asks for it.
 
-The payer's credit moves once, for the sum. `transact` takes one counter
+The payer's fuel moves once, for the sum, and the payer's row is written once,
+at settlement, with its fuel and its disk. `transact` takes one counter
 reading per root action more than before and calls no service for it.
+
+## What a transaction costs in rows and events
+
+Measured in the tester (the service's own reads and writes, from an
+instrumented build; `tests/measure.rs` prints the events and the time).
+
+| | Rows read | Rows written | Events |
+|---|---|---|---|
+| A transfer that changes rows in place | see the report of #2445 | | One UI event to the payer (`Billed`) |
+| A transfer that makes a new row | | | The same one event |
+
+No event is emitted for a disk movement. What a transaction did to its
+payer's disk is in the one billing record of the transaction.
 
 ## Types
 
 ```rust
+pub struct Fuel { pub fuel: u64, pub escrow: u64 }   // `get_resources`
+
 pub struct DiskAccount {
     pub reserved: u64,    // billed bytes paid for and not used
     pub paid: u64,        // net bytes of stored rows the account itself paid for
@@ -87,49 +123,97 @@ A service that wants the average price over a span of its own keeps
 `cumulative` and `block` at the span's start, and divides the wrapping
 difference by the number of blocks.
 
-## Events (history)
+## Events
 
-`disk_moved(account, kind: u8, bytes: u64, tokens: i64, curve: u64, net_surge: u64,
-acct_surge: u64, basis_delta: i64, reserved: u64, paid: u64, cost_basis: u64, spot_price: u64,
-block_num: u32, time_sec: u32)`
+NOTHING IS EMITTED FOR A DISK MOVEMENT. An ordinary transaction emits what it
+emitted before disk reservations: one UI event to its payer, and one history
+event if the payer asked for its billing to be kept. Both carry the same
+record, which now says what the transaction did to the payer's disk.
 
-| `kind` | Name | `tokens` | `curve` | `basis_delta` |
-|---|---|---|---|---|
-| 1 `DISK_RESERVE` | Reserve | curve + both surge fees, paid | The curve's price | + the curve's price |
-| 2 `DISK_USE_RESERVED` | Use from the reservation | 0 | 0 | - the used bytes' share of the basis (it joins the cost in use) |
-| 3 `DISK_USE_MARKET` | Use from the market | curve + both surge fees, paid | The curve's price | 0 |
-| 4 `DISK_FREE` | Free | 0 | 0 | + the freed bytes' share of the account's cost in use |
-| 5 `DISK_GIVE_BACK` | Give back | negative: what the account was paid | What the curve released; less `-tokens` is the fee receiver's | - the returned bytes' share of the basis |
-| 6 `DISK_POOLED` | Removed beyond the bytes paid for: deposited in the pool | 0 | 0 | 0 |
-| 7 `DISK_REDEEMED` | Bytes of the pool accrued to the account, made its reserved bytes at the start of a transaction | 0 | 0 | + the bytes' share of the account's cost in use, as for a free |
-| 8 `DISK_RETURNED` | Bytes that were no account's while no account had paid for any: returned to the market | 0 | What the curve released, all of it the fee receiver's | 0 |
+### `Billed`: UI event, to the payer alone, once a transaction
 
-`reserved`, `paid` and `cost_basis` are the account's after the movement; `spot_price`
-is the curve's after it. A root action that uses more than the reservation
-holds emits a 2 and then a 3.
+Event bit 1 (`UI_EVENT_BILLED`) of `vserver`; audience: the payer. Not stored.
+Not sent to an account that chose `BILLING_QUIET`. 201 bytes of data,
+little-endian, in this order (`psibase::services::virtual_server::Billed`):
+
+| Offset | Field | Type | Meaning |
+|---|---|---|---|
+| 0 | `account` | u64 | The payer |
+| 8 | `reserve` | u8 | 1: charged to one of its named reserves |
+| 9 | `net_bytes` | u64 | The transaction's size |
+| 17 | `cpu_ns` | u64 | The time it ran |
+| 25 | `disk_bytes` | i64 | `disk_added - disk_removed` |
+| 33 | `net_cost` | u64 | |
+| 41 | `cpu_cost` | u64 | |
+| 49 | `disk_cost` | i64 | What bytes from the market cost (curve and surge) less what a give-back paid |
+| 57 | `cost` | i64 | In all |
+| 65 | `credit` | u64 | The fuel that remains |
+| 73 | `disk_added` | u64 | Billed bytes its writes added |
+| 81 | `disk_removed` | u64 | and removed |
+| 89 | `write_only_bytes` | u64 | Recorded, not charged |
+| 97 | `disk_from_reserve` | u64 | NEW. Bytes used from the reservation, at no cost |
+| 105 | `disk_from_market` | u64 | NEW. Bytes used beyond it, bought from the market |
+| 113 | `disk_bought` | u64 | NEW. Bytes reserved (`buy_disk`) |
+| 121 | `disk_sold` | u64 | NEW. Bytes given back (`sell_disk`) |
+| 129 | `disk_freed` | u64 | NEW. Bytes freed into the reservation |
+| 137 | `disk_pooled` | u64 | NEW. Bytes removed beyond the bytes paid for: to the pool |
+| 145 | `disk_redeemed` | u64 | NEW. Bytes of the pool made reserved bytes at the transaction's start |
+| 153 | `disk_curve` | u64 | NEW. The curve's price of `disk_from_market + disk_bought` |
+| 161 | `disk_surge` | u64 | NEW. The surge fee on them. (A give-back paid `disk_curve + disk_surge - disk_cost`) |
+| 169 | `reserved` | u64 | NEW. The account's reserved bytes after the transaction |
+| 177 | `paid` | u64 | NEW. Its bytes paid for after |
+| 185 | `cost_basis` | u64 | NEW. The cost basis of the reservation after |
+| 193 | `cost_in_use` | u64 | NEW. The cost in use after |
+
+It was 97 bytes: the first 13 fields are where they were.
+
+### `billed`: history event, only for an account that asked (`BILLING_HISTORY`)
+
+The fields of `Billed` in the same order (`reserve` as a `u8`), then
+`block_num: u32`, `time_sec: u32`. Indexed on `account`. This is the only
+record of an account's disk over time; `diskHistory` and `billedHistory` read
+it.
+
+### `Summary`: UI event, to everybody, once a block
+
+Event bit 2 (`UI_EVENT_SUMMARY`) of `vserver`; audience: anybody. Not stored;
+nothing on chain depends on it. Emitted at the start of each block
+(`notifyBlock`), never in a transaction. 96 bytes of data, little-endian
+(`psibase::services::virtual_server::Summary`):
+
+| Offset | Field | Type | Meaning |
+|---|---|---|---|
+| 0 | `block_num` | u32 | |
+| 4 | `time_sec` | u32 | The block's time, seconds since 1970 |
+| 8 | `spot_price` | u64 | The curve's price, per MB |
+| 16 | `surge_fee` | u64 | The network surge fee, per MB |
+| 24 | `surge_ppm` | u64 | The network surge as parts per million of the curve's price |
+| 32 | `disk_used` | u64 | Bytes stored, the unpaid ones among them |
+| 40 | `disk_reserved` | u64 | Bytes accounts hold reserved |
+| 48 | `disk_pool` | u64 | Bytes in the pool |
+| 56 | `disk_unpaid` | u64 | Bytes stored that nobody paid for |
+| 64 | `disk_capacity` | u64 | All there is. Left = capacity - used - reserved - pool |
+| 72 | `disk_index` | u64 | The index, per MB |
+| 80 | `cpu_price` | u64 | The price of one billable unit of CPU, as the block before was charged |
+| 88 | `net_price` | u64 | The same of network |
+
+### `candle2h`, `candle8h`, `candle1d`, `candle4d`: history events, when a bar closes
+
+One argument, `candle: Candle`: `interval`, `bucket` (the second it starts
+at), `spot_open spot_high spot_low spot_close`, the same four of `surge`,
+`cpu` and `net`, and `disk_used disk_reserved disk_pool disk_unpaid
+disk_capacity disk_index` at the close. The bar that is open is a row (State).
+
+### `block_summary`: history event, every 10 blocks
 
 `block_summary(block_num: u32, time_sec: u32, net_usage_ppm: u32, cpu_usage_ppm: u32,
 disk_usage_ppm: u32, cpu_price: u64, net_price: u64, disk_used: u64, disk_reserved: u64, disk_pool: u64,
 disk_unpaid: u64,
-disk_capacity: u64, spot_price: u64, surge_fee: u64, surge_ppm: u64, disk_index: u64)`,
-every 10 blocks.
+disk_capacity: u64, spot_price: u64, surge_fee: u64, surge_ppm: u64, disk_index: u64)`.
+The figures of `Summary`, with the use of network and CPU in the block before.
+No longer indexed on `time_sec`.
 
-| Field | Meaning |
-|---|---|
-| `time_sec` | The block's time, seconds since 1970 |
-| `cpu_price`, `net_price` | The price of one billable unit of CPU time and of network, in tokens |
-| `disk_used` | Bytes stored, the unpaid ones among them |
-| `disk_reserved` | Bytes accounts hold reserved and unused. The accounts' alone, as `reserved` is in `diskState` and `diskDays` |
-| `disk_pool` | Bytes in the pool of freed bytes |
-| `disk_unpaid` | Bytes stored that nobody paid for |
-| `disk_capacity` | All there is. Left = capacity - used - reserved - pool |
-| `spot_price` | The curve's price, per MB |
-| `surge_fee` | The network surge fee, per MB: `spot_price x surge_ppm / 1,000,000` |
-| `surge_ppm` | The network surge as parts per million of the curve's price |
-| `disk_index` | The index, per MB |
-
-The UI event `Billed` is unchanged in layout. Its `disk_cost` is what bytes
-from the market cost (curve and surge) less what give-backs paid.
+Removed: the history event `disk_moved` and its `kind`s.
 
 ## Queries (GraphQL, `vserver`)
 
@@ -140,23 +224,38 @@ from the market cost (curve and surge) less what give-backs paid.
 | `diskQuote(bytes, account)` | `reserve { curve networkSurge accountSurge total }`: buying `bytes` from the market. `useFromReservation`, `use { curve networkSurge accountSurge total }`: storing `bytes`. `giveBackBytes`, `giveBack`, `giveBackFee`: giving `bytes` back | The account, if one is named. Without one: no account surge, no reservation |
 | `diskCost(bytes, account)` | `diskQuote.reserve.total` | As `diskQuote` |
 | `diskParams` | `DiskParams` | None |
-| `diskDays(days)` | Per UTC day, oldest first, at most 366: `day` (days since 1970), `spotOpen spotHigh spotLow spotClose`, `surgeOpen surgeHigh surgeLow surgeClose` (per MB), `used reserved pool unpaid capacity` and `index` at the day's close. From `block_summary` events | None |
-| `resourceDays(days)` | `cpuUnitNs`, `netUnitBits` (the billable units now), and `days`: per UTC day, oldest first, at most 366, `day`, `cpuOpen cpuHigh cpuLow cpuClose`, `netOpen netHigh netLow netClose`: the price of one billable unit, in the billing token. From `block_summary` events | None |
-| `diskAccountDays(account, days)` | Per UTC day, oldest first, at most 366: `day`, and the account's `reserved`, `paid` and `costBasis` at the day's close (as its last movement up to then left them). From `disk_moved` events | The account |
-| `diskHistory(account, first, last, before, after)` | The account's `disk_moved` events, oldest first, as a connection (`edges { cursor node }`, `pageInfo`; at most 1000 a page). Each node has the event's fields (`account kind bytes tokens tokensUnits curve netSurge acctSurge basisDelta reserved paid costBasis spotPrice`) and `block` (the block it happened in) and `time` (that block's time, seconds since 1970, a number). `kind` is `reserve`, `useReserved`, `useMarket`, `free`, `giveBack`, `pooled`, `redeemed` or `returned` | The account |
+| `candles(interval, first, after)` | The bars of one resolution, NEWEST FIRST, as a connection (`edges { cursor node }`, `pageInfo { hasNextPage }`). `interval`: 7200, 28800, 86400 or 345600 seconds. `first`: at most 100 (100 unless said). The first bar of the newest page is the one still open (cursor `open`, `complete: false`); the rest are closed bars from the node's history. `after`: a cursor, for older ones. Each node: `time` (the second the bucket starts at), `interval`, `complete`, `spotOpen spotHigh spotLow spotClose`, `surgeOpen surgeHigh surgeLow surgeClose` (per MB), `cpuOpen cpuHigh cpuLow cpuClose`, `netOpen netHigh netLow netClose` (the price of one billable unit: `cpuPricing { billableUnit }` ns, `networkPricing { billableUnit }` bits), and at the close `used reserved pool unpaid capacity` (bytes) and `index`. No bar is made up for a time without blocks | None |
+| `diskHistory(account, first, last, before, after)` | What each transaction did to the account's disk, oldest first, as a connection (at most 1000 a page): the kept billing records (`billed`) of transactions that stored, removed, reserved, gave back or redeemed. EMPTY FOR AN ACCOUNT THAT HAS NOT TURNED ITS HISTORY ON (`set_billing_events(1)`). Each node: `block`, `time`, `diskAdded diskRemoved`, `diskFromReserve diskFromMarket diskBought diskSold diskFreed diskPooled diskRedeemed` (bytes), `diskCurve diskSurge diskCost` (tokens; each with `...Units`), and the account's disk after: `reserved paid` (bytes), `costBasis costInUse` (each with `...Units`); and the rest of the record (`netBytes cpuMs netCost cpuCost cost costUnits credit creditUnits`) | The account |
+| `billedHistory(account, ...)` | The same records, all of them, with the same fields | The account |
+| `userResources(account)` | Unchanged: `credit` is the account's fuel, `escrow` what waits, `balance` their sum, each with `...Units`; `billingEvents` | The account |
 | `blockUsageHistory(...)` | `block_summary` events, with the fields above | None |
 | `diskPricing` | The curve's row: `remainingCapacity maxCapacity curveD maxReserve collateral reserved unpaid spotPrice utilizationPct` | None |
 
-The per-day queries read events through the event query service: nothing is
-kept per day in objective state. They cover the days whose events the node
-asked still has, and a day's high and low are of the summaries of every 10
-blocks. `block_summary` is indexed on `time_sec` and `disk_moved` on `account`.
+THE BARS are kept as the exchange keeps its own. Four resolutions, chosen so
+that each range a page shows is under 100 bars: 2 hours (a week: 84), 8 hours
+(a month: 90), a day (a quarter: 90), 4 days (a year: 92). The open bar of
+each is objective state, in one row, brought up to date once a block; a bar
+that closes is one history event and nothing of it stays in objective state.
+A read is the open bar and the newest closed ones by their place in the
+history: no scan and no grouping. A node keeps as many closed bars as it keeps
+history.
+
+WHAT A PAGE DRAWS FROM. Current figures (an account's reserved bytes, bytes
+paid for, cost basis, cost in use, accrued, redeemable): `diskAccount`, which
+reads the account's row. The network's figures now: `diskState`, then the
+`Summary` UI event each block. An account's disk as it changes while the page
+is open: its `Billed` UI events (`reserved paid cost_basis cost_in_use` after
+each transaction). An account's disk over time: `diskHistory`, only for an
+account that turned its history on. There is no per-account series otherwise.
 
 `serveSys` answers the queries above, then GraphiQL, then falls through to the
 service's own site in Files (`serve_site(&request, "site")`), where `r-ipfs` is
 installed.
 
-Removed: `diskRefund`, `storageCost { refundFeePpm }`, `diskPricing { feePpm feePct reserve relayShortfall relayExcess }`.
+Removed: `diskDays`, `resourceDays`, `diskAccountDays`; the old shape of
+`diskHistory` (`kind bytes tokens tokensUnits curve netSurge acctSurge
+basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
+`storageCost { refundFeePpm }`, `diskPricing { feePpm feePct reserve relayShortfall relayExcess }`.
 
 ## Formulas
 
@@ -202,9 +301,11 @@ Removed: `diskRefund`, `storageCost { refundFeePpm }`, `diskPricing { feePpm fee
 
 | Row | Fields | Written |
 |---|---|---|
-| Disk account, per account | `reserved`, `paid`, `cost_basis`, `cost_in_use`, `reading` (the pool's figure when `accrued` was brought up to date, 128 bits), `accrued`, `taken`, `last_block`: 68 bytes of figures, 76 with the account | A root action of that payer with a net, `buy_disk`, `sell_disk`, a redemption |
+| Account, one per account that has had fuel or a disk movement | `fuel`, `events` (its choice of billing events), `reserved`, `paid`, `cost_basis`, `cost_in_use`, `reading` (the pool's figure when `accrued` was brought up to date, 128 bits), `accrued`, `taken`, `last_block`: 77 bytes of figures, 85 with the account; 256 billed bytes as a row | Read once at the start of every transaction the account pays for. Written once at its settlement (its fuel fell); also at a refill and inside `buy_disk` / `sell_disk` |
+| Fuel of a named reserve, per reserve in use | `credit` | A transaction billed to the reserve |
 | The pool, one row | `bytes`, `sum_paid`, `figure` (128 bits): 32 bytes | Read at the start of every transaction whose payer has bytes paid for. Written when bytes are pooled or redeemed and when any account's bytes paid for change |
 | Capacity pricing | `remaining_capacity`, `max_reserve`, `max_capacity`, `curve_d`, `collateral`, `reserved` (all accounts, and the pool), `unpaid` | Any movement but a redemption |
 | Disk surge, one row | The block, this block's net bytes from the market, the average, the multiplier, the running sum of the index | Bytes taken from or returned to the market; once a block |
 | Index points, one row | 16 points of the running sum across the window | Every `index_window_blocks / 16` blocks |
 | Disk parameters, one row | `DiskParams` | `set_disk_params` |
+| Open bars, one row | The open `Candle` of each of the four resolutions | Once a block |

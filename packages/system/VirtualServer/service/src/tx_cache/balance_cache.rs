@@ -1,47 +1,50 @@
-//! Each payer's prepaid credit in the running transaction
-//! (gofractally/psibase#2408).
+//! Each payer's fuel in the running transaction
+//! (gofractally/psibase#2408; the design book's `services/virtual-server.md`,
+//! "Fuel").
 //!
-//! A payer's credit is a figure in this service's own row (`Credit`). A
-//! transaction's charges and refunds are added up here and the row is
-//! written once, when the transaction is settled: the token service is not
-//! entered for a transaction that its payer's credit covers.
+//! FUEL IS A NUMBER, not a balance of tokens: an account's is in its
+//! account row (`DiskAccountRow::fuel`, the row that holds its disk), a
+//! named reserve's in a row of its own (`Credit`). A transaction's charges
+//! and credits are added up here and the row is written once, when the
+//! transaction is settled. No token moves.
 //!
-//! Fuel is bought by a `tokens` transfer into the payer's fuel escrow,
-//! which this service is not told about. What waits there is taken WHOLE,
-//! in one transfer into this service's own balance, and added to the
-//! credit (`take_escrow`), at three points and nowhere else:
+//! Fuel is paid for by a `tokens` transfer into the payer's fuel escrow,
+//! which this service is not told about. A REFILL takes what waits there
+//! WHOLE, in one transfer into this service's own balance, and adds it to
+//! the fuel (`take_escrow`). It happens at three points and the escrow is
+//! read at no other time:
 //!
-//! * before the transaction runs, when the credit is under the floor
-//!   (`prepare`);
-//! * when a charge is not covered by the credit, before anything is
-//!   refused (`charge_checked`, `settle`);
+//! * at the start of a transaction, when the fuel affords less CPU than
+//!   a block holds (`prepare`);
+//! * at settlement, when the fuel does not cover what the transaction
+//!   cost (`settle`);
 //! * when the payer asks (`refresh_res`), or closes a reserve.
 //!
-//! The credit row is written through when an escrow is taken, in the same
-//! action as the transfer: tokens never rest in this service's balance
-//! without the row that says whose they are.
+//! The row is written through at a refill, in the same action as the
+//! transfer: tokens never rest in this service's balance without the row
+//! that says whose they are.
 //!
-//! Disk taken from the market by what a transaction stored is charged
-//! when the transaction is settled (gofractally/psibase#2437,
-//! gofractally/psibase#2445): the charge is added here (`charge`) and the
-//! payer's ability to pay it is checked with the rest in `settle`.
-//! `buy_disk` charges inside its action and asks at once
-//! (`charge_disk_checked`); `sell_disk` credits (`refund`).
+//! Charges are added without asking whether the payer can pay; settlement
+//! asks for everything at once and refuses the transaction if the fuel,
+//! refilled, does not cover it. ONE CHARGE IS REFUSED EARLY, with no read
+//! of anything: the charge for the transaction's size, which comes before
+//! its actions run, when the escrow was already taken at this
+//! transaction's start and the fuel still does not cover it (nothing can
+//! have arrived since).
 //!
-//! WHO PAYS FOR A CREDIT ROW: nobody. Where an escrow somebody paid for is
-//! taken while the transaction's actions run, the row and the transfer are
-//! bracketed as the system's own (`Transact::systemWrite`), and a named
-//! reserve's row is freed the same way: `Transact` leaves what is stored
-//! between the two calls out of what the payer stored. What settlement
-//! writes comes after `Transact` read the transaction's storage and is
-//! nobody's either. So taking an escrow never changes what the
-//! transaction costs its payer.
+//! WHO PAYS FOR A ROW OF FUEL: nobody. Where a refill makes a row while
+//! the transaction's actions run, the row and the transfer are bracketed
+//! as the system's own (`Transact::systemWrite`), and a named reserve's
+//! row is freed the same way. What settlement writes comes after
+//! `Transact` read the transaction's storage and is nobody's either.
 
 use crate::fuel;
 use crate::resource_type::ResourceType;
-use crate::tables::credit::{reserve_key, BILLING_HISTORY, BILLING_QUIET};
+use crate::tables::credit::{BILLING_HISTORY, BILLING_QUIET};
 use crate::tables::tables::{BillingConfig, Credit, UserSettings};
+use crate::tx_cache::account::{self, Moved};
 use crate::tx_cache::{drain_cache, with_cache};
+use psibase::services::virtual_server::res_sub_tag;
 use psibase::services::token_types::TID;
 use psibase::services::transact::Wrapper as Transact;
 use psibase::{abort_message, AccountNumber, ServiceWrapper, StorageUsage};
@@ -52,16 +55,16 @@ pub type Payer = (AccountNumber, Option<String>);
 
 #[derive(Clone, Default)]
 struct Balance {
-    /// The figure in the payer's credit row, with what was taken from its
+    /// The payer's fuel as its row has it, with what was taken from its
     /// escrow since. `None`: the row has not been read in this transaction.
     credit: Option<u64>,
-    /// Whether the row is in the database.
+    /// A named reserve: whether its row is in the database.
     row: bool,
-    /// The row's `events`.
-    events: u8,
-    /// The escrow was looked at because the credit was under the floor:
-    /// that is done once a transaction.
+    /// The escrow was read in this transaction.
     looked: bool,
+    /// The account did something to its disk by an action of its own
+    /// (`buy_disk`, `sell_disk`).
+    acted: bool,
     /// Refunds less charges in this transaction.
     delta: i128,
     /// What was used and what each cost, for the billing event. For
@@ -88,6 +91,7 @@ impl Balance {
     /// Whether the transaction charged, refunded or used anything.
     fn touched(&self) -> bool {
         self.delta != 0
+            || self.acted
             || self.net_bytes != 0
             || self.cpu_ns != 0
             || self.disk_added != 0
@@ -112,29 +116,36 @@ pub fn insufficient(account: AccountNumber, sub: Option<String>) -> ! {
     abort_message(&format!("{} has insufficient resource balance", who))
 }
 
-/// Reads the payer's credit row, once a transaction: ONE GET of this
-/// service's own table.
+/// Reads the payer's fuel, once a transaction: an account's from its
+/// account row (which the transaction has read already, for its disk); a
+/// named reserve's with one get of its own row.
 fn load(payer: &Payer) {
     if with(|m| m.get(payer).is_some_and(|b| b.credit.is_some())) {
         return;
     }
-    let row = Credit::get(payer.0, &payer.1);
+    let (credit, row) = match &payer.1 {
+        None => (account::get(payer.0).fuel, account::stored(payer.0)),
+        Some(sub) => {
+            let row = Credit::get(payer.0, sub);
+            (row.as_ref().map_or(0, |r| r.credit), row.is_some())
+        }
+    };
     with(|m| {
         let bal = m.entry(payer.clone()).or_default();
-        bal.row = row.is_some();
-        bal.events = row.as_ref().map_or(0, |r| r.events);
-        bal.credit = Some(row.map_or(0, |r| r.credit));
+        bal.row = row;
+        bal.credit = Some(credit);
     });
 }
 
-/// Takes ALL that waits in the payer's fuel escrow into its credit: one
-/// read of the escrow's row and, if it holds anything, one `tokens`
-/// transfer into this service's own balance. Returns what was taken.
+/// A REFILL: takes ALL that waits in the payer's fuel escrow into its
+/// fuel: one read of the escrow's row and, if it holds anything, one
+/// `tokens` transfer into this service's own balance. Returns what was
+/// taken.
 ///
-/// [DB WRITE] The credit row is written here, as the system's own when
-/// it is new (see the head of this file). The fuel escrow of an account
-/// keeps its row at zero; a named reserve's goes with its last unit, and
-/// is freed as the system's own as well.
+/// [DB WRITE] The row of the fuel is written here, as the system's own
+/// when it is new (see the head of this file). The fuel escrow of an
+/// account keeps its row at zero; a named reserve's goes with its last
+/// unit, and is freed as the system's own as well.
 pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
     load(payer);
     with(|m| m.get_mut(payer).unwrap().looked = true);
@@ -143,33 +154,33 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
     if amount == 0 {
         return 0;
     }
-    let (credit, events, had_row) = with(|m| {
+    let (credit, had_row) = with(|m| {
         let bal = m.get_mut(payer).unwrap();
         let credit = bal
             .credit
             .unwrap()
             .checked_add(amount)
-            .unwrap_or_else(|| abort_message("credit overflow"));
+            .unwrap_or_else(|| abort_message("fuel overflow"));
         let had_row = bal.row;
         bal.credit = Some(credit);
         bal.row = true;
-        (credit, bal.events, had_row)
+        (credit, had_row)
     });
-    let row = Credit {
-        account: payer.0,
-        reserve: reserve_key(&payer.1),
-        credit,
-        events,
-    };
-    // A new credit row, and a reserve's escrow row that the transfer
-    // frees, are the system's own. (Inside `setBillableAcc` and
-    // `useNetSys`, and at settlement, `Transact` counts everything as the
-    // system's already, and the two calls change nothing.)
+    // A new row, and a reserve's escrow row that the transfer frees, are
+    // the system's own. (Inside `setBillableAcc`, and at settlement,
+    // `Transact` counts everything as the system's already, and the two
+    // calls change nothing.)
     let system = !had_row || payer.1.is_some();
     if system {
         Transact::call().systemWrite(true);
     }
-    row.put();
+    match &payer.1 {
+        None => {
+            account::update(payer.0, |row| row.fuel = credit);
+            account::write(payer.0, false);
+        }
+        Some(sub) => Credit { account: payer.0, reserve: res_sub_tag(sub), credit }.put(),
+    }
     fuel::transfer(token, address, fuel::own(), amount);
     if system {
         Transact::call().systemWrite(false);
@@ -177,13 +188,14 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
     amount
 }
 
-/// Before the payer's transaction runs: its credit is read, and if that is
-/// under the floor its escrow is looked at, once, and taken.
-pub fn prepare(config: &BillingConfig, payer: &Payer) {
+/// THE START OF A TRANSACTION, for its payer: when the fuel on record is
+/// under `needs` (what a block's CPU costs) its escrow is read, once, and
+/// taken.
+pub fn prepare(config: &BillingConfig, payer: &Payer, needs: u64) {
     load(payer);
     let look = with(|m| {
         let bal = &m[payer];
-        !bal.looked && bal.spendable() < config.floor as i128
+        !bal.looked && bal.spendable() < needs as i128
     });
     if look {
         take_escrow(config.token, payer);
@@ -201,50 +213,31 @@ pub fn charge(account: AccountNumber, sub: Option<String>, cost: u64) {
     });
 }
 
-/// Adds a charge for bandwidth or CPU and aborts if the payer's credit,
-/// with what waits in its escrow if the credit alone is not enough, does
-/// not cover everything charged so far.
-pub fn charge_checked(
-    token: TID,
-    resource: ResourceType,
-    account: AccountNumber,
-    sub: Option<String>,
-    cost: u64,
-) {
+/// Adds a charge for bandwidth or CPU. The escrow is not read here:
+/// settlement refills and asks for everything at once. The charge for the
+/// transaction's size is refused at once when the escrow was already
+/// taken at this transaction's start and the fuel still does not cover it.
+pub fn charge_rate(resource: ResourceType, account: AccountNumber, sub: Option<String>, cost: u64) {
     let payer = (account, sub);
-    with(|m| {
+    let refused = with(|m| {
         let bal = m.entry(payer.clone()).or_default();
         bal.delta -= cost as i128;
         match resource {
             ResourceType::Net => bal.net_cost += cost,
             ResourceType::Cpu => bal.cpu_cost += cost,
-            ResourceType::Disk => abort_message("disk is charged where no escrow can be taken"),
+            ResourceType::Disk => abort_message("disk is charged at settlement"),
         }
+        resource == ResourceType::Net && bal.looked && !bal.covered()
     });
-    load(&payer);
-    if with(|m| m[&payer].covered()) {
-        return;
-    }
-    take_escrow(token, &payer);
-    if !with(|m| m[&payer].covered()) {
+    if refused {
         insufficient(payer.0, payer.1);
     }
 }
 
-/// A charge for disk bought inside an action (`buy_disk`): added, and the
-/// payer's ability to pay everything charged so far is asked at once, its
-/// escrow taken first if its credit alone does not cover it.
-pub fn charge_disk_checked(token: TID, account: AccountNumber, sub: Option<String>, cost: u64) {
-    let payer = (account, sub);
-    charge(payer.0, payer.1.clone(), cost);
-    load(&payer);
-    if with(|m| m[&payer].covered()) {
-        return;
-    }
-    take_escrow(token, &payer);
-    if !with(|m| m[&payer].covered()) {
-        insufficient(payer.0, payer.1);
-    }
+/// The account did something to its disk by an action of its own: it is
+/// one of this transaction's payers, and is told.
+pub fn acted(account: AccountNumber, sub: Option<String>) {
+    with(|m| m.entry((account, sub)).or_default().acted = true);
 }
 
 /// What giving reserved disk back paid (`sell_disk`).
@@ -292,68 +285,46 @@ pub fn get_available(payer: &Payer) -> u64 {
     with(|m| m[payer].spendable().max(0) as u64)
 }
 
-/// The account's choice of billing events is being changed to `events`,
-/// in its main row, which the caller writes.
-pub fn set_events(account: AccountNumber, events: u8) -> Credit {
-    let payer = (account, None);
-    load(&payer);
-    with(|m| {
-        let bal = m.get_mut(&payer).unwrap();
-        bal.events = events;
-        bal.row = true;
-        Credit {
-            account,
-            reserve: String::new(),
-            credit: bal.credit.unwrap(),
-            events,
-        }
-    })
-}
-
-/// Empties the account's reserve named `sub` into its main credit: what
-/// waits in the reserve's escrow and what is in its credit row, which goes.
-/// The reserve must have nothing pending in this transaction. Returns what
+/// Empties the account's reserve named `sub` into its main fuel: what
+/// waits in the reserve's escrow and what is in its row, which goes. The
+/// reserve must have nothing pending in this transaction. Returns what
 /// was moved.
 ///
-/// [DB WRITE] Rows of credit and the reserve's escrow row are the
+/// [DB WRITE] The rows of fuel and the reserve's escrow row are the
 /// system's own, written and freed (see the head of this file).
 pub fn close_reserve(token: TID, account: AccountNumber, sub: String) -> u64 {
+    let reserve = Credit::get(account, &sub);
     let sub = Some(sub);
     let address = fuel::fuel(account, &sub);
     let waiting = fuel::balance(token, address.clone());
-    let reserve = Credit::get(account, &sub);
     if waiting == 0 && reserve.is_none() {
         return 0;
     }
     let total = waiting
         .checked_add(reserve.as_ref().map_or(0, |r| r.credit))
-        .unwrap_or_else(|| abort_message("credit overflow"));
+        .unwrap_or_else(|| abort_message("fuel overflow"));
     // (The reserve's row is as the database has it: the caller has seen
     // that it is not one of this transaction's payers, `has_pending`.)
 
     let main = (account, None);
     load(&main);
-    let row = with(|m| {
+    let credit = with(|m| {
         let bal = m.get_mut(&main).unwrap();
         let credit = bal
             .credit
             .unwrap()
             .checked_add(total)
-            .unwrap_or_else(|| abort_message("credit overflow"));
+            .unwrap_or_else(|| abort_message("fuel overflow"));
         if total > 0 {
             bal.credit = Some(credit);
             bal.row = true;
         }
-        Credit {
-            account,
-            reserve: String::new(),
-            credit,
-            events: bal.events,
-        }
+        credit
     });
     Transact::call().systemWrite(true);
     if total > 0 {
-        row.put();
+        account::update(account, |row| row.fuel = credit);
+        account::write(account, false);
     }
     if waiting > 0 {
         fuel::transfer(token, address, fuel::own(), waiting);
@@ -385,10 +356,18 @@ pub struct Closed {
     /// What the transaction cost the payer in all; negative when it was
     /// refunded more than it was charged.
     pub cost: i64,
-    /// The credit that remains.
+    /// The fuel that remains.
     pub credit: u64,
     /// The account's choice of billing events.
     pub events: u8,
+    /// What the transaction did to the account's disk, and the account's
+    /// disk after it: bytes reserved, bytes paid for, the cost basis and
+    /// the cost in use.
+    pub moved: Moved,
+    pub reserved: u64,
+    pub paid: u64,
+    pub cost_basis: u64,
+    pub cost_in_use: u64,
 }
 
 #[derive(Default)]
@@ -400,10 +379,10 @@ pub struct Settled {
     pub discounts: u64,
 }
 
-/// Closes the transaction's accounts: every payer's credit row is written
-/// once, with what the transaction cost it taken off. A payer whose credit
-/// does not cover its charges has its escrow taken first; one that still
-/// cannot pay stops the transaction.
+/// Closes the transaction's accounts: every payer's row is written once,
+/// with what the transaction cost it taken off its fuel and what it did
+/// to its disk. A payer whose fuel does not cover its charges is refilled
+/// from its escrow first; one that still cannot pay stops the transaction.
 ///
 /// After this nothing can be charged to a user in this transaction.
 pub fn settle(config: Option<&BillingConfig>) -> Settled {
@@ -419,9 +398,7 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
     //    price of a record in the history, and the discount for none.
     let mut events_of = Vec::with_capacity(payers.len());
     for payer in &payers {
-        let main = (payer.0, None);
-        load(&main);
-        let events = with(|m| m[&main].events);
+        let events = account::get(payer.0).events;
         events_of.push(events);
         if events & BILLING_HISTORY != 0 && config.history_price > 0 {
             with(|m| m.get_mut(payer).unwrap().delta -= config.history_price as i128);
@@ -452,33 +429,30 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
     }
 
     // 3. The accounts are closed, and each row is written.
-    //    (`touched` payers only: one that was merely looked at keeps its row.)
+    //    (`touched` payers only: one that was merely looked at keeps its
+    //    fuel. All of this is after `Transact` read what the transaction
+    //    stored: nobody is charged for these rows.)
     let mut balances = drain_cache(&BALANCES);
     for (payer, events) in payers.into_iter().zip(events_of) {
         let bal = balances.remove(&payer).unwrap();
         let credit = bal.spendable() as u64;
-        let row = Credit {
-            account: payer.0,
-            reserve: reserve_key(&payer.1),
-            credit,
-            events: bal.events,
-        };
-        // (All of this is after `Transact` read what the transaction
-        // stored: nobody is charged for these rows.)
-        if payer.1.is_some() && credit == 0 {
-            // A named reserve is not kept when it is empty.
-            if bal.row {
-                row.remove();
+        match &payer.1 {
+            // An account's fuel is in its account row, written below
+            // with whatever else of it changed.
+            None => account::update(payer.0, |row| row.fuel = credit),
+            Some(sub) => {
+                let row = Credit { account: payer.0, reserve: res_sub_tag(sub), credit };
+                if credit == 0 {
+                    // A named reserve is not kept when it is empty.
+                    if bal.row {
+                        row.remove();
+                    }
+                } else if !bal.row || bal.delta != 0 {
+                    row.put();
+                }
             }
-        } else if bal.row {
-            // The row exists and keeps its size.
-            if bal.delta != 0 {
-                row.put();
-            }
-        } else if credit > 0 {
-            // Refunded more than it was charged, with no row yet.
-            row.put();
         }
+        let disk = account::get(payer.0);
         settled.closed.push(Closed {
             account: payer.0,
             reserve: payer.1.is_some(),
@@ -493,7 +467,15 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
             cost: i64::try_from(-bal.delta).unwrap_or_else(|_| abort_message("billed cost overflow")),
             credit,
             events,
+            // (Told once for the account, with the first of its payers.)
+            moved: account::take_moved(payer.0),
+            reserved: disk.reserved,
+            paid: disk.paid,
+            cost_basis: disk.cost_basis,
+            cost_in_use: disk.cost_in_use,
         });
     }
+    // 4. Every account row that changed: once.
+    account::write_all();
     settled
 }

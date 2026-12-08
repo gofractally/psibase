@@ -10,6 +10,7 @@ mod disk;
 mod disk_market;
 mod disk_queries;
 mod helpers;
+mod measure;
 mod query;
 mod resource_providers;
 mod storage;

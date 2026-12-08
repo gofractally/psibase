@@ -22,7 +22,7 @@ fn balance(chain: &Chain, token: u32, account: AccountNumber) -> u64 {
 }
 
 /// The account's fuel, asked of the billing service by the account
-/// itself: its credit and what waits in its fuel escrow
+/// itself: its fuel and what waits in its fuel escrow
 /// (gofractally/psibase#2408).
 fn fuel(chain: &Chain, _token: u32, account: AccountNumber) -> u64 {
     let trace = chain.run_action(
@@ -31,9 +31,8 @@ fn fuel(chain: &Chain, _token: u32, account: AccountNumber) -> u64 {
         VirtualServer::pack_from(account).get_resources(account),
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
-    psio::from_pssz::<Quantity>(&trace.action_traces[0].raw_retval)
-        .unwrap()
-        .value
+    let has = psio::from_pssz::<psibase::services::virtual_server::Fuel>(&trace.action_traces[0].raw_retval).unwrap();
+    has.fuel + has.escrow
 }
 
 /// The transfers of `token` that wait for `account`, held by this service:

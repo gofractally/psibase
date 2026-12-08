@@ -449,16 +449,6 @@ namespace SystemService
       /// Sets them, all at once. The service itself sends this.
       void set_disk_params(DiskParams params);
 
-      // The `kind` of the history event `disk_moved`
-      static constexpr uint8_t diskReserve     = 1;
-      static constexpr uint8_t diskUseReserved = 2;
-      static constexpr uint8_t diskUseMarket   = 3;
-      static constexpr uint8_t diskFree        = 4;
-      static constexpr uint8_t diskGiveBack    = 5;
-      static constexpr uint8_t diskPooled      = 6;
-      static constexpr uint8_t diskRedeemed    = 7;
-      static constexpr uint8_t diskReturned    = 8;
-
       /// Called by the system to indicate that the specified user has consumed a
       /// given amount of network bandwidth.
       ///
@@ -498,7 +488,73 @@ namespace SystemService
       /// charged to nobody.
       void sysStored(psibase::StorageUsage storage);
 
-      UserService::Quantity get_resources(psibase::AccountNumber user);
+      /// The fuel `user` has, and what waits in its fuel escrow to be taken
+      /// into it at the next refill: two figures, in the billing token's
+      /// smallest unit. Told to `user` alone.
+      struct Fuel
+      {
+         uint64_t fuel;
+         uint64_t escrow;
+         PSIO_REFLECT(Fuel, fuel, escrow)
+      };
+      Fuel get_resources(psibase::AccountNumber user);
+
+      /// One bar of the network's resources: prices at the bucket's open,
+      /// high, low and close, taken once a block, and how disk was allocated
+      /// at its close. `interval` is the bucket's length in seconds (7200,
+      /// 28800, 86400 or 345600) and `bucket` the second it starts at.
+      struct Candle
+      {
+         uint32_t interval;
+         uint32_t bucket;
+         uint64_t spot_open;
+         uint64_t spot_high;
+         uint64_t spot_low;
+         uint64_t spot_close;
+         uint64_t surge_open;
+         uint64_t surge_high;
+         uint64_t surge_low;
+         uint64_t surge_close;
+         uint64_t cpu_open;
+         uint64_t cpu_high;
+         uint64_t cpu_low;
+         uint64_t cpu_close;
+         uint64_t net_open;
+         uint64_t net_high;
+         uint64_t net_low;
+         uint64_t net_close;
+         uint64_t disk_used;
+         uint64_t disk_reserved;
+         uint64_t disk_pool;
+         uint64_t disk_unpaid;
+         uint64_t disk_capacity;
+         uint64_t disk_index;
+         PSIO_REFLECT(Candle,
+                      interval,
+                      bucket,
+                      spot_open,
+                      spot_high,
+                      spot_low,
+                      spot_close,
+                      surge_open,
+                      surge_high,
+                      surge_low,
+                      surge_close,
+                      cpu_open,
+                      cpu_high,
+                      cpu_low,
+                      cpu_close,
+                      net_open,
+                      net_high,
+                      net_low,
+                      net_close,
+                      disk_used,
+                      disk_reserved,
+                      disk_pool,
+                      disk_unpaid,
+                      disk_capacity,
+                      disk_index)
+      };
 
       /// Whether the current block can hold another transaction
       bool can_push_tx();
@@ -516,16 +572,12 @@ namespace SystemService
       /// on the resources available for the specified account.
       void setBillableAcc(psibase::AccountNumber account);
 
-      /// The settings of prepaid credit (gofractally/psibase#2408), in the
-      /// billing token's smallest unit: the credit below which a payer's fuel
-      /// escrow is looked at before its transaction runs (`floor`); what an
-      /// account pays for each record of its billing in the history
-      /// (`history_price`); and what is taken off the bandwidth and CPU charges
-      /// of an account that is sent no billing event, in parts per million
-      /// (`quiet_discount_ppm`). The service itself sends this.
-      void set_billing_params(UserService::Quantity floor,
-                              UserService::Quantity history_price,
-                              uint32_t              quiet_discount_ppm);
+      /// The settings of billing events, in the billing token's smallest
+      /// unit: what an account pays for each record of its billing in the
+      /// history (`history_price`); and what is taken off the bandwidth and
+      /// CPU charges of an account that is sent no billing event, in parts
+      /// per million (`quiet_discount_ppm`). The service itself sends this.
+      void set_billing_params(UserService::Quantity history_price, uint32_t quiet_discount_ppm);
 
       /// The sender's choice of billing events: 0, a UI event for each
       /// transaction and nothing kept (the default); `billingHistory`, a
@@ -544,9 +596,10 @@ namespace SystemService
       {
          struct History
          {
-            // What one transaction cost `account`, kept for an account that
-            // asked for it (`set_billing_events`). Negative `cost`: paid
-            // more than charged.
+            // What one transaction cost `account` and did to its disk, kept
+            // for an account that asked for it (`set_billing_events`).
+            // Negative `cost`: paid more than charged. Nothing else is
+            // emitted for disk in a transaction.
             void billed(psibase::AccountNumber account,
                         uint8_t                reserve,
                         uint64_t               net_bytes,
@@ -559,7 +612,22 @@ namespace SystemService
                         uint64_t               credit,
                         uint64_t               disk_added,
                         uint64_t               disk_removed,
-                        uint64_t               write_only_bytes);
+                        uint64_t               write_only_bytes,
+                        uint64_t               disk_from_reserve,
+                        uint64_t               disk_from_market,
+                        uint64_t               disk_bought,
+                        uint64_t               disk_sold,
+                        uint64_t               disk_freed,
+                        uint64_t               disk_pooled,
+                        uint64_t               disk_redeemed,
+                        uint64_t               disk_curve,
+                        uint64_t               disk_surge,
+                        uint64_t               reserved,
+                        uint64_t               paid,
+                        uint64_t               cost_basis,
+                        uint64_t               cost_in_use,
+                        uint32_t               block_num,
+                        uint32_t               time_sec);
             // The state of the network's resources, every 10 blocks. Disk
             // figures are billed bytes; prices are the billing token's
             // smallest unit per MB.
@@ -579,23 +647,12 @@ namespace SystemService
                                uint64_t surge_fee,
                                uint64_t surge_ppm,
                                uint64_t disk_index);
-            // One movement of an account's disk: `kind` is diskReserve,
-            // diskUseReserved, diskUseMarket, diskFree, diskGiveBack,
-            // diskPooled, diskRedeemed or diskReturned.
-            void disk_moved(psibase::AccountNumber account,
-                            uint8_t                kind,
-                            uint64_t               bytes,
-                            int64_t                tokens,
-                            uint64_t               curve,
-                            uint64_t               net_surge,
-                            uint64_t               acct_surge,
-                            int64_t                basis_delta,
-                            uint64_t               reserved,
-                            uint64_t               paid,
-                            uint64_t               cost_basis,
-                            uint64_t               spot_price,
-                            uint32_t               block_num,
-                            uint32_t               time_sec);
+            // A bar of the network's resources that has closed, of 2
+            // hours, 8 hours, a day and 4 days.
+            void candle2h(Candle candle);
+            void candle8h(Candle candle);
+            void candle1d(Candle candle);
+            void candle4d(Candle candle);
          };
       };
    };
@@ -647,7 +704,7 @@ namespace SystemService
                 method(notifyBlock, block_num),
                 method(prestartTx, actor),
                 method(setBillableAcc, account),
-                method(set_billing_params, floor, history_price, quiet_discount_ppm),
+                method(set_billing_params, history_price, quiet_discount_ppm),
                 method(set_billing_events, events),
                 method(serveSys, request, socket, user))
 
@@ -666,7 +723,22 @@ namespace SystemService
               credit,
               disk_added,
               disk_removed,
-              write_only_bytes),
+              write_only_bytes,
+              disk_from_reserve,
+              disk_from_market,
+              disk_bought,
+              disk_sold,
+              disk_freed,
+              disk_pooled,
+              disk_redeemed,
+              disk_curve,
+              disk_surge,
+              reserved,
+              paid,
+              cost_basis,
+              cost_in_use,
+              block_num,
+              time_sec),
        method(block_summary,
               block_num,
               time_sec,
@@ -684,20 +756,9 @@ namespace SystemService
               surge_fee,
               surge_ppm,
               disk_index),
-       method(disk_moved,
-              account,
-              kind,
-              bytes,
-              tokens,
-              curve,
-              net_surge,
-              acct_surge,
-              basis_delta,
-              reserved,
-              paid,
-              cost_basis,
-              spot_price,
-              block_num,
-              time_sec));
+       method(candle2h, candle),
+       method(candle8h, candle),
+       method(candle1d, candle),
+       method(candle4d, candle));
 
 }  // namespace SystemService
