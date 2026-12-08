@@ -107,7 +107,7 @@ pub mod service {
     /// call, until the node has that function).
     ///
     /// `thread`: the partition. There is one today: 0.
-    /// `key`: bytes the sender names the event by, at most 32. With the
+    /// `key`: bytes the sender names the event by, at most 64. With the
     /// sender it is how the event's proof is found; the same key again is
     /// a separate event, and both are kept.
     /// `value`: the event's packed bytes.
@@ -132,7 +132,7 @@ pub mod service {
             abort_message("there is one merkle partition: thread 0");
         }
         if key.len() > MAX_KEY {
-            abort_message("a merkle event's key is at most 32 bytes");
+            abort_message("a merkle event's key is at most 64 bytes");
         }
         if !(MIN_DAYS..=MAX_DAYS).contains(&days) {
             abort_message("a merkle event's proof is kept 1 to 30 days");

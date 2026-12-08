@@ -129,7 +129,7 @@ fn a_proof_is_found_by_emitter_and_key(chain: psibase::Chain) -> Result<(), psib
         "there is no such event under this emitter and key"
     );
     assert_eq!(query(&chain, &format!("events(emitter: \"bob\", key: \"{key}\") {{ block }}"))["data"]["events"], serde_json::json!([]));
-    assert_eq!(refused("proof(emitter: \"alice\", key: \"xyz\")"), "a key is hex, at most 32 bytes");
+    assert_eq!(refused("proof(emitter: \"alice\", key: \"xyz\")"), "a key is hex, at most 64 bytes");
     Ok(())
 }
 
@@ -142,7 +142,7 @@ fn the_tree_takes_leaves_from_the_merkle_service_only(chain: psibase::Chain) -> 
     chain.new_account(ALICE)?;
     let refused = |thread: u8, key: Vec<u8>, days: u16| Wrapper::push_from(&chain, ALICE).emit(thread, key, vec![], days).get().unwrap_err().to_string();
     assert!(refused(1, vec![], 1).contains("thread 0"));
-    assert!(refused(0, vec![0; 33], 1).contains("at most 32 bytes"));
+    assert!(refused(0, vec![0; 65], 1).contains("at most 64 bytes"));
     assert!(refused(0, vec![], 0).contains("1 to 30 days"));
     assert!(refused(0, vec![], 31).contains("1 to 30 days"));
     // A service cannot put a leaf of its own making under the root.

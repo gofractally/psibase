@@ -174,7 +174,7 @@ mod service {
     struct Query;
 
     fn key_of(hex: &str) -> async_graphql::Result<Vec<u8>> {
-        merkle_core::unhex(hex).filter(|key| key.len() <= merkle_core::MAX_KEY).ok_or_else(|| async_graphql::Error::new("a key is hex, at most 32 bytes"))
+        merkle_core::unhex(hex).filter(|key| key.len() <= merkle_core::MAX_KEY).ok_or_else(|| async_graphql::Error::new("a key is hex, at most 64 bytes"))
     }
 
     #[Object]

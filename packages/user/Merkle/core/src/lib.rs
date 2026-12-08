@@ -15,9 +15,9 @@ pub const FORMAT: &str = "psibase-merkle-receipt/1";
 /// at most 32 hashes.
 pub const MAX_PATH: usize = 32;
 
-/// The longest key an event may have (events.md PB-E-O28: proposed, not
-/// approved; provisional here).
-pub const MAX_KEY: usize = 32;
+/// The longest key an event may have: 64 bytes (events.md PB-E-O28, as the
+/// owner settled it).
+pub const MAX_KEY: usize = 64;
 
 /// ONE MERKLE EVENT, as it is hashed into its block's tree (events.md
 /// PB-E18): the emitting account, set by the merkle service from who
@@ -266,7 +266,7 @@ pub fn verify(receipt: &Receipt) -> Result<Proven, Invalid> {
         return Err(Invalid::Malformed("an unknown format"));
     }
     let emitter = AccountNumber::from_exact(&receipt.leaf.emitter).map_err(|_| Invalid::Malformed("the emitter is not an account name"))?;
-    let key = unhex(&receipt.leaf.key).filter(|key| key.len() <= MAX_KEY).ok_or(Invalid::Malformed("the key is not hex of at most 32 bytes"))?;
+    let key = unhex(&receipt.leaf.key).filter(|key| key.len() <= MAX_KEY).ok_or(Invalid::Malformed("the key is not hex of at most 64 bytes"))?;
     let value = unhex(&receipt.leaf.value).ok_or(Invalid::Malformed("the value is not hex"))?;
     let leaf = Leaf { emitter, key, value };
     let path: Vec<Checksum256> =

@@ -11,7 +11,7 @@ The bytes: [`RECEIPT-FORMAT.md`](RECEIPT-FORMAT.md).
    | | C++ type | |
    |---|---|---|
    | `thread` | `std::uint8_t` | the partition; there is one: `0` |
-   | `key` | `std::vector<char>` | the sender's name for the event, at most 32 bytes |
+   | `key` | `std::vector<char>` | the sender's name for the event, at most 64 bytes |
    | `value` | `std::vector<char>` | the event's packed bytes |
    | `days` | `std::uint16_t` | how long the proof is kept, 1 to 30 |
 
@@ -60,7 +60,7 @@ with merkle.emit"). `events.merkleLeaf(leaf) -> u32` is for `merkle` only.
 
 ## What `emit` does
 
-- Refuses a thread other than 0, a key over 32 bytes, days outside 1 to 30.
+- Refuses a thread other than 0, a key over 64 bytes, days outside 1 to 30.
 - First drops up to two events whose expiry has passed, earliest first.
 - Appends the leaf's hash to the block's tree; keeps the event under
   (emitter, key, block number, place) with its expiry: this block's time

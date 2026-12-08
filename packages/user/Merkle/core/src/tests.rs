@@ -113,7 +113,7 @@ fn a_tampered_receipt_does_not_verify() {
     assert_eq!(change(&|r| r.leaf.value = "00".into()), Some(Invalid::Root));
     assert_eq!(change(&|r| r.leaf.emitter = "nft".into()), Some(Invalid::Root));
     assert_eq!(change(&|r| r.leaf.key = "07".into()), Some(Invalid::Root));
-    assert!(matches!(change(&|r| r.leaf.key = "00".repeat(33)), Some(Invalid::Malformed(_))));
+    assert!(matches!(change(&|r| r.leaf.key = "00".repeat(65)), Some(Invalid::Malformed(_))));
     // The path: a hash changed, one dropped, one added, two swapped.
     assert_eq!(change(&|r| r.path[0] = hex(&[5; 32])), Some(Invalid::Root));
     assert_eq!(change(&|r| { r.path.pop(); }), Some(Invalid::Path));

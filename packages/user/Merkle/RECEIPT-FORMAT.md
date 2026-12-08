@@ -21,7 +21,7 @@ Leaf { emitter: AccountNumber, key: bytes, value: bytes }
 
 - `emitter`: the account that emitted the event, set by the merkle service
   from its caller.
-- `key`: the bytes the sender names the event by, at most 32.
+- `key`: the bytes the sender names the event by, at most 64.
 - `value`: the event's packed bytes.
 
 `leaf hash = sha256(00 || packed(Leaf))`.
@@ -100,7 +100,7 @@ JSON, UTF-8. Hex is lower case, two digits a byte, no prefix.
 
 ## Checking one
 
-1. `format` is the text above; every member decodes; the key is at most 32
+1. `format` is the text above; every member decodes; the key is at most 64
    bytes.
 2. `header` unpacks as a `BlockHeader` with no `authCode`, and packing it
    again gives the same bytes.

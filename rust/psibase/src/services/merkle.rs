@@ -7,7 +7,7 @@ use crate as psibase;
 #[allow(non_snake_case, unused_variables)]
 mod service {
     /// Emits a merkle event of the calling service: `thread` the
-    /// partition (0), `key` the sender's name for the event (at most 32
+    /// partition (0), `key` the sender's name for the event (at most 64
     /// bytes), `value` its packed bytes, `days` how long its proof is kept
     /// (1 to 30). The leaf is (the caller, key, value). Whoever can name
     /// the emitter and the key is given the value and the proof. Returns

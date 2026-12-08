@@ -69,8 +69,9 @@ Checked against phase 1's rules:
    stored per event when the block's tree is complete (PB-E-O20, not
    approved). Reason: nothing calls a service at the close of a block.
 6. (None: the query service is the account `merkle+1`, as the pages have it.)
-7. **Key length 32, days 1 to 30** are the pages' proposals (PB-E-O28, O17,
-   O19), built as provisional limits.
+7. **Key length 64** is settled (PB-E-O28: a relay message's key, the packed
+   chain id and number, is 40 bytes). **Days 1 to 30** are the pages'
+   proposals (O17, O19), built as provisional limits.
 8. **No tombstones.**
 9. **The proof of the block is not built**: no range tree, no checkpoint
    leaf, no `BlockConfirm` or producer changes in what a query returns.

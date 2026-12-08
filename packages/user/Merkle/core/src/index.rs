@@ -50,7 +50,7 @@ fn event_key(block: u32, event: u32) -> Vec<u8> {
 fn by_key_prefix(emitter: AccountNumber, key: &[u8]) -> Vec<u8> {
     let mut k = vec![BY_KEY];
     k.extend_from_slice(&emitter.value.to_be_bytes());
-    // A key is at most 32 bytes: its length first, so that one key's
+    // A key is at most 64 bytes: its length first, so that one key's
     // range holds no longer key that starts with it.
     k.push(key.len() as u8);
     k.extend_from_slice(key);
