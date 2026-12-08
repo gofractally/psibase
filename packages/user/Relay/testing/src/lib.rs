@@ -379,6 +379,18 @@ impl TestChain {
         trace
     }
 
+    /// The same, leaving the block open: for a test that puts two
+    /// transactions in one block (with `chain.set_auto_block_start(false)`).
+    pub fn post_in_block(&self, proofs: &[(RelayClaim, RelayProof)], actions: Vec<Action>) -> TransactionTrace {
+        let mut trx = Transaction { tapos: Default::default(), actions, claims: proofs.iter().map(|(claim, _)| claim.to_claim()).collect() };
+        self.chain.fill_tapos(&mut trx, 2);
+        self.chain.push(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&trx).unwrap(),
+            proofs: proofs.iter().map(|(_, proof)| psio::to_pssz(proof).into()).collect(),
+            subjectiveData: None,
+        })
+    }
+
     /// The channel this chain holds for `of`, as its relay's query says.
     pub fn channel_of(&self, of: &ChainId) -> Option<ChannelId> {
         let reply = self.query(relay::SERVICE, "chains { channel chain }");

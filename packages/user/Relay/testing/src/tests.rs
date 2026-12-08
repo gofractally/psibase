@@ -403,3 +403,74 @@ fn a_range_root_is_made_only_for_a_range_with_an_event(_chain: psibase::Chain) -
     assert_eq!(a.header(next + RANGE).eventMerkleRoot, [0u8; 32]);
     Ok(())
 }
+
+/// NOTHING OF A PROOF IS IN WHAT THE CHAIN RUNS OR KEEPS FROM RUNNING IT:
+/// the accepted transaction's trace (every action, its arguments and its
+/// results) holds no header, no signature and no path of the proofs that
+/// were checked; they were beside the transaction, as a signature is.
+/// And the same transaction with its proofs left out is refused before
+/// any action runs: the proofs are consumed where claims are verified.
+#[psibase::test_case(packages("Relay", "RelayTest"))]
+fn a_proof_is_beside_the_transaction_not_in_it(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    let channel = register(&b, &a, ALICE)?;
+    let (_, proven) = sent_and_provable(&a, &b, b"claims only");
+    let (proofs, actions) = posting(&a, &b, channel, &proven);
+
+    // Without its proofs: one claim proof for each claim is required.
+    let mut trx = Transaction { tapos: Default::default(), actions: actions.clone(), claims: proofs.iter().map(|(claim, _)| claim.to_claim()).collect() };
+    b.chain.fill_tapos(&mut trx, 2);
+    let bare = b.chain.push(&SignedTransaction { transaction: psio::pssz::Nested::new(&trx).unwrap(), proofs: Default::default(), subjectiveData: None });
+    assert!(bare.ok().is_err(), "claims with no proofs");
+    assert_eq!(received(&b), vec![]);
+
+    let trace = b.post(&proofs, actions);
+    let ran = psio::to_pssz(&trace);
+    trace.ok()?;
+    assert_eq!(received(&b).len(), 1);
+    let within = |needle: &[u8]| ran.windows(needle.len()).any(|window| window == needle);
+    let RelayProof::Checkpoint(checkpoint) = &proofs[0].1 else { panic!() };
+    let RelayProof::Events(events) = &proofs[1].1 else { panic!() };
+    assert!(!within(&checkpoint.headers[0]), "a header");
+    assert!(!within(&checkpoint.confirm.commits[0].signature), "a commit's signature");
+    assert!(!within(&checkpoint.consensus), "the consensus");
+    assert!(!within(&events.siblings[0]), "a hash of a path");
+    // What it does hold: the message, which is an action's argument.
+    assert!(within(&proven.messages[0].message));
+    Ok(())
+}
+
+/// WHICH CODE CHECKED A PROOF. A claim proof is checked against the chain
+/// as it was at the start of the block. So in the block in which this
+/// chain's verify service is given other code, a proof was still checked
+/// by the code the sending chain's consensus names, and is accepted; from
+/// the next block that service is no longer that code, and relay refuses
+/// a checkpoint rather than take a proof checked by something else.
+#[psibase::test_case(packages("Relay", "RelayTest"))]
+fn a_proof_counts_as_checked_by_the_code_that_checked_it(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, mut b) = two_chains();
+    let channel = register(&b, &a, ALICE)?;
+    let (_, first) = sent_and_provable(&a, &b, b"one");
+    let (_, second) = sent_and_provable(&a, &b, b"two");
+    let verify_k1 = account!("verify-k1");
+    // The smallest module there is: it checks nothing.
+    let other_code: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+    b.chain.set_auto_block_start(false);
+    b.chain.start_block();
+    services::setcode::Wrapper::push_from(&b.chain, verify_k1).setCode(verify_k1, 0, 0, other_code.into()).get().unwrap();
+    // The same block: the proof was checked by the code as it was when
+    // the block began.
+    let (proofs, actions) = posting(&a, &b, channel, &first);
+    b.post_in_block(&proofs, actions).ok()?;
+    b.chain.start_block();
+    b.chain.set_auto_block_start(true);
+    assert_eq!(received(&b).len(), 1);
+
+    // A later block: this chain's verify-k1 is other code.
+    let (proofs, actions) = posting(&a, &b, channel, &second);
+    let trace = b.post(&proofs, actions);
+    assert!(trace.ok().is_err(), "a checkpoint whose signatures this chain's verify service can no longer check");
+    assert_eq!(received(&b).len(), 1);
+    Ok(())
+}
