@@ -84,7 +84,7 @@ export const TimeGapsPage = () => {
                 description={
                     data && data.total > data.gaps.length
                         ? `The ${formatNumber(data.gaps.length)} longest are listed`
-                        : "A producer was due and no block came in time. Which producer was due cannot be told from the headers."
+                        : "Blocks that came later than the usual interval"
                 }
                 actions={
                     <div className="flex flex-wrap items-center gap-2">
@@ -166,6 +166,11 @@ export const TimeGapsPage = () => {
                     </div>
                 )}
             </Panel>
+
+            <p className="text-muted-foreground text-[11px]">
+                A block is late when a producer was due and no block came in
+                time. Which producer was due cannot be told from the headers.
+            </p>
         </div>
     );
 };
