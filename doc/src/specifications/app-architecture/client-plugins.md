@@ -649,19 +649,13 @@ transpiling in a browser. The typed interface is the psio schema.
   `Psibase-Block` and `Psibase-Block-Id` (`host.read` gives them with the bytes); an applied
   transaction by the block it was applied in (`Applied.block`).
 - **A write's block is not a read's.** A read's block is `Psibase-Block` with its id: the
-  head the answer was read at. A write's block is the block the transaction is IN:
-  `Psibase-In-Block` (a number only: the block is not finished and has no id yet), which a
-  node adds to the reply that says a transaction was applied (on head since 56a65f1fc). It
-  is the node's own word or it is not said, on every host: a reply without it gives a
-  receipt that names no block (never the reply's `Psibase-Block` + 1, which holds only for a
-  reply sent from inside the transaction's block: a transaction already applied that is
-  pushed again is answered later, as of a later head), and the session then reads from that
-  reply's stamp. The terminal client pushes a transaction once (below), so the reply it
-  reads is the only one it was given for those bytes; `clpsi call` then
-  prints "applied in block N", or "applied" with no block and the block to read from. A row
-  a plugin changed by its
-  own transaction is tagged (inBlock, no id): a read stamped BELOW inBlock is older and is
-  dropped; one stamped at inBlock or above replaces it and supplies the id.
+  head the answer was read at. A write's block is the block the transaction is IN: `block`
+  (number and id) in the body of the push's reply, which the node answers at the level
+  `block`: when that block is published and a query reads it (gofractally/psibase#2419;
+  `packages/system/Transact/PUSH-LEVELS.md`). It is the node's own word, on every host: a
+  reply whose outcome is not `ok` names no block and gives no receipt, and a block is never
+  guessed from the reply's `Psibase-Block`. The receipt's block is the floor of the
+  session's next reads.
 - **"In block N" is provisional** (gofractally/psibase#2357, "A write's block"): block N is
   still being produced when the reply is sent, and may never be finished or may be replaced.
   A row the client wrote is tagged (N, no id) with a time by which it must have been seen:
@@ -1384,14 +1378,12 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   and at that bound the transaction fails as the host's, not sent). Nothing refused is re-sent
   blind from the browser, and no transaction is pushed twice: so a receipt's block is always
   that of a first push (a node names a later block when a transaction already applied is
-  pushed again, gofractally/psibase#2368; a host that re-sends must keep the first reply's). *A host transaction waits for application, not
-  for finality:* its push is sent with `wait_for=applied` (what counts for a plugin is that
-  the transaction is in a block; finality is a later status), and that is the reply on
-  which the node names the block: `Applied.block` is `Psibase-In-Block` of that reply (read
-  where the legacy `transact` plugin's push is answered: `Supervisor.pushAnswered`), the
-  node's own word. A reply that names no block gives a receipt that names none: the block
-  is never guessed (not "the reply's stamp + 1", which is true only of a reply sent from
-  inside the transaction's block), and the session then reads from that reply's stamp.
+  pushed again, gofractally/psibase#2368; a host that re-sends must keep the first reply's). *A host transaction waits for its block, not
+  for finality:* its push is sent with `wait_for=block` (what counts for a plugin is that
+  the transaction is in a block that queries read; finality is a later status), and
+  `Applied.block` is `block` of that reply's body (read where the legacy `transact`
+  plugin's push is answered: `Supervisor.pushAnswered`), the node's own word. A reply
+  that names no block gives no receipt: the block is never guessed.
 - **A receipt through the host is of APPLICATION; a legacy page's is of finality.** A
   transaction a client plugin submits through the browser host returns when it is applied,
   in the block being produced; the same action sent by a legacy page returns at finality

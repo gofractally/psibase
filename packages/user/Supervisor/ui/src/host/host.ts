@@ -124,16 +124,15 @@ export type Stamped = { body: Uint8Array; block: number; id?: string; waited?: n
 /**
  * What became of a transaction that was applied: its id (the key store does
  * not say it: "") and the block it is IN, which is the node's own word
- * (`Psibase-In-Block` of the push's reply, which waits for application) or
- * is not said (0): a block is never guessed.
+ * (`block` of the push's reply, which waits for that block to be published)
+ * or is not said (0): a block is never guessed.
  */
 export type Submitted = {
     id: string;
     block?: number;
     /**
-     * The block the session reads from afterwards: `block`, or, where the
-     * node named none, the reply's stamp: the write is in the state as of
-     * that block.
+     * The block the session reads from afterwards: `block` (0 where the
+     * node named none).
      */
     floor?: number;
 };

@@ -311,11 +311,12 @@ context.on("request", (request) => {
     request
         .response()
         .then(async (response) => {
-            const trace = await response?.json().catch(() => undefined);
-            entry.error = trace?.error ?? null;
-            // What the node said of the block, as the browser's network layer saw it (a page reads only what is exposed).
+            // The reply is a PushReply (packages/system/Transact/PUSH-LEVELS.md): `error` is there iff the outcome is not ok.
+            const reply = await response?.json().catch(() => undefined);
+            entry.error = reply?.error ?? (reply && reply.outcome !== "ok" ? `outcome ${reply.outcome}` : null);
+            // What the node said of the block: in the reply's body (the block the transaction is IN), and the reply's stamp.
             const headers = response?.headers() ?? {};
-            entry.node = { inBlock: headers["psibase-in-block"], block: headers["psibase-block"], exposed: headers["access-control-expose-headers"] };
+            entry.node = { level: reply?.level, outcome: reply?.outcome, inBlock: reply?.block?.number, block: headers["psibase-block"] };
             entry.status = response?.status() ?? 0;
         })
         .catch(() => (entry.status = 0));
@@ -518,19 +519,21 @@ await step("send 1.5 PSI: the command resolves when applied; the balance changes
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const psi = got.edges.find((e) => e.node.token.id === 1)?.node;
     expect(psi?.amount === "98.5000", `PSI is ${psi?.amount}`);
-    // THE NODE'S OWN WORD for the block, on the reply to the push, which waits for APPLICATION (not finality):
-    // it names the block the transaction is in, and says a page may read that header. Asserted, not assumed.
+    // THE NODE'S OWN WORD for the block, in the body of the reply to the push, which waits for the BLOCK to be
+    // published (not finality): it names the block the transaction is in, and the reply's stamp is of that
+    // block or later, so the read made on receipt has the write. Asserted, not assumed.
     const pushed = pushes.at(-1);
-    expect(new URL(pushed.url).searchParams.get("wait_for") === "applied", `the push was sent to ${pushed.url}`);
+    expect(new URL(pushed.url).searchParams.get("wait_for") === "block", `the push was sent to ${pushed.url}`);
     const node = pushed.node ?? {};
-    expect(/^[0-9]+$/.test(node.inBlock ?? ""), `the node's reply to the push names no block: Psibase-In-Block ${node.inBlock ?? "absent"}, Psibase-Block ${node.block ?? "absent"}`);
-    expect(/psibase-in-block/i.test(node.exposed ?? ""), `the node does not let a page read Psibase-In-Block: Access-Control-Expose-Headers is ${node.exposed ?? "absent"}`);
-    expect(receipt.block === Number(node.inBlock), `the receipt names block ${receipt.block}, the node said ${node.inBlock}`);
-    expect(after.block >= Number(node.inBlock), `the history read after the write is of block ${after.block}, below ${node.inBlock}`);
-    // Which of the node's words the signing frame used, as it said it.
-    const source = log.map((l) => /the pushed transaction's block is \d+ \(([^)]+)\)/.exec(l)?.[1]).filter(Boolean).pop();
-    expect(source === "Psibase-In-Block", `the frame took the block from: ${source}`);
-    return `applied in block ${receipt.block} (the node's Psibase-In-Block ${node.inBlock}, exposed to a page: ${node.exposed}; the reply was stamped Psibase-Block ${node.block}); the push waited for application and took ${sendMs} ms; the history read right after it is of block ${after.block}`;
+    expect(node.level === "block" && node.outcome === "ok", `the node's reply to the push is level ${node.level}, outcome ${node.outcome}`);
+    expect(Number.isInteger(node.inBlock) && node.inBlock > 0, `the node's reply to the push names no block: block.number ${node.inBlock ?? "absent"}, Psibase-Block ${node.block ?? "absent"}`);
+    expect(Number(node.block) >= node.inBlock, `the reply was stamped Psibase-Block ${node.block ?? "absent"}, below the block the transaction is in, ${node.inBlock}`);
+    expect(receipt.block === node.inBlock, `the receipt names block ${receipt.block}, the node said ${node.inBlock}`);
+    expect(after.block >= node.inBlock, `the history read after the write is of block ${after.block}, below ${node.inBlock}`);
+    // The block the signing frame took from the reply, as it said it.
+    const said = log.map((l) => /the pushed transaction's block is (\d+)/.exec(l)?.[1]).filter(Boolean).pop();
+    expect(Number(said) === node.inBlock, `the frame took the block ${said}, the node said ${node.inBlock}`);
+    return `in block ${receipt.block} (the reply's block.number ${node.inBlock}; the reply was stamped Psibase-Block ${node.block}); the push waited for its block and took ${sendMs} ms; the history read right after it is of block ${after.block}`;
 });
 
 await step("that first transaction, and only it, loaded the legacy path into the host-only frame (the key store signs)", async () => {

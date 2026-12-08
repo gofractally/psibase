@@ -398,23 +398,55 @@ export async function packSignedTransaction(
     );
 }
 
-export async function pushPackedSignedTransaction(
+/**
+ * The node's reply to a push once the transaction is accepted
+ * (packages/system/Transact/PUSH-LEVELS.md). `outcome` is "ok" when `level`
+ * was reached; otherwise `level` was not reached and `error` says why.
+ */
+export type PushReply = {
+    level: "none" | "speculative" | "block" | "final";
+    outcome: string;
+    id?: string;
+    /** speculative: the head the trial ran against */
+    head?: { number: number; id: string } | null;
+    /** block, final: the block the transaction is in */
+    block?: { number: number; id: string } | null;
+    trace?: any;
+    error?: string | null;
+};
+
+/**
+ * Pushes a packed signed transaction and waits until a block containing it
+ * is published (`wait_for=block`), so that a query made next reads it; a
+ * transaction whose trial fails is answered at once. Returns the reply:
+ * `block.number` is the block to read at or after, `trace` is what block
+ * production saw. Throws an RPCError (carrying the reply's trace, and the
+ * reply as `reply`) when the transaction is not in a block.
+ */
+export async function pushPackedSignedTransactionToBlock(
     baseUrl: string,
     packed: any,
-) {
-    const trace = await postArrayBufferGetJson(
-        siblingUrl(baseUrl, "transact", "/push_transaction"),
+): Promise<PushReply> {
+    const reply: PushReply = await postArrayBufferGetJson(
+        siblingUrl(baseUrl, "transact", "/push_transaction?wait_for=block"),
         packed,
     );
-    if (trace.error) throw new RPCError(trace.error, trace);
-    return trace;
+    if (reply.outcome !== "ok") {
+        const error = new RPCError(
+            reply.error || "The transaction was not applied.",
+            reply.trace,
+        );
+        (error as any).reply = reply;
+        throw error;
+    }
+    return reply;
 }
 
-export async function packAndPushSignedTransaction(
+export async function packAndPushSignedTransactionToBlock(
     baseUrl: string,
     signedTransaction: any,
 ) {
-    return await pushPackedSignedTransaction(
+    return await pushPackedSignedTransactionToBlock(
         baseUrl,
         await packSignedTransaction(baseUrl, signedTransaction),
     );
@@ -457,7 +489,7 @@ export async function signTransaction(
  * @param {Object} transaction - A JSON object that follows the transaction schema to define a collection of actions to execute
  * @param {Array} privateKeys - An array of strings that represent private keys used to sign this transaction
  */
-export async function signAndPushTransaction(
+export async function signAndPushTransactionToBlock(
     baseUrl: string,
     transaction: any,
     privateKeys: string[],
@@ -477,7 +509,7 @@ export async function signAndPushTransaction(
 
         try {
             console.log("Pushing transaction...");
-            const pushedTransaction = await packAndPushSignedTransaction(
+            const pushedTransaction = await packAndPushSignedTransactionToBlock(
                 baseUrl,
                 signedTransaction,
             );

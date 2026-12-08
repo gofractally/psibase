@@ -81,6 +81,24 @@ import {
 const rootDomain = siblingUrl();
 
 /** Bytes as a plugin hands them over (a byte array; a binary string in older bindings) as a COPY; anything else: none. */
+/**
+ * The block a push's reply says the transaction is IN: `block.number` of a
+ * `PushReply` whose `outcome` is "ok" at the level `block` or `final`
+ * (packages/system/Transact/PUSH-LEVELS.md); 0 for any other reply, and for
+ * what is not a reply. `body`: the reply's JSON text, or its bytes.
+ */
+export const blockOfPushReply = (body: unknown): number => {
+    try {
+        const text = typeof body === "string" ? body : body instanceof Uint8Array ? new TextDecoder().decode(body) : "";
+        const reply = JSON.parse(text) as { level?: unknown; outcome?: unknown; block?: { number?: unknown } | null };
+        if (reply.outcome !== "ok" || (reply.level !== "block" && reply.level !== "final")) return 0;
+        const number = reply.block?.number;
+        return typeof number === "number" && Number.isSafeInteger(number) && number > 0 && number <= 0xffffffff ? number : 0;
+    } catch {
+        return 0;
+    }
+};
+
 const bytesOf = (val: unknown): Uint8Array =>
     val instanceof Uint8Array ? val.slice() : typeof val === "string" ? Uint8Array.from(val, (c) => c.charCodeAt(0) & 0xff) : new Uint8Array(0);
 
@@ -1078,18 +1096,15 @@ export class Supervisor implements AppInterface {
 
     // The node's answer to a request a plugin made (plugin/plugin-host.ts),
     // for one thing only: while a client plugin's transaction is being
-    // signed, the block its push was applied in, which the plugin that
-    // submitted is told (`Applied.block`) and below which the host then
-    // reads nothing. The block is the NODE'S OWN WORD or it is not said:
-    //   - `Psibase-In-Block` is there: that block. (The node names it on
-    //     the reply it sends from inside the applied transaction's
-    //     callback, which is the reply to `wait_for=applied`, which
-    //     `checkOutgoing` asks for.)
-    //   - it is absent: NO block is named (a block is never guessed: not
-    //     "the reply's stamp + 1", which holds only for a reply sent from
-    //     inside the transaction's block and is wrong for any other), and
-    //     the session's floor is the reply's stamp: the write is in the
-    //     state as of that block.
+    // signed, the block its push is in, which the plugin that submitted is
+    // told (`Applied.block`) and below which the host then reads nothing.
+    // The block is the NODE'S OWN WORD or it is not said: the reply to a
+    // push is a `PushReply` (packages/system/Transact/PUSH-LEVELS.md), and
+    // the block is its `block.number` when its `outcome` is "ok" and its
+    // `level` is "block" or "final" (`checkOutgoing` asks for `block`: the
+    // reply comes when the block is published, so a read at that floor has
+    // the write). Any other reply names NO block and no floor: a block is
+    // never guessed, and a trial that passed (`speculative`) is not a block.
     // Like `checkOutgoing`, with no host
     // transaction open this is one comparison and a return, and must stay
     // so: it is on the path of every legacy plugin's request.
@@ -1098,22 +1113,11 @@ export class Supervisor implements AppInterface {
         if (!guard) return;
         try {
             if (response.status !== 200 || !new URL(req.uri, window.location.href).pathname.endsWith("/push_transaction")) return;
-            const header = (name: string) => {
-                const text = response.headers.find(({ key }) => key.toLowerCase() === name)?.value ?? "";
-                const number = /^[0-9]{1,10}$/.test(text.trim()) ? Number(text.trim()) : 0;
-                return number > 0 && number <= 0xffffffff ? number : 0;
-            };
-            const inBlock = header("psibase-in-block");
-            const stamp = header("psibase-block");
-            guard.block = inBlock;
-            guard.floor = inBlock || stamp;
-            // (Said once per transaction, for whoever looks: which of the node's words it was.)
-            const source = inBlock
-                ? "Psibase-In-Block"
-                : stamp
-                  ? "none: the node named no block; the session reads from the reply's Psibase-Block"
-                  : "no header of the reply was readable";
-            console.debug(`client host: the pushed transaction's block is ${guard.block || "not said"} (${source})`);
+            const block = blockOfPushReply(response.body?.val);
+            guard.block = block;
+            guard.floor = block;
+            // (Said once per transaction, for whoever looks.)
+            console.debug(`client host: the pushed transaction's block is ${block || "not said by the node's reply"}`);
         } catch {
             // What cannot be read is not said: the transaction's outcome does not depend on it.
         }
@@ -1179,20 +1183,21 @@ export class Supervisor implements AppInterface {
         // (The words say what differs: an account that signs with something other than one key is told so.)
         const why = guard.why(body, guard.made);
         if (why !== undefined) throw new Error(`host: ${why}`);
-        // A CLIENT PLUGIN'S TRANSACTION WAITS FOR APPLICATION, NOT FINALITY:
-        // the push is sent with `wait_for=applied` (the body is untouched;
-        // only this one checked request's address gains the query). What
-        // counts for the plugin is that the transaction is in a block;
-        // finality is a later status. It is also what makes the reply name
-        // the block (`pushAnswered`). The legacy `transact` plugin sends no
-        // `wait_for` (the node then waits for finality); should its address
-        // ever ask for another wait, the request is refused, not rewritten.
+        // A CLIENT PLUGIN'S TRANSACTION WAITS FOR ITS BLOCK, NOT FINALITY:
+        // the push is sent with `wait_for=block` (the body is untouched;
+        // only this one checked request's address gains the query). The
+        // reply comes when a block containing the transaction is published,
+        // or at once when its trial fails; it names the block
+        // (`pushAnswered`), and what the page reads next, at that floor, has
+        // the write. Finality is a later status. The legacy `transact`
+        // plugin asks for `block` itself; should its address ever ask for
+        // another level, the request is refused, not rewritten.
         // A legacy page's own push is not touched (no host transaction is open).
         const address = new URL(req.uri, window.location.href);
         const asked = address.searchParams.get("wait_for");
-        if (asked !== null && asked !== "applied")
-            throw new Error(`host: a client plugin's transaction waits for application, and the push asks to wait for \`${asked}\``);
-        address.searchParams.set("wait_for", "applied");
+        if (asked !== null && asked !== "block")
+            throw new Error(`host: a client plugin's transaction waits for its block, and the push asks to wait for \`${asked}\``);
+        address.searchParams.set("wait_for", "block");
         req.uri = address.toString();
         guard.passed++;
     }
