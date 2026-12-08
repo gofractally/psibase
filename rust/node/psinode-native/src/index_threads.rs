@@ -46,9 +46,9 @@ pub const NUM_INDEX_THREADS: usize = DbId::NUM_INDEX_THREADS as usize;
 /// The most index requests one block may hold (PB-E10): an event number
 /// and the count both fit 16 bits.
 pub const MAX_BLOCK_INDEX_EVENTS: u32 = 65_535;
-/// The longest key of an index request (PB-E-O28, the page's
-/// recommendation; open).
-pub const MAX_INDEX_KEY: usize = 32;
+/// The longest key of an index request: what the owner settled for a
+/// merkle event's key (PB-E-O28).
+pub const MAX_INDEX_KEY: usize = 64;
 /// The CodeRow flag of an index service that cannot fail (PB-E12).
 pub const CANNOT_FAIL: u64 = CodeRow::INDEX_CANNOT_FAIL;
 

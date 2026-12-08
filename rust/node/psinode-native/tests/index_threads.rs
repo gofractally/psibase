@@ -59,6 +59,8 @@ enum Load {
     WithSlow,
     /// A request to `idxa` alone.
     One,
+    /// A request to `idxa` alone, with a key of this many bytes.
+    Key(u32),
 }
 
 /// A `transact` that, for every transaction, reads the count row of
@@ -71,9 +73,12 @@ fn transact(load: Load) -> Vec<u8> {
         )
     };
     let second = 1_000_000_000u64;
-    let a = request(second, 1, "idxa", (32, 2), (40, 5));
+    let a = match load {
+        Load::Key(len) => request(second, 1, "idxa", (1024, len), (40, 5)),
+        _ => request(second, 1, "idxa", (32, 2), (40, 5)),
+    };
     let mut rest = String::new();
-    if load != Load::One {
+    if !matches!(load, Load::One | Load::Key(_)) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         rest += &format!("(drop {})\n", request(second, 1, "idxfail", (48, 1), (40, 5)));
@@ -634,6 +639,26 @@ fn the_node_that_produces_bounds_an_event_and_every_other_follows_its_word() {
     assert_eq!(follower.apply(&block).unwrap(), id);
     assert_eq!(follower.events(), producer.events());
     assert_eq!(inline.events(), producer.events());
+}
+
+/// A key may be as long as a merkle event's (PB-E-O28: 64 bytes) and no
+/// longer.
+#[test]
+fn a_key_is_at_most_64_bytes() {
+    assert_eq!(psinode_native::index_threads::MAX_INDEX_KEY, 64);
+    let mut node = Node::new("key-64", Mode::Threads);
+    node.produce_genesis(Load::Key(64));
+    let (block, _) = node.produce(1);
+    assert_eq!(record_of(&block).unwrap(), (1, vec![]));
+    let stored = node.rows(DbId::Events1);
+    assert!(stored.values().any(|row| row.windows(64).any(|w| w == [0u8; 64])));
+
+    let mut node = Node::new("key-65", Mode::Threads);
+    node.produce_genesis(Load::Key(65));
+    let bc = node.begin();
+    let (_, result) = bc.push_transaction(transaction(1), true, true);
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("index request key too long"), "{error}");
 }
 
 /// What the join costs the chain thread, and what index threads buy
