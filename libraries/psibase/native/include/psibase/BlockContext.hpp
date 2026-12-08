@@ -203,6 +203,11 @@ namespace psibase
       // The sections are a block's that was given whole (start(Block&&)):
       // whether it has a proofs section is as it came
       bool receivedBody = false;
+      // The block's row of the block log. Set before writeRevision: the
+      // row the block came in from a peer, written as it came
+      // (doc/consensus/block-sections.md, W4). Not set: writeRevision
+      // makes the row and leaves it here.
+      std::shared_ptr<const std::vector<char>> storedRow;
       void addToBlock(SignedTransaction&& trx);
       std::pair<ConstRevisionPtr, Checksum256> writeRevision(
           const Prover&,
