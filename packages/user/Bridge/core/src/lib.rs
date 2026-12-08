@@ -247,9 +247,9 @@ pub mod reason {
     /// The reason in plain words.
     pub const fn words(reason: u8) -> &'static str {
         match reason {
-            NOT_BRIDGE => "a message is accepted only from the bridge of the sending chain",
-            WRONG_CHANNEL => "bridge accepts a message only on the channel this chain's producers endorsed for the chain it is from",
-            MALFORMED => "this is not a bridge message",
+            NOT_BRIDGE => "it was not sent by the bridge of the chain it came from",
+            WRONG_CHANNEL => "this chain accepts transfers from that chain only on the channel its producers endorsed, and this came on another",
+            MALFORMED => "this is not a transfer",
             ZERO_AMOUNT => "its amount is nothing",
             NO_RECEIVER => "it names no receiver",
             LOCK_NOT_FROM_HOME => "a token arrives only from its home chain",
@@ -264,8 +264,8 @@ pub mod reason {
             NO_ACCOUNT => "its receiver is not an account here",
             NO_REFUNDS => "this bridge does not take voided transfers back",
             NO_SENDER => "the voided transfer does not say who sent it",
-            NOT_THE_BODY => "this is not the body the proven record names",
-            NOT_VOIDED => "nothing says that transfer was not received: no notice of its void was received on that channel",
+            NOT_THE_BODY => "this is not the transfer that was sent",
+            NOT_VOIDED => "that transfer cannot be given back yet: this chain has not been told that it was not received",
             NOT_OURS => "the voided transfer is not one this chain's bridge sent to that chain",
             SENDER_GONE => "the one who sent the voided transfer is not an account here",
             _ => "unknown",

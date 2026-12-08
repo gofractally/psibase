@@ -498,7 +498,8 @@ impl Host {
                 match self.prove_finds.unwrap_or(incoming.state) {
                     "waiting" => fail(NOT_READY),
                     // Nothing is proven of what can no longer be received.
-                    gone @ ("expired" | "lost") => (OK, psio::to_pssz(&relay_client_api::Proven { state: gone.to_string(), ..Default::default() })),
+                    // (And a word the interface does not list, should relay ever say one.)
+                    gone @ ("expired" | "lost" | "received" | "voided" | "some-new-word") => (OK, psio::to_pssz(&relay_client_api::Proven { state: gone.to_string(), ..Default::default() })),
                     _ => {
                         // The evidence is attached to the caller's
                         // transaction by relay's plugin: noted here.
@@ -1112,7 +1113,7 @@ fn a_transfer_from_another_chain_is_shown_with_how_far_it_is_and_what_its_body_s
     let to_nobody = lock(0xbb, 3, 5, "nobody", "carol");
     host.would_refuse.insert(logic::hex(&to_nobody), reason::NO_ACCOUNT);
     assert_eq!(host.transfer(&there(), 9, &text(&to_nobody)).unwrap().refused, "its receiver is not an account here");
-    assert_eq!(host.transfer(&there(), 9, &text(&[1, 2, 3])).unwrap().refused, "this is not a bridge message");
+    assert_eq!(host.transfer(&there(), 9, &text(&[1, 2, 3])).unwrap().refused, "this is not a transfer");
     // Each state relay's plugin can say.
     for said in [state::WAITING, state::EXPIRED, state::LOST, state::VOIDED] {
         host.incoming.get_mut(&(there(), 9)).unwrap().state = said;
@@ -1366,7 +1367,7 @@ fn a_transfer_with_no_link_is_refused_before_anything_is_opened() {
     host.arriving_from(&there(), 1, "mallory", &body);
     host.no_receive(&there(), 1, "", NO_LINK);
     // With a body: proven, and the bridge would refuse it.
-    host.no_receive(&there(), 1, &text(&body), "The bridge would refuse it: a message is accepted only from the bridge of the sending chain.");
+    host.no_receive(&there(), 1, &text(&body), "The bridge would refuse it: it was not sent by the bridge of the chain it came from.");
     host.nothing_signed();
 }
 
@@ -1402,8 +1403,17 @@ fn receive_refuses_after_the_proof_what_the_chain_would_refuse_and_drops_its_tra
     host.no_receive(&there(), 0, &text(&body), EXPIRED);
     host.prove_finds = Some("lost");
     host.no_receive(&there(), 0, &text(&body), LOST);
+    // ANY OTHER STATE THAT IS NOT "ready" (relay's interface lists
+    // ready, expired and lost; this is for a word it does not list):
+    // refused, with relay's word, and the transaction dropped.
+    for (n, said) in ["received", "voided", "some-new-word"].into_iter().enumerate() {
+        host.prove_finds = Some(said);
+        host.no_receive(&there(), 0, &text(&body), &format!("The relay app cannot prove that transfer now: it says it is “{said}”."));
+        assert_eq!(host.dropped, 9 + n, "{said}: the opened transaction was dropped");
+        assert!(host.open.is_empty(), "{said}: no transaction is left open");
+    }
     host.prove_finds = None;
-    assert_eq!(host.dropped, 8);
+    assert_eq!(host.dropped, 11);
 
     // NOTHING WAS SIGNED in any of it, and the link is still kept.
     host.nothing_signed();

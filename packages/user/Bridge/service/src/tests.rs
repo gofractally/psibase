@@ -540,7 +540,7 @@ fn a_body_that_does_not_hash_to_the_record_is_refused(chain: psibase::Chain) -> 
         assert_eq!(net.wrapped(B, A, t), None);
         assert_eq!(net.quantities(A, t, B), (1000, 0, 1000, 0));
     }
-    assert_eq!(reason::words(reason::NOT_THE_BODY), "this is not the body the proven record names");
+    assert_eq!(reason::words(reason::NOT_THE_BODY), "this is not the transfer that was sent");
     // THE SAME RECORD WITH ITS TRUE BODY is then received.
     assert_eq!(net.receive(B, on_b, &record, &body), Ok(true));
     assert!(net.processed(B, on_b, &record));
@@ -576,7 +576,7 @@ fn the_wrong_channel_another_service_and_forged_transfers_are_refused_with_their
     net.deposit_and_send(A, alice(), t, 30, B, bob()).unwrap();
     let (real, real_body) = (net.record(A, B, 1), net.body(A, B, 1));
     assert_eq!(net.receive(B, ch(B, A, 1), &real, &real_body), no(reason::WRONG_CHANNEL));
-    assert_eq!(reason::words(reason::WRONG_CHANNEL), "bridge accepts a message only on the channel this chain's producers endorsed for the chain it is from");
+    assert_eq!(reason::words(reason::WRONG_CHANNEL), "this chain accepts transfers from that chain only on the channel its producers endorsed, and this came on another");
     assert!(!net.processed(B, ch(B, A, 1), &real) && !net.processed(B, on_b, &real));
     assert_eq!(net.quantities(A, t, B), (1030, 1000, 30, 0));
     // On the channel of another chain: the same refusal, before relay is asked.
@@ -613,11 +613,11 @@ fn the_wrong_channel_another_service_and_forged_transfers_are_refused_with_their
     unknown[0] = 2;
     let cases: Vec<(usize, usize, Checksum256, AccountNumber, Vec<u8>, u8, &str)> = vec![
         // Some other service of chain A sent it.
-        (B, A, on_b, mallory(), lock_body(A, t, 5, bob(), alice()), reason::NOT_BRIDGE, "a message is accepted only from the bridge of the sending chain"),
+        (B, A, on_b, mallory(), lock_body(A, t, 5, bob(), alice()), reason::NOT_BRIDGE, "it was not sent by the bridge of the chain it came from"),
         // Bytes that say they are a Lock and are not; nothing at all; a cut message.
-        (B, A, on_b, BRIDGE, vec![0, 1, 2, 3], reason::MALFORMED, "this is not a bridge message"),
-        (B, A, on_b, BRIDGE, vec![], reason::MALFORMED, "this is not a bridge message"),
-        (B, A, on_b, BRIDGE, lock_body(A, t, 5, bob(), alice())[..40].to_vec(), reason::MALFORMED, "this is not a bridge message"),
+        (B, A, on_b, BRIDGE, vec![0, 1, 2, 3], reason::MALFORMED, "this is not a transfer"),
+        (B, A, on_b, BRIDGE, vec![], reason::MALFORMED, "this is not a transfer"),
+        (B, A, on_b, BRIDGE, lock_body(A, t, 5, bob(), alice())[..40].to_vec(), reason::MALFORMED, "this is not a transfer"),
         (B, A, on_b, BRIDGE, unknown, reason::UNKNOWN_ALTERNATIVE, "this version of the bridge cannot read it"),
         (B, A, on_b, BRIDGE, lock_with(&|l| l.amount = 0), reason::ZERO_AMOUNT, "its amount is nothing"),
         (B, A, on_b, BRIDGE, lock_with(&|l| l.receiver = 0), reason::NO_RECEIVER, "it names no receiver"),
@@ -669,7 +669,7 @@ fn a_lock_not_received_in_time_is_voided_and_refunded_from_the_vault_once(chain:
     assert_eq!(net.quantities(A, t, B), (1000, 0, 1000, 0));
     // BEFORE ANY NOTICE: no refund.
     assert_eq!(net.refund(A, on_a, 0, &body), no(reason::NOT_VOIDED));
-    assert_eq!(reason::words(reason::NOT_VOIDED), "nothing says that transfer was not received: no notice of its void was received on that channel");
+    assert_eq!(reason::words(reason::NOT_VOIDED), "that transfer cannot be given back yet: this chain has not been told that it was not received");
     // Not yet expired: relay does not void it. (B's bridge declares first.)
     assert_eq!(net.void(B, A, &record), Err("the service the message is for has declared no channel for that chain".into()));
     assert_eq!(Wrapper::push_from(&net.chains[B], mallory()).listen(id(A)).get()?, on_b);

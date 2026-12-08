@@ -61,9 +61,9 @@ rebuild means its transfer can be neither received nor refunded.
 
 | Number | Words |
 |---|---|
-| 1 | a message is accepted only from the bridge of the sending chain |
-| 2 | bridge accepts a message only on the channel this chain's producers endorsed for the chain it is from |
-| 3 | this is not a bridge message |
+| 1 | it was not sent by the bridge of the chain it came from |
+| 2 | this chain accepts transfers from that chain only on the channel its producers endorsed, and this came on another |
+| 3 | this is not a transfer |
 | 4 | its amount is nothing |
 | 5 | it names no receiver |
 | 6 | a token arrives only from its home chain |
@@ -79,8 +79,8 @@ rebuild means its transfer can be neither received nor refunded.
 | 16 | this bridge does not take voided transfers back |
 | 17 | the voided transfer does not say who sent it |
 | 18 | the voided transfer is not one this chain's bridge sent to that chain |
-| 19 | this is not the body the proven record names |
-| 20 | nothing says that transfer was not received: no notice of its void was received on that channel |
+| 19 | this is not the transfer that was sent |
+| 20 | that transfer cannot be given back yet: this chain has not been told that it was not received |
 | 21 | the one who sent the voided transfer is not an account here |
 
 ## What bridge holds

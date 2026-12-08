@@ -711,6 +711,26 @@ fn l_opens_one_field_for_a_pasted_link_and_the_transfer_is_kept_and_selected() {
 }
 
 #[test]
+fn a_paste_arrives_a_key_a_character_and_its_line_end_opens_the_link() {
+    // HOW A PASTE REACHES A VIEW: clpsi reads the terminal a key at a time
+    // (it asks for no bracketed paste), and the web terminal turns pasted
+    // text into one key a character, a line's end into Enter
+    // (packages/user/Cli/ui/src/keys.ts, `keysOfText`). So a pasted link
+    // is typed into the field, and one copied with its line end opens.
+    let mut played = Played { found: Some(waiting(9, state::READY)), ..Default::default() }.open();
+    played.key("w");
+    played.key("l");
+    let link = format!("  https://bridge.chain-b.example/receive?from={}&n=9&body={BODY}", there());
+    played.keys(&link);
+    assert!(played.asked().is_empty());
+    // (The line end of the paste.)
+    played.key("Enter");
+    assert_eq!(played.asked(), [said("add_link", &format!("{}|9|{BODY}", there()))]);
+    assert!(!played.screen.contains("Open a transfer by its link"));
+    assert_eq!(played.red, "");
+}
+
+#[test]
 fn what_is_not_a_link_or_names_no_chain_is_said_in_red_and_the_field_stays() {
     let mut played = Played { ..Default::default() }.open();
     played.key("w");

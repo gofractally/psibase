@@ -237,7 +237,7 @@ fn rule_a_message_is_accepted_only_from_the_bridge_of_the_sending_chain() {
     let mut msg = forged(A, B, 100, lock_bytes(A, t, 5, BOB));
     msg.from_service = ALICE;
     refused(&mut w, B, &msg, &channel, reason::NOT_BRIDGE);
-    assert_eq!(reason::words(reason::NOT_BRIDGE), "a message is accepted only from the bridge of the sending chain");
+    assert_eq!(reason::words(reason::NOT_BRIDGE), "it was not sent by the bridge of the chain it came from");
     assert_eq!(w.wrapped_on(B, A, t), None);
     assert!(!w.nodes[B].processed.contains_key(&(channel, 100)), "relay's mark went with the refusal");
     w.check();
@@ -252,7 +252,7 @@ fn rule_a_body_that_is_not_a_bridge_message_is_refused() {
     for (i, bytes) in [vec![], vec![0], vec![1, 0x34], vec![0, 0x3d, 1, 2, 3], vec![0; 2000], vec![1; 2000]].into_iter().enumerate() {
         refused(&mut w, B, &forged(A, B, 100 + i as u64, bytes), &channel, reason::MALFORMED);
     }
-    assert_eq!(reason::words(reason::MALFORMED), "this is not a bridge message");
+    assert_eq!(reason::words(reason::MALFORMED), "this is not a transfer");
     // An alternative this version does not know: refused too, and it can
     // be tried again (by a version that knows it) until it expires.
     for (i, bytes) in [vec![2], vec![7], vec![2, 0, 0, 0, 0], vec![0xff; 40], vec![7; 2000]].into_iter().enumerate() {
@@ -562,7 +562,7 @@ fn rule_bridge_sends_only_to_a_chain_with_an_endorsed_channel_and_receives_only_
     assert!(w.nodes[B].endorse(&channel_id(B, A, 0)));
     let msg = w.nodes[A].outbox[0].clone();
     refused(&mut w, B, &msg, &channel_id(B, A, 1), reason::WRONG_CHANNEL);
-    assert_eq!(reason::words(reason::WRONG_CHANNEL), "bridge accepts a message only on the channel this chain's producers endorsed for the chain it is from");
+    assert_eq!(reason::words(reason::WRONG_CHANNEL), "this chain accepts transfers from that chain only on the channel its producers endorsed, and this came on another");
     assert_eq!(w.receive(A, 0, B), Ok(Outcome::Applied));
     assert_eq!(w.quantities(A, t, B), (100, 100, 0, 0));
     w.check();
@@ -870,7 +870,7 @@ fn a_body_that_does_not_hash_to_the_record_is_refused() {
         assert_eq!(w.quantities(A, t, B), (1000, 0, 1000, 0));
         w.check();
     }
-    assert_eq!(reason::words(reason::NOT_THE_BODY), "this is not the body the proven record names");
+    assert_eq!(reason::words(reason::NOT_THE_BODY), "this is not the transfer that was sent");
     // THE SAME RECORD WITH ITS TRUE BODY is then received.
     assert_eq!(w.receive(A, 0, B), Ok(Outcome::Applied));
     let wt = w.wrapped_on(B, A, t).unwrap();
@@ -1111,7 +1111,7 @@ fn refund_is_refused_before_a_notice_with_another_body_and_while_it_cannot_be_pa
     w.nodes[B].listen(&chain_id(A)).unwrap();
     let notice = w.void(A, 0, B).unwrap();
     no_refund(&mut w, A, &on_a, 0, &body, reason::NOT_VOIDED);
-    assert_eq!(reason::words(reason::NOT_VOIDED), "nothing says that transfer was not received: no notice of its void was received on that channel");
+    assert_eq!(reason::words(reason::NOT_VOIDED), "that transfer cannot be given back yet: this chain has not been told that it was not received");
     assert_eq!(w.receive(B, notice, A), Ok(Outcome::Voided));
     // Another number; the other channel of that chain.
     no_refund(&mut w, A, &on_a, 1, &body, reason::NOT_VOIDED);
@@ -2045,7 +2045,7 @@ fn the_invariant_holds_over_long_random_runs_of_honest_chains() {
         "a transfer carried: relay refused: NotForThisChain",
         "a transfer carried: bridge refused: its receiver is not an account here",
         "a transfer carried with another body: Nothing",
-        "a transfer carried with another body: bridge refused: this is not the body the proven record names",
+        "a transfer carried with another body: bridge refused: this is not the transfer that was sent",
         "a notice carried: Voided",
         "a notice carried: Nothing",
         "refund: Nothing (made before)",
@@ -2073,10 +2073,10 @@ fn the_invariant_holds_over_long_random_runs_of_honest_chains() {
     }
     // What is rarer, but must have happened.
     for what in [
-        "a notice carried with another body: bridge refused: this is not the body the proven record names",
+        "a notice carried with another body: bridge refused: this is not the transfer that was sent",
         "refunded, with the body rebuilt",
         "refunded, with the body from the log",
-        "refund refused: this is not the body the proven record names",
+        "refund refused: this is not the transfer that was sent",
         "refund refused: on the other channel",
         "refund refused: the token's issuer has frozen it",
         "refund refused: the one who sent the voided transfer is not an account here",
