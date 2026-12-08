@@ -448,14 +448,17 @@ fn a_leader_that_names_a_pruned_block_in_a_term_does_not_take_the_producer_off_i
     );
 }
 
-/// Which terms go unproven: 0 with no block; 0 or the block's own term (the
-/// node reads it from the block it keeps) with an irreversible block.
+/// Which terms go unproven: those at or below the term of the node's last
+/// irreversible block, where the view then starts. Whatever is let through
+/// is below the view changes of the producers that committed E.
 #[test]
-fn only_term_0_or_the_blocks_own_term_goes_unproven() {
-    // No block: every term but 0 is refused, the lowest that would do too.
+fn only_a_term_at_or_below_the_irreversible_blocks_goes_unproven() {
+    // No block. (The irreversible block is the root, of term 0: every term
+    // but 0 is refused.)
     assert_eq!(signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), 3)), (false, false));
-    // An irreversible block without state: a term that is not the block's.
-    // (The root is of term 0; block 3 is of term 2.)
+    // An irreversible block without state, and a term above the last
+    // irreversible block's. (The root is of term 0; blocks 3 and 4 are of
+    // term 2.)
     assert_eq!(signs_for_a_sibling_of_its_committed_block(1, |_, root| (*root, 3)), (false, false));
     let block_3 = |script: &Script, _: &Checksum256| {
         let id = script.node.chain.get_block_id(3).unwrap();
@@ -470,9 +473,14 @@ fn only_term_0_or_the_blocks_own_term_goes_unproven() {
     // counted, and the view is not ready.
     assert_eq!(signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), 0)), (false, false));
     assert_eq!(signs_for_a_sibling_of_its_committed_block(1, |_, root| (*root, 0)), (false, false));
-    // (The block's own term, 2, is E's term too: E is above it by its id,
-    // which begins with the block number.)
+    // (The irreversible block's term, 2, is E's term too: E is above the
+    // pair by its id, which begins with the block number.)
     assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), 2)), (false, false));
+    // A term that is not the named block's, below the limit: let through,
+    // and as harmless.
+    assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), 1)), (false, false));
+    // No block and the irreversible block's term.
+    assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |_, _| (Checksum256::default(), 2)), (false, false));
 }
 
 /// What honest producers send is as good as before: a leader that has seen
