@@ -43,8 +43,8 @@ pub use snapshot::{
 mod light_records;
 pub use light_records::{
     check_producer_change_shape, confirm_block_num, light_header_bytes, read_light_header,
-    AggregateConfirmBytes, BlockConfirmBytes, LightVerifyFn, PendingLightRecords, ProducerConfirmBytes,
-    DEFAULT_CONFIRM_RETENTION_SECS,
+    AggregateConfirmBytes, BlockConfirmBytes, ConfirmVerifyFn, LightVerifyFn, PendingLightRecords,
+    ProducerConfirmBytes, DEFAULT_CONFIRM_RETENTION_SECS, MAX_FINALITY_DISTANCE,
 };
 
 /// C++ `getBlockNum(id)`: the number is the first four bytes of an id.
@@ -1053,6 +1053,9 @@ pub struct ForkDb {
     // ---- the node's records for a light client (`light_records`) ----
     /// The light check a producer change record is passed through.
     light_verify: Option<LightVerifyFn>,
+    confirm_verify: Option<ConfirmVerifyFn>,
+    awaiting_finality: Option<BTreeMap<BlockNum, BlockNum>>,
+    pub producer_change_finalities_recorded: u64,
     /// `confirm-retention`; `None`: confirms are kept for good.
     confirm_retention: Option<std::time::Duration>,
     /// Below this number there is no confirm left to prune.
@@ -1127,6 +1130,9 @@ impl ForkDb {
             checksums_verified: 0,
             state_signatures: 0,
             light_verify: None,
+            confirm_verify: None,
+            awaiting_finality: None,
+            producer_change_finalities_recorded: 0,
             confirm_retention: Some(std::time::Duration::from_secs(DEFAULT_CONFIRM_RETENTION_SECS)),
             confirm_prune_from: 0,
             change_commits: None,
