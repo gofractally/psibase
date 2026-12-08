@@ -83,9 +83,14 @@ struct Change {
 /// whatever else was asked installed, running BFT with its one producer.
 pub struct TestChain {
     pub chain: Chain,
+    /// The key the chain was booted with: its first producer's, and the
+    /// one its own accounts answer to throughout.
     pub key: Key,
     /// The chain's id: the id of its first block.
     pub id: ChainId,
+    /// The seeds of the keys its producer was given since
+    /// (`change_producers`).
+    later: std::cell::RefCell<Vec<u8>>,
 }
 
 /// One block's messages, proven to their checkpoint's range root.
@@ -130,7 +135,7 @@ impl TestChain {
         chain.start_block();
 
         let id = chain.kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key()).unwrap().unwrap().chainId;
-        let this = TestChain { chain, key, id };
+        let this = TestChain { chain, key, id, later: Default::default() };
         // A short range, so that a test reaches a checkpoint in a few
         // blocks.
         this.as_producers(vec![merkle::Wrapper::pack().setRange(RANGE)]).ok().unwrap();
@@ -145,6 +150,31 @@ impl TestChain {
         let consensus = this.status().consensus;
         assert!(consensus.next.is_none() && matches!(consensus.current.data, ConsensusData::BftConsensus(_)), "the chain did not settle on BFT");
         this
+    }
+
+    /// A CHANGE OF PRODUCERS: the chain's one producer takes the key made
+    /// from `seed`, and blocks are finished until the change has ended.
+    /// The consensus in force is then another, so a registration made
+    /// after it is ANOTHER CHANNEL than one made before it; a channel
+    /// held from before follows the change with its next checkpoint.
+    pub fn change_producers(&self, seed: u8) {
+        self.settle();
+        self.later.borrow_mut().push(seed);
+        let bft = ConsensusData::BftConsensus(BftConsensus { producers: vec![Producer { name: PRODUCER, auth: Key::new(seed).claim(), finality: None }] });
+        self.as_producers(vec![producers::Wrapper::pack().setConsensus(bft)]).ok().unwrap();
+        self.settle();
+        let consensus = self.status().consensus;
+        assert!(consensus.next.is_none() && consensus.current.data.producers()[0].auth == Key::new(seed).claim(), "the change of producers did not end");
+    }
+
+    /// A producer's signature over a hash, with the key its claim names.
+    fn sign_as(&self, auth: &Claim, hash: &Checksum256) -> Vec<u8> {
+        if *auth == self.key.claim() {
+            return self.key.sign(hash);
+        }
+        let later = self.later.borrow();
+        let seed = later.iter().find(|seed| Key::new(**seed).claim() == *auth).expect("a producer's key this test chain was not given");
+        Key::new(*seed).sign(hash)
     }
 
     /// Finishes blocks until no change of consensus is pending.
@@ -245,7 +275,7 @@ impl TestChain {
                 .data
                 .producers()
                 .iter()
-                .map(|producer| ProducerConfirm { producer: producer.name, signature: self.key.sign(&commit_signing_hash(&id, producer.name, &producer.auth)) })
+                .map(|producer| ProducerConfirm { producer: producer.name, signature: self.sign_as(&producer.auth, &commit_signing_hash(&id, producer.name, &producer.auth)) })
                 .collect()
         };
         BlockConfirm { blockNum: number, commits: commits(&joint.current), nextCommits: joint.next.as_ref().map(|next| commits(&next.consensus)), aggregate: None, nextAggregate: None }

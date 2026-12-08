@@ -347,7 +347,7 @@ NOT YET POSSIBLE ON A REAL HOST, two things outside this package:
 
 | | |
 |---|---|
-| The `outside` call | Declared in `client-plugin/src/outside.rs` as OUTSIDE-HOSTS.md has it, and played in the tests. The host's own is being built (#2456) |
+| The `outside` call | The plugin library's (`host::outside`, merged from `claude/app-outside-hosts`); played in the plugin's tests. No page has carried through it yet |
 | A claim's size | The plugin library refuses evidence whose claim is over 64 bytes (`host::MAX_CLAIM`). Relay's claims are larger: a checkpoint claim about 140 bytes, an events claim 68 and 32 for each message, a descent claim 69 and 40 for each verify service. `submit_with` refuses them until that bound is raised |
 
 ## Queries
@@ -443,6 +443,7 @@ fn it_crosses(_chain: psibase::Chain) -> Result<(), psibase::Error> {
 | `TestChain::boot(seed, packages)` | A chain of its own, not the test's `chain` argument. Each takes some seconds to boot |
 | `a.new_account(name)` | An account that accepts any sender. Use this, not `a.chain.new_account`: see the next row |
 | `a.as_producers(actions)` | A transaction signed with the producer's key. On these chains the producer has a key, so the chain's own accounts answer to it: anything sent by `producers`, `producers+3` (`relay.endorse`), `accounts`, `merkle` or `setcode` goes through this |
+| `a.change_producers(seed)` | The chain's producer takes another key and the change is run to its end. A registration made after it is another channel of the same chain; a channel held from before follows the change with its next checkpoint |
 | `register(on, of, by) -> ChannelId` | `of` is registered on `on` with its proof of descent |
 | `carry(from, to, channel, by) -> Vec<u64>` | Delivers everything provable and not delivered, and calls no service. A message whose checkpoint block has not been produced is left: `from.produce_to(from.checkpoint_after(block))`. So is one whose service's inbox is full |
 | `outcomes(&trace) -> Vec<u8>` | What `deliver` answered in a posted transaction, message by message (`relay::outcome`) |

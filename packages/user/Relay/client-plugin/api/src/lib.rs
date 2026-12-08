@@ -62,8 +62,8 @@ pub mod state {
 pub mod failure {
     /// A host of the other chain's provider is not on the user's list of
     /// outside hosts for (the app whose page asks, relay, the host). The
-    /// text names the host to allow.
-    pub const NOT_ALLOWED: &str = "not-allowed";
+    /// text names the host to allow. The host's own kind.
+    pub use psibase_client_plugin::kind::NOT_ALLOWED;
     /// No provider of the other chain is entered ([`super::Api::set_provider`]).
     pub const NO_PROVIDER: &str = "no-provider";
     /// The message cannot be carried yet: `waiting`, or not sent.

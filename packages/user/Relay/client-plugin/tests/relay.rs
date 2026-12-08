@@ -8,12 +8,11 @@
 
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::api::args;
-use psibase_client_plugin::host::{Action, Applied, Evidence};
+use psibase_client_plugin::host::{Action, Applied, Evidence, OutsideResponse};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use relay_client_plugin::__dispatcher as plugin;
 use relay_client_plugin::api::{state, Carried};
-use relay_client_plugin::outside::{self, OutsideResponse};
 use relay_core::{channel_id, hex, message_key, CheckpointClaim, DescentClaim, EventsClaim, Message, RelayClaim};
 use std::collections::BTreeMap;
 
@@ -337,7 +336,7 @@ impl Host {
                         (OK, psio::to_pssz(&self.tables.apply(&a.writes)))
                     }
                     (HOST, "outside") => {
-                        let a: outside::api::args::outside = psio::from_pssz(&envelope.body).unwrap();
+                        let a: args::outside = psio::from_pssz(&envelope.body).unwrap();
                         let path = decoded(&a.request.path);
                         self.asked.push((a.host.clone(), a.request.method.clone(), path.clone()));
                         assert!(a.request.body.is_empty() && a.request.content_type.is_empty());

@@ -583,6 +583,66 @@ fn a_message_is_taken_only_on_the_channel_it_was_delivered_on(_chain: psibase::C
     Ok(())
 }
 
+/// TWO CHANNELS OF ONE CHAIN. A chain registered, then registered again
+/// after its producers changed, has two channels here. A message
+/// delivered on the first is not there to take on the second; a proof
+/// that starts from the first channel's consensus is not accepted on the
+/// second. And THE SAME MESSAGE CAN BE PROVEN ON EACH: each channel keeps
+/// its own record, so a message delivered on both is in the inbox twice,
+/// once under each channel. `take` names the channel: a receiving
+/// service accepts one channel of a chain and takes on that one only.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn two_channels_of_one_chain_keep_their_messages_apart(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    let x = register(&b, &a, ALICE)?;
+    let (zero, before) = sent_and_provable(&a, &b, b"before the change");
+    a.change_producers(11);
+    let y = register(&b, &a, ALICE)?;
+    assert_ne!(x, y, "the same chain, registered with other producers: another channel");
+    let (one, after) = sent_and_provable(&a, &b, b"after the change");
+    assert_eq!((zero, one), (0, 1), "one count of messages for the chain, whatever the channel");
+
+    // Message 0 on X, where it was sent under X's consensus.
+    let (proofs, actions) = posting(&a, &b, x, &before);
+    b.post(&proofs, actions).ok()?;
+    assert_eq!((state(&b, x, ECHO, 0), state(&b, y, ECHO, 0)), ("waiting".to_string(), "not-delivered".to_string()));
+    // Not to be taken through Y.
+    assert!(!receive(&b, y, 0)?);
+    assert_eq!(state(&b, x, ECHO, 0), "waiting");
+    assert_eq!(received(&b), vec![]);
+    // Its proof starts from X's consensus: Y does not hold that one.
+    refused(
+        b.post(&proofs, vec![relay::Wrapper::pack_from(ALICE).checkpoint(y), relay::Wrapper::pack_from(ALICE).deliver(y, before.checkpoint, before.messages.clone())]),
+        "does not start from the consensus held",
+    );
+    // The checkpoint X holds is X's: a delivery on Y cannot stand on it.
+    refused(b.post(&proofs[1..], vec![relay::Wrapper::pack_from(ALICE).deliver(y, before.checkpoint, before.messages.clone())]), "that checkpoint is not held on the channel");
+    assert!(!delivered(&b, y, 0));
+
+    // Message 1 on X: X follows the change of producers with the
+    // checkpoint's proof. And on Y, which was registered after it.
+    let (x_proofs, x_actions) = posting(&a, &b, x, &after);
+    let trace = b.post(&x_proofs, x_actions);
+    assert_eq!(outcomes(&trace), vec![NOW]);
+    trace.ok()?;
+    let (y_proofs, y_actions) = posting(&a, &b, y, &after);
+    let trace = b.post(&y_proofs, y_actions);
+    assert_eq!(outcomes(&trace), vec![NOW], "Y has its own record: the message is not 'already delivered' there");
+    trace.ok()?;
+    assert_eq!((inbox(&b, x, ECHO).2, inbox(&b, y, ECHO).2), (vec![0, 1], vec![1]));
+
+    // Each is taken on its own channel, once, and the receiver is told
+    // which.
+    assert!(receive(&b, y, 1)?);
+    assert!(!receive(&b, y, 1)?);
+    assert_eq!((state(&b, x, ECHO, 1), state(&b, y, ECHO, 1)), ("waiting".to_string(), "taken".to_string()));
+    assert!(receive(&b, x, 1)?);
+    assert!(receive(&b, x, 0)?);
+    let got: Vec<(ChannelId, Vec<u8>)> = received(&b).into_iter().map(|message| (message.channel, message.payload)).collect();
+    assert_eq!(got, vec![(y, b"after the change".to_vec()), (x, b"after the change".to_vec()), (x, b"before the change".to_vec())]);
+    Ok(())
+}
+
 /// A FULL INBOX. A service's inbox on a channel holds a limited number
 /// of messages. A delivery for it there, once full, is LEFT OUT: not
 /// marked, not kept, and `deliver` says so for that message; the other

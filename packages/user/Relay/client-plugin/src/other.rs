@@ -7,9 +7,8 @@
 //! is shown as that chain's word or handed to this chain, which checks
 //! it. No answer chooses a host, an account or an action.
 
-use crate::api::failure;
-use crate::outside;
-use psibase_client_plugin::{host, Error, Result};
+use psibase_client_plugin::host::{self, OutsideRequest};
+use psibase_client_plugin::{kind, Error, Result};
 use relay_core::{hex, message_key, unhex, unhex32, Carried, ChainId, Message, RelayClaim};
 use serde_json::Value;
 
@@ -64,11 +63,14 @@ fn short(text: &str) -> String {
 /// `data`. A host that is not on the user's list is `not-allowed`, in
 /// words that name the host and why this plugin asks it.
 async fn ask(at: &str, chain: &str, query: &str) -> Result<Value> {
-    let answer = match outside::get(at, format!("/graphql?query={}", encoded(&format!("query {{ {query} }}")))).await {
+    // A GET with no header of ours needs no preflight; a psibase node
+    // answers a query in the address.
+    let request = OutsideRequest { method: "GET".to_string(), path: format!("/graphql?query={}", encoded(&format!("query {{ {query} }}"))), content_type: String::new(), body: Vec::new() };
+    let answer = match host::outside(at, request).await {
         Ok(answer) => answer,
-        Err(why) if why.to_string().starts_with(failure::NOT_ALLOWED) => {
+        Err(why) if why.kind() == kind::NOT_ALLOWED => {
             return Err(Error::of(
-                failure::NOT_ALLOWED,
+                kind::NOT_ALLOWED,
                 format!(
                     "{at} is not on your list of outside hosts for {} through relay. It is a host of the provider entered for chain {chain}; relay asks two hosts of a provider, relay.<provider> and merkle.<provider>, and each is its own entry on the list.",
                     host::origin()

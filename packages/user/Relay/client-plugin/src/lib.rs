@@ -21,7 +21,6 @@
 pub use relay_client_api as api;
 
 mod other;
-pub mod outside;
 mod query;
 
 use api::{failure, state, ApiHandler, Carried};
