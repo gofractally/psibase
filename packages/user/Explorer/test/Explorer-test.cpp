@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/blockStore.hpp>
 #include <psio/to_hex.hpp>
 #include <services/system/Producers.hpp>
 #include <services/user/Events.hpp>
@@ -38,11 +39,18 @@ namespace
       return s;
    }
 
+   // A row of the block log is a stored block (psibase/blockStore.hpp),
+   // not a block's PSSZ.
+   bool hasBlock(TestChain& t, BlockNum num)
+   {
+      return !!t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+   }
+
    Block storedBlock(TestChain& t, BlockNum num)
    {
-      auto block = t.kvGet<Block>(DbId::blockLog, num);
-      REQUIRE(!!block);
-      return *block;
+      auto row = t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
+      REQUIRE(!!row);
+      return psibase::fromStored(*row);
    }
 
    BlockNum headNum(TestChain& t)
@@ -69,8 +77,11 @@ struct HeaderReply
    TermNum       term;
    BlockNum      commitNum;
    Checksum256   consensusState;
-   Checksum256   trxMerkleRoot;
+   Checksum256   trxHash;
    Checksum256   eventMerkleRoot;
+   // The state delta of the block before, where the header names one (a
+   // node's does; a tester chain makes no deltas and its headers name none)
+   std::optional<StateDeltaRef> previousDelta;
    PSIO_REFLECT(HeaderReply,
                 previous,
                 blockNum,
@@ -79,8 +90,9 @@ struct HeaderReply
                 term,
                 commitNum,
                 consensusState,
-                trxMerkleRoot,
-                eventMerkleRoot)
+                trxHash,
+                eventMerkleRoot,
+                previousDelta)
 };
 struct BlockReply
 {
@@ -99,8 +111,8 @@ struct ScannedReply
 };
 
 constexpr std::string_view blockFields =
-    "id header { previous blockNum time producer term commitNum consensusState trxMerkleRoot "
-    "eventMerkleRoot } size headerSize";
+    "id header { previous blockNum time producer term commitNum consensusState trxHash "
+    "eventMerkleRoot previousDelta { id size } } size headerSize";
 
 // ---------------------------------------------------------------------------
 // What was removed
@@ -120,7 +132,7 @@ TEST_CASE("nothing of a block's body is in the schema")
    CHECK(schema.find("eventmerkleroot") != std::string::npos);
 
    // No transaction, action, trace, signature or sender, by any name
-   // (`trxMerkleRoot` is a member of the header: a hash)
+   // (`trxHash` is a member of the header: a hash)
    for (std::string_view word : {"transaction", "action", "trace", "proof", "signature", "sender"})
    {
       INFO(word);
@@ -144,7 +156,7 @@ TEST_CASE("queries for a block's body are refused")
 
    // Any transaction id will do: the field is gone, found or not
    auto        stored = storedBlock(t, blockNum);
-   const auto& trx    = stored.transactions.at(1).transaction;
+   const auto& trx    = stored.transactions.at(1);
    auto        trxId  = hex(sha256(trx.data(), trx.size()));
 
    const std::vector<std::string> removed = {
@@ -215,7 +227,7 @@ TEST_CASE("a block's header, id and sizes")
 
    auto query = std::format(
        "query {{ head {{ previous blockNum time producer term commitNum consensusState "
-       "trxMerkleRoot eventMerkleRoot }} block(blockNum: {0}) {{ {2} }} blockById(id: \"{1}\") {{ "
+       "trxHash eventMerkleRoot }} block(blockNum: {0}) {{ {2} }} blockById(id: \"{1}\") {{ "
        "{2} }} }}",
        blockNum, hex(id), blockFields);
    auto reply = t.post<OneBlockRoot>(Explorer::service, "/graphql", GraphQLBody{query});
@@ -233,8 +245,9 @@ TEST_CASE("a block's header, id and sizes")
    CHECK(block.header.term == stored.header.term);
    CHECK(block.header.commitNum == stored.header.commitNum);
    CHECK(block.header.consensusState == stored.header.consensusState);
-   CHECK(block.header.trxMerkleRoot == stored.header.trxMerkleRoot);
-   CHECK(block.header.trxMerkleRoot != Checksum256{});
+   CHECK(block.header.trxHash == stored.header.trxHash);
+   CHECK(block.header.trxHash != Checksum256{});
+   CHECK(block.header.previousDelta == stored.header.previousDelta);
    CHECK(block.header.eventMerkleRoot == stored.header.eventMerkleRoot);
 
    // The size of the row as stored, and the part of it that is the header
@@ -721,7 +734,7 @@ TEST_CASE("changes of consensus")
    CHECK(reply.scanned.last == last);
    CHECK(!reply.scanned.hasOlder);
    CHECK(reply.scanned.first == storedBlock(t, reply.scanned.first).header.blockNum);
-   CHECK(!t.kvGet<Block>(DbId::blockLog, reply.scanned.first - 1));
+   CHECK(!hasBlock(t, reply.scanned.first - 1));
 
    // Newest first
    CHECK(std::ranges::is_sorted(reply.changes, std::greater{}, &ConsensusChangeReply::blockNum));
@@ -789,7 +802,7 @@ TEST_CASE("an old block's header, through a service with no access to the block 
    // ... and it answers for every block from the first, by its header
    auto last = headNum(t);
    BlockNum first = last;
-   while (t.kvGet<Block>(DbId::blockLog, first - 1))
+   while (hasBlock(t, first - 1))
       --first;
    REQUIRE(first < last - 5);
    for (BlockNum num : {first, first + 1, last - 5, last})
@@ -881,7 +894,7 @@ TEST_CASE("every block of the chain in one query")
    auto     last  = headNum(t);
    BlockNum first = last;
    std::uint64_t stored = 0;
-   while (t.kvGet<Block>(DbId::blockLog, first - 1))
+   while (hasBlock(t, first - 1))
       --first;
    for (BlockNum num = first; num <= last; ++num)
       stored += t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num)).value().size();

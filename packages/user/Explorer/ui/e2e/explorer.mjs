@@ -398,7 +398,7 @@ await step("3a the list of blocks: number, age, time, producer, id, size", async
 });
 
 const blockPage = async (blockNum) => {
-    const want = (await data(`{ block(blockNum: ${blockNum}) { id size headerSize header { previous time producer term commitNum trxMerkleRoot eventMerkleRoot consensusState } } }`)).block;
+    const want = (await data(`{ block(blockNum: ${blockNum}) { id size headerSize header { previous time producer term commitNum trxHash eventMerkleRoot consensusState } } }`)).block;
     check(want, `the service has no block ${blockNum}`);
     await page.goto(`${APP}/blocks/${blockNum}`);
     const all = await see(`Block #${number(blockNum)}`);
@@ -410,7 +410,7 @@ const blockPage = async (blockNum) => {
     has("time", `${want.header.time.replace("T", " ").replace(/(\.\d+)?(Z|[+-]\d\d:\d\d)$/, "")} UTC`);
     has("producer", want.header.producer);
     has("term and commit", `term ${want.header.term} · commit #${number(want.header.commitNum)}`);
-    has("transaction root", want.header.trxMerkleRoot);
+    has("transactions hash", want.header.trxHash);
     has("consensus state", want.header.consensusState);
     check(/size \d+(\.\d+)? (b|kib|mib) as this node stores it · header \d+(\.\d+)? (b|kib) \(\d+(\.\d+)?%\) · the rest \d+(\.\d+)? (b|kib|mib)/.test(text), "the page does not show the stored size, the header's and the rest's");
     check(want.headerSize > 0 && want.headerSize < want.size, `header ${want.headerSize} of ${want.size} bytes`);

@@ -148,8 +148,9 @@ pub fn get_block(block_num: u32) -> Result<Option<String>, Error> {
                 term
                 commitNum
                 consensusState
-                trxMerkleRoot
+                trxHash
                 eventMerkleRoot
+                previousDelta {{ id size }}
                 newConsensus {{ {CONSENSUS_FIELDS} }}
             }}
             size
