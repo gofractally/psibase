@@ -43,6 +43,9 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(BrotliSvc)
     add_usr_cargo_psibase_test(Chainmail)
     add_usr_cargo_psibase_test(DiffAdjust)
+    # The market in the price of disk against its model on a simulated
+    # chain, with the token ledger's balances checked after every step.
+    add_usr_cargo_psibase_test(DiskMarket)
     add_usr_cargo_psibase_test(Escrow)
     add_usr_cargo_psibase_test(Evaluations)
     add_usr_cargo_psibase_test(Identity)

@@ -1232,6 +1232,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "diskmarket-cli-view"
+version = "0.29.0"
+dependencies = [
+ "diskmarket-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
 name = "diskmarket-client-api"
 version = "0.29.0"
 dependencies = [

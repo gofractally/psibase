@@ -65,6 +65,7 @@ members = [
     "DiskMarket/test-index/service",
     "DiskMarket/client-plugin",
     "DiskMarket/client-plugin/api",
+    "DiskMarket/cli-view",
     "Escrow",
     "Escrow/core",
     "Escrow/service",

@@ -517,6 +517,13 @@ foreach(APP_TUPLE ${CLI_VIEW_APPS})
     list(APPEND CLI_VIEW_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/${APP_CRATE}_cli_view.wasm ${CLI_VIEW_FILE})
     list(APPEND CLI_VIEW_FILES ${CLI_VIEW_FILE})
 endforeach()
+# The disk price market's client plugin and terminal view (`diskmarket`'s
+# `/client-plugin.wasm` and `/cli.view.wasm`, gofractally/psibase#2445):
+# neither has a chain crate in it, so both are plain wasm32-unknown-unknown
+# modules. The DiskMarket package takes them from DiskMarket/client-plugin/dist.
+set(DISKMARKET_CLIENT_DIST ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/DiskMarket/client-plugin/dist)
+set(DISKMARKET_CLIENT_PLUGIN_FILE ${DISKMARKET_CLIENT_DIST}/client-plugin.wasm)
+set(DISKMARKET_CLI_VIEW_FILE ${DISKMARKET_CLIENT_DIST}/cli.view.wasm)
 # The web terminal's shell, `cli`'s `/cli-host.wasm` (packages/user/Cli/host):
 # clpsi's screen code and its navigation, for the page.
 set(CLI_HOST_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist/cli-host.wasm)
@@ -533,11 +540,15 @@ ExternalProject_Add(ClientPlugins
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/www_cli_view.wasm ${WWW_CLI_VIEW_FILE}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ipfs-cli-view
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/ipfs_cli_view.wasm ${IPFS_CLI_VIEW_FILE}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p diskmarket-client-plugin -p diskmarket-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${DISKMARKET_CLIENT_DIST}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/diskmarket_client_plugin.wasm ${DISKMARKET_CLIENT_PLUGIN_FILE}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/diskmarket_cli_view.wasm ${DISKMARKET_CLI_VIEW_FILE}
     COMMAND             ${CLI_VIEW_BUILD} -p cli-host
     ${CLI_VIEW_COPIES}
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/cli_host.wasm ${CLI_HOST_FILE}
-    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
+    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE} ${DISKMARKET_CLIENT_PLUGIN_FILE} ${DISKMARKET_CLI_VIEW_FILE}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -910,6 +921,23 @@ cargo_psibase_package(
     PATH packages/user/Escrow
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Escrow_js_DEP}
+)
+
+# The market in the future price of disk (gofractally/psibase#2445): its own
+# service, `diskmarket`, with its client plugin and terminal view as its site.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/DiskMarket.psi
+    PATH packages/user/DiskMarket
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
+)
+
+# A stand-in for vserver's disk price index, for the tests of DiskMarket: in
+# the package index, in no default set and not installed.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/TestDiskIndex.psi
+    PATH packages/user/DiskMarket/test-index
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
 # Example and test issuer services for the token ledger's issuer overrides (proxied
@@ -1822,9 +1850,10 @@ psibase_package(
     DESCRIPTION "Network initializes with development-only apps, insecure authentication, and no governance."
     # The apps the landing page shows someone signed in (gofractally/psibase#2438)
     # are here and in no production set: Ipfs (Files), Favor, Exchange,
-    # Contacts, Profiles.
+    # Contacts, Profiles. DiskMarket (the market in the price of disk,
+    # gofractally/psibase#2445) is here only, in this stage.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config Contacts CpuLimit Credentials Db
-                    Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Docs DiffAdjust DiskMarket Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Genesis
 )
 
@@ -1915,7 +1944,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Cli Vault BtcWallet Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage TestDiskIndex DiskMarket Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -1955,6 +1984,7 @@ install(
           ${SERVICE_DIR}/Tokens.psi
           ${SERVICE_DIR}/Ipfs.psi
           ${SERVICE_DIR}/Escrow.psi
+          ${SERVICE_DIR}/DiskMarket.psi
           ${SERVICE_DIR}/Host.psi
           ${SERVICE_DIR}/HostLoginPrompt.psi
           ${SERVICE_DIR}/HttpServer.psi
