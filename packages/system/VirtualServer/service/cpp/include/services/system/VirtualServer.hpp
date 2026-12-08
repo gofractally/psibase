@@ -403,14 +403,14 @@ namespace SystemService
       struct DiskParams
       {
          uint32_t give_back_fee_ppm    = 100'000;
-         uint64_t surge_target_rate    = 1'024;
+         uint64_t surge_target_rate    = 32'768;
          uint32_t surge_blocks_avg     = 60;
          uint32_t surge_idle_ppm       = 500'000;
          uint32_t surge_congested_ppm  = 1'000'000;
          uint32_t surge_doubling_sec   = 14'400;
          uint32_t surge_halving_sec    = 3'600;
          uint32_t acct_window_blocks   = 3'600;
-         uint64_t acct_allowance       = 64 * 1024 * 1024;
+         uint64_t acct_allowance       = 1024 * 1024 * 1024;
          uint32_t acct_factor_ppm      = 500'000;
          uint32_t index_window_blocks  = 86'400;
          PSIO_REFLECT(DiskParams,

@@ -1003,14 +1003,14 @@ impl Default for DiskParams {
     fn default() -> Self {
         DiskParams {
             give_back_fee_ppm: 100_000,
-            surge_target_rate: 1_024,
+            surge_target_rate: 32_768,
             surge_blocks_avg: 60,
             surge_idle_ppm: 500_000,
             surge_congested_ppm: 1_000_000,
             surge_doubling_sec: 14_400,
             surge_halving_sec: 3_600,
             acct_window_blocks: 3_600,
-            acct_allowance: 64 * 1024 * 1024,
+            acct_allowance: 1024 * 1024 * 1024,
             acct_factor_ppm: 500_000,
             index_window_blocks: 86_400,
         }

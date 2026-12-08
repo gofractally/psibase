@@ -319,7 +319,7 @@ fn random_sequence(chain: &Chain, moving: bool, steps: usize, seed: u64) {
             let held = disk_of(chain, WHALE).reserved;
             if held > 0 && rng.random_range(0..3) == 0 {
                 run(chain, vec![sell(WHALE, rng.random_range(held / 2..=held))]);
-            } else if pricing(chain).remaining_capacity > 9_000_000_000 {
+            } else if pricing(chain).remaining_capacity > pricing(chain).max_capacity / 2 {
                 raise(chain, [1.3, 1.6, 2.2][rng.random_range(0..3)]);
             } else if held > 0 {
                 run(chain, vec![sell(WHALE, held)]);

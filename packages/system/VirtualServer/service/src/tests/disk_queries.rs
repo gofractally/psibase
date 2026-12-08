@@ -66,7 +66,7 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     assert!(held.cost_in_use > big.disk() as u64);
     assert_eq!(units(&account["costBasis"]) as u64, held.cost_basis);
     assert_eq!(units(&account["avgCost"]) as u64, (held.cost_basis as u128 * DISK_PRICE_BYTES as u128 / held.reserved as u128) as u64);
-    assert_eq!(num(&account["allowance"]), 64 * 1024 * 1024);
+    assert_eq!(num(&account["allowance"]), 1024 * 1024 * 1024);
     assert_eq!(num(&account["surgePpm"]), 0);
     assert!(num(&account["giveBackValueUnits"]) > 0);
     // An account's disk is told to that account.
@@ -100,7 +100,7 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     assert_eq!((num(&state["surgeFeeUnits"]), num(&state["surgePpm"])), (0, 0));
     assert_eq!(num(&state["indexWindowBlocks"]), 86_400);
     assert_eq!(num(&state["cumulative"]), s.cumulative);
-    assert_eq!(num(&state["targetRate"]), 1024);
+    assert_eq!(num(&state["targetRate"]), 32_768);
     assert_eq!(num(&state["block"]), s.block as u64);
     assert!(num(&state["indexUnits"]) > 0);
     println!("diskState {state}");
@@ -139,11 +139,11 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
     // An account's quote is told to that account.
     assert!(refused(&chain, r#"query { diskQuote(bytes: 1, account: "alice") { bytes } }"#, &bob));
     // More than is left.
-    assert!(refused(&chain, "query { diskQuote(bytes: 99000000000) { bytes } }", ""));
+    assert!(refused(&chain, "query { diskQuote(bytes: 990000000000) { bytes } }", ""));
 
     // --- diskParams
     let params = gql(&chain, "query { diskParams { giveBackFeePpm surgeTargetRate surgeBlocksAvg surgeIdlePpm surgeCongestedPpm surgeDoublingSec surgeHalvingSec acctWindowBlocks acctAllowance acctFactorPpm indexWindowBlocks } }", "")["diskParams"].clone();
-    assert_eq!((num(&params["giveBackFeePpm"]), num(&params["surgeTargetRate"])), (100_000, 1024));
+    assert_eq!((num(&params["giveBackFeePpm"]), num(&params["surgeTargetRate"])), (100_000, 32_768));
 
     // --- diskHistory: every movement, in order, each with its block and
     // its time. Her next transaction redeems what the pool accrued.

@@ -371,7 +371,8 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
     );
     assert_eq!(disk_before.unpaid - disk_after.unpaid, 256, "such a byte freed again moves the count the other way");
     assert_eq!(disk_after.collateral.quantity.value, disk_before.collateral.quantity.value);
-    assert!(disk_after.spot_price.quantity.value < disk_before.spot_price.quantity.value);
+    // (256 bytes of 499 GB: under a unit of the price per MB.)
+    assert!(disk_after.spot_price.quantity.value <= disk_before.spot_price.quantity.value);
 
     chain.finish_block();
     assert!(

@@ -187,15 +187,15 @@ Removed: `diskRefund`, `storageCost { refundFeePpm }`, `diskPricing { feePpm fee
 | Parameter | Default | Why |
 |---|---|---|
 | `give_back_fee_ppm` | 100,000 (10%) | The specification's tenth |
-| `surge_target_rate` | 1,024 bytes a block | Four small rows a block: 88 MB a day, at which the default 19 GB lasts seven months |
+| `surge_target_rate` | 32,768 bytes a block | 2.8 GB a day, at which the default 499 GB of objective storage lasts six months |
 | `surge_blocks_avg` | 60 | A minute. One large file is not one block's spike |
 | `surge_idle_ppm` | 500,000 | The fee falls while the network takes less than half the target |
 | `surge_congested_ppm` | 1,000,000 | The fee rises while it takes more than the target |
-| `surge_doubling_sec` | 14,400 | The controller moves in proportion to the excess: the multiplier doubles for each 14,400 blocks' worth of target, 14.7 MB, taken above it |
+| `surge_doubling_sec` | 14,400 | The controller moves in proportion to the excess: the multiplier doubles for each 14,400 blocks' worth of target, 472 MB, taken above it |
 | `surge_halving_sec` | 3,600 | A rush is forgotten in a few hours |
 | `acct_window_blocks` | 3,600 | What an account took fades over about an hour |
-| `acct_allowance` | 67,108,864 bytes (64 MiB) | An ordinary reservation on an idle chain pays nothing of its own: reserving 1, 4, 16 or 64 MB at once costs the curve's price alone |
-| `acct_factor_ppm` | 500,000 | At twice the allowance, a byte costs half as much again: 128 MB at once pays 11% more than the curve's price, 256 MB 52%, 1 GB 325% |
+| `acct_allowance` | 1,073,741,824 bytes (1 GiB) | 0.2% of the default capacity. An ordinary reservation on an idle chain pays nothing of its own: reserving 1, 4, 16, 64 MB or 1 GB at once costs the curve's price alone |
+| `acct_factor_ppm` | 500,000 | At twice the allowance, a byte costs half as much again: 2 GB at once pays 11% more than the curve's price, 4 GB 51%, 16 GB 3.3 times more |
 | `index_window_blocks` | 86,400 | A day: to move the index, disk has to be held for a day |
 
 ## State
