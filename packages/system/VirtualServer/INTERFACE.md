@@ -49,7 +49,7 @@ Charging a transaction changes the number and moves no token.
 | Refill | All that waits in the escrow is taken into `vserver`'s own balance, in one transfer, and added to the fuel |
 | When | At the start of a transaction, if the fuel affords less CPU than a block holds (fuel < the block's billable CPU units x the CPU price: 196 units of the token at the least price, so an account that has anything to speak of is not read). Where the transaction's size is charged, before its actions run, if the fuel does not cover that charge. At settlement, if the fuel does not cover what the transaction cost. On `refresh_res`, and when a reserve is closed. The escrow is read at no other time |
 | Charges | CPU, disk from the market and `buy_disk` are added up; settlement asks for the sum once, refills if short, and refuses the transaction if still short |
-| The size charge is asked for early | A payer that cannot pay for its transaction's bytes, refilled, is refused before any action runs. THIS DIFFERS FROM THE DESIGN PAGE, which names no refill there: it is kept as head had it, so that a transaction that cannot pay for its own bytes is not executed. Left to settlement (the page), such a transaction runs to its end first, within the CPU its fuel affords. For decision |
+| The size charge is asked for early | A payer that cannot pay for its transaction's bytes, refilled, is refused before any action runs. A DELIBERATE DIFFERENCE FROM THE DESIGN PAGE, which names no refill there: it is as head had it, so that a transaction that cannot pay for its own bytes is not executed. The read is not on the ordinary path: a payer whose fuel covers its transaction's bytes is not read |
 | A reserve | A number of its own, in a row of its own (`vserver.<account>.<reserve>.<tag>` is its escrow). Removed when empty. `del_res_sub` adds it to the main fuel |
 | What backs it | `vserver`'s balance of the billing token = the sum of every account's fuel + every reserve's + the disk collateral + fees not yet paid over. Held after every step of the long random test |
 
@@ -187,8 +187,8 @@ at a block's start, the C++ node does not deliver the UI events of the
 transactions that follow in the block (`rust-node-live-ui-events`, its C++
 producer phase: "2 of 3 events did not arrive" with this on, passes with it
 off; the Rust node delivers all either way). The layout below is final and
-tested; until the C++ node is fixed a page reads `diskState` again on its own
-schedule.
+tested; until the C++ node is fixed (gofractally/psibase#2451) a page reads
+`diskState` again on its block floor.
 
 Event bit 2 (`UI_EVENT_SUMMARY`) of `vserver`; audience: anybody. Not stored;
 nothing on chain depends on it. Emitted at the start of each block

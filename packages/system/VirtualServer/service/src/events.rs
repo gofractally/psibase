@@ -117,7 +117,8 @@ pub fn billed(closed: &Closed) {
 /// fails with "2 of 3 events did not arrive" with this on and passes with
 /// it off; the Rust node delivers all of them either way). The event, its
 /// layout and its test are in place; this is turned on when that node is
-/// fixed. Until then a page reads `diskState` again.
+/// fixed (gofractally/psibase#2451). Until then a page reads `diskState`
+/// again on its block floor.
 pub const EMIT_BLOCK_SUMMARY: bool = false;
 
 /// THE NETWORK'S RESOURCES NOW, to everybody, once a block: a UI event,
