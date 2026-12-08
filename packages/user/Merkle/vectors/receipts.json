@@ -1,0 +1,655 @@
+{
+  "description": "Merkle receipts (packages/user/Merkle/RECEIPT-FORMAT.md). trees: for each count, the leaves in order (packed: the pssz bytes of the leaf record; hash: sha256(00 || packed)), the root, and each leaf's path from the leaf up. live: a leaf and the eventMerkleRoot a chain booted from head put in the header of the block it was alone in. receipts: files and whether they verify.",
+  "trees": [
+    {
+      "count": 0,
+      "leaves": [],
+      "root": "0000000000000000000000000000000000000000000000000000000000000000",
+      "paths": []
+    },
+    {
+      "count": 1,
+      "leaves": [
+        {
+          "id": 1,
+          "service": "tokens",
+          "type": "proven",
+          "data": "01",
+          "packed": "1c000000010000000000000000342d8afa07a40da33fc0a0000000001c00000001",
+          "hash": "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1"
+        }
+      ],
+      "root": "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1",
+      "paths": [
+        []
+      ]
+    },
+    {
+      "count": 2,
+      "leaves": [
+        {
+          "id": 1,
+          "service": "tokens",
+          "type": "proven",
+          "data": "01",
+          "packed": "1c000000010000000000000000342d8afa07a40da33fc0a0000000001c00000001",
+          "hash": "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1"
+        },
+        {
+          "id": 2,
+          "service": "tokens",
+          "type": "proven",
+          "data": "0202",
+          "packed": "1c000000020000000000000000342d8afa07a40da33fc0a0000000001c0000000202",
+          "hash": "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65"
+        }
+      ],
+      "root": "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+      "paths": [
+        [
+          "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65"
+        ],
+        [
+          "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1"
+        ]
+      ]
+    },
+    {
+      "count": 3,
+      "leaves": [
+        {
+          "id": 1,
+          "service": "tokens",
+          "type": "proven",
+          "data": "01",
+          "packed": "1c000000010000000000000000342d8afa07a40da33fc0a0000000001c00000001",
+          "hash": "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1"
+        },
+        {
+          "id": 2,
+          "service": "tokens",
+          "type": "proven",
+          "data": "0202",
+          "packed": "1c000000020000000000000000342d8afa07a40da33fc0a0000000001c0000000202",
+          "hash": "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65"
+        },
+        {
+          "id": 3,
+          "service": "tokens",
+          "type": "proven",
+          "data": "030303",
+          "packed": "1c000000030000000000000000342d8afa07a40da33fc0a0000000001c000000030303",
+          "hash": "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9"
+        }
+      ],
+      "root": "be25449a4afb86394ddba72a38702218887dda4ffd7afe5fcdbc55357a6e40ad",
+      "paths": [
+        [
+          "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65",
+          "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9"
+        ],
+        [
+          "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1",
+          "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9"
+        ],
+        [
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a"
+        ]
+      ]
+    },
+    {
+      "count": 4,
+      "leaves": [
+        {
+          "id": 1,
+          "service": "tokens",
+          "type": "proven",
+          "data": "01",
+          "packed": "1c000000010000000000000000342d8afa07a40da33fc0a0000000001c00000001",
+          "hash": "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1"
+        },
+        {
+          "id": 2,
+          "service": "tokens",
+          "type": "proven",
+          "data": "0202",
+          "packed": "1c000000020000000000000000342d8afa07a40da33fc0a0000000001c0000000202",
+          "hash": "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65"
+        },
+        {
+          "id": 3,
+          "service": "tokens",
+          "type": "proven",
+          "data": "030303",
+          "packed": "1c000000030000000000000000342d8afa07a40da33fc0a0000000001c000000030303",
+          "hash": "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9"
+        },
+        {
+          "id": 4,
+          "service": "tokens",
+          "type": "proven",
+          "data": "04040404",
+          "packed": "1c000000040000000000000000342d8afa07a40da33fc0a0000000001c00000004040404",
+          "hash": "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0"
+        }
+      ],
+      "root": "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d",
+      "paths": [
+        [
+          "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65",
+          "a1c8cf968b2a34e01103c6288a8ffa7bb0d50724c1e1a7e22fa96f2db7dce3eb"
+        ],
+        [
+          "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1",
+          "a1c8cf968b2a34e01103c6288a8ffa7bb0d50724c1e1a7e22fa96f2db7dce3eb"
+        ],
+        [
+          "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a"
+        ],
+        [
+          "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a"
+        ]
+      ]
+    },
+    {
+      "count": 5,
+      "leaves": [
+        {
+          "id": 1,
+          "service": "tokens",
+          "type": "proven",
+          "data": "01",
+          "packed": "1c000000010000000000000000342d8afa07a40da33fc0a0000000001c00000001",
+          "hash": "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1"
+        },
+        {
+          "id": 2,
+          "service": "tokens",
+          "type": "proven",
+          "data": "0202",
+          "packed": "1c000000020000000000000000342d8afa07a40da33fc0a0000000001c0000000202",
+          "hash": "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65"
+        },
+        {
+          "id": 3,
+          "service": "tokens",
+          "type": "proven",
+          "data": "030303",
+          "packed": "1c000000030000000000000000342d8afa07a40da33fc0a0000000001c000000030303",
+          "hash": "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9"
+        },
+        {
+          "id": 4,
+          "service": "tokens",
+          "type": "proven",
+          "data": "04040404",
+          "packed": "1c000000040000000000000000342d8afa07a40da33fc0a0000000001c00000004040404",
+          "hash": "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0"
+        },
+        {
+          "id": 5,
+          "service": "tokens",
+          "type": "proven",
+          "data": "",
+          "packed": "1c000000050000000000000000342d8afa07a40da33fc0a0000000001c000000",
+          "hash": "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        }
+      ],
+      "root": "5f0efd96bdfa0feb4227cd63a06fe2607a300824173304a4b99f0d149effc4b3",
+      "paths": [
+        [
+          "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65",
+          "a1c8cf968b2a34e01103c6288a8ffa7bb0d50724c1e1a7e22fa96f2db7dce3eb",
+          "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        ],
+        [
+          "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1",
+          "a1c8cf968b2a34e01103c6288a8ffa7bb0d50724c1e1a7e22fa96f2db7dce3eb",
+          "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        ],
+        [
+          "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        ],
+        [
+          "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        ],
+        [
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d"
+        ]
+      ]
+    },
+    {
+      "count": 7,
+      "leaves": [
+        {
+          "id": 1,
+          "service": "tokens",
+          "type": "proven",
+          "data": "01",
+          "packed": "1c000000010000000000000000342d8afa07a40da33fc0a0000000001c00000001",
+          "hash": "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1"
+        },
+        {
+          "id": 2,
+          "service": "tokens",
+          "type": "proven",
+          "data": "0202",
+          "packed": "1c000000020000000000000000342d8afa07a40da33fc0a0000000001c0000000202",
+          "hash": "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65"
+        },
+        {
+          "id": 3,
+          "service": "tokens",
+          "type": "proven",
+          "data": "030303",
+          "packed": "1c000000030000000000000000342d8afa07a40da33fc0a0000000001c000000030303",
+          "hash": "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9"
+        },
+        {
+          "id": 4,
+          "service": "tokens",
+          "type": "proven",
+          "data": "04040404",
+          "packed": "1c000000040000000000000000342d8afa07a40da33fc0a0000000001c00000004040404",
+          "hash": "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0"
+        },
+        {
+          "id": 5,
+          "service": "tokens",
+          "type": "proven",
+          "data": "",
+          "packed": "1c000000050000000000000000342d8afa07a40da33fc0a0000000001c000000",
+          "hash": "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        },
+        {
+          "id": 6,
+          "service": "tokens",
+          "type": "proven",
+          "data": "06",
+          "packed": "1c000000060000000000000000342d8afa07a40da33fc0a0000000001c00000006",
+          "hash": "c3575862875461ffc167d4beb37c2a9378388f509612891f59ca7461aa9b0744"
+        },
+        {
+          "id": 7,
+          "service": "tokens",
+          "type": "proven",
+          "data": "0707",
+          "packed": "1c000000070000000000000000342d8afa07a40da33fc0a0000000001c0000000707",
+          "hash": "13da1bfdbb51855c29941dfc79fe289ca0dc6bfb2b469424c4cf2507d195f01c"
+        }
+      ],
+      "root": "3b0ed6fbd7fd7d1116ffedd2176061c06a21f3a5da902a87f7941c0adf8725b4",
+      "paths": [
+        [
+          "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65",
+          "a1c8cf968b2a34e01103c6288a8ffa7bb0d50724c1e1a7e22fa96f2db7dce3eb",
+          "1569d3492eee578d9c98afe9b3a15711502be59a6678d83be37da141d8f83df6"
+        ],
+        [
+          "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1",
+          "a1c8cf968b2a34e01103c6288a8ffa7bb0d50724c1e1a7e22fa96f2db7dce3eb",
+          "1569d3492eee578d9c98afe9b3a15711502be59a6678d83be37da141d8f83df6"
+        ],
+        [
+          "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "1569d3492eee578d9c98afe9b3a15711502be59a6678d83be37da141d8f83df6"
+        ],
+        [
+          "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "1569d3492eee578d9c98afe9b3a15711502be59a6678d83be37da141d8f83df6"
+        ],
+        [
+          "c3575862875461ffc167d4beb37c2a9378388f509612891f59ca7461aa9b0744",
+          "13da1bfdbb51855c29941dfc79fe289ca0dc6bfb2b469424c4cf2507d195f01c",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d"
+        ],
+        [
+          "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa",
+          "13da1bfdbb51855c29941dfc79fe289ca0dc6bfb2b469424c4cf2507d195f01c",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d"
+        ],
+        [
+          "23fbf499d5c3dde80bde2e20e883dce0f49683b2559196b719ec3cc96a77ad4e",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d"
+        ]
+      ]
+    },
+    {
+      "count": 8,
+      "leaves": [
+        {
+          "id": 1,
+          "service": "tokens",
+          "type": "proven",
+          "data": "01",
+          "packed": "1c000000010000000000000000342d8afa07a40da33fc0a0000000001c00000001",
+          "hash": "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1"
+        },
+        {
+          "id": 2,
+          "service": "tokens",
+          "type": "proven",
+          "data": "0202",
+          "packed": "1c000000020000000000000000342d8afa07a40da33fc0a0000000001c0000000202",
+          "hash": "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65"
+        },
+        {
+          "id": 3,
+          "service": "tokens",
+          "type": "proven",
+          "data": "030303",
+          "packed": "1c000000030000000000000000342d8afa07a40da33fc0a0000000001c000000030303",
+          "hash": "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9"
+        },
+        {
+          "id": 4,
+          "service": "tokens",
+          "type": "proven",
+          "data": "04040404",
+          "packed": "1c000000040000000000000000342d8afa07a40da33fc0a0000000001c00000004040404",
+          "hash": "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0"
+        },
+        {
+          "id": 5,
+          "service": "tokens",
+          "type": "proven",
+          "data": "",
+          "packed": "1c000000050000000000000000342d8afa07a40da33fc0a0000000001c000000",
+          "hash": "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        },
+        {
+          "id": 6,
+          "service": "tokens",
+          "type": "proven",
+          "data": "06",
+          "packed": "1c000000060000000000000000342d8afa07a40da33fc0a0000000001c00000006",
+          "hash": "c3575862875461ffc167d4beb37c2a9378388f509612891f59ca7461aa9b0744"
+        },
+        {
+          "id": 7,
+          "service": "tokens",
+          "type": "proven",
+          "data": "0707",
+          "packed": "1c000000070000000000000000342d8afa07a40da33fc0a0000000001c0000000707",
+          "hash": "13da1bfdbb51855c29941dfc79fe289ca0dc6bfb2b469424c4cf2507d195f01c"
+        },
+        {
+          "id": 8,
+          "service": "tokens",
+          "type": "proven",
+          "data": "080808",
+          "packed": "1c000000080000000000000000342d8afa07a40da33fc0a0000000001c000000080808",
+          "hash": "67a001b8368bf0bdd8737d09256645b061126eaa6720c9ce6146dd5b95b5525c"
+        }
+      ],
+      "root": "05d7111f64663193ddf7115046f864409998ca208ed67016f1b96efdbeef1220",
+      "paths": [
+        [
+          "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65",
+          "a1c8cf968b2a34e01103c6288a8ffa7bb0d50724c1e1a7e22fa96f2db7dce3eb",
+          "68b29409f6f4690c4b2926e3d9ea187e59dd68949ac1524dee68bdd0208c0956"
+        ],
+        [
+          "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1",
+          "a1c8cf968b2a34e01103c6288a8ffa7bb0d50724c1e1a7e22fa96f2db7dce3eb",
+          "68b29409f6f4690c4b2926e3d9ea187e59dd68949ac1524dee68bdd0208c0956"
+        ],
+        [
+          "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "68b29409f6f4690c4b2926e3d9ea187e59dd68949ac1524dee68bdd0208c0956"
+        ],
+        [
+          "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "68b29409f6f4690c4b2926e3d9ea187e59dd68949ac1524dee68bdd0208c0956"
+        ],
+        [
+          "c3575862875461ffc167d4beb37c2a9378388f509612891f59ca7461aa9b0744",
+          "47b9ef9963adb8c46e59834420f235e633b059c9bdd74ffa655eecd5db77a6c1",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d"
+        ],
+        [
+          "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa",
+          "47b9ef9963adb8c46e59834420f235e633b059c9bdd74ffa655eecd5db77a6c1",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d"
+        ],
+        [
+          "67a001b8368bf0bdd8737d09256645b061126eaa6720c9ce6146dd5b95b5525c",
+          "23fbf499d5c3dde80bde2e20e883dce0f49683b2559196b719ec3cc96a77ad4e",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d"
+        ],
+        [
+          "13da1bfdbb51855c29941dfc79fe289ca0dc6bfb2b469424c4cf2507d195f01c",
+          "23fbf499d5c3dde80bde2e20e883dce0f49683b2559196b719ec3cc96a77ad4e",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d"
+        ]
+      ]
+    },
+    {
+      "count": 9,
+      "leaves": [
+        {
+          "id": 1,
+          "service": "tokens",
+          "type": "proven",
+          "data": "01",
+          "packed": "1c000000010000000000000000342d8afa07a40da33fc0a0000000001c00000001",
+          "hash": "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1"
+        },
+        {
+          "id": 2,
+          "service": "tokens",
+          "type": "proven",
+          "data": "0202",
+          "packed": "1c000000020000000000000000342d8afa07a40da33fc0a0000000001c0000000202",
+          "hash": "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65"
+        },
+        {
+          "id": 3,
+          "service": "tokens",
+          "type": "proven",
+          "data": "030303",
+          "packed": "1c000000030000000000000000342d8afa07a40da33fc0a0000000001c000000030303",
+          "hash": "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9"
+        },
+        {
+          "id": 4,
+          "service": "tokens",
+          "type": "proven",
+          "data": "04040404",
+          "packed": "1c000000040000000000000000342d8afa07a40da33fc0a0000000001c00000004040404",
+          "hash": "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0"
+        },
+        {
+          "id": 5,
+          "service": "tokens",
+          "type": "proven",
+          "data": "",
+          "packed": "1c000000050000000000000000342d8afa07a40da33fc0a0000000001c000000",
+          "hash": "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        },
+        {
+          "id": 6,
+          "service": "tokens",
+          "type": "proven",
+          "data": "06",
+          "packed": "1c000000060000000000000000342d8afa07a40da33fc0a0000000001c00000006",
+          "hash": "c3575862875461ffc167d4beb37c2a9378388f509612891f59ca7461aa9b0744"
+        },
+        {
+          "id": 7,
+          "service": "tokens",
+          "type": "proven",
+          "data": "0707",
+          "packed": "1c000000070000000000000000342d8afa07a40da33fc0a0000000001c0000000707",
+          "hash": "13da1bfdbb51855c29941dfc79fe289ca0dc6bfb2b469424c4cf2507d195f01c"
+        },
+        {
+          "id": 8,
+          "service": "tokens",
+          "type": "proven",
+          "data": "080808",
+          "packed": "1c000000080000000000000000342d8afa07a40da33fc0a0000000001c000000080808",
+          "hash": "67a001b8368bf0bdd8737d09256645b061126eaa6720c9ce6146dd5b95b5525c"
+        },
+        {
+          "id": 9,
+          "service": "tokens",
+          "type": "proven",
+          "data": "09090909",
+          "packed": "1c000000090000000000000000342d8afa07a40da33fc0a0000000001c00000009090909",
+          "hash": "8897d5fc2ee380f84a92e0b1acad9ff4f4d1d345767e64830c5e389b44f8f3ae"
+        }
+      ],
+      "root": "a5897bf1f8470c1ad88e44c2f9e73720e41147270cc15564e4a194ed7ee015fe",
+      "paths": [
+        [
+          "526998811ea0dd5c8d81e2e8ebebf583775110f8fb80757510c5e4cfba6f0b65",
+          "a1c8cf968b2a34e01103c6288a8ffa7bb0d50724c1e1a7e22fa96f2db7dce3eb",
+          "68b29409f6f4690c4b2926e3d9ea187e59dd68949ac1524dee68bdd0208c0956",
+          "8897d5fc2ee380f84a92e0b1acad9ff4f4d1d345767e64830c5e389b44f8f3ae"
+        ],
+        [
+          "f25ea4aa949df862b77efafb7e51fd24e321ae48d2078032fce3c28357af12c1",
+          "a1c8cf968b2a34e01103c6288a8ffa7bb0d50724c1e1a7e22fa96f2db7dce3eb",
+          "68b29409f6f4690c4b2926e3d9ea187e59dd68949ac1524dee68bdd0208c0956",
+          "8897d5fc2ee380f84a92e0b1acad9ff4f4d1d345767e64830c5e389b44f8f3ae"
+        ],
+        [
+          "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "68b29409f6f4690c4b2926e3d9ea187e59dd68949ac1524dee68bdd0208c0956",
+          "8897d5fc2ee380f84a92e0b1acad9ff4f4d1d345767e64830c5e389b44f8f3ae"
+        ],
+        [
+          "6072ceffdcf76058d28e190eb2e42c7287f8b45bbc629dbbb2ca98039aec80b9",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "68b29409f6f4690c4b2926e3d9ea187e59dd68949ac1524dee68bdd0208c0956",
+          "8897d5fc2ee380f84a92e0b1acad9ff4f4d1d345767e64830c5e389b44f8f3ae"
+        ],
+        [
+          "c3575862875461ffc167d4beb37c2a9378388f509612891f59ca7461aa9b0744",
+          "47b9ef9963adb8c46e59834420f235e633b059c9bdd74ffa655eecd5db77a6c1",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d",
+          "8897d5fc2ee380f84a92e0b1acad9ff4f4d1d345767e64830c5e389b44f8f3ae"
+        ],
+        [
+          "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa",
+          "47b9ef9963adb8c46e59834420f235e633b059c9bdd74ffa655eecd5db77a6c1",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d",
+          "8897d5fc2ee380f84a92e0b1acad9ff4f4d1d345767e64830c5e389b44f8f3ae"
+        ],
+        [
+          "67a001b8368bf0bdd8737d09256645b061126eaa6720c9ce6146dd5b95b5525c",
+          "23fbf499d5c3dde80bde2e20e883dce0f49683b2559196b719ec3cc96a77ad4e",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d",
+          "8897d5fc2ee380f84a92e0b1acad9ff4f4d1d345767e64830c5e389b44f8f3ae"
+        ],
+        [
+          "13da1bfdbb51855c29941dfc79fe289ca0dc6bfb2b469424c4cf2507d195f01c",
+          "23fbf499d5c3dde80bde2e20e883dce0f49683b2559196b719ec3cc96a77ad4e",
+          "9cc655e9a069193a29aacddf2d789dda6a5462b2644fa19d73c6d9e7ad54d16d",
+          "8897d5fc2ee380f84a92e0b1acad9ff4f4d1d345767e64830c5e389b44f8f3ae"
+        ],
+        [
+          "05d7111f64663193ddf7115046f864409998ca208ed67016f1b96efdbeef1220"
+        ]
+      ]
+    }
+  ],
+  "live": {
+    "id": 1,
+    "service": "tokens",
+    "type": "proven",
+    "data": "3e00000001000000007185b64f77d70b007185b64f77d70b007185b64f77d70b0024867fb2021b0d00013e0000003e00000011270000000000005e0000006d00000034656638656330363064633561383238663739653362353839356531303734647265636569707420636865636b2031",
+    "root": "6499c28b620e4761607434771566b247a0582910d2ee204c58d990574deebbd4"
+  },
+  "receipts": [
+    {
+      "verifies": true,
+      "receipt": {
+        "format": "psibase-merkle-receipt/1",
+        "chain": "0909090909090909090909090909090909090909090909090909090909090909",
+        "block": {
+          "number": 12,
+          "id": "0000000c43f381e44690e0e7c8f9bac1872b20a30750a0b4b5010e485ee83075",
+          "header": "9c00000007070707070707070707070707070707070707070707070707070707070707070c0000000000000000000000007185b64f77d70b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005f0efd96bdfa0feb4227cd63a06fe2607a300824173304a4b99f0d149effc4b3"
+        },
+        "event": {
+          "id": 3,
+          "service": "tokens",
+          "type": "proven",
+          "data": "030303"
+        },
+        "index": 2,
+        "count": 5,
+        "path": [
+          "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        ]
+      }
+    },
+    {
+      "verifies": false,
+      "why": "the event's data was changed",
+      "receipt": {
+        "format": "psibase-merkle-receipt/1",
+        "chain": "0909090909090909090909090909090909090909090909090909090909090909",
+        "block": {
+          "number": 12,
+          "id": "0000000c43f381e44690e0e7c8f9bac1872b20a30750a0b4b5010e485ee83075",
+          "header": "9c00000007070707070707070707070707070707070707070707070707070707070707070c0000000000000000000000007185b64f77d70b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005f0efd96bdfa0feb4227cd63a06fe2607a300824173304a4b99f0d149effc4b3"
+        },
+        "event": {
+          "id": 3,
+          "service": "tokens",
+          "type": "proven",
+          "data": "00"
+        },
+        "index": 2,
+        "count": 5,
+        "path": [
+          "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        ]
+      }
+    },
+    {
+      "verifies": false,
+      "why": "the index was changed",
+      "receipt": {
+        "format": "psibase-merkle-receipt/1",
+        "chain": "0909090909090909090909090909090909090909090909090909090909090909",
+        "block": {
+          "number": 12,
+          "id": "0000000c43f381e44690e0e7c8f9bac1872b20a30750a0b4b5010e485ee83075",
+          "header": "9c00000007070707070707070707070707070707070707070707070707070707070707070c0000000000000000000000007185b64f77d70b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005f0efd96bdfa0feb4227cd63a06fe2607a300824173304a4b99f0d149effc4b3"
+        },
+        "event": {
+          "id": 3,
+          "service": "tokens",
+          "type": "proven",
+          "data": "030303"
+        },
+        "index": 3,
+        "count": 5,
+        "path": [
+          "7dbabcd152dc760b7949f63c40e0b198d834a52bd665a9fd7fd8670c11bdeed0",
+          "4d223121a2c39dc1f2cac7758cc4b6c7d334aa0f1621d51ff50ee252277f2c0a",
+          "484efef54b392efa92cf581aec28f6170354d39c59fb09a8bab4117215b4d8aa"
+        ]
+      }
+    }
+  ]
+}

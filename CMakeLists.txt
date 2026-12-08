@@ -887,6 +887,14 @@ cargo_psibase_package(
     DEPENDS ClientPlugins
 )
 
+# Merkle receipts (gofractally/psibase#2447): the `merkle` service a
+# service emits its provable events through, and its query service.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Merkle.psi
+    PATH packages/user/Merkle
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Tokens.psi
     PATH packages/user/Tokens
@@ -1914,7 +1922,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
+    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -1967,6 +1975,7 @@ install(
           ${SERVICE_DIR}/InviteService.psi
           ${SERVICE_DIR}/Kdf.psi
           ${SERVICE_DIR}/Kvtests.psi
+          ${SERVICE_DIR}/Merkle.psi
           ${SERVICE_DIR}/Minimal.psi
           ${SERVICE_DIR}/Nft.psi
           ${SERVICE_DIR}/Nop.psi

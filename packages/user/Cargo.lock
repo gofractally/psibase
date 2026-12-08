@@ -2647,6 +2647,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f52b00d39961fc5b2736ea853c9cc86238e165017a493d1d5c8eac6bdc4cc273"
 
 [[package]]
+name = "merkle"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "merkle-core",
+ "merkle-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "r-merkle",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "merkle-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "merkle-pkg"
+version = "0.29.0"
+dependencies = [
+ "merkle",
+ "psibase-user-workspace-hack",
+ "r-merkle",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3537,6 +3574,21 @@ dependencies = [
  "async-graphql",
  "ipfs",
  "ipfs-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-merkle"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "merkle",
+ "merkle-core",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",

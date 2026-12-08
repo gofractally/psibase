@@ -240,18 +240,25 @@ void Events::addGroupIndex(psibase::EventDb                       db,
 
 EventNumber Events::event(EventDb db, psibase::MethodNumber type, std::vector<char> rawData)
 {
+   // A merkle event's leaf names its emitter, is numbered and is kept for
+   // its receipt by the merkle service (gofractally/psibase#2447).
+   check(db == EventDb::historyEvent, "a merkle event is emitted with merkle.emit");
    auto table = open<EventNumberTable>();
    auto row   = table.get(db).value_or(EventNumberRecord{db, 1});
    auto id    = row.nextEventNumber++;
    table.put(row);
    auto events = openEvents(db, KvMode::write);
-   auto value  = EventRecord{id, getSender(), type, std::move(rawData)};
-   events.put(value);
-   if (db == EventDb::merkleEvent)
-   {
-      getMerkle().push(value);
-   }
+   events.put(EventRecord{id, getSender(), type, std::move(rawData)});
    return id;
+}
+
+std::uint32_t Events::merkleLeaf(Checksum256 leaf)
+{
+   check(getSender() == AccountNumber{"merkle"}, "wrong sender");
+   auto& m     = getMerkle();
+   auto  index = static_cast<std::uint32_t>(m.i);
+   m.push_impl(leaf);
+   return index;
 }
 
 void Events::deliver(std::uint32_t blockNum, std::uint32_t first, std::vector<IndexedEvent> batch)

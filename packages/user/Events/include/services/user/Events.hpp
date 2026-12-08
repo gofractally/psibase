@@ -178,8 +178,16 @@ namespace UserService
                          std::vector<std::vector<std::uint16_t>> members,
                          std::uint8_t                            second);
 
-      /// Writes an event to the event log
+      /// Writes a history event to the event log. A merkle event is
+      /// not taken here: it is emitted with `merkle.emit`.
       psibase::EventNumber event(EventDb db, psibase::MethodNumber type, std::vector<char> rawData);
+
+      /// Appends a leaf to the block's merkle tree and returns its place
+      /// in it (0 for the block's first). From the merkle service and
+      /// nobody else (gofractally/psibase#2447): that service forms the
+      /// leaf of a merkle event, numbers it and keeps it; the tree of the
+      /// block, which transact reads into the header, is kept here.
+      std::uint32_t merkleLeaf(psibase::Checksum256 leaf);
 
       /// Returns the current event merkle root
       ///
@@ -226,6 +234,7 @@ namespace UserService
                 method(addCompositeIndex, db, service, event, column, second),
                 method(addGroupIndex, db, service, event, attr(name, utf8), members, second),
                 method(event, db, type, rawData),
+                method(merkleLeaf, leaf),
                 method(saveMerkle),
                 method(startBlock),
                 method(sync),

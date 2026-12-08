@@ -187,13 +187,19 @@ pub fn process_event_callers(
             // function and is stored and indexed by a thread of the node's
             // own; it is streamed to the Audience that is its first
             // argument, if it has one. A merkle event is consensus and goes
-            // to the events service.
+            // to the merkle service (gofractally/psibase#2447).
             #audience
             let __psibase_event_args = #psio_mod::to_pssz(&#args_mod::#name { #invoke_args });
             if self.event_log.is_history() {
                 #psibase_mod::emit_history_event(#index, #method_number, __psibase_event_audience.as_ref(), &__psibase_event_args);
             } else {
-                <#psibase_mod::services::events::Wrapper as #psibase_mod::ServiceWrapper>::call().event(self.event_log, #method_number, __psibase_event_args.into());
+                // Its parties, the accounts that may fetch its receipt, are
+                // the readers of that same first argument; an event without
+                // one names none (a service that has parties to name, and no
+                // Audience among its event's arguments, calls `merkle.emit`
+                // itself).
+                let __psibase_event_parties = __psibase_event_audience.map(|audience| audience.readers).unwrap_or_default();
+                <#psibase_mod::services::merkle::Wrapper as #psibase_mod::ServiceWrapper>::call().emit(#method_number, __psibase_event_args.into(), __psibase_event_parties);
             }
         }
     };

@@ -321,22 +321,27 @@ impl Ledger for Chain {
     }
     fn prove(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8]) {
         // A merkle event: consensus, in the block's event tree, provable
-        // to another chain.
+        // to another chain. It goes to the merkle service
+        // (gofractally/psibase#2447), with the accounts that may fetch its
+        // receipt: the parties to both addresses and whoever sent the
+        // transfer.
         let n = AccountNumber::new;
-        crate::Wrapper::emit().merkle().proven(
-            token,
-            n(from.trustee),
-            n(from.beneficiary),
-            n(to.trustee),
-            n(to.beneficiary),
-            from.kind,
-            to.kind,
-            crate::tag_text(from.tag),
-            crate::tag_text(to.tag),
+        let parties = vec![n(from.trustee), n(from.beneficiary), n(to.trustee), n(to.beneficiary), psibase::get_sender()];
+        let event = crate::service::psio_merkle_events::args::proven {
+            token_id: token,
+            a: n(from.trustee),
+            b: n(from.beneficiary),
+            c: n(to.trustee),
+            d: n(to.beneficiary),
+            from_kind: from.kind,
+            to_kind: to.kind,
+            from_tag: crate::tag_text(from.tag),
+            to_tag: crate::tag_text(to.tag),
             amount,
-            memo.to_string(),
-            data.to_vec(),
-        );
+            memo: memo.to_string(),
+            data: data.to_vec(),
+        };
+        psibase::services::merkle::Wrapper::call().emit(psibase::MethodNumber::from("proven"), psio::to_pssz(&event), parties);
     }
 }
 

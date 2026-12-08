@@ -1,0 +1,28 @@
+[package]
+name = "merkle"
+description = "Takes merkle events and keeps what a receipt is built from"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-merkle"
+postinstall = [
+    { sender = "merkle", service = "merkle", method = "init", data = {} },
+]
+
+[dependencies]
+merkle-core = { path = "../core", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+merkle-pkg = { path = "..", version = "0.29.0" }
+r-merkle = { path = "../query-service", version = "0.29.0" }
