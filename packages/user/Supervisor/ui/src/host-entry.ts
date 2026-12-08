@@ -102,6 +102,18 @@ const host = createClientPluginHost(
     chainId,
 );
 
+// THE USER'S LIST OF OUTSIDE HOSTS, FOR A DEVELOPER AND A TEST (gofractally/psibase#2456): until the
+// supervisor's own screen for it exists, the list (host/outside-store.ts) is read and changed from HERE, the
+// context of this frame: `outsideHosts.list(user)` and `outsideHosts.set(user, app, via, host, allowed)` in
+// the browser's console with this frame chosen, or a test's script evaluated in it. A page of an app is of
+// another origin and cannot reach this object; a plugin is a wasm module with no access to any object; no
+// message this frame answers and no host call leads to it.
+(globalThis as { outsideHosts?: unknown }).outsideHosts = {
+    list: async (user: string) => (await import("./host/outside-store")).idbOutside(indexedDB).list(await chainId, user),
+    set: async (user: string, app: string, via: string, host: string, allowed: boolean) =>
+        (await import("./host/outside-store")).idbOutside(indexedDB).set(await chainId, user, app, via, host, allowed),
+};
+
 // As the legacy frame's `shouldHandleMessage` (main.ts): only the window
 // that embeds this frame, only if it is the top window (or this origin's
 // own page embeds it), only an origin of this network. Stricter than that
