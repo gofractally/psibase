@@ -22,9 +22,8 @@ namespace SystemService
    // inflated. Nothing here inflates or decodes a part: the header is plain
    // and each part says how long it is.
    //
-   // NOT CALLED YET. Rows of this form are not on head. blockLogHeaderSlice
-   // below is what the block log's headers are read through, and its body
-   // becomes a call to storedRowHeaderSlice when they are.
+   // This is the form of every row of the block log. blockLogHeaderSlice
+   // below is what the block log's headers are read through.
    // ------------------------------------------------------------------
 
    struct StoredRowPart
@@ -159,33 +158,15 @@ namespace SystemService
    /// rest of the row never enters a service's memory, and no service is
    /// given rows at all (gofractally/psibase#2446).
    ///
-   /// Today a row is a packed `psibase::Block`: four bytes that say how long
-   /// its fixed part is, then in that part where the header begins and
-   /// where the transactions begin, both counted from the fixed part's
-   /// first byte. The header is what lies between the two.
-   ///
-   /// THE SWITCH, when rows are stored blocks: the body becomes
-   /// `return storedRowHeaderSlice(prefix, rowSize);`, blockLogHeaderPrefix
-   /// becomes storedRowHeaderPrefix, and nothing else changes. (The sizes
-   /// of a row's three parts are then there to hand out as well, from
-   /// readStoredRow's rules, without reading any part.)
-   inline constexpr std::uint32_t blockLogHeaderPrefix = 12;
+   /// A row is a stored block (above): the header is at bytes 5 to 5 + n,
+   /// n in bytes 1 to 5, plain in every form of the row. (The sizes of a
+   /// row's three parts are there to hand out as well, by readStoredRow's
+   /// rules, without reading any part.)
+   inline constexpr std::uint32_t blockLogHeaderPrefix = storedRowHeaderPrefix;
    inline std::optional<RowSlice> blockLogHeaderSlice(std::span<const char> prefix,
                                                       std::uint64_t         rowSize)
    {
-      if (prefix.size() < blockLogHeaderPrefix)
-         return std::nullopt;
-      std::uint64_t fixed        = detail::le32(prefix, 0);
-      std::uint64_t header       = detail::le32(prefix, 4);
-      std::uint64_t transactions = detail::le32(prefix, 8);
-      if (fixed < 8 || header < fixed)
-         return std::nullopt;
-      std::uint64_t begin = 4 + header;
-      // A block without transactions has nothing after its header
-      std::uint64_t end = transactions > header ? 4 + transactions : rowSize;
-      if (begin > end || end > rowSize)
-         return std::nullopt;
-      return RowSlice{static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(end - begin)};
+      return storedRowHeaderSlice(prefix, rowSize);
    }
 
    /// The header bytes of a row that is in memory (a test's; a service is

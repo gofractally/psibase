@@ -205,8 +205,8 @@ export const BlockDetailPage = () => {
                 </Panel>
 
                 <Panel title="Roots and state">
-                    <KeyValue label="Transaction root" className="sm:grid-cols-1">
-                        <Hash value={block.header.trxMerkleRoot ?? ""} full />
+                    <KeyValue label="Transactions hash" className="sm:grid-cols-1">
+                        <Hash value={block.header.trxHash ?? ""} full />
                     </KeyValue>
                     <KeyValue label="Event root" className="sm:grid-cols-1">
                         <Hash value={block.header.eventMerkleRoot ?? ""} full />
@@ -214,6 +214,14 @@ export const BlockDetailPage = () => {
                     <KeyValue label="Consensus state" className="sm:grid-cols-1">
                         <Hash value={block.header.consensusState ?? ""} full />
                     </KeyValue>
+                    {block.header.previousDelta && (
+                        <KeyValue label="State delta of the block before" className="sm:grid-cols-1">
+                            <Hash value={block.header.previousDelta.id} full />
+                            <span className="font-mono text-xs tabular-nums">
+                                {formatNumber(Number(block.header.previousDelta.size))} bytes
+                            </span>
+                        </KeyValue>
+                    )}
                 </Panel>
             </div>
 
