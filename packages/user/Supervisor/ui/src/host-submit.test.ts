@@ -478,7 +478,7 @@ describe("Supervisor.hostSubmit", () => {
                     during?.(body);
                     const one = body.includes("getAccount(") ? { authService: "auth-delg" } : { owner: "own" };
                     const data = body.includes("installed(")
-                        ? { installed: { edges: [{ node: { owner: "own", accounts: ["bridge", "bridgev"] } }, { node: { owner: "mallory", accounts: ["bridge", "evilv"] } }], pageInfo: { hasNextPage: false, endCursor: "" } } }
+                        ? { installed: { edges: [{ node: { owner: "own", accounts: ["bridge", "bridgev"], services: ["bridge", "bridgev"] } }, { node: { owner: "mallory", accounts: ["bridge", "evilv"], services: ["bridge", "evilv"] } }], pageInfo: { hasNextPage: false, endCursor: "" } } }
                         : body.includes("a0:")
                           ? { a0: one }
                           : body.includes("getAccount(")
