@@ -469,7 +469,7 @@ ExternalProject_Add(SupervisorWasm
 # Each app's `/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs Contacts:contacts Bridge:bridge)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs Contacts:contacts Relay:relay Bridge:bridge)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -901,6 +901,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Relay.psi
     PATH packages/user/Relay
     TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
 )
 
 # A test service that sends and receives relay messages: in the package

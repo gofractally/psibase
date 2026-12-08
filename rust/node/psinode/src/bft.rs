@@ -618,7 +618,24 @@ impl Node {
         };
         let id = leader_msg.best_prepared;
         let mut state = self.chain.get_state(&id).cloned();
+        // The leader's view change sets the limit the view is ready under
+        // (`is_term_ready` compares `(best_prepared_term, best_prepared)`),
+        // so its term must be one this node has checked. Below, with a
+        // state, the term is the block's and the prepares are a quorum
+        // (`validate_view_change`). In the two cases that start the view
+        // from this node's last irreversible block nothing is proven, and
+        // the term must be what an honest leader sends: 0 when it names no
+        // block, 0 or the block's own term when it names a block that is
+        // irreversible here. With any other term a leader could raise the
+        // limit above every honest view change and start the view below a
+        // block that a quorum has signed commits for.
+        // (gofractally/psibase#2450; C++ `get_subtree_from_leader`, the
+        // same rule.)
         if id == Checksum256::default() {
+            if leader_msg.best_prepared_term != 0 {
+                log::debug!(target: "consensus", "invalid view change of the leader of term {}: no block in term {}", self.current_term, leader_msg.best_prepared_term);
+                return Ok(None);
+            }
             state = committed(self)?;
         } else if let Some(s) = &state {
             // check prepares
@@ -629,6 +646,16 @@ impl Node {
         }
         if state.is_none() {
             if self.chain.get_block_id(psibase::get_block_num(&id))? == id {
+                // The block is irreversible here and its state is gone:
+                // its term is read from the block this node keeps. (An
+                // honest leader that still has the state sends the block's
+                // term and the prepares; one that has dropped it too sends
+                // term 0, `make_view_change`.)
+                let term = leader_msg.best_prepared_term;
+                if term != 0 && self.chain.get(&id)?.is_none_or(|block| block.block.block.header.term != term) {
+                    log::debug!(target: "consensus", "invalid view change of the leader of term {}: irreversible block {} is not of term {term}", self.current_term, crate::node::hex(&id));
+                    return Ok(None);
+                }
                 state = committed(self)?;
             } else {
                 log::debug!(target: "consensus", "leader view change refers to unknown state");
