@@ -721,14 +721,16 @@ released chunk's row is removed.
   replicated tier belongs to `ipfs+1`" is therefore true of who serves it,
   not of whose key space it is in; for the rows to be `ipfs+1`'s own,
   `ipfs` would have to call an action of `ipfs+1` for every chunk.
-- What it costs: the network bills storage once a transaction, for the
-  NET of what the transaction's rows added and removed
-  (gofractally/psibase#2437, `doc/consensus/storage-billing.md`). A row is
-  billed as `storageRowOverhead + max(key + value, storageMinObject)`
-  (128 and 128 until a chain sets them), to the transaction's payer; a
-  transaction whose net is a decrease is refunded the price of the freed
-  bytes then, less the network's refund fee (a setting of the billing
-  service, `refundFeePpm`). A WRITE-ONLY BYTE IS COUNTED AND NOT CHARGED:
+- What it costs: the network settles storage for each action of a
+  transaction, for the NET of what the action's rows added and removed
+  (gofractally/psibase#2437, gofractally/psibase#2445,
+  `doc/consensus/storage-billing.md`). A row is billed as
+  `storageRowOverhead + max(key + value, storageMinObject)` (128 and 128
+  until a chain sets them), to the transaction's payer. A net increase
+  uses the payer's reserved disk first and buys the rest from the
+  market; a net decrease returns the bytes to the payer's reserved disk,
+  up to what the payer has itself paid for, and pays no tokens. A
+  WRITE-ONLY BYTE IS COUNTED AND NOT CHARGED:
   the write-only database has no price yet. And the platform's own
   description of that database is that a node may expire or wipe it. Both
   have to be settled before the replicated tier holds anything that
@@ -803,29 +805,33 @@ each as the network's two numbers say):
 | a piece of waiting work | 65 |
 
 - **Everything shown before signing is an estimate, and is worded as
-  one** ("estimated cost", "estimated refund", "about"). A transaction is
-  settled at the price of storage when it is applied; what other accounts
-  store and free between the signing and then moves that price. The
-  figures are the billing service's own quotes at the time of asking
-  (`get_disk_cost`, `disk_ref_quote`, which already takes the network's
-  refund fee): nothing here assumes a share.
+  one** ("estimated cost", "about"). A transaction is settled at the
+  price of storage when it is applied; what other accounts store between
+  the signing and then moves that price, and an account that has
+  reserved disk uses that first. The figure is the billing service's own
+  quote at the time of asking (`get_disk_cost`: the curve's price and
+  the network's surge fee). NO TOKENS ARE REFUNDED for storage released:
+  it returns to the account's reserved disk.
 - **An upload's estimate** (`uploadPrice(kept, held)`): the price of the
   billed bytes that stay (`kept`: the rows of the chunks and nodes the
-  store lacks, and the entry) and of the uploader's holds (`held`), less
-  the refund of the holds. A hold is written by the transaction that
-  stores a chunk or node and removed by the later one that names it in a
-  folder, so it is charged and then refunded less the fee; where a
-  removal meets additions in the same transaction only the net is billed
-  and the estimate is that much high.
+  store lacks, and the entry) and of the uploader's holds (`held`). A
+  hold is written by the transaction that stores a chunk or node and
+  removed by the later one that names it in a folder: it is paid for
+  when written and returns to the uploader's reserved disk when removed,
+  where the next upload uses it first; where a removal meets additions
+  in the same action only the net is settled and the estimate is that
+  much high.
 - **A change of an account's files** removes the folders on its path and
   writes them anew in one transaction: billed by its net, the entry.
   Replacing a file by another of the same size is a net of about nothing.
 - **An unpin's estimate** (`unpinEstimate`): the billed bytes of the rows
-  it would release and the refund quoted for them now.
+  it would release. They return to the account's reserved disk; the
+  `refund` it answers is 0.
 - **A file stored compressed** is billed as what is stored: its
   compressed chunks.
 - **Measured** (`live/live.py … billing`, psinode-rs, the default row
-  numbers and refund fee; before an entry had its `encoding` byte: an
+  numbers, under the refund of tokens that gofractally/psibase#2445
+  replaced; before an entry had its `encoding` byte: an
   entry is one byte more now): a file of 5000 bytes at a new name, estimate
   5499 billed bytes, charged 5499 net over its two transactions (+5682,
   then -183), at 0.65% under the estimated price; a file of 2 MiB + 77

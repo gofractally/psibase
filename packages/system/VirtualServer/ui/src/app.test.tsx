@@ -1,0 +1,497 @@
+// @vitest-environment happy-dom
+//
+// The page itself over the plugin played at its API (test/fake-plugin.ts):
+// what it draws from the plugin's answers in each of the mock-up's
+// scenarios, what a press becomes as a call of the client plugin, and that
+// it reads again when the plugin says the account's disk changed.
+import { act } from "react";
+import { type Root, createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { num } from "@/lib/words";
+import { FakePlugin } from "@/test/fake-plugin";
+
+import { App } from "./app";
+
+// The account menu is the host's, not this app's.
+vi.mock("@shared/components/account-menu", () => ({ AccountMenu: () => null }));
+const signIn = vi.fn();
+vi.mock("@shared/hooks/use-connect-account", () => ({ useConnectAccount: () => ({ mutate: signIn }) }));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+
+const settle = async () => {
+    for (let i = 0; i < 20; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+};
+const show = async (plugin: FakePlugin) => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root.render(<App plugin={plugin} />));
+    await settle();
+};
+const find = <T extends HTMLElement = HTMLElement>(id: string) => document.querySelector<T>(`[data-testid="${id}"]`);
+const said = (id: string) => (find(id)?.textContent ?? "").replace(/\s+/g, " ").trim();
+const press = async (el: Element | null | undefined) => {
+    expect(el).toBeTruthy();
+    await act(async () => { (el as HTMLElement).click(); });
+    await settle();
+};
+const type = async (input: HTMLInputElement | null, value: string) => {
+    expect(input).toBeTruthy();
+    await act(async () => {
+        const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+        set.call(input, value);
+        input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle();
+};
+const key = async (el: Element | null, name: string) => {
+    expect(el).toBeTruthy();
+    await act(async () => { el!.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })); });
+};
+const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="history-row"]'), (row) => (row.textContent ?? "").replace(/\s+/g, " "));
+
+beforeEach(() => {
+    document.body.innerHTML = "";
+    signIn.mockClear();
+});
+afterEach(async () => { await act(async () => root?.unmount()); });
+
+describe("a quiet network", () => {
+    it("says each resource's price now and what the disk is allocated to", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        expect(said("tile-cpu")).toBe("CPU8.10PSI / ms▲ 85% in 90 d");
+        expect(said("tile-net")).toBe("Network0.90PSI / kB▼ 5% in 90 d");
+        expect(said("tile-spot")).toBe("Disk, spot16.8200PSI / MB▲ 30% in 90 d");
+        expect(said("tile-surge")).toBe("Disk surge0.0000PSI / MBnone in 90 d");
+        expect(said("tile-allocated")).toBe("Disk allocated60%of 19.0 GB8.8 GB in use, 1.5 GB reserved, 1.1 GB system");
+        expect(said("tile-index")).toBe("Disk index16.4400PSI / MB1 day average of spot");
+        expect(said("whoami")).toBe("alice · fuel 4812.4000 PSI");
+        // The page asked for the default range, 90 days, once.
+        expect(plugin.made("bars")).toEqual([{ days: 90 }]);
+    });
+
+    it("draws disk in MB or GB and never in bytes, with one measure to a chart", async () => {
+        await show(new FakePlugin("alice").holds());
+        // With nothing pointed at: the latest day's figures.
+        expect(said("allocated-figures")).toBe("4 Dec system 1.1 GB in use 8.8 GB reserved 1.5 GB freed, waiting 0.0 MB capacity 19.0 GB");
+        expect(said("spot-figures")).toBe("4 Dec at the end 16.82");
+        expect(said("surge-figures")).toBe("4 Dec start 0.00 high 0.00 low 0.00 end 0.00");
+        expect(said("own-figures")).toBe("4 Dec in use 277.9 MB reserved 109.8 MB");
+        expect(said("cpu-figures")).toBe("4 Dec at the end 8.10");
+        // No count of bytes anywhere on the page.
+        const main = document.querySelector("main")!.textContent;
+        expect(main).not.toMatch(/\d{7,}/);
+        expect(main).not.toMatch(/\bbytes\b/i);
+    });
+
+    it("gives a day's figures under the arrow keys", async () => {
+        await show(new FakePlugin("alice").holds());
+        const chart = find("spot-chart");
+        await key(chart, "ArrowLeft");
+        expect(said("spot-figures")).toBe("3 Dec at the end 16.65");
+        await key(chart, "ArrowLeft");
+        expect(said("spot-figures")).toMatch(/^2 Dec /);
+        await key(chart, "ArrowRight");
+        expect(said("spot-figures")).toMatch(/^3 Dec /);
+    });
+
+    it("draws every chart again over the range chosen", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        for (const days of [7, 30, 365]) {
+            await press(find(`range-${days}`));
+            expect(plugin.made("bars").at(-1)).toEqual({ days });
+            expect(plugin.made("own_bars").at(-1)).toEqual({ days });
+        }
+        expect(said("tile-spot")).toContain("in 1 y");
+        expect(find("range-365")?.getAttribute("aria-pressed")).toBe("true");
+    });
+
+    it("says so where the network has no figures for a range yet", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.barsKept = 0;
+        await show(plugin);
+        expect(said("spot-empty")).toBe("No figures yet for this range.");
+        expect(said("tile-spot")).toBe("Disk, spot16.8200PSI / MBfrom the curve");
+        expect(said("tile-cpu")).toBe("CPU8.10PSI / ms42.0000% in use");
+    });
+});
+
+describe("a surge in progress", () => {
+    it("shows the surge apart from the curve's price, on the tile, the candles and the quote", async () => {
+        const plugin = new FakePlugin("alice").holds().surging();
+        plugin.ownSurgePpm = 50_000;
+        await show(plugin);
+        expect(said("tile-surge")).toBe("Disk surge2.1025PSI / MB12.5% on top of the curve's price");
+        expect(said("tile-spot")).toContain("16.8200");
+        expect(said("surge-figures")).toBe("4 Dec start 0.6308 high 3.15 low 0.00 end 2.10");
+        // 64 MB at 16.82: the curve's price, then each surge by itself.
+        await type(find<HTMLInputElement>("amount"), "64");
+        expect(said("quote-curve")).toBe("1,076.4800 PSI");
+        expect(said("quote-network-surge")).toBe("134.5600 PSI");
+        expect(said("quote-account-surge")).toBe("53.8240 PSI");
+        expect(said("quote-total")).toBe("1,264.8640 PSI");
+        expect(num(said("quote-curve")) + num(said("quote-network-surge")) + num(said("quote-account-surge"))).toBeCloseTo(num(said("quote-total")), 4);
+        expect(said("reserve-note")).toContain("The surge fee is not returned.");
+        expect(said("own-surge")).toContain("Your own surge is 5% of the curve's price");
+    });
+
+    it("says there was one in the range once it is over", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.pastSurgePpm = 125_000;
+        await show(plugin);
+        expect(said("tile-surge")).toBe("Disk surge0.0000PSI / MBnone now; highest 3.15 in 90 d");
+    });
+});
+
+describe("an account with a reservation", () => {
+    it("values the reservation at what giving it back pays, not at the market's price", async () => {
+        await show(new FakePlugin("alice").holds());
+        const reserved = said("position-reserved");
+        // 109.8 MB that cost 919.0260: nine tenths of it, not 109.8 x 16.82 = 1,846.84.
+        expect(said("position-value")).toBe("827.1234 PSI");
+        expect(reserved).toContain("109.8 MB");
+        expect(reserved).toContain("8.3700 PSI / MB");
+        expect(reserved).toContain("A rise in the price adds nothing.");
+        expect(reserved).not.toContain("1,846");
+        expect(said("position-in-use")).toContain("277.9 MB");
+        expect(said("position-in-use")).toContain("8.5600 PSI / MB");
+        expect(said("position-in-use")).toContain("It cost you 2,378.8240 PSI. If freed: returns to your reserved disk at what it cost you. No tokens are paid.");
+        expect(said("own-surge")).toContain("You pay no surge of your own now");
+    });
+
+    it("lists the history newest first, a free with its value and no tokens", async () => {
+        await show(new FakePlugin("alice").holds());
+        const list = rows();
+        expect(list.map((row) => row.match(/(Use|Give back|Free|Reserve)/)?.[0])).toEqual(["Use", "Give back", "Free", "Reserve"]);
+        expect(list[2]).toContain("+40.0 MB");
+        expect(list[2]).toContain("—");
+        expect(list[2]).toContain("returned to your reserved disk at what it cost you");
+        expect(list[1]).toContain("-100.0 MB");
+        expect(list[1]).toContain("+753.2200 PSI");
+        expect(list[3]).toContain("-2,191.9900 PSI");
+        expect(list[3]).toContain("from the curve; curve 2,191.9900 PSI + surge 0.0000 PSI");
+        expect(find("show-older")).toBeNull();
+    });
+
+    it("reads older history a page at a time", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        plugin.moves = Array.from({ length: 45 }, () => plugin.moves[0]);
+        await show(plugin);
+        expect(rows()).toHaveLength(20);
+        await press(find("show-older"));
+        expect(plugin.made("history").at(-1)).toEqual({ count: 20, before: "20" });
+        expect(rows()).toHaveLength(40);
+        await press(find("show-older"));
+        expect(rows()).toHaveLength(45);
+        expect(find("show-older")).toBeNull();
+    });
+
+    it("reserves: the three parts add up, the command is one call, and the page reads again", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        expect(plugin.made("quote").at(-1)).toEqual({ bytes: 1_000_000 });
+        await type(find<HTMLInputElement>("amount"), "10");
+        expect(plugin.made("quote").at(-1)).toEqual({ bytes: 10_000_000 });
+        expect(said("quote-curve")).toBe("168.2000 PSI");
+        expect(said("quote-network-surge")).toBe("0.0000 PSI");
+        expect(said("quote-total")).toBe("168.2000 PSI");
+        expect(said("estimate")).toMatch(/^An estimate/);
+        expect(said("reserve-note")).toMatch(/^Giving these 10.0 MB back straight away would pay about [\d,.]+ PSI: your average cost less 10%\. The surge fee is not returned\.$/);
+        expect(said("fuel-note")).toBe("Paid from your fuel (4812.4000 PSI).");
+        expect(said("send")).toBe("Reserve 10.0 MB");
+        const holdings = plugin.made("holding").length;
+        await press(find("send"));
+        expect(plugin.made("reserve")).toEqual([{ bytes: 10_000_000 }]);
+        expect(said("reserve-done")).toBe("Reserved 10.0 MB. Transaction a1b2c3d4e5f6…");
+        // The plugin said the disk changed: the account's part was read again, and shows it.
+        expect(plugin.made("holding").length).toBeGreaterThan(holdings);
+        expect(said("position-reserved")).toContain("119.8 MB");
+        expect(rows()[0]).toContain("Reserve");
+        expect(rows()[0]).toContain("+10.0 MB");
+        expect(rows()[0]).toContain("-168.2000 PSI");
+        expect(said("whoami")).toBe("alice · fuel 4644.2000 PSI");
+    });
+
+    it("says when a reservation costs more than the fuel holds", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        plugin.fuel = 100;
+        await show(plugin);
+        await type(find<HTMLInputElement>("amount"), "64");
+        expect(said("fuel-note")).toContain("That is less than this costs: what is missing is moved from your balance in the same transaction, and you are asked first.");
+    });
+
+    it("gives back: what is paid is the quote's, never more than is held", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        await press(find("mode-give-back"));
+        await type(find<HTMLInputElement>("amount"), "9.8");
+        expect(said("held")).toBe("109.8 MB");
+        // 9.8 of 109.8 MB whose basis is 919.0260: nine tenths to the account, a tenth kept.
+        expect(said("quote-paid")).toBe("73.8234 PSI");
+        expect(said("quote-fee")).toBe("8.2026 PSI");
+        expect(said("give-back-note")).toContain("A rise in the price adds nothing.");
+        await press(find("send"));
+        expect(plugin.made("give_back")).toEqual([{ bytes: 9_800_000 }]);
+        expect(said("reserve-done")).toMatch(/^Given back 9.8 MB\./);
+        expect(said("position-reserved")).toContain("100.0 MB");
+        expect(rows()[0]).toContain("+73.8234 PSI");
+        // More than is held cannot be sent.
+        await type(find<HTMLInputElement>("amount"), "500");
+        expect(said("give-back-note")).toContain("You hold 100.0 MB reserved: that is the most you can give back.");
+        expect(find<HTMLButtonElement>("send")?.disabled).toBe(true);
+    });
+
+    it("shows the plugin's own sentence when a command is refused, and an amount that is not one", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        plugin.failing.reserve = "Your fuel and your balance together do not cover this reservation.";
+        await show(plugin);
+        await press(find("send"));
+        expect(said("reserve-problem")).toBe("Your fuel and your balance together do not cover this reservation.");
+        expect(find("reserve-done")).toBeNull();
+        await type(find<HTMLInputElement>("amount"), "lots");
+        expect(said("reserve-problem")).toBe("An amount is megabytes, as a number: 64, or 0.5.");
+        expect(find<HTMLButtonElement>("send")?.disabled).toBe(true);
+    });
+});
+
+describe("the bars of a range", () => {
+    it("draws a week as bars of two hours, a quarter as days, each read in one call", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        expect(said("disk-surge")).toContain("one candle for each day");
+        expect(said("spot-figures")).toBe("4 Dec at the end 16.82");
+        await press(find("range-7"));
+        expect(plugin.made("bars")).toEqual([{ days: 90 }, { days: 7 }]);
+        expect(said("disk-surge")).toContain("one candle for each 2 hours");
+        // The bar still open is the last: it starts at midnight of the 4th.
+        expect(said("spot-figures")).toBe("4 Dec 00:00 at the end 16.82");
+        await key(find("spot-chart"), "ArrowLeft");
+        expect(said("spot-figures")).toMatch(/^3 Dec 22:00 at the end /);
+        await press(find("range-365"));
+        expect(said("disk-surge")).toContain("one candle for each 4 days");
+    });
+});
+
+describe("while the page is open", () => {
+    it("follows each block's figures of the network: the tiles and the open bar, with nothing asked again", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        const asked = plugin.calls.length;
+        expect(said("spot-figures")).toBe("4 Dec at the end 16.82");
+        await act(async () => plugin.block({ spot: 17.5, surgePpm: 100_000, pool: 950 * 1_000_000 }));
+        expect(said("tile-spot")).toContain("17.5000");
+        expect(said("tile-surge")).toBe("Disk surge1.7500PSI / MB10% on top of the curve's price");
+        expect(said("tile-allocated")).toContain("950.0 MB freed and waiting");
+        expect(said("again")).toBe("block 1796001 · read again");
+        // The open bar moved with it: its end, its high, and the allocation at its end.
+        expect(said("spot-figures")).toBe("4 Dec at the end 17.50");
+        expect(said("surge-figures")).toBe("4 Dec start 0.00 high 1.75 low 0.00 end 1.75");
+        expect(said("allocated-figures")).toContain("freed, waiting 950.0 MB");
+        // A closed bar did not.
+        await key(find("spot-chart"), "ArrowLeft");
+        expect(said("spot-figures")).toBe("3 Dec at the end 16.65");
+        expect(plugin.calls.slice(asked).filter((call) => call.method !== "overview_after")).toEqual([]);
+    });
+
+    it("asks for the network's figures as of a later block while the service does not say them, one question at a time", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        // One question is open, for a block after the one shown.
+        expect(plugin.made("overview_after")).toEqual([{ block: 1_796_000 }]);
+        const asked = plugin.calls.length;
+        await act(async () => plugin.laterBlock({ spot: 17.5 }));
+        await settle();
+        expect(said("tile-spot")).toContain("17.5000");
+        expect(said("spot-figures")).toBe("4 Dec at the end 17.50");
+        expect(said("again")).toBe("block 1796005 · read again");
+        // Nothing else was read for it, and the next question waits its turn.
+        expect(plugin.calls.slice(asked).filter((call) => call.method !== "overview_after")).toEqual([]);
+    });
+
+    it("follows the account's own transactions: its disk and fuel, with nothing of them asked again", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        const asked = plugin.calls.length;
+        // A file stored from another app: 9.8 MB from the reservation.
+        await act(async () => plugin.stores(9_800_000));
+        expect(said("position-reserved")).toContain("100.0 MB");
+        expect(said("position-in-use")).toContain("287.7 MB");
+        expect(said("whoami")).toBe("alice · fuel 4812.3900 PSI");
+        expect(rows()[0]).toContain("Use");
+        expect(rows()[0]).toContain("-9.8 MB");
+        expect(rows()[0]).toContain("from your reservation");
+        // Nothing of the account was read again; only the form's quote, which is for the reservation as it now is.
+        expect(plugin.calls.slice(asked).map((call) => call.method).filter((method) => method !== "overview_after")).toEqual(["quote"]);
+    });
+});
+
+describe("a transaction that removed as much as it wrote", () => {
+    it("is a row that says nothing changed, and changes no figure", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        await show(plugin);
+        const before = [said("position-reserved"), said("position-in-use")];
+        await act(async () => plugin.rewrites());
+        expect(rows()[0]).toContain("No change");
+        expect(rows()[0]).toContain("Wrote 1,024 B, removed 1,024 B: no change to your disk");
+        // No disk and no tokens are said to have moved; the disk after is what it was.
+        expect(rows()[0]).toContain("No change——109.8 MB277.9 MB");
+        expect([said("position-reserved"), said("position-in-use")]).toEqual(before);
+        // It is in the kept history too, after the page reads again.
+        await press(find("again"));
+        expect(rows()[0]).toContain("Wrote 1,024 B, removed 1,024 B: no change to your disk");
+        expect(rows().filter((row) => row.includes("No change"))).toHaveLength(1);
+    });
+});
+
+describe("an account whose history the network does not keep", () => {
+    it("shows its disk as it is now, says why there is no history, and offers to have it kept", async () => {
+        const plugin = new FakePlugin("alice").holds().keepsNoHistory();
+        await show(plugin);
+        // The positions are the account's row: they need no history.
+        expect(said("position-value")).toBe("827.1234 PSI");
+        expect(said("own-now")).toContain("In use277.9 MB");
+        expect(said("own-now")).toContain("Reserved109.8 MB");
+        expect(said("own-now")).toContain("Your disk over time is drawn only for an account whose history the network keeps");
+        expect(find("own-chart")).toBeNull();
+        expect(said("history-off")).toContain("The network keeps no history of your disk");
+        expect(said("history-off")).toContain("Each kept record costs 0.0100 PSI, with the transaction it is of.");
+        expect(said("no-history")).toBe("Nothing since you opened this page.");
+        expect(rows()).toEqual([]);
+    });
+
+    it("lists what its transactions did since the page was opened, from their billing", async () => {
+        const plugin = new FakePlugin("alice").holds().keepsNoHistory();
+        await show(plugin);
+        await act(async () => plugin.stores(9_800_000));
+        expect(rows()).toHaveLength(1);
+        expect(rows()[0]).toContain("-9.8 MB");
+        expect(said("own-now")).toContain("Reserved100.0 MB");
+        // Its own command too: the row stays after the page reads again.
+        await press(find("send"));
+        expect(plugin.made("reserve")).toEqual([{ bytes: 1_000_000 }]);
+        expect(rows()).toHaveLength(2);
+        expect(rows()[0]).toContain("Reserve");
+        expect(said("position-reserved")).toContain("101.0 MB");
+    });
+
+    it("has the network keep it when asked, and then shows what is kept", async () => {
+        const plugin = new FakePlugin("alice").holds().keepsNoHistory();
+        await show(plugin);
+        await press(find("keep-history"));
+        expect(plugin.made("keep_history")).toEqual([{ on: true }]);
+        expect(find("history-off")).toBeNull();
+        expect(rows()).toHaveLength(4);
+        expect(find("own-chart")).toBeTruthy();
+        expect(said("history")).toContain("The network keeps a record of each of your transactions. Each kept record costs 0.0100 PSI");
+        await press(find("stop-history"));
+        expect(plugin.made("keep_history").at(-1)).toEqual({ on: false });
+        expect(said("history-off")).toContain("The network keeps no history of your disk");
+    });
+
+    it("says the plugin's sentence when that is refused", async () => {
+        const plugin = new FakePlugin("alice").holds().keepsNoHistory();
+        plugin.failing.keep_history = "Out of fuel: the transaction costs more than your fuel holds.";
+        await show(plugin);
+        await press(find("keep-history"));
+        expect(said("history-problem")).toBe("Out of fuel: the transaction costs more than your fuel holds.");
+        expect(said("history-off")).toContain("The network keeps no history");
+    });
+});
+
+describe("disk that others freed", () => {
+    it("shows the pool in the allocation, the account's share that waits, and a share made reserved in the history", async () => {
+        await show(new FakePlugin("alice").holds().shares());
+        expect(said("tile-allocated")).toBe("Disk allocated65%of 19.0 GB8.8 GB in use, 1.5 GB reserved, 1.1 GB system, 950.0 MB freed and waiting");
+        expect(said("position-waiting")).toBe("Freed disk, waiting12.0 MB———Your share of disk that others freed. It becomes reserved with your next transaction, by itself.");
+        expect(said("own-waiting")).toBe("12.0 MB waiting: your share of freed disk becomes reserved with your next transaction.");
+        expect(rows()[0]).toContain("From the pool");
+        expect(rows()[0]).toContain("+5.0 MB");
+        expect(rows()[0]).toContain("your share of freed disk became reserved, at what your disk in use cost you");
+        // The allocation's chart draws the pool as a band of its own.
+        expect(said("allocated-figures")).toBe("4 Dec system 1.1 GB in use 8.8 GB reserved 1.5 GB freed, waiting 950.0 MB capacity 19.0 GB");
+    });
+
+    it("says nothing of a share where none waits", async () => {
+        await show(new FakePlugin("alice").holds());
+        expect(find("position-waiting")).toBeNull();
+        expect(find("own-waiting")).toBeNull();
+    });
+});
+
+describe("an account with no reservation", () => {
+    it("shows nothing held, nothing to give back and an empty history", async () => {
+        await show(new FakePlugin("bob"));
+        expect(said("position-reserved")).toContain("0.0 MB");
+        expect(said("position-value")).toBe("0.0000 PSI");
+        expect(said("own-empty")).toBe("You have used and reserved no disk in this range.");
+        expect(said("no-history")).toMatch(/^Nothing yet\./);
+        await press(find("mode-give-back"));
+        expect(said("give-back-note")).toContain("You hold 0.0 MB reserved");
+        expect(find<HTMLButtonElement>("send")?.disabled).toBe(true);
+    });
+});
+
+describe("nobody signed in", () => {
+    it("shows the network's part and invites sign-in for the account's", async () => {
+        const plugin = new FakePlugin("");
+        await show(plugin);
+        expect(said("tile-spot")).toContain("16.8200");
+        expect(said("spot-figures")).toBe("4 Dec at the end 16.82");
+        expect(find("whoami")).toBeNull();
+        for (const part of ["own-disk", "positions", "history"]) expect(find(part)?.querySelector("[data-signed-out]")).toBeTruthy();
+        // Nothing of an account was asked for.
+        for (const method of ["holding", "history", "own_bars", "fuel", "reserve", "give_back", "keep_history"] as const) expect(plugin.made(method)).toEqual([]);
+        // The market's price is still quoted, without an account's surge.
+        expect(said("quote-total")).toBe("16.8200 PSI");
+        expect(said("quote-account-surge")).toBe("sign in to see");
+        expect(find("send")).toBeNull();
+        await press(find("reserve-sign-in"));
+        expect(signIn).toHaveBeenCalledTimes(1);
+        await press(find("header-sign-in"));
+        expect(signIn).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe("a network that does not bill", () => {
+    it("says so plainly, with no prices and no zeros", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.billing = false;
+        await show(plugin);
+        expect(said("no-billing")).toContain("This network does not bill");
+        expect(said("no-billing")).toContain("Using this network costs nothing now");
+        expect(find("tiles")).toBeNull();
+        expect(find("reserve")).toBeNull();
+        expect(document.body.textContent).not.toMatch(/0\.0000|0\.0 MB/);
+        // Nothing with a price was asked for; the settings are still to read.
+        for (const method of ["bars", "holding", "quote", "history"] as const) expect(plugin.made(method)).toEqual([]);
+        expect(document.querySelectorAll('[data-testid="param"]').length).toBeGreaterThan(0);
+    });
+});
+
+describe("what is not built yet", () => {
+    it("keeps its place and says so", async () => {
+        await show(new FakePlugin("alice").holds());
+        for (const part of ["index-market", "trade", "fund", "proposals", "changes"]) {
+            expect(find(part)?.querySelector("[data-soon]")?.textContent).toMatch(/^Not available yet\./);
+        }
+        expect(said("params")).toContain("Disk: fee on giving back10%");
+        expect(said("params")).toContain("Proposing a change is not available here yet.");
+    });
+
+    it("says why where a part could not be read, and keeps the rest", async () => {
+        const plugin = new FakePlugin("alice").holds();
+        plugin.failing.bars = "the resource service did not answer `candles`";
+        plugin.failing.history = "the resource service: refused the query";
+        await show(plugin);
+        expect(said("disk-spot")).toContain("This could not be read: the resource service did not answer `candles`");
+        expect(said("history")).toContain("This could not be read: the resource service: refused the query");
+        expect(said("tile-spot")).toContain("16.8200");
+        expect(said("position-value")).toBe("827.1234 PSI");
+    });
+});

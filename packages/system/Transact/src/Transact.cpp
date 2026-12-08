@@ -61,7 +61,13 @@ namespace SystemService
       //
       // The user's is the window less the system's: every write of the
       // transaction's actions and of the checks of their authority, which
-      // run code the accounts chose. Everything after the window (the
+      // run code the accounts chose. It is told ROOT ACTION BY ROOT ACTION
+      // (gofractally/psibase#2445): a reading when each action of the
+      // transaction has returned (`closeRootAction`), so one more reading
+      // per action and no call of any service; what an action stored is
+      // what the window gained since the action before it returned, less
+      // the system's spans in between. The resource service settles each
+      // action's net in order, as a use of disk or a free. Everything after the window (the
       // record of the transaction, the callbacks, settlement, the event
       // merkle root) is the system's: it is counted up to settlement and
       // told to the resource service apart, which accounts it on the
@@ -91,14 +97,45 @@ namespace SystemService
          StorageUsage  system;        // the system's spans closed so far
          StorageUsage  sectionStart;  // the reading the open span began at
          std::uint32_t sections = 0;  // spans open, one inside another
+         StorageUsage  actionStart;   // the reading the running root action began at
+         StorageUsage  actionSystem;  // `system` as it was then
       };
       StorageWindow storageWindow;
+      // What each root action of the running transaction stored, in order
+      std::vector<StorageUsage> storedByAction;
 
       void openStorageWindow()
       {
          storageWindow       = {};
          storageWindow.open  = true;
          storageWindow.start = getStorageUsage();
+         storageWindow.actionStart = storageWindow.start;
+         storedByAction.clear();
+      }
+
+      // A root action has returned: what it stored (with the check of its
+      // authority, and for the first one whatever of the transaction came
+      // before it), less the system's spans inside it. The next root
+      // action begins at this reading.
+      StorageUsage closeRootAction()
+      {
+         auto now = getStorageUsage();
+         if (storageWindow.sections > 0)
+         {
+            // A span the resource service has open is the system's up to
+            // here, and goes on.
+            add(storageWindow.system, since(now, storageWindow.sectionStart));
+            storageWindow.sectionStart = now;
+         }
+         auto user   = since(now, storageWindow.actionStart);
+         auto system = since(storageWindow.system, storageWindow.actionSystem);
+         user.objectiveAdded -= system.objectiveAdded;
+         user.objectiveRemoved -= system.objectiveRemoved;
+         user.writeOnlyAdded -= system.writeOnlyAdded;
+         user.writeOnlyRemoved -= system.writeOnlyRemoved;
+         storageWindow.actionStart  = now;
+         storageWindow.actionSystem = storageWindow.system;
+         return user;
       }
 
       void beginSystemStorage()
@@ -123,10 +160,10 @@ namespace SystemService
          SystemStorage& operator=(const SystemStorage&) = delete;
       };
 
-      // What a settled transaction stored: the user's part and the system's
+      // What a settled transaction stored on the system's account (the
+      // user's part is told action by action: `closeRootAction`)
       struct StoredByTransaction
       {
-         StorageUsage user;
          StorageUsage system;
          StorageUsage windowEnd;
       };
@@ -140,13 +177,7 @@ namespace SystemService
             add(storageWindow.system, since(now, storageWindow.sectionStart));
          StoredByTransaction result;
          result.system    = storageWindow.system;
-         result.user      = since(now, storageWindow.start);
          result.windowEnd = now;
-         // (The spans are inside the window, and the counters only grow.)
-         result.user.objectiveAdded -= result.system.objectiveAdded;
-         result.user.objectiveRemoved -= result.system.objectiveRemoved;
-         result.user.writeOnlyAdded -= result.system.writeOnlyAdded;
-         result.user.writeOnlyRemoved -= result.system.writeOnlyRemoved;
          storageWindow = {};
          return result;
       }
@@ -1095,7 +1126,11 @@ namespace SystemService
          storageWindow.open         = true;
          storageWindow.start        = getStorageUsage();
          storageWindow.sectionStart = storageWindow.start;
+         storageWindow.actionStart  = storageWindow.start;
          storageWindow.sections     = sections;
+         // (Nor what the root actions before this one stored: the
+         // resource service has counted it with the rest.)
+         storedByAction.clear();
       }
    }
 
@@ -1261,15 +1296,17 @@ namespace SystemService
             results[actionIndex] = getResult(size);
          }
          ++actionIndex;
+         // A READING AFTER EACH ROOT ACTION: what it stored is settled
+         // for its own net (gofractally/psibase#2445).
+         storedByAction.push_back(closeRootAction());
       }
       if (!results.empty())
          results.resize(actionIndex);
 
-      // SECOND READING: the last action has returned. What the window
-      // holds, less the system's spans, is what the transaction's actions
-      // and the checks of their authority stored: the user's, whatever
-      // the order of the writes. The record of the transaction below, the
-      // callbacks and settlement are the system's.
+      // The last action has returned: the window is closed. What it held,
+      // less the system's spans, was told action by action above. The
+      // record of the transaction below, the callbacks and settlement are
+      // the system's.
       auto stored   = closeStorageWindow();
       auto closedAt = stored.windowEnd;
 
@@ -1309,12 +1346,13 @@ namespace SystemService
             std::chrono::nanoseconds cpuUsage = cpuLimit.getCpuTime();
             to<VirtualServer>().useCpuSys(trx.actions()[0].sender(), cpuUsage.count());
          }
-         // ONE settlement of the transaction, storage included: the net of
-         // what the user's part added and removed is charged or refunded
-         // once (gofractally/psibase#2437). A transaction of the boot has
-         // no payer: the resource service accounts what it stored on the
-         // capacity curve alone.
-         to<VirtualServer>().finishTx(stored.user, stored.system);
+         // ONE settlement of the transaction, storage included: each root
+         // action's net is a use of disk or a free, in order, and the
+         // payer's credit moves once for the sum (gofractally/psibase#2437,
+         // gofractally/psibase#2445). A transaction of the boot has no
+         // payer: the resource service counts what it stored as bytes
+         // nobody paid for.
+         to<VirtualServer>().finishTx(storedByAction, stored.system);
       }
 
       if (auto eventIndexer = tables.open<EventIndexerTable>().get({}))

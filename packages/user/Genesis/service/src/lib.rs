@@ -296,11 +296,13 @@ pub mod service {
         let token = config().token;
 
         // The sponsor's own fuel, asked of the billing service as the
-        // sponsor (which is told its own and nobody else's): its credit and
-        // what waits in its fuel escrow (gofractally/psibase#2408). The
-        // escrow alone would read as empty whenever billing has taken it
-        // into the credit, and the sponsor would be topped up every time.
-        let sponsor_fuel = VirtualServer::call_from(sponsor).get_resources(sponsor).value;
+        // sponsor (which is told its own and nobody else's): its fuel and
+        // what waits in its fuel escrow, two figures
+        // (gofractally/psibase#2408). The escrow alone would read as empty
+        // whenever a refill has taken it into the fuel, and the sponsor
+        // would be topped up every time.
+        let has = VirtualServer::call_from(sponsor).get_resources(sponsor);
+        let sponsor_fuel = has.fuel.saturating_add(has.escrow);
         let top_up = SPONSOR_FUEL.saturating_sub(sponsor_fuel);
         let welcome_fuel = VirtualServer::call().std_buffer_cost().value;
         let needed = WELCOME_BALANCE + welcome_fuel + top_up;

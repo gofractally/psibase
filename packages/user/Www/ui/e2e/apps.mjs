@@ -34,10 +34,13 @@ const A = process.argv[3] ?? `ap${rand()}`;
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const WWW = `https://www.${root}`;
 const EXPECTED = (process.env.APPS ?? "ipfs,favor,exchange,contacts,profiles").split(",").filter(Boolean);
-const NAMES = { ipfs: "Files", favor: "Favor", exchange: "Exchange", contacts: "Contacts", profiles: "Profile", cli: "Terminal" };
+const NAMES = { ipfs: "Files", favor: "Favor", exchange: "Exchange", contacts: "Contacts", profiles: "Profile", vserver: "Resources", cli: "Terminal" };
 // The tiles shown: the apps opened here, then the web terminal (gofractally/psibase#2439), whose tile and page
 // packages/user/Cli/ui/e2e/terminal.mjs goes through. TERMINAL=0: a network without the `Cli` package.
-const TILES = process.env.TERMINAL === "0" ? EXPECTED : [...EXPECTED, "cli"];
+// Resources (`vserver`, gofractally/psibase#2445) has a tile too; its page is gone through by
+// packages/system/VirtualServer/ui/e2e/page.mjs, not here. RESOURCES=0: a network whose resource service has no page.
+const SHOWN = process.env.RESOURCES === "0" ? EXPECTED : [...EXPECTED, "vserver"];
+const TILES = process.env.TERMINAL === "0" ? SHOWN : [...SHOWN, "cli"];
 const shots = process.env.SHOTS ?? "/tmp/apps-www/shots";
 fs.mkdirSync(shots, { recursive: true });
 const exe =

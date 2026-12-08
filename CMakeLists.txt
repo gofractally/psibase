@@ -999,8 +999,13 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/VirtualServer.psi
     PATH packages/system/VirtualServer
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
-    DEPENDS VServerClientPlugin
+    DEPENDS ${VServer_js_DEP} VServerClientPlugin
 )
+# cargo_psibase_package takes ONE value after DEPENDS (the page's target, the
+# Resources page of gofractally/psibase#2445); the client plugin and the
+# terminal view are taken from VirtualServer/client-plugin/dist, so the
+# package waits for them by this line.
+add_dependencies(VirtualServer_ext VServerClientPlugin)
 
 # The test service of storage billing (gofractally/psibase#2437): rows of a
 # size a test names. In the package index, so that a test chain can install

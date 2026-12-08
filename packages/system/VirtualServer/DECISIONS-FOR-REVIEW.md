@@ -4,6 +4,31 @@ gofractally/psibase#2408. Each item: the question, what is built, why, and the o
 choice. What the issue already settles is not repeated. Tests named are in
 `service/src/tests/credit.rs` unless another file is given.
 
+## Changed since by gofractally/psibase#2445
+
+The items below stand as written except where this says otherwise (the
+interface as built is `INTERFACE.md`):
+
+- **Item 2 (the floor) is gone.** A payer's escrow is read at the start of its
+  transaction when its fuel affords less CPU than a block holds, as the design
+  book's "Fuel" says; there is no setting. `set_billing_params` has two
+  arguments (`history_price`, `quiet_discount_ppm`).
+- **Item 3: the escrow is no longer taken at the bandwidth and CPU charges.**
+  It is read at the start (above), at settlement when the fuel does not cover
+  the transaction, on `refresh_res` and when a reserve is closed, and at no
+  other time. The charge for the transaction's size is still refused before
+  the actions run when the start already took the escrow and the fuel does not
+  cover it (no read).
+- **Items 5 to 8: an account's fuel is in its account row**, the row that holds
+  its disk (`DiskAccountRow`: 256 billed bytes, the system's own), with its
+  choice of billing events. A transaction reads that row once and writes it
+  once. Only a named reserve has a row of fuel of its own.
+- **Item 11: the record says what the transaction did to the payer's disk** as
+  well (201 bytes; `INTERFACE.md`, Events). No event is emitted for a disk
+  movement.
+- **Item 16: `get_resources` answers two figures**, the fuel and what waits in
+  the escrow; `Genesis.welcome` adds them.
+
 ## What a payer can owe
 
 1. **Can a credit go below zero?** Built: never. A transaction that its payer's credit and
