@@ -245,23 +245,17 @@ account "$B" "$BOB"
 account "$A" "$BOB"     # so that what comes back to A can be sent to either
 account "$B" "$ALICE"
 
-# THE BRIDGE DECLARES THE CHANNEL IT LISTENS ON, on each chain: the one the
-# producers endorsed. Relay proves a transfer, and voids one, only for a
-# channel the receiving service has declared. The bridge declares it itself
-# when it first sends to a chain or first receives from it, but the carrier
-# asks relay for the declared channel BEFORE that first receive: so anyone
-# has the bridge declare it (`bridge.listen`), once.
+# THE CHANNEL THE BRIDGE LISTENS ON. Nobody declares it here: the bridge
+# declares the endorsed channel itself, when it first sends to a chain and
+# inside its first `receive` from one; and the carrier, where the bridge
+# has declared none yet, proves for the channel the receiving chain's
+# producers endorsed. (`bridge.listen(chain)` exists for one case: to let
+# a transfer be VOIDED on a chain whose bridge has never sent to nor
+# received from the sending chain.)
 listening() { query "$1" relay "listening(service: \"bridge\", chain: \"$2\")" | jq -r '.listening // empty'; }
-is_listening() { [ -n "$(listening "$1" "$2")" ] && echo yes || echo no; }
-declare_channel() { # chain, name, as, the other chain's id
-    [ "$(is_listening "$1" "$4")" = yes ] && return 0
-    push "$1" "[{\"sender\":\"$3\",\"service\":\"bridge\",\"method\":\"listen\",\"data\":{\"chain\":\"$4\"}}]" | tail -1
-    wait_for "the declaration" is_listening "$1" "$4" || missing "bridge on chain $2 has not declared the channel it listens on for the other chain"
-}
-declare_channel "$A" A "$ALICE" "$ID_B"
-declare_channel "$B" B "$BOB" "$ID_A"
-say "bridge on chain A listens to chain B on $(listening "$A" "$ID_B")"
-say "bridge on chain B listens to chain A on $(listening "$B" "$ID_A")"
+said_listening() { local on; on=$(listening "$1" "$3"); say "bridge on chain $2 listens to the other chain on: ${on:-nothing declared yet}"; }
+said_listening "$A" A "$ID_B"
+said_listening "$B" B "$ID_A"
 
 # ---- the invariant ----
 # The script made every send of this token, so it knows what is on its way:
@@ -388,6 +382,8 @@ step "3b. The carrier brings the body from chain A's bridge (relayBody): bridge 
 carried "$A" "$B" "$BOB" "$CH_BA" "$SEQ" || failed "chain B does not show transfer $SEQ received after $WAIT s. The carrier needs the sending chain's block to be final and its node to serve what a proof is made of; a node that cannot yet serve it leaves the amount locked, on its way, and it can be carried later"
 W=$(wrapped "$B" "$ID_A" "$T")
 [ -n "$W" ] || failed "chain B shows no wrapped token after bridge's receive"
+said_listening "$B" B "$ID_A"
+[ "$(listening "$B" "$ID_A")" = "$CH_BA" ] || failed "bridge on chain B received a transfer and does not listen on the endorsed channel $CH_BA"
 say "received: 10.00 of wrapped token #$W is in $BOB's deposit on chain B, not yet in his balance"
 show
 
