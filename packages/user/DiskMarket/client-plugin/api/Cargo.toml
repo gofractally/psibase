@@ -1,0 +1,11 @@
+[package]
+name = "diskmarket-client-api"
+description = "The interface of the disk price market's client plugin: the market, quotes, an account's holdings and its trades, in values ready to show"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

@@ -1,12 +1,12 @@
 # DiskMarket: the interface
 
 gofractally/psibase#2445. A market in the future price of disk: the actions,
-events, queries and plugin methods of the service `disk-market`, for whoever
+events, queries and plugin methods of the service `diskmarket`, for whoever
 builds a page on it. The specification is the design book's
 `services/virtual-server.md`, "A market in the future price of disk". The
 numbers here are provisional and every one is a parameter.
 
-The service is its own account, `disk-market`. It takes one thing from
+The service is its own account, `diskmarket` (an account name is at most 10 characters, so not `disk-market`). It takes one thing from
 `vserver`: the index (`get_disk_index`), and at its start the billing token
 (`get_billing_token`). It asks nothing new of `tokens`.
 
@@ -24,7 +24,7 @@ beside it, never alone.
 | Index | The price of disk averaged over `vserver`'s trailing window |
 | Pool | The market maker: it sells and buys LONG for the billing token |
 | Share | A funder's part of the pool |
-| Funds | Billing tokens the service holds for an account: `{disk-market, account, 16}` in `tokens` |
+| Funds | Billing tokens the service holds for an account: `{diskmarket, account, 16}` in `tokens` |
 
 ## Units
 
@@ -45,10 +45,10 @@ no transfer path of its own.
 
 | Address in `tokens` | What it is | Terms |
 |---|---|---|
-| `{disk-market, account, 16}` | The account's funds here. The account deposits with its own `tokens.transfer` (the wallet's plugin: `deposit_into`) and takes them out the same way (`withdraw_from`). Every action takes what it costs from here and pays what it yields into here | Trustee and beneficiary withdraw, kept when empty (`0x23`), offered by the service |
-| `{disk-market, disk-market, 17}` | Everything the market holds: the collateral of every pair, the pool's tokens, and settlement payments not yet collected | Trustee withdraws, kept when empty (`0x21`) |
+| `{diskmarket, account, 16}` | The account's funds here. The account deposits with its own `tokens.transfer` (the wallet's plugin: `deposit_into`) and takes them out the same way (`withdraw_from`). Every action takes what it costs from here and pays what it yields into here | Trustee and beneficiary withdraw, kept when empty (`0x23`), offered by the service |
+| `{diskmarket, diskmarket, 17}` | Everything the market holds: the collateral of every pair, the pool's tokens, and settlement payments not yet collected | Trustee withdraws, kept when empty (`0x21`) |
 
-At all times: tokens at `{disk-market, disk-market, 17}` =
+At all times: tokens at `{diskmarket, diskmarket, 17}` =
 `ceil(pairs x K / 1,000,000)` + the pool's tokens + settlement payments not
 yet collected (`owed`).
 
@@ -128,7 +128,7 @@ pub struct Params {
     pub fee_ppm: u32,           // 30,000: 3% of every trade with the pool, kept by the pool
     pub pair_fee_ppm: u32,      // 0: making and unmaking a pair is free
     pub vserver: AccountNumber, // `vserver`: who keeps the index, the billing token and the fee receiver
-    pub subsidy_holder: AccountNumber, // `disk-market`: whose the subsidy's shares are
+    pub subsidy_holder: AccountNumber, // `diskmarket`: whose the subsidy's shares are
 }
 
 pub struct Period {
@@ -203,10 +203,10 @@ The chart's series.
 `settled(period: u32, block: u32, time: u32, index: u64, k: u64, k_next: u64, pairs_before: u64, pairs_after: u64, paid: u64, pool_tokens: u64, pool_long: u64, pool_short: u64)`:
 a period ended. `paid` is what holders other than the pool are owed in tokens.
 
-## Queries (GraphQL, `disk-market`)
+## Queries (GraphQL, `diskmarket`)
 
 A decimal has a twin ending `Units`. `account` arguments are answered to that
-account's own session on `disk-market`'s host, and to nobody else; another
+account's own session on `diskmarket`'s host, and to nobody else; another
 app reads them through the plugin.
 
 | Query | Gives | Auth |
@@ -225,7 +225,7 @@ app reads them through the plugin.
 Average cost is not stored on chain. The query folds the account's own
 `moved` events (the newest 1,000) into it.
 
-## The client plugin (`disk-market`'s `/client-plugin.wasm`)
+## The client plugin (`diskmarket`'s `/client-plugin.wasm`)
 
 Typed methods with values ready to show. Reads about the signed-in account
 and every method that sends a transaction are for this app's own view and
@@ -258,7 +258,7 @@ page is `vserver`'s). The public reads are any plugin's to call.
 | `fee_ppm` | 30,000 | The specification's 3% |
 | `pair_fee_ppm` | 0 | The specification's proposal: none |
 | `vserver` | `vserver` | The index's keeper |
-| `subsidy_holder` | `disk-market` | Not decided by the owner. The shares cannot be withdrawn in this stage whoever is named |
+| `subsidy_holder` | `diskmarket` | Not decided by the owner. The shares cannot be withdrawn in this stage whoever is named |
 
 Open, stated and not built: a cap on open interest.
 

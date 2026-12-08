@@ -1,0 +1,14 @@
+[package]
+name = "t-diskindex"
+description = "Test service: the disk price index, the billing token and the fee receiver, as a test sets them"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase-user-workspace-hack.workspace = true
+serde.workspace = true

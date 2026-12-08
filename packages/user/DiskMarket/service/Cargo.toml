@@ -1,0 +1,40 @@
+[package]
+name = "disk-market"
+description = "The market in the future price of disk, on chain"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-disk-market"
+# The site: the client plugin and the terminal view (`/client-plugin.wasm`,
+# `/cli.view.wasm`, which the build puts in ../client-plugin/dist). The
+# page is `vserver`'s.
+data = [{ src = "../client-plugin/dist", dst = "/" }]
+postinstall = [
+    # An account's history is read by the account (`history` of the query
+    # service): the stored `moved` event's first column. The chart reads
+    # `marked` by its time. (`db = 0` is the history events.)
+    { sender = "diskmarket", service = "events", method = "addIndex", data = { db = 0, service = "diskmarket", event = "moved", column = 0 } },
+    { sender = "diskmarket", service = "events", method = "addIndex", data = { db = 0, service = "diskmarket", event = "marked", column = 1 } },
+]
+
+[dependencies]
+disk-market-core = { path = "../core", version = "0.29.0" }
+psio = { workspace = true, features = ["pjson"] }
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+disk-market-pkg = { path = "..", version = "0.29.0" }
+test-disk-index-pkg = { path = "../test-index", version = "0.29.0" }
+t-diskindex = { path = "../test-index/service", version = "0.29.0" }
+tokens-pkg = { path = "../../Tokens", version = "0.29.0" }
+tokens = { path = "../../Tokens/service", version = "0.29.0" }
+r-disk-market = { path = "../query-service", version = "0.29.0" }

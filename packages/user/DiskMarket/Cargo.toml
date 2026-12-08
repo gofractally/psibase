@@ -1,0 +1,32 @@
+[package]
+name = "disk-market-pkg"
+description = "DiskMarket: a market in the future price of disk, settled in the billing token"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "DiskMarket"
+services = ["disk-market"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Events = "0.29.0"
+EventsService = "0.29.0"
+Host = "0.29.0"
+HttpServer = "0.29.0"
+Sites = "0.29.0"
+Tokens = "0.29.0"
+Transact = "0.29.0"
+VirtualServer = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+disk-market = { path = "service", version = "0.29.0" }
+r-disk-market = { path = "query-service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

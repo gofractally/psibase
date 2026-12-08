@@ -1,0 +1,12 @@
+[package]
+name = "disk-market-core"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "The market in the future price of disk: its arithmetic and its rules, with no dependency on the chain"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
