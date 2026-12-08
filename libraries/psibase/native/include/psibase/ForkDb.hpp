@@ -924,7 +924,13 @@ namespace psibase
       // \return a pointer to the header state for the block and a bool indicating
       // whether a new block was inserted.
       // \post if the block was successfully inserted, a fork switch is required.
-      std::pair<const BlockHeaderState*, bool> insert(const psio::shared_pssz<SignedBlock>& b)
+      using StoredRow = std::shared_ptr<const std::vector<char>>;
+      // `row`: the block's stored form as a peer sent it. It is kept
+      // beside the block, written to the block log as it is and sent on
+      // as it is (doc/consensus/block-sections.md, W4). The caller made
+      // `b` from it.
+      std::pair<const BlockHeaderState*, bool> insert(const psio::shared_pssz<SignedBlock>& b,
+                                                      StoredRow row = nullptr)
       {
          BlockInfo info(b->block().header().unpack());
          PSIBASE_LOG_CONTEXT_BLOCK(blockLogger, info.header, info.blockId);
@@ -977,6 +983,8 @@ namespace psibase
             {
                PSIBASE_LOG(blockLogger, debug) << "Block is outside current tree";
             }
+            if (row)
+               storedRows[info.blockId] = std::move(row);
             return {&pos->second, true};
          }
          else
@@ -998,7 +1006,34 @@ namespace psibase
          assert(!in_best_chain(state->xid()));
          byOrderIndex.erase(state->order());
          blocks.erase(state->blockId());
+         storedRows.erase(state->blockId());
          states.erase(state->blockId());
+      }
+      // The block in its stored form (doc/consensus/block-sections.md,
+      // section 11), for a peer that asked for blocks in parts: the row
+      // it came in, else the row this node wrote or would write for it.
+      // The parts are deflated once for a block, here or when it is
+      // written, whichever is first.
+      // \pre A fork switch is not required
+      StoredRow getStored(const id_type& id)
+      {
+         if (auto pos = storedRows.find(id); pos != storedRows.end())
+            return pos->second;
+         if (auto pos = blocks.find(id); pos != blocks.end())
+         {
+            auto row = std::make_shared<const std::vector<char>>(
+                toStored(pos->second->block().unpack()));
+            storedRows[id] = row;
+            return row;
+         }
+         Database db{systemContext->sharedDatabase, head->revision};
+         auto     session = db.startRead();
+         if (auto row = db.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, getBlockNum(id))))
+         {
+            if (BlockInfo{storedHeader(*row)}.blockId == id)
+               return std::make_shared<const std::vector<char>>(row->begin(), row->end());
+         }
+         return nullptr;
       }
       // \pre A fork switch is not required
       BlockHeader* get_head() const { return &head->info.header; }
@@ -1343,6 +1378,9 @@ namespace psibase
                const auto t0  = clock::now();
                auto claim = validateBlockSignature(prev, state->info, blockPtr->signature());
                ctx.start(blockPtr->block().unpack());
+               // A block that came in parts is written in those parts
+               if (auto row = storedRows.find(state->blockId()); row != storedRows.end())
+                  ctx.storedRow = row->second;
                const auto t1 = clock::now();
                validateTransactionSignatures(ctx, ctx.current, prev->revision);
                const auto t2 = clock::now();
@@ -1350,6 +1388,8 @@ namespace psibase
                const auto t3 = clock::now();
                auto [newRevision, id] = ctx.writeRevision(FixedProver(blockPtr->signature().unpack()), claim,
                                                           state->getProdsAuthRevision());
+               // The row that was written is the one that is sent
+               storedRows[state->blockId()] = ctx.storedRow;
                // Where validating a block spends its time. Checking the
                // transactions' signatures and executing them are separate
                // passes; a node that trusts a block's signatures already
@@ -2366,6 +2406,7 @@ namespace psibase
                PSIBASE_LOG_CONTEXT_BLOCK(blockLogger, iter->second->block().header().unpack(), iter->first);
                PSIBASE_LOG(blockLogger, debug) << "GC " << msg;
                f(iter->first);
+               storedRows.erase(iter->first);
                auto state_iter = states.find(iter->first);
                if (state_iter != states.end())
                {
@@ -2782,6 +2823,7 @@ namespace psibase
                 blocks.try_emplace(id, SignedBlock{blockContext->current, proof, makeData(head)})
                     .first;
             keepProof(head);
+            storedRows[id] = blockContext->storedRow;
             // Node-local statistics (gofractally/psibase#2396): this
             // thread's own block of counters, as in execute_block
             health::blockApplied(
@@ -3154,6 +3196,9 @@ namespace psibase
       TermNum                                                   currentTerm = 1;
       BlockHeaderState*                                         head        = nullptr;
       std::map<Checksum256, psio::shared_pssz<SignedBlock>> blocks;
+      // The stored form of some of `blocks`: of those that came in parts,
+      // were written or were sent in parts
+      std::map<Checksum256, StoredRow> storedRows;
       std::map<Checksum256, BlockHeaderState>                   states;
 
       std::map<decltype(std::declval<BlockHeaderState>().order()), Checksum256> byOrderIndex;
