@@ -20,7 +20,7 @@ target_include_directories(test_shortest_path_routing PUBLIC ../include)
 target_link_libraries(test_shortest_path_routing PUBLIC Catch2::Catch2 psibase Threads::Threads Boost::headers)
 add_test(NAME test_shortest_path_routing COMMAND test_shortest_path_routing --log-filter "Severity >= debug")
 
-add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp mock_timer.cpp test_util.cpp main.cpp)
+add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp mock_timer.cpp test_util.cpp main.cpp)
 target_include_directories(test_consensus PUBLIC ../include)
 target_link_libraries(test_consensus PUBLIC Catch2::Catch2 psibase services_system)
 
@@ -40,6 +40,15 @@ add_test(
     NAME test_consensus-bft
     WORKING_DIRECTORY ${ROOT_BINARY_DIR}
     COMMAND test_consensus "[bft]"
+)
+
+target_compile_definitions(test_consensus PRIVATE
+    PSIBASE_BLOCK_SECTIONS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/block-sections.json")
+
+add_test(
+    NAME test_consensus-parts
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[parts]"
 )
 
 add_test(
