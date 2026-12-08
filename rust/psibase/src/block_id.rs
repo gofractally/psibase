@@ -276,7 +276,17 @@ mod tests {
 
     #[test]
     fn a_reader_of_the_header_as_it_was_finds_its_members() {
-        for (consensus, code) in [(false, false), (true, false), (false, true), (true, true)] {
+        // (... and before `previousDelta`: with or without that member.)
+        for (consensus, code, delta) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (true, true, false),
+            (false, false, true),
+            (true, false, true),
+            (false, true, true),
+            (true, true, true),
+        ] {
             let header = BlockHeader {
                 previous: [1; 32],
                 blockNum: 9,
@@ -291,6 +301,7 @@ mod tests {
                 authCode: code.then(|| {
                     vec![crate::BlockHeaderCode { vmType: 0, vmVersion: 1, code: vec![6, 7] }]
                 }),
+                previousDelta: delta.then(|| crate::StateDeltaRef { id: [5; 32], size: 99 }),
             };
             let bytes = psio::to_pssz(&header);
             let before: HeaderBefore = psio::from_pssz(&bytes).unwrap();
@@ -298,7 +309,14 @@ mod tests {
             assert_eq!(before.eventMerkleRoot, header.eventMerkleRoot);
             assert_eq!(before.newConsensus, header.newConsensus);
             assert_eq!(before.authCode, header.authCode);
-            assert_eq!(psio::to_pssz(&before), bytes);
+            if delta {
+                // It reads what it knows, but what it packs again has
+                // lost `previousDelta`: a reader that hashes a header it
+                // has read and packed does not get the block's id.
+                assert_ne!(psio::to_pssz(&before), bytes);
+            } else {
+                assert_eq!(psio::to_pssz(&before), bytes);
+            }
         }
     }
 

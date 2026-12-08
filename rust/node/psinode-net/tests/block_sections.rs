@@ -166,6 +166,7 @@ fn block_of(name: &str, parts: &Parts) -> SignedBlock {
         eventMerkleRoot: [0; 32],
         newConsensus: None,
         authCode: None,
+            previousDelta: None,
     };
     SignedBlock {
         block: Block {
@@ -373,6 +374,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             eventMerkleRoot: [0; 32],
             newConsensus: None,
             authCode: None,
+            previousDelta: None,
         };
         assert_eq!(hex(&psio::to_pssz(&header)), text(&case["header"]), "{name}");
         let id = block_id(&header);
