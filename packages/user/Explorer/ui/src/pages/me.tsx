@@ -1,13 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import {
-    ArrowLeftRight,
     Coins,
     ExternalLink,
     Fuel,
     Gauge,
     KeyRound,
-    Layers,
-    LayoutGrid,
     Package,
     Radio,
     Server,
@@ -20,29 +17,23 @@ import { Link } from "react-router-dom";
 import { account as signIn, siblingUrl } from "@psibase/common-lib";
 
 import { AccountLink } from "@/components/account-link";
-import { MethodChip } from "@/components/action-chips";
-import { EmptyState } from "@/components/empty-state";
 import { CopyIcon } from "@/components/hash";
 import { ConsumptionBreakdown } from "@/components/me/consumption-breakdown";
 import { ResourceBuffer, formatUnits } from "@/components/me/resource-buffer";
 import { ResourcePrices } from "@/components/me/resource-prices";
 import { TokenBalances } from "@/components/me/token-panels";
-import { UserActivityChart } from "@/components/me/user-activity-chart";
 import { KeyValue, Panel } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
-import { TimeAgo } from "@/components/time-ago";
-import { TransactionsTable } from "@/components/transactions-table";
 
 import {
     useConsumedHistory,
     useResourcePricing,
     useResourcesStatus,
-    useUserActivity,
     useUserBalances,
     useUserResources,
 } from "@/hooks/use-user-dashboard";
 import { colorFor } from "@/lib/colors";
-import { formatDuration, formatNumber, pct } from "@/lib/format";
+import { formatNumber } from "@/lib/format";
 import {
     fetchAccount,
     fetchAppMetadata,
@@ -127,9 +118,6 @@ const Dashboard = ({ user }: { user: string }) => {
     const balances = useUserBalances(user);
     const pricing = useResourcePricing(status.resourcesAvailable);
 
-    // Live-window activity
-    const activity = useUserActivity(user);
-
     const isService = !!code.data;
     const isProducer =
         producers.data?.producers.some((p) => p.name === user) ?? false;
@@ -158,7 +146,6 @@ const Dashboard = ({ user }: { user: string }) => {
         resources.data && resources.data.bufferCapacity > 0
             ? (resources.data.balance / resources.data.bufferCapacity) * 100
             : null;
-    const topService = activity.services[0];
 
     return (
         <div className="flex flex-col gap-4">
@@ -261,70 +248,6 @@ const Dashboard = ({ user }: { user: string }) => {
                 </div>
 
                 <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-                    <StatCard
-                        label="Actions sent"
-                        icon={Layers}
-                        accent="var(--chart-2)"
-                        value={formatNumber(activity.actionsSent)}
-                        sub={`in last ${formatNumber(activity.windowBlocks)} blocks · ${formatDuration(activity.windowSeconds)}`}
-                        spark={activity.spark.slice(-90)}
-                    />
-                    <StatCard
-                        label="Transactions"
-                        icon={ArrowLeftRight}
-                        accent="var(--chart-1)"
-                        value={formatNumber(activity.sent.length)}
-                        sub={
-                            activity.lastSent ? (
-                                <>
-                                    last{" "}
-                                    <TimeAgo
-                                        time={activity.lastSent.blockTime}
-                                    />{" "}
-                                    in{" "}
-                                    <Link
-                                        to={`/blocks/${activity.lastSent.blockNum}`}
-                                        className="text-primary font-mono hover:underline"
-                                    >
-                                        #
-                                        {formatNumber(
-                                            activity.lastSent.blockNum,
-                                        )}
-                                    </Link>
-                                </>
-                            ) : (
-                                "none in the live window"
-                            )
-                        }
-                    />
-                    <StatCard
-                        label="Services used"
-                        icon={LayoutGrid}
-                        accent="var(--chart-4)"
-                        value={formatNumber(activity.services.length)}
-                        sub={
-                            topService ? (
-                                <>
-                                    mostly{" "}
-                                    <AccountLink
-                                        name={topService.service}
-                                        dot={false}
-                                        mono={false}
-                                        className="text-xs"
-                                    />{" "}
-                                    (
-                                    {pct(
-                                        topService.count,
-                                        activity.actionsSent,
-                                        0,
-                                    )}
-                                    )
-                                </>
-                            ) : (
-                                "no calls yet"
-                            )
-                        }
-                    />
                     {status.resourcesAvailable ? (
                         <StatCard
                             label="Resource buffer"
@@ -360,19 +283,7 @@ const Dashboard = ({ user }: { user: string }) => {
                                       : "prepaid CPU · net · storage"
                             }
                         />
-                    ) : (
-                        <StatCard
-                            label="Calls received"
-                            icon={Server}
-                            accent="var(--chart-3)"
-                            value={formatNumber(activity.actionsReceived)}
-                            sub={
-                                isService
-                                    ? "into your service (window)"
-                                    : "your account is not a service"
-                            }
-                        />
-                    )}
+                    ) : null}
                     {status.hasBillingToken ? (
                         <StatCard
                             label={`${symbol} balance`}
@@ -591,138 +502,6 @@ const Dashboard = ({ user }: { user: string }) => {
                             isPending={balances.isPending}
                             isError={balances.isError}
                         />
-                    </Panel>
-                </div>
-            )}
-
-            {/* -------------------------------------------------------- activity */}
-            <div className="grid gap-4 xl:grid-cols-3">
-                <Panel
-                    title="Your activity"
-                    description={
-                        isService
-                            ? "Actions you sent (blue) and calls into your service (amber) across the live window"
-                            : "Actions you sent across the live window"
-                    }
-                    className="xl:col-span-2"
-                    bodyClassName={
-                        activity.actionsSent + activity.actionsReceived > 0
-                            ? "px-2 pt-3 pb-1"
-                            : "p-2"
-                    }
-                >
-                    {activity.series.length > 1 ? (
-                        activity.actionsSent + activity.actionsReceived > 0 ? (
-                            <UserActivityChart
-                                series={activity.series}
-                                showReceived={isService}
-                                height={240}
-                            />
-                        ) : (
-                            <EmptyState icon={Gauge} className="min-h-[240px]">
-                                Nothing from you in the last{" "}
-                                {formatNumber(activity.windowBlocks)} blocks
-                            </EmptyState>
-                        )
-                    ) : (
-                        <Skeleton className="m-2 h-[220px]" />
-                    )}
-                </Panel>
-                <Panel
-                    title="Services you use"
-                    description="Methods you called, most frequent first"
-                    bodyClassName="p-2"
-                >
-                    {activity.methods.length === 0 ? (
-                        <EmptyState>No calls in the current window</EmptyState>
-                    ) : (
-                        <ul className="flex flex-col">
-                            {activity.methods.slice(0, 10).map((m) => (
-                                <li
-                                    key={m.key}
-                                    className="hover:bg-accent/40 flex items-center justify-between gap-2 rounded-md px-2 py-1.5"
-                                >
-                                    <MethodChip
-                                        service={m.service}
-                                        method={m.method}
-                                    />
-                                    <span className="text-muted-foreground shrink-0 font-mono text-xs tabular-nums">
-                                        {formatNumber(m.count)}
-                                        <span className="ml-1 opacity-60">
-                                            {pct(
-                                                m.count,
-                                                activity.actionsSent,
-                                                0,
-                                            )}
-                                        </span>
-                                    </span>
-                                </li>
-                            ))}
-                        </ul>
-                    )}
-                </Panel>
-            </div>
-
-            <Panel
-                title={`Your recent transactions (${activity.sent.length})`}
-                description="Transactions in the live window where you signed at least one action"
-                actions={
-                    <Button
-                        asChild
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 text-xs"
-                    >
-                        <Link to={`/accounts/${user}`}>Full account view</Link>
-                    </Button>
-                }
-            >
-                <TransactionsTable
-                    transactions={activity.sent.slice(0, 50)}
-                    emptyMessage="You haven't sent any transactions in the live window"
-                />
-            </Panel>
-
-            {isService && (
-                <div className="grid gap-4 xl:grid-cols-3">
-                    <Panel
-                        title={`Calls into your service (${activity.received.length})`}
-                        description="Other accounts invoking methods on your account"
-                        className="xl:col-span-2"
-                    >
-                        <TransactionsTable
-                            transactions={activity.received.slice(0, 25)}
-                            compact
-                            emptyMessage="Nobody has called your service in the live window"
-                        />
-                    </Panel>
-                    <Panel
-                        title="Top callers"
-                        description="By actions into your service"
-                        bodyClassName="p-2"
-                    >
-                        {activity.callers.length === 0 ? (
-                            <EmptyState>No callers yet</EmptyState>
-                        ) : (
-                            <ul className="flex flex-col">
-                                {activity.callers.slice(0, 8).map((c, i) => (
-                                    <li
-                                        key={c.sender}
-                                        className="hover:bg-accent/40 flex items-center justify-between gap-2 rounded-md px-2 py-1.5"
-                                    >
-                                        <span className="flex items-center gap-2">
-                                            <span className="text-muted-foreground w-4 text-right font-mono text-[10px]">
-                                                {i + 1}
-                                            </span>
-                                            <AccountLink name={c.sender} />
-                                        </span>
-                                        <span className="text-muted-foreground shrink-0 font-mono text-xs tabular-nums">
-                                            {formatNumber(c.count)}
-                                        </span>
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
                     </Panel>
                 </div>
             )}

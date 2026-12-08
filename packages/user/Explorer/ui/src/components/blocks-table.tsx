@@ -2,8 +2,8 @@ import { useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { BlockRecord } from "@/lib/types";
-import { formatClock, formatNumber } from "@/lib/format";
-import { countActions } from "@/store/live-chain";
+import { formatBytes, formatClock, formatNumber } from "@/lib/format";
+import { hasEventRoot } from "@/store/live-chain";
 
 import { AccountLink } from "@/components/account-link";
 import { EmptyState } from "@/components/empty-state";
@@ -11,8 +11,6 @@ import { Hash } from "@/components/hash";
 import { TimeAgo } from "@/components/time-ago";
 
 import { cn } from "@shared/lib/utils";
-
-const UNAVAILABLE_TITLE = "This block's transactions can't be displayed";
 
 interface Props {
     blocks: BlockRecord[];
@@ -79,8 +77,8 @@ export const BlocksTable = ({
                         {!compact && <Th>Time</Th>}
                         <Th>Provider</Th>
                         <Th>Block ID</Th>
-                        <Th className="text-right">Txs</Th>
-                        <Th className="text-right">Actions</Th>
+                        <Th className="text-right">Size</Th>
+                        <Th className="text-center">Merkle events</Th>
                         {!compact && (
                             <>
                                 <Th className="text-right">Term</Th>
@@ -91,9 +89,7 @@ export const BlocksTable = ({
                 </thead>
                 <tbody>
                     {blocks.map((b) => {
-                        const unavailable = b.transactions === null;
-                        const txs = b.transactions?.length ?? 0;
-                        const actions = countActions(b);
+                        const events = hasEventRoot(b.header);
                         const lag = b.header.blockNum - b.header.commitNum;
                         const isNew =
                             animateNew &&
@@ -134,28 +130,20 @@ export const BlocksTable = ({
                                         tail={6}
                                     />
                                 </Td>
-                                <Td
-                                    className={cn(
-                                        "text-right tabular-nums",
-                                        (unavailable || txs === 0) && "text-muted-foreground/60",
-                                    )}
-                                >
-                                    {unavailable ? (
-                                        <span title={UNAVAILABLE_TITLE}>—</span>
-                                    ) : (
-                                        txs
-                                    )}
+                                <Td className="text-right tabular-nums">
+                                    {formatBytes(b.size)}
                                 </Td>
-                                <Td
-                                    className={cn(
-                                        "text-right tabular-nums",
-                                        (unavailable || actions === 0) && "text-muted-foreground/60",
-                                    )}
-                                >
-                                    {unavailable ? (
-                                        <span title={UNAVAILABLE_TITLE}>—</span>
+                                <Td className="text-center">
+                                    {events ? (
+                                        <Link
+                                            to={`/blocks/${b.header.blockNum}`}
+                                            className="text-primary hover:underline"
+                                            title="This block's header has an event root"
+                                        >
+                                            yes
+                                        </Link>
                                     ) : (
-                                        actions
+                                        <span className="text-muted-foreground/60">—</span>
                                     )}
                                 </Td>
                                 {!compact && (

@@ -69,6 +69,12 @@ void load_local_packages(TransactionContext&           tc,
    {
       PSIBASE_LOG(psibase::loggers::generic::get(), info) << "Loading " << package.meta.name;
 
+      // (The words of the Rust node: rust/psibase/src/package.rs, LocalSiteInFiles)
+      if (package.hasSite())
+         throw std::runtime_error("The package " + package.meta.name +
+                                  " keeps its site in Files (site-store = \"files\"), which a "
+                                  "node-local package cannot do");
+
       for (auto [account, header, serviceInfo] : package.services)
       {
          auto file = package.archive.getEntry(header);

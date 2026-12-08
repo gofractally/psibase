@@ -289,6 +289,16 @@ namespace psibase
                data.push_back({AccountNumber{name.substr(0, pos)}, file});
             }
          }
+         else if (file.filename.starts_with("site/") && file.isFile())
+         {
+            // site/<account>/<path>: a page of a site kept in Files
+            auto name = file.filename.substr(5);
+            auto pos  = name.find('/');
+            if (pos != std::string::npos)
+            {
+               site.push_back({AccountNumber{name.substr(0, pos)}, file});
+            }
+         }
          else if (file.filename == "script/postinstall.json")
          {
             postinstallScript = file;
@@ -323,6 +333,13 @@ namespace psibase
          services.push_back({account, file, info});
       }
       for (const auto& [account, file] : data)
+      {
+         if (std::ranges::find(meta.accounts, account) == meta.accounts.end())
+         {
+            check(false, "Account " + account.str() + " not defined in meta.json");
+         }
+      }
+      for (const auto& [account, file] : site)
       {
          if (std::ranges::find(meta.accounts, account) == meta.accounts.end())
          {
@@ -411,6 +428,35 @@ namespace psibase
              path, mimeType, std::nullopt, archive.getEntry(index).read()));
       }
    }
+   bool PackagedService::hasSite() const
+   {
+      return !site.empty();
+   }
+   std::vector<site_files::SitePlan> PackagedService::sitePlans()
+   {
+      // In the order of the archive, an account where its first file is
+      std::vector<std::pair<AccountNumber, std::vector<std::pair<std::string, std::vector<char>>>>>
+          byAccount;
+      for (const auto& [account, index] : site)
+      {
+         // site/<account>/index.html is the site's /index.html
+         std::string_view path = index.filename;
+         path                  = path.substr(path.find('/', 5));
+         auto pos = std::ranges::find(byAccount, account, [](auto& item) { return item.first; });
+         if (pos == byAccount.end())
+            pos = byAccount.insert(pos, {account, {}});
+         pos->second.push_back({std::string{path}, archive.getEntry(index).read()});
+      }
+      std::vector<site_files::SitePlan> result;
+      for (auto& [account, files] : byAccount)
+         result.emplace_back(account, std::move(files));
+      return result;
+   }
+   void PackagedService::storeSite(std::vector<Action>& actions)
+   {
+      for (const auto& plan : sitePlans())
+         plan.actions(actions);
+   }
    void PackagedService::regServer(std::vector<Action>& actions)
    {
       for (const auto& [account, index, info] : services)
@@ -474,7 +520,10 @@ namespace psibase
 
    std::vector<char> PackagedService::manifest()
    {
-      // {"services":{<account>:ServiceInfo},"data":[{"account","filename"}]}
+      // {"services":{<account>:ServiceInfo},"data":[{"account","filename"}],
+      //  "files":null | [{"account","filename"}]}
+      // `data`: the files the package put in `sites`. `files`: those it put
+      // in Files, in the folder `site` of each account's files; null: none.
       std::vector<char> manifest;
       auto              write = [&](std::string_view text)
       { manifest.insert(manifest.end(), text.begin(), text.end()); };
@@ -509,7 +558,34 @@ namespace psibase
          psio::to_ijson(path, manifest);
          write("}");
       }
-      write("]}");
+      write(R"(],"files":)");
+      if (site.empty())
+         write("null");
+      else
+      {
+         write("[");
+         first = true;
+         for (const auto& [sender, index] : site)
+         {
+            std::string_view path = index.filename;
+            path                  = path.substr(path.find('/', 5));
+            // A file the package carries compressed (`app.js.br`) is the
+            // site's file `app.js`: the manifest names what a site serves.
+            if (path.ends_with(".br"))
+               path.remove_suffix(3);
+            if (first)
+               first = false;
+            else
+               write(",");
+            write(R"({"account":)");
+            psio::to_ijson(sender, manifest);
+            write(R"(,"filename":)");
+            psio::to_ijson(std::string{path}, manifest);
+            write("}");
+         }
+         write("]");
+      }
+      write("}");
 
       return manifest;
    }

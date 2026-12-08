@@ -1,57 +1,134 @@
 #include <services/user/Explorer.hpp>
+#include <services/system/Db.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psio/to_hex.hpp>
+#include <services/system/Producers.hpp>
+#include <services/user/Events.hpp>
+#include <services/user/EventsTables.hpp>
 #include <services/user/Nop.hpp>
+
+#include <algorithm>
+#include <cctype>
 
 using namespace psibase;
 using namespace UserService;
 using namespace SystemService;
 
-struct BlocksAction
+// Explorer shows block headers and nothing of a block's body
+// (gofractally/psibase#2446).
+
+namespace
 {
-   AccountNumber sender;
-   AccountNumber service;
-   MethodNumber  method;
-   PSIO_REFLECT(BlocksAction, sender, service, method)
+   std::string text(const std::vector<char>& bytes)
+   {
+      return std::string(bytes.begin(), bytes.end());
+   }
+
+   std::string hex(const Checksum256& value)
+   {
+      return psio::to_hex(
+          std::span<const char>{reinterpret_cast<const char*>(value.data()), value.size()});
+   }
+
+   std::string lower(std::string s)
+   {
+      std::ranges::transform(s, s.begin(), [](unsigned char c) { return std::tolower(c); });
+      return s;
+   }
+
+   Block storedBlock(TestChain& t, BlockNum num)
+   {
+      auto block = t.kvGet<Block>(DbId::blockLog, num);
+      REQUIRE(!!block);
+      return *block;
+   }
+
+   BlockNum headNum(TestChain& t)
+   {
+      return t.kvGet<StatusRow>(StatusRow::db, statusKey()).value().head.value().header.blockNum;
+   }
+   // Asks `db` for a handle on the block log as `sender`, in a transaction
+   auto openBlockLog(TestChain& t, AccountNumber sender, KvMode mode = KvMode::read)
+   {
+      Action act{.sender  = sender,
+                 .service = Db::service,
+                 .method  = MethodNumber{"open"},
+                 .rawData = psio::to_pssz(std::tuple{DbId::blockLog, std::vector<char>{}, mode})};
+      return TraceResult{t.pushTransaction(t.makeTransaction({std::move(act)}))};
+   }
+}  // namespace
+
+struct HeaderReply
+{
+   Checksum256   previous;
+   BlockNum      blockNum;
+   BlockTime     time;
+   AccountNumber producer;
+   TermNum       term;
+   BlockNum      commitNum;
+   Checksum256   consensusState;
+   Checksum256   trxMerkleRoot;
+   Checksum256   eventMerkleRoot;
+   PSIO_REFLECT(HeaderReply,
+                previous,
+                blockNum,
+                time,
+                producer,
+                term,
+                commitNum,
+                consensusState,
+                trxMerkleRoot,
+                eventMerkleRoot)
 };
-struct BlocksTransaction
+struct BlockReply
 {
-   std::vector<BlocksAction> actions;
-   PSIO_REFLECT(BlocksTransaction, actions)
+   Checksum256   id;
+   HeaderReply   header;
+   std::uint32_t size;
+   std::uint32_t headerSize;
+   PSIO_REFLECT(BlockReply, id, header, size, headerSize)
 };
-struct BlocksSignedTransaction
+struct ScannedReply
 {
-   std::optional<BlocksTransaction> transaction;
-   PSIO_REFLECT(BlocksSignedTransaction, transaction)
-};
-struct BlocksNode
-{
-   std::vector<BlocksSignedTransaction> transactions;
-   PSIO_REFLECT(BlocksNode, transactions)
-};
-struct BlocksEdge
-{
-   BlocksNode node;
-   PSIO_REFLECT(BlocksEdge, node)
-};
-struct BlocksBlocks
-{
-   std::vector<BlocksEdge> edges;
-   PSIO_REFLECT(BlocksBlocks, edges)
-};
-struct BlocksData
-{
-   BlocksBlocks blocks;
-   PSIO_REFLECT(BlocksData, blocks)
-};
-struct BlocksRoot
-{
-   BlocksData data;
-   PSIO_REFLECT(BlocksRoot, data)
+   BlockNum first;
+   BlockNum last;
+   bool     hasOlder;
+   PSIO_REFLECT(ScannedReply, first, last, hasOlder)
 };
 
-TEST_CASE("test authenticated user")
+constexpr std::string_view blockFields =
+    "id header { previous blockNum time producer term commitNum consensusState trxMerkleRoot "
+    "eventMerkleRoot } size headerSize";
+
+// ---------------------------------------------------------------------------
+// What was removed
+// ---------------------------------------------------------------------------
+
+TEST_CASE("nothing of a block's body is in the schema")
+{
+   DefaultTestChain t;
+
+   auto reply = t.get(Explorer::service, "/graphql");
+   REQUIRE(reply.status == HttpStatus::ok);
+   auto schema = lower(text(reply.body));
+   INFO(schema);
+
+   // What the schema does have
+   CHECK(schema.find("blocks(") != std::string::npos);
+   CHECK(schema.find("eventmerkleroot") != std::string::npos);
+
+   // No transaction, action, trace, signature or sender, by any name
+   // (`trxMerkleRoot` is a member of the header: a hash)
+   for (std::string_view word : {"transaction", "action", "trace", "proof", "signature", "sender"})
+   {
+      INFO(word);
+      CHECK(schema.find(word) == std::string::npos);
+   }
+}
+
+TEST_CASE("queries for a block's body are refused")
 {
    DefaultTestChain t;
 
@@ -63,123 +140,132 @@ TEST_CASE("test authenticated user")
    REQUIRE(t.from(alice).to<Nop>().nop().succeeded());
    REQUIRE(t.from(bob).to<Nop>().nop().succeeded());
    t.finishBlock();
+   auto blockNum = headNum(t);
 
-   std::string_view query =
-       "query { blocks(last: 1) { edges { node { transactions { transaction { actions { service "
-       "sender method } } } } } } }";
+   // Any transaction id will do: the field is gone, found or not
+   auto        stored = storedBlock(t, blockNum);
+   const auto& trx    = stored.transactions.at(1).transaction;
+   auto        trxId  = hex(sha256(trx.data(), trx.size()));
 
+   const std::vector<std::string> removed = {
+       // The transactions of a block
+       "query { blocks(last: 1) { edges { node { transactions { id } } } } }",
+       "query { blocks(last: 1) { edges { node { transactions { transaction { actions { sender "
+       "service method rawData } } proofs } } } } }",
+       std::format("query {{ block(blockNum: {}) {{ transactions {{ id numActions }} }} }}",
+                   blockNum),
+       // Counts taken from the body
+       "query { blocks(last: 1) { edges { node { actionsReceived { service count } } } } }",
+       // A transaction by its id
+       std::format("query {{ transaction(id: \"{}\") {{ blockNum index }} }}", trxId),
+       std::format("query {{ transaction(id: \"{}\", maxBlocks: 10) {{ transaction {{ id }} }} }}",
+                   trxId),
+   };
+
+   for (const auto& query : removed)
    {
-      auto reply = t.post<BlocksRoot>(Explorer::service, "/graphql", GraphQLBody{query});
-      REQUIRE(reply.data.blocks.edges.size() == 1);
-      REQUIRE(reply.data.blocks.edges[0].node.transactions.size() == 3);
-      for (const auto& tx : reply.data.blocks.edges[0].node.transactions)
+      // Signed out, and signed in as a party to one of the transactions
+      for (bool signedIn : {false, true})
       {
-         REQUIRE(!tx.transaction.has_value());
+         INFO(query << (signedIn ? " (alice)" : " (nobody)"));
+         auto reply =
+             signedIn
+                 ? t.post<HttpReply>(Explorer::service, "/graphql", GraphQLBody{query}, token)
+                 : t.post<HttpReply>(Explorer::service, "/graphql", GraphQLBody{query});
+         auto body = text(reply.body);
+         INFO(body);
+         CHECK((reply.status != HttpStatus::ok || body.find("\"errors\"") != std::string::npos));
+         // Nothing of the two transactions comes back
+         CHECK(body.find("alice") == std::string::npos);
+         CHECK(body.find("bob") == std::string::npos);
+         CHECK(lower(body).find(lower(trxId)) == std::string::npos);
       }
-   }
-   {
-      auto reply = t.post<BlocksRoot>(Explorer::service, "/graphql", GraphQLBody{query}, token);
-      REQUIRE(reply.data.blocks.edges.size() == 1);
-      const auto& transactions = reply.data.blocks.edges[0].node.transactions;
-      REQUIRE(transactions.size() == 3);
-      CHECK(!transactions[0].transaction.has_value());
-      CHECK(!transactions[2].transaction.has_value());
-      REQUIRE(transactions[1].transaction.has_value());
-      auto act = transactions[1].transaction->actions[0];
-      CHECK(act.sender == alice);
-      CHECK(act.service == Nop::service);
-      CHECK(act.method == MethodNumber{"nop"});
    }
 }
 
-struct CountsTransaction
+// ---------------------------------------------------------------------------
+// What is shown
+// ---------------------------------------------------------------------------
+
+struct OneBlockData
 {
-   std::string                      id;
-   std::uint32_t                    numActions;
-   std::optional<BlocksTransaction> transaction;
-   PSIO_REFLECT(CountsTransaction, id, numActions, transaction)
+   std::optional<HeaderReply> head;
+   std::optional<BlockReply>  block;
+   std::optional<BlockReply>  blockById;
+   PSIO_REFLECT(OneBlockData, head, block, blockById)
 };
-struct ServiceCount
+struct OneBlockRoot
 {
-   AccountNumber service;
-   std::uint32_t count;
-   PSIO_REFLECT(ServiceCount, service, count)
-};
-struct CountsHeader
-{
-   BlockNum blockNum;
-   PSIO_REFLECT(CountsHeader, blockNum)
-};
-struct CountsNode
-{
-   CountsHeader                   header;
-   std::vector<ServiceCount>      actionsReceived;
-   std::vector<CountsTransaction> transactions;
-   PSIO_REFLECT(CountsNode, header, actionsReceived, transactions)
-};
-struct CountsEdge
-{
-   CountsNode node;
-   PSIO_REFLECT(CountsEdge, node)
-};
-struct CountsBlocks
-{
-   std::vector<CountsEdge> edges;
-   PSIO_REFLECT(CountsBlocks, edges)
-};
-struct CountsData
-{
-   CountsBlocks blocks;
-   PSIO_REFLECT(CountsData, blocks)
-};
-struct CountsRoot
-{
-   CountsData data;
-   PSIO_REFLECT(CountsRoot, data)
+   OneBlockData data;
+   PSIO_REFLECT(OneBlockRoot, data)
 };
 
-constexpr std::string_view countsQuery =
-    "query { blocks(last: 1) { edges { node { header { blockNum } actionsReceived { service count "
-    "} transactions { id numActions transaction { actions { service sender method } } } } } } }";
-
-TEST_CASE("action counts are public")
+TEST_CASE("a block's header, id and sizes")
 {
    DefaultTestChain t;
 
    auto alice = t.addAccount("alice");
-   auto bob   = t.addAccount("bob");
-
-   t.finishBlock();
    t.setAutoBlockStart(false);
    REQUIRE(t.from(alice).to<Nop>().nop().succeeded());
-   REQUIRE(t.from(bob).to<Nop>().nop().succeeded());
    t.finishBlock();
 
-   auto reply = t.post<CountsRoot>(Explorer::service, "/graphql", GraphQLBody{countsQuery});
-   REQUIRE(reply.data.blocks.edges.size() == 1);
-   const auto& node = reply.data.blocks.edges[0].node;
-   REQUIRE(node.transactions.size() == 3);
+   auto blockNum = headNum(t);
+   auto stored   = storedBlock(t, blockNum);
+   auto id       = BlockInfo{stored.header}.blockId;
 
-   std::uint32_t totalActions = 0;
-   for (const auto& tx : node.transactions)
-   {
-      CHECK(!tx.transaction.has_value());
-      CHECK(tx.numActions >= 1);
-      totalActions += tx.numActions;
-   }
-   CHECK(node.transactions[1].numActions == 1);
-   CHECK(node.transactions[2].numActions == 1);
+   auto query = std::format(
+       "query {{ head {{ previous blockNum time producer term commitNum consensusState "
+       "trxMerkleRoot eventMerkleRoot }} block(blockNum: {0}) {{ {2} }} blockById(id: \"{1}\") {{ "
+       "{2} }} }}",
+       blockNum, hex(id), blockFields);
+   auto reply = t.post<OneBlockRoot>(Explorer::service, "/graphql", GraphQLBody{query});
 
-   std::uint32_t totalReceived = 0;
-   std::uint32_t nopReceived   = 0;
-   for (const auto& entry : node.actionsReceived)
+   REQUIRE(reply.data.head.has_value());
+   CHECK(reply.data.head->blockNum == blockNum);
+
+   REQUIRE(reply.data.block.has_value());
+   const auto& block = *reply.data.block;
+   CHECK(block.id == id);
+   CHECK(block.header.previous == stored.header.previous);
+   CHECK(block.header.blockNum == blockNum);
+   CHECK(block.header.time == stored.header.time);
+   CHECK(block.header.producer == stored.header.producer);
+   CHECK(block.header.term == stored.header.term);
+   CHECK(block.header.commitNum == stored.header.commitNum);
+   CHECK(block.header.consensusState == stored.header.consensusState);
+   CHECK(block.header.trxMerkleRoot == stored.header.trxMerkleRoot);
+   CHECK(block.header.trxMerkleRoot != Checksum256{});
+   CHECK(block.header.eventMerkleRoot == stored.header.eventMerkleRoot);
+
+   // The size of the row as stored, and the part of it that is the header
+   auto row = t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, blockNum));
+   REQUIRE(!!row);
+   CHECK(block.size == row->size());
+   CHECK(block.headerSize == psio::to_pssz(stored.header).size());
+   CHECK(block.headerSize < block.size);
+
+   REQUIRE(reply.data.blockById.has_value());
+   CHECK(reply.data.blockById->id == id);
+   CHECK(reply.data.blockById->header.blockNum == blockNum);
+
+   // A block that is not there, and an id that is no block's
    {
-      totalReceived += entry.count;
-      if (entry.service == Nop::service)
-         nopReceived = entry.count;
+      auto missing = std::format(
+          "query {{ block(blockNum: {}) {{ id }} blockById(id: \"{}\") {{ id }} }}", blockNum + 1000,
+          std::string(64, '0'));
+      auto none = t.post<OneBlockRoot>(Explorer::service, "/graphql", GraphQLBody{missing});
+      CHECK(!none.data.block.has_value());
+      CHECK(!none.data.blockById.has_value());
    }
-   CHECK(totalReceived == totalActions);
-   CHECK(nopReceived == 2);
+   {
+      // The right number in front, another hash behind it
+      auto other = id;
+      other[31] ^= 1;
+      auto wrong = std::format("query {{ blockById(id: \"{}\") {{ id }} }}",
+                               hex(other));
+      auto none  = t.post<OneBlockRoot>(Explorer::service, "/graphql", GraphQLBody{wrong});
+      CHECK(!none.data.blockById.has_value());
+   }
 }
 
 struct PagedInfo
@@ -190,10 +276,16 @@ struct PagedInfo
    std::string endCursor;
    PSIO_REFLECT(PagedInfo, hasPreviousPage, hasNextPage, startCursor, endCursor)
 };
+struct PagedHeader
+{
+   BlockNum blockNum;
+   PSIO_REFLECT(PagedHeader, blockNum)
+};
 struct PagedNode
 {
-   CountsHeader header;
-   PSIO_REFLECT(PagedNode, header)
+   PagedHeader   header;
+   std::uint32_t size;
+   PSIO_REFLECT(PagedNode, header, size)
 };
 struct PagedEdge
 {
@@ -241,7 +333,7 @@ TEST_CASE("pages of large blocks are cut short")
    auto page = [&](std::string_view args)
    {
       std::string query = std::format(
-          "query {{ blocks({}) {{ edges {{ node {{ header {{ blockNum }} }} }} pageInfo {{ "
+          "query {{ blocks({}) {{ edges {{ node {{ header {{ blockNum }} size }} }} pageInfo {{ "
           "hasPreviousPage hasNextPage startCursor endCursor }} }} }}",
           args);
       return t.post<PagedRoot>(Explorer::service, "/graphql", GraphQLBody{query}).data.blocks;
@@ -252,6 +344,9 @@ TEST_CASE("pages of large blocks are cut short")
    REQUIRE(!newest.edges.empty());
    CHECK(newest.edges.size() <= 5);
    CHECK(newest.pageInfo.hasPreviousPage);
+   // The size of a block is what is stored of it
+   for (const auto& edge : newest.edges)
+      CHECK(edge.node.size > payloadSize);
 
    BlockNum headNum  = newest.edges.back().node.header.blockNum;
    BlockNum firstNum = headNum - numBlocks + 1;
@@ -292,104 +387,520 @@ TEST_CASE("pages of large blocks are cut short")
    auto huge = page(std::format("last: {}", numBlocks));
    REQUIRE(huge.edges.size() == 1);
    CHECK(huge.edges.front().node.header.blockNum == headNum + 1);
+   CHECK(huge.edges.front().node.size > 7 * payloadSize);
    CHECK(huge.pageInfo.hasPreviousPage);
 }
 
-struct LookupHeader
+// ---------------------------------------------------------------------------
+// Merkle events
+// ---------------------------------------------------------------------------
+
+struct EventRootReply
 {
-   BlockNum blockNum;
-   PSIO_REFLECT(LookupHeader, blockNum)
+   BlockNum      blockNum;
+   Checksum256   id;
+   AccountNumber producer;
+   Checksum256   eventMerkleRoot;
+   PSIO_REFLECT(EventRootReply, blockNum, id, producer, eventMerkleRoot)
 };
-struct LookupBlock
+struct EventRootsReply
 {
-   LookupHeader                   header;
-   std::vector<CountsTransaction> transactions;
-   PSIO_REFLECT(LookupBlock, header, transactions)
+   std::vector<EventRootReply> blocks;
+   ScannedReply                scanned;
+   PSIO_REFLECT(EventRootsReply, blocks, scanned)
 };
-struct LookupLocation
+struct EventRootsData
 {
-   BlockNum          blockNum;
-   std::uint32_t     index;
-   AccountNumber     producer;
-   CountsTransaction transaction;
-   PSIO_REFLECT(LookupLocation, blockNum, index, producer, transaction)
+   EventRootsReply           merkleEventBlocks;
+   std::optional<BlockReply> block;
+   bool                      merkleServiceInstalled;
+   PSIO_REFLECT(EventRootsData, merkleEventBlocks, block, merkleServiceInstalled)
 };
-struct LookupData
+struct EventRootsRoot
 {
-   std::optional<LookupHeader>   head;
-   std::optional<LookupBlock>    block;
-   std::optional<LookupLocation> transaction;
-   PSIO_REFLECT(LookupData, head, block, transaction)
-};
-struct LookupRoot
-{
-   LookupData data;
-   PSIO_REFLECT(LookupRoot, data)
+   EventRootsData data;
+   PSIO_REFLECT(EventRootsRoot, data)
 };
 
-TEST_CASE("block and transaction lookups")
+TEST_CASE("the event root of a block with merkle events")
 {
    DefaultTestChain t;
 
-   auto        alice = t.addAccount("alice");
-   auto        bob   = t.addAccount("bob");
-   std::string token = t.login(alice, Explorer::service);
+   auto alice = t.addAccount("alice");
+   t.finishBlock();
+   auto before = headNum(t);
 
+   // Two merkle events in one block. (A service emits one with
+   // `emit().merkle()`, which is this call to the events service.)
    t.setAutoBlockStart(false);
-   REQUIRE(t.from(alice).to<Nop>().nop().succeeded());
-   REQUIRE(t.from(bob).to<Nop>().nop().succeeded());
+   t.startBlock();
+   const std::vector<char> first{'o', 'n', 'e'};
+   const std::vector<char> second{'t', 'w', 'o'};
+   auto id1 = t.from(alice)
+                  .to<Events>()
+                  .event(EventDb::merkleEvent, MethodNumber{"relay"}, first)
+                  .returnVal();
+   auto id2 = t.from(alice)
+                  .to<Events>()
+                  .event(EventDb::merkleEvent, MethodNumber{"relay"}, second)
+                  .returnVal();
+   t.finishBlock();
+   auto blockNum = headNum(t);
+   REQUIRE(blockNum == before + 1);
+   // ... and a block without any
+   t.startBlock();
    t.finishBlock();
 
-   auto blocks = t.post<CountsRoot>(Explorer::service, "/graphql", GraphQLBody{countsQuery}, token);
-   REQUIRE(blocks.data.blocks.edges.size() == 1);
-   const auto& node     = blocks.data.blocks.edges[0].node;
-   auto        blockNum = node.header.blockNum;
-   REQUIRE(node.transactions.size() == 3);
-   REQUIRE(node.transactions[1].transaction.has_value());
-   auto aliceTxId = node.transactions[1].id;
+   // The root is over the block's merkle events, in order
+   Merkle merkle;
+   merkle.push(EventRecord{id1, alice, MethodNumber{"relay"}, first});
+   merkle.push(EventRecord{id2, alice, MethodNumber{"relay"}, second});
+   auto expected = merkle.root();
+   REQUIRE(expected != Checksum256{});
 
-   auto lookup = [&](const std::optional<std::string>& token)
+   auto query = std::format(
+       "query {{ merkleEventBlocks(maxBlocks: 3) {{ blocks {{ blockNum id producer "
+       "eventMerkleRoot }} scanned {{ first last hasOlder }} }} block(blockNum: {}) {{ {} }} "
+       "merkleServiceInstalled }}",
+       blockNum, blockFields);
+   auto reply = t.post<EventRootsRoot>(Explorer::service, "/graphql", GraphQLBody{query});
+
+   REQUIRE(reply.data.block.has_value());
+   CHECK(reply.data.block->header.eventMerkleRoot == expected);
+   // This chain has no `merkle` service: the events themselves and their
+   // proofs have nobody to answer for them, and Explorer says so
+   CHECK(!reply.data.merkleServiceInstalled);
+
+   const auto& found = reply.data.merkleEventBlocks;
+   CHECK(found.scanned.last == blockNum + 1);
+   CHECK(found.scanned.first == blockNum - 1);
+   CHECK(found.scanned.hasOlder);
+   REQUIRE(found.blocks.size() == 1);
+   CHECK(found.blocks[0].blockNum == blockNum);
+   CHECK(found.blocks[0].id == reply.data.block->id);
+   CHECK(found.blocks[0].eventMerkleRoot == expected);
+}
+
+// ---------------------------------------------------------------------------
+// Time gaps
+// ---------------------------------------------------------------------------
+
+struct TimeGapReply
+{
+   BlockNum      blockNum;
+   AccountNumber producer;
+   AccountNumber previousProducer;
+   std::uint32_t gapMs;
+   std::uint32_t missedBlocks;
+   PSIO_REFLECT(TimeGapReply, blockNum, producer, previousProducer, gapMs, missedBlocks)
+};
+struct TimeGapsReply
+{
+   std::vector<TimeGapReply> gaps;
+   std::uint32_t             total;
+   std::uint32_t             usualIntervalMs;
+   std::uint32_t             longestMs;
+   ScannedReply              scanned;
+   PSIO_REFLECT(TimeGapsReply, gaps, total, usualIntervalMs, longestMs, scanned)
+};
+struct TimeGapsData
+{
+   TimeGapsReply timeGaps;
+   PSIO_REFLECT(TimeGapsData, timeGaps)
+};
+struct TimeGapsRoot
+{
+   TimeGapsData data;
+   PSIO_REFLECT(TimeGapsRoot, data)
+};
+
+TEST_CASE("blocks that came late")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+
+   // Blocks a second apart, then one four seconds after the block before it
+   auto block = [&](BlockTime time)
    {
-      std::string query = std::format(
-          "query {{ head {{ blockNum }} block(blockNum: {0}) {{ header {{ blockNum }} transactions "
-          "{{ id numActions }} }} transaction(id: \"{1}\") {{ blockNum index "
-          "producer transaction {{ id numActions transaction {{ actions {{ service sender method "
-          "}} }} }} }} }}",
-          blockNum, aliceTxId);
-      if (token)
-         return t.post<LookupRoot>(Explorer::service, "/graphql", GraphQLBody{query}, *token);
-      return t.post<LookupRoot>(Explorer::service, "/graphql", GraphQLBody{query});
+      t.startBlock(time);
+      t.finishBlock();
+      return storedBlock(t, headNum(t)).header;
+   };
+   t.finishBlock();
+   auto start = storedBlock(t, headNum(t)).header.time;
+   for (int i = 1; i <= 5; ++i)
+      block(start + Seconds{i});
+   auto late = block(start + Seconds{9});
+   for (int i = 10; i <= 12; ++i)
+      block(start + Seconds{i});
+   auto last = headNum(t);
+
+   auto ask = [&](std::string_view args)
+   {
+      auto query = std::format(
+          "query {{ timeGaps({}) {{ gaps {{ blockNum producer previousProducer gapMs "
+          "missedBlocks }} total usualIntervalMs longestMs scanned {{ first last hasOlder }} }} }}",
+          args);
+      return t.post<TimeGapsRoot>(Explorer::service, "/graphql", GraphQLBody{query}).data.timeGaps;
    };
 
+   // What the headers say of the last nine blocks: one of them came late
+   struct Late
    {
-      auto reply = lookup(std::nullopt);
-      REQUIRE(reply.data.head.has_value());
-      CHECK(reply.data.head->blockNum == blockNum);
+      BlockNum      blockNum;
+      std::uint32_t gapMs;
+   };
+   auto lateAmong = [&](BlockNum from, BlockNum to)
+   {
+      std::vector<Late> result;
+      for (BlockNum num = to; num >= from; --num)
+      {
+         auto gap = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        storedBlock(t, num).header.time - storedBlock(t, num - 1).header.time)
+                        .count();
+         if (gap >= 1500)
+            result.push_back({num, static_cast<std::uint32_t>(gap)});
+      }
+      return result;
+   };
+   auto expected = lateAmong(last - 8, last);
+   REQUIRE(expected.size() == 1);
+   REQUIRE(expected[0].gapMs >= 3000);
+   REQUIRE(expected[0].blockNum <= late.blockNum);
+
+   auto recent = ask("maxBlocks: 9");
+   CHECK(recent.scanned.last == last);
+   CHECK(recent.scanned.first == last - 8);
+   CHECK(recent.scanned.hasOlder);
+   CHECK(recent.usualIntervalMs == 1000);
+   CHECK(recent.longestMs == expected[0].gapMs);
+   CHECK(recent.total == 1);
+   REQUIRE(recent.gaps.size() == 1);
+   CHECK(recent.gaps[0].blockNum == expected[0].blockNum);
+   CHECK(recent.gaps[0].gapMs == expected[0].gapMs);
+   CHECK(recent.gaps[0].missedBlocks == expected[0].gapMs / 1000 - 1);
+   CHECK(recent.gaps[0].producer == late.producer);
+   CHECK(recent.gaps[0].previousProducer == late.producer);
+
+   // Only blocks before the late one: no gap among them
+   auto older = ask(std::format("before: {}, maxBlocks: 3", expected[0].blockNum));
+   CHECK(older.scanned.last == expected[0].blockNum - 1);
+   CHECK(older.scanned.first == expected[0].blockNum - 3);
+   CHECK(lateAmong(older.scanned.first, older.scanned.last).empty());
+   CHECK(older.usualIntervalMs == 1000);
+   CHECK(older.total == 0);
+   CHECK(older.gaps.empty());
+}
+
+// ---------------------------------------------------------------------------
+// Consensus changes
+// ---------------------------------------------------------------------------
+
+struct ProducerReply
+{
+   AccountNumber name;
+   PSIO_REFLECT(ProducerReply, name)
+};
+struct ConsensusDataReply
+{
+   std::optional<std::vector<ProducerReply>> cft;
+   std::optional<std::vector<ProducerReply>> bft;
+   PSIO_REFLECT(ConsensusDataReply, cft, bft)
+};
+struct ConsensusReply
+{
+   ConsensusDataReply data;
+   PSIO_REFLECT(ConsensusReply, data)
+};
+struct ConsensusChangeReply
+{
+   BlockNum                      blockNum;
+   Checksum256                   id;
+   TermNum                       term;
+   BlockNum                      commitNum;
+   std::string                   kind;
+   std::optional<ConsensusReply> newConsensus;
+   PSIO_REFLECT(ConsensusChangeReply, blockNum, id, term, commitNum, kind, newConsensus)
+};
+struct ConsensusChangesReply
+{
+   std::vector<ConsensusChangeReply> changes;
+   ScannedReply                      scanned;
+   PSIO_REFLECT(ConsensusChangesReply, changes, scanned)
+};
+struct ConsensusChangesData
+{
+   ConsensusChangesReply consensusChanges;
+   PSIO_REFLECT(ConsensusChangesData, consensusChanges)
+};
+struct ConsensusChangesRoot
+{
+   ConsensusChangesData data;
+   PSIO_REFLECT(ConsensusChangesRoot, data)
+};
+
+TEST_CASE("changes of consensus")
+{
+   DefaultTestChain t;
+
+   auto dana  = t.addAccount("dana");
+   auto elena = t.addAccount("elena");
+   auto frank = t.addAccount("frank");
+   auto gary  = t.addAccount("gary");
+   t.startBlock();
+   auto before = headNum(t);
+
+   // A change of mode and of producers
+   REQUIRE(t.from(Producers::service)
+               .to<Producers>()
+               .setConsensus(ConsensusData{BftConsensus{
+                   .producers = {Producer{dana}, Producer{elena}, Producer{frank}, Producer{gary}}}})
+               .succeeded());
+   t.startBlock();
+   t.startBlock();
+   t.startBlock();
+   t.finishBlock();
+   auto last = headNum(t);
+
+   // What the headers say
+   std::optional<BlockNum> announcedAt;
+   std::optional<BlockNum> activatedAt;
+   for (BlockNum num = before + 1; num <= last; ++num)
+   {
+      auto header   = storedBlock(t, num).header;
+      auto previous = storedBlock(t, num - 1).header;
+      if (header.newConsensus)
+      {
+         REQUIRE(!announcedAt);
+         announcedAt = num;
+      }
+      else if (header.consensusState != previous.consensusState)
+      {
+         REQUIRE(!activatedAt);
+         activatedAt = num;
+      }
+   }
+   REQUIRE(!!announcedAt);
+
+   constexpr std::string_view query =
+       "query { consensusChanges { changes { blockNum id term commitNum kind newConsensus { data "
+       "{ ... on CftConsensus { cft: producers { name } } ... on BftConsensus { bft: producers { "
+       "name } } } } } scanned { first last hasOlder } } }";
+   auto reply = t.post<ConsensusChangesRoot>(Explorer::service, "/graphql", GraphQLBody{query})
+                    .data.consensusChanges;
+
+   // The whole chain was looked at
+   CHECK(reply.scanned.last == last);
+   CHECK(!reply.scanned.hasOlder);
+   CHECK(reply.scanned.first == storedBlock(t, reply.scanned.first).header.blockNum);
+   CHECK(!t.kvGet<Block>(DbId::blockLog, reply.scanned.first - 1));
+
+   // Newest first
+   CHECK(std::ranges::is_sorted(reply.changes, std::greater{}, &ConsensusChangeReply::blockNum));
+
+   auto find = [&](BlockNum num, std::string_view kind) -> const ConsensusChangeReply*
+   {
+      for (const auto& change : reply.changes)
+         if (change.blockNum == num && change.kind == kind)
+            return &change;
+      return nullptr;
+   };
+
+   // The change made here
+   auto announced = find(*announcedAt, "announced");
+   REQUIRE(announced);
+   CHECK(announced->id == BlockInfo{storedBlock(t, *announcedAt).header}.blockId);
+   REQUIRE(announced->newConsensus.has_value());
+   CHECK(!announced->newConsensus->data.cft.has_value());
+   REQUIRE(announced->newConsensus->data.bft.has_value());
+   {
+      std::vector<AccountNumber> names;
+      for (const auto& producer : *announced->newConsensus->data.bft)
+         names.push_back(producer.name);
+      CHECK(names == std::vector{dana, elena, frank, gary});
+   }
+   if (activatedAt)
+   {
+      CHECK(*activatedAt > *announcedAt);
+      auto activated = find(*activatedAt, "activated");
+      REQUIRE(activated);
+      CHECK(!activated->newConsensus.has_value());
+   }
+   // Every change after `before` is one of the two
+   for (const auto& change : reply.changes)
+   {
+      if (change.blockNum <= before || change.kind == "term")
+         continue;
+      CHECK((change.blockNum == *announcedAt || (activatedAt && change.blockNum == *activatedAt)));
+   }
+
+   // The chain's first block announces its first consensus
+   auto genesis = find(reply.scanned.first, "announced");
+   REQUIRE(genesis);
+   REQUIRE(genesis->newConsensus.has_value());
+}
+
+// ---------------------------------------------------------------------------
+// Explorer is a service like any other: it has no access to the block log
+// ---------------------------------------------------------------------------
+
+TEST_CASE("an old block's header, through a service with no access to the block log")
+{
+   DefaultTestChain t;
+   for (int i = 0; i < 5; ++i)
+   {
+      t.startBlock();
+   }
+   t.finishBlock();
+
+   // Rows of the block log are refused to Explorer as to anybody
+   CHECK(openBlockLog(t, Explorer::service).failed("explorer cannot open db blockLog"));
+   auto alice = t.addAccount("alice");
+   CHECK(openBlockLog(t, alice).failed("alice cannot open db blockLog"));
+
+   // ... and it answers for every block from the first, by its header
+   auto last = headNum(t);
+   BlockNum first = last;
+   while (t.kvGet<Block>(DbId::blockLog, first - 1))
+      --first;
+   REQUIRE(first < last - 5);
+   for (BlockNum num : {first, first + 1, last - 5, last})
+   {
+      INFO(num);
+      auto stored = storedBlock(t, num);
+      auto query  = std::format("query {{ block(blockNum: {}) {{ {} }} }}", num, blockFields);
+      auto reply  = t.post<OneBlockRoot>(Explorer::service, "/graphql", GraphQLBody{query});
       REQUIRE(reply.data.block.has_value());
-      CHECK(reply.data.block->header.blockNum == blockNum);
-      CHECK(reply.data.block->transactions.size() == 3);
-      REQUIRE(reply.data.transaction.has_value());
-      CHECK(reply.data.transaction->blockNum == blockNum);
-      CHECK(reply.data.transaction->index == 1);
-      CHECK(reply.data.transaction->transaction.id == aliceTxId);
-      CHECK(reply.data.transaction->transaction.numActions == 1);
-      CHECK(!reply.data.transaction->transaction.transaction.has_value());
+      CHECK(reply.data.block->id == BlockInfo{stored.header}.blockId);
+      CHECK(reply.data.block->header.previous == stored.header.previous);
+      CHECK(reply.data.block->header.time == stored.header.time);
+      CHECK(reply.data.block->header.producer == stored.header.producer);
+      CHECK(reply.data.block->headerSize == psio::to_pssz(stored.header).size());
    }
+
+   // The whole log, oldest first
+   auto page = t.post<PagedRoot>(
+                    Explorer::service, "/graphql",
+                    GraphQLBody{"query { blocks(first: 3) { edges { node { header { blockNum } "
+                                "size } } pageInfo { hasPreviousPage hasNextPage startCursor "
+                                "endCursor } } }"})
+                   .data.blocks;
+   // (the first blocks hold the chain's services: a page of them is cut
+   // short by its size)
+   REQUIRE(!page.edges.empty());
+   for (std::size_t i = 0; i < page.edges.size(); ++i)
+      CHECK(page.edges[i].node.header.blockNum == first + i);
+   CHECK(!page.pageInfo.hasPreviousPage);
+   CHECK(page.pageInfo.hasNextPage);
+}
+
+struct WalkNode
+{
+   Checksum256   id;
+   PagedHeader   header;
+   std::uint32_t size;
+   std::uint32_t headerSize;
+   PSIO_REFLECT(WalkNode, id, header, size, headerSize)
+};
+struct WalkEdge
+{
+   WalkNode node;
+   PSIO_REFLECT(WalkEdge, node)
+};
+struct WalkBlocks
+{
+   std::vector<WalkEdge> edges;
+   PagedInfo             pageInfo;
+   PSIO_REFLECT(WalkBlocks, edges, pageInfo)
+};
+struct WalkData
+{
+   WalkBlocks            blocks;
+   ConsensusChangesReply consensusChanges;
+   TimeGapsReply         timeGaps;
+   PSIO_REFLECT(WalkData, blocks, consensusChanges, timeGaps)
+};
+struct WalkRoot
+{
+   WalkData data;
+   PSIO_REFLECT(WalkRoot, data)
+};
+
+struct PagedWalkData
+{
+   WalkBlocks blocks;
+   PSIO_REFLECT(PagedWalkData, blocks)
+};
+struct PagedWalkRoot
+{
+   PagedWalkData data;
+   PSIO_REFLECT(PagedWalkRoot, data)
+};
+
+// Every block of the chain, the megabytes of its boot blocks included, in
+// one query: `db` hands out headers without taking rows into its memory.
+TEST_CASE("every block of the chain in one query")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   for (int i = 0; i < 40; ++i)
    {
-      auto reply = lookup(token);
-      REQUIRE(reply.data.transaction.has_value());
-      REQUIRE(reply.data.transaction->transaction.transaction.has_value());
-      auto act = reply.data.transaction->transaction.transaction->actions[0];
-      CHECK(act.sender == alice);
-      CHECK(act.service == Nop::service);
+      REQUIRE(t.from(alice).to<Nop>().nop().succeeded());
+      t.startBlock();
    }
+   t.finishBlock();
+
+   auto     last  = headNum(t);
+   BlockNum first = last;
+   std::uint64_t stored = 0;
+   while (t.kvGet<Block>(DbId::blockLog, first - 1))
+      --first;
+   for (BlockNum num = first; num <= last; ++num)
+      stored += t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num)).value().size();
+   // More than a service may hold
+   REQUIRE(stored > 32 * 1024 * 1024);
+
+   constexpr std::string_view query =
+       "query { blocks(first: 1000) { edges { node { id header { blockNum } size headerSize } } "
+       "pageInfo { hasPreviousPage hasNextPage startCursor endCursor } } consensusChanges(maxBlocks: "
+       "50000) { changes { blockNum id term commitNum kind } scanned { first last hasOlder } } "
+       "timeGaps(maxBlocks: 50000) { gaps { blockNum producer previousProducer gapMs missedBlocks } "
+       "total usualIntervalMs longestMs scanned { first last hasOlder } } }";
+   auto reply = t.post<WalkRoot>(Explorer::service, "/graphql", GraphQLBody{query}).data;
+
+   // The two walks went through every block, by blockHeaders
+   CHECK(reply.consensusChanges.scanned.first == first);
+   CHECK(reply.consensusChanges.scanned.last == last);
+   CHECK(!reply.consensusChanges.scanned.hasOlder);
+   CHECK(reply.timeGaps.scanned.first == first);
+   CHECK(reply.timeGaps.scanned.last == last);
+
+   // The pages, by blockHeader: every block once, in order, each with its
+   // id and its sizes
+   auto     page = reply.blocks;
+   BlockNum next = first;
+   for (;;)
    {
-      std::string query =
-          std::format("query {{ block(blockNum: {}) {{ header {{ blockNum }} }} transaction(id: "
-                      "\"{}\") {{ index }} }}",
-                      blockNum + 1000, std::string(64, '0'));
-      auto reply = t.post<LookupRoot>(Explorer::service, "/graphql", GraphQLBody{query});
-      CHECK(!reply.data.block.has_value());
-      CHECK(!reply.data.transaction.has_value());
+      REQUIRE(!page.edges.empty());
+      for (const auto& edge : page.edges)
+      {
+         INFO(next);
+         REQUIRE(edge.node.header.blockNum == next);
+         auto block = storedBlock(t, next);
+         CHECK(edge.node.id == BlockInfo{block.header}.blockId);
+         CHECK(edge.node.headerSize == psio::to_pssz(block.header).size());
+         CHECK(edge.node.size ==
+               t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, next)).value().size());
+         ++next;
+      }
+      if (!page.pageInfo.hasNextPage)
+         break;
+      auto more = std::format(
+          "query {{ blocks(first: 1000, after: \"{}\") {{ edges {{ node {{ id header {{ blockNum "
+          "}} size headerSize }} }} pageInfo {{ hasPreviousPage hasNextPage startCursor endCursor "
+          "}} }} }}",
+          page.pageInfo.endCursor);
+      page = t.post<PagedWalkRoot>(Explorer::service, "/graphql", GraphQLBody{more}).data.blocks;
    }
+   CHECK(next == last + 1);
 }

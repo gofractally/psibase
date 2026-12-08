@@ -4,3 +4,5 @@ function(add suffix)
 endfunction(add)
 
 conditional_add()
+
+add_system_test(Db test/Db-test.cpp)

@@ -10,7 +10,7 @@ import {
 } from "recharts";
 
 import type { BlockPoint } from "@/store/live-chain";
-import { formatClock, formatNumber } from "@/lib/format";
+import { formatBytes, formatClock, formatNumber } from "@/lib/format";
 
 interface Props {
     series: BlockPoint[];
@@ -40,10 +40,12 @@ const ChartTooltip = ({
                 </span>
             </div>
             <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
-                <span className="text-muted-foreground">Transactions</span>
-                <span className="text-right tabular-nums">{p.userTxs}</span>
-                <span className="text-muted-foreground">Actions</span>
-                <span className="text-right tabular-nums">{p.userActions}</span>
+                <span className="text-muted-foreground">Size</span>
+                <span className="text-right tabular-nums">{formatBytes(p.size)}</span>
+                <span className="text-muted-foreground">Header</span>
+                <span className="text-right tabular-nums">
+                    {formatBytes(p.headerSize)}
+                </span>
                 <span className="text-muted-foreground">Interval</span>
                 <span className="text-right tabular-nums">
                     {p.interval === null ? "—" : `${p.interval.toFixed(2)}s`}
@@ -65,7 +67,7 @@ export const BlockActivityChart = ({
             <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart
                     data={series}
-                    margin={{ top: 8, right: 8, bottom: 0, left: -18 }}
+                    margin={{ top: 8, right: 8, bottom: 0, left: 0 }}
                 >
                     <defs>
                         <linearGradient id="txGrad" x1="0" y1="0" x2="0" y2="1">
@@ -100,7 +102,8 @@ export const BlockActivityChart = ({
                         tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
                         axisLine={false}
                         tickLine={false}
-                        width={40}
+                        width={56}
+                        tickFormatter={(v: number) => formatBytes(v)}
                     />
                     {showInterval && (
                         <YAxis
@@ -123,8 +126,8 @@ export const BlockActivityChart = ({
                     />
                     <Bar
                         yAxisId="left"
-                        dataKey="userTxs"
-                        name="Transactions"
+                        dataKey="size"
+                        name="Block size"
                         fill="url(#txGrad)"
                         radius={[2, 2, 0, 0]}
                         isAnimationActive={false}
