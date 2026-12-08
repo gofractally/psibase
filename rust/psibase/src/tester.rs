@@ -614,6 +614,46 @@ impl Chain {
         }
     }
 
+    /// The packed header of a finished block, as the block has it
+    /// (`authCode` included if the block carries one), or nothing if the
+    /// chain's block log has no such block.
+    ///
+    /// A test reads headers here and not from the block log itself: a
+    /// row of the log is a stored block (doc/consensus/block-sections.md,
+    /// section 11), not a packed `Block`, and only
+    /// [`stored_header_bytes`](crate::stored_header_bytes) knows where
+    /// the header lies in it. No host function of its own: the row is
+    /// read with `kvGet`, so the C++ tester needs nothing new.
+    pub fn block_header_bytes(&self, block_num: crate::BlockNum) -> Option<Vec<u8>> {
+        let row = self.kv_get_bytes(DbId::BlockLog, &psio::to_key(&block_num))?;
+        match crate::stored_header_bytes(&row) {
+            Ok(header) => Some(header.to_vec()),
+            Err(e) => panic!("block {block_num}: {e}"),
+        }
+    }
+
+    /// The header of a finished block ([`Chain::block_header_bytes`],
+    /// decoded).
+    pub fn block_header(&self, block_num: crate::BlockNum) -> Option<crate::BlockHeader> {
+        let bytes = self.block_header_bytes(block_num)?;
+        match psio::from_pssz(&bytes) {
+            Ok(header) => Some(header),
+            Err(e) => panic!("block {block_num}: its header does not decode: {e}"),
+        }
+    }
+
+    /// The bytes the id of a finished block is the hash of: its header
+    /// packed without `authCode`
+    /// ([`header_without_auth_code`](crate::header_without_auth_code)).
+    /// What a light record holds for the block.
+    pub fn block_header_hashed(&self, block_num: crate::BlockNum) -> Option<Vec<u8>> {
+        let bytes = self.block_header_bytes(block_num)?;
+        match crate::header_without_auth_code(&bytes) {
+            Ok(hashed) => Some(hashed.into_owned()),
+            Err(e) => panic!("block {block_num}: {e}"),
+        }
+    }
+
     /// Set a key-value pair
     ///
     /// If key already exists, then replace the existing value.

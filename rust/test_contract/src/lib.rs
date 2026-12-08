@@ -231,6 +231,46 @@ fn test1(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Ok(())
 }
 
+/// A test reads a block's header by its number
+/// (`Chain::block_header_bytes`, `block_header`, `block_header_hashed`)
+/// without knowing the form of a row of the block log.
+#[psibase::test_case(packages("test_contract"))]
+fn block_headers_by_number(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::*;
+    assert_eq!(Wrapper::push(&chain).add(3, 4).get()?, 7);
+    chain.start_block();
+    chain.start_block();
+
+    let head = chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .unwrap()
+        .head
+        .unwrap();
+    let mut next = head.blockId;
+    let mut number = head.header.blockNum;
+    assert!(number >= 4);
+    // Every block of the log, from the head back to the first: its header
+    // is the block's, by its id, and each names the one before it.
+    while number >= 2 {
+        let bytes = chain.block_header_bytes(number).expect("a block of the log");
+        let header = chain.block_header(number).unwrap();
+        assert_eq!(psio::to_pssz(&header), bytes);
+        assert_eq!(header.blockNum, number);
+        assert_eq!(block_id(&header), next);
+        assert_eq!(packed_header_block_id(&bytes).unwrap(), next);
+        let hashed = chain.block_header_hashed(number).unwrap();
+        assert_eq!(hashed, psio::to_pssz(&BlockHeader { authCode: None, ..header.clone() }));
+        assert_eq!(packed_header_block_id(&hashed).unwrap(), next);
+        next = header.previous;
+        number -= 1;
+    }
+    assert_eq!(next, Checksum256::default());
+    assert!(chain.block_header_bytes(head.header.blockNum + 1).is_none());
+    assert!(chain.block_header(1).is_none());
+    Ok(())
+}
+
 #[test]
 fn dump_schema() {
     use psibase::*;
