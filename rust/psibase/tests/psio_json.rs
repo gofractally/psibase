@@ -237,6 +237,9 @@ fn a_reflected_enum_is_its_cpp_name() {
         (DbId::Session, "session", 66),
         (DbId::NativeSession, "nativeSession", 67),
         (DbId::Temporary, "temporary", 68),
+        (DbId::BlockConfirm, "blockConfirm", 96),
+        (DbId::ProducerChange, "producerChange", 97),
+        (DbId::FirstBlock, "firstBlock", 98),
     ];
     for (db, name, number) in names {
         pinned(&db, &format!("\"{name}\""));
