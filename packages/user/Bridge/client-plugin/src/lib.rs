@@ -595,7 +595,11 @@ impl ApiHandler for Bridge {
                 tx.drop().await?;
                 return Err(Error::new(LOST));
             }
-            _ => {}
+            state::READY => {}
+            other => {
+                tx.drop().await?;
+                return Err(Error::new(format!("The relay app cannot prove that transfer now: it says it is “{other}”.")));
+            }
         }
         let Some(proven) = logic::proven(&answer.channel, answer.checkpoint.as_deref(), &answer.events, &answer.record) else {
             tx.drop().await?;
