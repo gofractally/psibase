@@ -95,10 +95,15 @@ impl Fetched {
     }
 }
 
-/// Message `seq` from `from_chain`, proven for the one channel it counts
-/// on here: the channel the service it is for listens on. `for_service`:
-/// the service it must be for (a caller receives only its own).
-async fn fetch(from_chain: &str, seq: u64, for_service: Option<&str>) -> Result<Fetched> {
+/// Message `seq` from `from_chain`, proven for a channel here.
+/// `for_service`: the service it must be for (a caller receives only its
+/// own). The channel: for a caller's own message, the one it names, else
+/// the one its service listens on, else the one this chain endorsed (a
+/// PROOF needs no declaration: the service may declare its channel in
+/// the very action that accepts, and the chain refuses an accept on any
+/// other channel); for a void, the one the message's service listens on,
+/// which is the only one it can be voided on.
+async fn fetch(from_chain: &str, seq: u64, for_service: Option<&str>, channel: Option<&str>) -> Result<Fetched> {
     let from = chain_of(from_chain)?;
     let here = query::chain_id().await?;
     if from == here {
@@ -107,7 +112,7 @@ async fn fetch(from_chain: &str, seq: u64, for_service: Option<&str>) -> Result<
     // A caller's own service is asked about before anybody outside is.
     let mut listens = None;
     if let Some(service) = for_service {
-        listens = Some(query::listening(service, &from).await?.ok_or_else(|| no_channel(service, &from))?);
+        listens = Some(query::channel_for(service, &from, channel).await.map_err(|why| Error::of(failure::NO_CHANNEL, why))?);
     }
     let root = provider_of(&from).await?.ok_or_else(|| no_provider(&from))?;
     if seq >= other::sent(&root, &from, &here).await? {
@@ -219,10 +224,10 @@ impl ApiHandler for Relay {
         Err(Error::new("neither of those chains is this one: this page can say nothing of a message between two other chains"))
     }
 
-    async fn prove_into(&self, tx: u64, from_chain: String, seq: u64) -> Result<Proven> {
+    async fn prove_into(&self, tx: u64, from_chain: String, seq: u64, channel: Option<String>) -> Result<Proven> {
         // THE MESSAGE IS FOR THE CALLER'S SERVICE, or it is not the
         // caller's to receive.
-        let fetched = fetch(&from_chain, seq, Some(&caller()?)).await?;
+        let fetched = fetch(&from_chain, seq, Some(&caller()?), channel.as_deref()).await?;
         // The evidence goes on the caller's transaction, in relay's name:
         // each claim's digest for relay's own verifier, with its proof.
         let joined = host::join_transaction(tx);
@@ -240,7 +245,7 @@ impl ApiHandler for Relay {
     }
 
     async fn void(&self, from_chain: String, seq: u64) -> Result<()> {
-        let fetched = fetch(&from_chain, seq, None).await?;
+        let fetched = fetch(&from_chain, seq, None, None).await?;
         match fetched.state {
             state::EXPIRED => {}
             state::READY => return Err(Error::new("that message has not expired: the service it is for can still receive it")),

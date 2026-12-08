@@ -263,7 +263,7 @@ app's plugin asks through the broker.
 
 ```rust
 fn carried(from_chain: String, to_chain: String, seq: u64) -> Carried;      // { state, ready_at_block, from_service, body_hash, expires }
-fn prove_into(tx: u64, from_chain: String, seq: u64) -> Proven;             // { state, channel, checkpoint: Option<bytes>, events: bytes, record: bytes }
+fn prove_into(tx: u64, from_chain: String, seq: u64, channel: Option<String>) -> Proven;   // { state, channel, checkpoint: Option<bytes>, events: bytes, record: bytes }
 fn void(from_chain: String, seq: u64);
 fn notify(from_chain: String, seq: u64);
 fn provider(chain: String) -> String;            // the root host entered for the chain; empty: none
@@ -273,14 +273,15 @@ fn set_provider(chain: String, root: String);    // empty root: removes it
 | | |
 |---|---|
 | `prove_into` | AS THE WALLET ADDS A PAYMENT TO ANOTHER APP'S TRANSACTION. The calling app's plugin opens a transaction and passes its handle. This plugin fetches the message's claims and proofs from the provider of `from_chain`, attaches the evidence to that transaction in relay's name (each claim's 32-byte digest for `verify-rly`, relay's own verifier, with the claim and its proof), and answers the channel, the claims and the record. The caller adds ITS OWN service's `receive(channel, checkpoint, events, record, body)` and submits. NO BODY IS ANSWERED: the caller has it from its own side |
-| Whose message | The calling app's: the service is the app whose plugin calls, by the broker's word, and the channel is the one that service listens on. A message for another service is refused |
+| Whose message | The calling app's: the service is the app whose plugin calls, by the broker's word. A message for another service is refused |
+| Which channel | The one the caller names; else the one its service listens on; else the one this chain endorsed for that chain; else `no-channel`. A PROOF NEEDS NO DECLARATION: a service may call `relay.listen` in the very action that accepts, so a first receive from a chain is one transaction. The chain refuses an accept on any channel but the service's declared one |
 | `void`, `notify` | relay's own actions: the plugin submits them itself, with their proofs. For any service's message, on the channel that service listens on |
 | `carried` | On the receiving chain: `received` or `voided` (this chain's word, under the calling app's channel); else, with a provider, `not-sent`, `waiting` (with `ready_at_block`), `ready`, `expired` (it can be voided), `lost`, BY THIS CHAIN'S CLOCK; else `not-received`. On the sending chain: `not-sent` or `sent` |
 | A provider | The root host of a network that runs the other chain (`example.org`, `example.org:8443`), typed by the user once per chain. Kept by the plugin on the device, for the signed-in user and FOR THE APP WHOSE PAGE ENTERED IT. `relay` on the chain keeps no address |
 | The hosts asked | TWO: `relay.<root>` and `merkle.<root>`, through the host's `outside` call (gofractally/psibase#2456). The user's list matches a host exactly, so each is its own entry, for (the app whose page asks, `relay`, the host) |
 | A host not on the list | `not-allowed: <host> is not on your list of outside hosts for <app> through relay…`: names the host and says there are two |
 | What comes back | NOT TRUSTED. An answer that is another chain's, another message's record than the one asked for, or a claim about another chain is refused in words and nothing is attached |
-| Failure kinds | `not-allowed`, `no-provider`, `no-channel` (the calling app's service has declared no channel for that chain), `not-ready` |
+| Failures | THE TEXT BEGINS WITH THE KIND AND A COLON, and that is what a caller matches: `not-allowed: …` (the host's own kind), `no-provider: …`, `no-channel: …`, `not-ready: …`. The plugin library knows only its own kinds, so `Error::kind()` answers `plugin` for the last three. Any other failure is words with no kind |
 
 The evidence is attached with the plugin library's
 `SharedTransaction::evidence` (the host call `tx_prove`): each piece is

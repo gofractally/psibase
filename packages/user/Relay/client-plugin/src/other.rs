@@ -43,18 +43,6 @@ pub fn merkle_host(root: &str) -> String {
     format!("merkle.{root}")
 }
 
-fn encoded(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() * 3);
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
 fn short(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(200).collect()
 }
@@ -63,9 +51,12 @@ fn short(text: &str) -> String {
 /// `data`. A host that is not on the user's list is `not-allowed`, in
 /// words that name the host and why this plugin asks it.
 async fn ask(at: &str, chain: &str, query: &str) -> Result<Value> {
-    // A GET with no header of ours needs no preflight; a psibase node
-    // answers a query in the address.
-    let request = OutsideRequest { method: "GET".to_string(), path: format!("/graphql?query={}", encoded(&format!("query {{ {query} }}"))), content_type: String::new(), body: Vec::new() };
+    // A POST of the query as GraphQL text. (A psibase node answers a query
+    // in the address too, but takes it as written, not percent-decoded,
+    // and a query has spaces and quotes that an address cannot hold. In a
+    // browser this content type costs a preflight, which the node
+    // answers.)
+    let request = OutsideRequest { method: "POST".to_string(), path: "/graphql".to_string(), content_type: "application/graphql".to_string(), body: format!("query {{ {query} }}").into_bytes() };
     let answer = match host::outside(at, request).await {
         Ok(answer) => answer,
         Err(why) if why.kind() == kind::NOT_ALLOWED => {
