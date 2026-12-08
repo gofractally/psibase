@@ -96,11 +96,8 @@ impl Api for HostAuth {
         query_tokens_table(&user).set(&app, &token.packed());
     }
 
-    fn forget_token(user: String, app: String, is_current_user: bool) {
+    fn forget_token(user: String, app: String) {
         check_caller(&["host"], "forget-token@host:auth/api");
-        if is_current_user {
-            remove_auth_cookie(&app);
-        }
         query_tokens_table(&user).delete(&app);
     }
 
