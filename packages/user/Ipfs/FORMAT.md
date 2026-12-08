@@ -69,36 +69,33 @@ two nodes).
 - The node's bytes above were compared with the block kubo stores for a
   two-chunk file.
 
-Matched exactly: all of the parameters above, to a tree of depth 2.
-NOT verified: a tree of depth 3, which starts at 174 × 174 chunks + 1
-(about 30 GiB); the code builds it by the same rule and nothing has
-checked it against the tools.
+Matched exactly: all of the parameters above, to a tree of depth 3. A
+tree of depth 3 starts at 174 × 174 chunks + 1 (about 30 GiB), and is
+verified for three inputs of three levels (about 30 GB each: 30,277
+chunks of zeros, 30,277 and 30,453 chunks of the pattern) in
+`vectors/deep.json` (`vectors/generate-deep.mjs`): kubo 0.43.2 and
+ipfs-unixfs-importer 17.1.1 agree on each, and the same three ids are
+computed by `core`'s `build_tree` (its unit tests) and by `x-ipfs`'s
+uploader.
 
-### The same as `x-ipfs`, up to 174 chunks; above that `x-ipfs` differs from the tools
+### The same as `x-ipfs`, at every size checked
 
 The chunk size is the one the node's file store `x-ipfs` uses
 (`packages/local/XIpfs`, `partSize`), so that one id means one file in
 every tier. Its format (`IpfsFormat.hpp`, `XIpfs.cpp`, `tools/upload.py`)
-was read and its uploader run on the same eleven inputs
-(`vectors/xipfs-check.sh`):
+was read and its uploader run on the eleven inputs of `vectors.json` and
+the three of `deep.json` (`vectors/xipfs-check.py`; ctest `XIpfs-ids`):
 
 - The same in both: CID version 1, sha2-256, raw leaves, 1,048,576-byte
   chunks with only the last one short, the dag-pb bytes of a node (link:
   `Hash`, empty `Name`, `Tsize`; UnixFS `File` with the file's size and a
-  size for each link), base32 lower case. **For every input of at most 174
-  chunks (174 MiB) its uploader computes the id in `vectors.json`: 9 of 9.**
-- **Different above 174 chunks.** `x-ipfs` knows a larger file only as ONE
-  node that links every chunk (`partsOf` refuses a node whose links are
-  not all raw chunks, and has no limit on their number but the 2 MiB a
-  node may be); `upload.py` builds that node. The IPFS tools, and this
-  service, put at most 174 links in a node and build a second level. So
-  for the two inputs of 175 chunks `upload.py` computes ANOTHER id than
-  kubo and the JS importer do (2 of 2 differ), and `x-ipfs` cannot store
-  the tree the tools make. Its header says its ids are what
-  `ipfs add --chunker=size-1048576` produces: that holds to 174 MiB only.
-  This service follows the tools; for one id to mean one file in every
-  tier above 174 MiB, `x-ipfs` has to accept the two-level tree (its
-  owner's change, not made here).
+  size for each link), at most 174 links a node and a further level above
+  that, base32 lower case.
+- **For every input its uploader computes the id the IPFS tools and this
+  service compute: 14 of 14**, from the empty file to trees of three
+  levels, with no exception. `x-ipfs` builds the tools' tree and refuses
+  one node over more than 174 parts (gofractally/psibase#2433), so one id
+  means one file in every tier at every size.
 
 ### Only this shape is stored
 
