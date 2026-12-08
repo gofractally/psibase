@@ -383,6 +383,18 @@ namespace psibase
    // TODO: Protocol Activation? Main reason to put here is to support light-client validation.
    // TODO: Are we going to attempt to support light-client validation? Didn't seem to work out easy last time.
    // TODO: Consider placing consensus alg in a service; might affect how header is laid out.
+   // Names a state delta: the bytes that take the state after one block to
+   // the state after the next (doc/consensus/state-deltas.md, section 4).
+   // 40 bytes.
+   struct StateDeltaRef
+   {
+      Checksum256   id   = {};
+      std::uint64_t size = 0;
+      PSIO_REFLECT(StateDeltaRef, definitionWillNotChange(), id, size)
+      friend bool operator==(const StateDeltaRef&, const StateDeltaRef&) = default;
+   };
+
+   // doc/consensus/header-v2.md
    struct BlockHeader
    {
       Checksum256   previous = {};
@@ -395,11 +407,12 @@ namespace psibase
       // Holds a sha256 of the current JointConsensus
       Checksum256 consensusState;
 
-      // Holds a merkle root of the transactions in the block.
-      // This does not depend on execution, so that it can be
-      // verified early. The leaves of the tree have type
-      // TransactionInfo.
-      Checksum256 trxMerkleRoot;
+      // SHA-256(executionHash ‖ proofHash): the block's transactions
+      // with their subjective data, and their proofs
+      // (doc/consensus/block-sections.md, section 2). It does not depend
+      // on execution, so that it can be verified early. It is where the
+      // Merkle root of the transactions was, and as long.
+      Checksum256 trxHash;
       // The merkle root of events generated while processing the block.
       // It is zero-initialized at the start of a block and
       // may be updated by services.
@@ -415,6 +428,12 @@ namespace psibase
       // It MAY contain code that is unchanged from the previous block
       // authCode MUST NOT be included when calculating a block hash.
       std::optional<std::vector<BlockHeaderCode>> authCode;
+      // The state delta of the block before
+      // (doc/consensus/state-deltas.md, section 1): absent in the first
+      // block of a chain, present in every other. It IS in the block
+      // hash, so the hashed bytes of a header that has it hold the place
+      // of authCode (headerWithoutAuthCode).
+      std::optional<StateDeltaRef> previousDelta;
       PSIO_REFLECT(BlockHeader,
                    previous,
                    blockNum,
@@ -423,11 +442,26 @@ namespace psibase
                    term,
                    commitNum,
                    consensusState,
-                   trxMerkleRoot,
+                   trxHash,
                    eventMerkleRoot,
                    newConsensus,
-                   authCode)
+                   authCode,
+                   previousDelta)
    };
+
+   // The bytes a block's id is the hash of, from a header's packed bytes
+   // (doc/consensus/header-v2.md, section 2; rule L1: a light-record
+   // header is exactly these bytes): the header with authCode absent and
+   // every other member as it is. Not "the code cut out": with
+   // previousDelta present the place of authCode stays and holds one byte
+   // 00. A member this program does not know, after the ones it does, is
+   // kept as it is. Throws if the bytes are not a packed header.
+   // The twin of header_without_auth_code in rust/psibase/src/block_id.rs.
+   std::vector<char> headerWithoutAuthCode(std::span<const char> packed);
+   // The block number of a packed header, and its id (the hash of the
+   // bytes above, the number over the first four bytes)
+   BlockNum    packedHeaderBlockNum(std::span<const char> packed);
+   Checksum256 packedHeaderBlockId(std::span<const char> packed);
 
    struct TransactionInfo
    {
