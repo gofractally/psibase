@@ -31,6 +31,8 @@ The classifier separates feedback into five labels:
 
 The fifth label covers mistakes AI-written code tends to make. Its rules are stated positively (what correct code does) rather than as a list of past errors, and it is included in classifier training like the other four.
 
+The seed signal for this label is explicit human callouts in review comments from roughly the last three to six months, where reviewers flagged a change as AI-generated (for example, "this looks like AI slop" or "AI making verbose comments").
+
 ## Classifier
 
 - Model: ZEV, a ~64M-parameter non-autoregressive decision model that scores a fixed set of candidate labels in one forward pass.
