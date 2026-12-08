@@ -141,11 +141,6 @@ pub type SocketP2P = dyn Fn(Rc<dyn ConnectionBase>);
 pub struct BlockStamp {
     pub block_num: psibase::BlockNum,
     pub block_id: psibase::Checksum256,
-    /// Not 0 when the run is the callback of a transaction that was
-    /// applied in a block being executed: the number of that block. It has
-    /// no id yet. The transaction is in this block, not in `block_num`,
-    /// and its effect is in the state from this block on.
-    pub in_block: psibase::BlockNum,
 }
 
 /// Looks the head of the sending run up. Only a socket that reports it
