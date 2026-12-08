@@ -446,21 +446,14 @@ class Check:
         spec = {'key': spki, 'seq': 0, 'verifier': verifier}
         actions = [Action(name, 'auth-sig', 'setKeys', {'owner': spec, 'active': spec}),
                    Action(name, 'accounts', 'setAuthServ', {'authService': 'auth-sig'})]
-        # On a node that does not hold the reply of the level block until
-        # its block is the head (the C++ node, until it has its half of
-        # gofractally/psibase#2419) the reply comes before the next push
-        # sees the new account (doc/rust-node-review-notes.md): try again.
-        for attempt in range(20):
-            packed = node.pack_signed_transaction(Transaction(self.tapos(node), actions=actions, claims=[]))
-            applied, error = self.push(node, packed)
-            if applied:
-                # ...and before the next push sees the key.
-                self.wait_blocks(node, 2)
-                return
-            if 'does not exist' not in (error or ''):
-                break
-            time.sleep(0.3)
-        raise Exception(error)
+        # The reply of the level block comes when its block is the head, on
+        # both nodes, so the next push sees the new account and the key.
+        packed = node.pack_signed_transaction(Transaction(self.tapos(node), actions=actions, claims=[]))
+        applied, error = self.push(node, packed)
+        if not applied:
+            raise Exception(error)
+        # (Kept from before: two blocks before the next push uses the key.)
+        self.wait_blocks(node, 2)
 
     # ---- scenario: main --------------------------------------------------
 
