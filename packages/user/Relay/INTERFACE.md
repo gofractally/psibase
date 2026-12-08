@@ -246,6 +246,27 @@ service lets `merkle+1` read them. A tester chain does not: in tests a
 checkpoint's proof is put together by the test (`relay-testing`), which
 holds the producer's key.
 
+## How a page's carrier reaches the other chain
+
+NOT BUILT. A client plugin for the relay app (`relay.carrier`: `carried`,
+`carry`) needs four public queries of the OTHER chain: `relay+1`'s
+`sent`, and `merkle+1`'s `proofs`, `checkpoint` and `identity` (and
+`descent` for a first registration). The client host gives a plugin
+queries of its own service on its own network and nothing else: it has no
+call that reaches another network. What is proposed, and waits on the
+host's owner:
+
+| | |
+|---|---|
+| The call | `foreign_query(endpoint, service, request) -> bytes`, for the relay app's plugin alone |
+| Where it may go | `https://<relay or merkle>.<host of endpoint>/graphql`, and only if `endpoint` is one of the `endpoints` of a channel this chain's relay holds: what a person registered with `register(..., endpoints)` or set with `setEndpoints`. The host reads that list itself |
+| What it sends | The query. No cookie, no token, no session of either network: these queries are answered to anyone |
+| What comes back | Untrusted bytes. The plugin takes claims and proofs out of them and submits them in relay's own transaction (`submit_with`); `verify-rly` and `relay` check them on chain. A lying endpoint can make a delivery fail or wait. It cannot deliver, alter or repeat a message |
+| What the person must have set up | A channel for the other chain here, whose `endpoints` name a node of that chain |
+
+The unattended carrier (`carrier/`) does the same from a person's machine
+with an ordinary HTTP client.
+
 ## Queries
 
 `relay+1`, at host `relay.<root>`, path `/graphql`. Public: no session.
