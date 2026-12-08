@@ -59,8 +59,14 @@ enum Load {
     WithSlow,
     /// A request to `idxa` alone.
     One,
+    /// The standard four without the one to `idxfail`: nothing fails.
+    Three,
     /// A request to `idxa` alone, with a key of this many bytes.
     Key(u32),
+    /// Two requests to `idxmem` on thread 2 and one to `idxmemf` on
+    /// thread 3, which keep counters in their memory. A transaction with
+    /// an action fails after it has made them.
+    Memory,
 }
 
 /// A `transact` that, for every transaction, reads the count row of
@@ -74,14 +80,22 @@ fn transact(load: Load) -> Vec<u8> {
     };
     let second = 1_000_000_000u64;
     let a = match load {
+        Load::Memory => request(second, 2, "idxmem", (32, 2), (40, 5)),
         Load::Key(len) => request(second, 1, "idxa", (1024, len), (40, 5)),
         _ => request(second, 1, "idxa", (32, 2), (40, 5)),
     };
     let mut rest = String::new();
-    if !matches!(load, Load::One | Load::Key(_)) {
+    if load == Load::Memory {
+        rest += &format!("(drop {})\n", request(second, 2, "idxmem", (48, 1), (40, 5)));
+        rest += &format!("(drop {})\n", request(second, 3, "idxmemf", (48, 1), (40, 5)));
+        // (a transaction without actions is far smaller)
+        rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
+    } else if !matches!(load, Load::One | Load::Key(_)) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
-        rest += &format!("(drop {})\n", request(second, 1, "idxfail", (48, 1), (40, 5)));
+        if load != Load::Three {
+            rest += &format!("(drop {})\n", request(second, 1, "idxfail", (48, 1), (40, 5)));
+        }
         rest += &format!("(drop {})\n", request(second, 3, "idxroot", (49, 1), (40, 5)));
     }
     if load == Load::WithSlow {
@@ -128,11 +142,16 @@ fn store(db: DbId, root: bool) -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 2)
+  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
   (func (export "start") (param i64))
   (func (export "called") (param i64 i64)
     (local $h i32) (local $size i32)
-    (local.set $h (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3)))
+    ;; (opened once: the instance, and the handle with it, is kept for
+    ;; the block)
+    (if (i32.eq (global.get $opened) (i32.const -1))
+      (then (global.set $opened (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3)))))
+    (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
     (if (i32.ne (call $kvGet (local.get $h) (i32.const 16) (i32.const 1)) (i32.const -1))
       (then (drop (call $getResult (i32.const 24) (i32.const 4) (i32.const 0)))))
@@ -147,6 +166,62 @@ fn store(db: DbId, root: bool) -> Vec<u8> {
         db = db as u32,
     ))
     .unwrap()
+}
+
+/// An index service that counts its events in a global and in its memory
+/// and stores both counts for each event, under `e` and the number of
+/// rows before it. `fail_at`: it fails, after it has stored, when its
+/// count is that.
+fn remembering(db: DbId, fail_at: Option<u32>) -> Vec<u8> {
+    let fail = match fail_at {
+        Some(count) => format!("(if (i32.eq (global.get $g) (i32.const {count})) (then unreachable))"),
+        None => String::new(),
+    };
+    wat::parse_str(format!(
+        r#"
+(module
+  {IMPORTS}
+  (memory (export "memory") 1)
+  (global $g (mut i32) (i32.const 0))
+  (global $opened (mut i32) (i32.const -1))
+  (data (i32.const 16) "n")
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (local $h i32)
+    ;; (opened once: the instance, and the handle with it, is kept for
+    ;; the block)
+    (if (i32.eq (global.get $opened) (i32.const -1))
+      (then (global.set $opened (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3)))))
+    (local.set $h (global.get $opened))
+    (i32.store (i32.const 24) (i32.const 0))
+    (if (i32.ne (call $kvGet (local.get $h) (i32.const 16) (i32.const 1)) (i32.const -1))
+      (then (drop (call $getResult (i32.const 24) (i32.const 4) (i32.const 0)))))
+    (global.set $g (i32.add (global.get $g) (i32.const 1)))
+    (i32.store (i32.const 100) (global.get $g))
+    (i32.store (i32.const 104) (i32.add (i32.load (i32.const 104)) (i32.const 1)))
+    (i32.store8 (i32.const 23) (i32.const 101))
+    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 100) (i32.const 8))
+    (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
+    (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
+    {fail}))
+"#,
+        db = db as u32,
+    ))
+    .unwrap()
+}
+
+/// What a `remembering` service stored: for each event that did not fail,
+/// its count in the global and its count in memory.
+fn remembered(rows: &Map) -> Vec<(u32, u32)> {
+    let count = rows.get(&b"n"[..]).map_or(0, |n| u32::from_le_bytes(n[..].try_into().unwrap()));
+    (0..count)
+        .map(|i| {
+            let mut key = vec![b'e'];
+            key.extend(i.to_le_bytes());
+            let row = &rows[&key];
+            (u32::from_le_bytes(row[..4].try_into().unwrap()), u32::from_le_bytes(row[4..8].try_into().unwrap()))
+        })
+        .collect()
 }
 
 /// An index service that stores a row and then fails.
@@ -213,12 +288,30 @@ fn genesis(load: Load) -> SignedTransaction {
             service("idxfail", privileged, failing(DbId::Events1)),
             service("idxroot", privileged | CodeRow::INDEX_CANNOT_FAIL, store(DbId::Events3, true)),
             service("idxslow", privileged, slow()),
+            service("idxmem", privileged, remembering(DbId::Events2, None)),
+            service("idxmemf", privileged, remembering(DbId::Events3, Some(3))),
         ],
     };
     signed(Transaction {
         tapos: Default::default(),
         actions: vec![Action {
             rawData: psio::to_pssz(&data),
+            ..Default::default()
+        }],
+        claims: Vec::new(),
+    })
+}
+
+/// A transaction that `transact` of [`Load::Memory`] fails, after it has
+/// made its index requests.
+fn failing_transaction(n: u32) -> SignedTransaction {
+    signed(Transaction {
+        tapos: Tapos {
+            refBlockSuffix: n,
+            ..Default::default()
+        },
+        actions: vec![Action {
+            rawData: vec![0; 1000],
             ..Default::default()
         }],
         claims: Vec::new(),
@@ -259,13 +352,24 @@ struct Node {
 
 impl Node {
     fn new(name: &str, mode: Mode) -> Node {
-        let scratch = Scratch::new(name);
-        let shared = SharedDatabase::open(
-            &scratch.join("node"),
-            &DatabaseConfig::with_sizes(1 << 28),
-            OpenMode::CreateNew,
-        )
-        .unwrap();
+        Node::open(Scratch::new(name), mode, OpenMode::CreateNew)
+    }
+
+    /// The node stops and starts again on what it stored: a new process
+    /// would have none of its instances, module caches or threads.
+    fn restart(self, mode: Mode) -> Node {
+        let Node { _scratch: scratch, system_context, shared, writer, revision, next, .. } = self;
+        shared.set_head(&writer, revision).unwrap();
+        drop(writer);
+        drop(system_context);
+        drop(shared);
+        let mut node = Node::open(scratch, mode, OpenMode::ReadWrite);
+        node.next = next;
+        node
+    }
+
+    fn open(scratch: Scratch, mode: Mode, how: OpenMode) -> Node {
+        let shared = SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 28), how).unwrap();
         let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
         let watchdog = Arc::new(WatchdogManager::new());
         let spawn = match mode {
@@ -641,6 +745,135 @@ fn the_node_that_produces_bounds_an_event_and_every_other_follows_its_word() {
     assert_eq!(inline.events(), producer.events());
 }
 
+/// An index service's instance lives for one block: what it keeps in its
+/// memory and globals goes from event to event and from transaction to
+/// transaction of the block, and is as the module gives it at the block's
+/// first event. A node that was started in the middle of the chain, one
+/// that only follows, and one that does the work on the chain thread store
+/// what the node that ran straight through stores.
+#[test]
+fn an_instance_lives_for_a_block_on_every_node() {
+    const BLOCKS: usize = 4;
+    const PER_BLOCK: u32 = 5;
+    let mut straight = Node::new("mem-straight", Mode::Threads);
+    let mut inline = Node::new("mem-inline", Mode::Inline);
+    let mut restarted = Node::new("mem-restarted", Mode::Threads);
+    let mut late = Node::new("mem-late", Mode::Threads);
+    let (genesis_block, _) = straight.produce_genesis(Load::Memory);
+    inline.produce_genesis(Load::Memory);
+    restarted.apply(&genesis_block).unwrap();
+    late.apply(&genesis_block).unwrap();
+
+    let mut blocks = Vec::new();
+    for _ in 0..BLOCKS {
+        let (block, id) = straight.produce(PER_BLOCK);
+        assert_eq!(inline.produce(PER_BLOCK).1, id);
+        // Each transaction: events 3k, 3k+1 to `idxmem`, 3k+2 to
+        // `idxmemf`, whose third event of a block fails
+        assert_eq!(record_of(&block).unwrap(), (3 * PER_BLOCK, vec![8]));
+        blocks.push((block, id));
+    }
+    // `idxmem`: ten events a block, counted 1 to 10 in the global and in
+    // memory, and from 1 again in the next block.
+    let per_block: Vec<(u32, u32)> = (1..=2 * PER_BLOCK).map(|n| (n, n)).collect();
+    assert_eq!(remembered(&straight.rows(DbId::Events2)), per_block.repeat(BLOCKS));
+    // `idxmemf`: five events a block. Its third fails and leaves nothing,
+    // in the database or in memory: the fourth is counted 1.
+    assert_eq!(
+        remembered(&straight.rows(DbId::Events3)),
+        [(1, 1), (2, 2), (1, 1), (2, 2)].repeat(BLOCKS)
+    );
+    // One instance of each service for a block, and one more of `idxmemf`
+    // after its failure: nothing is made for an event.
+    assert_eq!(straight.threads().stats().instances, 3 * BLOCKS as u64);
+    assert_eq!(inline.threads().stats().instances, 3 * BLOCKS as u64);
+    assert_eq!(inline.events(), straight.events());
+
+    // A node that stops after the second block and starts again
+    for (block, id) in &blocks[..2] {
+        assert_eq!(restarted.apply(block).unwrap(), *id);
+    }
+    let mut restarted = restarted.restart(Mode::Threads);
+    for (block, id) in &blocks[2..] {
+        assert_eq!(restarted.apply(block).unwrap(), *id);
+    }
+    assert_eq!(restarted.events(), straight.events());
+    // Each instance it made after it started was for a block's first
+    // event of a service or after the block's marked event
+    assert_eq!(restarted.threads().stats().instances, 3 * 2);
+
+    // A node that follows from the start, on the chain thread from the
+    // third block on
+    for (block, id) in &blocks[..2] {
+        assert_eq!(late.apply(block).unwrap(), *id);
+    }
+    let mut late = late.restart(Mode::Inline);
+    for (block, id) in &blocks[2..] {
+        assert_eq!(late.apply(block).unwrap(), *id);
+    }
+    assert_eq!(late.events(), straight.events());
+}
+
+/// The events of a transaction that is not in the block never reach an
+/// index service (the node hands them over when the transaction is
+/// applied, and a producer keeps every transaction that it ran and that
+/// did not fail). So an instance never has to be taken back to where it
+/// was.
+#[test]
+fn only_an_applied_transaction_reaches_an_index_service() {
+    let mut producer = Node::new("applied-producer", Mode::Threads);
+    let mut follower = Node::new("applied-follower", Mode::Threads);
+    let (genesis_block, _) = producer.produce_genesis(Load::Memory);
+    follower.apply(&genesis_block).unwrap();
+
+    let bc = producer.begin();
+    let mut applied = 0;
+    for n in 1..=9u32 {
+        if n % 2 == 0 {
+            // It makes its three index requests and then fails
+            let (_, result) = bc.push_transaction(failing_transaction(n), true, true);
+            assert!(result.is_err());
+        } else {
+            let (trace, result) = bc.push_transaction(transaction(n), true, true);
+            result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+            applied += 1;
+        }
+    }
+    let (block, id) = producer.finish(&bc);
+    assert_eq!(applied, 5);
+    assert_eq!(block.transactions.len(), 5);
+    // The numbers the failed transactions took were given again
+    assert_eq!(record_of(&block).unwrap(), (3 * applied, vec![8]));
+    assert_eq!(producer.threads().stats().requests, u64::from(3 * applied));
+    assert_eq!(
+        remembered(&producer.rows(DbId::Events2)),
+        (1..=2 * applied).map(|n| (n, n)).collect::<Vec<_>>()
+    );
+    assert_eq!(remembered(&producer.rows(DbId::Events3)), [(1, 1), (2, 2), (1, 1), (2, 2)]);
+    assert_eq!(follower.apply(&block).unwrap(), id);
+    assert_eq!(follower.events(), producer.events());
+}
+
+/// An index thread is never more than one transaction behind: the chain
+/// thread gives it a transaction's events only when it has finished those
+/// of the transaction before.
+#[test]
+fn an_index_thread_has_the_events_of_one_transaction_at_most() {
+    let mut node = Node::new("lag", Mode::Threads);
+    node.produce_genesis(Load::Standard);
+    for _ in 0..3 {
+        node.produce(200);
+    }
+    let stats = node.threads().stats();
+    assert_eq!(stats.requests, 3 * 200 * 4);
+    assert_eq!(stats.max_queued, 1);
+    // The same block on the chain thread: all of it waits for the join
+    let mut inline = Node::new("lag-inline", Mode::Inline);
+    inline.produce_genesis(Load::Standard);
+    inline.produce(200);
+    assert_eq!(inline.threads().stats().max_queued, 200);
+}
+
 /// A key may be as long as a merkle event's (PB-E-O28: 64 bytes) and no
 /// longer.
 #[test]
@@ -675,6 +908,9 @@ fn measure_the_join() {
         ("no index threads, 4 requests a transaction", Mode::None, Load::Standard),
         ("chain thread,     4 requests a transaction", Mode::Inline, Load::Standard),
         ("index threads,    4 requests a transaction", Mode::Threads, Load::Standard),
+        ("no index threads, 3 requests, none fails    ", Mode::None, Load::Three),
+        ("chain thread,     3 requests, none fails    ", Mode::Inline, Load::Three),
+        ("index threads,    3 requests, none fails    ", Mode::Threads, Load::Three),
     ] {
         let mut node = Node::new("measure", mode);
         node.produce_genesis(load);
@@ -696,12 +932,16 @@ fn measure_the_join() {
             let after = node.threads().stats();
             let blocks = (after.blocks - before.blocks) as f64;
             println!(
-                "; join {:7.0} us a block (max {} us); index work {:7.0} us a block; {} requests, {} failed",
+                "; join {:7.0} us a block (max {} us); waited for the lag bound {:7.0} us a block; index work {:7.0} us a block, {:5.2} us an event; {} requests, {} failed, {} instances, {} transactions queued at most",
                 (after.join_ns - before.join_ns) as f64 / 1e3 / blocks,
                 after.join_max_ns / 1000,
+                (after.lag_wait_ns - before.lag_wait_ns) as f64 / 1e3 / blocks,
                 (after.busy_ns - before.busy_ns) as f64 / 1e3 / blocks,
+                (after.busy_ns - before.busy_ns) as f64 / 1e3 / (after.requests - before.requests) as f64,
                 after.requests - before.requests,
                 after.failed - before.failed,
+                after.instances - before.instances,
+                after.max_queued,
             );
         } else {
             println!();

@@ -163,8 +163,29 @@ thread has an append-only log for the block. The chain thread appends while
 the transaction runs and moves the log's mark when the transaction is
 applied: one atomic store, and a wake-up if the thread sleeps. The index
 thread reads only below the mark. So index work for a transaction starts as
-soon as that transaction is applied, while the next ones run. The chain
-thread never waits for an index thread until the join.
+soon as that transaction is applied, while the next one runs.
+
+**The lag bound (owner: "at most 1 trx behind main thread").** An index
+thread never holds the events of more than one transaction.
+
+- The chain thread runs transaction N + 1 while the thread indexes N's
+  events. When N + 1 is applied and has events for that thread, the chain
+  thread first waits until the thread has finished N's
+  (`LogWriter::wait_caught_up`), then moves the mark.
+- It waits only for a thread it is about to give events to. A transaction
+  without events for a thread does not wait for that thread.
+- "Finished" is: the thread has asked the log for the record after the
+  last one published (`LogReader::wait`). A thread that has left the log
+  (its work ended, or failed, or it never began) is not waited for.
+- The same rule holds for thread 0 and the history events: `x-index` asks
+  for more with `eventsWait` when it has done what it was given.
+- The join before the header is unchanged. With the bound it waits for the
+  last transaction's events only.
+- With `PSINODE_INDEX_THREADS=inline` there is no thread and no bound: all
+  of it is done at the join.
+- `IndexStats::max_queued` is the most transactions a thread had at once
+  (tested: 1), and `IndexStats::lag_wait_ns` the time the chain thread
+  waited for the bound.
 
 - One allocation per event (its key and value are copied once), and one
   per 1,024 events for the log itself.
@@ -191,9 +212,10 @@ different threads have no order between them.
 transaction of its own. If the service fails, everything the event wrote is
 undone.
 
-**Memory (PB-E14).** Every event runs in a new instance of the service, so
-nothing in linear memory lasts from one event to the next. This holds for
-services that cannot fail too ([choice 9](#where-the-page-could-not-be-built-as-written-was-silent-or-i-chose)).
+**Instances and memory (PB-E14; owner: "long lived, not reset between
+events").** See [Instances](#instances) below. In short: one instance of
+a service on a thread for a block; memory and globals carry over from
+event to event and from transaction to transaction of the block.
 
 **What an index service may touch.** Its own thread's `events` database, to
 read and to write. Nothing else of the chain: not `service`, not `native`,
@@ -208,6 +230,71 @@ block that has history events, as the node did before, with two changes: it
 runs on its own thread, and `eventsWait` now waits for the chain thread to
 publish more events instead of having them all at the start. It reads
 `main` as the parent block left it, as it always has ([choice 3](#where-the-page-could-not-be-built-as-written-was-silent-or-i-chose)).
+
+## Instances
+
+**Lifetime.** An index thread makes one instance of an index service at
+the service's first event of a block and keeps it to the end of the block.
+Every event of the block for that service runs in it. Its linear memory,
+its globals and its tables are not touched between events. The services it
+calls have one instance each beside it, kept as long. The compiled module
+is kept for the life of the node (the thread's module cache).
+
+**The one boundary: the start of a block.** A block's first event for a
+service finds memory, globals and tables as the module defines them. Why
+there:
+
+- A node starts, restarts, replays and joins only between blocks. So what
+  an instance holds never depends on when the node started. Tested: a node
+  that ran straight through, a node stopped and started again in the
+  middle of the chain, a node that only follows, and a node that does the
+  work on the chain thread store the same rows from an indexer that counts
+  in a global and in memory.
+- The code of an index service is read from the parent block's state. It
+  can change at a block and not inside one.
+- A block that is given up takes its instances with it.
+- No rollback inside a block is needed for transactions: an event is
+  handed over only after its transaction is applied
+  (`BlockContext::exec`: `index.publish()` follows `session.commit()`; a
+  transaction that fails, or that a producer puts off, has its logged
+  events truncated and its numbers given again). A producer keeps every
+  transaction it ran that did not fail. Tested with transactions that make
+  their requests and then fail.
+
+**The second boundary, which the block boundary alone does not cover: an
+event that failed.** The writes of a failed event are undone, but what the
+service did to its memory before it failed cannot be. And the nodes differ
+there: the producer ran the event up to the failure, and a node that
+follows does not run a marked event at all. So after a failed event the
+service's instance (with those of the services it called) is dropped, and
+the service's next event in the block starts with a new one:
+
+- on the producer, when the event fails;
+- on a node that follows, when it reads the event's bit in the block's
+  record, without running the event;
+- for a service that cannot fail and traps, on every node alike.
+
+Every node sees the same failed events (the record), so this boundary is
+shared too. Tested: a service that fails on its third event since its
+memory was new stores the same rows on all four nodes above. An indexer
+that never fails has one instance a block.
+
+**How memory is put back.** There is no entry point that resets a live
+instance: the engine (wasmtime behind `psizam::engine`) cannot set a
+global the module does not export, and cannot shrink a memory that grew.
+So the reset is the one the node already uses for every transaction and
+query: the old instance's slot goes back to the engine's pool and the new
+instance is taken from the pool (`WasmCache::instantiate`). Taking a slot
+again zeroes the pages that were touched, maps the module's data segments
+back in, sets the memory to its initial size, and gives globals and tables
+their initial values. Nothing is compiled. Then the module's `start` runs
+once. It happens once a block for a service, and once more after each
+failed event: never for an event. Its cost is in
+[Measurements](#measurements).
+
+**What is not kept.** The handles a service opened with `kvOpen` are kept
+with its instance. A handle another service exported to it is good for the
+event it was given in.
 
 ## The record of failed events
 
@@ -335,34 +422,71 @@ a node that follows (PB-E15).
 ## Measurements
 
 All on one machine (Apple arm64) that was busy with other builds (load
-average above 60), release build, one run each. Read them as rough.
+average 75 to 130 while these ran), release build. Read them as rough: two
+runs of the same thing differ by up to a factor of two where two threads
+hand over to each other.
 
-**The join, in the node's library.** `cargo test -r -p psinode-native --test
-index_threads -- --ignored --nocapture` (`measure_the_join`): 40 blocks of
-500 transactions; each transaction is one small service call that makes 1 or
-4 index requests; each request is one service call that writes one row.
-"Join" is the time `write_revision` waits before it computes the header.
+**In the node's library.** `cargo test -r -p psinode-native --test
+index_threads measure_the_join -- --ignored --nocapture`: 40 blocks of 500
+transactions; each transaction is one small service call that makes its
+index requests; each request is one service call that writes two rows.
+Two runs, both given.
 
-| | Transactions a second on the chain thread | Join, a block | Longest join | Index work, a block |
-|---|---|---|---|---|
-| No index threads, 1 request a transaction | 97,992 | none | | none |
-| On the chain thread, 1 request | 52,017 | 5,047 us | 8,380 us | 5,028 us |
-| On index threads, 1 request (one thread used) | 59,736 | 2,332 us | 9,673 us | 6,436 us |
-| No index threads, 4 requests a transaction | 110,901 | none | | none |
-| On the chain thread, 4 requests | 9,152 | 49,923 us | 214,314 us | 49,841 us |
-| On index threads, 4 requests (three threads; one request in four fails) | 13,026 | 31,440 us | 74,538 us | 55,208 us |
+*One instance a block (now), against one instance an event (before, at
+628a17ac3):*
 
-- An index event costs about 10 us here: as much as the transaction that
-  made it. Where the time goes was not measured; a new instance of the
-  service for every event is the likely part.
-- So the index threads cannot keep up with the chain thread in this test,
-  and most of the work is still left at the join: with one request a
-  transaction the chain thread waits 2.3 ms a block of 500 instead of
-  5.0 ms. The gain is the work done while transactions ran, no more.
-- The test's 4 requests go 2 to thread 1, 1 to thread 2, 1 to thread 3, so
-  the join waits for thread 1.
-- A block without index requests and without history events: no thread
-  was given the block, so the join waits for nothing. Not measured apart.
+| | Before | Now, run 1 | Now, run 2 |
+|---|---|---|---|
+| Index work for one event, on the chain thread | 10.1 us | 5.2 us | 3.9 us |
+| Index work for one event, on an index thread | 12.9 us | 5.2 us | 5.1 us |
+| 1 request a transaction, on the chain thread: transactions a second | 52,017 | 64,977 | 74,774 |
+| 1 request a transaction, on index threads: transactions a second | 59,736 | 35,232 | 68,722 |
+| the same: join, a block | 2,332 us | 676 us | 602 us |
+| the same: waited for the lag bound, a block | none | 7,599 us | 1,240 us |
+| 4 requests, one of them fails, on the chain thread: transactions a second | 9,152 | 9,982 | 11,452 |
+| 4 requests, one of them fails, on index threads: transactions a second | 13,026 | 8,150 | 4,435 |
+| No index requests at all: transactions a second | 97,992 | 109,190 | 109,991 |
+
+*New, with nothing that fails (3 requests a transaction, one to each of
+three threads):*
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| No index work: transactions a second | 112,639 | 109,109 |
+| On the chain thread: transactions a second | 44,727 | 46,688 |
+| On index threads: transactions a second | 41,705 | 21,625 |
+| On index threads: join, a block | 1,130 us | 1,047 us |
+| On index threads: waited for the lag bound, a block | 4,196 us | 14,774 us |
+| Index work for one event, chain thread / index thread | 3.9 / 9.9 us | 3.8 / 9.2 us |
+
+What they say:
+
+- **An event costs about 4 to 5 us where it cost 10.** The instance made
+  for every event was about half of an event's cost.
+- **The join is short now** (about 1 ms a block of 500, where it was 2 to
+  30 ms): with the lag bound a thread has one transaction's events left
+  when the block closes.
+- **The lag bound moves the wait from the join into the block, and costs
+  throughput here.** The transaction of this test takes 9 us and its index
+  work as long or longer, so the chain thread waits at almost every
+  transaction, and each wait is a hand-over between two threads. With one
+  request a transaction the chain thread ran between 35,000 and 69,000
+  transactions a second on index threads (65,000 to 75,000 with the same
+  work on the chain thread itself). On this loaded machine the hand-over
+  often costs more than the work handed over. A thread looks again for
+  50 us before it sleeps (`SPIN`); without that one run, made while the
+  other tests ran, gave 23,000.
+- Index threads pay when a transaction's own work is long against its
+  index work. These transactions do nothing but make index requests: the
+  worst case.
+- **A failed event is dear: about 65 us** (the load with 4 requests, where
+  one request in four fails: 22 us an event on average against 4). The
+  failure, the new instance and the module's `start` are in that; they
+  were not measured apart.
+- An index service that opens a database handle at every event runs out
+  of handles (`WasmConfigRow::MAX_HANDLES`) now that its instance lives for
+  the block, and that event fails. It opens once and keeps the handle in a
+  global; the test services do.
 
 **A live node.** `../psinode/live/index_threads_live.py`. The transfer load
 could **not** be run: the services of the only C++ build I was allowed to
@@ -373,8 +497,8 @@ second with and without index threads**. What was run is `--boot-only`: a
 fresh producer boots the 71 packages of the dev chain in each of `off`,
 `inline`, `threads`; in all three the history index holds the same rows
 (`history.nft.ownerChange`: 24), the node logs no index failure, and the
-boot takes the same 22 to 23 s. This is the only live run of `x-index` on
-thread 0.
+boot takes the same 21 to 23 s. Run again with the lag bound in place:
+the same. This is the only live run of `x-index` on thread 0.
 
 ## Where the page could not be built as written, was silent, or I chose
 
@@ -415,9 +539,15 @@ thread 0.
    first transaction is the block's own `startBlock` on a live chain.
 8. **Only index requests have event numbers** (PB-E7 says every event).
    `emitEvent(kind, event)` events are not numbered and not in the record.
-9. **A service that cannot fail keeps no memory between events either.**
-   The page allows it, to hold the edge of a merkle tree. A service here
-   must keep the edge in its `events` database.
+9. **An instance is put back at the start of a block and after a failed
+   event,** not kept for the life of the node. The owner asked for a long
+   lived instance; the coordinator chose the block start as the shared
+   boundary; the failed event is mine, and without it a producer and a
+   follower would differ ([Instances](#instances)). One consequence for
+   a merkle service: it can hold the edge of its tree in memory within a
+   block, but a service is not told which event is its last of a block,
+   so it must store the edge with every event (or the node must tell it
+   when the block ends: not built).
 10. **A cannot-fail service that fails anyway** (a trap): its writes are
     undone, the bit stays clear, an error is logged, and every node does
     the same, since a trap does not depend on the node. The page does not

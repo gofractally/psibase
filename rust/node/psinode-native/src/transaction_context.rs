@@ -808,6 +808,41 @@ impl TransactionContext {
         }
     }
 
+    /// The watchdog does not measure until [`TransactionContext::exec_again`].
+    pub fn pause_watchdog(&self) {
+        if let Some(watchdog) = &self.imp.watchdog {
+            watchdog.pause();
+        }
+    }
+
+    /// One more root action in a context that is kept, with the instances
+    /// its services have from the actions before (an index service's
+    /// events of one block, `index_threads.rs`). The caller made the
+    /// context, called [`TransactionContext::pause_watchdog`], and drops
+    /// the context if this fails. `limit`: the most time this action may
+    /// take; `None` leaves it unbounded.
+    pub fn exec_again(&self, limit: Option<Duration>, action: Action) -> Result<()> {
+        *self.transaction_trace.borrow_mut() = empty_trace();
+        self.storage_usage.set(Default::default());
+        self.call_depth.set(0);
+        self.imported_handles.borrow_mut().clear();
+        self.exported_handles.borrow_mut().clear();
+        if let Some(watchdog) = &self.imp.watchdog {
+            if let Some(limit) = limit {
+                watchdog.set_limit(watchdog.elapsed() + limit);
+            }
+            watchdog.resume();
+        }
+        let result = self.exec_non_trx_action(0, action);
+        if let Some(watchdog) = &self.imp.watchdog {
+            watchdog.pause();
+        }
+        if result.is_err() {
+            self.set_failed();
+        }
+        result
+    }
+
     /// C++ `BillingPause`: `f` (loading or compiling a service) is not
     /// measured against the limit.
     pub fn unbilled<R>(&self, f: impl FnOnce() -> R) -> R {
