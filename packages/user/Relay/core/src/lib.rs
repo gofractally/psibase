@@ -31,9 +31,6 @@ pub const RELAY: AccountNumber = AccountNumber::new(psibase::account_raw!("relay
 /// The verify service that checks a relay claim proof.
 pub const VERIFY_RELAY: AccountNumber = AccountNumber::new(psibase::account_raw!("verify-rly"));
 
-/// The longest payload (relay.md RL-O7).
-pub const MAX_PAYLOAD: usize = 1024;
-
 /// HOW LONG AFTER ITS EXPIRY A MESSAGE CAN BE VOIDED, in seconds: seven
 /// days. Both chains use it: the receiving chain opens the void window
 /// for this long, and the sending chain keeps the message's proof this
@@ -55,21 +52,64 @@ pub const PROOF_DAYS: u16 = 30;
 /// days after the void window and the clock margin: 22.
 pub const MAX_DAYS: u16 = PROOF_DAYS - ((VOID_WINDOW + CLOCK_MARGIN) / 86_400) as u16;
 
-/// THE PAYLOAD OF A VOID NOTICE: the message `relay` on a chain sends
-/// back when a message that chain was to receive expired there and was
-/// voided. It is sent to the service that sent the voided message, by
-/// `relay` itself: a message whose `fromService` is `relay` is a notice,
-/// and no other service can send one. It names the voided message as its
-/// sender knows it: the chain it was for is the notice's `fromChain`.
+/// THE BODY OF A VOID NOTICE: the message `relay` on a chain sends back
+/// when a message that chain was to receive expired there and was
+/// voided. The notice is a [`Record`] like any other, sent by `relay` in
+/// its own name (`fromService` is `relay`, which no other service can
+/// make it) to the service that sent the voided message; its `bodyHash`
+/// is the SHA-256 of the pssz of this. `relay` holds no body, and this
+/// one needs no keeping: ANYONE REBUILDS IT from the voided message's
+/// number and its body hash, and the service that is told is handed it
+/// like any body. The chain that voided is the notice's `fromChain`.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct Voided {
     /// The voided message's number among those from its chain to the
     /// chain that voided it.
     pub seq: u64,
-    /// SHA-256 of the voided message's bytes: the pssz of the whole
-    /// [`Message`], every member, `expires` included, as emitted.
-    pub hash: Checksum256,
+    /// The voided message's `bodyHash`.
+    pub bodyHash: Checksum256,
 }
+
+impl Voided {
+    /// The notice's body: these bytes hash to the notice's `bodyHash`.
+    pub fn body(&self) -> Vec<u8> {
+        psio::to_pssz(self)
+    }
+}
+
+/// THE RECORD OF ONE MESSAGE (relay.md): what the sending chain's
+/// `relay` asserts of it, and all `relay` ever holds of it. Its pssz
+/// bytes are the value of one merkle event emitted by `relay`. THE BODY
+/// IS NOT HERE: `relay` is given the hash of a body, never the body. The
+/// service that receives is handed the body by whoever calls it, and
+/// checks it against `bodyHash` itself.
+///
+/// Fixed size today: 128 bytes. NOT A SETTLED TYPE: whether a record
+/// also names the channels it counts on (two more members) is open, and
+/// nothing may depend on these being all its members.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct Record {
+    /// The sending chain.
+    pub fromChain: ChainId,
+    /// The chain the message is for. It is refused on any other.
+    pub toChain: ChainId,
+    /// Count of messages from `fromChain` to `toChain`, from 0. It
+    /// keeps two messages with the same body apart.
+    pub seq: u64,
+    /// The service that asked `relay` to send: set by `relay` from its
+    /// caller, never by the caller. `relay` itself for a notice.
+    pub fromService: AccountNumber,
+    /// The service that is to receive: the only one that can accept it.
+    pub toService: AccountNumber,
+    /// WHEN THE MESSAGE EXPIRES: seconds since 1970, set by the sending
+    /// chain's `relay` from its block time. The RECEIVING chain compares
+    /// it with its own block time: before it the message can be
+    /// accepted; from it, for [`VOID_WINDOW`] seconds, it can be voided.
+    pub expires: i64,
+    /// SHA-256 of the message's body, as the sending service gave it.
+    pub bodyHash: Checksum256,
+}
+
 
 /// ONE MESSAGE (relay.md "A message"). Its pssz bytes are the value of
 /// one merkle event emitted by `relay`.
@@ -92,8 +132,11 @@ pub struct Message {
     /// it with its own block time: before it the message can be
     /// accepted; from it, for [`VOID_WINDOW`] seconds, it can be voided.
     pub expires: i64,
-    /// Bytes the two services agree on. `relay` does not read them.
-    #[psio(max = 1024)]
+    /// Bytes the two services agree on. `relay` does not read them. At
+    /// most 1024 from a service ([`MAX_PAYLOAD`]); a notice, which only
+    /// `relay` makes, holds a voided message's payload and 16 bytes
+    /// more ([`MAX_NOTICE`]).
+    #[psio(max = 1040)]
     pub payload: Vec<u8>,
 }
 

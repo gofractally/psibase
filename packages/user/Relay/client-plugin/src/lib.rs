@@ -3,8 +3,8 @@
 //!
 //! WHAT IT ASKS, AND OF WHOM.
 //! - Its own service on this chain, by query through the host
-//!   (`relay+1`, module `query`): this chain's id, its channels, what was
-//!   sent, what was delivered and taken, how full an inbox is.
+//!   (`relay+1`, module `query`): this chain's id and time, the channel
+//!   a service listens on, what was sent, what was processed.
 //! - THE OTHER CHAIN, through the host's `outside` call (module `other`):
 //!   the two hosts `relay.<root>` and `merkle.<root>` of the provider the
 //!   user entered for that chain. The host lets a request through only to
@@ -14,19 +14,19 @@
 //! WHAT IT KEEPS: the providers, on this device (`Provider`). Nothing
 //! else. relay on the chain keeps no address of any chain.
 //!
-//! WHAT IT SUBMITS: relay's own actions (`register`, `checkpoint`,
-//! `deliver`), each with its claim as an argument, in one transaction
-//! the user is shown; the transaction's evidence is each claim's 32-byte
-//! digest with the claim and its proof beside it. Never an action of the
-//! service a message is for.
+//! WHAT IT SUBMITS: relay's own `void` and `notify`, with their proofs.
+//! A message is RECEIVED by the app it is for, in that app's own
+//! transaction: this plugin joins that transaction to attach the
+//! evidence (`prove_into`), and submits nothing for it.
 
 pub use relay_client_api as api;
 
 mod other;
+pub mod joined;
 mod query;
 
-use api::{failure, state, ApiHandler, Carried};
-use psibase_client_plugin::{host, kind, table, Error, Result, Table};
+use api::{failure, state, ApiHandler, Carried, Proven};
+use psibase_client_plugin::{host, table, Error, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 struct Relay;
@@ -58,75 +58,140 @@ async fn provider_of(chain: &str) -> Result<Option<String>> {
     Ok(Table::<Provider>::new().get(&(host::origin(), chain.to_string())).await?.map(|row| row.root))
 }
 
+/// WHOSE MESSAGE: the app whose plugin (or view) calls, by the broker's
+/// word (`<app>` for an app's plugin, `<app>/view` for one of its
+/// views). Nothing the caller says names a service.
+fn caller() -> Result<String> {
+    let sender = host::sender();
+    match sender.split('/').next() {
+        Some(app) if !app.is_empty() && app != "host" => Ok(app.to_string()),
+        _ => Err(Error::new("a message is asked about by the app it is for")),
+    }
+}
+
 fn no_provider(chain: &str) -> Error {
     Error::of(failure::NO_PROVIDER, format!("no provider of chain {chain} is entered: enter the host of a network that runs it"))
+}
+
+fn no_channel(service: &str, chain: &str) -> Error {
+    Error::of(failure::NO_CHANNEL, format!("{service} has declared no channel for chain {chain}: nothing from it counts for {service} yet"))
+}
+
+/// A message with everything a transaction on this chain carries for
+/// it, fetched from the provider of its chain.
+struct Fetched {
+    state: &'static str,
+    channel_id: relay_core::ChannelId,
+    checkpoint: Option<relay_core::CheckpointClaim>,
+    events: relay_core::EventsClaim,
+    message: relay_core::Message,
+    evidence: Vec<host::Evidence>,
+}
+
+impl Fetched {
+    /// The packed arguments of `receive`, and of `relay.void`.
+    fn args(&self) -> Vec<u8> {
+        psio::to_pssz(&(self.channel_id, self.checkpoint.clone(), self.events.clone(), self.message.clone()))
+    }
+}
+
+/// Message `seq` from `from_chain`, proven for the one channel it counts
+/// on here: the channel the service it is for listens on. `for_service`:
+/// the service it must be for (a caller receives only its own).
+async fn fetch(from_chain: &str, seq: u64, for_service: Option<&str>) -> Result<Fetched> {
+    let from = chain_of(from_chain)?;
+    let here = query::chain_id().await?;
+    if from == here {
+        return Err(Error::new("a message goes from one chain to another"));
+    }
+    // A caller's own service is asked about before anybody outside is.
+    let mut listens = None;
+    if let Some(service) = for_service {
+        listens = Some(query::listening(service, &from).await?.ok_or_else(|| no_channel(service, &from))?);
+    }
+    let root = provider_of(&from).await?.ok_or_else(|| no_provider(&from))?;
+    if seq >= other::sent(&root, &from, &here).await? {
+        return Err(Error::of(failure::NOT_READY, "that message has not been sent"));
+    }
+    let known = other::proven(&root, &from, &here, seq, listens.as_ref().map_or(0, |(_, changes)| *changes)).await?;
+    let (Some(message), Some((events, piece)), true) = (known.message.clone(), known.events.clone(), known.ready()) else {
+        return Err(Error::of(
+            failure::NOT_READY,
+            match known.checkpoint {
+                0 => "that message cannot be proven yet".to_string(),
+                block => format!("that message can be proven once block {block} of its chain is final (now: {})", known.irreversible),
+            },
+        ));
+    };
+    let service = message.toService.to_string();
+    let (channel, changes) = match (listens, for_service) {
+        (Some(listens), Some(wanted)) if wanted == service => listens,
+        (_, Some(wanted)) => return Err(Error::new(format!("that message is not for {wanted}"))),
+        _ => query::listening(&service, &from).await?.ok_or_else(|| no_channel(&service, &from))?,
+    };
+    let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
+    let mut evidence = Vec::new();
+    let mut checkpoint = None;
+    if !query::has_checkpoint(&from, &channel, known.checkpoint).await? {
+        let (claim, piece) = other::checkpoint(&root, &from, known.checkpoint, changes).await?;
+        checkpoint = Some(claim);
+        evidence.push(piece);
+    }
+    evidence.push(piece);
+    let state = by_the_clock(message.expires).await?;
+    Ok(Fetched { state, channel_id, checkpoint, events, message, evidence })
 }
 
 fn said(state: &str) -> Carried {
     Carried { state: state.to_string(), ..Carried::default() }
 }
 
+/// Where a message that is not processed stands by this chain's clock:
+/// `ready` before its expiry, `expired` for the void window after it,
+/// `lost` after that.
+async fn by_the_clock(expires: i64) -> Result<&'static str> {
+    let (now, window) = query::times().await?;
+    Ok(if now < expires {
+        state::READY
+    } else if now < expires + window {
+        state::EXPIRED
+    } else {
+        state::LOST
+    })
+}
+
 /// Asked on the receiving chain.
 async fn carried_here(from: &str, here: &str, seq: u64) -> Result<Carried> {
-    // What this chain holds comes first, and is this chain's word.
-    let channel = query::channel_if(from).await?;
-    if let Some(channel) = &channel {
-        let message = query::message_at(&channel.channel, seq).await?;
-        match message.state.as_str() {
-            "waiting" => return Ok(Carried { state: state::DELIVERED.to_string(), ready_at_block: 0, from_service: message.from_service, payload: message.payload }),
-            "taken" => return Ok(said(state::TAKEN)),
+    // What this chain holds comes first, and is this chain's word: under
+    // the channel the caller's service listens on, the one channel its
+    // messages count on.
+    let listens = query::listening(&caller()?, from).await?;
+    if let Some((channel, _)) = &listens {
+        match query::processed(channel, seq).await? {
+            (_, true) => return Ok(said(state::VOIDED)),
+            (true, false) => return Ok(said(state::RECEIVED)),
             _ => {}
         }
     }
-    // Not delivered here. The rest is the sending chain's to say.
+    // Not processed here. The rest is the sending chain's to say.
     let Some(root) = provider_of(from).await? else {
         return Ok(said(state::NOT_RECEIVED));
     };
     if seq >= other::sent(&root, from, here).await? {
         return Ok(said(state::NOT_SENT));
     }
-    let proven = other::proven(&root, from, here, seq, channel.map_or(0, |channel| channel.changes)).await?;
-    let (from_service, payload) = proven.message.as_ref().map(|(_, message)| (message.fromService.to_string(), message.payload.clone())).unwrap_or_default();
-    Ok(if proven.ready() {
-        Carried { state: state::READY.to_string(), ready_at_block: 0, from_service, payload }
-    } else {
-        Carried { state: state::WAITING.to_string(), ready_at_block: proven.checkpoint, from_service, payload }
+    let proven = other::proven(&root, from, here, seq, listens.map_or(0, |(_, changes)| changes)).await?;
+    let Some(message) = &proven.message else {
+        return Ok(Carried { state: state::WAITING.to_string(), ready_at_block: proven.checkpoint, ..Carried::default() });
+    };
+    let told = |state: &str, block: u32| Carried { state: state.to_string(), ready_at_block: block, from_service: message.fromService.to_string(), payload: message.payload.clone(), expires: message.expires };
+    Ok(match by_the_clock(message.expires).await? {
+        state::READY if !proven.ready() => told(state::WAITING, proven.checkpoint),
+        state => told(state, 0),
     })
 }
 
-/// Asked on the sending chain.
-async fn carried_there(here: &str, to: &str, seq: u64) -> Result<Carried> {
-    if seq >= query::sent(to).await? {
-        return Ok(said(state::NOT_SENT));
-    }
-    let Some(root) = provider_of(to).await? else {
-        return Ok(said(state::SENT));
-    };
-    Ok(said(match other::arrived(&root, to, here, seq).await?.as_deref() {
-        Some("waiting") => state::DELIVERED,
-        Some("taken") => state::TAKEN,
-        _ => state::SENT,
-    }))
-}
-
-fn inbox_full(service: &str, waiting: u64, limit: u64) -> Error {
-    Error::of(failure::INBOX_FULL, format!("the receiver's inbox is full: {waiting} waiting of limit {limit} (the service {service})"))
-}
-
 impl ApiHandler for Relay {
-    async fn waiting(&self, channel: String, first: u64) -> Result<api::Waiting> {
-        let channel = chain_of(&channel).map_err(|_| Error::new("a channel is named by its id: 64 hex digits"))?;
-        // WHOSE INBOX: the app whose plugin calls, by the broker's word.
-        // Nothing the caller says names a service.
-        // (`<app>` for an app's plugin, `<app>/view` for one of its views.)
-        let sender = host::sender();
-        let caller = sender.split('/').next().unwrap_or_default();
-        if caller.is_empty() || caller == "host" {
-            return Err(Error::new("an inbox is asked for by the app it is for"));
-        }
-        query::inbox_of(&channel, caller, first).await
-    }
-
     async fn carried(&self, from_chain: String, to_chain: String, seq: u64) -> Result<Carried> {
         let (from, to) = (chain_of(&from_chain)?, chain_of(&to_chain)?);
         let here = query::chain_id().await?;
@@ -137,96 +202,64 @@ impl ApiHandler for Relay {
             return carried_here(&from, &here, seq).await;
         }
         if from == here {
-            return carried_there(&here, &to, seq).await;
+            // THE SENDING CHAIN: sent, or not. What became of it is the
+            // other chain's to say.
+            return Ok(said(if seq < query::sent(&to).await? { state::SENT } else { state::NOT_SENT }));
         }
         Err(Error::new("neither of those chains is this one: this page can say nothing of a message between two other chains"))
     }
 
-    async fn carry(&self, from_chain: String, seq: u64) -> Result<()> {
+    async fn prove_into(&self, tx: u64, from_chain: String, seq: u64) -> Result<Proven> {
+        // THE MESSAGE IS FOR THE CALLER'S SERVICE, or it is not the
+        // caller's to receive.
+        let fetched = fetch(&from_chain, seq, Some(&caller()?)).await?;
+        // The evidence goes on the caller's transaction, in relay's name:
+        // each claim's digest for relay's own verifier, with its proof.
+        joined::attach(tx, fetched.evidence.clone()).await?;
+        let channel = fetched.channel_id.to_vec();
+        Ok(Proven {
+            state: fetched.state.to_string(),
+            channel,
+            checkpoint: fetched.checkpoint.as_ref().map(|claim| psio::to_pssz(claim)),
+            events: psio::to_pssz(&fetched.events),
+            message: psio::to_pssz(&fetched.message),
+            args: fetched.args(),
+        })
+    }
+
+    async fn void(&self, from_chain: String, seq: u64) -> Result<()> {
+        let fetched = fetch(&from_chain, seq, None).await?;
+        match fetched.state {
+            state::EXPIRED => {}
+            state::READY => return Err(Error::new("that message has not expired: the service it is for can still receive it")),
+            _ => return Err(Error::new("the time in which that message could be voided has passed")),
+        }
+        let mut tx = host::transaction();
+        for piece in &fetched.evidence {
+            tx.evidence(piece.verify_service.clone(), piece.claim.clone(), piece.proof.clone());
+        }
+        tx.add("void", fetched.args());
+        tx.submit().await.map(|_| ())
+    }
+
+    async fn notify(&self, from_chain: String, seq: u64) -> Result<()> {
         let from = chain_of(&from_chain)?;
         let here = query::chain_id().await?;
-        if from == here {
-            return Err(Error::new("a message goes from one chain to another"));
-        }
-        let channel = query::channel_if(&from).await?;
-        // A message already delivered is not an error, and needs nobody.
-        if let Some(channel) = &channel {
-            if query::delivered(&channel.channel, seq).await? {
-                return Ok(());
-            }
-        }
         let root = provider_of(&from).await?.ok_or_else(|| no_provider(&from))?;
-        if seq >= other::sent(&root, &from, &here).await? {
+        let Some(message) = other::proven(&root, &from, &here, seq, 0).await?.message else {
             return Err(Error::of(failure::NOT_READY, "that message has not been sent"));
-        }
-
-        let mut tx = host::transaction();
-        let verify = relay_core::VERIFY_RELAY.to_string();
-        // A CHAIN THIS CHAIN HAS NO CHANNEL FOR is registered first, in
-        // the same transaction, with the proof that its producers descend
-        // from its chain id. The channel's id is the hash of the chain id
-        // and that consensus: what `register` returns.
-        let (channel, changes, new) = match channel {
-            Some(channel) => (channel.channel, channel.changes, false),
-            None => {
-                let (descent, evidence) = other::descent(&root, &from).await?;
-                let made = (relay_core::hex(&relay_core::channel_id(&descent.chain, &descent.consensus)), descent.changes, true);
-                tx.evidence(verify.clone(), evidence.digest, evidence.proof);
-                tx.add("register", psio::to_pssz(&(descent.chain, format!("chain {}", &from[..8]), descent)));
-                made
-            }
         };
-        let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
-
-        let proven = other::proven(&root, &from, &here, seq, changes).await?;
-        let (Some((carried, message)), Some((events_claim, events)), true) = (proven.message.clone(), proven.events.clone(), proven.ready()) else {
-            return Err(Error::of(
-                failure::NOT_READY,
-                match proven.checkpoint {
-                    0 => "that message cannot be proven yet".to_string(),
-                    block => format!("that message can be carried once block {block} of its chain is final (now: {})", proven.irreversible),
-                },
-            ));
-        };
-        // A FULL INBOX: asked before the user pays for a delivery that
-        // would be left out.
         let service = message.toService.to_string();
-        if !new {
-            let (waiting, limit) = query::inbox(&channel, &service).await?;
-            if waiting >= limit {
-                return Err(inbox_full(&service, waiting, limit));
-            }
+        let Some((channel, _)) = query::listening(&service, &from).await? else {
+            return Err(no_channel(&service, &from));
+        };
+        if query::processed(&channel, seq).await?.1 {
+            let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
+            let mut tx = host::transaction();
+            tx.add("notify", psio::to_pssz(&(channel_id, message)));
+            return tx.submit().await.map(|_| ());
         }
-        if new || !query::has_checkpoint(&from, &channel, proven.checkpoint).await? {
-            let (claim, evidence) = other::checkpoint(&root, &from, proven.checkpoint, changes).await?;
-            tx.evidence(verify.clone(), evidence.digest, evidence.proof);
-            tx.add("checkpoint", psio::to_pssz(&(channel_id, claim)));
-        }
-        tx.evidence(verify, events.digest, events.proof);
-        tx.add("deliver", psio::to_pssz(&(channel_id, events_claim, vec![carried])));
-        // A CARRY THAT ALSO REGISTERS says so, in the client's own
-        // question, before anything is signed.
-        if new {
-            let question = host::Question {
-                title: "Receive from a chain that is new here".to_string(),
-                text: format!("Receiving this message also adds chain {from} to this chain's list of chains it can hear from. It trusts nobody by that."),
-                choices: vec!["Add the chain and receive".to_string(), "Cancel".to_string()],
-            };
-            if host::ask(question).await? != 0 {
-                return Err(Error::of(kind::DECLINED, "the chain was not added, and nothing was received"));
-            }
-        }
-        tx.submit().await?;
-
-        // WHAT BECAME OF IT. The host says the transaction was applied,
-        // not what `deliver` answered: so this chain is asked. Applied
-        // and not delivered: the inbox filled meanwhile, and `deliver`
-        // left the message out.
-        if query::delivered(&channel, seq).await? {
-            return Ok(());
-        }
-        let (waiting, limit) = query::inbox(&channel, &service).await?;
-        Err(inbox_full(&service, waiting, limit))
+        Err(Error::new("that message was not voided here"))
     }
 
     async fn provider(&self, chain: String) -> Result<String> {

@@ -9,7 +9,7 @@
 
 use psibase_client_plugin::host::{self, OutsideRequest};
 use psibase_client_plugin::{kind, Error, Result};
-use relay_core::{hex, message_key, unhex, unhex32, Carried, ChainId, CheckpointClaim, ClaimProof, DescentClaim, EventsClaim, Message, RelayClaim, RelayProof};
+use relay_core::{hex, message_key, unhex, unhex32, ChainId, CheckpointClaim, ClaimProof, EventsClaim, Message, RelayClaim, RelayProof};
 use serde_json::Value;
 
 /// A provider's root host as it is kept: a DNS name, optionally `:port`,
@@ -116,33 +116,11 @@ pub async fn sent(root: &str, chain: &str, to: &str) -> Result<u64> {
     data["sent"].as_str().and_then(|n| n.parse().ok()).ok_or_else(|| left_out(&at, "how many messages were sent"))
 }
 
-/// Where a message is ON THE OTHER CHAIN, as its relay says: the states
-/// of `relay+1`'s `messageAt` there, on the channel that chain accepts
-/// `here` on. `None`: it has no such channel a page can choose.
-pub async fn arrived(root: &str, chain: &str, here: &str, seq: u64) -> Result<Option<String>> {
-    let at = relay_host(root);
-    let data = ask(&at, chain, "chainId chains { channel chain endorsed }").await?;
-    if data["chainId"].as_str().map(str::to_lowercase).as_deref() != Some(chain) {
-        return Err(other_chain(root, chain));
-    }
-    let rows: Vec<&Value> = data["chains"].as_array().map(|rows| rows.iter().filter(|row| row["chain"].as_str().map(str::to_lowercase).as_deref() == Some(here)).collect()).unwrap_or_default();
-    let channel = match rows.iter().find(|row| row["endorsed"] == true) {
-        Some(row) => row,
-        None if rows.len() == 1 => &rows[0],
-        None => return Ok(None),
-    };
-    let Some(channel) = channel["channel"].as_str().filter(|channel| unhex32(channel).is_some()) else {
-        return Err(left_out(&at, "a channel's id"));
-    };
-    let data = ask(&at, chain, &format!(r#"messageAt(channel: "{channel}", seq: "{seq}") {{ state }}"#)).await?;
-    Ok(Some(data["messageAt"]["state"].as_str().ok_or_else(|| left_out(&at, "where the message is"))?.to_string()))
-}
-
 /// What the other chain's merkle service gives of one message.
 #[derive(Debug, Clone, Default)]
 pub struct Proven {
-    /// The message, if the chain has it: its key and bytes, and read.
-    pub message: Option<(Carried, Message)>,
+    /// The message, if the chain has it.
+    pub message: Option<Message>,
     /// The checkpoint block under which it is, or will be, proven. 0:
     /// not said.
     pub checkpoint: u32,
@@ -161,14 +139,7 @@ impl Proven {
     }
 }
 
-/// WHAT A TRANSACTION CARRIES FOR ONE CLAIM: the claim's digest, as the
-/// transaction's claim for `verify-rly`, and beside it the claim with
-/// its proof. The claim itself goes in the action that stands on it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Evidence {
-    pub digest: Vec<u8>,
-    pub proof: Vec<u8>,
-}
+pub use psibase_client_plugin::host::Evidence;
 
 /// A claim and its proof as the provider gave them (`claim`, `proof`:
 /// hex of their pssz), read: the claim must be one of relay's and about
@@ -185,7 +156,10 @@ fn claim_of(given: &Value, chain: &ChainId, at: &str) -> Result<(RelayClaim, Evi
     if of != *chain {
         return Err(Error::new(format!("{at} gave a claim about another chain")));
     }
-    let evidence = Evidence { digest: claim.digest().to_vec(), proof: ClaimProof::pack(&claim, &proof) };
+    // WHAT A TRANSACTION CARRIES FOR ONE CLAIM: its digest, as the
+    // transaction's claim for `verify-rly`, and beside it the claim with
+    // its proof. The claim itself goes in the action that stands on it.
+    let evidence = Evidence { verify_service: relay_core::VERIFY_RELAY.to_string(), claim: claim.digest().to_vec(), proof: ClaimProof::pack(&claim, &proof) };
     Ok((claim, evidence))
 }
 
@@ -217,7 +191,7 @@ pub async fn proven(root: &str, chain: &str, here: &str, seq: u64, changes: u32)
         if message.fromChain != from || message.toChain != to || message.seq != seq {
             return Err(Error::new(format!("{at} gave another message than the one asked for")));
         }
-        out.message = Some((Carried { key: key.clone(), message: bytes }, message));
+        out.message = Some(message);
     }
     if let Some(proven) = proofs["proven"].as_array().and_then(|proven| proven.iter().find(|proven| proven["keys"].as_array().is_some_and(|keys| keys.iter().any(is_key)))) {
         let (RelayClaim::Events(read), evidence) = claim_of(proven, &from, &at)? else {
@@ -241,17 +215,5 @@ pub async fn checkpoint(root: &str, chain: &str, number: u32, changes: u32) -> R
     match claim_of(&data["checkpoint"], &from, &at)? {
         (RelayClaim::Checkpoint(read), evidence) if read.checkpoint == number => Ok((read, evidence)),
         _ => Err(left_out(&at, "the checkpoint asked for")),
-    }
-}
-
-/// The proof that `chain`'s producers descend from its chain id: the
-/// claim, and what goes beside the transaction for it.
-pub async fn descent(root: &str, chain: &str) -> Result<(DescentClaim, Evidence)> {
-    let at = merkle_host(root);
-    let from = unhex32(chain).ok_or_else(|| Error::new("a chain id is 64 hex digits"))?;
-    let data = ask(&at, chain, "descent { claim proof }").await?;
-    match claim_of(&data["descent"], &from, &at)? {
-        (RelayClaim::Descent(read), evidence) => Ok((read, evidence)),
-        _ => Err(left_out(&at, "a descent claim")),
     }
 }

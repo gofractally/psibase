@@ -51,10 +51,31 @@ fn the_key_and_leaf_of_a_message() {
     expected.extend_from_slice(&to);
     expected.extend_from_slice(&0x0102030405060708u64.to_le_bytes());
     assert_eq!(key, expected);
-    let message = Message { fromChain: hash(8), toChain: to, seq: 0x0102030405060708, fromService: account!("alice"), toService: account!("bob"), payload: vec![1, 2, 3] };
-    let bytes = psio::to_pssz(&message);
-    assert_eq!(psio::from_pssz::<Message>(&bytes).unwrap(), message);
-    assert_eq!(message_leaf(&to, message.seq, &bytes), leaf_hash(&Leaf { emitter: RELAY, key, value: bytes }));
+    let record = Record { fromChain: hash(8), toChain: to, seq: 0x0102030405060708, fromService: account!("alice"), toService: account!("bob"), expires: 0x1112131415161718, bodyHash: hash(9) };
+    let bytes = psio::to_pssz(&record);
+    assert_eq!(psio::from_pssz::<Record>(&bytes).unwrap(), record);
+    assert_eq!(message_leaf(&to, record.seq, &bytes), leaf_hash(&Leaf { emitter: RELAY, key, value: bytes.clone() }));
+
+    // THE RECORD'S BYTES, AS THEY ARE NOW (the type is not settled: a
+    // record may come to name its channels): its members in order, the
+    // numbers least significant byte first, the accounts as their
+    // numbers. 128 bytes, and no body.
+    let mut current = Vec::new();
+    current.extend_from_slice(&hash(8));
+    current.extend_from_slice(&to);
+    current.extend_from_slice(&0x0102030405060708u64.to_le_bytes());
+    current.extend_from_slice(&account!("alice").value.to_le_bytes());
+    current.extend_from_slice(&account!("bob").value.to_le_bytes());
+    current.extend_from_slice(&0x1112131415161718i64.to_le_bytes());
+    current.extend_from_slice(&hash(9));
+    assert_eq!((bytes.len(), bytes), (128, current));
+
+    // A NOTICE'S BODY is rebuilt by anyone from the voided message's
+    // number and body hash: 40 bytes.
+    let told = Voided { seq: 7, bodyHash: hash(9) };
+    let mut body = 7u64.to_le_bytes().to_vec();
+    body.extend_from_slice(&hash(9));
+    assert_eq!(told.body(), body);
 }
 
 /// A wire form with a header in it as bytes is the wire form with the
