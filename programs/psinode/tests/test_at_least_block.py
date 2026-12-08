@@ -111,12 +111,12 @@ class TestAtLeastBlock(unittest.TestCase):
         trx = Transaction(a.get_tapos(), actions=[
             Action('transact', 'transact', 'setSnapTime', {'seconds': 1000000})], claims=[])
         begin = time.monotonic()
-        with user.post('/push_transaction?wait_for=applied', service='transact',
+        with user.post('/push_transaction?wait_for=speculative', service='transact',
                        headers={'Content-Type': 'application/octet-stream', ASK: str(head + 3)},
                        data=a.pack_signed_transaction(trx, [])) as reply:
             reply.raise_for_status()
             elapsed = time.monotonic() - begin
-            self.assertIsNone(reply.json()['error'])
+            self.assertEqual(reply.json()['outcome'], 'ok')
             self.assertNotIn(WAITED, reply.headers)
         self.assertLess(elapsed, 1.45)
 
