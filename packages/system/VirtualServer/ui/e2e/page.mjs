@@ -1,0 +1,292 @@
+// The Resources page (vserver.<network>, gofractally/psibase#2445) end to
+// end, in Chromium with a virtual passkey against a running node booted
+// with DevDefault and billing on (tools/apps-demo/demo-chain.sh). What is
+// asserted is WHAT THE PAGE SHOWS:
+//
+//   nobody signed in: the tiles with the network's own figures, the
+//     account's parts inviting sign-in, the parts not built saying so
+//   signed in: reserve N MB (the quote's three parts add up to its total;
+//     afterwards the positions and the history show it, and the fuel paid
+//     what the history says)
+//   a file stored from the terminal page (cli.<network>) draws on the
+//     reservation: a Use with no tokens; unpinned, a Free with its value
+//     and no tokens
+//   the same account's figures on the terminal's Disk screen
+//   give back: what the page quoted is what was paid (the estimate's rule:
+//     nothing moved the curve in between, so the same to the last digit
+//     shown, and never more than the quote)
+//   pictures of the finished page at desktop and phone width
+//
+//   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<its CA>/ca.pem \
+//   BUILD=<build dir> CHAIN=<chain dir> SHOTS=<dir> \
+//   node page.mjs <port> [account]
+//
+// Run from a directory that holds this file, signin-lib.mjs (of
+// packages/user/Supervisor/ui/e2e) and node_modules/playwright-core.
+// BUILD and CHAIN are for tools/apps-demo/fuel.sh: the account is given
+// fuel from the chain's treasury so that it can reserve more than the
+// buffer a sign-up gives. Every step prints "ok" or "FAIL"; the first
+// failure ends the run.
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+process.env.APP = "vserver";
+const { S, carryOn, check, done, person, port, rand, root, shots, snap, step } = await import("./signin-lib.mjs");
+
+const PAGE = `${S}://vserver.${root}`;
+const CLI = `${S}://cli.${root}`;
+const NAME = process.argv[3] ?? `disk${rand()}`;
+const T = 60000;
+/** The megabytes reserved, and given back at the end. */
+const RESERVE = process.env.RESERVE ?? "2";
+const GIVE_BACK = process.env.GIVE_BACK ?? "1";
+const TREE = process.env.TREE ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
+
+const p = await person("resources", true);
+const { page } = p;
+
+const at = (id) => page.locator(`[data-testid="${id}"]`);
+const said = async (id) => ((await at(id).first().innerText({ timeout: T })) ?? "").replace(/\s+/g, " ").trim();
+/** A figure the page wrote ("1,076.7300 PSI") as a number. */
+const num = (text) => parseFloat(text.replace(/,/g, "").replace(/^[^\d.+-]*/, ""));
+const rows = () => page.locator('[data-testid="history-row"]').evaluateAll((list) => list.map((row) => ({ kind: row.dataset.kind, cells: Array.from(row.children, (cell) => cell.textContent.trim()) })));
+const waitFor = async (what, test, ms = T) => {
+    const end = Date.now() + ms;
+    let last;
+    for (;;) {
+        try {
+            last = await test();
+            if (last) return last;
+        } catch (e) {
+            last = e.message;
+        }
+        if (Date.now() > end) throw new Error(`${what} did not happen (last: ${JSON.stringify(last)?.slice(0, 300)})`);
+        await page.waitForTimeout(300);
+    }
+};
+/** The page reads what the chain has now. */
+const again = async () => {
+    await at("again").click();
+    await page.waitForTimeout(1500);
+};
+const fuel = async () => num((await said("whoami")).split("fuel ")[1] ?? "");
+
+let symbol = "";
+
+await step(p, "nobody signed in: the network's prices and its disk show, with real figures", async () => {
+    await page.goto(`${PAGE}/`);
+    await at("tiles").waitFor({ timeout: T });
+    const tiles = {};
+    for (const id of ["cpu", "net", "spot", "surge", "allocated", "index"]) tiles[id] = await said(`tile-${id}`);
+    check(/^CPU\s*[\d,.]+\s*\S+ \/ ms/.test(tiles.cpu), `the CPU tile: ${tiles.cpu}`);
+    check(/^Network\s*[\d,.]+\s*\S+ \/ kB/.test(tiles.net), `the network tile: ${tiles.net}`);
+    check(/^Disk, spot\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.spot) && num(tiles.spot.replace("Disk, spot", "")) > 0, `the spot tile: ${tiles.spot}`);
+    check(/^Disk surge\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.surge), `the surge tile: ${tiles.surge}`);
+    check(/^Disk allocated\s*\d+% of [\d,.]+ (MB|GB)/.test(tiles.allocated) && /in use, .* reserved, .* system$/.test(tiles.allocated), `the allocation tile: ${tiles.allocated}`);
+    check(/^Disk index\s*[\d,.]+\s*\S+ \/ MB/.test(tiles.index), `the index tile: ${tiles.index}`);
+    symbol = tiles.spot.match(/([A-Z]+) \/ MB/)?.[1] ?? "";
+    // The charts drew the days the node has (a new chain: today).
+    for (const chart of ["allocated", "spot", "surge", "cpu", "net"]) check(/\d/.test(await said(`${chart}-figures`)), `the ${chart} chart shows no figures`);
+    check(!/\d{7,}/.test(await page.locator("main").innerText()), "a count of bytes is shown");
+    // The account's parts invite sign-in; nothing of an account shows.
+    for (const part of ["own-disk", "positions", "history"]) check(await at(part).locator("[data-signed-out]").isVisible(), `${part} does not invite sign-in`);
+    check(!(await at("whoami").count()), "an account shows");
+    // The market's price is quoted to anybody.
+    check(num(await said("quote-total")) > 0, "no price is quoted");
+    for (const part of ["index-market", "trade", "fund", "proposals", "changes"]) check((await at(part).innerText()).includes("Not available yet."), `${part} does not say it is not built`);
+    check((await page.locator('[data-testid="param"]').count()) >= 10, "the parameters are not listed");
+    await snap(p, "signed-out");
+    return Object.values(tiles).join(" | ");
+});
+
+await step(p, `signing in from the page comes back to it as ${NAME}`, async () => {
+    await at("header-sign-in").click();
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+    await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
+    await carryOn(p, NAME, { host: `vserver.${root}` });
+    await waitFor("the account in the header", async () => (await said("whoami")).startsWith(NAME));
+    // The page holds no credential: nothing of one is in what a page can read.
+    const kept = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]));
+    check(!/PRIVATE KEY|"token"|Bearer /i.test(kept), `the page holds a credential: ${kept.slice(0, 200)}`);
+    await at("position-reserved").waitFor({ timeout: T });
+    check((await said("position-reserved")).includes("0.0 MB"), `a new account holds a reservation: ${await said("position-reserved")}`);
+    return await said("whoami");
+});
+
+if (process.env.BUILD && process.env.CHAIN) {
+    await step(p, "the account is given fuel from the chain's treasury", async () => {
+        const before = await fuel();
+        execFileSync("bash", [path.join(TREE, "tools/apps-demo/fuel.sh"), process.env.BUILD, process.env.CHAIN, NAME], { stdio: "pipe" });
+        await page.waitForTimeout(2500);
+        await page.reload();
+        const after = await waitFor("more fuel", async () => ((await fuel()) > before ? await fuel() : 0));
+        return `${before} → ${after} ${symbol}`;
+    });
+}
+
+let reserved = { total: 0, curve: 0 };
+await step(p, `reserve ${RESERVE} MB: the three parts of the price add up to the total, and the positions and the history show it`, async () => {
+    await at("amount").fill(RESERVE);
+    await waitFor("the quote for the amount", async () => (await said("send")) === `Reserve ${Number(RESERVE).toFixed(1)} MB`);
+    const [curve, network, own, total] = [num(await said("quote-curve")), num(await said("quote-network-surge")), num(await said("quote-account-surge")), num(await said("quote-total"))];
+    check(curve > 0 && Math.abs(curve + network + own - total) < 1e-9 + total * 1e-12, `curve ${curve} + network surge ${network} + own surge ${own} is not the total ${total}`);
+    check((await said("estimate")).startsWith("An estimate"), "the quote is not said to be an estimate");
+    check((await said("reserve-note")).includes("The surge fee is not returned."), "the note on the surge is missing");
+    const before = await fuel();
+    await at("send").click();
+    await waitFor("the reservation applied", async () => (await said("reserve-done").catch(() => "")).startsWith("Reserved") || Promise.reject(new Error(await said("reserve-problem").catch(() => "waiting"))), 90000);
+    await waitFor("the reservation in the positions", async () => (await said("position-reserved")).includes(`${Number(RESERVE).toFixed(1)} MB`));
+    const first = await waitFor("the reserve in the history", async () => {
+        const list = await rows();
+        return list[0]?.kind === "reserve" ? list[0] : null;
+    });
+    check(first.cells[2] === `+${Number(RESERVE).toFixed(1)} MB`, `the history's disk: ${first.cells[2]}`);
+    const paid = -num(first.cells[3]);
+    // The estimate's rule: what was charged is the quote unless the curve moved; never off by more than a fiftieth.
+    check(paid > 0 && Math.abs(paid - total) <= total / 50, `the history says ${paid} was paid; the quote was ${total}`);
+    check(first.cells[6].startsWith("curve "), `the history's detail: ${first.cells[6]}`);
+    // The reservation's value is what giving it back pays: under what it cost, not its bytes at the market's price.
+    const value = num(await said("position-value"));
+    check(value > 0 && value < paid, `the reservation is valued at ${value}; it cost ${paid}`);
+    const after = await waitFor("the fuel after it", async () => ((await fuel()) < before ? await fuel() : 0));
+    reserved = { total: paid, curve };
+    await snap(p, "reserved");
+    return `quote ${curve} + ${network} + ${own} = ${total} ${symbol}; paid ${paid}; valued at ${value} if given back; fuel ${before} → ${after}`;
+});
+
+// ---- the terminal page: the same account's figures, and a file stored and unpinned
+
+const screen = () => page.evaluate(() => window.__cli?.text() ?? "");
+const until = async (what, why, ms = T) => {
+    const ok = (text) => (typeof what === "string" ? text.includes(what) : what instanceof RegExp ? what.test(text) : what(text));
+    const end = Date.now() + ms;
+    let text = "";
+    for (;;) {
+        text = await screen().catch(() => "");
+        if (ok(text)) return text;
+        if (Date.now() > end) throw new Error(`the terminal does not show ${why ?? what}:\n${text}`);
+        await page.waitForTimeout(150);
+    }
+};
+const key = (k) => page.keyboard.press(k);
+const pressUntil = async (k, what, why) => {
+    for (let i = 0; ; ++i) {
+        await key(k);
+        try {
+            return await until(what, why, 8000);
+        } catch (e) {
+            if (i >= 4) throw e;
+        }
+    }
+};
+const home = async () => {
+    if (!(await screen()).split("\n")[0].includes("clpsi  www")) await key("F1");
+    await until((t) => t.split("\n")[0].includes("clpsi  www") && /Your apps|Apps on this network/.test(t), "the landing page");
+};
+const open = async (app, shows) => {
+    await home();
+    const text = await screen();
+    const line = text.split("\n").find((l) => new RegExp(`^.? ?\\d+ {2}.*\\b${app}\\b`).test(l.trim()) || new RegExp(`\\d {2}\\S.* ${app}( |$)`).test(l));
+    const n = line?.match(/(\d+) {2}/)?.[1];
+    if (!n) throw new Error(`the landing page lists no ${app}:\n${text}`);
+    await key(n);
+    await until((t) => t.split("\n")[0].includes(`clpsi  ${app}`), `${app} in front`);
+    return until(shows, `${app}'s screen`);
+};
+
+await step(p, "the terminal's Disk screen shows the same account's figures as the page", async () => {
+    const onPage = { reserved: (await said("position-reserved")).match(/[\d,.]+ MB/)[0], value: await said("position-value"), spot: (await said("tile-spot")).match(/[\d,.]+/)[0] };
+    await page.goto(`${CLI}/`);
+    await page.waitForFunction(() => window.__cli?.ready === true, null, { timeout: T });
+    // (The first time an app is entered the network asks "Continue as <account>": one press.)
+    await page.waitForTimeout(1500);
+    if (new URL(page.url()).host !== `cli.${root}`) await carryOn(p, NAME, { host: `cli.${root}` });
+    await page.waitForFunction(() => window.__cli?.ready === true, null, { timeout: T });
+    await until((t) => t.includes(`signed in as ${NAME}`), "the landing page, signed in");
+    await open("vserver", (t) => t.includes("Your resources") && t.includes("d   Disk"));
+    const text = await pressUntil("d", (t) => t.includes("The price of a megabyte now") && /Reserved\s+[\d,.]+ MB/.test(t) && t.includes("b   Reserve disk"), "the Disk screen");
+    check(new RegExp(`Reserved\\s+${onPage.reserved.replace(".", "\\.")}`).test(text), `the terminal's reservation is not the page's ${onPage.reserved}:\n${text}`);
+    check(text.includes(`Giving all of the reservation back pays ${onPage.value} now.`), `the terminal's value is not the page's ${onPage.value}:\n${text}`);
+    check(/Curve\s+[\d,.]+ \S+/.test(text) && /Network surge\s+[\d,.]+ \S+/.test(text) && /Your surge\s+[\d,.]+ \S+/.test(text), `the price is not in its three parts:\n${text}`);
+    check(/\d+% of [\d,.]+ (MB|GB) is allocated/.test(text), `the allocation:\n${text}`);
+    await snap(p, "terminal-disk");
+    await key("Escape");
+    return text.split("\n").filter((l) => /Reserved|Giving all|Curve|Network surge|Your surge|allocated/.test(l)).map((l) => l.trim().replace(/\s+/g, " ")).join(" | ");
+});
+
+await step(p, "a file stored from the terminal draws on the reservation, and unpinning it frees the disk", async () => {
+    await open("ipfs", (t) => /no files yet|Your files|↑↓ Enter open/i.test(t));
+    await pressUntil("u", "ipfs asks for files of yours", "the terminal's own question");
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: T }), key("Enter")]);
+    await chooser.setFiles([{ name: "hello.txt", mimeType: "text/plain", buffer: Buffer.from("hello from the resources test\n".repeat(20)) }]);
+    await until(/hello\.txt/, "the chosen file, before it is uploaded");
+    await until(/Enter:? upload/i, "what the upload costs", 60000);
+    await key("Enter");
+    await until((t) => /hello\.txt/.test(t) && !/reading|ready /.test(t) && /stored|hello\.txt +\d/.test(t), "the file in the list", 120000);
+    await until((t) => !/Uploading 1 file/.test(t), "the upload done", 120000);
+    await pressUntil("x", "u: unpin", "what unpinning gives back");
+    await key("u");
+    await until(/"hello\.txt" left your files/, "the file gone from the list", 120000);
+    return "hello.txt stored, then unpinned";
+});
+
+await step(p, "the history shows the use from the reservation and the free: each with no tokens, the free with its value", async () => {
+    await page.goto(`${PAGE}/`);
+    await at("history").waitFor({ timeout: T });
+    const list = await waitFor("a use and a free in the history", async () => {
+        const all = await rows();
+        return all.some((r) => r.kind === "useReserved") && all.some((r) => r.kind === "free") ? all : null;
+    });
+    const use = list.find((r) => r.kind === "useReserved");
+    const free = list.find((r) => r.kind === "free");
+    check(use.cells[1] === "Use" && use.cells[2].startsWith("-") && use.cells[3] === "—" && use.cells[6] === "from your reservation", `the use: ${use.cells.join(" | ")}`);
+    check(free.cells[1] === "Free" && free.cells[2].startsWith("+") && free.cells[3] === "—", `the free: ${free.cells.join(" | ")}`);
+    check(/valued at [\d,.]+ \S+ \/ MB \(spot [\d,.]+/.test(free.cells[6]), `the free's value: ${free.cells[6]}`);
+    check(!list.some((r) => r.kind === "useMarket"), "disk was bought from the market while a reservation covered it");
+    // Every row says when.
+    check(list.every((r) => /\d{4}/.test(r.cells[0])), `a row has no time: ${list.map((r) => r.cells[0]).join(", ")}`);
+    return `${use.cells.slice(1, 7).join(" | ")} ;; ${free.cells.slice(1, 7).join(" | ")}`;
+});
+
+await step(p, `give back ${GIVE_BACK} MB: what the page quoted is what is paid`, async () => {
+    await at("mode-give-back").click();
+    await at("amount").fill(GIVE_BACK);
+    await waitFor("the quote for the amount", async () => (await said("send")) === `Give back ${Number(GIVE_BACK).toFixed(1)} MB`);
+    const [quoted, kept] = [num(await said("quote-paid")), num(await said("quote-fee"))];
+    check(quoted > 0, `nothing is quoted: ${await said("quote-paid")}`);
+    // Never more than nine tenths of what those bytes cost.
+    check(quoted <= (reserved.curve * Number(GIVE_BACK)) / Number(RESERVE) + 1e-9, `giving back ${GIVE_BACK} MB is quoted ${quoted}; all ${RESERVE} cost ${reserved.curve} on the curve`);
+    const [fuelBefore, heldBefore] = [await fuel(), await said("held")];
+    await at("send").click();
+    await waitFor("the give-back applied", async () => (await said("reserve-done").catch(() => "")).startsWith("Given back") || Promise.reject(new Error(await said("reserve-problem").catch(() => "waiting"))), 90000);
+    const first = await waitFor("the give-back in the history", async () => {
+        const list = await rows();
+        return list[0]?.kind === "giveBack" ? list[0] : null;
+    });
+    const paid = num(first.cells[3]);
+    check(first.cells[3].startsWith("+") && first.cells[2] === `-${Number(GIVE_BACK).toFixed(1)} MB`, `the history's row: ${first.cells.join(" | ")}`);
+    // Nothing moved the curve between the quote and the transaction on this chain: the same to the last digit, and never more.
+    check(paid <= quoted + 1e-9 && quoted - paid <= quoted / 50, `the history says ${paid} was paid; the quote was ${quoted}`);
+    await waitFor("the smaller reservation", async () => (await said("held")) !== heldBefore);
+    await snap(p, "given-back");
+    return `quoted ${quoted} ${symbol} (the network keeps ${kept}); paid ${paid}; reserved ${heldBefore} → ${await said("held")}; fuel ${fuelBefore} → ${await fuel()}`;
+});
+
+await step(p, "pictures of the finished page, at desktop and phone width", async () => {
+    await at("mode-reserve").click();
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await again();
+    const desktop = `${shots}/resources-desktop.png`;
+    await page.screenshot({ path: desktop, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(500);
+    // Nothing is wider than the phone's screen.
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check(wide <= 1, `the page is ${wide}px wider than a phone's screen`);
+    const phone = `${shots}/resources-phone.png`;
+    await page.screenshot({ path: phone, fullPage: true });
+    return `${desktop}, ${phone}`;
+});
+
+await done();

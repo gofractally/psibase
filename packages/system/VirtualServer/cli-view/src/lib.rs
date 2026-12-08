@@ -6,6 +6,12 @@
 //! Below that: what the network charges now for network use, CPU time and
 //! storage, and what the user's last transactions cost (the statement the
 //! plugin keeps on this device from the service's billing events).
+//! `d` opens DISK (gofractally/psibase#2445): what the network's disk is
+//! allocated to, the price of a megabyte now in its three parts (the
+//! curve's price, the network's surge, the user's own surge), the user's
+//! reservation and what giving it back pays, and reserving disk and giving
+//! it back. Every figure there is the plugin's own text, the same the web
+//! page shows.
 //! It asks its own app's plugin; what it shows is read when the view is
 //! opened, after each command, and on `r` (the service emits no event
 //! for fuel being used, so nothing here is live).
@@ -17,6 +23,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::cell::RefCell;
+
+/// The plugin's records of disk, as it declares them: its own source.
+#[path = "../../client-plugin/src/disk.rs"]
+#[allow(dead_code)]
+mod disk;
 
 /// The plugin's `Fuel`, as it packs it. (Declared again here: the plugin
 /// is a module of its own and has no separate interface crate yet.)
@@ -103,8 +114,28 @@ struct Page {
     charges: Vec<Charge>,
     /// Setting what it is kept at: the threshold and the capacity, and which is typed into.
     edit: Option<([String; 2], usize)>,
+    /// The Disk screen, while it is open.
+    disk: Option<DiskScreen>,
     message: String,
     failed: bool,
+}
+
+/// What the Disk screen is taking an amount for.
+#[derive(Clone, Copy, PartialEq)]
+enum Asking {
+    Reserve,
+    GiveBack,
+}
+
+#[derive(Default)]
+struct DiskScreen {
+    overview: Option<disk::Overview>,
+    /// The user's disk; none: nobody is signed in (or it could not be read).
+    holding: Option<disk::Holding>,
+    /// The price of one megabyte now, for the user.
+    one: Option<disk::Quote>,
+    /// An amount is being typed: for what, the megabytes typed, their quote.
+    asking: Option<(Asking, String, Option<disk::Quote>)>,
 }
 
 thread_local! {
@@ -122,12 +153,123 @@ async fn ask<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::
     psio::from_pssz::<T>(&bytes).map_err(|e| pcp::Error::new(format!("{method}: {e}")))
 }
 
-const HINT: &str = "f fill it now   t what it is kept at   r read again   Esc leave";
+const HINT: &str = "f fill it now   t what it is kept at   d disk   r read again   Esc leave";
+const DISK_HINT: &str = "b reserve disk   g give disk back   r read again   Esc back";
+const AMOUNT_HINT: &str = "type megabytes   Enter send   Esc cancel";
 const EDIT_HINT: &str = "Tab the other field   Enter save   Esc cancel";
+
+/// The Disk screen's lines, the rows that take a click, and the cursor.
+fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usize, &'static str)>, Option<(u16, u16)>) {
+    let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+    let dim = Style::new().fg(Color::DarkGray);
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let mut lines = vec![Line::styled("Disk", head), Line::from("")];
+    let (mut hits, mut cursor) = (Vec::new(), None);
+    let Some(o) = &d.overview else {
+        lines.push(Line::styled("  …", dim));
+        return (lines, hits, cursor);
+    };
+    if !o.billing {
+        lines.push(Line::from("  This network does not bill: disk has no price, and none is sold or reserved."));
+        return (lines, hits, cursor);
+    }
+    lines.push(Line::styled("The network's disk", head));
+    lines.push(Line::from(format!("  {}% of {} is allocated", o.allocated_pct, o.capacity_text)));
+    lines.push(Line::styled(format!("  in use {}  ·  reserved {}  ·  system, unpaid {}  ·  left {}", o.in_use_text, o.reserved_text, o.system_text, o.left_text), dim));
+    lines.push(Line::from(""));
+    lines.push(Line::styled("The price of a megabyte now", head));
+    match &d.one {
+        Some(q) => {
+            lines.push(Line::from(format!("  {:<16}{:>22}", "Curve", q.curve_text)));
+            lines.push(Line::from(format!("  {:<16}{:>22}   {}", "Network surge", q.network_surge_text, if o.surge_on { format!("{} on top of the curve's price", o.surge_pct) } else { "none now".to_string() })));
+            lines.push(Line::from(format!("  {:<16}{:>22}", "Your surge", if signed_in { q.account_surge_text.clone() } else { "sign in to see".to_string() })));
+            lines.push(Line::styled(format!("  {:<16}{:>22}", "In all, about", q.total_text), bold));
+        }
+        None => {
+            lines.push(Line::from(format!("  {:<16}{:>22}", "Curve", o.spot_text)));
+            lines.push(Line::from(format!("  {:<16}{:>22}", "Network surge", o.surge_text)));
+        }
+    }
+    lines.push(Line::styled(format!("  The index ({} average of the curve's price) is {}. A surge fee is never returned.", o.index_window, o.index_text), dim));
+    lines.push(Line::from(""));
+    lines.push(Line::styled("Your disk", head));
+    match &d.holding {
+        None => lines.push(Line::from(if signed_in { "  …" } else { "  Sign in to see the disk you use and hold reserved." })),
+        Some(h) => {
+            lines.push(Line::from(format!(
+                "  Reserved  {:>12}{}",
+                h.reserved_text,
+                if h.avg_cost_text.is_empty() { String::new() } else { format!("   average cost {}", h.avg_cost_text) }
+            )));
+            lines.push(Line::from(format!("  In use    {:>12}", h.in_use_text)));
+            lines.push(Line::from(format!("  Giving all of the reservation back pays {} now.", h.give_back_text)));
+            lines.push(Line::styled(format!("  That is your average cost less {}, never more than the curve releases: a rise in the price adds nothing.", h.give_back_fee_pct), dim));
+            lines.push(Line::styled(format!("  Disk you free returns to your reservation valued at {} ({} of the curve's price). No tokens are paid.", h.freed_text, h.freed_pct), dim));
+            lines.push(Line::from(""));
+            match &d.asking {
+                None => {
+                    hits.push((lines.len(), "b"));
+                    lines.push(Line::styled("  b   Reserve disk", bold));
+                    hits.push((lines.len(), "g"));
+                    lines.push(Line::styled("  g   Give disk back", bold));
+                }
+                Some((what, typed, quote)) => {
+                    let ask = match what {
+                        Asking::Reserve => "  Reserve how many MB?    ",
+                        Asking::GiveBack => "  Give back how many MB?  ",
+                    };
+                    cursor = Some(((ask.chars().count() + typed.chars().count()) as u16, lines.len() as u16));
+                    lines.push(Line::styled(format!("{ask}{typed}"), bold));
+                    match (what, quote) {
+                        (_, None) => lines.push(Line::styled("    megabytes, as a number: 64, or 0.5", dim)),
+                        (Asking::Reserve, Some(q)) => {
+                            lines.push(Line::from(format!("    {:<18}{:>22}", "Curve", q.curve_text)));
+                            lines.push(Line::from(format!("    {:<18}{:>22}", "Network surge", q.network_surge_text)));
+                            lines.push(Line::from(format!("    {:<18}{:>22}", "Your surge", q.account_surge_text)));
+                            lines.push(Line::styled(format!("    {:<18}{:>22}", "You pay, about", q.total_text), bold));
+                            lines.push(Line::styled(format!("    Giving these {} back straight away would pay about {}. The surge fee is not returned.", q.disk_text, q.back_text), dim));
+                            lines.push(Line::styled(format!("    {}", q.estimate), dim));
+                        }
+                        (Asking::GiveBack, Some(q)) => {
+                            if q.give_back_bytes < q.bytes {
+                                lines.push(Line::styled(format!("    You hold {} reserved: that is the most you can give back.", q.give_back_disk_text), Style::new().fg(Color::LightRed)));
+                            }
+                            lines.push(Line::styled(format!("    {:<22}{:>22}", "You are paid, about", q.give_back_text), bold));
+                            lines.push(Line::from(format!("    {:<22}{:>22}", "The network keeps", q.give_back_fee_text)));
+                            lines.push(Line::styled(format!("    {}", q.estimate), dim));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (lines, hits, cursor)
+}
 
 fn redraw() {
     with(|p| {
         let Some(mut screen) = p.screen.take() else { return };
+        if let Some(d) = &p.disk {
+            let (mut lines, hits, cursor) = disk_lines(d, !host::user().is_empty());
+            lines.push(Line::from(""));
+            lines.push(Line::styled(format!("  {}", p.message), Style::new().fg(if p.failed { Color::LightRed } else { Color::Green })));
+            screen.draw(|frame| {
+                let area = frame.area();
+                for (line, key) in hits {
+                    if (line as u16) < area.height {
+                        term::hit(Rect::new(area.x, area.y + line as u16, area.width, 1), key);
+                    }
+                }
+                frame.render_widget(Paragraph::new(lines), area);
+                if let Some((x, y)) = cursor {
+                    if y < area.height {
+                        frame.set_cursor_position((area.x + x, area.y + y));
+                    }
+                }
+            });
+            p.screen = Some(screen);
+            return;
+        }
         let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
         let dim = Style::new().fg(Color::DarkGray);
         let bold = Style::new().add_modifier(Modifier::BOLD);
@@ -174,6 +316,8 @@ fn redraw() {
                         lines.push(Line::styled("  f   Fill it now, from your balance", bold));
                         hits.push((lines.len(), "t"));
                         lines.push(Line::styled("  t   Change when it is refilled, and how full", bold));
+                        hits.push((lines.len(), "d"));
+                        lines.push(Line::styled("  d   Disk: its price, what you hold reserved, reserve and give back", bold));
                     }
                 }
                 // The token's decimals, as the capacity is written.
@@ -182,7 +326,7 @@ fn redraw() {
                     lines.push(Line::from(""));
                     lines.push(Line::styled("What the network charges now", head));
                     let per = |price: u64, unit: u64, units: &[(&str, u64)]| format!("{} per {}", written(price as i64, decimals), amount(unit.max(1), units));
-                    lines.push(Line::from(format!("  Network   {:<28} in use {}%", per(prices.net_price, prices.net_unit, BYTES), prices.net_usage_pct)));
+                    lines.push(Line::from(format!("  Network   {:<28} in use {}%", per(prices.net_price, (prices.net_unit / 8).max(1), BYTES), prices.net_usage_pct)));
                     lines.push(Line::from(format!("  CPU       {:<28} in use {}%", per(prices.cpu_price, prices.cpu_unit, TIME), prices.cpu_usage_pct)));
                     lines.push(Line::from(format!("  Storage   {:<28} taken  {}%", format!("{} per 1.0 KiB", prices.disk_kib), prices.disk_usage_pct)));
                 }
@@ -267,6 +411,141 @@ async fn reload() {
     redraw();
 }
 
+/// Reads the Disk screen: the network's part, then the user's.
+async fn reload_disk() {
+    match ask::<disk::Overview>("overview", psio::to_pssz(&())).await {
+        Ok(overview) => with(|p| {
+            if let Some(d) = &mut p.disk {
+                d.overview = Some(overview);
+            }
+        }),
+        Err(error) => say(Err(error)),
+    }
+    redraw();
+    if !with(|p| p.disk.as_ref().and_then(|d| d.overview.as_ref()).is_some_and(|o| o.billing)) {
+        return;
+    }
+    let one = ask::<disk::Quote>("quote", psio::to_pssz(&(disk::MB,))).await.ok();
+    let holding = match host::user().is_empty() {
+        true => None,
+        false => ask::<disk::Holding>("holding", psio::to_pssz(&())).await.ok(),
+    };
+    with(|p| {
+        if let Some(d) = &mut p.disk {
+            d.one = one;
+            d.holding = holding;
+        }
+    });
+    redraw();
+}
+
+/// The quote for what is typed, if it is an amount.
+async fn requote() {
+    let Some(typed) = with(|p| p.disk.as_ref().and_then(|d| d.asking.as_ref().map(|(_, typed, _)| typed.clone()))) else { return };
+    let quote = match disk::bytes_of(&typed) {
+        Some(bytes) => ask::<disk::Quote>("quote", psio::to_pssz(&(bytes,))).await.ok(),
+        None => None,
+    };
+    with(|p| {
+        if let Some((_, now, slot)) = p.disk.as_mut().and_then(|d| d.asking.as_mut()) {
+            // (An answer to what was typed before is dropped.)
+            if *now == typed {
+                *slot = quote;
+            }
+        }
+    });
+    redraw();
+}
+
+/// A key on the Disk screen.
+async fn disk_key(key: Key) {
+    let code = key.code.as_str();
+    if let Some((what, typed)) = with(|p| p.disk.as_ref().and_then(|d| d.asking.as_ref().map(|(what, typed, _)| (*what, typed.clone())))) {
+        fn asking(p: &mut Page) -> Option<&mut (Asking, String, Option<disk::Quote>)> {
+            p.disk.as_mut().and_then(|d| d.asking.as_mut())
+        }
+        match code {
+            "Esc" => with(|p| {
+                if let Some(d) = &mut p.disk {
+                    d.asking = None;
+                }
+            }),
+            "Enter" => {
+                let Some(bytes) = disk::bytes_of(&typed) else {
+                    say(Err(pcp::Error::new("An amount is megabytes, as a number: 64, or 0.5.")));
+                    return;
+                };
+                let (method, done) = match what {
+                    Asking::Reserve => ("reserve", "Reserved"),
+                    Asking::GiveBack => ("give_back", "Given back"),
+                };
+                say(Ok("Waiting for the network…".to_string()));
+                let result = ask::<String>(method, psio::to_pssz(&(bytes,))).await;
+                let sent = result.is_ok();
+                say(result.map(|id| format!("{done} {}  ·  transaction {}…", disk::disk(bytes), id.chars().take(12).collect::<String>())));
+                if sent {
+                    with(|p| {
+                        if let Some(d) = &mut p.disk {
+                            d.asking = None;
+                        }
+                    });
+                    reload_disk().await;
+                }
+            }
+            "Backspace" => {
+                with(|p| {
+                    if let Some((_, typed, _)) = asking(p) {
+                        typed.pop();
+                    }
+                });
+                requote().await;
+            }
+            c if c.len() == 1 && (c.as_bytes()[0].is_ascii_digit() || c == ".") && !key.ctrl => {
+                with(|p| {
+                    if let Some((_, typed, _)) = asking(p) {
+                        typed.push_str(c);
+                    }
+                });
+                requote().await;
+            }
+            _ => {}
+        }
+        term::client().hint(with(|p| if p.disk.as_ref().is_some_and(|d| d.asking.is_some()) { AMOUNT_HINT } else { DISK_HINT }).to_string());
+        redraw();
+        return;
+    }
+    match code {
+        "Esc" | "q" => {
+            with(|p| p.disk = None);
+            term::client().hint(HINT.to_string());
+            say(Ok(String::new()));
+            reload().await;
+            return;
+        }
+        "r" => {
+            say(Ok(String::new()));
+            reload_disk().await;
+        }
+        "b" | "g" => {
+            let what = if code == "b" { Asking::Reserve } else { Asking::GiveBack };
+            let open = with(|p| match &mut p.disk {
+                Some(d) if d.holding.is_some() => {
+                    d.asking = Some((what, "1".to_string(), None));
+                    true
+                }
+                _ => false,
+            });
+            if open {
+                term::client().hint(AMOUNT_HINT.to_string());
+                say(Ok(String::new()));
+                requote().await;
+            }
+        }
+        _ => {}
+    }
+    redraw();
+}
+
 pub struct View;
 
 impl ViewHandler for View {
@@ -295,6 +574,10 @@ impl ViewHandler for View {
     }
 
     async fn key(&self, key: Key) -> Result<()> {
+        if with(|p| p.disk.is_some()) {
+            disk_key(key).await;
+            return Ok(());
+        }
         let code = key.code.as_str();
         if with(|p| p.edit.is_some()) {
             match code {
@@ -345,6 +628,12 @@ impl ViewHandler for View {
                     false => format!("Filled  ·  transaction {}…", id.chars().take(12).collect::<String>()),
                 }));
                 reload().await;
+            }
+            "d" => {
+                with(|p| p.disk = Some(DiskScreen::default()));
+                term::client().hint(DISK_HINT.to_string());
+                say(Ok(String::new()));
+                reload_disk().await;
             }
             "t" => {
                 with(|p| {

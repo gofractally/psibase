@@ -39,6 +39,8 @@ use psibase_client_plugin::{self as pcp, envelope, host, interface, table, Error
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 
+pub mod disk;
+
 pub const SERVICE: &str = "vserver";
 
 /// The memo of the transfer an automatic refill (`top_up`) adds. THIS TEXT
@@ -216,22 +218,70 @@ interface! {
         /// and a transaction is charged once, for the net of the rows it
         /// adds and removes. Empty: the network does not bill.
         fn disk_cost(bytes: u64) -> String;
-        /// What a transaction that removes `bytes` billed bytes of
-        /// objective storage, net, is refunded for them now: their price
-        /// now less the network's refund fee, as the service answers it
-        /// (the fee is the chain's setting, read by the service; nothing
-        /// of it is assumed here). Written as `disk_cost`.
-        fn disk_refund(bytes: u64) -> String;
-        /// The network's refund fee, in parts per million: the share of
-        /// the price of freed storage that the network keeps (the
-        /// service's `storageCost { refundFeePpm }`). For a view that
-        /// says what freeing storage returns.
-        fn disk_refund_fee_ppm() -> u32;
+        /// What every account sees of the network's resources: the price
+        /// now of CPU time, network use and disk, the disk surge fee, and
+        /// what the network's disk is allocated to. Nobody's own:
+        /// answered to anybody, signed in or not. `billing` false: the
+        /// network does not bill, and nothing has a price.
+        fn overview() -> disk::Overview;
+        /// The network's disk for each of the last `days` UTC days (at
+        /// most 366), oldest first: the spot price and the surge fee as
+        /// the day's open, high, low and close, and the allocation at its
+        /// close. Nobody's own.
+        fn disk_days(days: u32) -> Vec<disk::Day>;
+        /// The network's settings, to read: each with its value in plain
+        /// words. Nobody's own.
+        fn params() -> Vec<disk::Param>;
+        /// The signed-in account's disk: what it holds reserved and in
+        /// use, what the reservation cost, and what giving it back pays
+        /// now. For this app's own view (and the landing page).
+        fn holding() -> disk::Holding;
+        /// What reserving `bytes` costs now, in its three parts, and what
+        /// giving `bytes` back pays now: for the signed-in account, or for
+        /// nobody (the market's price alone). An estimate, and it says so.
+        fn quote(bytes: u64) -> disk::Quote;
+        /// The signed-in account's movements of disk, newest first:
+        /// `count` of them (at most 100), older than `before` (a cursor
+        /// an earlier answer gave; empty: the newest).
+        fn history(count: u32, before: String) -> disk::History;
+        /// The signed-in account's disk at the close of each of the last
+        /// `days` UTC days, oldest first.
+        fn own_days(days: u32) -> Vec<disk::OwnDay>;
+        /// The prices of CPU time (per ms) and network use (per kB) for
+        /// each of the last `days` UTC days, oldest first: the day's
+        /// open, high, low and close. Nobody's own.
+        fn price_days(days: u32) -> Vec<disk::PriceDay>;
+        /// Reserves `bytes` of disk for the signed-in account, at the
+        /// price the curve has when the transaction is applied (`quote`
+        /// is the estimate), paid from its fuel. Where the fuel does not
+        /// cover the estimate, what is missing is moved from the account's
+        /// balance of the billing token in the same transaction. For this
+        /// app's own view. Answers the transaction's id.
+        fn reserve(bytes: u64) -> String;
+        /// Gives `bytes` of the signed-in account's reservation back to
+        /// the market: its fuel is credited what `quote` estimates. For
+        /// this app's own view. Answers the transaction's id.
+        fn give_back(bytes: u64) -> String;
         /// From the client's broker, before a transaction of the user's is
         /// signed: adds a refill to the transaction `tx` if one is due.
         /// Answers what it added in words; empty: nothing.
         fn top_up(tx: u64) -> String;
     }
+}
+
+pub mod events {
+    use super::*;
+    interface! {
+        pub trait Api = "vserver.events" {
+            /// The signed-in account's disk changed by this client's own
+            /// command: read `holding`, `history` and the overview again.
+            fn disk_changed();
+        }
+    }
+}
+
+fn emit() -> events::api::Proxy<pcp::Notify> {
+    events::api::Proxy(pcp::Notify::views())
 }
 
 /// An amount in the smallest unit as the service writes it.
@@ -277,6 +327,23 @@ fn own_view() -> Result<()> {
         return Err(Error::of(pcp::kind::NOT_SIGNED_IN, "sign in first"));
     }
     Ok(())
+}
+
+/// The signed-in account, for what is an account's own to see: asked by
+/// this app's view (or the landing page).
+async fn own_account() -> Result<String> {
+    if !pcp::card::for_this_caller() {
+        return Err(Error::new("an account's disk is its own to see"));
+    }
+    let user = host::user();
+    if user.is_empty() {
+        return Err(Error::of(pcp::kind::NOT_SIGNED_IN, "sign in first"));
+    }
+    let (enabled, token) = billing().await?;
+    if token.is_none() || !enabled {
+        return Err(Error::new("this network does not bill: no disk is sold or reserved"));
+    }
+    Ok(user)
 }
 
 /// What was read, and when: a transaction does not cost two queries.
@@ -371,6 +438,18 @@ async fn billing() -> Result<(bool, Option<u32>)> {
     Ok(read)
 }
 
+/// The quote for `bytes`, for whoever is signed in (or nobody).
+async fn quote(bytes: u64) -> Result<disk::Quote> {
+    let (enabled, token) = billing().await?;
+    if token.is_none() || !enabled {
+        return Err(Error::new("this network does not bill: disk has no price"));
+    }
+    // An account's own surge and reservation are its own: named only for
+    // its own view. Anyone else is quoted the market's price.
+    let user = if pcp::card::for_this_caller() { host::user() } else { String::new() };
+    disk::quote_of(bytes, &data(&host::query(disk::quote_query(bytes, &user)).await?)?)
+}
+
 /// An amount as the service wrote it, with the billing token's symbol.
 pub fn priced(amount: &str, symbol: &str) -> String {
     if symbol.is_empty() {
@@ -380,7 +459,7 @@ pub fn priced(amount: &str, symbol: &str) -> String {
     }
 }
 
-/// `diskCost` or `diskRefund` of `bytes`, with the billing token's symbol.
+/// `diskCost` of `bytes`, with the billing token's symbol.
 async fn disk_quote(field: &str, bytes: u64) -> Result<String> {
     let (enabled, token) = billing().await?;
     if token.is_none() || !enabled {
@@ -623,16 +702,103 @@ impl ApiHandler for Vserver {
         disk_quote("diskCost", bytes).await
     }
 
-    async fn disk_refund(&self, bytes: u64) -> Result<String> {
-        disk_quote("diskRefund", bytes).await
+    async fn overview(&self) -> Result<disk::Overview> {
+        let (enabled, token) = billing().await?;
+        if token.is_none() || !enabled {
+            return Ok(disk::Overview::default());
+        }
+        disk::overview_of(&data(&host::query(disk::OVERVIEW_QUERY).await?)?)
     }
 
-    async fn disk_refund_fee_ppm(&self) -> Result<u32> {
-        let data = data(&host::query("query { storageCost { refundFeePpm } }").await?)?;
-        data["storageCost"]["refundFeePpm"]
-            .as_u64()
-            .map(|ppm| ppm as u32)
-            .ok_or_else(|| Error::new("the resource service did not say its refund fee".to_string()))
+    async fn disk_days(&self, days: u32) -> Result<Vec<disk::Day>> {
+        let (enabled, token) = billing().await?;
+        if token.is_none() || !enabled {
+            return Ok(Vec::new());
+        }
+        disk::days_of(&data(&host::query(disk::days_query(days.clamp(1, 366))).await?)?)
+    }
+
+    async fn params(&self) -> Result<Vec<disk::Param>> {
+        Ok(disk::params_of(&data(&host::query(disk::PARAMS_QUERY).await?)?))
+    }
+
+    async fn holding(&self) -> Result<disk::Holding> {
+        let user = own_account().await?;
+        disk::holding_of(&user, &data(&host::query(disk::holding_query(&user)).await?)?)
+    }
+
+    async fn quote(&self, bytes: u64) -> Result<disk::Quote> {
+        quote(bytes).await
+    }
+
+    async fn history(&self, count: u32, before: String) -> Result<disk::History> {
+        let user = own_account().await?;
+        disk::history_of(&data(&host::query(disk::history_query(&user, count.clamp(1, pcp::page::MAX_PAGE), &before)).await?)?)
+    }
+
+    async fn own_days(&self, days: u32) -> Result<Vec<disk::OwnDay>> {
+        let user = own_account().await?;
+        disk::own_days_of(&data(&host::query(disk::own_days_query(&user, days.clamp(1, 366))).await?)?)
+    }
+
+    async fn price_days(&self, days: u32) -> Result<Vec<disk::PriceDay>> {
+        let (enabled, token) = billing().await?;
+        if token.is_none() || !enabled {
+            return Ok(Vec::new());
+        }
+        disk::price_days_of(&data(&host::query(disk::price_days_query(days.clamp(1, 366))).await?)?)
+    }
+
+    async fn reserve(&self, bytes: u64) -> Result<String> {
+        own_view()?;
+        if bytes == 0 {
+            return Err(Error::new("say how much disk to reserve"));
+        }
+        let user = host::user();
+        let (enabled, token) = billing().await?;
+        let Some(token) = token.filter(|_| enabled) else { return Err(Error::new("this network does not bill: disk is not sold")) };
+        let estimate: u64 = quote(bytes).await?.total.parse().unwrap_or(0);
+        let ((fuel, _, _), _) = resources(&user, true).await?;
+        // What the fuel lacks for it, with a fiftieth of the estimate more:
+        // the price is the curve's when the transaction is applied.
+        let missing = (estimate.saturating_add(estimate / 50)).saturating_sub(fuel);
+        let applied = if missing == 0 {
+            let mut transaction = host::transaction();
+            transaction.add("buy_disk", psio::to_pssz(&(bytes,)));
+            transaction.submit().await?
+        } else {
+            // One transaction, opened here: the wallet's plugin adds the
+            // transfer into the fuel, this one its own service's actions.
+            // It crosses apps, so the client shows it to the user before
+            // it is signed.
+            let tx = host::open_transaction().await?;
+            let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
+            let added: u64 = wallet.refuel(tx.handle(), token, missing.to_string(), "Fuel to reserve disk".to_string()).await?.parse().unwrap_or(0);
+            if fuel.saturating_add(added) < estimate {
+                tx.drop().await?;
+                return Err(Error::new("Your fuel and your balance together do not cover this reservation."));
+            }
+            tx.add("refresh_res", psio::to_pssz(&())).await?;
+            tx.add("buy_disk", psio::to_pssz(&(bytes,))).await?;
+            tx.submit().await?
+        };
+        // What was read of the fuel is no longer what is there.
+        HELD.with(|h| h.borrow_mut().resources = None);
+        emit().disk_changed();
+        Ok(applied.id)
+    }
+
+    async fn give_back(&self, bytes: u64) -> Result<String> {
+        own_view()?;
+        if bytes == 0 {
+            return Err(Error::new("say how much disk to give back"));
+        }
+        let mut transaction = host::transaction();
+        transaction.add("sell_disk", psio::to_pssz(&(bytes,)));
+        let applied = transaction.submit().await?;
+        HELD.with(|h| h.borrow_mut().resources = None);
+        emit().disk_changed();
+        Ok(applied.id)
     }
 
     async fn fill(&self) -> Result<String> {
@@ -725,7 +891,7 @@ impl ApiHandler for Vserver {
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::Tag],
+    interfaces: [api::Tag, events::api::Tag],
     tables: [Charge],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api_dispatch(&Vserver, &m.method, &m.body).await },
 }

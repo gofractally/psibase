@@ -218,17 +218,19 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
 ### Fuel
 
 *What storage costs* is asked of the same plugin by any other: `vserver`'s client plugin has
-`disk_cost(bytes)` and `disk_refund(bytes)`, which answer the price now, written with the
-billing token's decimals and symbol (`0.0153 PSI`), of a transaction's net increase or
-decrease of that many billed bytes of objective storage. A plugin can query only its own
-service, so this is how one shows a price before the user stores something. A transaction is
-charged once, for the net of the rows it adds and removes, and a row is billed
-`rowOverhead + max(key + value, minObject)`, 128 each unless the chain says otherwise (the
-resource service's `storageCost` query; `StorageCost::row_cost` in
-`psibase::services::virtual_server`; gofractally/psibase#2437). Freeing storage always returns
-the price of the freed bytes now less the network's refund fee: a setting of the chain's
-resource service (`set_storage_refund_fee`, half unless set), which `disk_refund` already
-takes off and `disk_refund_fee_ppm()` says.
+`disk_cost(bytes)`, which answers the price now, written with the billing token's decimals
+and symbol (`0.0153 PSI`), of taking that many billed bytes of objective storage from the
+market. A plugin can query only its own service, so this is how one shows a price before the
+user stores something. A transaction is charged once, for the net of the rows it adds and
+removes, and a row is billed `rowOverhead + max(key + value, minObject)`, 128 each unless the
+chain says otherwise (the resource service's `storageCost` query; `StorageCost::row_cost` in
+`psibase::services::virtual_server`; gofractally/psibase#2437). Bytes an account stores are
+taken from its reservation first and cost nothing then; freeing storage pays no tokens: the
+bytes return to the account's reservation (gofractally/psibase#2445). The same plugin's
+`quote(bytes)` says the price in its three parts (the curve's, the network's surge, the
+account's own surge) and what giving reserved disk back pays; `overview()`, `holding()`,
+`history()`, `reserve(bytes)` and `give_back(bytes)` are what `vserver`'s page and terminal
+view show and do (`packages/system/VirtualServer/client-plugin/README.md`).
 
 A network bills every transaction to the account that sends it, from that account's fuel
 (tokens the resource service holds for it). Keeping it up is client work, and it is the
