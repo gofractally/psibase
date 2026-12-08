@@ -896,6 +896,11 @@ impl<R: Read + Seek> PackagedService<R> {
         for (account, index) in &self.site {
             let file = self.archive.name_for_index(*index).unwrap().unwrap();
             let path = site_re.captures(&file).unwrap().get(1).unwrap().as_str();
+            // A file the package carries compressed (`app.js.br`) is the
+            // site's file `app.js`: the manifest names what a site serves.
+            let path = path
+                .strip_suffix(crate::files_format::BR_ENDING)
+                .unwrap_or(path);
             manifest.push(PackageDataFile {
                 account: *account,
                 filename: path.to_string(),

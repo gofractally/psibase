@@ -1670,10 +1670,11 @@ async fn ask_stored<T: Read + Seek>(
     for plan in &plans {
         let size = plan.upload_size(&stored);
         eprintln!(
-            "{}: the site of {} is {} files, {} bytes in {} chunks ({}); to upload: {} chunks, {} bytes",
+            "{}: the site of {} is {} files ({} stored compressed), {} bytes stored in {} chunks ({}); to upload: {} chunks, {} bytes",
             package.name(),
             plan.account,
             plan.files,
+            plan.compressed,
             plan.bytes,
             size.chunks,
             plan.id,

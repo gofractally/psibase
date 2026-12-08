@@ -10,6 +10,12 @@
 //!    site's id is known before a byte is sent;
 //! 2. the chain is asked which of them it has (`have`), and only the rest
 //!    is uploaded. What is uploaded is inert: nothing names it yet;
+//!    A file the package carries as `<name>.br` was compressed where the
+//!    package was built (Brotli, quality 11: `ipfs-core`'s `compress`,
+//!    gofractally/psibase#2430): those bytes are stored as they are, under
+//!    the name without `.br`, and served with `Content-Encoding: br`.
+//!    Nothing is compressed here, so the ids of a package's site are the
+//!    same wherever and however often it is installed;
 //! 3. one action, `setPath("/site", <the site's id>)` from the app's
 //!    account, makes it the site. That action is in the same transaction
 //!    as the package's `setCode` and postinstall actions, so the pages and
@@ -45,9 +51,12 @@ pub struct SitePlan {
     nodes: Vec<NodeSpec>,
     /// The folders, each after the folders it names; the last is the site.
     folders: Vec<FolderSpec>,
-    /// The number of files, and their bytes.
+    /// The number of files, and their bytes AS STORED (of a file carried
+    /// compressed: the compressed bytes).
     pub files: usize,
     pub bytes: u64,
+    /// How many of the files are stored compressed.
+    pub compressed: usize,
 }
 
 /// What an upload sends, and what it leaves out because the chain has it.
@@ -63,8 +72,10 @@ pub struct UploadSize {
 
 impl SitePlan {
     /// The site of `files`: (path within the site, bytes). A path is
-    /// `/index.html`, `/assets/app.js`.
+    /// `/index.html`, `/assets/app.js`; `/assets/app.js.br` is the file
+    /// `/assets/app.js` whose bytes here are its Brotli stream.
     pub fn new(account: AccountNumber, files: Vec<(String, Vec<u8>)>) -> Result<SitePlan, anyhow::Error> {
+        let compressed = files.iter().filter(|(path, _)| path.ends_with(ipfs_core::BR_ENDING)).count();
         let mut seen_chunks = HashSet::new();
         let mut seen_nodes = HashSet::new();
         let mut chunks = Vec::new();
@@ -93,7 +104,7 @@ impl SitePlan {
         let folders = ipfs_core::build_folders(&links, &[])
             .map_err(|fault| anyhow::anyhow!("the site of {account} cannot be stored in Files: {fault}"))?;
         let id = folders.last().expect("a tree has a top folder").cid;
-        Ok(SitePlan { account, id, chunks, nodes, folders, files: count, bytes })
+        Ok(SitePlan { account, id, chunks, nodes, folders, files: count, bytes, compressed })
     }
 
     /// Every content id the site is made of: what the chain is asked about.
@@ -135,7 +146,8 @@ impl SitePlan {
         }
         for folder in &self.folders {
             if !have.contains(&folder.cid) {
-                let entries = folder.entries.iter().map(|entry| EntryIn { name: entry.name.clone(), id: entry.cid.to_string() }).collect();
+                // (By the name of the IPFS form: a compressed file's ends in `.br`.)
+                let entries = folder.entries.iter().map(|entry| EntryIn { name: entry.link_name().into_owned(), id: entry.cid.to_string() }).collect();
                 out.push(ipfs::Wrapper::pack_from(uploader).putFolder(entries));
             }
         }
@@ -316,6 +328,77 @@ mod tests {
         assert_eq!(chunk_hashes(&changed.chunk_actions(uploader, &have)), vec![ipfs_core::sha256(&edited[CHUNK..2 * CHUNK])]);
         let size = changed.upload_size(&have);
         assert_eq!((size.chunks_sent, size.chunk_bytes_sent, size.nodes_sent, size.folders_sent), (1, CHUNK as u64, 1, 2));
+    }
+
+    /// Text that compresses.
+    fn script(lines: usize, seed: u32) -> Vec<u8> {
+        (0..lines as u32).flat_map(|i| format!("export const value{i} = compute({}, \"{seed}\");\n", i.wrapping_mul(2654435761) % 977).into_bytes()).collect()
+    }
+
+    /// What `cargo-psibase` writes into a package for a site in Files:
+    /// each file as it is, or compressed and named `<name>.br`.
+    fn packaged(files: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+        use ipfs_core::compress;
+        files
+            .iter()
+            .map(|(path, data)| match compress::stored_form(path, data, compress::BEST) {
+                Some(stored) => (format!("{path}{}", ipfs_core::BR_ENDING), stored),
+                None => (path.to_string(), data.to_vec()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_site_is_stored_compressed_and_an_identical_second_install_uploads_nothing() {
+        use ipfs_core::compress;
+        let app = script(40_000, 1);
+        let plugin = script(30_000, 2);
+        let picture = pattern(5000, 3);
+        let files: [(&str, &[u8]); 5] = [("/index.html", b"<p>one</p>"), ("/assets/app.js", &app), ("/client-plugin.wasm", &plugin), ("/logo.png", &picture), ("/_spa", b"")];
+        let first = packaged(&files);
+        // Which are compressed: what compresses by 5% and is not compressed already (a picture, by its name).
+        let names: Vec<&str> = first.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(names, vec!["/index.html", "/assets/app.js.br", "/client-plugin.wasm.br", "/logo.png", "/_spa"]);
+        let plan = SitePlan::new(account!("app"), first.clone()).unwrap();
+        assert_eq!((plan.files, plan.compressed), (5, 2));
+        let raw: u64 = files.iter().map(|(_, data)| data.len() as u64).sum();
+        assert_eq!(plan.bytes, first.iter().map(|(_, data)| data.len() as u64).sum::<u64>());
+        assert!(plan.bytes * 3 < raw, "{} stored of {raw}", plan.bytes);
+        println!("a site of {raw} bytes is stored as {} bytes", plan.bytes);
+        // What is stored is the compressed bytes, chunked and hashed as any file: the id is theirs.
+        let stored_app = compress::compress(&app, compress::BEST);
+        assert!(plan.chunks.iter().any(|(digest, data)| *digest == ipfs_core::sha256(&stored_app) && *data == stored_app));
+        assert!(!plan.chunks.iter().any(|(digest, _)| *digest == ipfs_core::sha256(&app)), "the file's own bytes are not stored");
+        // The folder holds it under the name it is asked for by, marked compressed; it is put by its IPFS name.
+        let top = plan.folders.last().unwrap();
+        let entry = top.entries.iter().find(|entry| entry.name == "client-plugin.wasm").unwrap();
+        assert_eq!((entry.encoding, entry.cid), (ipfs_core::BR, ipfs_core::handle_of(&compress::compress(&plugin, compress::BEST))));
+        assert_eq!(top.entries.iter().find(|entry| entry.name == "logo.png").unwrap().encoding, ipfs_core::PLAIN);
+        let uploader = account!("root");
+        let nothing = HashSet::new();
+        let structure = plan.structure_actions(uploader, &nothing);
+        let put: (Vec<EntryIn>,) = psio::from_pssz(&structure.last().unwrap().rawData).unwrap();
+        let mut put: Vec<&str> = put.0.iter().map(|entry| entry.name.as_str()).collect();
+        put.sort();
+        assert_eq!(put, vec!["_spa", "assets", "client-plugin.wasm.br", "index.html", "logo.png"]);
+
+        // THE SAME PACKAGE BUILT AGAIN: compression gives the same bytes for the same file, so every id is the
+        // same and a chain that has the site is sent nothing but the switch.
+        let again = packaged(&files);
+        assert_eq!(again, first, "the same file compresses to the same bytes");
+        let again = SitePlan::new(account!("app"), again).unwrap();
+        assert_eq!(again.id, plan.id);
+        let have = after(&plan, &nothing);
+        assert!(again.chunk_actions(uploader, &have).is_empty());
+        assert!(again.structure_actions(uploader, &have).is_empty());
+        let size = again.upload_size(&have);
+        assert_eq!((size.chunks_sent, size.chunk_bytes_sent, size.nodes_sent, size.folders_sent), (0, 0, 0, 0));
+
+        // One file changes: its compressed chunk and the folders above it, and nothing else.
+        let app2 = script(40_000, 7);
+        let changed = SitePlan::new(account!("app"), packaged(&[("/index.html", b"<p>one</p>"), ("/assets/app.js", &app2), ("/client-plugin.wasm", &plugin), ("/logo.png", &picture), ("/_spa", b"")])).unwrap();
+        assert_eq!(chunk_hashes(&changed.chunk_actions(uploader, &have)), vec![ipfs_core::sha256(&compress::compress(&app2, compress::BEST))]);
+        assert_eq!(changed.upload_size(&have).folders_sent, 2);
     }
 
     #[test]

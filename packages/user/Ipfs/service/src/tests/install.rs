@@ -59,6 +59,14 @@ fn other_build(wasm: &[u8], mark: &[u8]) -> Vec<u8> {
 /// A package as `cargo psibase package` writes it for a service that says
 /// `site-store = "files"`: the site's files are under `site/<account>/`.
 fn package(version: &str, wasm: &[u8], info: &str, site: &[(&str, &[u8])]) -> PackagedService<Cursor<Vec<u8>>> {
+    package_as(version, wasm, info, site, false)
+}
+
+/// `compressed`: each file of the site is carried as `cargo psibase
+/// package` carries it: compressed (Brotli, best quality) and named
+/// `<name>.br` where that saves 5%, as it is otherwise.
+fn package_as(version: &str, wasm: &[u8], info: &str, site: &[(&str, &[u8])], compressed: bool) -> PackagedService<Cursor<Vec<u8>>> {
+    use crate::core::compress;
     let meta = Meta {
         name: "AtomicSite".into(),
         version: version.into(),
@@ -78,8 +86,16 @@ fn package(version: &str, wasm: &[u8], info: &str, site: &[(&str, &[u8])]) -> Pa
     out.start_file("service/site-app.json", options).unwrap();
     out.write_all(info.as_bytes()).unwrap();
     for (path, bytes) in site {
-        out.start_file(format!("site/{APP}/{path}"), options).unwrap();
-        out.write_all(bytes).unwrap();
+        match compress::stored_form(path, bytes, compress::BEST).filter(|_| compressed) {
+            Some(stored) => {
+                out.start_file(format!("site/{APP}/{path}{}", core::BR_ENDING), options).unwrap();
+                out.write_all(&stored).unwrap();
+            }
+            None => {
+                out.start_file(format!("site/{APP}/{path}"), options).unwrap();
+                out.write_all(bytes).unwrap();
+            }
+        }
     }
     PackagedService::new(Cursor::new(out.finish().unwrap().into_inner())).unwrap()
 }
@@ -289,6 +305,97 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     everything_named_is_whole(&chain, "after three installs");
     every_count_is_exact(&chain, "after three installs");
     Ok(())
+}
+
+/// What a browser sees of the app: a reader that takes Brotli and decodes
+/// what it is sent. (status, the page's own bytes, the encoding it came in,
+/// the site's version.)
+fn browse(chain: &Chain, target: &str) -> (u16, Vec<u8>, String, String) {
+    let reply = chain
+        .http(&HttpRequest { host: format!("{APP}.{HOST}"), method: "GET".into(), target: target.into(), contentType: "".into(), body: Vec::new().into(), headers: vec![HttpHeader::new("Accept-Encoding", "gzip, deflate, br")] })
+        .unwrap();
+    let encoding = header(&reply, "Content-Encoding");
+    let page = if encoding == "br" { core::compress::decompress(&reply.body, usize::MAX).expect("what is sent as Brotli is a Brotli stream") } else { reply.body.to_vec() };
+    (reply.status, page, encoding, header(&reply, VERSION))
+}
+
+/// The same install and upgrade with the site CARRIED COMPRESSED
+/// (gofractally/psibase#2430): what is uploaded is the compressed bytes,
+/// the pages a browser decodes are the package's pages, the switch is
+/// still one transaction with the code, and the same package installed
+/// again uploads nothing.
+#[psibase::test_case(packages("Ipfs", "Packages", "SetCode", "AuthDelegate"))]
+fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction_and_reinstalled_without_an_upload(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (wasm1, info) = app_service();
+    let wasm2 = other_build(&wasm1, b"two");
+    let hash = |wasm: &[u8]| core::sha256(wasm);
+    let text = |mark: &str, lines: u32| -> Vec<u8> { (0..lines).flat_map(|i| format!("export const {mark}{i} = compute({}, \"{mark}\");\n", i.wrapping_mul(2654435761) % 977).into_bytes()).collect() };
+    let (page1, page2) = (format!("<!doctype html><title>one</title>{}", "<p>pages 1, said again</p>".repeat(80)).into_bytes(), format!("<!doctype html><title>two</title>{}", "<p>pages 2, said again</p>".repeat(80)).into_bytes());
+    let (app1, app2, same) = (text("one", 4000), text("two", 4000), text("same", 3000));
+    let picture = b"\x89PNG\r\n\x1a\n not really a picture".to_vec();
+    let site1: Vec<(&str, &[u8])> = vec![("index.html", &page1), ("js/app.js", &app1), ("js/same.js", &same), ("logo.png", &picture)];
+    let site2: Vec<(&str, &[u8])> = vec![("index.html", &page2), ("js/app.js", &app2), ("js/same.js", &same), ("logo.png", &picture)];
+
+    // ---- The first install. ----
+    let mut v1 = package_as("1.0.0", &wasm1, &info, &site1, true);
+    let plan1 = v1.site_plans().unwrap().remove(0);
+    let raw1: u64 = site1.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+    assert_eq!((plan1.files, plan1.compressed), (4, 3), "the page and both scripts; not the picture");
+    assert!(plan1.bytes * 4 < raw1, "{} bytes stored of {raw1}", plan1.bytes);
+    let id1 = plan1.id.to_string();
+    let install = plan(&chain, &mut v1, None, 1);
+    assert_eq!(install.chunks_sent, 4);
+    assert_eq!(install.main.len(), 1, "the package is installed by ONE transaction");
+    for actions in install.uploads.into_iter().chain(install.structure) {
+        send(&chain, actions);
+        assert_eq!(browse(&chain, "/").0, 404, "what is uploaded is inert: nothing names it");
+    }
+    send(&chain, install.main.into_iter().next().unwrap());
+    // What the chain holds is the compressed bytes; what a browser has, decoding them, is the package's pages.
+    assert!(chunk(&chain, &core::compress::compress(&app1, core::compress::BEST)).is_some() && chunk(&chain, &app1).is_none());
+    assert_eq!(browse(&chain, "/"), (200, page1.clone(), "br".to_string(), id1.clone()));
+    assert_eq!(browse(&chain, "/js/app.js"), (200, app1.clone(), "br".to_string(), id1.clone()));
+    assert_eq!(browse(&chain, "/logo.png"), (200, picture.clone(), String::new(), id1.clone()));
+    let entry = entry_at(&chain, account!("site-app"), "site/js/app.js").unwrap();
+    assert_eq!((entry.encoding, entry.cid), (core::BR, core::handle_of(&core::compress::compress(&app1, core::compress::BEST))));
+    // The manifest names the site's files by the names they are served under.
+    let manifest1 = install.manifest;
+    let mut names: Vec<String> = manifest1.files.iter().flatten().map(|file| file.filename.clone()).collect();
+    names.sort();
+    assert_eq!(names, vec!["/index.html", "/js/app.js", "/js/same.js", "/logo.png"]);
+    assert_eq!(code_of(&chain), Some(hash(&wasm1)));
+
+    // ---- The upgrade: only what changed is uploaded, and the switch is one transaction with the code. ----
+    let mut v2 = package_as("2.0.0", &wasm2, &info, &site2, true);
+    let id2 = v2.site_plans().unwrap()[0].id.to_string();
+    let upgrade = plan(&chain, &mut v2, Some(&manifest1), 2);
+    assert_eq!(upgrade.chunks_sent, 2, "the page and the script that changed; not the script that did not, nor the picture");
+    assert_eq!(upgrade.main.len(), 1);
+    for actions in upgrade.uploads.into_iter().chain(upgrade.structure) {
+        send(&chain, actions);
+        assert_eq!((code_of(&chain), browse(&chain, "/"), browse(&chain, "/js/app.js").1 == app1), (Some(hash(&wasm1)), (200, page1.clone(), "br".to_string(), id1.clone()), true), "before the switch: the old code with the old pages");
+    }
+    send(&chain, upgrade.main.into_iter().next().unwrap());
+    assert_eq!((code_of(&chain), browse(&chain, "/"), browse(&chain, "/js/app.js").1 == app2), (Some(hash(&wasm2)), (200, page2.clone(), "br".to_string(), id2.clone()), true), "after the switch: the new code with the new pages");
+    let manifest2 = v2.manifest();
+
+    // ---- The same package again: the compressed bytes are the package's, so every id is the same and nothing is uploaded. ----
+    let mut again = package_as("2.0.0", &wasm2, &info, &site2, true);
+    assert_eq!(again.site_plans().unwrap()[0].id.to_string(), id2, "built again, the package compresses to the same bytes");
+    let reinstall = plan(&chain, &mut again, Some(&manifest2), 3);
+    assert_eq!((reinstall.chunks_sent, reinstall.structure.len()), (0, 0));
+    assert!(reinstall.uploads.iter().flatten().all(|action| action.service != IPFS));
+    for actions in reinstall.uploads.into_iter().chain(reinstall.main) {
+        send(&chain, actions);
+        assert_eq!(browse(&chain, "/").3, id2);
+    }
+    everything_named_is_whole(&chain, "after a compressed site was installed, upgraded and installed again");
+    every_count_is_exact(&chain, "after a compressed site was installed, upgraded and installed again");
+    Ok(())
+}
+
+fn code_of(chain: &Chain) -> Option<[u8; 32]> {
+    chain.kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account!("site-app"))).unwrap().filter(|row| row.codeHash != [0u8; 32]).map(|row| row.codeHash)
 }
 
 fn site_folder(chain: &Chain) -> Cid {

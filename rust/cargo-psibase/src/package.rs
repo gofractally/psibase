@@ -142,6 +142,14 @@ fn should_build_package(
     } else {
         return Ok(true);
     };
+    // A package written by another build of this tool may not be what
+    // this one would write from the same files (which of a site's files
+    // it carries compressed, say): it is written again.
+    if let Ok(tool) = std::env::current_exe().and_then(|path| path.metadata()) {
+        if tool.modified()? > timestamp {
+            return Ok(true);
+        }
+    }
     let mut existing = PackagedService::new(BufReader::new(File::open(filename)?))?;
     if existing.meta() != meta {
         return Ok(true);
@@ -179,7 +187,16 @@ fn should_build_package(
         if src.metadata()?.modified()? > timestamp {
             return Ok(true);
         }
-        new_data.push((in_files.contains(account), account.value, dest.as_str()));
+        // (A site in Files: the manifest names a file by the name it is
+        // served under, whether or not the package carries it compressed.)
+        let in_files = in_files.contains(account);
+        let dest = match in_files {
+            true => dest
+                .strip_suffix(psibase::files_format::BR_ENDING)
+                .unwrap_or(dest),
+            false => dest.as_str(),
+        };
+        new_data.push((in_files, account.value, dest));
     }
     existing_data.sort();
     new_data.sort();
@@ -582,13 +599,32 @@ impl<'a> PackageBuilder<'a> {
                 }
                 for (service, dest, src) in data_files {
                     // `site/`: an account's site, kept in Files. `data/`: in `sites`.
-                    let store = if in_files.contains(&service) {
-                        "site"
+                    if in_files.contains(&service) {
+                        // A site in Files is stored compressed where that
+                        // saves 5% (gofractally/psibase#2430): compressed
+                        // HERE, once, at Brotli's best quality, and carried
+                        // as `<name>.br`. An install stores those bytes as
+                        // they are, so the same package gives the same ids
+                        // wherever it is installed.
+                        use psibase::files_format::{compress, BR_ENDING};
+                        let bytes = std::fs::read(&src)?;
+                        match compress::stored_form(&dest, &bytes, compress::BEST) {
+                            Some(compressed) => {
+                                out.start_file(
+                                    format!("site/{}{}{}", service, dest, BR_ENDING),
+                                    options,
+                                )?;
+                                out.write_all(&compressed)?;
+                            }
+                            None => {
+                                out.start_file(format!("site/{}{}", service, dest), options)?;
+                                out.write_all(&bytes)?;
+                            }
+                        }
                     } else {
-                        "data"
-                    };
-                    out.start_file(format!("{}/{}{}", store, service, dest), options)?;
-                    std::io::copy(&mut File::open(src)?, &mut out)?;
+                        out.start_file(format!("data/{}{}", service, dest), options)?;
+                        std::io::copy(&mut File::open(src)?, &mut out)?;
+                    }
                 }
                 if !postinstall.is_empty() {
                     out.start_file("script/postinstall.json", options)?;
