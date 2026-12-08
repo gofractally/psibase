@@ -1338,7 +1338,17 @@ impl RunOriginRow {
 /// Written by the node, in the database of the thread the request was for;
 /// a service reads it and cannot write it. Everything in a row follows from
 /// the block.
+///
+/// A row is erased [`FAILED_INDEX_EVENT_LIFETIME`] after its block: from
+/// then on no read by a service returns it, on any node, whether or not
+/// the node has dropped it from its store yet.
 pub const FAILED_INDEX_EVENT_TABLE: NativeTable = 0;
+
+/// How long a row of the table of failed events can be read: one hour of
+/// block time, in microseconds. A row is erased for a block whose time is
+/// more than this after the time of the row's block. The same on every
+/// node: it decides what a service reads.
+pub const FAILED_INDEX_EVENT_LIFETIME: i64 = 3_600_000_000;
 
 pub fn failed_index_event_prefix() -> (NativeTable, NativeIndex) {
     (FAILED_INDEX_EVENT_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
@@ -1350,6 +1360,8 @@ pub fn failed_index_event_key(blockNum: BlockNum, eventNum: u32) -> (NativeTable
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct FailedIndexEventRow {
     pub blockNum: BlockNum,
+    /// The time of the block: what the row's erasure is counted from.
+    pub blockTime: crate::BlockTime,
     /// The event's number in its block.
     pub eventNum: u32,
     /// The index service the request was for.
@@ -1357,11 +1369,17 @@ pub struct FailedIndexEventRow {
     /// The service that made the request.
     pub emitter: AccountNumber,
     pub key: Vec<u8>,
+    /// The request's value; `None` for a tombstone.
+    pub value: Option<Vec<u8>>,
     /// The gas the request stated.
     pub gas: u64,
 }
 
 impl FailedIndexEventRow {
+    /// Whether the row is erased for a block of time `now`.
+    pub fn is_erased(&self, now: crate::BlockTime) -> bool {
+        now.ticks() - self.blockTime.ticks() > FAILED_INDEX_EVENT_LIFETIME
+    }
     pub fn key(&self) -> (NativeTable, NativeIndex, BlockNum, u32) {
         failed_index_event_key(self.blockNum, self.eventNum)
     }

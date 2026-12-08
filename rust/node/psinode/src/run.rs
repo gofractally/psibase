@@ -246,27 +246,36 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
             "off" => None,
             "inline" => {
                 let database = shared.clone();
-                let wasm_cache = wasm_cache.clone();
-                let watchdog = watchdog.clone();
-                Some(Spawn::Inline(Box::new(move || {
-                    let mut context = SystemContext::new(database.clone(), wasm_cache.clone());
+                let artifacts = settings.artifacts.clone();
+                // (index requests only: the history index stays with the
+                // node's own context here)
+                Some(Spawn::Inline(Box::new(move |_metered| {
+                    let artifacts = artifacts
+                        .as_ref()
+                        .map(psizam::engine::ArtifactCache::in_directory);
+                    let mut context = SystemContext::new(database.clone(), WasmCache::metered(128, artifacts)?);
                     context.trace = false;
-                    *context.watchdog_manager.borrow_mut() = Some(watchdog.clone());
                     Ok(context)
                 })))
             }
             _ => {
                 let database = shared.share();
                 let artifacts = settings.artifacts.clone();
-                Some(Spawn::Threads(std::sync::Arc::new(move || {
+                Some(Spawn::Threads(std::sync::Arc::new(move |metered| {
                     let database = database.attach()?;
                     let artifacts = artifacts
                         .as_ref()
                         .map(psizam::engine::ArtifactCache::in_directory);
-                    let cache = WasmCache::new(128, artifacts)?;
+                    // Index requests run under gas, counted by the
+                    // engine: a cache of metered modules, and no
+                    // watchdog. The history index of thread 0 is as
+                    // before.
+                    let cache = if metered { WasmCache::metered(128, artifacts)? } else { WasmCache::new(128, artifacts)? };
                     let mut context = SystemContext::new(database, cache);
                     context.trace = false;
-                    *context.watchdog_manager.borrow_mut() = Some(watchdog.clone());
+                    if !metered {
+                        *context.watchdog_manager.borrow_mut() = Some(watchdog.clone());
+                    }
                     Ok(context)
                 })))
             }

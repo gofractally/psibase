@@ -63,6 +63,12 @@ pub struct EngineOptions {
     /// The dedicated native stack of the outermost call into wasm on a
     /// thread; zero runs wasm on the calling thread's stack.
     pub native_stack: u64,
+    /// The compiled code counts what it executes (wasmtime's fuel: one for
+    /// each wasm instruction but `nop`, `drop`, `block` and `loop`), and a
+    /// store stops when what it was given is used up. The engines of the
+    /// index threads (`psinode-native/INDEX-THREADS.md`); off for every
+    /// other, whose code and artifacts are as they were.
+    pub fuel: bool,
 }
 
 impl EngineOptions {
@@ -74,6 +80,7 @@ impl EngineOptions {
             pool_instances: 0,
             pool_table_elements: 0,
             native_stack: SERVICE_NATIVE_STACK_BYTES,
+            fuel: false,
         }
     }
 
@@ -84,6 +91,11 @@ impl EngineOptions {
             pool_table_elements: POOL_TABLE_ELEMENTS,
             ..EngineOptions::unpooled(profile, debug)
         }
+    }
+
+    /// The same engine with fuel counted.
+    pub fn metered(self) -> EngineOptions {
+        EngineOptions { fuel: true, ..self }
     }
 
     /// `max_wasm_stack` as the C++ wrapper derives it
@@ -120,6 +132,9 @@ pub fn engine_config(options: &EngineOptions) -> Config {
         WasmBacktraceDetails::Disable
     });
     c.debug_info(options.debug);
+
+    // (false is wasmtime's default: stated, as everything here is)
+    c.consume_fuel(options.fuel);
 
     // engine_options::memory16 is false for the node.
     c.psizam_memory16(false);
@@ -339,6 +354,135 @@ mod tests {
         println!(
             "{}: a call that returns {returns:6.2} us; a call that reaches `unreachable` {traps:6.2} us; a division by zero {divides:6.2} us",
             if unix_signals { "a trap is a Unix signal on its thread" } else { "a trap is a Mach exception (the node's setting)" }
+        );
+    }
+
+    /// A module for the tests of gas: a loop of arithmetic and stores, and
+    /// one bulk fill.
+    fn gas_instance(metered: bool) -> crate::engine::runtime::Instance<()> {
+        use crate::engine::runtime::{InstanceLimits, Runtime};
+        let options = EngineOptions::pooled(FloatProfile::Performance, false, 4);
+        let options = if metered { options.metered() } else { options };
+        let engine = with_signals_blocked(|| Engine::new(&engine_config(&options))).unwrap();
+        let runtime = Runtime::<()>::with_engine(EngineHandle { engine, options, pool: None }, &[]).unwrap();
+        let wasm = wat::parse_str(
+            r#"(module
+                 (memory (export "memory") 16)
+                 (func (export "work") (param $n i32) (result i32)
+                   (local $i i32) (local $x i32)
+                   (block $done
+                     (loop $next
+                       (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+                       (local.set $x (i32.add (i32.mul (local.get $x) (i32.const 31)) (local.get $i)))
+                       (i32.store (i32.and (local.get $x) (i32.const 0xfffc)) (local.get $x))
+                       (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                       (br $next)))
+                   (local.get $x))
+                 (func (export "fill") (param $n i32) (result i32)
+                   (memory.fill (i32.const 0) (i32.const 7) (local.get $n))
+                   (i32.const 0)))"#,
+        )
+        .unwrap();
+        let costs = crate::admission::admit_with(&wasm, &crate::admission::VmOptions::default(), 0, crate::admission::Scope::Module)
+            .unwrap()
+            .costs;
+        let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+        let limits = InstanceLimits::of(&crate::admission::VmOptions::default());
+        let mut instance = runtime.instantiate(&module, (), limits).unwrap();
+        instance.init_without_start(1 << 20).unwrap();
+        instance
+    }
+
+    /// Gas (wasmtime's fuel) is a count of the operators that ran: the
+    /// same every time, with nothing of the clock in it, and a call given
+    /// too little ends at the same place every time. An engine that is not
+    /// metered counts nothing.
+    #[test]
+    fn gas_is_a_count_of_operators() {
+        use crate::engine::Value::I32;
+        let mut instance = gas_instance(true);
+        let mut used = |instance: &mut crate::engine::runtime::Instance<()>, export: &str, n: i32| {
+            instance.set_fuel(1 << 40);
+            instance.call_dynamic(export, &[I32(n)]).unwrap();
+            (1u64 << 40) - instance.fuel().unwrap()
+        };
+        let small = used(&mut instance, "work", 1000);
+        let large = used(&mut instance, "work", 2000);
+        assert_eq!(used(&mut instance, "work", 1000), small);
+        // The same for each turn of the loop
+        let turn = (large - small) / 1000;
+        assert_eq!(large - small, 1000 * turn);
+        assert!(turn > 10 && turn < 30, "{turn}");
+        // Exactly what it needs: it ends with none left
+        instance.set_fuel(small);
+        instance.call_dynamic("work", &[I32(1000)]).unwrap();
+        assert_eq!(instance.fuel(), Some(0));
+        // Too little: it fails. The engine looks at what is left only at
+        // the head of a loop and at the entry of a function, so a call
+        // can end with a few operators more than it was given; where it
+        // looks is fixed by the module, so the outcome is the same every
+        // time.
+        instance.set_fuel(small - 5 * turn);
+        assert!(instance.call_dynamic("work", &[I32(1000)]).is_err());
+        let mut short = Vec::new();
+        for less in 1..=turn {
+            instance.set_fuel(small - less);
+            short.push(instance.call_dynamic("work", &[I32(1000)]).is_ok());
+        }
+        println!("ends with less gas than it uses, by 1..={turn}: {short:?}");
+        let again: Vec<bool> = (1..=turn)
+            .map(|less| {
+                instance.set_fuel(small - less);
+                instance.call_dynamic("work", &[I32(1000)]).is_ok()
+            })
+            .collect();
+        assert_eq!(short, again);
+        // A bulk operation is charged by its size: a gas for each byte
+        assert_eq!(used(&mut instance, "fill", 1 << 20) - used(&mut instance, "fill", 16), (1 << 20) - 16);
+
+        let mut plain = gas_instance(false);
+        assert_eq!(plain.fuel(), None);
+        plain.set_fuel(1);
+        plain.call_dynamic("work", &[I32(1000)]).unwrap();
+    }
+
+    /// What metering costs, and what a unit of gas is worth in time. Not
+    /// run by default:
+    ///
+    /// `cargo test -r -p psizam --features engine --lib measure_gas -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn measure_gas() {
+        use crate::engine::Value::I32;
+        const N: i32 = 20_000_000;
+        let time = |instance: &mut crate::engine::runtime::Instance<()>, export: &str, n: i32| {
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                instance.set_fuel(1 << 40);
+                let began = std::time::Instant::now();
+                instance.call_dynamic(export, &[I32(n)]).unwrap();
+                best = best.min(began.elapsed().as_secs_f64() * 1e9);
+            }
+            (best, instance.fuel().map(|left| (1u64 << 40) - left))
+        };
+        let mut plain = gas_instance(false);
+        let mut metered = gas_instance(true);
+        let (plain_ns, _) = time(&mut plain, "work", N);
+        let (metered_ns, gas) = time(&mut metered, "work", N);
+        let gas = gas.unwrap();
+        println!(
+            "a loop of {N} turns: not metered {:.1} ms, metered {:.1} ms ({:+.0}%); {gas} gas, {:.3} ns a gas",
+            plain_ns / 1e6,
+            metered_ns / 1e6,
+            (metered_ns / plain_ns - 1.0) * 100.0,
+            metered_ns / gas as f64
+        );
+        let (fill_ns, fill_gas) = time(&mut metered, "fill", 1 << 20);
+        println!(
+            "memory.fill of 1 MiB: {:.1} us, {} gas, {:.0} ns a gas",
+            fill_ns / 1e3,
+            fill_gas.unwrap(),
+            fill_ns / fill_gas.unwrap() as f64
         );
     }
 

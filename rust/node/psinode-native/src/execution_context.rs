@@ -228,7 +228,13 @@ impl ExecutionContext {
             match guard.as_mut() {
                 Some(instance) => {
                     instance.host_mut().act_stack.push(ac);
+                    if let Some(fuel) = tc.fuel.get() {
+                        instance.set_fuel(fuel);
+                    }
                     let outcome = instance.run(stack, enter_instance);
+                    if tc.fuel.get().is_some() {
+                        tc.fuel.set(instance.fuel());
+                    }
                     let ac = instance.host_mut().act_stack.pop().expect("pushed above");
                     (ac, outcome.map_err(Error::from))
                 }
@@ -253,6 +259,11 @@ impl ExecutionContext {
                         Err(e) => (ac, Err(Error::from(e))),
                         Ok(mut instance) => {
                             tc.watch_instance(&mut instance);
+                            if let Some(fuel) = tc.fuel.get() {
+                                // (the module's start function and its
+                                // `start` export are the action's too)
+                                instance.set_fuel(fuel);
+                            }
                             instance.host_mut().act_stack.push(ac);
                             self.initializing.set(true);
                             let init_began = std::time::Instant::now();
@@ -262,6 +273,9 @@ impl ExecutionContext {
                             let initialized = outcome.is_ok();
                             if initialized {
                                 outcome = enter_instance(&mut instance);
+                            }
+                            if tc.fuel.get().is_some() {
+                                tc.fuel.set(instance.fuel());
                             }
                             let ac = instance.host_mut().act_stack.pop().expect("pushed above");
                             if initialized {

@@ -418,6 +418,10 @@ impl<T: 'static> Runtime<T> {
         // the store read before it called this callback (gofractally/
         // wasmtime, `new_epoch` in vm/libcalls.rs; gofractally/psibase#2263).
         // Do not move this to an engine without that change.
+        if self.handle.options.fuel {
+            // Until the host says how much (`Instance::set_fuel`)
+            let _ = store.set_fuel(u64::MAX);
+        }
         store.set_epoch_deadline(1);
         store.epoch_deadline_callback(|state| {
             if state.data().interrupt.load(Ordering::SeqCst) {
@@ -698,6 +702,18 @@ impl<T: 'static> Instance<T> {
     pub fn stack_remaining(&self) -> u32 {
         // The budget is set from a u32 and only ever decreases.
         self.store.psizam_stack_remaining() as u32
+    }
+
+    /// The fuel the store has left; `None` on an engine that counts none
+    /// ([`EngineOptions::fuel`]).
+    pub fn fuel(&self) -> Option<u64> {
+        self.store.get_fuel().ok()
+    }
+
+    /// What the store may use from here on. Nothing on an engine that
+    /// counts no fuel.
+    pub fn set_fuel(&mut self, fuel: u64) {
+        let _ = self.store.set_fuel(fuel);
     }
 
     /// Runs the module's start function, if it has one. It was held back

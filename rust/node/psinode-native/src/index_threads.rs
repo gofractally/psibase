@@ -50,6 +50,11 @@ pub const MAX_BLOCK_INDEX_EVENTS: u32 = 65_535;
 /// The longest key of an index request: what the owner settled for a
 /// merkle event's key (PB-E-O28).
 pub const MAX_INDEX_KEY: usize = 64;
+
+/// Erased rows of the table of failed events that a thread drops from its
+/// store in a block, besides two for each event the block failed. Local:
+/// no service can tell what has been dropped.
+pub const DROP_ERASED: u64 = 64;
 /// The CodeRow flag of an index service that cannot fail (PB-E12).
 pub const CANNOT_FAIL: u64 = CodeRow::INDEX_CANNOT_FAIL;
 
@@ -457,9 +462,6 @@ pub struct BlockShared {
     /// For each thread, one more than the number of the last event it has
     /// finished (0: none).
     pub progress: [AtomicU32; NUM_INDEX_THREADS],
-    /// The most time an event may take on the node that produces, for a
-    /// unit of its stated gas.
-    pub ns_per_gas: u64,
 }
 
 /// Where the time of failed events went on the node that ran them: sums
@@ -519,6 +521,8 @@ pub struct PartitionResult {
     /// transactions.
     pub transaction: Duration,
     pub parts: FailedParts,
+    /// Gas the thread's events used.
+    pub gas_used: u64,
     /// Instances of index services made for the block (one for a service
     /// and one more for each of its events that failed before its last).
     pub instances: u32,
@@ -529,8 +533,12 @@ enum Job {
     History { shared: Arc<BlockShared>, log: LogReader<HistoryRecord>, done: mpsc::Sender<PartitionResult> },
 }
 
-/// Makes the system context of an index thread, on that thread.
-pub type ContextFactory = Arc<dyn Fn() -> Result<SystemContext> + Send + Sync>;
+/// Makes the system context of an index thread, on that thread. The
+/// argument: the context is for index requests (threads 1 and up), whose
+/// services run under gas: its module cache is a metered one
+/// (`WasmCache::metered`) and it needs no watchdog. False for the history
+/// index of thread 0.
+pub type ContextFactory = Arc<dyn Fn(bool) -> Result<SystemContext> + Send + Sync>;
 
 /// Where the index work of a block is done.
 pub enum Spawn {
@@ -538,7 +546,7 @@ pub enum Spawn {
     Threads(ContextFactory),
     /// On the chain thread, at the join (the first phase). `history`: the
     /// history index stays with `SystemContext::event_indexer`.
-    Inline(Box<dyn Fn() -> Result<SystemContext>>),
+    Inline(Box<dyn Fn(bool) -> Result<SystemContext>>),
 }
 
 /// The row of an index request that was not indexed, in the table of
@@ -550,20 +558,50 @@ fn log_failed(
     writer: &crate::db::WriterPtr,
     db: DbId,
     block_num: BlockNum,
+    time: BlockTime,
     request: &IndexRequest,
 ) -> Result<()> {
     let row = nt::FailedIndexEventRow {
         blockNum: block_num,
+        blockTime: time,
         eventNum: request.event_num,
         service: request.service,
         emitter: request.emitter,
         key: request.key.clone(),
+        value: request.value.clone(),
         gas: request.gas,
     };
     let session = block.db.start_write(writer.clone())?;
     block.db.kv_put(db, &row.key(), &row)?;
     session.commit()?;
     Ok(())
+}
+
+/// Rows of the table of failed events that are erased for a block of time
+/// `now` are dropped from the store, at most `limit` of them: the oldest
+/// first, which the table's order gives. No service can tell (a read never
+/// returns an erased row), so a node may do this when it likes; here every
+/// block, a few at a time. Whether it wrote.
+fn drop_erased(block: &BlockContext, writer: &crate::db::WriterPtr, db: DbId, now: BlockTime, limit: u64) -> Result<bool> {
+    let prefix = psio::to_key(&nt::failed_index_event_prefix());
+    let erased = |block: &BlockContext| -> Result<Option<Vec<u8>>> {
+        Ok(block.db.kv_greater_equal_raw(db, &prefix, prefix.len())?.and_then(|found| {
+            let row: nt::FailedIndexEventRow = psio::from_pssz(&found.value).ok()?;
+            row.is_erased(now).then_some(found.key)
+        }))
+    };
+    if erased(block)?.is_none() {
+        return Ok(false);
+    }
+    let session = block.db.start_write(writer.clone())?;
+    for _ in 0..limit {
+        match erased(block)? {
+            Some(key) => block.db.kv_remove_raw(db, &key)?,
+            None => break,
+        }
+    }
+    session.commit()?;
+    Ok(true)
 }
 
 /// The state an index thread keeps from block to block: its system
@@ -578,11 +616,15 @@ impl Partition {
     fn new() -> Partition {
         Partition { context: None, port: Rc::default(), said: false }
     }
-    fn context(&mut self, make: &dyn Fn() -> Result<SystemContext>) -> Result<Rc<SystemContext>> {
+    fn context(&mut self, make: &dyn Fn(bool) -> Result<SystemContext>, metered: bool) -> Result<Rc<SystemContext>> {
         if let Some(context) = &self.context {
             return Ok(context.clone());
         }
-        let context = Rc::new(make()?);
+        let context = Rc::new(make(metered)?);
+        check(
+            context.wasm_cache.is_metered() == metered,
+            "an index thread for index requests needs a metered module cache, and only it",
+        )?;
         *context.indexer_port.borrow_mut() = Some(self.port.clone());
         self.context = Some(context.clone());
         Ok(context)
@@ -592,7 +634,7 @@ impl Partition {
     /// their event numbers, each in a database transaction of its own.
     fn run_requests(
         &mut self,
-        make: &dyn Fn() -> Result<SystemContext>,
+        make: &dyn Fn(bool) -> Result<SystemContext>,
         thread: usize,
         shared: &BlockShared,
         log: &LogReader<IndexRequest>,
@@ -608,13 +650,17 @@ impl Partition {
             queued: 0,
             queued_events: 0,
             parts: FailedParts::default(),
+            gas_used: 0,
             transaction: Duration::ZERO,
             instances: 0,
         };
         let outcome = (|| -> Result<()> {
-            let context = self.context(make)?;
+            let context = self.context(make, true)?;
             let writer = context.shared_database.create_writer();
             let block = BlockContext::new(&context, shared.base.for_thread(), writer.clone(), true)?;
+            // The time a read is made at: it decides which rows of the
+            // table of failed events are erased.
+            block.current.borrow_mut().header.time = shared.time;
             let db = DbId::events(thread as u32).expect("an index thread");
             block
                 .db
@@ -644,22 +690,15 @@ impl Partition {
                     .db
                     .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(request.service))?
                     .is_some_and(|row| row.flags & CANNOT_FAIL != 0);
-                if !shared.producing && shared.failed.test(request.event_num) {
-                    // The producer's word: logged, not indexed. Never
-                    // decided here.
-                    if cannot_fail {
-                        out.invalid = Some(format!(
-                            "the block's record of failed events marks event {} of {}, which cannot fail",
-                            request.event_num, request.service
-                        ));
-                    }
-                    // Where the block was produced the service ran into
-                    // the failure and its instance was dropped there.
-                    running.remove(&request.service);
-                    log_failed(&block, &writer, db, shared.block_num, request)?;
-                    wrote = true;
-                    out.failed += 1;
-                } else {
+                // What the block says of the event, on a node that follows
+                let marked = !shared.producing && shared.failed.test(request.event_num);
+                if marked && cannot_fail {
+                    out.invalid.get_or_insert_with(|| format!(
+                        "the block's record of failed events marks event {} of {}, which cannot fail",
+                        request.event_num, request.service
+                    ));
+                }
+                {
                     block.index_cannot_fail.set(cannot_fail);
                     let root_before = block.index_root.get();
                     let tc = match running.get(&request.service) {
@@ -672,8 +711,6 @@ impl Partition {
                                 Rc::new(SignedTransaction::default()),
                                 DbMode::index(thread as u8),
                             );
-                            // (measured only while an event runs)
-                            tc.pause_watchdog();
                             running.insert(request.service, tc.clone());
                             out.parts.context += making.elapsed();
                             tc
@@ -681,6 +718,9 @@ impl Partition {
                     };
                     let (made_before, started_before) = (tc.instantiate_time.get(), tc.start_time.get());
                     let event_began = Instant::now();
+                    // The event's gas: what its emitter stated, the same
+                    // on every node. A service that cannot fail has none.
+                    let gas = if cannot_fail { u64::MAX } else { request.gas };
                     let result = (|| -> Result<()> {
                         // The event's own database transaction: kept if
                         // the event succeeds, gone with everything the
@@ -688,11 +728,6 @@ impl Partition {
                         let opening = Instant::now();
                         let session = block.db.start_write(writer.clone())?;
                         out.transaction += opening.elapsed();
-                        // Nothing counts gas yet: the node that produces
-                        // bounds the event by time, and its verdict is
-                        // recorded for every other node.
-                        let limit = (shared.producing && !cannot_fail)
-                            .then(|| Duration::from_nanos(request.gas.saturating_mul(shared.ns_per_gas)));
                         let action = Action {
                             sender: AccountNumber::default(),
                             service: request.service,
@@ -707,14 +742,26 @@ impl Partition {
                                 shared.time,
                             )),
                         };
-                        tc.exec_again(limit, action)?;
+                        tc.exec_again(gas, action)?;
                         let closing = Instant::now();
                         session.commit()?;
                         out.transaction += closing.elapsed();
                         Ok(())
                     })();
+                    out.gas_used += gas - tc.fuel.get().unwrap_or(gas).min(gas);
                     match result {
-                        Ok(()) => wrote = true,
+                        Ok(()) => {
+                            wrote = true;
+                            if marked {
+                                out.invalid.get_or_insert_with(|| format!(
+                                    "the block's record of failed events marks event {} and index service {} indexed it here",
+                                    request.event_num, request.service
+                                ));
+                            }
+                        }
+                        // The node's own failure, not the event's: the
+                        // thread cannot go on.
+                        Err(e @ (Error::StorageFull(_) | Error::Timeout | Error::Deferred(_))) => return Err(e),
                         Err(e) => {
                             // Where a failed event's time goes
                             let failed_in = event_began.elapsed();
@@ -728,9 +775,9 @@ impl Partition {
                             // The event's writes are undone (the session
                             // was dropped) and what it reported is taken
                             // back. What it did to the memory of its
-                            // instances cannot be undone: they go, and the
-                            // service's next event begins with new ones,
-                            // here and on every node that reads the bit.
+                            // instance cannot be undone: the instance
+                            // goes, and the service's next event begins
+                            // with a new one, on every node alike.
                             running.remove(&request.service);
                             drop(tc);
                             out.parts.drop += dropping.elapsed();
@@ -740,28 +787,27 @@ impl Partition {
                                 log::error!(target: "psinode",
                                     "Block {}: index service {} cannot fail and failed on event {}: {e}",
                                     shared.block_num, request.service, request.event_num);
-                            } else if shared.producing {
-                                // This node's word, which every other
-                                // follows: the bit in the block, and the
-                                // row every node derives from the bit.
-                                // (Why it failed is this node's alone and
-                                // goes to its log.)
+                            } else {
+                                // An event fails by what it does (an
+                                // abort, a trap, its gas), so on every
+                                // node. Where the block is produced the
+                                // bit says so; a node that follows holds
+                                // the block to it.
                                 log::debug!(target: "psinode",
                                     "Block {}: event {} failed in index service {}: {e}",
                                     shared.block_num, request.event_num, request.service);
-                                shared.failed.set(request.event_num);
+                                if shared.producing {
+                                    shared.failed.set(request.event_num);
+                                } else if !marked {
+                                    out.invalid.get_or_insert_with(|| format!(
+                                        "event {} of the block is not in its record of failed events and failed in index service {} here: {e}",
+                                        request.event_num, request.service
+                                    ));
+                                }
                                 let logging = Instant::now();
-                                log_failed(&block, &writer, db, shared.block_num, request)?;
+                                log_failed(&block, &writer, db, shared.block_num, shared.time, request)?;
                                 out.parts.row += logging.elapsed();
                                 wrote = true;
-                            } else {
-                                // The block says the event was indexed and
-                                // this node cannot index it: it cannot
-                                // have the index the block's producer has.
-                                out.invalid.get_or_insert_with(|| format!(
-                                    "event {} of the block is not in its record of failed events and failed in index service {} here: {e}",
-                                    request.event_num, request.service
-                                ));
                             }
                         }
                     }
@@ -773,6 +819,9 @@ impl Partition {
             // The block's instances end with the block.
             running.clear();
             out.root = block.index_root.get();
+            // Twice what the block failed and a few more: the store
+            // never falls behind what is erased.
+            wrote |= drop_erased(&block, &writer, db, shared.time, DROP_ERASED + 2 * u64::from(out.failed))?;
             if wrote {
                 out.revision = Some(block.db.get_modified_revision()?);
             }
@@ -792,12 +841,12 @@ impl Partition {
     /// as the chain thread publishes it.
     fn run_history(
         &mut self,
-        make: &dyn Fn() -> Result<SystemContext>,
+        make: &dyn Fn(bool) -> Result<SystemContext>,
         shared: &BlockShared,
         log: &LogReader<HistoryRecord>,
     ) -> PartitionResult {
         let began = Instant::now();
-        let result = self.context(make).and_then(|context| {
+        let result = self.context(make, false).and_then(|context| {
             crate::event_indexer::index_stream(&context, &self.port, shared.block_num, shared.base.for_thread(), log.clone())
         });
         let revision = match result {
@@ -825,12 +874,13 @@ impl Partition {
             queued: 0,
             queued_events: 0,
             parts: FailedParts::default(),
+            gas_used: 0,
             transaction: Duration::ZERO,
             instances: 1,
         }
     }
 
-    fn run(&mut self, make: &dyn Fn() -> Result<SystemContext>, job: Job) {
+    fn run(&mut self, make: &dyn Fn(bool) -> Result<SystemContext>, job: Job) {
         match job {
             Job::Requests { thread, shared, log, done } => {
                 let _ = done.send(self.run_requests(make, thread, &shared, &log));
@@ -883,6 +933,8 @@ pub struct IndexStats {
     pub instances: u64,
     /// Where the time of failed events went.
     pub parts: FailedParts,
+    /// Gas the index requests used.
+    pub gas_used: u64,
     /// Time the index threads spent opening and committing the database
     /// transaction of each event (part of `busy_ns`).
     pub transaction_ns: u64,
@@ -894,9 +946,6 @@ pub struct IndexThreads {
     workers: RefCell<[Option<Worker>; NUM_INDEX_THREADS]>,
     /// [`Spawn::Inline`]: the one partition state of the chain thread.
     inline: RefCell<Partition>,
-    /// Nanoseconds a unit of stated gas buys on the node that produces
-    /// (nothing counts gas yet). 1 unless set.
-    pub ns_per_gas: Cell<u64>,
     /// OFF unless set: the combined root of the index threads goes into
     /// the header as `eventMerkleRoot`, in place of the status row's
     /// (a change of consensus).
@@ -910,7 +959,6 @@ impl IndexThreads {
             spawn,
             workers: RefCell::new(std::array::from_fn(|_| None)),
             inline: RefCell::new(Partition::new()),
-            ns_per_gas: Cell::new(1),
             root_in_header: Cell::new(false),
             stats: Cell::new(IndexStats::default()),
         }
@@ -1033,7 +1081,6 @@ impl BlockIndex {
                 base,
                 failed: FailedBits::default(),
                 progress: std::array::from_fn(|_| AtomicU32::new(0)),
-                ns_per_gas: threads.ns_per_gas.get(),
             }),
             requests: std::array::from_fn(|_| None),
             history: None,
@@ -1187,6 +1234,7 @@ impl BlockIndex {
         for result in results {
             stats.busy_ns += result.busy.as_nanos() as u64;
             stats.parts.add(&result.parts);
+            stats.gas_used = stats.gas_used.saturating_add(result.gas_used);
             stats.max_queued = stats.max_queued.max(result.queued);
             stats.max_queued_events = stats.max_queued_events.max(result.queued_events);
             stats.transaction_ns += result.transaction.as_nanos() as u64;

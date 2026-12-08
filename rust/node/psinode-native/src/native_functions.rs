@@ -557,6 +557,50 @@ fn check_not_failed_events_table(db: DbId, key: &[u8]) -> Result<()> {
     )
 }
 
+/// Whether a row is one of the table of failed events that is erased for
+/// the block this read is made in: more than
+/// `psibase::FAILED_INDEX_EVENT_LIFETIME` after its own block. No read
+/// returns it, whether or not this node still stores it, so every node
+/// reads the same.
+fn erased_failed_event(tc: &TransactionContext, db: DbId, key: &[u8], value: &[u8]) -> bool {
+    db.events_thread().is_some()
+        && key.starts_with(&psio::to_key(&nt::failed_index_event_prefix()))
+        && psio::from_pssz::<nt::FailedIndexEventRow>(value)
+            .is_ok_and(|row| row.is_erased(tc.block_context.current.borrow().header.time))
+}
+
+/// `kvGreaterEqual`, past the erased rows of the table of failed events.
+fn greater_equal_not_erased(tc: &TransactionContext, db: DbId, key: &[u8], match_size: usize) -> Result<Option<KvResult>> {
+    let mut result = tc.block_context.db.kv_greater_equal_raw(db, key, match_size)?;
+    while let Some(found) = &result {
+        if !erased_failed_event(tc, db, &found.key, &found.value) {
+            break;
+        }
+        // The next key after it
+        let mut next = found.key.clone();
+        next.push(0);
+        result = tc.block_context.db.kv_greater_equal_raw(db, &next, match_size)?;
+    }
+    Ok(result)
+}
+
+/// A row found from above (`kvLessThan`, `kvMax`). The table is in the
+/// order of its blocks, so with an erased row every row of the table below
+/// it is erased: what is found is the last row below the table.
+fn below_erased(tc: &TransactionContext, db: DbId, result: Option<KvResult>, match_size: usize) -> Result<Option<KvResult>> {
+    match &result {
+        Some(found) if erased_failed_event(tc, db, &found.key, &found.value) => {
+            let table = psio::to_key(&nt::failed_index_event_prefix());
+            if match_size > table.len() {
+                // What was asked for is within the table
+                return Ok(None);
+            }
+            Ok(tc.block_context.db.kv_less_than_raw(db, &table, match_size)?)
+        }
+        _ => Ok(result),
+    }
+}
+
 /// A write through an open handle (gofractally/psibase#2416).
 #[inline]
 fn check_handle_write(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
@@ -576,6 +620,12 @@ fn call_impl(
     data: Span,
     flags_raw: u64,
 ) -> Result<u32> {
+    // An index service is alone with its database: its gas is counted in
+    // its own instance, and what it stores depends on nothing else.
+    check(
+        db_mode_of(tc).index.is_none(),
+        "an index service cannot call another service",
+    )?;
     let remaining_stack = cx.stack_remaining();
     check(
         remaining_stack >= psibase::VMOptions::STACK_USAGE_FOR_CALL,
@@ -1100,7 +1150,11 @@ impl Host for NativeFunctions {
         }
         check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
-        let result = tc.block_context.db.kv_get_raw(bucket.db, &full_key)?;
+        let result = tc
+            .block_context
+            .db
+            .kv_get_raw(bucket.db, &full_key)?
+            .filter(|value| !erased_failed_event(&tc, bucket.db, &full_key, value));
         Ok(host.set_result_option(result))
     }
 
@@ -1128,11 +1182,7 @@ impl Host for NativeFunctions {
         check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
         let full_match_size = bucket.prefix.len() + match_key_size as usize;
-        let result = bucket.trim_result(tc.block_context.db.kv_greater_equal_raw(
-            bucket.db,
-            &full_key,
-            full_match_size,
-        )?);
+        let result = bucket.trim_result(greater_equal_not_erased(&tc, bucket.db, &full_key, full_match_size)?);
         Ok(host.set_result_kv(result))
     }
 
@@ -1160,11 +1210,8 @@ impl Host for NativeFunctions {
         check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
         let full_match_size = bucket.prefix.len() + match_key_size as usize;
-        let result = bucket.trim_result(tc.block_context.db.kv_less_than_raw(
-            bucket.db,
-            &full_key,
-            full_match_size,
-        )?);
+        let found = tc.block_context.db.kv_less_than_raw(bucket.db, &full_key, full_match_size)?;
+        let result = bucket.trim_result(below_erased(&tc, bucket.db, found, full_match_size)?);
         Ok(host.set_result_kv(result))
     }
 
@@ -1190,7 +1237,8 @@ impl Host for NativeFunctions {
         }
         check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
-        let result = bucket.trim_result(tc.block_context.db.kv_max_raw(bucket.db, &full_key)?);
+        let found = tc.block_context.db.kv_max_raw(bucket.db, &full_key)?;
+        let result = bucket.trim_result(below_erased(&tc, bucket.db, found, full_key.len())?);
         Ok(host.set_result_kv(result))
     }
 
