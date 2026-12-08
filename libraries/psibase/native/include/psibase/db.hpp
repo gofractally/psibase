@@ -144,6 +144,13 @@ namespace psibase
           std::span<const char> prefix,
           const std::function<void(std::span<const char> key, std::span<const char> value)>& f);
 
+      // The first row whose key is >= `key`, from the current published
+      // state: its key and value. Nothing if the database has no such row.
+      std::optional<std::pair<std::vector<char>, std::vector<char>>> kvGreaterEqualSubjective(
+          Writer&               reader,
+          DbId                  db,
+          std::span<const char> key);
+
       IndependentRevision getSubjective();
       // The write lock of the node-local databases, for a section
       // (Database::checkoutSubjective ... commitSubjective), and, with the

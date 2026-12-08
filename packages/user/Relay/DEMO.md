@@ -57,7 +57,7 @@ $BUILD/carrier-target/aarch64-apple-darwin/release/carry \
 | `--sign <key>` | A private key the account signs with. Without it nothing is signed, which an account that accepts any sender allows |
 | `--channel <hex>` | The channel on the receiving chain. Without it: the endorsed channel of the sending chain, else its only one |
 | `--register <name>` | Registers the sending chain first if the receiving chain has no channel for it. This is a decision to trust that chain's producers |
-| `--once` | Carries what can be carried now and stops |
+| `--once` | Carries what can be carried now and stops. A message can be proven only from its checkpoint (the next block whose number is a multiple of the range length, 8 here): asked once before that block, the carrier says "waiting", carries nothing and ends; it must be asked again. Without `--once` it asks again by itself |
 | `--every <seconds>` | Between rounds; 2 unless given |
 | `--ca <pem>` | A certificate authority to trust; or `RELAY_CARRIER_CA` |
 

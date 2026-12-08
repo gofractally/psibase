@@ -262,6 +262,34 @@ namespace
                            {WasmConfigRow{}, WasmConfigRow{32, VMOptions{1, 2, 3, 4}}});
       f.add<ConsensusChangeRow>("ConsensusChangeRow",
                                 {ConsensusChangeRow{}, ConsensusChangeRow{1, 2, 0xfffffffe}});
+      // The node's records for a light client: one record without the
+      // finality part (a fixed part of 29 bytes) and one with it (33).
+      f.add<ProducerChangeFinality>(
+          "ProducerChangeFinality",
+          {ProducerChangeFinality{},
+           ProducerChangeFinality{9, {{'\x08', '\x08'}, {'\x09'}}, {'\xdd', '\xdd', '\xdd'}}});
+      f.add<ProducerChangeRecord>(
+          "ProducerChangeRecord",
+          {ProducerChangeRecord{},
+           ProducerChangeRecord{.start        = 5,
+                                .commit       = 6,
+                                .end          = 7,
+                                .startHeader  = {'\x05', '\x05', '\x05'},
+                                .commitHeader = {'\x06', '\x06'},
+                                .endHeader    = {'\x07'},
+                                .proofKind    = ProducerChangeRecord::blockConfirm,
+                                .proof        = {'\xcc', '\xcc', '\xcc', '\xcc'}},
+           ProducerChangeRecord{
+               .start        = 5,
+               .commit       = 6,
+               .end          = 7,
+               .startHeader  = {'\x05', '\x05', '\x05'},
+               .commitHeader = {'\x06', '\x06'},
+               .endHeader    = {'\x07'},
+               .proofKind    = ProducerChangeRecord::blockConfirm,
+               .proof        = {'\xcc', '\xcc', '\xcc', '\xcc'},
+               .finality     = ProducerChangeFinality{
+                   9, {{'\x08', '\x08'}, {'\x09'}}, {'\xdd', '\xdd', '\xdd'}}}});
       f.add<ScheduledSnapshotRow>("ScheduledSnapshotRow",
                                   {ScheduledSnapshotRow{}, ScheduledSnapshotRow{77}});
       f.add<LogTruncateRow>("LogTruncateRow", {LogTruncateRow{}, LogTruncateRow{9}});
@@ -380,7 +408,8 @@ namespace
       f.add<DbId>("DbId", {DbId::service, DbId::writeOnly, DbId::native, DbId::blockLog,
                            DbId::blockProof, DbId::prevAuthServices, DbId::subjective,
                            DbId::nativeSubjective, DbId::session, DbId::nativeSession,
-                           DbId::temporary});
+                           DbId::temporary, DbId::blockConfirm, DbId::producerChange,
+                           DbId::firstBlock});
       f.add<NewAccountMode>("NewAccountMode", {NewAccountMode::keepExisting,
                                                NewAccountMode::matchExisting,
                                                NewAccountMode::requireNew});

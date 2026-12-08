@@ -61,12 +61,12 @@ namespace
 
 namespace
 {
-   // blockProof (4), and the node's records: blockConfirm (96),
-   // producerChange (97), firstBlock (98).
-   bool isNodeRecord(DbId db)
+   // What proves this chain's blocks to another chain: a block's signature
+   // (blockProof) and the node's records (blockConfirm, producerChange,
+   // firstBlock).
+   bool provesBlocks(DbId db)
    {
-      auto number = static_cast<std::uint32_t>(db);
-      return number == 4 || (number >= 96 && number <= 98);
+      return db == DbId::blockProof || psibase::isNodeRecord(db);
    }
 }  // namespace
 
@@ -120,7 +120,7 @@ UniqueKvHandle Db::open(DbId db, psio::pssz_view<std::vector<char>> prefixView, 
          dbError(sender, db, "open");
       }
    }
-   else if (isNodeRecord(db))
+   else if (provesBlocks(db))
    {
       // THE NODE'S RECORDS FOR A LIGHT CLIENT (gofractally/psibase#2448):
       // a block's signature, the producers' commits for a block, each
