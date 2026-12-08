@@ -959,6 +959,24 @@ impl<'a, T: 'static> HostContext<'a, T> {
         &self.caller.data().host
     }
 
+    /// Takes `gas` from what the call into wasm that led here has left.
+    /// `false`: it has less, and now has none. In an engine that counts
+    /// no gas ([`EngineOptions::metered`] not set) nothing is taken and
+    /// the answer is `true`.
+    pub fn charge_gas(&mut self, gas: u64) -> bool {
+        match self.caller.get_fuel() {
+            Ok(left) if left >= gas => {
+                let _ = self.caller.set_fuel(left - gas);
+                true
+            }
+            Ok(_) => {
+                let _ = self.caller.set_fuel(0);
+                false
+            }
+            Err(_) => true,
+        }
+    }
+
     pub fn host_mut(&mut self) -> &mut T {
         &mut self.caller.data_mut().host
     }

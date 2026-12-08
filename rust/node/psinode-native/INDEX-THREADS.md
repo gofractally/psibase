@@ -147,6 +147,9 @@ page states it. It is not forced by the order of steps.
 - A block holds at most 65,535. The transaction that would make one more
   fails; a producer that took it from its queue puts it off to a later
   block instead (the rule the node already has for the other events).
+- Thread 1 is for the services that cannot fail, with `gas` 0
+  ([The cannot-fail thread](#the-cannot-fail-thread)). Every other index
+  service is on thread 2 or 3.
 - `thread` is 1, 2 or 3. 0 is refused ([choice 2](#where-the-page-could-not-be-built-as-written-was-silent-or-i-chose)). 4 and up are refused.
 - `key` is at most 64 bytes (`MAX_INDEX_KEY`; PB-E-O28, settled by the
   owner). `value` is at most the size of a UI event.
@@ -395,21 +398,25 @@ Every `events` database has a table the node writes (PB-I8, in part).
 This is **in addition** to the record in the block. The record is what
 makes nodes agree; the table is how a service learns of it.
 
-**In the block (PB-E11).** `count` in 16 bits, little-endian, then one bit
-an event for exactly `count` events, as 64-bit words, zero-compressed with
-the packing of Cap'n Proto in the one form the page gives
-(`pack_record`, `unpack_record`). The sizes of the page's table are a test.
+**In the block (PB-E11).** Changed on 2026-12-08: one byte that says what
+a set bit means, `count` in 16 bits, little-endian, then one bit an event
+for exactly `count` events, as 64-bit words, zero-compressed with the
+packing of Cap'n Proto in the one form the page gives (`pack_record`,
+`unpack_record`). No record when no event failed. The whole rule and the
+sizes are in [The record's form](#the-records-form).
 
 **Where in the block (PB-E-O7).** It is the last entry of the subjective
 data of the block's first transaction. The header's transaction root covers
 a transaction's subjective data, so the header commits to the record. No
 field was added to a block.
 
-- A block with index requests has a record. A block without has none.
-- A node that follows refuses the block if the record is missing, is not in
-  the one valid form, has a bit set past its count, has a count that is not
-  the number of index requests the block made, or marks an event of a
-  service that cannot fail (PB-E12).
+- A block in which an index request failed has a record. Any other block
+  has none, and that says that no event failed.
+- A node that follows refuses the block if the record is not in the one
+  valid form, has a bit set past its count, has a count that is not the
+  number of index requests the block made, or marks an event of a service
+  that cannot fail (PB-E12). A block without a record in which an event
+  fails is refused like any failure that is not marked.
 - A node without index threads (a tool) still checks the form and the
   count.
 
@@ -519,7 +526,7 @@ right. Words in quotation marks are the owner's.
 |---|---|---|
 | 1 | Every event has a gas limit, set by the service that emits it, in `indexEvent(gas, ...)`. "your service needs to hard code the upper limit and everyone pays it." The producer sets no limit | **BUILT**: `gas` is the limit the index thread gives the engine. No node adds or removes any |
 | 2 | An event fails only by what it does: an abort, a trap, or out of its gas. "All events must fail objectively, not subjectively - producers cannot unilaterally alter consensus within a transaction." "index threads must run through until gas runs out.. correct." | **BUILT**: no clock stops an event on any node. See [What is built](#what-is-built-steps-a-and-b) |
-| 2a | The block's record of failed events stays. "Producer always logs the failed index (either fail list, bitset, or success list depending on size)". Every node runs every event and compares | **BUILT** as a check in both directions. The three forms: **NOT BUILT**, see [The record's form](#the-records-form-proposal) |
+| 2a | The block's record of failed events stays. "Producer always logs the failed index (either fail list, bitset, or success list depending on size)". Every node runs every event and compares | **BUILT** as a check in both directions. The form: **BUILT** as one coder with two meanings, and no record when nothing failed, see [The record's form](#the-records-form) |
 | 3 | "the producers wall clock stop still remains, it cancels the active transaction and any events it emitted, indexers cannot see any events until a transaction is committed." | **BUILT** and tested: a transaction that the producer's clock stops after it made three index requests leaves nothing on any index thread |
 | 4 | "event processing threads cannot call other services, and can only read/write their own database." | **BUILT**: a call out of an index service fails the event ("an index service cannot call another service"). Tested |
 | 5 | "the virtual server needs to charge based on estimate gas when indexEvent(gas...) so the total cost of gas is billed like CPU." "the user is always billed the upper estimate." | **NOT BUILT**. Step E. Not yet looked at: where the node hands the virtual server a transaction's CPU figure |
@@ -527,8 +534,8 @@ right. Words in quotation marks are the owner's.
 | 7 | The producer's budget for an index thread: time to the block's deadline, less a reserve (50 ms, configurable), less what is already admitted. A transaction whose events do not fit on every thread it uses is put off to the next block; nothing is recorded. The thread publishes real gas and time; the chain thread takes back the difference. "the producer still maintains its own subjective measure of gas per sec, per service and uses estimated wallclock remaining to soft-fail transaction that might blow past the limit regardless of the objective gas left." "basic principle, the producer attempts to use its own metrics to determine if it should 'soft abort' a transaction, the user is always billed the upper estimate." | **NOT BUILT** (step D). The thread already counts gas used (`IndexStats::gas_used`) |
 | 8 | "each indexer service gets a reputation for the variance in its runtime, and variance in its gas usage relative to dry-run estimate. We can track this subjectively, logging it in block summary." For each index service: ns a gas, variance of time, the ratio of real gas to trial gas and its variance. The budget charges the trial estimate widened by the variance, never more than the stated limit at the service's ns a gas (this last reading is the coordinator's, not the owner's words). One log line a block for each active service; shown under `/native/admin/perf` | **NOT BUILT** (step C) |
 | 9 | A consensus cap on stated event gas for a thread in a block | **OPEN**. The coordinator's proposal. Not confirmed by the owner. Not built |
-| 10 | "* merkle events cannot fail *... they are a special class, a trusted service, with a defined workload." "there is no gas estimate for merkles, and they run without gas metering." | The class is **BUILT** (`CodeRow::INDEX_CANNOT_FAIL`): its events have no gas limit, none may be marked, a record that marks one is refused, a trap in one is handled as before. **NOT BUILT**: running its module in an engine that does not count at all (today it runs in the counting engine with no limit; measured cost of counting: none, see below), and refusing a `gas` other than 0 for it. Both come with the thread of its own, below |
-| 11 | "as a result there is a consensus budget of number merkle events per block, and all merkle events go to a single thread so that they do not compete with other threads. The problem we face is that the last transaction of a block could flood the merkle index... thus we have a max merkle event emit per transaction... configured by producers, defaulting to 7." | **NOT BUILT**. Designed in [The cannot-fail thread](#the-cannot-fail-thread-proposal-not-built) |
+| 10 | "* merkle events cannot fail *... they are a special class, a trusted service, with a defined workload." "there is no gas estimate for merkles, and they run without gas metering." | **BUILT** (`CodeRow::INDEX_CANNOT_FAIL`): its events state no gas (`gas` must be 0), run in an engine that counts none, are never marked, and a record that marks one is refused. A trap in one is handled as before |
+| 11 | "as a result there is a consensus budget of number merkle events per block, and all merkle events go to a single thread so that they do not compete with other threads. The problem we face is that the last transaction of a block could flood the merkle index... thus we have a max merkle event emit per transaction... configured by producers, defaulting to 7." | **BUILT** and tested, with a placeholder for the block's limit: [The cannot-fail thread](#the-cannot-fail-thread) |
 | 12 | "failed events go into a simple fail table sorted by blocknum/the event number/data... and they are considered erased after 1 hour.. they can then be dropped." | **BUILT** and tested: the row holds the event's key and value, and is erased one hour of block time after its block. See [The table of failed events](#the-table-of-failed-events) |
 
 ### What is built (steps A and B)
@@ -543,13 +550,23 @@ right. Words in quotation marks are the owner's.
   function costs one gas, whatever the host then does.
 - It has nothing of the clock in it. The same call uses the same gas every
   time (tested).
+- **The definition** (accepted by the coordinator, 2026-12-08): gas is
+  this engine's fuel, checked where this engine checks it. Both nodes run
+  the same revision of the engine.
 - **Where the engine looks.** It compares the gas left with zero only at
   the head of a loop and at the entry of a function. So a call can end
-  with up to a few operators more than it was given (tested: the loop
-  still ends when given 1 to 4 less than it uses, and fails from 5 less).
-  Where it looks is fixed by the module and the engine, so every node
-  running this engine fails the same events. A different engine would
-  have to look in the same places.
+  with up to a few operators more than it was given. Where it looks is
+  fixed by the module and the engine, so every node running this engine
+  fails the same events.
+- **Vectors.** `rust/node/psizam/tests/engine-data/gas-vectors.txt`, for
+  the C++ twin to run. One vector a line, fields separated by a tab: a
+  name, the module in hexadecimal, the export to call (one i32
+  parameter), its argument, the gas given, `ends` or `fails`, and the gas
+  left when it ends. 89 vectors over three modules (a loop, nested calls,
+  a bulk fill): from no gas to more than enough, and every amount within
+  24 of what the call uses. Example: the loop uses 2,006 and ends from
+  2,002 up; the calls use 43 and end from 40 up. The test `gas_vectors`
+  (engine crate) holds the engine to the file.
 - **Two kinds of engine in one process.** Index threads 1 to 3 run their
   services in engines made with `EngineOptions::metered()`
   (`WasmCache::metered`, `Runtimes::metered`). Every other execution
@@ -560,12 +577,9 @@ right. Words in quotation marks are the owner's.
 - **Cost of counting**, measured in release on a loop of 20,000,000 turns:
   not metered 19.1 ms, metered 19.0 ms. No difference that can be
   measured. Load average 7.3 / 8.4 / 9.6 (not a quiet machine).
-- **Time for one gas is not a constant.** 0.047 ns a gas in that loop;
-  0.26 to 0.31 ns a gas in a loop of two operators (the `idxslow` test
-  service: 1,000,000 gas takes 262 to 308 us); 0.008 ns a gas in a bulk
-  fill. A factor of 30 between kinds of code. And a host call is one gas
-  for work of microseconds. So a stated gas does not bound time until host
-  calls are charged by what they do. **NOT BUILT**: charges for host calls.
+- **Host calls are charged** (`src/index_gas.rs`: every constant and the
+  rule for every host function are in that one file; they are consensus).
+  See [Host calls](#host-calls-what-an-index-service-may-call-and-what-it-costs).
 - **The C++ node** uses the same engine through psizam's shim. The shim
   does not turn fuel on. It would need the same setting and the same
   "set fuel before the call, read it after". With the same engine revision
@@ -591,11 +605,11 @@ depends on it. One of the two has to change. The code follows rule 2.
 | Any other node | Compares. An event that fails here and is not marked: the block is refused ("event N of the block is not in its record of failed events and failed in index service S here"). An event that is marked and does not fail here: the block is refused ("the block's record of failed events marks event N and index service S indexed it here"). A producer cannot fail an event by its own word. Tested both ways |
 | What was removed | The index thread's wall-clock stop of an event (`ns_per_gas`, the watchdog on threads 1 to 3). Skipping a marked event on a node that follows |
 | After a failed event | As before: its writes are undone, its instance is dropped, its row is written to the table of failed events. Now on every node by running it, not by reading the bit |
-| A service that cannot fail | No limit (`u64::MAX`). A trap is handled as before. A record that marks one of its events is refused |
+| A service that cannot fail | On thread 1, in an engine that counts no gas. A trap is handled as before. A record that marks one of its events is refused |
 | Calls | `call` from an index service is refused before anything else is looked at. So an index service also cannot reach another service's database through a call |
-| A node's own failure | Out of storage, or a deferred or timed-out host operation, is not the event's failure: the thread stops and the block is not valid on this node. **Weak point:** the split is made by the kind of error. An engine error that is the node's fault but arrives as a plain error would be taken for the event's failure |
+| A node's own failure | A closed list (`index_threads::is_node_failure`): the store has no room (`Error::StorageFull`); the engine could not make an instance or reported something that is not a wasm outcome (`Error::Engine`, new: the engine's `Instantiation` and `Engine` errors); this node's clock or queue (`Error::Timeout`, `Error::Deferred`, which nothing raises for an index event). Then the thread stops, nothing is marked, no row is written, and the block is not valid on this node: a producer does not produce it, a node that follows does not take it and can take it later. Everything else is the event's failure. Tested with an engine failure injected under an event, on threads and on the chain thread |
 | Thread 0 (the history index) | Not metered. It still runs under the node's watchdog. It takes no index requests, and nothing it does is in the record |
-| A node without index threads (a tool) | Cannot run the events, so it cannot check the bits. It checks the record's form and count, as before |
+| A node without index threads (a tool) | Cannot run the events, so it cannot check the bits. It checks the record's form and count. Accepted by the coordinator; stated here so nobody takes a tool's replay for a check of the record |
 
 Tests (`tests/index_threads.rs`): `an_event_out_of_gas_fails_the_same_on_every_node`
 (two endless events of 20,000,000 gas use 40,000,000 and some on the
@@ -603,85 +617,168 @@ producer, on a node that works on the chain thread and on a follower: the
 same number on all three), `a_block_whose_record_is_not_valid_is_refused`
 (a mark too many and a mark too few), `an_index_service_cannot_call_another_service`,
 `only_an_applied_transaction_reaches_an_index_service` (now with a
-transaction the producer's clock stops), `a_failed_event_is_read_for_an_hour`.
-In the engine crate: `gas_is_a_count_of_operators`, and the ignored
-`measure_gas`.
+transaction the producer's clock stops), `a_failed_event_is_read_for_an_hour`,
+`a_host_call_is_paid_in_gas`, `a_failure_of_the_node_is_not_the_events`.
+In the engine crate: `gas_is_a_count_of_operators`, `gas_vectors`, and the
+ignored `measure_gas`. Ignored here: `measure_host_calls`.
 
-### The record's form (proposal)
+### Host calls: what an index service may call and what it costs
 
-The owner allows three forms, whichever is smallest. Sizes in bytes, for a
-form of one tag byte, a 16-bit count and 16 bits an entry, against what is
-built (16-bit count, then the bits packed as Cap'n Proto packs words):
+An index service runs with a small host surface. The node checks every
+host call of an index service before the call is made (`Host::enter`).
+For any other execution nothing is checked or charged.
 
-| Events, failed | Built | Raw bits | List of failed | List of indexed |
+| Host function | On an index thread |
+|---|---|
+| `getCurrentAction`, `getResult`, `getKey`, `setRetval`, `writeConsole`, `kvOpen`, `kvClose`, `indexSetRoot` | Allowed. `HOST_CALL` = 500 gas, and `HOST_BYTE` = 1 gas for each byte copied in or out |
+| `kvPut`, `kvRemove`, `kvGet`, `kvGreaterEqual`, `kvLessThan`, `kvMax` | Allowed, on its own database. `DATABASE_CALL` = 5,000 gas, and 1 gas for each byte of the key given and of the key and value found or written. A range call returns one row; there is no call that returns many |
+| `abortMessage` | Allowed, free: it ends the event |
+| `call`, `exportHandles`, `importHandles` | Refused: no other service |
+| `clockTimeGet`, `getRandom`, `setMaxCpuTime` | Refused: nothing of this node's clock or chance |
+| `kvOpenAt`, `kvGetStorageUsage`, `checkoutSubjective`, `commitSubjective`, `abortSubjective`, `readFile`, `fileAppend`, `fileCommit`, `fileRemove`, `fileSize`, `fileRead` | Refused: this node's own stores |
+| `socketOpen`, `socketSend`, `socketSetFlags`, `socketSubscribe` | Refused |
+| `emitEvent`, `indexEvent`, `eventsRegion`, `eventsWait` | Refused: an index service makes no events and is not the history index |
+
+- A refused call fails the event ("an index service cannot call NAME").
+- A call the event cannot pay for fails it ("the event is out of gas"),
+  with all its gas gone.
+- There is no hashing native and no other host function. The list above
+  is every host function the engine links; a test
+  (`every_host_function_has_a_rule`) fails if one is added without a rule.
+- On thread 1 (cannot fail) nothing is counted; the same calls are
+  refused.
+
+**The constants come from this measurement** (release, load average
+6.0 / 45.8 / 43.2: the 5-minute figure says the machine had been very busy
+just before; one run; a small database in memory):
+
+| What the service does | Time | Gas | ns a gas |
+|---|---|---|---|
+| A loop turn of 8 operators | 0.8 ns | 8 | 0.095 |
+| `getCurrentAction` | 44 ns | 593 | 0.074 |
+| `kvOpen` and `kvClose` | 42 ns | 1,014 | 0.042 |
+| `kvPut`, a new key, 8-byte value | 420 ns | 5,033 | 0.083 |
+| `kvPut`, the same key, 8-byte value | 141 ns | 5,030 | 0.028 |
+| `kvPut`, 4,096-byte value | 283 ns | 9,118 | 0.031 |
+| `kvPut`, 1 MiB value | 55.6 us | 1,053,623 | 0.053 |
+| `kvGet`, 8-byte value | 101 ns | 5,031 | 0.020 |
+| `kvGet`, 4,096-byte value | 154 ns | 9,121 | 0.017 |
+| `kvGet` and `getResult`, 4,096 bytes | 206 ns | 13,721 | 0.015 |
+| `kvGet`, 1 MiB value | 25.2 us | 1,106,301 | 0.023 |
+| `kvGet`, no such key | 52 ns | 5,020 | 0.010 |
+| `kvGreaterEqual` | 336 ns | 5,040 | 0.067 |
+| `kvMax` | 393 ns | 5,039 | 0.078 |
+| `kvPut` and `kvRemove` | 219 ns | 10,042 | 0.022 |
+
+- **The band.** Host calls: 0.010 to 0.083 ns a gas, a factor of 8.
+  With ordinary code (0.047 to 0.095 ns a gas): 0.010 to 0.095, a factor
+  of 9.5.
+- **Two things the engine itself puts outside that band.** A loop with
+  nothing in it but its own jump: about 0.3 ns a gas (the dearest thing a
+  service can do). A bulk memory fill: 0.008 ns a gas (the cheapest). With
+  them the whole band is 0.008 to 0.3, a factor of about 37. Both are the
+  engine's fixed rules (one gas an operator, one gas a byte).
+- **What bounds an event's time is the dear end:** about 0.3 ns a gas on
+  this machine. An event of 1,000,000 gas takes at most about 0.3 ms.
+- **Not covered:** a large database on disk. These numbers are from a
+  small one in memory. A database call that has to read from disk will
+  cost more time for the same gas.
+
+### The record's form
+
+**BUILT.** The owner allows "fail list, bitset, or success list depending
+on size". Built as one coder with two meanings, which is within a few
+bytes of the best of the three everywhere:
+
+- **No record when no event failed.** A block whose index requests were
+  all indexed has no entry.
+- Otherwise: one byte, 0 or 1; the count of the block's index requests in
+  16 bits, little-endian; then one bit an event for exactly that many, as
+  64-bit words packed as Cap'n Proto packs words.
+- Byte 0: a set bit is a failed event. Byte 1: a set bit is an indexed
+  event.
+- **One valid record for a set of failures:** the meaning that sets fewer
+  bits; when they are equal, 0. A record in the other meaning, with no
+  failure at all, with a byte other than 0 or 1, or not packed in the one
+  way, is refused.
+
+Sizes in bytes. The lists are what a form of one tag byte, a 16-bit count
+and 16 bits an entry would take:
+
+| Events, failed | Built | Before (count and bits) | List of failed | List of indexed |
 |---|---|---|---|---|
-| 500, none | 4 | 66 | 3 | 1,003 |
-| 500, 1 | 8 | 66 | 5 | 1,001 |
-| 500, 250 (every other one) | 68 | 66 | 503 | 503 |
-| 500, 250 (the first half) | 38 | 66 | 503 | 503 |
-| 500, 499 | 68 | 66 | 1,001 | 5 |
-| 65,535, none | 10 | 8,195 | 3 | 131,073 |
-| 65,535, 1 | 14 | 8,195 | 5 | 131,071 |
-| 65,535, half | 8,202 | 8,195 | 65,531 | 65,545 |
-| 65,535, all but one | 8,202 | 8,195 | 131,071 | 5 |
+| 500, none | 0 | 4 | 3 | 1,003 |
+| 500, 1 | 9 | 8 | 5 | 1,001 |
+| 500, 250 (every other one) | 69 | 68 | 503 | 503 |
+| 500, 499 | 9 | 68 | 1,001 | 5 |
+| 500, all | 5 | 68 | 1,003 | 3 |
+| 65,535, none | 0 | 10 | 3 | 131,073 |
+| 65,535, 1 | 15 | 14 | 5 | 131,071 |
+| 65,535, half | 8,203 | 8,202 | 65,531 | 65,545 |
+| 65,535, all but one | 15 | 8,202 | 131,071 | 5 |
 
-- What is built is within 9 bytes of the best form everywhere except when
-  nearly every event fails (68 against 5; 8,202 against 5).
-- Proposal: keep the one coder and add one leading byte: 0 means a set bit
-  is a failed event, 1 means a set bit is an indexed event. The rule that
-  makes it canonical: the meaning with fewer bits set; when equal, 0. A
-  record in the other meaning is refused. That gives about 9 bytes for 499
-  of 500 and about 15 for all but one of 65,535, with no second coder.
-- Proposal: no record at all when no event failed (today a block with
-  index requests and no failure has a record of 4 to 10 bytes). Every node
-  counts the requests itself, so the count is not needed.
-- Neither is built. Today's form is unchanged.
+Tests: `the_record_has_these_sizes`, `a_record_expands_to_what_was_packed`,
+`a_record_in_any_other_form_is_refused` (in `src/index_threads.rs`), and
+`a_block_whose_record_is_not_valid_is_refused`.
 
-### The cannot-fail thread (proposal, NOT BUILT)
+### The cannot-fail thread
 
-For rules 10 and 11. Nothing here is built. Values marked "to ask" are not
-the owner's.
+**BUILT**, for rules 10 and 11. The block's limit is a placeholder.
 
-1. **One thread.** Thread 1 is the cannot-fail thread (proposed as a
-   constant, like the number of threads). `indexEvent` to thread 1 whose
-   target is not a cannot-fail service fails the transaction.
-   `indexEvent` to thread 2 or 3 whose target is a cannot-fail service
-   fails the transaction. Both on every node, in trial runs too.
+1. **One thread.** Thread 1 (`ConfigRow::CANNOT_FAIL_INDEX_THREAD`, a
+   constant). An `indexEvent` to thread 1 whose target is not a
+   cannot-fail service fails the transaction. An `indexEvent` to thread 2
+   or 3 whose target is a cannot-fail service fails the transaction. On
+   every node, in trial runs too. What the target is, is read from the
+   chain's state where the transaction is.
 2. **No gas there.** `gas` must be 0 in an `indexEvent` to thread 1;
-   anything else fails the transaction. Nothing is billed for gas. Thread
-   1's engine is the unmetered one; the choice follows the thread number,
-   which follows the consensus flag, so it is the same on every node.
-   (Metering here is a setting of the engine, not a rewrite of the
-   module: one module can be compiled both ways, each with its own cache
-   key.)
-3. **Cap for a transaction.** A field of the consensus config row,
-   default 7. The transaction that emits one more to thread 1 fails, with
-   a sentence that names the limit and its value.
-4. **Cap for a block.** A second field of the same row. A producer that
-   meets it puts the transaction off to the next block (as it does at
-   65,535 events). A block over the cap is refused. Default: to ask. The
-   arithmetic: cap = (time the thread may use in a block) / (cost of one
-   event). psibase-ea is measuring merkle-core's cost at 0, 100, 1,000 and
-   10,000 events a block; the default should come from that table. With
-   the stand-in handler measured here (2.1 to 4.2 us an event, see
-   Measurements) a cap of 5,000 would use 10 to 21 ms of the thread.
+   anything else fails the transaction. Thread 1's engine counts no gas.
+   (Counting is a setting of the engine, not a rewrite of the module. One
+   module can be compiled both ways, each with its own cache key. Which
+   engine is used follows the thread number alone.)
+3. **Limit for a transaction.** `ConfigRow::maxCannotFailEventsPerTransaction`,
+   7 when absent (the owner's number). The transaction that makes one more
+   fails with "transaction exceeds maxCannotFailEventsPerTransaction (7):
+   the index requests a transaction may make to the services that cannot
+   fail". The number in brackets is the limit in force.
+4. **Limit for a block.** `ConfigRow::maxCannotFailEventsPerBlock`, 5,000
+   when absent. **5,000 is a placeholder and not the owner's number.** A
+   producer that meets it puts the transaction off to a later block (as at
+   65,535 events), unless the transaction is over the limit alone. A
+   block over it is not valid: its transaction fails on the node that
+   follows with "block exceeds maxCannotFailEventsPerBlock (N)". The
+   arithmetic for the default: limit = (time the thread may use in a
+   block) / (cost of one event). psibase-ea is measuring merkle-core at 0,
+   100, 1,000 and 10,000 events a block; the default should come from
+   that. With the stand-in handler here (2.1 to 4.2 us an event) 5,000
+   events use 10 to 21 ms. At most 65,535.
 5. **The row.** `psibase::ConfigRow` (native database, table 7), which
    already holds `maxUiEvents` and `maxHistoryEvents`. Two optional
    members at its end, the way `maxCallDepth` was added: absent means the
-   default, and a stored row keeps its bytes. It is written by a
-   privileged service with `kvPut` to the native database and checked by
-   the node (`verify_config_row`). The node reads it at the start of each
-   block (`BlockContext::start`), so a change takes effect at the next
-   block. A batching plugin needs to read the two values to split a
-   batch: whether a service that is not privileged can read this row, and
-   a query that shows it, are to be checked and added. The C++ twin comes
-   later.
-6. **The producer's side.** Thread 1's budget is the count, not gas or
-   time. The worst late flood is 7 events. At the stand-in's cost that is
-   under 30 us of work, and the join's own cost measured here is 0.3 to
-   0.5 ms a block. Well inside a reserve of 50 ms.
-7. **What the end-of-block step writes is not an event.** It counts
-   against neither cap.
+   default, and a row that sets neither keeps its bytes. It is written
+   with `kvPut` to the native database by a privileged service and checked
+   by the node (`verify_config_row`). The node reads it at the start of
+   each block, so a change holds from the next block on (tested).
+6. **Who can read the row.** Only a privileged service can open a
+   database, so a service that is not privileged cannot read the row
+   itself. A plugin gets the two numbers through a query of a privileged
+   system service. The Rust wrapper of `virtual-server` already builds a
+   `ConfigRow`; which packaged service should answer the query is
+   psibase-ea's choice. No node change is needed for it. Not built: the
+   query.
+7. **The producer's side.** Thread 1's budget is the count, not gas or
+   time. The worst late flood is 7 events: under 30 us of work at the
+   stand-in's cost. The join measured here costs 0.3 to 0.5 ms a block.
+   Well inside a reserve of 50 ms.
+8. **What the end-of-block step writes is not an event.** It will count
+   against neither limit (the step is not built).
+
+Test: `the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many`
+(another service on thread 1; a cannot-fail service on thread 3; a gas
+other than 0; 7 pass and the 8th fails; a row that sets other limits holds
+from the next block; a producer puts off the transaction that does not fit
+and takes it in the next block; a node that follows refuses a block over
+the limit).
 
 ### The end-of-block step (proposal, NOT BUILT)
 
@@ -987,9 +1084,10 @@ the same. This is the only live run of `x-index` on thread 0.
    what is to change.
 7. **The record is in the first transaction's subjective data**
    (exactly: the last entry of `block.transactions[0].subjectiveData`,
-   after the entries that transaction itself recorded; two bytes of count,
-   little-endian, then the bits as 64-bit words packed as Cap'n Proto
-   packs zeros, in the one canonical form)
+   after the entries that transaction itself recorded; one byte for the
+   meaning of a bit, two bytes of count, little-endian, then the bits as
+   64-bit words packed as Cap'n Proto packs zeros, in the one canonical
+   form; absent when no event failed)
    (PB-E-O7 is open; it recommends a field of the block folded into the
    transaction chain). Chosen because it adds no field, the header already
    commits to it, and a block without index requests keeps its bytes. The

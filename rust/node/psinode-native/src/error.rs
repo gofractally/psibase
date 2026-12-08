@@ -32,6 +32,14 @@ pub enum Error {
     /// block that had no room is not an invalid block (`fork_db.rs`
     /// `execute_fork`). Everywhere else it is an `Other`.
     StorageFull(String),
+    /// The engine could not do what it was asked, and no wasm outcome is
+    /// behind it: no instance could be made (no free slot in the pool),
+    /// or the engine reported something that is neither a trap nor a host
+    /// function's failure. It says nothing of the code that was to run.
+    /// Kept apart for the index threads, where an event's failure is a
+    /// fact every node must agree on (`index_threads::is_node_failure`).
+    /// Everywhere else it is an `Other`.
+    Engine(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -54,7 +62,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Timeout => f.write_str("transaction timed out"),
-            Error::Deferred(text) | Error::Other(text) | Error::StorageFull(text) => f.write_str(text),
+            Error::Deferred(text) | Error::Other(text) | Error::StorageFull(text) | Error::Engine(text) => {
+                f.write_str(text)
+            }
         }
     }
 }
@@ -103,7 +113,11 @@ impl From<CallError> for Error {
                 // failure of a nested call that was not one of ours.
                 Err(other) => Error::Other(other.to_string()),
             },
-            other => Error::Other(other.to_string()),
+            // A trap is what the code did. So is an export that is
+            // missing.
+            other @ (CallError::Trap { .. } | CallError::NoExport(_)) => Error::Other(other.to_string()),
+            // What is left is the engine's own.
+            other @ (CallError::Instantiation(_) | CallError::Engine(_)) => Error::Engine(other.to_string()),
         }
     }
 }

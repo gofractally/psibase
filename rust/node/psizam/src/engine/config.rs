@@ -446,6 +446,107 @@ mod tests {
         plain.call_dynamic("work", &[I32(1000)]).unwrap();
     }
 
+    /// The vectors of gas, for any node that runs this engine: a module, a
+    /// call, the gas it is given, and whether it ends and with how much
+    /// left. They pin where the engine looks at the gas left (the head of
+    /// a loop, the entry of a function), which decides the event that has
+    /// a little too little.
+    ///
+    /// The file is `tests/engine-data/gas-vectors.txt`: one vector a line,
+    /// fields separated by a tab: name, the module in hexadecimal, the
+    /// export called (one i32 parameter), its argument, the gas given,
+    /// `ends` or `fails`, and the gas left when it ends. Written again
+    /// with `PSIZAM_WRITE_GAS_VECTORS=1`.
+    #[test]
+    fn gas_vectors() {
+        use crate::engine::runtime::{InstanceLimits, Runtime};
+        use crate::engine::Value::I32;
+        let modules: [(&str, &str, &str, i32); 3] = [
+            (
+                "loop",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param $n i32) (result i32) (local $i i32) (local $x i32)
+                       (block $done (loop $next
+                         (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+                         (local.set $x (i32.add (i32.mul (local.get $x) (i32.const 31)) (local.get $i)))
+                         (i32.store (i32.and (local.get $x) (i32.const 0xfffc)) (local.get $x))
+                         (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                         (br $next)))
+                       (local.get $x)))"#,
+                "run",
+                100,
+            ),
+            (
+                "calls",
+                r#"(module (memory (export "memory") 1)
+                     (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+                     (func $twice (param i32) (result i32) (call $leaf (call $leaf (local.get 0))))
+                     (func (export "run") (param i32) (result i32)
+                       (i32.add (call $twice (local.get 0)) (call $twice (call $twice (local.get 0))))))"#,
+                "run",
+                5,
+            ),
+            (
+                "fill",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param $n i32) (result i32)
+                       (memory.fill (i32.const 0) (i32.const 7) (local.get $n))
+                       (i32.const 0)))"#,
+                "run",
+                4096,
+            ),
+        ];
+        let options = EngineOptions::pooled(FloatProfile::Performance, false, 4).metered();
+        let engine = with_signals_blocked(|| Engine::new(&engine_config(&options))).unwrap();
+        let runtime = Runtime::<()>::with_engine(EngineHandle { engine, options, pool: None }, &[]).unwrap();
+        let mut lines = Vec::new();
+        for (name, text, export, argument) in modules {
+            let wasm = wat::parse_str(text).unwrap();
+            let costs = crate::admission::admit_with(&wasm, &crate::admission::VmOptions::default(), 0, crate::admission::Scope::Module)
+                .unwrap()
+                .costs;
+            let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+            let mut run = |gas: u64| -> Option<u64> {
+                // (a new instance each time: a call that failed leaves
+                // its memory as it was)
+                let mut instance = runtime.instantiate(&module, (), InstanceLimits::of(&crate::admission::VmOptions::default())).unwrap();
+                instance.init_without_start(1 << 20).unwrap();
+                instance.set_fuel(gas);
+                instance.call_dynamic(export, &[I32(argument)]).ok().map(|_| instance.fuel().unwrap())
+            };
+            let uses = (1u64 << 40) - run(1 << 40).unwrap();
+            let hex: String = wasm.iter().map(|byte| format!("{byte:02x}")).collect();
+            // From nothing to more than enough, and every amount within
+            // 24 of what it uses
+            let mut given: Vec<u64> = vec![0, 1, uses / 2, uses + 1, uses + 1000];
+            given.extend(uses.saturating_sub(24)..=uses);
+            given.sort_unstable();
+            given.dedup();
+            for gas in given {
+                let line = match run(gas) {
+                    Some(left) => format!("{name}\t{hex}\t{export}\t{argument}\t{gas}\tends\t{left}"),
+                    None => format!("{name}\t{hex}\t{export}\t{argument}\t{gas}\tfails\t"),
+                };
+                // The same again
+                assert_eq!(run(gas).is_some(), line.contains("\tends\t"));
+                lines.push(line);
+            }
+            // With exactly what it uses it ends with none left
+            assert_eq!(run(uses), Some(0), "{name}");
+        }
+        let text = lines.join("\n") + "\n";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/engine-data/gas-vectors.txt");
+        if std::env::var_os("PSIZAM_WRITE_GAS_VECTORS").is_some() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let recorded = std::fs::read_to_string(&path).expect("tests/engine-data/gas-vectors.txt");
+        assert!(recorded == text, "the engine's gas is not what the vectors say");
+        // Some call ends with less than it uses, and some fails within
+        // 24 of it: the vectors do pin the edge
+        let ends_short = lines.iter().filter(|line| line.contains("\tends\t0")).count();
+        assert!(ends_short > modules.len(), "{ends_short}");
+    }
+
     /// What metering costs, and what a unit of gas is worth in time. Not
     /// run by default:
     ///

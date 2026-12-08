@@ -170,6 +170,10 @@ impl ExecutionContext {
             result_key: Vec::new(),
             result_value: Vec::new(),
             buckets: Default::default(),
+            index_service: self
+                .transaction_context
+                .upgrade()
+                .is_some_and(|tc| tc.db_mode.get().index.is_some()),
         }
     }
 

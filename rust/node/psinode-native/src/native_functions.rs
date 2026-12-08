@@ -52,6 +52,22 @@ pub struct NativeFunctions {
     pub result_key: Vec<u8>,
     pub result_value: Vec<u8>,
     pub buckets: BucketSet,
+    /// The service runs for an index request, on an index thread: its
+    /// host calls are held to `index_gas::RULES`.
+    pub index_service: bool,
+}
+
+/// An index service is charged for the bytes a host call reads or writes
+/// (`index_gas::HOST_BYTE` each). Nothing for any other execution.
+#[inline]
+fn charge_bytes(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Result<()> {
+    if cx.host().index_service {
+        check(
+            cx.charge_gas((bytes as u64).saturating_mul(crate::index_gas::HOST_BYTE)),
+            "the event is out of gas",
+        )?;
+    }
+    Ok(())
 }
 
 fn strict<T>(bytes: &[u8]) -> bool
@@ -919,7 +935,29 @@ fn random_bytes(dest: &mut [u8]) -> Result<()> {
 // ── The host functions ──────────────────────────────────────────────────────
 
 impl Host for NativeFunctions {
+    #[inline]
+    fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
+        if !cx.host().index_service {
+            return Ok(());
+        }
+        match crate::index_gas::rule(name) {
+            crate::index_gas::Rule::Refused => {
+                let refused = if name == "call" {
+                    "an index service cannot call another service".to_string()
+                } else {
+                    format!("an index service cannot call {name}")
+                };
+                Err(Error::msg(refused).into())
+            }
+            crate::index_gas::Rule::Charged(gas) => {
+                check(cx.charge_gas(gas), "the event is out of gas")?;
+                Ok(())
+            }
+        }
+    }
+
     fn get_result(cx: &mut HostContext<'_, Self>, dest: Span, offset: u32) -> HostResult<u32> {
+        charge_bytes(cx, cx.host().result_value.len().min(dest.len as usize))?;
         let (mut memory, host) = cx.memory_and_host();
         let offset = offset as usize;
         if offset < host.result_value.len() && dest.len != 0 {
@@ -931,6 +969,7 @@ impl Host for NativeFunctions {
     }
 
     fn get_key(cx: &mut HostContext<'_, Self>, dest: Span) -> HostResult<u32> {
+        charge_bytes(cx, cx.host().result_key.len().min(dest.len as usize))?;
         let (mut memory, host) = cx.memory_and_host();
         if !host.result_key.is_empty() {
             let count = host.result_key.len().min(dest.len as usize);
@@ -940,6 +979,7 @@ impl Host for NativeFunctions {
     }
 
     fn write_console(cx: &mut HostContext<'_, Self>, text: Span) -> HostResult<()> {
+        charge_bytes(cx, text.len as usize)?;
         // Console output goes to the trace and nowhere else
         if !tc_of(cx).tracing {
             return Ok(());
@@ -1027,9 +1067,9 @@ impl Host for NativeFunctions {
     }
 
     fn get_current_action(cx: &mut HostContext<'_, Self>) -> HostResult<u32> {
-        let host = cx.host_mut();
-        let packed = psio::to_pssz(&host.current_act().action);
-        Ok(host.set_result(packed))
+        let packed = psio::to_pssz(&cx.host_mut().current_act().action);
+        charge_bytes(cx, packed.len())?;
+        Ok(cx.host_mut().set_result(packed))
     }
 
     fn call(cx: &mut HostContext<'_, Self>, action: Span, flags: u64) -> HostResult<u32> {
@@ -1041,6 +1081,7 @@ impl Host for NativeFunctions {
     }
 
     fn set_retval(cx: &mut HostContext<'_, Self>, data: Span) -> HostResult<()> {
+        charge_bytes(cx, data.len as usize)?;
         let (memory, host) = cx.memory_and_host();
         let data = memory.slice(data)?;
         host.current_act().action_trace.raw_retval = data.to_vec();
@@ -1049,6 +1090,7 @@ impl Host for NativeFunctions {
     }
 
     fn kv_open(cx: &mut HostContext<'_, Self>, db: u32, prefix: Span, mode: u32) -> HostResult<u32> {
+        charge_bytes(cx, prefix.len as usize)?;
         let tc = tc_of(cx);
         let (memory, host) = cx.memory_and_host();
         let prefix = memory.slice(prefix)?;
@@ -1132,11 +1174,13 @@ impl Host for NativeFunctions {
 
     fn kv_put(cx: &mut HostContext<'_, Self>, handle: u32, key: Span, value: Span) -> HostResult<()> {
         let tc = tc_of(cx);
+        charge_bytes(cx, key.len as usize + value.len as usize)?;
         Ok(kv_put_impl(cx, &tc, handle, key, value)?)
     }
 
     fn kv_remove(cx: &mut HostContext<'_, Self>, handle: u32, key: Span) -> HostResult<()> {
         let tc = tc_of(cx);
+        charge_bytes(cx, key.len as usize)?;
         Ok(kv_remove_impl(cx, &tc, handle, key)?)
     }
 
@@ -1159,7 +1203,10 @@ impl Host for NativeFunctions {
             .db
             .kv_get_raw(bucket.db, &full_key)?
             .filter(|value| !erased_failed_event(&tc, bucket.db, &full_key, value));
-        Ok(host.set_result_option(result))
+        let bytes = key.len as usize + result.as_ref().map_or(0, Vec::len);
+        let found = host.set_result_option(result);
+        charge_bytes(cx, bytes)?;
+        Ok(found)
     }
 
     fn kv_greater_equal(
@@ -1187,7 +1234,10 @@ impl Host for NativeFunctions {
         let full_key = bucket.key(memory.slice(key)?);
         let full_match_size = bucket.prefix.len() + match_key_size as usize;
         let result = bucket.trim_result(greater_equal_not_erased(&tc, bucket.db, &full_key, full_match_size)?);
-        Ok(host.set_result_kv(result))
+        let bytes = key.len as usize + result.as_ref().map_or(0, |row| row.key.len() + row.value.len());
+        let found = host.set_result_kv(result);
+        charge_bytes(cx, bytes)?;
+        Ok(found)
     }
 
     fn kv_less_than(
@@ -1216,7 +1266,10 @@ impl Host for NativeFunctions {
         let full_match_size = bucket.prefix.len() + match_key_size as usize;
         let found = tc.block_context.db.kv_less_than_raw(bucket.db, &full_key, full_match_size)?;
         let result = bucket.trim_result(below_erased(&tc, bucket.db, found, full_match_size)?);
-        Ok(host.set_result_kv(result))
+        let bytes = key.len as usize + result.as_ref().map_or(0, |row| row.key.len() + row.value.len());
+        let found = host.set_result_kv(result);
+        charge_bytes(cx, bytes)?;
+        Ok(found)
     }
 
     /// Storage billing (gofractally/psibase#2437): what this execution's
@@ -1243,7 +1296,10 @@ impl Host for NativeFunctions {
         let full_key = bucket.key(memory.slice(key)?);
         let found = tc.block_context.db.kv_max_raw(bucket.db, &full_key)?;
         let result = bucket.trim_result(below_erased(&tc, bucket.db, found, full_key.len())?);
-        Ok(host.set_result_kv(result))
+        let bytes = key.len as usize + result.as_ref().map_or(0, |row| row.key.len() + row.value.len());
+        let found = host.set_result_kv(result);
+        charge_bytes(cx, bytes)?;
+        Ok(found)
     }
 
     fn checkout_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {

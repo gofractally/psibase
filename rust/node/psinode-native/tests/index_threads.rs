@@ -46,6 +46,8 @@ const IMPORTS: &str = r#"
   (import "env" "kvLessThan" (func $kvLessThan (param i32 i32 i32 i32) (result i32)))
   (import "env" "kvMax" (func $kvMax (param i32 i32 i32) (result i32)))
   (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32)))
+  (import "env" "kvRemove" (func $kvRemove (param i32 i32 i32)))
+  (import "env" "kvClose" (func $kvClose (param i32)))
   (import "env" "indexEvent" (func $indexEvent (param i64 i32 i64 i32 i32 i32 i32 i32) (result i32)))
   (import "env" "indexSetRoot" (func $indexSetRoot (param i32 i32)))
   (import "env" "abortMessage" (func $abortMessage (param i32 i32)))
@@ -76,6 +78,9 @@ enum Load {
     Calls,
     /// A request to `idxfail` alone, with a value of this many bytes.
     Fails(u32),
+    /// A request to `idxbench` on thread 3, which does case this of
+    /// [`BENCH`] over and over.
+    Bench(usize),
     /// This many requests, to this thread and service, with this gas.
     Requests(u32, u32, &'static str, u64),
     /// A request to `idxa`, then one to `idxb` whose value is what four
@@ -113,6 +118,7 @@ fn transact(load: Load) -> Vec<u8> {
         Load::Calls => request(second, 3, "idxcall", (32, 2), (40, 5)),
         Load::Fails(len) => request(second, 3, "idxfail", (48, 1), (2048, len)),
         Load::Requests(_, thread, service, gas) => request(gas, thread, service, (32, 2), (40, 5)),
+        Load::Bench(_) => request(1 << 50, 3, "idxbench", (32, 2), (40, 5)),
         Load::Key(len) => request(second, 3, "idxa", (1024, len), (40, 5)),
         _ => request(second, 3, "idxa", (32, 2), (40, 5)),
     };
@@ -142,7 +148,7 @@ fn transact(load: Load) -> Vec<u8> {
         // node that produces stops it, after 1 ms)
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::Requests(..)) {
+    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::Requests(..) | Load::Bench(_)) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         if load != Load::Three {
@@ -302,6 +308,98 @@ fn failing(db: DbId, how: &str) -> Vec<u8> {
     .unwrap()
 }
 
+/// What `idxbench` can be made to do: a name, how many turns an event
+/// makes, what it does once before them, and what it does each turn. `$h`
+/// is a handle on its database, `$i` the turn; a key of 8 bytes is at
+/// 1024 and a value at 65536.
+const BENCH: &[(&str, u32, &str, &str)] = &[
+    ("a turn of the loop and nothing else", 200_000, "", ""),
+    ("getCurrentAction", 5_000, "", "(drop (call $getCurrentAction))"),
+    ("kvOpen and kvClose", 5_000, "", "(call $kvClose (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 1)))"),
+    (
+        "kvPut, a new key each turn, value of 8 bytes",
+        2_000,
+        "",
+        "(i32.store (i32.const 1028) (local.get $i)) (call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))",
+    ),
+    ("kvPut, one key, value of 8 bytes", 2_000, "", "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))"),
+    ("kvPut, one key, value of 4,096 bytes", 2_000, "", "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 4096))"),
+    ("kvPut, one key, value of 1 MiB", 20, "", "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 1048576))"),
+    (
+        "kvGet, value of 8 bytes",
+        2_000,
+        "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+    ),
+    (
+        "kvGet, value of 4,096 bytes",
+        2_000,
+        "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 4096))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+    ),
+    (
+        "kvGet and getResult, value of 4,096 bytes",
+        2_000,
+        "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 4096))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8))) (drop (call $getResult (i32.const 65536) (i32.const 4096) (i32.const 0)))",
+    ),
+    (
+        "kvGet, value of 1 MiB",
+        20,
+        "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 1048576))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+    ),
+    (
+        "kvGet, no such key",
+        2_000,
+        "",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+    ),
+    (
+        "kvGreaterEqual, value of 8 bytes",
+        2_000,
+        "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))",
+        "(drop (call $kvGreaterEqual (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 0)))",
+    ),
+    (
+        "kvMax, value of 8 bytes",
+        2_000,
+        "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))",
+        "(drop (call $kvMax (local.get $h) (i32.const 1024) (i32.const 8)))",
+    ),
+    (
+        "kvPut and kvRemove, value of 8 bytes",
+        2_000,
+        "",
+        "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8)) (call $kvRemove (local.get $h) (i32.const 1024) (i32.const 8))",
+    ),
+];
+
+fn bench(db: DbId, case: usize) -> Vec<u8> {
+    let (_, turns, before, each) = BENCH[case];
+    let db = (db as u32).to_string();
+    wat::parse_str(format!(
+        r#"
+(module
+  {IMPORTS}
+  (memory (export "memory") 32)
+  (data (i32.const 1024) "k")
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (local $h i32) (local $i i32)
+    (local.set $h (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3)))
+    {before}
+    (loop $next
+      {each}
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $next (i32.lt_u (local.get $i) (i32.const {turns}))))))
+"#,
+        before = before.replace("{db}", &db),
+        each = each.replace("{db}", &db),
+    ))
+    .unwrap()
+}
+
 /// An index service that stores a row and then never ends.
 fn slow(db: DbId) -> Vec<u8> {
     wat::parse_str(format!(
@@ -404,6 +502,7 @@ fn genesis(load: Load) -> SignedTransaction {
             ),
             service("idxmem", privileged, remembering(DbId::Events2, None)),
             service("idxmemf", privileged, remembering(DbId::Events3, Some(3))),
+            service("idxbench", privileged, bench(DbId::Events3, if let Load::Bench(case) = load { case } else { 0 })),
         ],
     };
     signed(Transaction {
@@ -932,6 +1031,90 @@ fn an_event_out_of_gas_fails_the_same_on_every_node() {
     );
 }
 
+/// What the host does for an index service is paid in the event's gas
+/// (`index_gas`): an event whose gas covers its own operators and not its
+/// first database call fails there, on every node.
+#[test]
+fn a_host_call_is_paid_in_gas() {
+    use psinode_native::index_gas::{DATABASE_CALL, HOST_CALL};
+    let run = |name: &str, gas: u64| {
+        let mut producer = Node::new(&format!("{name}-producer"), Mode::Threads);
+        let mut inline = Node::new(&format!("{name}-inline"), Mode::Inline);
+        let mut follower = Node::new(&format!("{name}-follower"), Mode::Threads);
+        let load = Load::Requests(1, 3, "idxa", gas);
+        let (genesis_block, _) = producer.produce_genesis(load);
+        inline.produce_genesis(load);
+        follower.apply(&genesis_block).unwrap();
+        let (block, id) = producer.produce(1);
+        assert_eq!(inline.produce(1).1, id);
+        assert_eq!(follower.apply(&block).unwrap(), id);
+        let used = producer.threads().stats().gas_used;
+        assert_eq!(inline.threads().stats().gas_used, used);
+        assert_eq!(follower.threads().stats().gas_used, used);
+        (record_of(&block), used)
+    };
+    // `idxa` reads its action, opens its database, and reads and writes
+    // rows. Less than one database call: it fails at the first, with all
+    // its gas gone.
+    assert_eq!(run("gas-short", DATABASE_CALL - 1), (Some((1, vec![0])), DATABASE_CALL - 1));
+    // Enough: what it used is mostly what the host took
+    let (record, used) = run("gas-enough", 1_000_000);
+    assert_eq!(record, None);
+    assert!(used > 2 * DATABASE_CALL + 2 * HOST_CALL && used < 10 * DATABASE_CALL, "{used}");
+}
+
+/// A failure that is the node's and not the event's (here: the engine
+/// fails under the event) marks nothing and writes nothing: the node does
+/// not produce the block, and a node that follows does not take it. The
+/// event's own outcome is still every node's.
+#[test]
+fn a_failure_of_the_node_is_not_the_events() {
+    use psinode_native::error::Error;
+    use psinode_native::index_threads::is_node_failure;
+    assert!(is_node_failure(&Error::Engine(String::new())));
+    assert!(is_node_failure(&Error::StorageFull(String::new())));
+    assert!(is_node_failure(&Error::Timeout));
+    assert!(is_node_failure(&Error::Deferred(String::new())));
+    assert!(!is_node_failure(&Error::msg("a trap, an abort, a refusal")));
+    // What the engine reports that is no outcome of the code
+    use psizam::engine::CallError;
+    assert!(is_node_failure(&CallError::Engine("x".into()).into()));
+    assert!(is_node_failure(&CallError::Instantiation("x".into()).into()));
+    assert!(!is_node_failure(&CallError::NoExport("x".into()).into()));
+
+    for mode in [Mode::Threads, Mode::Inline] {
+        let mut producer = Node::new("node-failure", mode);
+        let mut follower = Node::new("node-failure-follower", mode);
+        let (genesis_block, _) = producer.produce_genesis(Load::Standard);
+        follower.apply(&genesis_block).unwrap();
+        let before = producer.events();
+        // Event 1 (`idxb`'s) is one that succeeds
+        producer.threads().engine_fails_at.set(Some(1));
+        let bc = producer.begin();
+        let (trace, result) = bc.push_transaction(transaction(1), true, true);
+        result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+        let error = bc
+            .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("index thread 2 could not run") && error.contains("the engine failed"), "{error}");
+        drop(bc);
+        assert_eq!(producer.events(), before);
+        // Without it the block is produced, and a node whose engine
+        // fails under it does not take it and marks nothing
+        producer.threads().engine_fails_at.set(None);
+        let (block, id) = producer.produce(1);
+        follower.threads().engine_fails_at.set(Some(1));
+        let error = follower.apply(&block).unwrap_err();
+        assert!(error.contains("index thread 2 could not run"), "{error}");
+        // and takes it when the cause is gone
+        follower.threads().engine_fails_at.set(None);
+        assert_eq!(follower.apply(&block).unwrap(), id);
+        assert_eq!(follower.events(), producer.events());
+    }
+}
+
 /// An index service is alone with its database: a call to another service
 /// is refused, and the event that made it fails.
 #[test]
@@ -1425,5 +1608,40 @@ fn measure_the_join() {
         } else {
             println!();
         }
+    }
+}
+
+/// What each thing an index service can do costs in time and in gas, and
+/// so what a gas is worth in time (`index_gas`). Not run by default:
+///
+/// `cargo test -r -p psinode-native --test index_threads measure_host_calls -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn measure_host_calls() {
+    const BLOCKS: u32 = 10;
+    let mut base = (0.0, 0.0);
+    for (case, (name, turns, _, _)) in BENCH.iter().enumerate() {
+        let mut node = Node::new("bench", Mode::Threads);
+        node.produce_genesis(Load::Bench(case));
+        node.produce(1);
+        let before = node.threads().stats();
+        for _ in 0..BLOCKS {
+            node.produce(1);
+        }
+        let after = node.threads().stats();
+        assert_eq!(after.failed, 0, "{name}");
+        let turns = f64::from(BLOCKS * turns);
+        let ns = (after.busy_ns - before.busy_ns) as f64 / turns;
+        let gas = (after.gas_used - before.gas_used) as f64 / turns;
+        if case == 0 {
+            base = (ns, gas);
+        }
+        println!(
+            "{name:48}: {ns:12.1} ns and {gas:10.0} gas a turn, {:7.3} ns a gas; less the loop: {:12.1} ns, {:10.0} gas, {:7.3} ns a gas",
+            ns / gas,
+            ns - base.0,
+            gas - base.1,
+            (ns - base.0) / (gas - base.1).max(1.0),
+        );
     }
 }

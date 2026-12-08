@@ -497,6 +497,8 @@ pub struct BlockShared {
     /// For each thread, one more than the number of the last event it has
     /// finished (0: none).
     pub progress: [AtomicU32; NUM_INDEX_THREADS],
+    /// For a test: the engine fails under this event.
+    pub engine_fails_at: Option<u32>,
 }
 
 /// Where the time of failed events went on the node that ran them: sums
@@ -610,6 +612,31 @@ fn log_failed(
     block.db.kv_put(db, &row.key(), &row)?;
     session.commit()?;
     Ok(())
+}
+
+/// Whether an error an index event ended with is this node's and not the
+/// event's. The list is closed: these kinds, and no other.
+///
+/// * [`Error::StorageFull`]: the store had no room.
+/// * [`Error::Engine`]: the engine could not make an instance or reported
+///   something that is not a wasm outcome.
+/// * [`Error::Timeout`] and [`Error::Deferred`]: this node's clock or
+///   queue. Nothing raises them for an index event; if something did, it
+///   would not be the event's doing.
+///
+/// On such an error the thread stops, no event is marked failed, no row
+/// is written, and the block is not valid on this node (a producer does
+/// not produce it; a node that follows does not take it, and can take it
+/// when the cause is gone).
+///
+/// Everything else is the event's failure, the same on every node: a
+/// trap (out of gas and stack overflow are traps), `abortMessage`, a host
+/// function's refusal, a missing export, no such service.
+pub fn is_node_failure(error: &Error) -> bool {
+    match error {
+        Error::StorageFull(_) | Error::Engine(_) | Error::Timeout | Error::Deferred(_) => true,
+        Error::Other(_) => false,
+    }
 }
 
 /// Rows of the table of failed events that are erased for a block of time
@@ -778,6 +805,9 @@ impl Partition {
                                 shared.time,
                             )),
                         };
+                        if shared.engine_fails_at == Some(request.event_num) {
+                            return Err(Error::Engine("the engine failed (as a test asked)".into()));
+                        }
                         tc.exec_again(gas, action)?;
                         let closing = Instant::now();
                         session.commit()?;
@@ -797,7 +827,7 @@ impl Partition {
                         }
                         // The node's own failure, not the event's: the
                         // thread cannot go on.
-                        Err(e @ (Error::StorageFull(_) | Error::Timeout | Error::Deferred(_))) => return Err(e),
+                        Err(e) if is_node_failure(&e) => return Err(e),
                         Err(e) => {
                             // Where a failed event's time goes
                             let failed_in = event_began.elapsed();
@@ -986,6 +1016,10 @@ pub struct IndexThreads {
     /// the header as `eventMerkleRoot`, in place of the status row's
     /// (a change of consensus).
     pub root_in_header: Cell<bool>,
+    /// For a test: the engine fails under the event of this number, in
+    /// every block begun from now on.
+    #[doc(hidden)]
+    pub engine_fails_at: Cell<Option<u32>>,
     stats: Cell<IndexStats>,
 }
 
@@ -996,6 +1030,7 @@ impl IndexThreads {
             workers: RefCell::new(std::array::from_fn(|_| None)),
             inline: RefCell::new(Partition::new()),
             root_in_header: Cell::new(false),
+            engine_fails_at: Cell::new(None),
             stats: Cell::new(IndexStats::default()),
         }
     }
@@ -1114,6 +1149,7 @@ impl BlockIndex {
                 base,
                 failed: FailedBits::default(),
                 progress: std::array::from_fn(|_| AtomicU32::new(0)),
+                engine_fails_at: threads.engine_fails_at.get(),
             }),
             requests: std::array::from_fn(|_| None),
             history: None,

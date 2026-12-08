@@ -201,6 +201,14 @@ macro_rules! host_functions {
         /// budget, and the means to re-enter. An `Err` ends the call into
         /// wasm that led here and is handed, unchanged, to whoever made it.
         pub trait Host: Sized + 'static {
+            /// Called before each host function, with the name a module
+            /// imports it by: the host may refuse the call or take gas
+            /// for it ([`HostContext::charge_gas`]). An `Err` ends the
+            /// call as an `Err` of the function would.
+            #[inline]
+            fn enter(_cx: &mut HostContext<'_, Self>, _name: &'static str) -> HostResult<()> {
+                Ok(())
+            }
             $( $(#[$doc])*
                fn $rust(cx: &mut HostContext<'_, Self>, $($arg: $ty),*) -> HostResult<$ret>; )*
         }
@@ -219,6 +227,7 @@ macro_rules! host_functions {
                     call: |cx, values| {
                         // Only functions with a pointer argument look the
                         // memory up.
+                        T::enter(cx, $name)?;
                         let size = if NEEDS_MEMORY { cx.memory_shape() } else { (0, false) };
                         #[allow(unused_mut)]
                         let mut slot = 0usize;

@@ -40,6 +40,7 @@ pub mod db;
 pub mod db_mode;
 pub mod error;
 pub mod event_indexer;
+pub mod index_gas;
 pub mod index_threads;
 pub mod execution_context;
 pub mod file_store;
