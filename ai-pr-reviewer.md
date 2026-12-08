@@ -54,6 +54,10 @@ The tool ships with a terminal UI from the start.
 
 When two fixes touch the same code in incompatible ways, the agents producing them get one round to reconcile. If they still conflict, both fixes are flagged in the TUI for the user to decide.
 
-## Open questions
+## Rules
 
-- Rules output format: whether the learned rules (including the AI-common-mistakes rules) are stored as markdown in this repository or kept outside it.
+The learned rules, including the positively stated AI-common-mistakes rules, are not stored in this repository. They are built into the reviewer tool itself, so the tool improves as its rules improve.
+
+## Distribution
+
+The reviewer is expected to ship as part of a developer-experience plugin for Visual Studio Code and Cursor, added to Michael's existing Cursor extension.
