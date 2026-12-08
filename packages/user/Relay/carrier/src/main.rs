@@ -292,7 +292,7 @@ impl Carrier<'_> {
                 round.more = true;
                 continue;
             };
-            let held = self.to.query("relay", &format!("processed(channel: \"{}\", seq: \"{seq}\") {{ processed voided }}", hex(&channel))).await?;
+            let held = self.to.query("relay", &format!("processed(channel: \"{}\", seq: \"{seq}\", expires: \"{}\") {{ processed voided }}", hex(&channel), record.expires)).await?;
             if held["processed"]["processed"] == true || held["processed"]["voided"] == true {
                 round.finished.push(seq);
                 continue;

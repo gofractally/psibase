@@ -412,11 +412,10 @@ fn on_the_receiving_chain_with_a_provider() {
     }
     host.now = NOW;
 
-    // Received here: this chain's word, and the other chain is not asked.
-    let before = host.asked.len();
+    // Received here: this chain's word, read by the record's expiry.
     host.processed.insert((channel(), 0), false);
     assert_eq!(host.carried(&there(), &here(), 0), Ok(said(state::RECEIVED)));
-    assert_eq!(host.asked.len(), before);
+    assert!(host.queries.last().unwrap().contains(&format!("expires: \"{}\"", NOW + DAY)), "{:?}", host.queries.last());
 
     for (at, method, path) in &host.asked {
         assert!(at == RELAY_HOST || at == MERKLE_HOST, "{at}");

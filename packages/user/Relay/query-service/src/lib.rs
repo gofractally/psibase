@@ -170,11 +170,34 @@ mod service {
         /// One message on a channel (hex), by its number (decimal text):
         /// whether it has been processed there, and whether it was
         /// voided. The channel is the one its service listens on: a
-        /// message counts on no other.
-        async fn processed(&self, channel: String, seq: String) -> async_graphql::Result<ProcessedSeen> {
+        /// message counts on no other. `expires` (decimal text): the
+        /// message's expiry, from its record: with it the record is
+        /// read directly. WITHOUT IT the records are looked through, at
+        /// most 5,000 of them, and beyond that it is refused: give the
+        /// expiry. (`voided` needs neither.)
+        async fn processed(&self, channel: String, seq: String, expires: Option<String>) -> async_graphql::Result<ProcessedSeen> {
             let chain = unhex32(&channel).ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
             let seq: u64 = seq.parse().map_err(|_| async_graphql::Error::new("seq is a number"))?;
-            let record = ProcessedTable::with_service(relay::SERVICE).get_index_pk().get(&(chain, seq));
+            let table = ProcessedTable::with_service(relay::SERVICE);
+            let record = match expires {
+                Some(expires) => {
+                    let expires: i64 = expires.parse().map_err(|_| async_graphql::Error::new("expires is a number"))?;
+                    table.get_index_pk().get(&(expires, chain, seq))
+                }
+                None => {
+                    let mut found = None;
+                    for (looked, row) in table.get_index_pk().iter().enumerate() {
+                        if looked == 5000 {
+                            return Err(async_graphql::Error::new("more than 5,000 records are kept: give the message's expiry"));
+                        }
+                        if row.channel == chain && row.seq == seq {
+                            found = Some(row);
+                            break;
+                        }
+                    }
+                    found
+                }
+            };
             let voided = VoidedTable::with_service(relay::SERVICE).get_index_pk().get(&(chain, seq)).is_some();
             Ok(ProcessedSeen { processed: record.is_some(), voided, expires: record.map(|row| row.expires.to_string()) })
         }

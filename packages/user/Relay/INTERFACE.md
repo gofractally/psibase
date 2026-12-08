@@ -124,14 +124,14 @@ is kept comes from claims and from records.
 | Channels | channel | The chain, the consensus it was registered with and the consensus now held (hashes), the count of changes followed, the verify services its producers' keys name | Never |
 | Sent | chain | The next number for it | Never |
 | Checkpoints | channel, checkpoint block | The range root, FROM THE CLAIM, and when to drop it | 30 days after it was saved (as long as a message under it can be accepted or voided); two are dropped for each one saved |
-| Processed | channel, seq; index (expires, channel, seq) | The expiry, nothing else | Once `expires + W` has passed; two are dropped for each one written, oldest expiry first |
+| Processed | expires, channel, seq (ONE row, no index: whoever looks one up holds the record, which has its expiry; and the rows lie in the order they expire) | Nothing more | Once `expires + W` has passed; two are dropped for each one written, oldest expiry first |
 | Voided | channel, seq | Who sent the message, its body hash: 40 bytes each way | Never: `notify` needs it. One a voided message |
 | Listen | service, chain | The channel | Never |
 
 | Cost | |
 |---|---|
-| A processed record | Two rows (the record and its index entry): 512 billed bytes a message, until `expires + W`, refunded to whoever's transaction drops it |
-| An accept, measured | The first under a checkpoint stores 1,316 bytes and a later one 804, of which 292 are rly-echo's own row; the `accept` action took 85 to 115 microseconds in the tester (`the_cost_of_an_accept`) |
+| A processed record | One row, with no index: 256 billed bytes a message (the least a row is billed), until `expires + W`, refunded to whoever's transaction drops it |
+| An accept, measured | The first under a checkpoint stores 1,060 bytes (the checkpoint's two rows, 512, beside the rest) and a later one 548, of which 292 are rly-echo's own row and 256 relay's record; the `accept` action took 57 to 78 microseconds for a later one in the tester, one run (`the_cost_of_an_accept`) |
 | The record on the sending chain | 129 bytes in the merkle index whatever the body: against 110 bytes and the payload before (so 1,134 for a full payload). The body is the sending service's own row |
 
 ## Actions for carriers and people
@@ -301,7 +301,7 @@ to anyone with no session.
 | `knownSet(chain, channel)` | The consensus held for a chain on a channel, and the changes followed |
 | `hasCheckpoint(chain, number, channel)` | Whether that checkpoint's range root is held |
 | `listening(service, chain)` | The channel a service listens on for a chain, or null |
-| `processed(channel, seq) { processed voided expires }` | What is held of a message under a channel: `processed` while its record is kept; `voided` for good |
+| `processed(channel, seq, expires) { processed voided expires }` | What is held of a message under a channel: `processed` while its record is kept; `voided` for good. With `expires` (from the message's record) the record is read directly; without it the records are looked through, at most 5,000, and beyond that it is refused |
 | `voided(chain) { channel seq fromService bodyHash }` | The messages of a chain voided here: what a notice's body is rebuilt from |
 | `times { now voidWindow maxDays clockMargin }` | This chain's block time and relay's fixed times |
 | `sent(toChain)` | How many messages this chain has sent to that chain |
