@@ -381,17 +381,26 @@ impl Line {
         (psibase::JointConsensus { current: self.after(ended).cloned().unwrap_or_default(), next: None }, ended)
     }
 
-    /// A record as the proof of its change.
+    /// A record as the proof of its change, with the proof that its last
+    /// block is final where the node holds it.
     fn proof(record: &psibase::ProducerChangeRecord) -> Result<relay_core::ProducerChange, String> {
+        let finality = match &record.finality {
+            None => None,
+            Some(part) => Some(relay_core::ChangeFinality {
+                blockNum: part.blockNum,
+                headers: part.headers.clone(),
+                confirm: psio::from_pssz(&part.confirm).map_err(|_| "the confirm kept with a producer change does not unpack")?,
+            }),
+        };
         match record.proofKind {
-            0 => Ok(relay_core::ProducerChange { started: record.startHeader.clone(), committed: Vec::new(), ended: record.endHeader.clone(), confirm: None, signature: Some(record.proof.clone()), finality: None }),
+            0 => Ok(relay_core::ProducerChange { started: record.startHeader.clone(), committed: Vec::new(), ended: record.endHeader.clone(), confirm: None, signature: Some(record.proof.clone()), finality }),
             1 => Ok(relay_core::ProducerChange {
                 started: record.startHeader.clone(),
                 committed: record.commitHeader.clone(),
                 ended: record.endHeader.clone(),
                 confirm: Some(psio::from_pssz(&record.proof).map_err(|_| "a producer change's confirm does not unpack")?),
                 signature: None,
-                finality: None,
+                finality,
             }),
             _ => Err("a producer change has a proof of a kind this service does not know".into()),
         }
