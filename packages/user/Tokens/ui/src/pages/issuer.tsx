@@ -11,6 +11,7 @@ import { TokenSymbol } from "@/components/token-symbol";
 
 import { useAddressState } from "@/hooks/use-address-state";
 import { useCommand } from "@/hooks/use-command";
+import { activityPageOf, historyFrom } from "@/hooks/use-history";
 import { useIssuedTokens } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { commands, ownAddress } from "@/lib/commands";
@@ -40,19 +41,14 @@ import {
     type HolderPage,
     type HolderStanding,
     type TokenInfo,
-    zActivityPage,
     zHolderPage,
     zHolderStanding,
 } from "@/lib/schemas";
+import { callWallet, callWalletAs } from "@/lib/plugin";
 import { ACCOUNT_PATTERN, ISSUER_NAME_PATTERN, tokenName } from "@/lib/wallet";
 
 import { PageContainer } from "@shared/components/page-container";
 import { cn } from "@shared/lib/utils";
-import {
-    callPluginFunction,
-    tokens,
-    usePluginFunctionMutation,
-} from "@shared/lib/plugins";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -533,11 +529,11 @@ const CancelIssuance = ({
         retry: false,
         queryFn: async () =>
             zHolderPage.parse(
-                await callPluginFunction(tokens.queries.holders, [
-                    token.id,
-                    SWEEP,
-                    "",
-                ]),
+                await callWalletAs(user, "holders", {
+                    token: token.id,
+                    first: SWEEP,
+                    after: "",
+                }),
             ),
     });
 
@@ -766,10 +762,7 @@ const Holders = ({
         retry: false,
         queryFn: async () =>
             zHolderStanding.parse(
-                await callPluginFunction(tokens.queries.holder, [
-                    token.id,
-                    name,
-                ]),
+                await callWallet("holder", { token: token.id, account: name }),
             ),
     });
     const setFlag = useCommand(commands.setFlag, {
@@ -911,11 +904,11 @@ const SeenByIssuer = ({ token, user }: { token: TokenInfo; user: string }) => {
         getNextPageParam: (last: HolderPage) => last.next || undefined,
         queryFn: async ({ pageParam }: { pageParam: string }) =>
             zHolderPage.parse(
-                await callPluginFunction(tokens.queries.holders, [
-                    token.id,
-                    HOLDERS_PAGE,
-                    pageParam,
-                ]),
+                await callWalletAs(user, "holders", {
+                    token: token.id,
+                    first: HOLDERS_PAGE,
+                    after: pageParam,
+                }),
             ),
     });
     const history = useInfiniteQuery({
@@ -925,12 +918,11 @@ const SeenByIssuer = ({ token, user }: { token: TokenInfo; user: string }) => {
         initialPageParam: "",
         getNextPageParam: (last: ActivityPage) => last.next || undefined,
         queryFn: async ({ pageParam }: { pageParam: string }) =>
-            zActivityPage.parse(
-                await callPluginFunction(tokens.queries.tokenHistory, [
-                    token.id,
-                    HOLDERS_PAGE,
-                    pageParam,
-                ]),
+            activityPageOf(
+                await callWalletAs(user, "token_history", {
+                    token: token.id,
+                    page: historyFrom(HOLDERS_PAGE, pageParam),
+                }),
             ),
     });
     if (!token.issuerSeesAll) {
@@ -1243,7 +1235,7 @@ const IconUpload = ({
     const input = useRef<HTMLInputElement>(null);
     const [file, setFile] = useState<File | null>(null);
 
-    const setIcon = usePluginFunctionMutation(tokens.issuer.setIcon, {
+    const setIcon = useCommand(commands.setIcon, {
         toast: {
             loading: "Uploading the icon",
             success: "Icon set",
@@ -1471,7 +1463,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
 
                 <SeenByIssuer token={token} user={user} />
 
-                <TokenSymbol token={token} user={user} onDone={refresh} />
+                <TokenSymbol token={token} />
 
                 <IconUpload token={token} onDone={refresh} />
             </CardContent>

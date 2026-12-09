@@ -3,10 +3,11 @@ import { useEffect, useState } from "react";
 
 import { ownAddress } from "@/lib/commands";
 import QueryKey from "@/lib/query-keys";
-import { type TokenInfo, zAddressState, zTokenInfo } from "@/lib/schemas";
+import { type TokenInfo, zAddressState } from "@/lib/schemas";
 import { noteTokens } from "@/lib/wallet";
 
-import { callPluginFunction, tokens } from "@shared/lib/plugins";
+import { zPluginToken } from "@/lib/groups";
+import { callWallet, callWalletAs } from "@/lib/plugin";
 
 // BALANCES KEPT BY ITS ISSUER. A token that routes reads to its issuer's
 // contract keeps its balances in that contract's own tables: the token
@@ -53,16 +54,16 @@ export type KeptBalance = {
 
 /** The user's own balance of one token whose issuer keeps its balances. */
 const fetchKept = async (user: string, tokenId: number) => {
-    const token = zTokenInfo
+    const token = zPluginToken
         .nullish()
-        .parse(await callPluginFunction(tokens.queries.token, [tokenId]));
+        .parse(await callWallet("token", { id: tokenId }));
     if (!token) return null;
     noteTokens([token]);
     const state = zAddressState.parse(
-        await callPluginFunction(tokens.queries.addressAt, [
-            tokenId,
-            ownAddress(user),
-        ]),
+        await callWalletAs(user, "address_at", {
+            token: tokenId,
+            address: ownAddress(user),
+        }),
     );
     return { token, amount: state.amount };
 };

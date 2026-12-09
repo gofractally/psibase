@@ -2,9 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 
 import { type AddressArg } from "@/lib/commands";
 import QueryKey from "@/lib/query-keys";
-import { zActivityPage } from "@/lib/schemas";
 
-import { callPluginFunction, tokens } from "@shared/lib/plugins";
+import { callWalletAs } from "@/lib/plugin";
+
+import { activityPageOf, historyFrom } from "./use-history";
 
 // (The rows of one token that the user is a party of were read here, for
 // the addresses page. They are the wallet's client plugin's answer now,
@@ -26,12 +27,11 @@ export const useAddressHistory = (
         enabled,
         staleTime: 0,
         queryFn: async () =>
-            zActivityPage.parse(
-                await callPluginFunction(tokens.queries.addressHistory, [
-                    tokenId,
+            activityPageOf(
+                await callWalletAs(user, "address_history", {
+                    token: tokenId,
                     address,
-                    25,
-                    "",
-                ]),
+                    page: historyFrom(25, ""),
+                }),
             ),
     });

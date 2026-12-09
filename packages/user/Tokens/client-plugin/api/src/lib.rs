@@ -774,6 +774,35 @@ pub struct OneBalance {
     pub text: String,
 }
 
+// ---- the reads of the wallet's own pages ----
+
+/// What is at an address of a token now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AddressState {
+    /// What is there, as the token writes amounts.
+    pub amount: String,
+    /// There is a row there (it may hold nothing).
+    pub exists: bool,
+    /// The token's issuer has frozen it.
+    pub frozen: bool,
+}
+
+/// One account that accepted a token, as its issuer reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct HolderRow {
+    pub account: String,
+    pub amount: String,
+    pub frozen: bool,
+}
+
+/// A page of them; `next` is the `after` of the page that follows, empty
+/// at the end.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct HolderPage {
+    pub holders: Vec<HolderRow>,
+    pub next: String,
+}
+
 /// What the wallet says before the user deposits with a custodian or takes
 /// back from it: of the escrow without a tag that the custodian holds, or
 /// would hold, for the user under one of its types. The terms are that
@@ -1714,6 +1743,24 @@ interface! {
         /// `fuel_use`: with what the user's own fuel was used for, which
         /// is left out otherwise.
         fn activity(token: u32, address: Option<Address>, fuel_use: bool, page: Page) -> Connection<ActivityRow>;
+        // ---- reads the wallet's own pages make (its own view only) ----
+        /// A token's WHOLE history, newest first, for its issuer where the
+        /// token lets its issuer see all; the service refuses anyone else.
+        fn token_history(token: u32, page: Page) -> Connection<Activity>;
+        /// The movements in and out of ONE address of a token, for one of
+        /// its two accounts.
+        fn address_history(token: u32, address: Address, page: Page) -> Connection<Activity>;
+        /// What is at an address now: for its two accounts, and the issuer
+        /// of a token that lets its issuer see all (or whose balances its
+        /// issuer keeps: the issuer's contract answers).
+        fn address_at(token: u32, address: Address) -> AddressState;
+        /// A page of the accounts that accepted a token, with what each
+        /// holds, for its issuer where the token lets its issuer see all.
+        /// `after`: the `next` of the page before; empty for the first.
+        fn holders(token: u32, first: u32, after: String) -> HolderPage;
+        /// What a token's issuer recorded for an account in advance:
+        /// `standing::*`. Public.
+        fn holder(token: u32, account: String) -> String;
         /// What a command asks, and what is wrong with the draft as it is.
         fn form(draft: Draft) -> Form;
         /// Does it. Refused with the form's problem where it has one.

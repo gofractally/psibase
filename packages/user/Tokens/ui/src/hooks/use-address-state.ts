@@ -4,7 +4,7 @@ import { type AddressArg } from "@/lib/commands";
 import QueryKey from "@/lib/query-keys";
 import { zAddressState } from "@/lib/schemas";
 
-import { callPluginFunction, tokens } from "@shared/lib/plugins";
+import { callWallet } from "@/lib/plugin";
 
 /**
  * What is at one address of a token, and whether its issuer has frozen
@@ -25,9 +25,6 @@ export const useAddressState = (
         retry: false,
         queryFn: async () =>
             zAddressState.parse(
-                await callPluginFunction(tokens.queries.addressAt, [
-                    tokenId,
-                    address,
-                ]),
+                await callWallet("address_at", { token: tokenId, address }),
             ),
     });

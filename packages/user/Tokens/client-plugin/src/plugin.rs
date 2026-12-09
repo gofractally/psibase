@@ -1065,6 +1065,12 @@ type Places = BTreeMap<String, ((u8, u8), (String, String))>;
 /// mentions and each row's places (by cursor). `fuel_use`: with what the
 /// user's own fuel was used for.
 async fn history_page(token: u32, page: Page, fuel_use: bool, of: Option<&api::Address>) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>, Places)> {
+    history_page_of(token, page, fuel_use, of, false).await
+}
+
+/// `whole_token`: the token's WHOLE history, for its issuer where the
+/// token lets its issuer see all (the service refuses anybody else).
+async fn history_page_of(token: u32, page: Page, fuel_use: bool, of: Option<&api::Address>, whole_token: bool) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>, Places)> {
     {
         let (size, forward) = page.size()?;
         if !forward {
@@ -1078,7 +1084,10 @@ async fn history_page(token: u32, page: Page, fuel_use: bool, of: Option<&api::A
         let after = page.after.clone().unwrap_or_default();
         // (One address's movements are all of that address's: nothing of
         // them is left out, the fuel's own included.)
-        let mut query = logic::history_query(&user, token, size as u32, &after, fuel_use || of.is_some())?;
+        let mut query = match whole_token {
+            true => logic::token_history_query(&user, token, size as u32, &after)?,
+            false => logic::history_query(&user, token, size as u32, &after, fuel_use || of.is_some())?,
+        };
         if let Some(address) = of {
             // Each part is what it should be before it is written into a query.
             let (trustee, beneficiary) = (logic::account(&address.trustee)?, logic::account(&address.beneficiary)?);
@@ -1107,7 +1116,8 @@ async fn history_page(token: u32, page: Page, fuel_use: bool, of: Option<&api::A
         // Each row's types and tags, by its cursor (`logic` reads the rest).
         let mut places = Places::new();
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&answer) {
-            for edge in json["data"]["history"]["edges"].as_array().into_iter().flatten() {
+            let root = if whole_token { "tokenHistory" } else { "history" };
+            for edge in json["data"][root]["edges"].as_array().into_iter().flatten() {
                 let cursor = match &edge["cursor"] {
                     serde_json::Value::String(text) => text.clone(),
                     other => other.to_string(),
@@ -1580,6 +1590,43 @@ impl ApiHandler for Tokens {
 
     async fn history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
         Ok(history_page(token, page, false, None).await?.0)
+    }
+
+    async fn token_history(&self, token: u32, page: Page) -> Result<Connection<api::Activity>> {
+        own_view_only()?;
+        Ok(history_page_of(token, page, false, None, true).await?.0)
+    }
+
+    async fn address_history(&self, token: u32, address: api::Address, page: Page) -> Result<Connection<api::Activity>> {
+        own_view_only()?;
+        if token == 0 {
+            return Err(Error::new("an address's history is of one token"));
+        }
+        Ok(history_page(token, page, true, Some(&address)).await?.0)
+    }
+
+    async fn address_at(&self, token: u32, address: api::Address) -> Result<api::AddressState> {
+        own_view_only()?;
+        let addr = logic::address(&address.trustee, &address.beneficiary, address.kind, &address.tag)?;
+        let found = logic::address_from_json(&host::query(logic::address_query(token, &addr)).await?)?;
+        Ok(api::AddressState { amount: found.amount, exists: found.exists, frozen: found.frozen })
+    }
+
+    async fn holders(&self, token: u32, first: u32, after: String) -> Result<api::HolderPage> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let query = logic::holders_query(&me.to_string(), token, first, &after)?;
+        let page = logic::holders_from_json(&host::query(query).await?)?;
+        Ok(api::HolderPage {
+            holders: page.holders.into_iter().map(|line| api::HolderRow { account: line.account, amount: line.amount, frozen: line.frozen }).collect(),
+            next: page.next,
+        })
+    }
+
+    async fn holder(&self, token: u32, account: String) -> Result<String> {
+        own_view_only()?;
+        let json = host::query(logic::holder_query(token, &account)?).await?;
+        Ok(standing_name(logic::holder_from_json(&json)?).to_string())
     }
 
     async fn activity(&self, token: u32, address: Option<api::Address>, fuel_use: bool, page: Page) -> Result<Connection<api::ActivityRow>> {

@@ -181,6 +181,16 @@ export const commands = {
             may_proxy: mayProxy,
         }),
     ),
+    // A token's icon: the image's bytes, which the wallet's plugin stores
+    // and puts on the token in one transaction.
+    setIcon: command(
+        "set_icon",
+        (token: TID, image: Uint8Array, mime: string) => ({
+            token,
+            image: Array.from(image),
+            mime,
+        }),
+    ),
     // The issuer names a token it created without a name: once.
     setIssuerName: command("set_issuer_name", (token: TID, name: string) => ({
         token,

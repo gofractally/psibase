@@ -26,19 +26,18 @@ const zHistory = z.object({
     block: z.number().int().default(0),
 });
 
-const fetchPage = async (user: string, tokenId: number, after: string) => {
-    const answer = zHistory.parse(
-        await callWalletAs(user, "history", {
-            token: tokenId,
-            page: {
-                first: HISTORY_PAGE_SIZE,
-                after: after || null,
-                last: null,
-                before: null,
-            },
-        }),
-    );
-    const page = zActivityPage.parse({
+/** The page argument of a history read: `first` entries after `after`. */
+export const historyFrom = (first: number, after: string) => ({
+    first,
+    after: after || null,
+    last: null,
+    before: null,
+});
+
+/** A page of history the plugin answered, as the pages hold one. */
+export const activityPageOf = (said: unknown) => {
+    const answer = zHistory.parse(said);
+    return zActivityPage.parse({
         items: answer.edges.map((edge) => ({
             ...(camel(edge.node) as object),
             cursor: edge.cursor,
@@ -46,6 +45,15 @@ const fetchPage = async (user: string, tokenId: number, after: string) => {
         next: answer.pageInfo.hasNextPage ? answer.pageInfo.endCursor : "",
         block: answer.block,
     });
+};
+
+const fetchPage = async (user: string, tokenId: number, after: string) => {
+    const page = activityPageOf(
+        await callWalletAs(user, "history", {
+            token: tokenId,
+            page: historyFrom(HISTORY_PAGE_SIZE, after),
+        }),
+    );
     // An entry may be of a token the wallet no longer mentions.
     await nameTokens(page.items.map((item) => item.tokenId));
     return page;
