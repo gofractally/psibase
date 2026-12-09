@@ -674,8 +674,10 @@ fn facts(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
     let title = if token.symbol.is_empty() { format!(" {name} ") } else { format!(" Token {name} ") };
     let inner = popup(frame, area, 110, 13, &title);
     let lines = vec![
-        Line::from(format!("  number        #{}", token.id)),
-        Line::from(format!("  symbol        {}", if token.symbol.is_empty() { "(none)" } else { &token.symbol })),
+        // (The issuer's name of the token: what it is called wherever
+        // no symbol of this chain is on it.)
+        Line::from(format!("  name          {}   (token #{})", if token.issuer_name.is_empty() { "—" } else { &token.issuer_name }, token.id)),
+        Line::from(format!("  symbol        {}", if token.symbol.is_empty() { "(none)".to_string() } else { token.symbol.to_ascii_uppercase() })),
         Line::from(format!("  decimals      {}", token.precision)),
         Line::from(format!("  issued        {}", token.issued)),
         Line::from(format!("  retired       {}", token.retired)),

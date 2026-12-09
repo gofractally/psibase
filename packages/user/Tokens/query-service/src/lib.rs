@@ -422,6 +422,15 @@ mod service {
             read_token(&ledger(), row.id)
         }
 
+        /// The token an issuer gave this name to (`setName`), if there
+        /// is one; `group` empty for a name with none. Public. One read
+        /// by key.
+        async fn tokenByName(&self, issuer: AccountNumber, group: String, name: String) -> Option<Token> {
+            let named = tokens_core::name::TokenName::parse(&group, &name)?;
+            let id = ledger().named(issuer.value, &named)?;
+            read_token(&ledger(), id)
+        }
+
         /// The public details of up to 100 tokens, in the order asked;
         /// null where there is no such token.
         async fn tokens(&self, ids: Vec<u32>) -> async_graphql::Result<Vec<Option<Token>>> {

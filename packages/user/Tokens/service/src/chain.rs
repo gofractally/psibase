@@ -11,6 +11,7 @@ use core::ops::Bound;
 use tokens_core::ledger::{
     take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice, Token, Totals,
 };
+use tokens_core::name::TokenName;
 use tokens_core::{Account, Amount, Hash, Holder, Tid};
 
 /// The tables of `service`. A query service reads another account's
@@ -130,6 +131,30 @@ impl Ledger for Chain {
         let table = table!(self, IconTable);
         match hash {
             Some(hash) => table.put(&IconRow { token, hash }).unwrap(),
+            None => table.erase(&token),
+        }
+    }
+    fn name(&self, token: Tid) -> Option<TokenName> {
+        let row = table!(self, NameTable).get_index_pk().get(&token)?;
+        TokenName::parse(&row.group, &row.name)
+    }
+    fn named(&self, issuer: Account, name: &TokenName) -> Option<Tid> {
+        table!(self, NameTable)
+            .get_index_by_name()
+            .get(&(acct(issuer), name.group().to_string(), name.name().to_string()))
+            .map(|r| r.token)
+    }
+    fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>) {
+        let table = table!(self, NameTable);
+        match name {
+            Some(n) => table
+                .put(&NameRow {
+                    token,
+                    issuer: acct(issuer),
+                    group: n.group().to_string(),
+                    name: n.name().to_string(),
+                })
+                .unwrap(),
             None => table.erase(&token),
         }
     }

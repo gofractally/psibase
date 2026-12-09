@@ -403,7 +403,7 @@ fn the_card_lists_balances_by_symbol_and_counts_what_waits() {
     let (mut l, t) = world();
     send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
     let mut alice = snapshot(&l, n("alice"), 1, &BTreeSet::new());
-    assert_eq!(card(&alice).lines, vec![("Token #1".to_string(), "974.50".to_string())]);
+    assert_eq!(card(&alice).lines, vec![("alice.#1".to_string(), "974.50".to_string())]);
     alice.tokens.get_mut(&t).unwrap().symbol = account_value("cfe").unwrap();
     assert_eq!(card(&alice).lines[0].0, "CFE");
     let bob = snapshot(&l, n("bob"), 1, &BTreeSet::new());
@@ -1230,6 +1230,7 @@ fn a_tokens_settings_read_as_what_its_issuer_may_do() {
                 max_issued: 100,
                 icon: None,
                 symbol: 0,
+                name: None,
             },
         )
     };
