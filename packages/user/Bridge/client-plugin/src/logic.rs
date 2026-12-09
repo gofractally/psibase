@@ -17,8 +17,8 @@ pub const TOKENS: &str = "tokens";
 
 /// The memos of the user's own transfers into and out of the deposit.
 pub mod memo {
-    pub const TO_SEND: &str = "to send to another chain";
-    pub const RECEIVED: &str = "received from another chain";
+    pub const TO_SEND: &str = "to send to another network";
+    pub const RECEIVED: &str = "received from another network";
 }
 
 /// An action of a transaction: the sender is the signed-in account.

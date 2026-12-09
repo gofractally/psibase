@@ -120,6 +120,9 @@ pub struct Node {
     pub groups: BTreeMap<ChainId, String>,
     pub names: BTreeMap<Tid, (String, String)>,
     pub network_names: BTreeMap<ChainId, String>,
+    /// THE MODEL'S RECORD of every transfer the bridge made, in order, as a
+    /// person's history would list them: token, from, to, amount, memo.
+    pub moved: Vec<(Tid, Addr, Addr, Amount, String)>,
     pub symbols: BTreeMap<Tid, String>,
     pub vaults: BTreeMap<u128, ChainId>,
     pub events: Vec<Event>,
@@ -325,7 +328,9 @@ impl Chain for Node {
     }
     fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, terms: u8) -> Result<()> {
         let action = T::Transfer { token, from: *from, to: *to, amount, memo: memo.into(), data: vec![], flags: 0, terms };
-        token_err(self.l.push(BRIDGE, &action)).map(drop)
+        token_err(self.l.push(BRIDGE, &action))?;
+        self.moved.push((token, *from, *to, amount, memo.into()));
+        Ok(())
     }
 }
 
@@ -344,6 +349,7 @@ impl Node {
             groups: BTreeMap::new(),
             names: BTreeMap::new(),
             network_names: BTreeMap::new(),
+            moved: Vec::new(),
             symbols: BTreeMap::new(),
             vaults: BTreeMap::new(),
             events: Vec::new(),
