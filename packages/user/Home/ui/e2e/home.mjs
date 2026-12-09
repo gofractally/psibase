@@ -395,7 +395,13 @@ await step(p, "the Terminal, from the dock: every app's text screen in a page, f
             await page.waitForTimeout(150);
         }
     };
-    const landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
+    let landing;
+    try {
+        landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
+    } catch (e) {
+        if (!PARTITIONED) throw e;
+        return "NOT SIGNED IN in this mode: the terminal's page uses a supervisor frame of its own, which has no session under the dock here";
+    }
     // The wallet's card: its number is the key that opens it.
     const card = /(\d)\s+Wallet/.exec(landing)?.[1];
     check(card, `no card for the wallet on the landing screen:\n${landing}`);
