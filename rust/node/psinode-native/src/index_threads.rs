@@ -931,16 +931,16 @@ impl Partition {
                         let action = Action {
                             sender: AccountNumber::default(),
                             service: request.service,
-                            method: MethodNumber::from("index"),
-                            rawData: psio::to_pssz(&(
-                                request.emitter,
-                                request.key.clone(),
-                                request.value.clone(),
-                                request.event_num,
-                                request.gas,
-                                shared.block_num,
-                                shared.time,
-                            )),
+                            method: psibase::index_method(),
+                            rawData: psio::to_pssz(&psibase::IndexArgs {
+                                emitter: request.emitter,
+                                key: request.key.clone(),
+                                value: request.value.clone(),
+                                eventNum: request.event_num,
+                                gas: request.gas,
+                                blockNum: shared.block_num,
+                                blockTime: shared.time,
+                            }),
                         };
                         if shared.engine_fails_at == Some(request.event_num) {
                             return Err(Error::Engine("the engine failed (as a test asked)".into()));
@@ -1060,8 +1060,8 @@ impl Partition {
                     let action = Action {
                         sender: AccountNumber::default(),
                         service,
-                        method: MethodNumber::from("endBlock"),
-                        rawData: psio::to_pssz(&(shared.block_num, shared.time)),
+                        method: psibase::end_block_method(),
+                        rawData: psio::to_pssz(&psibase::EndBlockArgs { blockNum: shared.block_num, blockTime: shared.time }),
                     };
                     tc.exec_again(u64::MAX, action)?;
                     session.commit()?;

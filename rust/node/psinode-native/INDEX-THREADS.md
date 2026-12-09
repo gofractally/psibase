@@ -686,6 +686,51 @@ tester's host functions:
 The test services are shared with the node's tests
 (`psinode-native/tests/common/index_services.rs`).
 
+## The service library: the native layer (BUILT)
+
+In `rust/psibase` (`src/index_event.rs`, `src/native_raw.rs`,
+`src/package.rs`). The calls and the shapes only. psibase-ea's builder
+writes the service macros on top.
+
+| In the library | |
+|---|---|
+| `index_event(gas, thread, service, key, value) -> u32` | `indexEvent` with a value. Returns the event's number in its block |
+| `index_tombstone(gas, thread, service, key) -> u32` | `indexEvent` with flag bit 0 (`INDEX_TOMBSTONE`) and no value |
+| `index_set_root(root: &Checksum256)` | `indexSetRoot`, 32 bytes |
+| `index_gas_stated() -> u64` | `indexGasStated` |
+| `native_raw::indexEvent`, `indexSetRoot`, `indexGasStated` | The three imports, with the node's wasm types |
+| `IndexArgs { emitter, key, value: Option<bytes>, eventNum, gas, blockNum, blockTime }` | The arguments of the action `index` (`INDEX_ACTION`, `index_method()`), in this order |
+| `EndBlockArgs { blockNum, blockTime }` | The arguments of the action `endBlock` (`END_BLOCK_ACTION`, `end_block_method()`) |
+| `CANNOT_FAIL_INDEX_THREAD` (1), `INDEX_THREADS` ([2, 3]), `MAX_INDEX_KEY` (64), `MAX_CANNOT_FAIL_EVENT_VALUE` (1,024) | Constants |
+| `DbId::events(thread)`, `DbId::events_thread()` | `16 + thread`, for a reader outside (already there) |
+| `IndexConfigRow`, `index_config_key()`, `INDEX_CONFIG_TABLE` (24) | The settings row (already there) |
+| `FailedIndexEventRow`, `failed_index_event_key`, `failed_index_event_prefix` | The table of failed events (already there) |
+| `"indexCannotFail"` in a package's service flags | `CodeRow::INDEX_CANNOT_FAIL` (`1 << 4`) |
+
+- **One definition of the shapes.** The node now packs the two actions'
+  arguments from `IndexArgs` and `EndBlockArgs`. A test holds them to the
+  bytes of the plain lists the node packed before
+  (`the_shapes_are_the_lists_the_node_packs`). No byte changed.
+- **How a service declares the actions.** As ordinary actions with those
+  arguments: `fn index(emitter, key, value: Option<Vec<u8>>, eventNum,
+  gas, blockNum, blockTime)` and `fn endBlock(blockNum, blockTime)`.
+  `rust/test_indexer` does the first.
+- **The flag in a package.** A service's `flags` in the package metadata
+  (`[package.metadata.psibase] flags = ["indexCannotFail"]`, which becomes
+  `meta.json`) may name `indexCannotFail`. The installer then adds
+  `setcode::setFlags(account, flags)` to the installation, as it does for
+  `isPrivileged`. `setFlags` is `setcode`'s own to call, so installing
+  such a package needs the same authority as a privileged one. At boot the
+  flag goes into the genesis service. A node-local package may not name it
+  (refused, "Invalid service flags").
+- **`rust/test_indexer` uses the wrapper** (`ask` calls `index_event`).
+  Its wasm imports `env.indexEvent` with the node's type and is admitted
+  when deployed. No test calls `ask`: the test chains' `transact` runs no
+  action.
+- **Not done here** (the builder's): macros for an index service, a
+  typed emitter, the tester's own polyfill for the three calls (a test
+  module that reaches one of them directly has no local copy to bind).
+
 ## The native surface
 
 | | |

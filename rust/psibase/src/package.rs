@@ -501,6 +501,11 @@ fn translate_flags(flags: &[String]) -> Result<u64, Error> {
             "allowSubjectiveMode" => CodeRow::ALLOW_SUBJECTIVE_MODE,
             "allowCallbackMode" => CodeRow::ALLOW_CALLBACK_MODE,
             "isReplacement" => CodeRow::IS_REPLACEMENT,
+            // An index service that cannot fail: its events are indexed
+            // on the index thread of such services, without gas
+            // (gofractally/psibase#2405). Like `isPrivileged` it is trust:
+            // only `setcode` itself sets it (`setFlags`).
+            "indexCannotFail" => CodeRow::INDEX_CANNOT_FAIL,
             _ => Err(Error::InvalidFlags)?,
         };
     }
