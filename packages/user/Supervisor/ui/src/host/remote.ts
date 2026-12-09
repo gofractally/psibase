@@ -57,6 +57,10 @@ export type ToHost =
      * what the page reads through its plugin because of the event is not of the block before.
      */
     | { t: "saw"; ch: string; block: number }
+    /** The dock: the page it showed for `app`'s `request` was closed with nothing decided (host.ts `undecided`). */
+    | { t: "undecided"; ch: string; app: string; request: string }
+    /** The page asks to go where its refusal pointed (host.ts `proceed`). */
+    | { t: "proceed"; ch: string; hop: string }
     | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
     | { t: "submitted"; n: number; ok: false; error: string }
     /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
@@ -385,6 +389,13 @@ export const serveHost = (
                 // Only a block number is taken, for a page of this frame, and it only raises that page's floor.
                 const block = statedBlock(message.block);
                 if (channel && block) void host?.then((h) => h.pageSaw(channel, block), () => undefined);
+            } else if (message.t === "proceed") {
+                const channel = frame.channels.get(message.ch);
+                if (channel && typeof message.hop === "string") void host?.then((h) => h.proceed(channel, message.hop), () => undefined);
+            } else if (message.t === "undecided") {
+                const channel = frame.channels.get(message.ch);
+                if (channel && typeof message.app === "string" && typeof message.request === "string")
+                    void host?.then((h) => h.undecided(channel, message.app, message.request), () => undefined);
             } else if (message.t === "network-name") {
                 const channel = frame.channels.get(message.ch);
                 if (!channel) return;
@@ -416,7 +427,7 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "end">;
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "undecided" | "proceed" | "end">;
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -492,6 +503,14 @@ export const remoteHost = (
             const ch = names.get(channel);
             if (ch === undefined) return;
             port.post({ t: "saw", ch, block });
+        },
+        proceed(channel, hop) {
+            const ch = names.get(channel);
+            if (ch !== undefined) port.post({ t: "proceed", ch, hop });
+        },
+        undecided(channel, app, request) {
+            const ch = names.get(channel);
+            if (ch !== undefined) port.post({ t: "undecided", ch, app, request });
         },
         viewModule(channel, id) {
             const ch = names.get(channel);

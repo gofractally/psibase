@@ -436,6 +436,8 @@ pub struct Broker {
     /// The host shows an app's view only for a chain that app's own view
     /// started ([`Broker::set_presents_own_only`]).
     presents_own_only: bool,
+    /// The views' requests for which another app's view IS shown ([`Broker::show_others_for`]).
+    shown_roots: std::collections::HashSet<u64>,
     /// For an app, the verify services its plugin may name in evidence:
     /// the HOST's word ([`Broker::set_allowed_verifiers`]). No entry: none.
     allowed_verifiers: HashMap<String, Vec<String>>,
@@ -479,6 +481,7 @@ impl Broker {
             load_parked: Vec::new(),
             vouching: false,
             presents_own_only: false,
+            shown_roots: std::collections::HashSet::new(),
             allowed_verifiers: HashMap::new(),
             host_lists_verifiers: false,
             verifier_parked: Vec::new(),
@@ -650,6 +653,25 @@ impl Broker {
     /// terminal): every `present` is the host's to show.
     pub fn set_presents_own_only(&mut self, own_only: bool) {
         self.presents_own_only = own_only;
+    }
+
+    /// THE ONE EXCEPTION to [`Broker::set_presents_own_only`]: the request
+    /// `root` (a view's, as [`Broker::request_as`] returned it) was made
+    /// through a page of the network's own that CAN show another app's
+    /// view over the one that asked, without anybody navigating (the home
+    /// dock: gofractally/psibase#2444). A `present` on the chain of such a
+    /// request is a presentation as in a terminal: the host is asked to
+    /// show the owning app's view, the caller is held, and the plugin's
+    /// `dismiss` has the call delivered once more. Said by the host for
+    /// each request, before the request is carried; forgotten with
+    /// [`Broker::forget_shown`].
+    pub fn show_others_for(&mut self, root: u64) {
+        self.shown_roots.insert(root);
+    }
+
+    /// The request `root` is over: nothing more is presented for it.
+    pub fn forget_shown(&mut self, root: u64) {
+        self.shown_roots.remove(&root);
     }
 
     /// Which verify services `app`'s plugin may name in the evidence of
@@ -1284,7 +1306,7 @@ impl Broker {
             };
             call.method = PRESENT.to_string();
             call.body = psio::to_pssz(&presentation);
-            if self.presents_own_only && call.origin != call.app {
+            if self.presents_own_only && call.origin != call.app && !self.shown_roots.contains(&call.root) {
                 // Another app's view started this, and this host shows a
                 // view only to the user who is in its app: NOT a
                 // presentation. Nothing is recorded, so nothing is ever
@@ -3285,6 +3307,47 @@ mod tests {
         assert_eq!(call.fuel, 1);
         assert!(!call.confirm);
         assert_eq!(call.joined, [Joined { service: "tokens".into(), how: "once".into() }], "the fuel app is not a joined service");
+    }
+
+    #[test]
+    fn a_request_made_through_the_dock_is_presented_and_held_where_any_other_is_answered_at_once() {
+        // The browser's rule: another app's view is not shown while the user is in the app that asked.
+        let mut p = purchase();
+        p.broker.set_presents_own_only(true);
+        let present = |request: &str| psio::to_pssz(&("request".to_string(), request.to_string()));
+        p.tokens.send_next(host_request("present", 5, present("r1"), p.at_tokens));
+        let calls = poke(&mut p.broker, "tokens");
+        assert!(calls.iter().all(|call| call.method != PRESENT || call.notification), "told as a hint, with nothing to answer");
+        assert_eq!(answer_to(&p.tokens, 5).method, "error", "the plugin hears at once that its view is not shown");
+
+        // The same request made through the dock (`show_others_for`, said by the host before the request is
+        // carried): a presentation the host answers, as in a terminal.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_presents_own_only(true);
+        let (view, symbol, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("symbol", Box::new(symbol.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_view("symbol", Box::new(Fake::default()));
+        let root = broker.request_as("symbol/view", "symbol", "buy", vec![]);
+        broker.show_others_for(root);
+        broker.pump();
+        let _ = view;
+        let at_symbol = symbol.last().request;
+        symbol.send_next(Envelope { on_behalf_of: Some(at_symbol), ..request("tokens", "pay_into", 3) });
+        poke(&mut broker, "symbol");
+        let at_tokens = tokens.last().request;
+        tokens.send_next(host_request("present", 5, present("r1"), at_tokens));
+        let calls = poke(&mut broker, "tokens");
+        let shown = calls.iter().find(|call| call.method == PRESENT).expect("the host is asked to show the wallet's view");
+        assert!(!shown.notification, "and answers whether it could");
+        assert_eq!((shown.app.as_str(), shown.origin.as_str(), shown.root), ("tokens", "symbol", root));
+        let presentation: Presentation = psio::from_pssz(&shown.body).unwrap();
+        assert_eq!((presentation.app.as_str(), presentation.request.as_str(), presentation.asker.as_str()), ("tokens", "r1", "symbol"));
+        // Once the request is over, nothing more is presented for it.
+        broker.forget_shown(root);
+        tokens.send_next(host_request("present", 6, present("r2"), at_tokens));
+        let calls = poke(&mut broker, "tokens");
+        assert!(calls.iter().all(|call| call.method != PRESENT || call.notification));
     }
 
     #[test]
