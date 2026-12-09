@@ -256,6 +256,34 @@ pub mod service {
         Some(hash)
     }
 
+    /// ONE INDEX REQUEST made to this service (`indexEvent`), given by the
+    /// node on the index thread of the services that cannot fail
+    /// (gofractally/psibase#2447, `../INDEX.md`). Sender 0: only the node
+    /// calls it, and no transaction can.
+    ///
+    /// NOT IN USE YET: no service makes index requests until the emitters
+    /// are switched. It is here so that the service's shape is settled.
+    #[action]
+    #[allow(clippy::too_many_arguments)]
+    fn index(emitter: AccountNumber, key: Vec<u8>, value: Option<Vec<u8>>, eventNum: u32, gas: u64, blockNum: u32, blockTime: BlockTime) {
+        let _ = (eventNum, gas);
+        if get_sender() != AccountNumber::new(0) {
+            abort_message("only the node gives this service an index request");
+        }
+        crate::indexed::index(emitter, &key, value.as_deref(), blockNum, blockTime.floor::<psio::time::Seconds>().ticks());
+    }
+
+    /// THE END OF A BLOCK, called by the node in every block on a chain
+    /// that names this service its event root service. Sender 0. NOT IN
+    /// USE YET, as `index`.
+    #[action]
+    fn endBlock(blockNum: u32, blockTime: BlockTime) {
+        if get_sender() != AccountNumber::new(0) {
+            abort_message("only the node ends a block for this service");
+        }
+        crate::indexed::end_block(blockNum, blockTime.floor::<psio::time::Seconds>().ticks());
+    }
+
     /// EMITS A MERKLE EVENT of the calling service (the design book's
     /// index request, `emitEvent(gas, thread, service, key, value)`, as a
     /// call, until the node has that function).
@@ -321,6 +349,9 @@ pub mod service {
         event
     }
 }
+
+pub mod indexed;
+pub mod node;
 
 #[cfg(test)]
 mod tests;
