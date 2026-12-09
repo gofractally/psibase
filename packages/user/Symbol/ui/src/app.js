@@ -105,7 +105,8 @@ const draftNow = () => ({ user: state.user, name: state.name, most: state.offer.
 async function putOn(name, tokenText) {
   const token = tokenNumber(tokenText);
   if (token === null) return say('Type the number of one of your tokens.', 'bad');
-  try { const done = await plugin.call('put_on', { token, name }); say(done.text, 'ok'); state.putting = null; readYours(); }
+  // (The token has a symbol now: the list of the person's tokens is read again, so that it says so.)
+  try { const done = await plugin.call('put_on', { token, name }); say(done.text, 'ok'); state.putting = null; state.choice = null; state.picked = ''; state.tokenText = ''; readYours(); readMine(false); }
   catch (error) { say(failureText(error), 'bad'); }
 }
 

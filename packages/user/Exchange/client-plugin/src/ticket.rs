@@ -544,8 +544,13 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
             )
         }
         "deposit" | "withdraw" => {
-            let token = context.token.ok_or_else(|| format!("there is no token {}", draft.token))?;
             let deposit = draft.kind == "deposit";
+            // (No token chosen yet is not a token that does not exist.)
+            let token = context.token.ok_or_else(|| match (draft.token, deposit) {
+                (0, true) => "Choose the token to deposit.".to_string(),
+                (0, false) => "Choose the token to withdraw.".to_string(),
+                (number, _) => format!("There is no token with the number {number}."),
+            })?;
             if deposit && !token.refused.is_empty() {
                 return Err(crate::logic::not_held_text(token));
             }
@@ -1035,6 +1040,13 @@ mod tests {
         assert_eq!(plan.send, Send::Deposit { token: 2, units: 12_345 });
         assert_eq!(super::plan(&draft("withdraw", false, "", "25%"), &context).unwrap().send, Send::Withdraw { token: 2, units: 2_500 });
         assert!(super::plan(&draft("deposit", false, "", "25%"), &context).is_err(), "the wallet's balance is not the exchange's to know");
+        // No token chosen yet is said as that, never as "token 0"; a number that is no token says so.
+        let none = Context::default();
+        assert_eq!(super::plan(&draft("deposit", false, "", "1"), &none).unwrap_err(), "Choose the token to deposit.");
+        assert_eq!(super::plan(&draft("withdraw", false, "", "1"), &none).unwrap_err(), "Choose the token to withdraw.");
+        let mut gone = draft("deposit", false, "", "1");
+        gone.token = 9999;
+        assert_eq!(super::plan(&gone, &none).unwrap_err(), "There is no token with the number 9999.");
         assert_eq!(estimate(&draft("withdraw", false, "", "1"), &context).available, "0.0001 BTC");
     }
 }
