@@ -284,6 +284,27 @@ mod service {
         unimplemented!()
     }
 
+    /// Names the chain's event root service, or with nothing names none
+    /// (`IndexConfigRow::eventRootService`): the index service whose root
+    /// the node puts in every block header's `eventMerkleRoot`, and whose
+    /// `endBlock` the node calls at the end of every block. The service
+    /// itself sends this (the producers' staged path). Naming a service
+    /// trusts it: nothing limits what its `endBlock` does. It holds from
+    /// the block after this one.
+    #[action]
+    fn setEventRootService(service: Option<AccountNumber>) {
+        unimplemented!()
+    }
+
+    /// Sets how many index requests may be made to the services that
+    /// cannot fail: by one transaction (7 unless set) and by one block
+    /// (1,000 unless set, at most 65,535). `IndexConfigRow`. The service
+    /// itself sends this. It holds from the block after this one.
+    #[action]
+    fn setCannotFailEventLimits(perTransaction: u32, perBlock: u32) {
+        unimplemented!()
+    }
+
     /// Adds a callback that will be run whenever the trigger happens.
     /// - onTransaction is run at the end of every transaction
     /// - onBlock runs at the end of every block

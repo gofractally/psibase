@@ -790,33 +790,6 @@ mod service {
         disk::params()
     }
 
-    /// NAMES THE CHAIN'S EVENT ROOT SERVICE, or with nothing names none
-    /// (gofractally/psibase#2405, #2447): the index service whose root
-    /// the node puts in every block header's `eventMerkleRoot`, and whose
-    /// `endBlock` the node calls at the end of every block. It is the
-    /// member `eventRootService` of the chain's configuration row.
-    ///
-    /// The service itself sends this: the producers do, through their
-    /// staged path, as for every setting here. NAMING A SERVICE TRUSTS
-    /// IT: nothing limits what its `endBlock` does, in every block, on
-    /// every node. The node does not check that the account has code. It
-    /// holds from the block after this one.
-    ///
-    /// Every other member of the row is left as it is.
-    ///
-    /// UNTIL `transact` (C++) DECLARES THE MEMBER, any setting made
-    /// through `transact` (`setMaxUiEvents` and the rest) writes the row
-    /// back without it and so names no service again; and a node that
-    /// does not know the member refuses this action's write.
-    #[action]
-    fn set_event_root(service: Option<AccountNumber>) {
-        assert_eq!(get_sender(), get_service(), "Unauthorized");
-        let mut config = crate::db::chain_config();
-        config.eventRootService = service;
-        let native = KvHandle::open_direct(DbId::Native, &[], KvMode::ReadWrite);
-        kv_put(&native, &config.key(), &config);
-    }
-
     /// Sets the parameters of disk reservations, the surge fee and the
     /// index, all at once. The service itself sends this.
     #[action]

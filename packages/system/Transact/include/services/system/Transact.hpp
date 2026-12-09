@@ -230,6 +230,29 @@ namespace SystemService
    /// Other services use it to get information about the chain,
    /// current block, and head block. They also use it to call actions
    /// using other accounts' authorities via [runAs].
+   /// THE LIMITS OF THE INDEX THREAD OF THE SERVICES THAT CANNOT FAIL, and
+   /// the chain's event root service (gofractally/psibase#2405): one row of
+   /// the `native` database, table 24, key bytes 00 18 00. Its value is 16
+   /// bytes, little-endian, with no header: the two limits, then the
+   /// account (0 for none). No row: 7, 1,000 and no service. The node
+   /// checks the row when it is written and reads it when a block begins.
+   /// Rust: `psibase::IndexConfigRow`.
+   struct IndexConfigRow
+   {
+      static constexpr std::uint16_t table = 24;
+
+      std::uint32_t          maxCannotFailEventsPerTransaction = 7;
+      std::uint32_t          maxCannotFailEventsPerBlock       = 1000;
+      psibase::AccountNumber eventRootService                  = {};
+
+      static auto key() { return std::tuple{table, std::uint8_t{0}}; }
+      PSIO_REFLECT(IndexConfigRow,
+                   definitionWillNotChange(),
+                   maxCannotFailEventsPerTransaction,
+                   maxCannotFailEventsPerBlock,
+                   eventRootService)
+   };
+
    struct Transact : psibase::Service
    {
       /// "transact"
@@ -353,6 +376,34 @@ namespace SystemService
       /// transaction, also in the one that calls this again. This is a
       /// consensus rule; the new limit applies from the next transaction.
       void setMaxServicesPerTransaction(uint32_t count);
+
+      /// Names the chain's event root service, or with nothing names
+      /// none (gofractally/psibase#2405, #2447): the index service whose
+      /// root the node puts in every block header's `eventMerkleRoot`,
+      /// and whose `endBlock` the node calls at the end of every block.
+      /// It is `IndexConfigRow::eventRootService`.
+      ///
+      /// The service itself sends this: the producers do, through their
+      /// staged path, as for every setting here. NAMING A SERVICE TRUSTS
+      /// IT: nothing limits what its `endBlock` does, in every block, on
+      /// every node, and the node does not check that the account has
+      /// code. The node reads the row when a block begins: this holds
+      /// from the block after this one. The two limits of the row are
+      /// left as they are.
+      void setEventRootService(std::optional<psibase::AccountNumber> service);
+
+      /// Sets how many index requests may be made to the services that
+      /// cannot fail (the merkle service): `perTransaction` by one
+      /// transaction, 7 unless set, the transaction that makes one more
+      /// fails; `perBlock` by one block, 1,000 unless set, at most 65,535
+      /// (the node refuses a row above it), a producer puts off the
+      /// transaction that would pass it. They are
+      /// `IndexConfigRow::maxCannotFailEventsPerTransaction` and
+      /// `maxCannotFailEventsPerBlock`.
+      ///
+      /// The service itself sends this. It holds from the block after
+      /// this one. The event root service is left as it is.
+      void setCannotFailEventLimits(uint32_t perTransaction, uint32_t perBlock);
 
       /// Adds a callback that will be run whenever the trigger happens.
       /// - onTransaction is run at the end of every transaction
@@ -482,6 +533,8 @@ namespace SystemService
                 method(setMaxServicesPerTransaction, count),
                 method(setStorageRowOverhead, bytes),
                 method(setStorageMinObject, bytes),
+                method(setEventRootService, service),
+                method(setCannotFailEventLimits, perTransaction, perBlock),
                 method(addCallback, type, objective, action),
                 method(removeCallback, type, objective, action),
                 method(regEvIdx, service),

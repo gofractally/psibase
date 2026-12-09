@@ -432,6 +432,38 @@ namespace SystemService
       return names.size();
    }
 
+   namespace
+   {
+      // The row as it is, or its defaults; and the handle to write it back.
+      std::pair<psibase::UniqueKvHandle, IndexConfigRow> indexConfig()
+      {
+         psibase::UniqueKvHandle native{kvOpen(DbId::native, {}, KvMode::readWrite)};
+         auto row = kvGet<IndexConfigRow>(native, IndexConfigRow::key()).value_or(IndexConfigRow{});
+         return {std::move(native), row};
+      }
+   }  // namespace
+
+   void Transact::setEventRootService(std::optional<AccountNumber> service)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      auto _             = recurse();
+      auto [native, row] = indexConfig();
+      row.eventRootService = service.value_or(AccountNumber{});
+      // The node checks the row when it is written.
+      kvPut(native, IndexConfigRow::key(), row);
+   }
+
+   void Transact::setCannotFailEventLimits(uint32_t perTransaction, uint32_t perBlock)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      auto _             = recurse();
+      auto [native, row] = indexConfig();
+      row.maxCannotFailEventsPerTransaction = perTransaction;
+      row.maxCannotFailEventsPerBlock       = perBlock;
+      // The node checks the row when it is written.
+      kvPut(native, IndexConfigRow::key(), row);
+   }
+
    void Transact::setMaxServicesPerTransaction(uint32_t count)
    {
       check(getSender() == getReceiver(), "Wrong sender");

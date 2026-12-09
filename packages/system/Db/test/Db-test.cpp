@@ -394,3 +394,24 @@ TEST_CASE("the events databases are opened read only, under the same prefix rule
    REQUIRE(!!trace.error);
    CHECK(trace.error->find(" cannot write db ") != std::string::npos);
 }
+
+// THE INDEX CONFIGURATION ROW (native table 24, key 00 18 00;
+// gofractally/psibase#2405) is read by any service through the rule
+// `open` has for the native database: anybody reads it, and only a
+// privileged service writes it.
+TEST_CASE("any service opens the native database to read, the index configuration row too")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   OpenVector       read{alice.value, "001800", 1, true};
+   OpenVector       write{alice.value, "001800", 2, false};
+   OpenVector       both{alice.value, "001800", 3, false};
+   auto             native = static_cast<std::uint32_t>(DbId::native);
+   CHECK(!openAs(t, alice.value, native, read).error);
+   for (const auto& v : {write, both})
+   {
+      auto trace = openAs(t, alice.value, native, v);
+      REQUIRE(!!trace.error);
+      CHECK(trace.error->find("alice cannot write db native") != std::string::npos);
+   }
+}
