@@ -1337,7 +1337,6 @@ await step("8", "the page loads within 2 s with everything in it, on both chains
 // Nothing navigates the tab: another app's question comes up on top inside
 // the dock, and the other network's window is opened by the dock, on a
 // press in its own bar. DOCK=0 leaves it out.
-const HOME_OF = { A: `https://home.${rootA}`, B: `https://home.${rootB}` };
 const hostOfUrl = (url) => {
     try {
         return new URL(url).host;
@@ -1359,7 +1358,7 @@ const watchTab = (p) => {
 };
 /** The dock, entered as the person: whatever the network's sign-in pages ask on the way is answered. */
 const enterDock = async (p) => {
-    await p.page.goto(`${HOME_OF[p.label]}/`);
+    await p.page.goto(`https://home.${p.root}/`);
     let pressed = false;
     const started = Date.now();
     await until(p, `the dock did not open as ${p.name}`, async () => {
@@ -1470,19 +1469,37 @@ if (process.env.DOCK !== "0") {
         if (a.check && !a.check.isClosed()) await a.check.close().catch(() => {});
         const tabs = a.context.pages().length;
         const from = tabA.length;
-        await send.locator('[data-testid="send-button"]').click();
         // A network not sent to from this device before shows where it goes first, and asks on "Continue".
         const bar = page.locator("#bar:not([hidden])");
         const go = f.locator('main [data-testid="check-button"]');
-        await until(a, "neither the dock's bar nor the page's “Continue” showed after Send", async () => (await bar.isVisible().catch(() => false)) || (await go.isVisible().catch(() => false)), 60000);
         let first = false;
-        if (!(await bar.isVisible().catch(() => false))) {
-            first = true;
-            await go.click();
-        }
-        await bar.waitFor({ timeout: 30000 }).catch(async () => {
-            throw new Error(`the dock's bar did not ask to open a window; the bridge's page says: ${(await said(send, 1000).catch(() => ({ text: "nothing" }))).text}`);
+        /** Send (or, for a network new to this device, "Continue") until the dock's bar asks to open the window. */
+        const askForWindow = async () => {
+            await send.locator('[data-testid="send-button"]').click();
+            await until(a, "neither the dock's bar nor the page's “Continue” showed after Send", async () => (await bar.isVisible().catch(() => false)) || (await go.isVisible().catch(() => false)), 60000);
+            if (!(await bar.isVisible().catch(() => false))) {
+                first = true;
+                await go.click();
+            }
+            await bar.waitFor({ timeout: 30000 }).catch(async () => {
+                throw new Error(`the dock's bar did not ask to open a window; the bridge's page says: ${(await said(send, 1000).catch(() => ({ text: "nothing" }))).text}`);
+            });
+        };
+        // "NOT NOW" IN THE DOCK'S BAR: no window opens, and the bridge's page says so and that it can be asked again.
+        await askForWindow();
+        await page.click('#bar [data-do="outside-no"]');
+        let refusedSays = "";
+        await until(a, "after “Not now” the bridge's page does not say that the window was not opened", async () => {
+            const note = await said(send, 1000).catch(() => null);
+            refusedSays = note?.text ?? "";
+            return !!note && note.bad && refusedSays === `${rootB}'s window was not opened. Press again when you want it.`;
+        }, 30000).catch((e) => {
+            throw new Error(`${e.message}; it says: ${refusedSays}`);
         });
+        if (a.context.pages().length !== tabs) throw new Error("“Not now” in the dock's bar opened a window all the same");
+        if (await f.locator('main [data-testid="send-receipt"]').count()) throw new Error("something was sent although the window was refused");
+        // ASKED AGAIN, and this time opened.
+        await askForWindow();
         const barSays = await flat(bar);
         if (!/\bBridge\b/.test(barSays) || !barSays.includes(`bridge.${rootB}`) || !/wants to open/.test(barSays)) throw new Error(`the dock's bar says: ${barSays}`);
         if (a.context.pages().length !== tabs) throw new Error("a window was opened before the person pressed Open in the dock's bar");
@@ -1549,7 +1566,7 @@ if (process.env.DOCK !== "0") {
         });
         const moved = tabA.slice(from);
         if (moved.length || hostOfUrl(page.url()) !== `home.${rootA}`) throw new Error(`the tab left the dock: ${moved.join(", ") || page.url()}`);
-        return `${first ? "first time from this device: “Continue” pressed; " : ""}the dock's bar: “${barSays}”; chain B's window: asker “${site}”, “${as}”, “${answer.slice(0, 60)}”${pressedAnswer ? " (on “Answer it”)" : " (answered by itself)"}; the dock over the wallet's page: “${asked[0].bar}”; the wallet asked “${asked[0].question.slice(0, 160)}”; then “${told}”; ${shotBar}; ${shotWindow}; ${await snap(a, "dock-delivered")}`;
+        return `“Not now” in the dock's bar first: no window, and the page said “${refusedSays}”; then ${first ? "(first time from this device: “Continue” pressed) " : ""}the dock's bar: “${barSays}”; chain B's window: asker “${site}”, “${as}”, “${answer.slice(0, 60)}”${pressedAnswer ? " (on “Answer it”)" : " (answered by itself)"}; the dock over the wallet's page: “${asked[0].bar}”; the wallet asked “${asked[0].question.slice(0, 160)}”; then “${told}”; ${shotBar}; ${shotWindow}; ${await snap(a, "dock-delivered")}`;
     });
 
     await step("D4", `the dock of chain B, as ${NAME.B}: the Bridge opened from it shows what arrived; “Take into balance” is answered by the wallet's own page(s) on top inside the dock, and it is in the balance; the tab never left the dock`, b, async (page) => {
@@ -1574,6 +1591,65 @@ if (process.env.DOCK !== "0") {
         if (moved.length || hostOfUrl(page.url()) !== `home.${rootB}`) throw new Error(`the tab left the dock: ${moved.join(", ") || page.url()}`);
         return `arrived: ${row}; the dock showed ${asked.length} approval page(s): ${asked.map((q) => `“${q.bar}” / “${q.question.slice(0, 120)}”`).join(" ; ") || "none"}; then: ${note.text}; ${await snap(b, "dock-taken")}`;
     });
+    /** A person in the dock of a network, with the Bridge open and its "Let the bridge see your balances" there. */
+    const toTheGrant = async (p) => {
+        const went = watchTab(p);
+        await enterDock(p);
+        const from = went.length;
+        await openInDock(p, "bridge", bridgeUp);
+        const f = dockFrame(p, "bridge");
+        const let_ = f.locator('main [data-testid="ask-balances"]');
+        await let_.waitFor({ timeout: 60000 }).catch(() => {
+            throw new Error("the bridge can see this account's balances already: there is nothing to ask in this step");
+        });
+        const stayed = () => {
+            const moved = went.slice(from);
+            if (moved.length || hostOfUrl(p.page.url()) !== `home.${p.root}`) throw new Error(`the tab left the dock: ${moved.join(", ") || p.page.url()}`);
+        };
+        return { f, let_, send: f.locator('main [data-testid="send"]'), stayed };
+    };
+    const NOT_LET_SAID = "You did not let the bridge see your balances: name the token by its symbol or its number.";
+
+    await step("D5", `DECLINED IN THE DOCK: on chain A's dock as ${NAME.B} (who has an account there and never let the bridge see their balances), “Let the bridge see your balances” brings the wallet's own page up on top; Decline there: it comes down and the bridge's page says so in a plain sentence; asked again, the wallet does not put a refused app before the person again and the page says the same; the tab never left the dock`, b, async (page) => {
+        const p = over(b, "A");
+        const { f, let_, send, stayed } = await toTheGrant(p);
+        await let_.click();
+        await until(p, "the wallet's page did not come up on top inside the dock", async () => (await page.locator("#ask:not([hidden])").count()) > 0 && (await dockApproval(p)?.getByTestId("approve-no").isVisible().catch(() => false)), 120000);
+        const approval = dockApproval(p);
+        if (hostOfUrl(approval.url()) !== `tokens.${p.root}`) throw new Error(`the page on top is ${approval.url()}, not the wallet's`);
+        const bar = await flat(page.locator("#ask > header"));
+        const question = await flat(approval.locator("#decide"));
+        await page.waitForTimeout(1500);
+        await approval.getByTestId("approve-no").click();
+        await page.waitForSelector("#ask", { state: "hidden", timeout: 30000 });
+        let declined = null;
+        await until(p, "after Decline the bridge's page says nothing", async () => ((declined = await said(send, 1000).catch(() => null)), !!declined), 60000);
+        // (A plain sentence, and what the person can do instead: not a failure in red.)
+        if (declined.text !== NOT_LET_SAID) throw new Error(`after Decline the bridge's page says: ${declined.text}`);
+        if (await f.locator('main [data-testid="needs-you"]').count()) throw new Error("in the dock the bridge's page offers a button to the wallet's page");
+        // ASKED AGAIN: the wallet's answer stands (it does not put a refused app before the person again): no page comes up.
+        await let_.click();
+        await page.waitForTimeout(4000);
+        if (await page.locator("#ask:not([hidden])").count()) throw new Error("asked again after a refusal, the wallet's page came up again");
+        const again = await said(send, 5000);
+        if (again.text !== NOT_LET_SAID) throw new Error(`asked again after a refusal the bridge's page says: ${again.text}`);
+        stayed();
+        return `the dock over the wallet's page: “${bar}”; the wallet asked “${question.slice(0, 140)}”; declined: “${declined.text}”; asked again: no page, the same sentence; ${await snap(b, "dock-declined")}`;
+    });
+
+    await step("D6", `GRANTED IN THE DOCK: on chain B's dock as ${NAME.A} (who has an account there and never let the bridge see their balances), “Let the bridge see your balances” brings the wallet's own page up on top; Approve there: it comes down, the button is gone and nothing is said of a refusal; the tab never left the dock`, a, async (page) => {
+        const p = over(a, "B");
+        const { f, let_, send, stayed } = await toTheGrant(p);
+        await let_.click();
+        const asked = await approvingInDock(p, "approved, the bridge's page still asks to see the balances", async () => (await let_.count()) === 0 && !(await page.locator("#ask:not([hidden])").count()));
+        if (asked.length !== 1 || asked[0].app !== "tokens") throw new Error(`the dock showed ${asked.length} approval page(s): ${JSON.stringify(asked)}`);
+        if (await f.locator('main [data-testid="needs-you"]').count()) throw new Error("in the dock the bridge's page offers a button to the wallet's page");
+        const after = await said(send, 1500).catch(() => null);
+        if (after && after.text === NOT_LET_SAID) throw new Error("approved, the bridge's page says the balances were not let");
+        stayed();
+        return `the dock over the wallet's page: “${asked[0].bar}”; the wallet asked “${asked[0].question.slice(0, 140)}”; approved: the button is gone; ${await snap(a, "dock-granted")}`;
+    });
+
 }
 
 console.log("\n== Problems seen on the pages (console errors, page errors, HTTP >= 400) ==");

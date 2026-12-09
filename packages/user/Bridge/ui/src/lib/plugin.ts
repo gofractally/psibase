@@ -90,6 +90,8 @@ export type About = {
     home_token: number;
     home_symbol: string;
     home_issuer: string;
+    /** Another bridge token here has the name this one would have (same name, same network): that token, as shown. Empty: none. */
+    same_name: string;
     unrecallable: boolean;
     unfreezable: boolean;
 };

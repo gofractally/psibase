@@ -199,6 +199,8 @@ struct Host {
     // ---- the bridge's query service ----
     /// (home chain, home token, the wrapped token here).
     wrapped: Vec<(String, u32, u32)>,
+    /// A wrapped token → the bridge's other token that has the name it would have.
+    same_name: BTreeMap<u32, u32>,
     opened: Vec<u32>,
     endorsed: Vec<String>,
     deposits: BTreeMap<u32, u64>,
@@ -293,6 +295,7 @@ impl Host {
             balances_asked: 0,
             read_asked: 0,
             wrapped: Vec::new(),
+            same_name: BTreeMap::new(),
             opened: Vec::new(),
             endorsed: vec![there(), third()],
             deposits: BTreeMap::new(),
@@ -377,7 +380,7 @@ impl Host {
     }
 
     fn home_json(&self, row: &(String, u32, u32)) -> String {
-        format!(r#"{{"homeChain":"{}","homeToken":{},"token":{}}}"#, row.0, row.1, row.2)
+        format!(r#"{{"homeChain":"{}","homeToken":{},"token":{},"sameName":{}}}"#, row.0, row.1, row.2, self.same_name.get(&row.2).copied().unwrap_or(0))
     }
 
     /// What a body says, as the bridge's service reads it.
@@ -2486,6 +2489,11 @@ fn the_bridge_says_of_a_token_what_this_chain_holds_and_nothing_it_does_not_know
     assert_eq!((wrapped.home.chain.as_str(), wrapped.home.provider.as_str()), (there().as_str(), "chainb.example"));
     // NOT KNOWN HERE: a transfer does not carry its symbol or its issuer there.
     assert_eq!((wrapped.home_symbol.as_str(), wrapped.home_issuer.as_str()), ("", ""));
+    assert_eq!(wrapped.same_name, "");
+    // ANOTHER BRIDGE TOKEN HERE HAS THE NAME THIS ONE WOULD HAVE: said, by that token as it is shown.
+    host.same_name.insert(12, 8);
+    assert_eq!(about(&mut host, "12").same_name, "TEA");
+    host.same_name.clear();
     // A token of this chain, by its symbol: it is no bridge token.
     let own = about(&mut host, "CFE");
     assert_eq!((own.exists, own.bridged, own.token, own.token_name.as_str()), (true, false, 7, "CFE"));

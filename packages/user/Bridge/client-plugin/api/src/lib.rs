@@ -257,6 +257,10 @@ pub struct About {
     /// (a transfer does not carry them yet).
     pub home_symbol: String,
     pub home_issuer: String,
+    /// ANOTHER BRIDGE TOKEN HERE HAS THE NAME THIS ONE WOULD HAVE (the
+    /// same name, from the same network), so this one has none of its
+    /// own: that token, as it is shown. Empty: none.
+    pub same_name: String,
     /// Its issuer here can no longer take it back from a holder, nor
     /// freeze what one holds.
     pub unrecallable: bool,
