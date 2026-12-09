@@ -51,10 +51,6 @@ pub const MAX_BLOCK_INDEX_EVENTS: u32 = 65_535;
 /// merkle event's key (PB-E-O28).
 pub const MAX_INDEX_KEY: usize = 64;
 
-/// Erased rows of the table of failed events that a thread drops from its
-/// store in a block, besides two for each event the block failed. Local:
-/// no service can tell what has been dropped.
-pub const DROP_ERASED: u64 = 64;
 /// The index thread of the index services that cannot fail (PB-E12,
 /// `CodeRow::INDEX_CANNOT_FAIL`). Its engine counts no gas.
 pub const CANNOT_FAIL_THREAD: usize = psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD as usize;
@@ -499,6 +495,8 @@ pub struct BlockShared {
     pub progress: [AtomicU32; NUM_INDEX_THREADS],
     /// For a test: the engine fails under this event.
     pub engine_fails_at: Option<u32>,
+    /// For a test: the store fails under the first write of this event.
+    pub storage_fails_at: Option<u32>,
     /// The chain's root service when the block began
     /// (`IndexConfigRow::eventRootService`): thread 1 calls its `endBlock`
     /// after the block's last event, and its root is the header's.
@@ -752,6 +750,9 @@ fn log_failed(
 /// event's. The list is closed: these kinds, and no other.
 ///
 /// * [`Error::StorageFull`]: the store had no room.
+/// * [`Error::Storage`]: the store failed in any other way (an I/O
+///   error, a damaged file, a closed or read-only store, its budget):
+///   every error of the storage layer itself.
 /// * [`Error::Engine`]: the engine could not make an instance or reported
 ///   something that is not a wasm outcome.
 /// * [`Error::Timeout`] and [`Error::Deferred`]: this node's clock or
@@ -768,30 +769,47 @@ fn log_failed(
 /// function's refusal, a missing export, no such service.
 pub fn is_node_failure(error: &Error) -> bool {
     match error {
-        Error::StorageFull(_) | Error::Engine(_) | Error::Timeout | Error::Deferred(_) => true,
+        Error::StorageFull(_) | Error::Storage(_) | Error::Engine(_) | Error::Timeout | Error::Deferred(_) => true,
         Error::Other(_) => false,
     }
 }
 
-/// Rows of the table of failed events that are erased for a block of time
-/// `now` are dropped from the store, at most `limit` of them: the oldest
-/// first, which the table's order gives. No service can tell (a read never
-/// returns an erased row), so a node may do this when it likes; here every
-/// block, a few at a time. Whether it wrote.
-fn drop_erased(block: &BlockContext, writer: &crate::db::WriterPtr, db: DbId, now: BlockTime, limit: u64) -> Result<bool> {
+/// The first row of the table of failed events of `db`, if it is erased
+/// for a block of time `now`: its key. The table is in block order, so an
+/// erased row is always before every row that is not.
+fn first_erased(database: &crate::db::Database, db: DbId, now: BlockTime) -> Result<Option<Vec<u8>>> {
     let prefix = psio::to_key(&nt::failed_index_event_prefix());
-    let erased = |block: &BlockContext| -> Result<Option<Vec<u8>>> {
-        Ok(block.db.kv_greater_equal_raw(db, &prefix, prefix.len())?.and_then(|found| {
-            let row: nt::FailedIndexEventRow = psio::from_pssz(&found.value).ok()?;
-            row.is_erased(now).then_some(found.key)
-        }))
-    };
-    if erased(block)?.is_none() {
+    Ok(database.kv_greater_equal_raw(db, &prefix, prefix.len())?.and_then(|found| {
+        let row: nt::FailedIndexEventRow = psio::from_pssz(&found.value).ok()?;
+        row.is_erased(now).then_some(found.key)
+    }))
+}
+
+/// Whether the block of time `now` has rows to remove from the table of
+/// failed events of `thread`'s database as the block before left it
+/// (`database`: the block's own, on the chain thread). Such a block is
+/// the thread's work even when it has no event for it.
+pub fn has_erased(database: &crate::db::Database, thread: usize, now: BlockTime) -> Result<bool> {
+    Ok(first_erased(database, DbId::events(thread as u32).expect("an index thread"), now)?.is_some())
+}
+
+/// The block's removals from the table of failed events of `db`
+/// (consensus: every node makes the same ones, and they are writes of the
+/// block like any other). After the block's last event and the end of the
+/// block: rows that are erased for the block's time `now` are removed in
+/// key order from the start of the table, at most
+/// `FAILED_INDEX_EVENT_REMOVALS` and `FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE`
+/// more for each row the block added to this table (`added`). What is
+/// left over waits for a later block; no read returns an erased row in
+/// the meantime. Whether it wrote.
+fn remove_erased(block: &BlockContext, writer: &crate::db::WriterPtr, db: DbId, now: BlockTime, added: u64) -> Result<bool> {
+    if first_erased(&block.db, db, now)?.is_none() {
         return Ok(false);
     }
+    let limit = nt::FAILED_INDEX_EVENT_REMOVALS + nt::FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE * added;
     let session = block.db.start_write(writer.clone())?;
     for _ in 0..limit {
-        match erased(block)? {
+        match first_erased(&block.db, db, now)? {
             Some(key) => block.db.kv_remove_raw(db, &key)?,
             None => break,
         }
@@ -867,6 +885,8 @@ impl Partition {
                 .db
                 .set_owned_writer(db, Some(context.shared_database.create_owned_writer()?));
             let mut wrote = false;
+            // Rows this block added to the table of failed events here
+            let mut rows_added = 0u64;
             let mut next = 0;
             // The block's instances: one execution of each index service,
             // made at the service's first event of the block and kept to
@@ -931,17 +951,20 @@ impl Partition {
                         let action = Action {
                             sender: AccountNumber::default(),
                             service: request.service,
-                            method: MethodNumber::from("index"),
-                            rawData: psio::to_pssz(&(
-                                request.emitter,
-                                request.key.clone(),
-                                request.value.clone(),
-                                request.event_num,
-                                request.gas,
-                                shared.block_num,
-                                shared.time,
-                            )),
+                            method: psibase::index_method(),
+                            rawData: psio::to_pssz(&psibase::IndexArgs {
+                                emitter: request.emitter,
+                                key: request.key.clone(),
+                                value: request.value.clone(),
+                                eventNum: request.event_num,
+                                gas: request.gas,
+                                blockNum: shared.block_num,
+                                blockTime: shared.time,
+                            }),
                         };
+                        if shared.storage_fails_at == Some(request.event_num) {
+                            block.db.fail_next_put.set(true);
+                        }
                         if shared.engine_fails_at == Some(request.event_num) {
                             return Err(Error::Engine("the engine failed (as a test asked)".into()));
                         }
@@ -1022,6 +1045,7 @@ impl Partition {
                                 let logging = Instant::now();
                                 log_failed(&block, &writer, db, shared.block_num, shared.time, request)?;
                                 out.parts.row += logging.elapsed();
+                                rows_added += 1;
                                 wrote = true;
                             }
                         }
@@ -1060,8 +1084,8 @@ impl Partition {
                     let action = Action {
                         sender: AccountNumber::default(),
                         service,
-                        method: MethodNumber::from("endBlock"),
-                        rawData: psio::to_pssz(&(shared.block_num, shared.time)),
+                        method: psibase::end_block_method(),
+                        rawData: psio::to_pssz(&psibase::EndBlockArgs { blockNum: shared.block_num, blockTime: shared.time }),
                     };
                     tc.exec_again(u64::MAX, action)?;
                     session.commit()?;
@@ -1084,9 +1108,7 @@ impl Partition {
             // The block's instances end with the block.
             running.clear();
             out.root = block.index_root.get();
-            // Twice what the block failed and a few more: the store
-            // never falls behind what is erased.
-            wrote |= drop_erased(&block, &writer, db, shared.time, DROP_ERASED + 2 * u64::from(out.failed))?;
+            wrote |= remove_erased(&block, &writer, db, shared.time, rows_added)?;
             if wrote {
                 out.revision = Some(block.db.get_modified_revision()?);
             }
@@ -1293,6 +1315,10 @@ pub struct IndexThreads {
     /// every block begun from now on.
     #[doc(hidden)]
     pub engine_fails_at: Cell<Option<u32>>,
+    /// For a test: the store fails under the first write of the event of
+    /// this number, in every block begun from now on.
+    #[doc(hidden)]
+    pub storage_fails_at: Cell<Option<u32>>,
     stats: Cell<IndexStats>,
     /// Each index service's record on this node.
     reputation: RefCell<BTreeMap<AccountNumber, ServiceStats>>,
@@ -1319,6 +1345,7 @@ impl IndexThreads {
             workers: RefCell::new(std::array::from_fn(|_| None)),
             inline: RefCell::new(Partition::new()),
             engine_fails_at: Cell::new(None),
+            storage_fails_at: Cell::new(None),
             stats: Cell::new(IndexStats::default()),
             reputation: RefCell::default(),
             estimates: Arc::default(),
@@ -1413,6 +1440,7 @@ impl IndexThreads {
             failed: FailedBits::default(),
             progress: std::array::from_fn(|_| AtomicU32::new(0)),
             engine_fails_at: None,
+            storage_fails_at: None,
             // (the end of a block is no part of a transaction's trial)
             root_service: None,
         };
@@ -1560,6 +1588,7 @@ impl BlockIndex {
                 failed: FailedBits::default(),
                 progress: std::array::from_fn(|_| AtomicU32::new(0)),
                 engine_fails_at: threads.engine_fails_at.get(),
+                storage_fails_at: threads.storage_fails_at.get(),
                 root_service,
             }),
             requests: std::array::from_fn(|_| None),
@@ -1706,16 +1735,25 @@ impl BlockIndex {
     }
 
     /// The join (PB-E6, PB-I3): no more events; every thread's result.
-    /// `count`: how many index requests the block made.
-    pub fn join(mut self, count: u32) -> Result<Joined> {
+    /// `count`: how many index requests the block made. `removes`: for
+    /// each thread, whether the block has rows to remove from its table
+    /// of failed events ([`has_erased`]).
+    pub fn join(mut self, count: u32, removes: [bool; NUM_INDEX_THREADS]) -> Result<Joined> {
         let began = Instant::now();
         let mut results = Vec::new();
         let mut waiting = Vec::new();
         // The root service's end of the block is thread 1's work in
         // every block, with or without an event.
         let ends_block = self.shared.root_service.is_some();
-        if ends_block {
-            self.requests[CANNOT_FAIL_THREAD].get_or_insert_with(Stream::new);
+        // What a thread does in a block with no event for it: the root
+        // service's end of the block (thread 1), and the block's removals
+        // from its table of failed events.
+        let mut works = removes;
+        works[CANNOT_FAIL_THREAD] |= ends_block;
+        for thread in 1..NUM_INDEX_THREADS {
+            if works[thread] {
+                self.requests[thread].get_or_insert_with(Stream::new);
+            }
         }
         for thread in 0..NUM_INDEX_THREADS {
             let Some(stream) = &mut self.requests[thread] else {
@@ -1724,7 +1762,7 @@ impl BlockIndex {
             stream.writer.close();
             match stream.result.take() {
                 Some(result) => waiting.push((thread, result)),
-                None if stream.writer.published() != 0 || (ends_block && thread == CANNOT_FAIL_THREAD) => {
+                None if stream.writer.published() != 0 || works[thread] => {
                     match &self.threads.spawn {
                         // On this thread, now
                         Spawn::Inline(make) => results.push(self.threads.inline.borrow_mut().run_requests(

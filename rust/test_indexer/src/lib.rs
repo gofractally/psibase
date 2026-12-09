@@ -56,4 +56,13 @@ mod service {
             .put(&SeenRow { at: (u64::from(blockNum) << 32) | u64::from(eventNum), key })
             .unwrap();
     }
+
+    /// In a transaction: asks this service to index `key` and `value` on
+    /// index thread `thread`, with this much gas. Returns the number of
+    /// the request in its block. (The library's call for it:
+    /// `psibase::index_event`.)
+    #[action]
+    fn ask(gas: u64, thread: u32, key: Vec<u8>, value: Vec<u8>) -> u32 {
+        index_event(gas, thread, get_service(), &key, &value)
+    }
 }

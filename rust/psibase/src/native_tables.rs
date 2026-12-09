@@ -502,6 +502,57 @@ impl ProducerChangeRecord {
 pub struct StateChecksum {
     pub serviceRoot: Checksum256,
     pub nativeRoot: Checksum256,
+    /// The roots of the `events` databases of index threads 1 to 3 (the
+    /// owner, 2026-12-09: "Add the events databases to the signed state
+    /// checksum, yes"). Absent when all three are empty, and only then
+    /// ([`StateChecksum::is_canonical`]): a chain that makes no index
+    /// request signs the bytes it signed before. `events0` (`writeOnly`)
+    /// is not covered: it is not the same on every node.
+    pub eventsRoots: Option<EventsRoots>,
+}
+
+/// The `KvMerkle` root of every row of each `events` database, as
+/// `serviceRoot` is of `service`, in the order of the threads. Every row
+/// the state holds counts: an erased row of the table of failed events
+/// ([`FailedIndexEventRow::is_erased`]) is state until a block removes it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
+pub struct EventsRoots {
+    pub events1: Checksum256,
+    pub events2: Checksum256,
+    pub events3: Checksum256,
+}
+
+impl StateChecksum {
+    /// The checksum of a state whose `events` databases are empty.
+    pub fn without_events(serviceRoot: Checksum256, nativeRoot: Checksum256) -> StateChecksum {
+        StateChecksum { serviceRoot, nativeRoot, eventsRoots: None }
+    }
+
+    /// The checksum of a state whose `events` databases have these roots
+    /// and (in the same order) these many rows: `eventsRoots` is absent
+    /// when there is no row at all.
+    pub fn with_events(
+        serviceRoot: Checksum256,
+        nativeRoot: Checksum256,
+        roots: [Checksum256; 3],
+        rows: [u64; 3],
+    ) -> StateChecksum {
+        let [events1, events2, events3] = roots;
+        StateChecksum {
+            serviceRoot,
+            nativeRoot,
+            eventsRoots: (rows != [0, 0, 0]).then_some(EventsRoots { events1, events2, events3 }),
+        }
+    }
+
+    /// The one form of a state's checksum: `eventsRoots` is not there
+    /// with the three roots of empty databases. A checksum that is not
+    /// canonical is refused wherever one is taken from outside.
+    pub fn is_canonical(&self) -> bool {
+        let empty = crate::KvMerkle::new().root();
+        !matches!(&self.eventsRoots, Some(roots) if roots.events1 == empty && roots.events2 == empty && roots.events3 == empty)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -1494,6 +1545,16 @@ pub const FAILED_INDEX_EVENT_TABLE: NativeTable = 0;
 /// more than this after the time of the row's block. The same on every
 /// node: it decides what a service reads.
 pub const FAILED_INDEX_EVENT_LIFETIME: i64 = 3_600_000_000;
+
+/// How many erased rows of the table of failed events a block removes
+/// from one `events` database, besides
+/// [`FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE`] for each row the block
+/// itself added to that table. The removals are writes of the block, the
+/// same on every node (INDEX-THREADS.md, "The table of failed events").
+pub const FAILED_INDEX_EVENT_REMOVALS: u64 = 64;
+/// See [`FAILED_INDEX_EVENT_REMOVALS`]: a block that adds rows removes
+/// twice as many more, so a table that is filled fast is emptied as fast.
+pub const FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE: u64 = 2;
 
 /// The table is under account 0 (8 zero bytes): the rows of an `events`
 /// database are each under the account of the index service that wrote

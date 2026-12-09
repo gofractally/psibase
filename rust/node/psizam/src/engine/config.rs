@@ -464,11 +464,15 @@ mod tests {
     /// export called (one i32 parameter), its argument, the gas given,
     /// `ends` or `fails`, and the gas left when it ends. Written again
     /// with `PSIZAM_WRITE_GAS_VECTORS=1`.
+    ///
+    /// The lines named `stack-depth...` are of the stack, not of gas:
+    /// the argument is the depth of a recursion, the gas is ample, and
+    /// `fails` is a stack overflow (a stack of 1,048,576 bytes).
     #[test]
     fn gas_vectors() {
         use crate::engine::runtime::{InstanceLimits, Runtime};
         use crate::engine::Value::I32;
-        let modules: [(&str, &str, &str, i32); 3] = [
+        let modules: [(&str, &str, &str, i32); 17] = [
             (
                 "loop",
                 r#"(module (memory (export "memory") 1)
@@ -502,11 +506,160 @@ mod tests {
                 "run",
                 4096,
             ),
+            // A bulk copy: a gas for each byte, as the fill
+            (
+                "copy",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param $n i32) (result i32)
+                       (memory.copy (i32.const 0) (i32.const 8192) (local.get $n))
+                       (i32.const 0)))"#,
+                "run",
+                4096,
+            ),
+            // Growing the memory by this many pages
+            (
+                "grow",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param $n i32) (result i32)
+                       (memory.grow (local.get $n))))"#,
+                "run",
+                3,
+            ),
+            // More pages than a memory may have: -1, not a failure
+            (
+                "grow-refused",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param $n i32) (result i32)
+                       (memory.grow (local.get $n))))"#,
+                "run",
+                65536,
+            ),
+            // Calls through a table, in a loop
+            (
+                "indirect",
+                r#"(module (memory (export "memory") 1)
+                     (type $t (func (param i32) (result i32)))
+                     (table 2 funcref)
+                     (elem (i32.const 0) $inc $dbl)
+                     (func $inc (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+                     (func $dbl (param i32) (result i32) (i32.shl (local.get 0) (i32.const 1)))
+                     (func (export "run") (param $n i32) (result i32) (local $i i32) (local $x i32)
+                       (block $done (loop $next
+                         (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+                         (local.set $x (call_indirect (type $t) (local.get $x) (i32.and (local.get $i) (i32.const 1))))
+                         (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                         (br $next)))
+                       (local.get $x)))"#,
+                "run",
+                10,
+            ),
+            // Every kind of trap, after a little work: the call fails
+            // with any gas (out of gas before the trap, the trap after)
+            (
+                "trap-unreachable",
+                r#"(module (memory (export "memory") 1)
+                     (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+                     (func (export "run") (param i32) (result i32)
+                       (drop (call $leaf (call $leaf (local.get 0)))) unreachable))"#,
+                "run",
+                5,
+            ),
+            (
+                "trap-divide-by-zero",
+                r#"(module (memory (export "memory") 1)
+                     (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+                     (func (export "run") (param i32) (result i32)
+                       (i32.div_u (call $leaf (local.get 0)) (i32.sub (local.get 0) (local.get 0)))))"#,
+                "run",
+                5,
+            ),
+            (
+                "trap-integer-overflow",
+                r#"(module (memory (export "memory") 1)
+                     (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+                     (func (export "run") (param i32) (result i32)
+                       (drop (call $leaf (local.get 0)))
+                       (i32.div_s (i32.const 0x80000000) (i32.sub (i32.const 4) (local.get 0)))))"#,
+                "run",
+                5,
+            ),
+            (
+                "trap-bad-conversion",
+                r#"(module (memory (export "memory") 1)
+                     (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+                     (func (export "run") (param i32) (result i32)
+                       (drop (call $leaf (local.get 0)))
+                       (i32.trunc_f64_s (f64.mul (f64.convert_i32_s (local.get 0)) (f64.const 1e300)))))"#,
+                "run",
+                5,
+            ),
+            (
+                "trap-memory-out-of-bounds",
+                r#"(module (memory (export "memory") 1)
+                     (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+                     (func (export "run") (param i32) (result i32)
+                       (drop (call $leaf (local.get 0)))
+                       (i32.load (i32.add (i32.const 0x7ffffff0) (local.get 0)))))"#,
+                "run",
+                5,
+            ),
+            (
+                "trap-fill-out-of-bounds",
+                r#"(module (memory (export "memory") 1)
+                     (func (export "run") (param $n i32) (result i32)
+                       (memory.fill (i32.const 65000) (i32.const 7) (local.get $n))
+                       (i32.const 0)))"#,
+                "run",
+                4096,
+            ),
+            (
+                "trap-indirect-null",
+                r#"(module (memory (export "memory") 1)
+                     (type $t (func (param i32) (result i32)))
+                     (table 2 funcref)
+                     (func (export "run") (param i32) (result i32)
+                       (call_indirect (type $t) (local.get 0) (i32.const 1))))"#,
+                "run",
+                5,
+            ),
+            (
+                "trap-indirect-signature",
+                r#"(module (memory (export "memory") 1)
+                     (type $t (func (param i32) (result i32)))
+                     (table 2 funcref)
+                     (elem (i32.const 0) $other)
+                     (func $other (param i64) (result i32) (i32.const 1))
+                     (func (export "run") (param i32) (result i32)
+                       (call_indirect (type $t) (local.get 0) (i32.const 0))))"#,
+                "run",
+                5,
+            ),
+            (
+                "trap-table-out-of-bounds",
+                r#"(module (memory (export "memory") 1)
+                     (type $t (func (param i32) (result i32)))
+                     (table 2 funcref)
+                     (func (export "run") (param i32) (result i32)
+                       (call_indirect (type $t) (local.get 0) (local.get 0))))"#,
+                "run",
+                5,
+            ),
+            // A recursion without end: the stack is used up (or, with
+            // little gas, the gas first)
+            (
+                "trap-stack-overflow",
+                r#"(module (memory (export "memory") 1)
+                     (func $deep (export "run") (param i32) (result i32)
+                       (i32.add (call $deep (i32.add (local.get 0) (i32.const 1))) (i32.const 1))))"#,
+                "run",
+                5,
+            ),
         ];
         let options = EngineOptions::pooled(FloatProfile::Performance, false, 4).metered();
         let engine = with_signals_blocked(|| Engine::new(&engine_config(&options))).unwrap();
         let runtime = Runtime::<()>::with_engine(EngineHandle { engine, options, pool: None }, &[]).unwrap();
         let mut lines = Vec::new();
+        let mut ending = 0;
         for (name, text, export, argument) in modules {
             let wasm = wat::parse_str(text).unwrap();
             let costs = crate::admission::admit_with(&wasm, &crate::admission::VmOptions::default(), 0, crate::admission::Scope::Module)
@@ -521,12 +674,25 @@ mod tests {
                 instance.set_fuel(gas);
                 instance.call_dynamic(export, &[I32(argument)]).ok().map(|_| instance.fuel().unwrap())
             };
-            let uses = (1u64 << 40) - run(1 << 40).unwrap();
             let hex: String = wasm.iter().map(|byte| format!("{byte:02x}")).collect();
+            let Some(left) = run(1 << 40) else {
+                // A call that traps fails with any gas
+                assert!(name.starts_with("trap-"), "{name}");
+                for gas in [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 16, 1000, 5000, 1_000_000] {
+                    assert_eq!(run(gas), None, "{name} {gas}");
+                    lines.push(format!("{name}\t{hex}\t{export}\t{argument}\t{gas}\tfails\t"));
+                }
+                continue;
+            };
+            ending += 1;
+            let uses = (1u64 << 40) - left;
             // From nothing to more than enough, and every amount within
             // 24 of what it uses
             let mut given: Vec<u64> = vec![0, 1, uses / 2, uses + 1, uses + 1000];
             given.extend(uses.saturating_sub(24)..=uses);
+            if name.starts_with("grow") {
+                given.extend(uses..=uses + 8);
+            }
             given.sort_unstable();
             given.dedup();
             for gas in given {
@@ -538,8 +704,80 @@ mod tests {
                 assert_eq!(run(gas).is_some(), line.contains("\tends\t"));
                 lines.push(line);
             }
-            // With exactly what it uses it ends with none left
-            assert_eq!(run(uses), Some(0), "{name}");
+            // With exactly what it uses it ends with none left. (Not a
+            // call that grows its memory: the engine looks at the gas
+            // left again when the memory grows, and wants some.)
+            if !name.starts_with("grow") {
+                assert_eq!(run(uses), Some(0), "{name}");
+            }
+        }
+        // The stack. An instance is given a stack of 1,048,576 bytes
+        // (the chain's `max_stack_bytes`); a recursion of the depth
+        // stated either ends or fails with "stack overflow", whatever
+        // gas it has. The deepest call that ends, the one after it, and
+        // some around them, for a function with a small frame and one
+        // with a large one: they pin how many bytes a frame counts.
+        let stack_modules = [
+            (
+                "stack-depth",
+                r#"(module (memory (export "memory") 1)
+                     (func $deep (export "run") (param $n i32) (result i32)
+                       (if (result i32) (i32.eqz (local.get $n))
+                         (then (i32.const 0))
+                         (else (i32.add (call $deep (i32.sub (local.get $n) (i32.const 1))) (i32.const 1))))))"#,
+            ),
+            (
+                "stack-depth-wide-frame",
+                r#"(module (memory (export "memory") 1)
+                     (func $deep (param $n i32) (param $a i64) (param $b i64) (result i64)
+                       (local $c i64) (local $d i64) (local $e i64) (local $f f64) (local $g i32)
+                       (local.set $c (i64.add (local.get $a) (local.get $b)))
+                       (if (result i64) (i32.eqz (local.get $n))
+                         (then (local.get $c))
+                         (else (i64.add (call $deep (i32.sub (local.get $n) (i32.const 1)) (local.get $c) (local.get $b)) (local.get $a)))))
+                     (func (export "run") (param $n i32) (result i32)
+                       (i32.wrap_i64 (call $deep (local.get $n) (i64.const 1) (i64.const 2)))))"#,
+            ),
+        ];
+        for (name, text) in stack_modules {
+            let wasm = wat::parse_str(text).unwrap();
+            let costs = crate::admission::admit_with(&wasm, &crate::admission::VmOptions::default(), 0, crate::admission::Scope::Module)
+                .unwrap()
+                .costs;
+            let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+            let mut run = |depth: i32| -> Result<u64, String> {
+                let mut instance = runtime.instantiate(&module, (), InstanceLimits::of(&crate::admission::VmOptions::default())).unwrap();
+                instance.init_without_start(1 << 20).unwrap();
+                instance.set_fuel(1 << 40);
+                match instance.call_dynamic("run", &[I32(depth)]) {
+                    Ok(_) => Ok(instance.fuel().unwrap()),
+                    Err(e) => Err(e.to_string()),
+                }
+            };
+            let hex: String = wasm.iter().map(|byte| format!("{byte:02x}")).collect();
+            // (the deepest that ends, by bisection)
+            let (mut ends, mut fails) = (1i32, 10_000_000i32);
+            assert!(run(ends).is_ok(), "{name}");
+            while fails - ends > 1 {
+                let middle = ends + (fails - ends) / 2;
+                if run(middle).is_ok() {
+                    ends = middle;
+                } else {
+                    fails = middle;
+                }
+            }
+            for depth in [1, 100, ends - 2, ends - 1, ends, ends + 1, ends + 2, ends + 1000, 10_000_000] {
+                lines.push(match run(depth) {
+                    Ok(left) => {
+                        assert!(depth <= ends, "{name} {depth}");
+                        format!("{name}\t{hex}\trun\t{depth}\t{}\tends\t{left}", 1u64 << 40)
+                    }
+                    Err(error) => {
+                        assert!(depth > ends && error.contains("stack overflow"), "{name} {depth}: {error}");
+                        format!("{name}\t{hex}\trun\t{depth}\t{}\tfails\t", 1u64 << 40)
+                    }
+                });
+            }
         }
         let text = lines.join("\n") + "\n";
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/engine-data/gas-vectors.txt");
@@ -551,7 +789,7 @@ mod tests {
         // Some call ends with less than it uses, and some fails within
         // 24 of it: the vectors do pin the edge
         let ends_short = lines.iter().filter(|line| line.contains("\tends\t0")).count();
-        assert!(ends_short > modules.len(), "{ends_short}");
+        assert!(ends_short > ending, "{ends_short}");
     }
 
     /// What metering costs, and what a unit of gas is worth in time. Not

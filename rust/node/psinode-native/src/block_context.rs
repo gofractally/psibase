@@ -895,7 +895,18 @@ impl BlockContext {
         // root.
         let index_count = self.index_event_count.get();
         let joined = match self.index.borrow_mut().take() {
-            Some(index) => Some(index.join(index_count)?),
+            Some(index) => {
+                // A block removes erased rows of the tables of failed
+                // events (consensus), so a thread whose table has one in
+                // the state of the block before works in this block even
+                // without an event. Read here, from that state.
+                let now = self.current.borrow().header.time;
+                let mut removes = [false; crate::index_threads::NUM_INDEX_THREADS];
+                for (thread, removes) in removes.iter_mut().enumerate().skip(1) {
+                    *removes = crate::index_threads::has_erased(&self.db, thread, now)?;
+                }
+                Some(index.join(index_count, removes)?)
+            }
             None => None,
         };
         if let Some(joined) = &joined {

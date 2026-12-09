@@ -13,6 +13,7 @@ mod depgraph;
 mod flags;
 mod graph_ql;
 mod history_event;
+mod index_event;
 mod http;
 mod ip_text;
 mod kv_merkle;
@@ -70,6 +71,7 @@ pub use depgraph::*;
 pub use flags::*;
 pub use graph_ql::*;
 pub use history_event::*;
+pub use index_event::*;
 pub use http::*;
 pub use kv_merkle::*;
 #[cfg(not(target_family = "wasm"))]
