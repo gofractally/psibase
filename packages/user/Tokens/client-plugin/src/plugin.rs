@@ -677,7 +677,20 @@ async fn decided(mut row: Asked, allow: bool) -> Result<api::Back> {
     batch.commit().await?;
     state::decisions_changed();
     let _ = host::dismiss(row.id.clone()).await;
-    Ok(api::Back { back: row.payment.map(|payment| payment.back).or(row.back).unwrap_or_default() })
+    // WHERE THE PERSON GOES BACK TO is said to the host, from this record:
+    // the app whose view started the request (as the broker stamped it)
+    // and the path that app gave. On a page of its own the host sends the
+    // page there; in the dock and in a terminal nobody navigates. The view
+    // is then given no address: it does nothing after a decision. (A host
+    // that does not take it: the view is given the path, as before.)
+    let back = row.payment.map(|payment| payment.back).or(row.back).unwrap_or_default();
+    if !back.is_empty() {
+        let asker = if row.origin.is_empty() { row.app.clone() } else { row.origin.clone() };
+        if host::dismiss_to(row.id.clone(), asker, back.clone()).await.is_ok() {
+            return Ok(api::Back::default());
+        }
+    }
+    Ok(api::Back { back })
 }
 
 /// Where to return is a path on the asker's own origin, whatever origin

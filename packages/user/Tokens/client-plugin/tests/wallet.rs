@@ -770,7 +770,7 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&true));
                 }
                 // (`vouch` / `unvouch`: every host answers them; tests/vouch.rs is about them.)
-                "present" | "dismiss" | "vouch" | "unvouch" => {
+                "present" | "dismiss" | "dismiss_to" | "vouch" | "unvouch" => {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }
@@ -989,10 +989,13 @@ fn an_app_asks_for_the_users_acceptance_of_a_token_and_the_user_decides_once() {
     let (again, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
     assert!(again.unwrap_err().contains(&id));
     nothing_added(&out);
-    // Only the wallet's own view decides; it is told where the app wants the user back.
+    // Only the wallet's own view decides; THE HOST is told where the app wants the user back, and the view is given no address.
     assert!(asks(&mut store, "shop", "decide", psio::to_pssz(&(id.clone(), true))).0.is_err());
-    let back: api::Back = psio::from_pssz(&asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true))).0.unwrap()).unwrap();
-    assert_eq!(back.back, "/?back=take");
+    let (reply, out) = asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true)));
+    let back: api::Back = psio::from_pssz(&reply.unwrap()).unwrap();
+    assert_eq!(back.back, "");
+    let told: Vec<(String, String, String)> = out.iter().filter(|e| e.method == "dismiss_to").map(|e| psio::from_pssz(&e.body).unwrap()).collect();
+    assert_eq!(told, vec![(id.clone(), "shop".to_string(), "/?back=take".to_string())]);
     // ANOTHER APP is not covered by it.
     let (other, out) = asks_to_accept(&mut store, "bazaar", NOT_HELD);
     assert!(other.unwrap_err().starts_with("needs-user: tokens "));

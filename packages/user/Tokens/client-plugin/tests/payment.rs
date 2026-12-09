@@ -122,7 +122,7 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, ERROR, psio::to_pssz(&nobody_to_ask()));
                     rest.push(e);
                 }
-                "present" | "dismiss" | "vouch" | "unvouch" | "tx_add" | "tx_add_allowed" => {
+                "present" | "dismiss" | "dismiss_to" | "vouch" | "unvouch" | "tx_add" | "tx_add_allowed" => {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }
@@ -629,7 +629,16 @@ fn where_to_return_is_a_path_on_the_askers_own_origin_and_is_given_only_after_th
     let asked = Buy { back: "/funds?draft=7", ..buy("1.5", "bob") };
     let id = recorded(&mut store, "shop", &asked);
     assert_eq!(request(&mut store, &id).unwrap().back, None);
-    assert_eq!(decide(&mut store, &id, true).unwrap(), api::Back { back: "/funds?draft=7".to_string() });
+    // THE HOST IS TOLD where the person goes back to, from the record:
+    // the app that asked, as it was stamped, and the path it gave. The
+    // view is given no address and does nothing after the decision.
+    let (reply, out) = asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true)));
+    assert_eq!(psio::from_pssz::<api::Back>(&reply.unwrap()).unwrap(), api::Back::default());
+    let told: Vec<(String, String, String)> =
+        out.iter().filter(|e| e.method == "dismiss_to").map(|e| psio::from_pssz(&e.body).unwrap()).collect();
+    assert_eq!(told, vec![(id.clone(), "shop".to_string(), "/funds?draft=7".to_string())]);
+    let order: Vec<&str> = out.iter().map(|e| e.method.as_str()).filter(|m| m.starts_with("dismiss")).collect();
+    assert_eq!(order, ["dismiss", "dismiss_to"], "the decision is said first, then where to go");
     assert_eq!(request(&mut store, &id).unwrap().back.as_deref(), Some("/funds?draft=7"));
     // The retry may come from another page of the asker's: where to
     // return is not part of what is paid.
