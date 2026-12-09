@@ -32,6 +32,10 @@ impl Session for AuthNone {
     fn add_account(_: String, _: Pem) -> Result<(), CommonTypes::Error> {
         Err(denied())
     }
+
+    fn login(_: String) -> Result<(), CommonTypes::Error> {
+        Err(denied())
+    }
 }
 
 bindings::export!(AuthNone with_types_in bindings);

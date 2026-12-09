@@ -14,7 +14,7 @@ use bindings::exports::host::login::auth_svc::Guest as AuthSvc;
 use bindings::host::accounts::admin as HostAccounts;
 use bindings::host::client::api as Client;
 use bindings::host::prompt::api as Prompt;
-use bindings::host::types::types::Error;
+use bindings::host::types::types::{Claim, Error};
 
 struct HostLogin;
 
@@ -59,14 +59,14 @@ impl AuthSvc for HostLogin {
         HostAccounts::connect(&account, HOST_APP);
         Ok(())
     }
+
+    fn login(account: String, claim: Option<Claim>) -> Result<(), Error> {
+        check_auth_service(&account, "login@host:login/auth-svc")?;
+        session::login(&account, &Client::get_active_app(), claim.as_ref())
+    }
 }
 
 impl Admin for HostLogin {
-    fn login_to_app(user: String, app: String) -> Result<(), Error> {
-        check_caller(&[HOST_APP], "login-to-app@host:login/admin");
-        session::login(&user, &app)
-    }
-
     fn logout(app: String) {
         check_caller(&[HOST_APP], "logout@host:login/admin");
         session::logout(&app);

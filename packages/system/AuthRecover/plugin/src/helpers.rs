@@ -46,6 +46,10 @@ pub fn to_claim(pubkey: Vec<u8>) -> Claim {
     }
 }
 
+pub fn pubkey_claim(account_name: &str) -> Result<Claim, CommonTypes::Error> {
+    Ok(to_claim(HostCrypto::to_der(&get_pubkey(account_name)?)?))
+}
+
 pub fn from_transact() -> bool {
     client::get_sender() == psibase::services::transact::SERVICE.to_string()
 }

@@ -1,10 +1,13 @@
 package transact:query-auth;
 
 interface api {
-    use host:types/types.{error};
+    use host:types/types.{error, claim};
 
     /// Gets a bearer token for user to make authenticated queries
-    get-query-token: func(app: string, user: string) -> result<string, error>;
+    ///
+    /// The login is signed for `claim`; `none` for auth services that do not
+    /// sign logins.
+    get-query-token: func(app: string, user: string, claim: option<claim>) -> result<string, error>;
 }
 
 world imports {

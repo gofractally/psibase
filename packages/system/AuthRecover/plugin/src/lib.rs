@@ -45,9 +45,7 @@ impl HookUserAuth for AuthRecoverPlugin {
             return Err(ErrorType::Unauthorized("on_user_auth_claim").into());
         }
 
-        Ok(Some(to_claim(HostCrypto::to_der(&get_pubkey(
-            &account_name,
-        )?)?)))
+        Ok(Some(pubkey_claim(&account_name)?))
     }
 
     fn on_user_auth_proof(
@@ -78,6 +76,16 @@ impl Session for AuthRecoverPlugin {
         }
         HostCrypto::import_key(&private_key)?;
         HostLogin::add_account(&account_name)
+    }
+
+    fn login(account_name: String) -> Result<(), HostTypes::Error> {
+        if client::get_sender() != "host" {
+            return Err(ErrorType::Unauthorized("session::login").into());
+        }
+
+        // Only for minting the query token; transactions still take the user
+        // claim from hook-user-auth.
+        HostLogin::login(&account_name, Some(&pubkey_claim(&account_name)?))
     }
 }
 

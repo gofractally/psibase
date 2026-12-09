@@ -1,7 +1,7 @@
+mod auth_service;
 #[allow(warnings)]
 mod bindings;
 mod errors;
-mod import;
 mod interfaces;
 mod plugin;
 

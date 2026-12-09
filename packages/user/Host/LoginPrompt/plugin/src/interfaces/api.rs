@@ -1,3 +1,4 @@
+use crate::auth_service;
 use crate::bindings::accounts::plugin::api as AccountsPlugin;
 use crate::bindings::auth_sig::plugin as AuthSig;
 use crate::bindings::exports::host::login_prompt::api::{Credential, Guest as Api};
@@ -13,7 +14,6 @@ use crate::bindings::tokens::plugin::{
 };
 use crate::bindings::transact::plugin::api as Transact;
 use crate::errors::ErrorType;
-use crate::import;
 use crate::plugin::LoginPrompt;
 use crate::HOST_APP;
 use psibase::services::accounts as AccountsService;
@@ -35,7 +35,7 @@ impl Api for LoginPrompt {
 
     fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, Error)>> {
         assert_eq!(Client::get_sender(), Client::get_receiver());
-        import::import_existing(credentials)
+        auth_service::import_existing(credentials)
     }
 
     fn create_account(account_name: String) -> Result<String, Error> {
@@ -80,14 +80,18 @@ impl Api for LoginPrompt {
         Ok(keypair.private_key)
     }
 
-    fn connect_account(account: String) -> Result<(), Error> {
+    fn login(account: String) -> Result<(), Error> {
         assert_eq!(Client::get_sender(), Client::get_receiver());
 
         // The account must already have been imported
         assert!(HostLoginAdmin::get_connected_accounts(HOST_APP).contains(&account));
 
         let app = Client::get_active_app();
-        HostLoginAdmin::login_to_app(&account, &app)?;
+        HostLoginAdmin::connect(&account, &app);
+        if let Err(e) = auth_service::login(&account) {
+            HostLoginAdmin::disconnect(&account, &app);
+            return Err(e);
+        }
 
         if Invites::get_active_invite().is_some() {
             Invites::accept();

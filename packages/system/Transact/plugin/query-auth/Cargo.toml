@@ -25,4 +25,4 @@ world = "impl"
 "host:client" = { path = "../../../../user/Host/plugin/client/wit/world.wit" }
 "host:http" = { path = "../../../../user/Host/plugin/http/wit/world.wit" }
 "host:types" = { path = "../../../../user/Host/plugin/types/wit/world.wit" }
-"accounts:query" = { path = "../../../Accounts/plugin/query/wit/world.wit" }
+"host:crypto" = { path = "../../../../user/Host/plugin/crypto/wit/world.wit" }

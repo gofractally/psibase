@@ -25,6 +25,9 @@ interface session {
 
     /// Not yet implemented.
     add-account: func(account-name: string, private-key: pem) -> result<_, error>;
+
+    /// Not yet implemented.
+    login: func(account-name: string) -> result<_, error>;
 }
 
 world imports {

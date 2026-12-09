@@ -28,6 +28,13 @@ impl Session for AuthAny {
         }
         HostLogin::add_account(&account_name)
     }
+
+    fn login(account_name: String) -> Result<(), CommonTypes::Error> {
+        if Client::get_sender() != "host" {
+            return Err(Unauthorized("session::login").into());
+        }
+        HostLogin::login(&account_name, None)
+    }
 }
 
 bindings::export!(AuthAny with_types_in bindings);

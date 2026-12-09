@@ -60,6 +60,10 @@ impl Session for AuthDelegate {
     fn add_account(_account_name: String, _private_key: Pem) -> Result<(), Error> {
         Err(NotYetImplemented("session::add_account"))?
     }
+
+    fn login(_account_name: String) -> Result<(), Error> {
+        Err(NotYetImplemented("session::login"))?
+    }
 }
 
 impl Api for AuthDelegate {
