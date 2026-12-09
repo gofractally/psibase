@@ -39,6 +39,7 @@ pub trait Store {
 const EVENT: u8 = 0; // (block, event) -> expires, emitter, key, value
 const BY_KEY: u8 = 1; // (emitter, key length, key, block, event) -> nothing
 const QUEUE: u8 = 2; // (expires, block, event) -> emitter, key
+// 3 and up: the handler's own rows (`crate::handler`).
 
 fn event_key(block: u32, event: u32) -> Vec<u8> {
     let mut k = vec![EVENT];
@@ -68,6 +69,9 @@ fn queue_key(expires: i64, block: u32, event: u32) -> Vec<u8> {
 
 fn numbers(tail: &[u8]) -> (u32, u32) {
     let n = tail.len();
+    if n < 8 {
+        return (0, 0);
+    }
     (u32::from_be_bytes(tail[n - 8..n - 4].try_into().unwrap()), u32::from_be_bytes(tail[n - 4..].try_into().unwrap()))
 }
 
@@ -98,30 +102,47 @@ pub enum Found {
     Nothing,
 }
 
-/// INSERTS AN EVENT: first drops up to two whose expiry is at or before
-/// `now`, the earliest first; then keeps the event at (block, event) with
-/// its expiry, under (emitter, key, block, event) and in the queue of
-/// expiries. `now` is the time of the event's block, and `expires` that
-/// time plus the days its sender stated: both come from the block, so
-/// every index holds the same events at the same block. Returns what was
-/// dropped.
-pub fn insert<S: Store>(store: &mut S, now: i64, block: u32, event: u32, leaf: &Leaf, expires: i64) -> Vec<(u32, u32)> {
+/// One event dropped: where it was, and whose it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dropped {
+    pub block: u32,
+    pub event: u32,
+    pub emitter: AccountNumber,
+    pub key: Vec<u8>,
+}
+
+/// DROPS up to two events whose expiry is at or before `now`, the
+/// earliest first: the event, its row under (emitter, key) and its row
+/// in the queue. It cannot fail on any content of the store: a row of the
+/// queue that cannot be read is removed and counts as one of the two.
+pub fn drop_expired<S: Store>(store: &mut S, now: i64) -> Vec<Dropped> {
     let mut dropped = Vec::new();
     for _ in 0..DROPS_PER_INSERT {
         let Some((key, value)) = store.first_from(&[QUEUE], &[QUEUE]) else { break };
+        if key.len() != 17 {
+            store.remove(&key);
+            continue;
+        }
         let at = (u64::from_be_bytes(key[1..9].try_into().unwrap()) ^ (1 << 63)) as i64;
         if at > now {
             break;
         }
-        let (b, e) = numbers(&key);
-        let queued: Queued = psio::from_pssz(&value).unwrap();
-        let mut by_key = by_key_prefix(queued.emitter, &queued.key);
-        by_key.extend_from_slice(&key[9..]);
-        store.remove(&by_key);
-        store.remove(&event_key(b, e));
+        let (block, event) = numbers(&key);
+        store.remove(&event_key(block, event));
         store.remove(&key);
-        dropped.push((b, e));
+        if let Ok(queued) = psio::from_pssz::<Queued>(&value) {
+            let mut by_key = by_key_prefix(queued.emitter, &queued.key);
+            by_key.extend_from_slice(&key[9..]);
+            store.remove(&by_key);
+            dropped.push(Dropped { block, event, emitter: queued.emitter, key: queued.key });
+        }
     }
+    dropped
+}
+
+/// KEEPS AN EVENT at (block, event) with its expiry, under (emitter, key,
+/// block, event) and in the queue of expiries.
+pub fn keep<S: Store>(store: &mut S, block: u32, event: u32, leaf: &Leaf, expires: i64) {
     let kept = Kept { expires, emitter: leaf.emitter, key: leaf.key.clone(), value: leaf.value.clone() };
     store.put(&event_key(block, event), &psio::to_pssz(&kept));
     let mut by_key = by_key_prefix(leaf.emitter, &leaf.key);
@@ -129,12 +150,23 @@ pub fn insert<S: Store>(store: &mut S, now: i64, block: u32, event: u32, leaf: &
     by_key.extend_from_slice(&event.to_be_bytes());
     store.put(&by_key, &[]);
     store.put(&queue_key(expires, block, event), &psio::to_pssz(&Queued { emitter: leaf.emitter, key: leaf.key.clone() }));
+}
+
+/// INSERTS AN EVENT: first drops up to two whose expiry is at or before
+/// `now`, the earliest first ([`drop_expired`]); then keeps the event
+/// ([`keep`]). `now` is the time of the event's block and `expires` that
+/// time plus the life of a proof: both come from the block, so every
+/// index holds the same events at the same block. Returns where the
+/// dropped events were.
+pub fn insert<S: Store>(store: &mut S, now: i64, block: u32, event: u32, leaf: &Leaf, expires: i64) -> Vec<(u32, u32)> {
+    let dropped = drop_expired(store, now).into_iter().map(|gone| (gone.block, gone.event)).collect();
+    keep(store, block, event, leaf, expires);
     dropped
 }
 
 /// The event at (block, event), as of `now`.
 pub fn lookup<S: Store>(store: &S, now: i64, block: u32, event: u32) -> Found {
-    match store.get(&event_key(block, event)).map(|bytes| psio::from_pssz::<Kept>(&bytes).unwrap()) {
+    match store.get(&event_key(block, event)).and_then(|bytes| psio::from_pssz::<Kept>(&bytes).ok()) {
         None => Found::Nothing,
         Some(kept) if kept.expires <= now => Found::Expired,
         Some(kept) => Found::Kept(Leaf { emitter: kept.emitter, key: kept.key, value: kept.value }),
