@@ -135,15 +135,38 @@ const ask = async (root, service, query) => {
     return answer.data;
 };
 
-/** THE CARRIER PROGRAM: everything `from` sent that `to` has not received, once. */
-const carry = (from, to) => {
-    const args = [`https://${ROOT[from]}/`, `https://${ROOT[to]}/`, "--as", CARRY_AS[to], "--once"];
+/**
+ * THE CARRIER PROGRAM, as live/demo.sh's `carried` uses it: a transfer is
+ * provable only from the checkpoint after its block, so one pass right
+ * after the send often finds nothing to carry yet. The carrier is run
+ * `--from-seq <the transfer's number> --once` AGAIN until relay on the
+ * receiving chain says that number is processed (on the channel its
+ * producers endorse for the sending chain), up to WAIT. Its last lines,
+ * on success; on failure they are in what is thrown. (An older message
+ * that the receiving chain refuses every time is not this one's failure.)
+ */
+const carry = async (from, to, link) => {
+    const seq = new URLSearchParams(link.split("?")[1] ?? "").get("n");
+    if (seq === null || !/^[0-9]+$/.test(seq)) throw new Error(`no transfer's number to carry: the link is ${link || "not known"}`);
+    const ids = { A: idA, B: idB };
+    const channel = (await ask(ROOT[to], "relay", `endorsed(chain: "${ids[from]}")`)).endorsed;
+    if (!channel) throw new Error(`chain ${to}'s producers endorse no channel for chain ${from}`);
+    const received = async () => (await ask(ROOT[to], "relay", `processed(channel: "${channel}", seq: "${seq}") { processed voided }`).catch(() => null))?.processed?.processed === true;
+    const args = [`https://${ROOT[from]}/`, `https://${ROOT[to]}/`, "--as", CARRY_AS[to], "--from-seq", seq, "--once"];
     if (process.env.CARRY_SIGN) args.push("--sign", process.env.CARRY_SIGN);
     const env = { ...process.env, ...(process.env.CA ? { RELAY_CARRIER_CA: process.env.CA } : {}) };
-    try {
-        return execFileSync(CARRY, args, { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: 120000 }).trim().split("\n").slice(-3).join(" | ");
-    } catch (e) {
-        return `the carrier: ${String(e.stderr || e.message).trim().split("\n").slice(-2).join(" | ")}`;
+    let last = "the carrier was not run";
+    let passes = 0;
+    for (const end = Date.now() + WAIT; ; ) {
+        if (await received()) return `transfer ${seq} received on chain ${to} after ${passes} pass(es) of the carrier: ${last}`;
+        if (Date.now() > end) throw new Error(`relay on chain ${to} does not show transfer ${seq} as received after ${passes} pass(es) of the carrier in ${WAIT / 1000} s; its last lines: ${last}`);
+        try {
+            last = execFileSync(CARRY, args, { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: 120000 }).trim().split("\n").slice(-3).join(" | ");
+        } catch (e) {
+            last = `the carrier failed: ${String(e.stderr || e.stdout || e.message).trim().split("\n").slice(-3).join(" | ")}`;
+        }
+        passes++;
+        if (!(await received())) await new Promise((done) => setTimeout(done, 2000));
     }
 };
 
@@ -494,6 +517,7 @@ const b = await person("B");
 let idA = "";
 let idB = "";
 let linkAB = "";
+let linkBA = "";
 /** The page's own send went through (the host signed a transaction of two apps). Until it does, the transfer B receives is made without a browser. */
 let sentFromPage = false;
 /** B has what arrived in the balance (the page's Take went through). */
@@ -760,7 +784,7 @@ await step("3b", "B's page with a transfer waiting: each section on a desk and a
 });
 
 await step("4", "carried to chain B by the carrier program, it shows on B's page under “Received, not yet in your balance”; one press takes it into the balance", b, async (page) => {
-    const carried = carry("A", "B");
+    const carried = await carry("A", "B", linkAB);
     const rows = await arrives(b);
     const shot = await snap(b, "arrived");
     wrappedName = rows[0].replace(/^[\d.,]+ /, "");
@@ -774,7 +798,7 @@ await step("4", "carried to chain B by the carrier program, it shows on B's page
         // THE STATED LIMIT: nothing asks the wallet for this yet, and the browser host signs no transaction of two apps.
         if (note.text !== "This browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.") throw new Error(`taking it into the balance was refused: ${note.text}`);
         if (!(await part(page, "deposit").count())) throw new Error("refused, and it is no longer listed as received");
-        return `arrived: ${rows.join(", ")}; STATED LIMIT on taking it: “${note.text}”; it stays listed; carrier: ${carried.slice(0, 120)}; ${shot}; ${await snap(b, "take-limit")}`;
+        return `arrived: ${rows.join(", ")}; STATED LIMIT on taking it: “${note.text}”; it stays listed; carrier: ${carried.slice(0, 300)}; ${shot}; ${await snap(b, "take-limit")}`;
     }
     taken = true;
     const wallet = note.text;
@@ -782,7 +806,7 @@ await step("4", "carried to chain B by the carrier program, it shows on B's page
     // What arrived is a token of another chain: listed as one, with its home shown without an id.
     const wrapped = part(page, "wrapped-row").first();
     await wrapped.waitFor({ timeout: T });
-    return `arrived: ${rows.join(", ")}; ${wallet}; carrier: ${carried.slice(0, 120)}; ${shot}`;
+    return `arrived: ${rows.join(", ")}; ${wallet}; carrier: ${carried.slice(0, 300)}; ${shot}`;
 });
 
 // THE WAY BACK needs what arrived to be in B's balance and a send from B's
@@ -808,13 +832,14 @@ await step("5", `B sends ${BACK} of it back from the page (“Send back” fills
     await until(b, "back from the wallet the send was not asked again", async () => ((note = await said(back, 2000).catch(() => null)), !!note && note.text !== "Back from your wallet: sending now."), 240000);
     if (note.bad) throw new Error(`the send was refused: ${note.text}`);
     const link = await linkAfterSend(b);
+    linkBA = link;
     if (!/is on its way home\./.test(note.text)) throw new Error(`after the send the page says: ${note.text}`);
     if (!link.includes(`from=${idB}`)) throw new Error("the link does not name chain B as where it is from");
     return `${note.text.slice(0, 90)}… ; ${await snap(b, "sent-back")}`;
 });
 
 await step("6", "carried to chain A, it shows on A's page under “Received, not yet in your balance”; A takes it into the balance", a, async (page) => {
-    const carried = carry("B", "A");
+    const carried = await carry("B", "A", linkBA);
     const rows = await arrives(a);
     const shot = await snap(a, "came-home");
     await part(page, "take").first().click();
@@ -824,7 +849,7 @@ await step("6", "carried to chain A, it shows on A's page under “Received, not
     await part(page, "deposit").first().waitFor({ state: "detached", timeout: 60000 });
     // What is still locked on A for chain B is shown: the rest of what was sent.
     await part(page, "locked-row").first().waitFor({ timeout: T });
-    return `arrived: ${rows.join(", ")}; ${note.text}; locked here: ${await flat(part(page, "locked-row").first())}; carrier: ${carried.slice(0, 120)}; ${shot}`;
+    return `arrived: ${rows.join(", ")}; ${note.text}; locked here: ${await flat(part(page, "locked-row").first())}; carrier: ${carried.slice(0, 300)}; ${shot}`;
 });
 } else console.log("NOT RUN 5, 6 (B sends part of it back; A takes it): they need the page's Send and Take to be signed, which this browser's host does not do yet (steps 2 and 4 say so)");
 
