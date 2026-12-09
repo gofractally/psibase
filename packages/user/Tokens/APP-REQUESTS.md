@@ -18,51 +18,35 @@ The asking app is `A` (the bridge, the exchange, the symbol market).
 | To read balances and acceptances | `request_read`, then the reads | Yes: a record by id, `needs-user`, `approve.html`, a grant kept per (user, app), taken back in Settings |
 | A payment from the user's balance to any address, in the app's transaction | `request_payment(tx, token, amount, from, to, memo, standing, back)` | Yes: a one-time approval of exactly that request, or a standing permission for (app, token, destination); else a record and `needs-user` |
 | A payment to the app's own balance under a standing permission | `request_permission`, `pay` | Yes |
-| A deposit into what the app holds for the user | `deposit_into(tx, token, kind, amount, memo)` | **No.** It checks the caller, the user, the amount, the kind and the token, adds the action, and leaves the question to the host |
-| A withdrawal out of what the app holds for the user | `withdraw_from(tx, token, kind, amount, memo)` | **No**, the same |
-| Accepting a token | `accept_into(tx, token)` | **No**, the same |
+| A deposit into what the app holds for the user, or a withdrawal out of it | `request_payment` with that holding as `to` or as `from` | Yes: the same request, record and approval as any payment |
+| Accepting a token | `accept_into(tx, token, back)` | Yes: a request of kind `accept`, decided once on the wallet's page |
 
-The last three were written when the plan was that the HOST asks about
-a transaction that crosses apps. The owner's rule is that only the
-wallet asks about the wallet's actions. Under the rule the host's
-builder is now considering (an action added to a shared transaction by
-its service's own plugin was decided by that plugin, so the host signs
-it), these three would be signed with nobody asked. They cannot stay
-as they are.
-
-Their callers on this tree:
-
-- `deposit_into`: the exchange's plugin (`deposit`), the symbol market's
-  plugin (paying for a symbol). The bridge's plugin no longer calls it
-  (it asks with `request_payment`).
-- `withdraw_from`: the exchange's plugin (`withdraw`), the bridge's
-  plugin (take into balance; take back; the end of a receive).
-- `accept_into`: the bridge's plugin (before each of those).
-- No page calls any of them. The exchange's page reaches the wallet by
-  a link to `/deposit` and `/withdraw` instead, which the skill now
-  names as a mistake.
+(Until 9 December 2026 two more calls added a deposit and a withdrawal to
+an app's transaction with nobody asked. Both are removed: no plugin in
+the tree called them any more. What follows is the proposal that led
+there, kept as the record of why.)
 
 ## Proposal
 
-### 1. `deposit_into` goes
+### 1. The unasked deposit goes (done)
 
 A deposit into what an app holds for the user IS a payment from the
 user's balance to an address, which `request_payment` already asks
 about, records, and decides. Two calls for one thing is how the wrong
 one got used.
 
-- Remove `deposit_into` from the wallet's interface.
+- Remove the unasked deposit from the wallet's interface.
 - The exchange's and the symbol market's plugins call
   `request_payment` with `to = {<the app>, <user>, <kind>}` and pass
   `needs-user` up to their views. (Their builders' change, or mine on
   word; each is a few lines and its tests.)
-- `request_payment` keeps one rule `deposit_into` had and it lacks:
+- `request_payment` keeps one rule the unasked deposit had and it lacks:
   where `to.trustee` is the asking app, `to.kind` is 16 or more (an
   app's escrow has a type of its own).
 
 ### 2. A movement toward the user: THE WALLET ASKS (decided)
 
-`withdraw_from` moves tokens out of what the asking app holds for this
+The unasked withdrawal moved tokens out of what the asking app holds for this
 user into the user's own balance. The first draft of this note proposed
 that nobody be asked, since nothing leaves the user. THE OWNER DECIDED
 OTHERWISE: "yes question needed.. the app isn't just holding your
@@ -72,8 +56,8 @@ transfer without asking every time."
 So a movement out of what an app holds for the user goes through the
 request flow like any payment:
 
-- `withdraw_from` as a call that adds its action unasked GOES, as
-  `deposit_into` does. The asking app calls `request_payment` with
+- The withdrawal as a call that adds its action unasked GOES, as the
+  deposit does. The asking app calls `request_payment` with
   `from = {<the asking app>, <user>, kind >= 16}` and `to` the user's
   own balance.
 - The wallet's rule for that source: `from.trustee` must be the asking
@@ -174,7 +158,7 @@ action added with plain `add` behaves as today.
    destination that is not the user's balance: each refused).
 2. `accept_into` as a request of kind `accept` (section 3): the
    record, the page's screen, tests.
-3. `deposit_into` and `withdraw_from` removed; `request_payment` gains
+3. The unasked deposit and withdrawal removed (done); `request_payment` gains
    the kind rule; the exchange's, the symbol market's and the bridge's
    plugins moved over with their tests.
 4. The end date, the user's own limits on the approval page, the

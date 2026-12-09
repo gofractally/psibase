@@ -149,3 +149,33 @@ What was chosen where the rule left room, one line each, with what was not chose
     the checks stay, and the token they use is now created with that right
     (`create_named` with `may_proxy` 2), since the right is given at creation or never.
     Not chosen: removing the checks.
+14. **Fuel on the page:** the page no longer asks the billing service's plugin what the
+    account's credit is; the fuel row shows what the token service holds (the escrow) and
+    says the credit is not in it. Not chosen: keeping that call, which gave the page a
+    supervisor of its own and stopped it working under the dock.
+15. **Symbols** are bought, put on a token and taken off in the Symbol app; the wallet's
+    Issue page shows a token's symbol and links there with the token. Not chosen: the
+    wallet's own two-step components.
+16. **The wallet's pages use only the host** (`index.html` says host-only): every read and
+    command goes through the wallet's client plugin, which gained `token_history`,
+    `address_history`, `address_at`, `holders` and `holder` for its own pages.
+17. **What an asking app's page shows when the wallet must ask:** "Wallet needs your OK:
+    @symbol wants to move 5.0000 PSI." The app is named as its account (`@symbol`): the
+    plugin knows no display name.
+18. **A sender's memo is shown as written.** "from <network>" on an arrival is the
+    bridge's memo to write; the wallet does not rewrite it.
+19. **`issued_by_user`** (the tokens a person created, for another app's picker) is told
+    under the existing read grant, whose sentence is unchanged. Not chosen: a grant of its
+    own.
+20. **After a decision on the approval page** the plugin tells the host where the person
+    goes back to (`dismiss_to`) and the page does nothing. Where a host does not take
+    that call the page still goes back by itself, as before.
+21. **In a frame, focus does not start Approve's wait again** (the press that gives a
+    frame focus was being dropped); the wait after the request comes on screen and after
+    the document becomes visible still holds.
+22. **The two calls that added a deposit or a withdrawal to an app's transaction with
+    nobody asked are removed** (9 December): no plugin called them any more.
+23. **The browser test** no longer checks what goes over the events socket (the host's
+    frame holds it now; the plugin's own tests hold its subscription), and it SKIPS, and
+    says so, the five steps that act as the symbol service from the command line on a
+    chain that refuses that.

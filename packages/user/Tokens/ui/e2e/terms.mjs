@@ -460,7 +460,7 @@ if (!fee || !books) {
     await step("T7", T7, async () => {
         await arrive(FEE_TERMS);
         await part("title").waitFor({ timeout: T });
-        must((await text("title")) === `Token #${fee}`, await text("title"));
+        must((await text("title")) === `${FEE}.#${fee}`, await text("title"));
         const held = await rights();
         for (const key of ["proxies", "take", "freeze", "cancel", "sees"]) must(held[key] === true, `the page says the issuer gave up "${key}"`);
         const said = await text("rights");
@@ -475,11 +475,11 @@ if (!fee || !books) {
         await standing("none");
         must((await text("note")).startsWith("Nothing was sent, and nothing needs to be"), await text("note"));
         must((await text("note")).includes("keeps no record of a refusal"), await text("note"));
-        must((await text("standing")) === `${A} has not accepted Token #${fee}.`, await text("standing"));
+        must((await text("standing")) === `${A} has not accepted ${FEE}.#${fee}.`, await text("standing"));
         must((await shown("accept")) && (await shown("reject")), "an account that has not accepted is not offered both");
         // ACCEPT.
         asked = asked.concat(await press(FEE_TERMS, "accept", () => standing("accepted", 45000)));
-        must((await text("note")) === `You accepted Token #${fee}.`, await text("note"));
+        must((await text("note")) === `You accepted ${FEE}.#${fee}.`, await text("note"));
         must(!(await part("accept").isVisible()) && (await shown("reject")), "after accepting, the other choice is not the only one offered");
         // The wallet has it: the token's own screen shows a balance of nothing, and no step to accept.
         await page.goto(`${site("tokens")}/token/${fee}`);

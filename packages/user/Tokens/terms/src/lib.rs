@@ -259,14 +259,15 @@ pub fn amount(units: u64, precision: u8) -> String {
     }
 }
 
-/// What a token is called on the page: its symbol in capitals, else its
-/// number.
-pub fn display_name(token: &TokenRow) -> String {
-    if token.symbol.value != 0 {
-        token.symbol.to_string().to_ascii_uppercase()
-    } else {
-        format!("Token #{}", token.id)
-    }
+/// What a token is called on the page, by the one rule
+/// (`tokens_core::name::label`): the symbol this network registered for
+/// it, in capitals, or else its issuer's name of it ("bridge.open.PSI",
+/// "alice.GOLD"; "alice.#7" while its issuer has not named it). `named`:
+/// the group and the name its issuer gave it (`tokens.getName`).
+pub fn display_name(token: &TokenRow, named: Option<&(String, String)>) -> String {
+    let symbol = if token.symbol.value != 0 { token.symbol.to_string() } else { String::new() };
+    let name = named.and_then(|(group, name)| tokens_core::name::TokenName::parse(group, name));
+    tokens_core::name::label(&symbol, &token.issuer.to_string(), name.as_ref(), token.id)
 }
 
 /// The supply, as label and value, in the order the page lists it.
@@ -334,8 +335,8 @@ fn document(title: &str, body_attributes: &str, main: &str, script: bool) -> Str
 
 /// The terms page of `token`, which is `issuer`'s. `text`: the issuer's
 /// own, if its site has one. `root`: the network's host, with its port.
-pub fn terms_page(token: &TokenRow, text: Option<&str>, root: &str) -> String {
-    let name = display_name(token);
+pub fn terms_page(token: &TokenRow, named: Option<&(String, String)>, text: Option<&str>, root: &str) -> String {
+    let name = display_name(token, named);
     let issuer = token.issuer.to_string();
     let mut main = String::new();
     main.push_str("<p class=\"eyebrow\">Token terms</p>");
@@ -414,13 +415,13 @@ pub fn terms_page(token: &TokenRow, text: Option<&str>, root: &str) -> String {
 
 /// The answer to a terms address that names a token of another issuer:
 /// which issuer, and the token's terms address there.
-pub fn other_issuer_page(token: &TokenRow, asked: AccountNumber, name: &str, root: &str) -> String {
+pub fn other_issuer_page(token: &TokenRow, named: Option<&(String, String)>, asked: AccountNumber, name: &str, root: &str) -> String {
     let address = terms_address(root, token.issuer, name);
     let main = format!(
         "<p class=\"eyebrow\">Token terms</p><h1 data-testid=\"terms-title\">Not this issuer's token</h1>\
          <p data-testid=\"terms-not-ours\">{} (token #{}) is issued by <b>{}</b>, not by <b>{}</b>. \
          A token's terms are its issuer's: <a data-testid=\"terms-right-issuer\" href=\"{}\">{}</a></p>",
-        escape(&display_name(token)),
+        escape(&display_name(token, named)),
         token.id,
         escape(&token.issuer.to_string()),
         escape(&asked.to_string()),
@@ -451,6 +452,10 @@ pub trait Chain {
     fn root_host(&self, host: &str) -> String;
     /// A token's record.
     fn token(&self, id: u32) -> Option<TokenRow>;
+    /// The group and the name the token's issuer gave it, if it has.
+    fn token_name(&self, _id: u32) -> Option<(String, String)> {
+        None
+    }
     /// The token a symbol is on.
     fn token_of(&self, symbol: AccountNumber) -> Option<u32>;
     /// A text file of `site`, decoded; nothing where there is none.
@@ -466,6 +471,9 @@ impl Chain for OnChain {
     }
     fn token(&self, id: u32) -> Option<TokenRow> {
         psibase::services::tokens::Wrapper::call().getToken(id)
+    }
+    fn token_name(&self, id: u32) -> Option<(String, String)> {
+        psibase::services::tokens::Wrapper::call().getName(id).map(|n| (n.group, n.name))
     }
     fn token_of(&self, symbol: AccountNumber) -> Option<u32> {
         use psibase::services::{accounts, symbol as symbols};
@@ -575,16 +583,18 @@ pub fn answer(chain: &impl Chain, request: &HttpRequest) -> Option<HttpReply> {
             TokenName::Symbol(_) => "That symbol is on no token.",
         });
     };
+    // (What its issuer named it: for what the page calls the token.)
+    let named = chain.token_name(token.id);
     if token.issuer != issuer {
         // By the name it was asked for with: a symbol stays a symbol.
         let asked = match name {
             TokenName::Number(id) => id.to_string(),
             TokenName::Symbol(symbol) => symbol.to_string(),
         };
-        return Some(html(404, other_issuer_page(&token, issuer, &asked, &root), &root));
+        return Some(html(404, other_issuer_page(&token, named.as_ref(), issuer, &asked, &root), &root));
     }
     let text = chain.site_text(issuer, &text_path(token.id)).or_else(|| chain.site_text(issuer, TEXT_PATH));
-    Some(html(200, terms_page(&token, text.as_deref(), &root), &root))
+    Some(html(200, terms_page(&token, named.as_ref(), text.as_deref(), &root), &root))
 }
 
 /// What an issuer's `serveSys` answers with: the terms pages of the
