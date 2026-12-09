@@ -10,7 +10,7 @@ import type { Fuel, TokenInfo } from "./schemas";
 import { z } from "zod";
 
 /** A token as the client plugin writes one (its members in snake case). */
-const zPluginToken = z
+export const zPluginToken = z
     .object({
         id: z.number().int(),
         precision: z.number().int(),

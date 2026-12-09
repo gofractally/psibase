@@ -1,10 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 
 import QueryKey from "@/lib/query-keys";
-import { zAcceptance } from "@/lib/schemas";
+import { z } from "zod";
+
+import { zPluginToken } from "@/lib/groups";
+import { callWalletAs } from "@/lib/plugin";
+import { zHolderStanding } from "@/lib/schemas";
 import { noteTokens } from "@/lib/wallet";
 
-import { callPluginFunction, tokens } from "@shared/lib/plugins";
+/** Where the user stands with one token, as the plugin answers it. */
+const zAcceptance = z.object({
+    token: zPluginToken,
+    accepted: z.boolean(),
+    standing: zHolderStanding,
+    refused: z.boolean(),
+});
 
 /**
  * Where the signed-in user stands with a token, read from the chain: has
@@ -21,7 +31,7 @@ export const useAcceptance = (user: string, tokenId: number, enabled = true) =>
         retry: false,
         queryFn: async () => {
             const found = zAcceptance.parse(
-                await callPluginFunction(tokens.queries.acceptance, [tokenId]),
+                await callWalletAs(user, "acceptance_state", { token: tokenId }),
             );
             noteTokens([found.token]);
             return found;
