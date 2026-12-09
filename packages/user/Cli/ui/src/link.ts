@@ -41,6 +41,16 @@ export const rootHost = (host: string = window.location.host) => host.split(".")
 export const siblingUrl = (app: string, path = "/", here: { protocol: string; host: string } = window.location) => `${here.protocol}//${app}.${rootHost(here.host)}${path}`;
 
 /**
+ * IN THE DOCK, whether this page is to wait instead of starting: the dock runs every app as ITS account (the
+ * supervisor there is the dock's one), and this page's own host says the terminal is entered as somebody else, as
+ * nobody, or could not say. The dock says so over this page, with the one press that enters the terminal as that
+ * account, and the page is loaded again when that is done. Started all the same, this page would run as one
+ * account while every screen's plugin answered as another: it would load itself again and then say that the
+ * session is over, under the dock's note.
+ */
+export const waitsForDock = (hello: { account?: string | null } | null | undefined, who: string | null | undefined): boolean => !!hello && typeof hello.account === "string" && hello.account !== "" && who !== hello.account;
+
+/**
  * The supervisor's host-only frame, once it has said it is ready.
  *
  * IN THE DOCK (`viaDock`: the dock said it holds the one supervisor for every app; common-lib dock.ts decides

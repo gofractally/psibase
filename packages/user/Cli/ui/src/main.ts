@@ -15,7 +15,7 @@ import "@xterm/xterm/css/xterm.css";
 
 import { Files, type FromChooser } from "./files";
 import { cellAt, keyOf, keysOfText } from "./keys";
-import { type Channel, connect, rootHost } from "./link";
+import { type Channel, connect, rootHost, waitsForDock } from "./link";
 import { startModule, toHex } from "./module";
 import { type Cmd, type Input, startShell } from "./shell";
 
@@ -77,6 +77,12 @@ const start = async () => {
         connect(document, window, window.location, hello?.supervisor === true).catch((e) => e as Error),
         fetch("/cli-host.wasm").then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`cli-host.wasm: ${r.status}`)))),
     ]);
+    // IN THE DOCK and not entered as the dock's account: the dock says so over this page and has the press for it
+    // (link.ts `waitsForDock`). Nothing is started as nobody.
+    if (waitsForDock(hello, who)) {
+        term.write(`\x1b[2J\x1b[2;3HThe terminal is not open as ${hello?.account} yet.`);
+        return;
+    }
     // Nobody is signed in to this app, and the browser is signed in to the network: entered with no question (the page loads again).
     if (who === null) account.enterQuietly();
     if (link instanceof Error) {

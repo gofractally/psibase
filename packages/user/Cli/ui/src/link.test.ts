@@ -2,7 +2,7 @@
 // whom, and whose messages it takes.
 import { describe, expect, it } from "vitest";
 
-import { type State, connect, rootHost, siblingUrl } from "./link";
+import { type State, connect, rootHost, siblingUrl, waitsForDock } from "./link";
 
 const HERE = { protocol: "https:", host: "cli.net.example:8443" };
 const SUPERVISOR = "https://supervisor.net.example:8443";
@@ -143,5 +143,21 @@ describe("in the dock (gofractally/psibase#2444): the same requests, to the dock
         expect(states).toEqual([]);
         d.hear(message);
         expect(states.map((s) => s.user)).toEqual(["alice"]);
+    });
+});
+
+describe("in the dock, a terminal that is not entered as the dock's account", () => {
+    it("waits (the dock has the press for it) when its own host says nobody, somebody else, or nothing", () => {
+        expect(waitsForDock({ account: "alice" }, null)).toBe(true);
+        expect(waitsForDock({ account: "alice" }, "bob")).toBe(true);
+        expect(waitsForDock({ account: "alice" }, undefined)).toBe(true);
+    });
+    it("starts when its own host says the dock's account", () => {
+        expect(waitsForDock({ account: "alice" }, "alice")).toBe(false);
+    });
+    it("starts as ever on a page of its own, and in a dock that names no account", () => {
+        expect(waitsForDock(null, null)).toBe(false);
+        expect(waitsForDock(null, "alice")).toBe(false);
+        expect(waitsForDock({ account: null }, null)).toBe(false);
     });
 });
