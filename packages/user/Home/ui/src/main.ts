@@ -28,7 +28,7 @@
 import { account, withDockReturn } from "@psibase/common-lib/account";
 
 import { type Asked, type Carrier, type PageId, startCarrier } from "./carry";
-import { type Desk, MAX_ROUTE, STORE_KEY, address, deskOf, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
+import { type Desk, MAX_ROUTE, STORE_KEY, address, deskOf, whyNotShown, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { type Outside, outsideAddress } from "./outside";
@@ -105,6 +105,28 @@ const greeted = new Map<string, number>();
  * which no frame may show: the frame is then an empty box that says nothing, and this is how the dock knows.
  */
 const HELLO_WAIT_MS = 2500;
+
+/**
+ * The apps the person went through the "open as" round for, in this tab: if one still does not show after it, the
+ * round was not what it lacked (desk.ts `whyNotShown`). Forgotten when the app's page says hello.
+ */
+const ENTERED_KEY = "home.entered.v1";
+const enteredList = (): string[] => {
+    try {
+        const kept = JSON.parse(sessionStorage.getItem(ENTERED_KEY) ?? "[]") as unknown;
+        return Array.isArray(kept) ? kept.filter(isApp) : [];
+    } catch {
+        return [];
+    }
+};
+const enteredHere = (app: string) => enteredList().includes(app);
+const noteEntered = (app: string, entered: boolean) => {
+    try {
+        sessionStorage.setItem(ENTERED_KEY, JSON.stringify(entered ? [...new Set([...enteredList(), app])] : enteredList().filter((a) => a !== app)));
+    } catch {
+        // Not kept: the note's button is shown again.
+    }
+};
 
 /** A tab of its own for an ordinary web address; the new page gets no hold on this one. */
 const ownTab = (href: string) => {
@@ -286,6 +308,13 @@ const draw = () => {
             el("p", { class: "hint" }, `You confirm once for each app. You come straight back here.`),
             el("button", { class: "press", "data-do": "connect" }, `Open ${name} as ${who}`),
         );
+        // THE APP'S HOST REFUSED THE DOCK, because this browser does not say which page asks (desk.ts `whyNotShown`):
+        // said in words, with the one thing that works. No button that leads back to the same thing.
+        if (other === null && whyNotShown({ saidWhoAsked: $<HTMLIFrameElement>("opener").contentWindow?.saidWhoAsked, entered: enteredHere(active) }) === "no-referer")
+            note.replaceChildren(
+                el("p", {}, `Your browser is set not to tell sites where a request comes from, so ${name} cannot open here.`),
+                el("a", { class: "press", href: `${originOf(active, here)}${desk.routes[active] ?? "/"}`, target: "_blank", rel: "noopener" }, `Open ${name} in its own tab`),
+            );
     }
 };
 
@@ -377,6 +406,7 @@ document.addEventListener("click", (event) => {
             // AN APP IS ENTERED AS AN ACCOUNT AT THE SUPERVISOR'S SIGN-IN PAGE, at the top, where the network asks
             // the person once for each app. That page brings them back to the app's own address; the mark on it
             // has the app's page send them on to here (common-lib dock.ts `returnToDock`).
+            if (active && who) noteEntered(active, true);
             if (active && who)
                 location.assign(`${originOf("supervisor", here)}/sign-in.html?${new URLSearchParams({ asked: "1", step: "account", switch: who, app: active, path: withDockReturn(desk.routes[active] ?? "/") })}`);
             return;
@@ -406,6 +436,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     switch (m.type) {
         case "hello":
             greeted.set(app, Date.now());
+            noteEntered(app, false);
             // (Said before the wait ran out for a slow page: the page is there after all. Who it runs as, it says next.)
             if (others.get(app) === null) {
                 others.delete(app);

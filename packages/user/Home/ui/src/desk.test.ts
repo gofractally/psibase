@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
+import { address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -72,5 +72,20 @@ describe("the dock's widths", () => {
         expect(widthClass(700)).toBe("narrow");
         expect(widthClass(1024)).toBe("medium");
         expect(widthClass(1400)).toBe("wide");
+    });
+});
+
+describe("why an app's page is not showing in its frame (`whyNotShown`)", () => {
+    it("with no sign otherwise, the app was not opened as this account yet: one press", () => {
+        expect(whyNotShown({ saidWhoAsked: true, entered: false })).toBe("not-opened");
+        // (The dock's small frame has not loaded yet: nothing is concluded from that.)
+        expect(whyNotShown({ saidWhoAsked: undefined, entered: false })).toBe("not-opened");
+    });
+    it("the browser does not say which page asks: the app's host refused the dock, and the press would lead back here", () => {
+        expect(whyNotShown({ saidWhoAsked: false, entered: false })).toBe("no-referer");
+    });
+    it("the person already went through the round for this app and it still does not show: the same", () => {
+        expect(whyNotShown({ saidWhoAsked: true, entered: true })).toBe("no-referer");
+        expect(whyNotShown({ saidWhoAsked: undefined, entered: true })).toBe("no-referer");
     });
 });
