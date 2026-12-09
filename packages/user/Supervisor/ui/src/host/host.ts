@@ -41,6 +41,7 @@ import { readVerifiers } from "./verifiers";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
+import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
 import type { VouchStore } from "./vouches";
@@ -147,7 +148,16 @@ export type RequestWaiting = {
  * `shell`: set only by the frame of the network's terminal page (./shell.ts): the channel is the view of `app`
  * because that page said so, and the page's own origin is `shell`'s.
  */
-export type Channel = { app: string; shell?: string; send(payload: Payload): void };
+/**
+ * `shell`: the page is one of the network's own that names the app (./shell.ts): the terminal page (`cli`) or the
+ * dock (`home`). `terminal`: a channel of THE TERMINAL PAGE RUNNING IN THE DOCK: the dock named the app for it,
+ * and it is held to the terminal page's narrower rule (`isTerminal`).
+ */
+export type Channel = { app: string; shell?: string; terminal?: boolean; send(payload: Payload): void };
+/** Whether `channel` is the terminal page's, at its own address or in the dock: what only the terminal page is served, it is served. */
+export const isTerminal = (channel: { shell?: string; terminal?: boolean }) => channel.shell === SHELL_APP || (channel.shell === DOCK_APP && channel.terminal === true);
+/** Whether `channel` is an APP'S PAGE in the dock (not the terminal page there): another app's view is shown for its requests. */
+const isDocked = (channel: { shell?: string; terminal?: boolean }) => channel.shell === DOCK_APP && channel.terminal !== true;
 
 /**
  * An answer's bytes with the block the node says they are as of (`block` 0: it did not say; `id` "" where only the number is known).
@@ -508,7 +518,7 @@ export class ClientHost {
                 if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
                 // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
                 // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
-                const outcome = channel.shell === DOCK_APP ? this.broker!.callShown(channel.app, method, args, this.deps.now()) : this.broker!.call(channel.app, method, args, this.deps.now());
+                const outcome = isDocked(channel) ? this.broker!.callShown(channel.app, method, args, this.deps.now()) : this.broker!.call(channel.app, method, args, this.deps.now());
                 if (outcome.error !== null) {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
@@ -816,7 +826,7 @@ export class ClientHost {
                 return void settle(
                     // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
                     this.reachedFloor()
-                        .then(() => checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores(), channel.shell))
+                        .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(), channel.shell))
                         .then(() => this.deps.submit(request))
                         .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
@@ -988,7 +998,7 @@ export class ClientHost {
                 // page to put on top; the caller stays held until that app's plugin says the decision is made
                 // (`dismiss`), or the dock says the person closed it (`undecided`).
                 const asked = call.origin !== call.app && !call.notification ? this.open.get(call.root)?.channel : undefined;
-                if (asked && asked.shell === DOCK_APP && this.channels.has(asked)) {
+                if (asked && isDocked(asked) && this.channels.has(asked)) {
                     const request = String(args.request);
                     if (!/^[A-Za-z0-9_-]{1,64}$/.test(request)) return this.fail(id, failure("host", "the request to show has no id a page can be asked for"));
                     this.shown.set(`${call.app}\n${request}`, asked);
@@ -1079,7 +1089,7 @@ export class ClientHost {
             case "pick_files":
             case "save_file": {
                 const page = pageThatAsked(this.open, call.root, call.origin);
-                if (typeof page === "string" || page.shell === undefined)
+                if (typeof page === "string" || !isTerminal(page))
                     return call.notification || this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
                 if (page.app !== call.app)
                     return call.notification || this.fail(id, failure("host", `${call.app} is not asked for your files from ${page.app}'s view`));
@@ -1163,7 +1173,7 @@ export class ClientHost {
      */
     viewModule(channel: Channel, id: number) {
         const no = (message: string) => channel.send({ kind: "view-module", id, ok: false, message });
-        if (channel.shell === undefined || channel.app === channel.shell) return no("only the network's terminal page runs an app's terminal view");
+        if (!isTerminal(channel) || channel.app === SHELL_APP) return no("only the network's terminal page runs an app's terminal view");
         const app = channel.app;
         void Promise.all([this.plugin(app), this.viewFile(app)]).then(
             ([there, wasm]) => {
@@ -1178,7 +1188,7 @@ export class ClientHost {
 
     /** FOR THE TERMINAL PAGE'S OWN CHANNEL: which of `apps` (at most 32 names) have a terminal view. No plugin is started to learn it. */
     views(channel: Channel, id: number, apps: string[]) {
-        if (channel.shell === undefined) return channel.send({ kind: "views", id, apps: [] });
+        if (!isTerminal(channel)) return channel.send({ kind: "views", id, apps: [] });
         const asked = apps.filter((app) => typeof app === "string" && validApp(app)).slice(0, 32);
         void Promise.all(asked.map((app) => this.viewFile(app).then((file) => !!file, () => false))).then((has) =>
             channel.send({ kind: "views", id, apps: asked.filter((_, i) => has[i]) }),
@@ -1195,7 +1205,7 @@ export class ClientHost {
     /** Asks the terminal page behind `channel` (a channel of its own, never another page's) and resolves with its answer. */
     private askPage(channel: Channel, method: string, json: string): Promise<unknown> {
         return new Promise((resolve, reject) => {
-            if (channel.shell === undefined || !this.channels.has(channel)) return reject(new Error(failure("host", "the page that holds the file is gone")));
+            if (!isTerminal(channel) || !this.channels.has(channel)) return reject(new Error(failure("host", "the page that holds the file is gone")));
             const id = ++this.lastAsk;
             this.asking.set(id, { channel, resolve, reject });
             channel.send({ kind: "host-ask", id, method, json });

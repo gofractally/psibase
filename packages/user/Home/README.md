@@ -89,30 +89,29 @@ Each with the alternative that was not taken.
 14. **Apps are shown by a coloured letter**, not their own icons. No app
     publishes an icon the dock could read without asking that app's host.
 
-15. **The Terminal (`cli`) is one of the apps in the dock, and keeps its own
-    supervisor frame.** It runs other apps' text screens inside its page and
-    names the app each one speaks for, under the narrower rule the supervisor
-    has for the network's terminal page (an app's own actions only). Carried
-    through the dock's one supervisor as an ordinary app, every one of those
-    screens would be taken for `cli` itself; carried with the dock's word for
-    each named app, they would get the dock's wider rule. So for now its
-    plugin calls are its own frame's, as the terminal page's, under `cli`'s
-    own session. WHAT A PERSON MEETS: a screen in the Terminal that needs
-    another app's approval (a payment the wallet has to allow) is told so in
-    that app's words and is not shown the approval there; they open the
-    Wallet from the dock, decide it under its waiting requests, and repeat
-    the action in the Terminal. The dock's approval page is not put up for
-    it. Alternative, not built: the dock carries the terminal's
-    channels with a second mark ("the terminal page, in the dock") that keeps
-    the narrower rule, and carries its three own requests (a view's file,
-    which apps have views, a file chooser's answer).
+15. **The Terminal (`cli`) is one of the apps in the dock, on the dock's one
+    supervisor, under a narrower rule than the other apps.** It runs other
+    apps' text screens inside its page and names the app each one speaks for.
+    The dock passes that name on for the frame it made for `cli`, and for no
+    other, marked as the terminal page's; the supervisor then holds each such
+    channel to the rule it has for the terminal page at its own address (the
+    named app's own actions only: no transaction several apps built, no
+    standing permission, no evidence), under the dock's session. WHAT A
+    PERSON MEETS: a screen in the Terminal that needs another app's approval
+    (a payment the wallet has to allow) is told so in that app's words and is
+    not shown the approval there; they open the Wallet from the dock, decide
+    it under its waiting requests, and repeat the action in the Terminal.
+    Alternative: give the terminal's screens the dock's wider rule and the
+    approval page; then a text screen could have signed whatever an app's
+    page can.
 
 ## Not done
 
 - The wallet's page still makes a supervisor frame of its own for the parts
-  of it that use the older supervisor, and the Terminal's page makes one by
-  design for now (decision 15). Every other frame of the supervisor's host on
-  the tab is the dock's one. The walk asserts exactly that.
+  of it that use the older supervisor. Every other frame of the supervisor's
+  host on the tab is the dock's one. The walk asserts exactly that. Where the
+  browser keeps a frame's storage apart, the wallet's own page does not come
+  up in the dock until it is moved.
 - Where the browser keeps a frame's storage apart for each top-level page
   (Safari, and Firefox), the dock is not entered by itself: the person presses
   Sign in, once. (A press is never taken for the dock's own quiet try:

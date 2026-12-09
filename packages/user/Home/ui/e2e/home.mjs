@@ -374,16 +374,8 @@ await step(p, "a WINDOW of another network: the app asks, the dock asks the pers
     return `the bar: "${said}"; the window's opener is not the dock's page, and its try at sending the tab away gave ${hello.seen.sentTheTabAway}`;
 });
 
-await step(p, "the Terminal, from the dock: every app's text screen in a page, framed like any app; the wallet's screen opens in it and shows the account's PSI", async () => {
-    // (As the wallet's own page: the terminal's page keeps a supervisor frame of its own, which where frames'
-    // storage is kept apart has no session under the dock. Reported there, not failed.)
-    let asked;
-    try {
-        asked = await open("cli", () => window.__cli?.ready === true);
-    } catch (e) {
-        if (!PARTITIONED) throw e;
-        return "NOT UP in this mode: the terminal's page uses a supervisor frame of its own";
-    }
+await step(p, "the Terminal, from the dock: every app's text screen in a page, through the dock's one supervisor like any app; the wallet's screen opens in it and shows the account's PSI", async () => {
+    const asked = await open("cli", () => window.__cli?.ready === true);
     const f = frameOf(page, "cli");
     const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
     const until = async (ok, why) => {
@@ -395,13 +387,7 @@ await step(p, "the Terminal, from the dock: every app's text screen in a page, f
             await page.waitForTimeout(150);
         }
     };
-    let landing;
-    try {
-        landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
-    } catch (e) {
-        if (!PARTITIONED) throw e;
-        return "NOT SIGNED IN in this mode: the terminal's page uses a supervisor frame of its own, which has no session under the dock here";
-    }
+    const landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
     // The wallet's card: its number is the key that opens it.
     const card = /(\d)\s+Wallet/.exec(landing)?.[1];
     check(card, `no card for the wallet on the landing screen:\n${landing}`);
@@ -410,11 +396,14 @@ await step(p, "the Terminal, from the dock: every app's text screen in a page, f
     const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && /PSI\s+\d+\.\d{4}/.test(t), "the wallet's screen with the PSI balance");
     const line = wallet.split("\n").find((l) => /PSI\s+\d+\.\d{4}/.test(l)).trim().replace(/\s+/g, " ");
     check(new URL(page.url()).host === `home.${root}` && (await dockState(page)).active === "cli", "the terminal is not in front in the dock");
-    // WHOSE SUPERVISOR: the terminal's page still makes a frame of the supervisor's host of its own (it speaks to it
-    // with its own copy of the link, as the network's terminal page): said here, as the wallet's is.
-    const own = page.frames().filter((x) => x.parentFrame() === f).map((x) => `${new URL(x.url()).host.split(".")[0]}${new URL(x.url()).pathname}`);
+    // WHOSE SUPERVISOR: the dock's one. The terminal's page makes no frame of the supervisor's host of its own; the
+    // dock carries its channels, marked as the terminal page's, and the dock's page still holds exactly one such frame.
+    const own = page.frames().filter((x) => x.parentFrame() === f).map((x) => `${new URL(x.url() || "about:blank").host.split(".")[0]}${new URL(x.url() || "about:blank").pathname}`);
+    check(!own.some((x) => x.startsWith("supervisor")), `the terminal's page made frames of its own: ${own.join(", ")}`);
+    const docks = page.frames().filter((x) => x.parentFrame() === page.mainFrame() && new URL(x.url() || "about:blank").host === `supervisor.${root}`);
+    check(docks.length === 1 && new URL(docks[0].url()).pathname === "/host.html", `the dock's page holds ${docks.length} frames of the supervisor's host`);
     await shot("6-terminal");
-    return `${asked}; the wallet's screen: "${line}"; frames of the terminal page's own: ${own.join(", ") || "none"}`;
+    return `${asked}; the wallet's screen: "${line}"; the terminal's page has no supervisor frame of its own`;
 });
 
 await done();

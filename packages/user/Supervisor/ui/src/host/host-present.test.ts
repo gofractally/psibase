@@ -315,3 +315,31 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
         expect(docked).toEqual([]);
     });
 });
+
+describe("the terminal page running in the dock: a channel the dock marked `terminal`", () => {
+    it("no approval page is asked of the dock for it: another app's `present` on its chain is not shown, as on any page of its own", () => {
+        const h = made();
+        const got: Payload[] = [];
+        const terminal: Channel = { app: "shop", shell: "home", terminal: true, send: (payload) => void got.push(payload) };
+        h.inner.channels.add(terminal);
+        h.inner.open.set(5, { channel: terminal, id: 1 });
+        const id = h.call("present", ACROSS, presentation(ID));
+        expect(h.answerTo(id)[0].method).toBe("error");
+        expect(got).toEqual([]);
+    });
+    it("is served what only the terminal page is (which apps have a terminal view); an app's page in the dock is not", () => {
+        const h = made();
+        const term: Payload[] = [];
+        const app: Payload[] = [];
+        h.host.views({ app: "cli", shell: "home", terminal: true, send: (p) => void term.push(p) }, 1, []);
+        h.host.views({ app: "tokens", shell: "home", send: (p) => void app.push(p) }, 2, ["tokens"]);
+        h.host.viewModule({ app: "tokens", shell: "home", send: (p) => void app.push(p) }, 3);
+        h.host.viewModule({ app: "cli", shell: "home", terminal: true, send: (p) => void term.push(p) }, 4);
+        expect(app).toEqual([
+            { kind: "views", id: 2, apps: [] },
+            { kind: "view-module", id: 3, ok: false, message: "only the network's terminal page runs an app's terminal view" },
+        ]);
+        // (The terminal page's own channel is not the view of an app: it runs no view for itself.)
+        expect(term.at(-1)).toEqual({ kind: "view-module", id: 4, ok: false, message: "only the network's terminal page runs an app's terminal view" });
+    });
+});

@@ -154,3 +154,55 @@ describe("the network's name, for the dock's header", () => {
         expect(other.posted[0].channel).toBe("tokens:1:dock");
     });
 });
+
+describe("the network's terminal page in the dock", () => {
+    it("its frame, and no other, names the app a channel speaks for, and the channel says it is the terminal page's", () => {
+        const { carry, posted } = made();
+        carry.from(4, "cli", ask("open", { view: "tokens" }));
+        carry.from(4, "cli", ask("open", {}, "own"));
+        expect(posted).toEqual([
+            { type: REQUEST, channel: "cli:4:c1", action: "open", view: "tokens", terminal: true },
+            { type: REQUEST, channel: "cli:4:own", action: "open", view: "cli", terminal: true },
+        ]);
+        // What is not an app's name is not passed on.
+        for (const view of ["Tokens", "tokens/view", "", 7, null]) carry.from(4, "cli", ask("open", { view }, `x${String(view)}`));
+        expect(posted).toHaveLength(2);
+        // Any other app's frame that names a view is carried as itself, with no mark.
+        carry.from(5, "exchange", ask("open", { view: "tokens", terminal: true }));
+        expect(posted[2]).toEqual({ type: REQUEST, channel: "exchange:5:c1", action: "open", view: "exchange" });
+    });
+    it("its three own requests are carried for it, and for no other app's page", () => {
+        const { carry, posted } = made();
+        carry.from(4, "cli", ask("open", { view: "tokens" }));
+        carry.from(4, "cli", ask("view-module", { id: 7 }));
+        carry.from(4, "cli", ask("views", { id: 8, apps: ["tokens", "symbol", 3] }));
+        carry.from(4, "cli", ask("host-answer", { id: 9, ok: true, json: "[]" }));
+        expect(posted.slice(1)).toEqual([
+            { type: REQUEST, channel: "cli:4:c1", action: "view-module", id: 7 },
+            { type: REQUEST, channel: "cli:4:c1", action: "views", id: 8, apps: ["tokens", "symbol"] },
+            { type: REQUEST, channel: "cli:4:c1", action: "host-answer", id: 9, ok: true, json: "[]" },
+        ]);
+        carry.from(5, "exchange", ask("open"));
+        const before = posted.length;
+        for (const action of ["view-module", "views", "host-answer"]) carry.from(5, "exchange", ask(action, { id: 1, apps: [], ok: true, json: "" }));
+        expect(posted).toHaveLength(before);
+    });
+    it("is handed back a screen's file, which apps have one, the host's question and a view to bring forward; an app's page is handed none of them", () => {
+        const { carry, told } = made();
+        carry.from(4, "cli", ask("open", { view: "tokens" }));
+        carry.from(5, "exchange", ask("open"));
+        for (const kind of ["view-module", "views", "host-ask", "present"]) {
+            carry.back(back("cli:4:c1", { kind, id: 1 }));
+            carry.back(back("exchange:5:c1", { kind, id: 1 }));
+        }
+        expect(told.map((t) => `${t.page} ${(t.message.payload as { kind: string }).kind}`)).toEqual(["4 view-module", "4 views", "4 host-ask", "4 present"]);
+    });
+    it("no approval page is put up for it: the supervisor sends none on its channels, and one that came is dropped", () => {
+        const { carry, presented, dismissed } = made();
+        carry.from(4, "cli", ask("open", { view: "nft" }));
+        carry.back(back("cli:4:c1", { kind: "dock-present", app: "tokens", request: "abc" }));
+        carry.back(back("cli:4:c1", { kind: "dock-dismiss", app: "tokens", request: "abc" }));
+        expect(presented).toEqual([]);
+        expect(dismissed).toEqual([]);
+    });
+});

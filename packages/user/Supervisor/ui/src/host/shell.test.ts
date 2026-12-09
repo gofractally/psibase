@@ -320,3 +320,24 @@ describe("an app's terminal view is given to the terminal page, and to no other 
         expect(other.got).toEqual([{ kind: "views", id: 3, apps: [] }]);
     });
 });
+
+describe("THE CHECK for the terminal page running IN THE DOCK (gofractally/psibase#2444)", () => {
+    it("the dock's ONE session, and the terminal page's narrower rule: the named app's own actions only", async () => {
+        const asked: string[] = [];
+        expect(await check([act("tokens", "transfer")], { shell: "home", terminal: true }, { home: "alice" }, asked)).toBe("own");
+        expect(asked).toEqual(["home"]);
+        // Not the terminal page's own session, and not the named app's: where frames' storage is kept apart neither is there.
+        expect(await check([act("tokens")], { shell: "home", terminal: true }, { cli: "alice", tokens: "alice" })).toMatch(/^not-signed-in: home is not entered as alice/);
+        // Narrower than an app's page in the dock: no joined transaction, no standing permission, no evidence.
+        expect(await check([act("bridge"), act("tokens")], { shell: "home", terminal: true, page: "bridge", opener: "bridge", joined: [{ service: "tokens", how: "once" }] }, { home: "alice" })).toMatch(/not from the terminal page/);
+        expect(await check([act("tokens")], { shell: "home", terminal: true, page: "shop", opener: "tokens", under: "tokens" }, { home: "alice" })).toMatch(/not used from the terminal page/);
+        expect(await check([act("bridge")], { shell: "home", terminal: true, page: "bridge", opener: "bridge", evidence: [{ verifyService: "verify-x", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "bridge" }] }, { home: "alice" })).toMatch(/not from the terminal page/);
+        expect(await check([act("accounts", "setAuthServ")], { shell: "home", terminal: true, page: "accounts", opener: "accounts" }, { home: "alice" })).toMatch(/sent from its own page only/);
+    });
+    it("only the dock says it: the mark with any other shell, or none, or a value that is not true, is refused", async () => {
+        const rx = /only the dock says that a page it runs is the terminal page/;
+        expect(await check([act("tokens")], { shell: "cli", terminal: true }, { cli: "alice" })).toMatch(rx);
+        expect(await check([act("tokens")], { terminal: true }, { tokens: "alice" })).toMatch(rx);
+        expect(await check([act("tokens")], { shell: "home", terminal: false as unknown as true }, { home: "alice" })).toMatch(rx);
+    });
+});
