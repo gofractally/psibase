@@ -361,6 +361,46 @@ const said = async (within, timeout = 120000) => {
     return { text: await flat(note.locator("p").first()), bad: (await note.getAttribute("data-bad")) === "true" };
 };
 
+/**
+ * AT THE WALLET'S PAGE (deposit or withdraw), as a person: the page the
+ * bridge's page left for is the wallet's, for what the bridge holds; the
+ * person presses its one button ("Deposit <amount> <token> with bridge",
+ * "Withdraw … from bridge"), the wallet says it is done, and "Back to
+ * bridge" returns. A person who has not been on the wallet's host yet
+ * meets its "Log in to continue" card first, and the sign-in framework's
+ * "Continue as …": answered. What the wallet said when it was done.
+ */
+const atWallet = async (p, way) => {
+    const page = p.page;
+    const onWallet = () => new URL(page.url()).host === `tokens.${p.root}`;
+    const form = page.locator('[data-testid="custody"]');
+    const end = Date.now() + 120000;
+    while (!(onWallet() && (await form.locator('button[type="submit"]:not([disabled])').isVisible().catch(() => false)))) {
+        if (Date.now() > end) throw new Error(`the wallet's ${way} page was not reached; at ${page.url()}: ${(await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300)}`);
+        const problem = page.locator('[data-testid="custody-problem"]');
+        if (onWallet() && (await problem.isVisible().catch(() => false))) throw new Error(`the wallet's ${way} page says: ${await flat(problem)}`);
+        const logIn = page.getByRole("button", { name: "Log in", exact: true }).first();
+        if (onWallet() && (await logIn.isVisible().catch(() => false))) await logIn.click().catch(() => {});
+        else await answerPrompts(p);
+        await page.waitForTimeout(400);
+    }
+    const at = new URL(page.url());
+    if (at.pathname !== `/${way}` || at.searchParams.get("custodian") !== "bridge" || at.searchParams.get("kind") !== "16") throw new Error(`the page left for ${page.url()}`);
+    const back = at.searchParams.get("return") ?? "";
+    if (!back.startsWith(`${p.app}/?back=`)) throw new Error(`the way back the wallet was given is ${back}`);
+    const button = await flat(form.locator('button[type="submit"]'));
+    const shot = await snap(p, `wallet-${way}`);
+    await form.locator('button[type="submit"]').click();
+    const done = page.locator('[data-testid="custody-done"]');
+    await until(p, `the wallet did not say the ${way} was done`, () => done.isVisible(), 180000);
+    const saidDone = await flat(done.locator("p").first());
+    await page.locator('[data-testid="custody-back"]').click();
+    await until(p, "the wallet's “Back to bridge” did not return to the bridge's page", async () => onBridge(p), 60000);
+    await drawnFor(p);
+    if (new URL(page.url()).search !== "") throw new Error(`back on the bridge's page the address still carries ${new URL(page.url()).search}`);
+    return `wallet's button “${button}”; “${saidDone}”; ${shot}`;
+};
+
 /** The link shown after a send: read from the page, and copied by its button. */
 const linkAfterSend = async (p) => {
     const receipt = part(p.page, "send-receipt");
@@ -594,12 +634,31 @@ await step("2", `A sends ${AMOUNT} of token ${TOKEN} to ${NAME.B} on chain B fro
     await send.locator('[data-testid="send-receiver"]').fill(NAME.B);
     const promise = await flat(send.locator('[data-testid="take-back-after"]'));
     if (promise !== "If it is not received in 7 days you can take it back.") throw new Error(`the form says: ${promise}`);
-    await send.locator('[data-testid="send-button"]').click();
-    // What the press is answered with: the plugin's words, green; or a refusal, which ends the step with its words.
+    // TWO STEPS (lib/mode.ts): the page says why, once.
+    const why = await flat(send.locator('[data-testid="why-two-steps"]'));
+    if (!why.startsWith("Your wallet confirms what leaves and enters your balance, so sending is two steps here")) throw new Error(`the form says: ${why}`);
+    // STEP 1: put the amount in at the wallet. Back here the form is as it was left.
+    const first = await flat(send.locator('[data-testid="put-in"]'));
+    if (!/^1\. Put \S+ .+ in at your wallet$/.test(first)) throw new Error(`the first step's button reads: ${first}`);
+    await send.locator('[data-testid="put-in"]').click();
+    const wallet = await atWallet(a, "deposit");
+    const back = part(page, "send");
+    const kept = [await back.locator('[data-testid="send-amount"]').inputValue(), await back.locator('[data-testid="send-receiver"]').inputValue()];
+    if (kept[0] !== AMOUNT || kept[1] !== NAME.B) throw new Error(`back from the wallet the form holds ${JSON.stringify(kept)}`);
+    const told = await said(back);
+    if (told.bad || told.text !== "The bridge holds it for you now. Send it.") throw new Error(`back from the wallet the page says: ${told.text}`);
+    // What was put in is a row the person sees, with both ways out.
+    const put = part(page, "deposit").first();
+    await put.waitFor({ timeout: T });
+    if (!(await put.locator('[data-testid="send-it"]').count()) || !(await put.locator('[data-testid="take"]').count())) throw new Error(`the amount at the bridge does not offer both ways out: ${await flat(put)}`);
+    const inRow = await flat(put.locator("p").first());
+    // STEP 2: send, out of what was put in.
+    await back.locator('[data-testid="send-button"]').click();
     let note;
-    await until(a, "the send was not answered", async () => ((note = await said(send, 2000).catch(() => null)), !!note), 240000);
+    await until(a, "the send was not answered", async () => ((note = await said(back, 2000).catch(() => null)), !!note && note.text !== told.text), 240000);
     if (note.bad) throw new Error(`the send was refused: ${note.text}`);
     linkAB = await linkAfterSend(a);
+    console.log(`     step 1 at the wallet: ${wallet}; at the bridge then: ${inRow}`);
     if (!/is locked here\./.test(note.text) || !/It is on its way, as number \d+/.test(note.text)) throw new Error(`after the send the page says: ${note.text}`);
     // It is listed under "On its way", sent, with the same link.
     const row = part(page, "sent-row").first();
@@ -617,6 +676,13 @@ await step("2", `A sends ${AMOUNT} of token ${TOKEN} to ${NAME.B} on chain B fro
     const shown = await flat(row.locator('[data-testid="chain-name"]'));
     if (shown.includes(idB.slice(0, 8))) throw new Error(`the chain is shown by its id: ${shown}`);
     return `${note.text.slice(0, 90)}… ; ${untilLine} ; chain shown as “${shown}”; ${await snap(a, "sent")}`;
+});
+
+await step("2b", "A's page with a transfer on its way: each section on a desk and at 390 px", a, async () => {
+    await a.page.goto(`${a.app}/`);
+    await drawnFor(a);
+    await part(a.page, "sent-row").first().waitFor({ timeout: T });
+    return sections(a, "on-its-way");
 });
 
 await step("3", "BEFORE IT IS CARRIED, B opens the page by the link: the transfer is under “Waiting for you”, with what the link says; Receive answers the relay app's sentence and what to do (the stated limit)", b, async (page) => {
@@ -647,21 +713,28 @@ await step("3", "BEFORE IT IS CARRIED, B opens the page by the link: the transfe
     return `the page says: “${note.text.slice(0, 140)}”${help ? ", with the two hosts to allow" : ""} (the stated limit); ${shot}; ${await snap(b, "receive-limit")}`;
 });
 
+await step("3b", "B's page with a transfer waiting: each section on a desk and at 390 px", b, async () => {
+    await part(b.page, "waiting-row").first().waitFor({ timeout: T });
+    return sections(b, "waiting");
+});
+
 await step("4", "carried to chain B by the carrier program, it shows on B's page under “Received, not yet in your balance”; one press takes it into the balance", b, async (page) => {
     const carried = carry("A", "B");
     const rows = await arrives(b);
     const shot = await snap(b, "arrived");
     wrappedName = rows[0].replace(/^[\d.,]+ /, "");
+    console.log(`     ${await sections(b, "arrived")}`);
+    // TAKEN AT THE WALLET'S WITHDRAW PAGE (B's first visit to the wallet's host).
+    if ((await flat(part(page, "take").first())) !== "Take it into your balance") throw new Error(`the button reads: ${await flat(part(page, "take").first())}`);
     await part(page, "take").first().click();
-    let note;
-    await until(b, "the press was not answered", async () => ((note = await said(part(page, "received"), 2000).catch(() => null)), !!note), 180000);
-    if (note.bad) throw new Error(`taking it into the balance was refused: ${note.text}`);
-    if (!/is in your balance\.$/.test(note.text)) throw new Error(`after the press the page says: ${note.text}`);
-    await part(page, "deposit").first().waitFor({ state: "detached", timeout: 60000 });
+    const wallet = await atWallet(b, "withdraw");
+    const note = await said(part(page, "received"));
+    if (note.bad || note.text !== "It is in your balance.") throw new Error(`back from the wallet the page says: ${note.text}`);
+    if (await part(page, "deposit").count()) throw new Error(`it is still listed as at the bridge: ${(await deposits(page)).join(", ")}`);
     // What arrived is a token of another chain: listed as one, with its home shown without an id.
     const wrapped = part(page, "wrapped-row").first();
     await wrapped.waitFor({ timeout: T });
-    return `arrived: ${rows.join(", ")}; ${note.text}; carrier: ${carried.slice(0, 120)}; ${shot}`;
+    return `arrived: ${rows.join(", ")}; ${wallet}; carrier: ${carried.slice(0, 120)}; ${shot}`;
 });
 
 await step("5", `B sends ${BACK} of it back from the page (“Send back” fills the form in): the link is shown`, b, async (page) => {
@@ -673,11 +746,18 @@ await step("5", `B sends ${BACK} of it back from the page (“Send back” fills
     if (!filled) throw new Error("“Send back” did not fill the token in");
     await send.locator('[data-testid="send-amount"]').fill(BACK);
     await send.locator('[data-testid="send-receiver"]').fill(NAME.A);
-    await send.locator('[data-testid="send-button"]').click();
+    // In two steps: at the wallet first, then the send.
+    await send.locator('[data-testid="put-in"]').click();
+    const wallet = await atWallet(b, "deposit");
+    const back = part(page, "send");
+    const told = await said(back);
+    if (told.bad || told.text !== "The bridge holds it for you now. Send it.") throw new Error(`back from the wallet the page says: ${told.text}`);
+    await back.locator('[data-testid="send-button"]').click();
     let note;
-    await until(b, "the send was not answered", async () => ((note = await said(send, 2000).catch(() => null)), !!note), 240000);
+    await until(b, "the send was not answered", async () => ((note = await said(back, 2000).catch(() => null)), !!note && note.text !== told.text), 240000);
     if (note.bad) throw new Error(`the send was refused: ${note.text}`);
     const link = await linkAfterSend(b);
+    console.log(`     step 1 at the wallet: ${wallet}`);
     if (!/is on its way home\./.test(note.text)) throw new Error(`after the send the page says: ${note.text}`);
     if (!link.includes(`from=${idB}`)) throw new Error("the link does not name chain B as where it is from");
     return `${note.text.slice(0, 90)}… ; ${await snap(b, "sent-back")}`;
@@ -688,13 +768,41 @@ await step("6", "carried to chain A, it shows on A's page under “Received, not
     const rows = await arrives(a);
     const shot = await snap(a, "came-home");
     await part(page, "take").first().click();
-    let note;
-    await until(a, "the press was not answered", async () => ((note = await said(part(page, "received"), 2000).catch(() => null)), !!note), 180000);
-    if (note.bad) throw new Error(`taking it into the balance was refused: ${note.text}`);
-    await part(page, "deposit").first().waitFor({ state: "detached", timeout: 60000 });
+    const wallet = await atWallet(a, "withdraw");
+    const note = await said(part(page, "received"));
+    if (note.bad || note.text !== "It is in your balance.") throw new Error(`back from the wallet the page says: ${note.text}`);
+    if (await part(page, "deposit").count()) throw new Error(`it is still listed as at the bridge: ${(await deposits(page)).join(", ")}`);
+    console.log(`     at the wallet: ${wallet}`);
     // What is still locked on A for chain B is shown: the rest of what was sent.
     await part(page, "locked-row").first().waitFor({ timeout: T });
     return `arrived: ${rows.join(", ")}; ${note.text}; locked here: ${await flat(part(page, "locked-row").first())}; carrier: ${carried.slice(0, 120)}; ${shot}`;
+});
+
+await step("6b", "a chain is shown by what it calls itself and its provider, never by its id; “Prove its name” where no name is proven, which a browser cannot carry out yet (the stated limit: the relay app reaches the other chain's host)", b, async (page) => {
+    await page.goto(`${b.app}/`);
+    await drawnFor(b);
+    const row = part(page, "chain-row").first();
+    await row.waitFor({ timeout: T });
+    const before = await flat(row.locator('[data-testid="chain-name"]').first());
+    if (/[0-9a-f]{8}…/.test(before)) throw new Error(`the chain is shown by its id: ${before}`);
+    const prove = row.locator('[data-testid="prove-name"]');
+    if (!(await prove.count())) {
+        if (!/calls itself \S+, as of \d{4}-\d{2}-\d{2}/.test(before)) throw new Error(`no name is proven and none can be: ${before}`);
+        return `already proven: ${before}`;
+    }
+    if (!before.includes("name not proven yet")) throw new Error(`“Prove its name” is offered beside: ${before}`);
+    await prove.click();
+    const note = await said(row, 180000);
+    const shot = await snap(b, "prove-name");
+    if (!note.bad) {
+        const after = await flat(part(page, "chain-row").first().locator('[data-testid="chain-name"]').first());
+        if (note.text !== "Its name is proven here now." || !/calls itself \S+, as of \d{4}-\d{2}-\d{2}/.test(after)) throw new Error(`after the press: “${note.text}”; the chain reads: ${after}`);
+        return `proven from the page: ${after}; ${shot}`;
+    }
+    // THE STATED LIMIT: the page says which hosts to allow, and the command that allows them.
+    const command = row.locator('[data-testid="allow-command"]');
+    if (!(await command.count())) throw new Error(`the press was refused, and not for the hosts to allow: ${note.text}`);
+    return `STATED LIMIT, not a pass of the proving: “${note.text}”; shown: ${(await command.allInnerTexts()).join(" | ")}; the chain reads: ${before}; ${shot}`;
 });
 
 await step("7", "each section, on a desk and at 390 px: nothing is wider than the screen and no button is off it", null, async () => {

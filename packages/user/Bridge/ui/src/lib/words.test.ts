@@ -14,6 +14,8 @@ import {
     openedBy,
     providerKept,
     providerWords,
+    putIn,
+    receivedNotTaken,
     sentState,
     steps,
     takeBackAfter,
@@ -27,6 +29,8 @@ import {
     youHave,
     why,
 } from "./words";
+
+import { backToReceived, backToSend, returned, walletPage } from "./wallet";
 
 import { HERE, SAID, progress, waiting } from "@/test/fake-plugin";
 
@@ -188,5 +192,42 @@ describe("a refusal", () => {
         expect(notAllowed(refusal)).toBe(true);
         expect(why(refusal)).toBe("relay.chain-b.example is not on your list of outside hosts for bridge");
         expect(notAllowed(new Error("chain: not-allowed: no"))).toBe(false);
+    });
+});
+
+describe("the wallet's pages", () => {
+    const at = { protocol: "https:", host: "bridge.chain-a.example:8443", hostname: "bridge.chain-a.example", origin: "https://bridge.chain-a.example:8443" };
+    it("are the wallet's deposit and withdraw pages of this network, for what the bridge holds", () => {
+        expect(walletPage("deposit", 7, "10", "", at)).toBe("https://tokens.chain-a.example:8443/deposit?custodian=bridge&kind=16&token=7&amount=10");
+        expect(walletPage("withdraw", 12, "2.00", "https://bridge.chain-a.example:8443/?back=received", at)).toBe(
+            "https://tokens.chain-a.example:8443/withdraw?custodian=bridge&kind=16&token=12&amount=2.00&return=https%3A%2F%2Fbridge.chain-a.example%3A8443%2F%3Fback%3Dreceived",
+        );
+    });
+    it("carry an amount only as plain digits (the wallet drops any other)", () => {
+        expect(walletPage("deposit", 7, " 1,240.50 ", "", at)).toContain("amount=1240.50");
+        expect(walletPage("deposit", 7, "ten", "", at)).not.toContain("amount");
+        expect(walletPage("deposit", 7, "", "", at)).not.toContain("amount");
+    });
+    it("come back to this page with the form's values, which are read back as they were", () => {
+        const draft = { token: "cfe", amount: "10", chain: "bb".repeat(32), receiver: "bob", days: "3" };
+        const back = backToSend(draft, at);
+        expect(back.startsWith("https://bridge.chain-a.example:8443/?back=send&")).toBe(true);
+        // The wallet adds what was done.
+        const came = new URL(back);
+        came.searchParams.set("status", "deposited");
+        expect(returned(came.search)).toEqual({ to: "send", status: "deposited", draft });
+        expect(returned(new URL(backToReceived(at)).search)).toEqual({ to: "received", status: "", draft: { token: "", amount: "", chain: "", receiver: "", days: "" } });
+        expect(returned("?from=aa&n=1")).toBeNull();
+        expect(returned("")).toBeNull();
+    });
+    it("name the first step by what is put in", () => {
+        expect(putIn("10", "CFE")).toBe("Put 10 CFE in at your wallet");
+        expect(putIn("", "CFE")).toBe("Put it in at your wallet");
+        expect(putIn("10", "")).toBe("Put it in at your wallet");
+    });
+    it("know the plugin's answer where the wallet's part of a receive was not signed", () => {
+        expect(receivedNotTaken("Received, not yet in your balance. Taking it into your balance was refused: x. It shows under …")).toBe(true);
+        expect(receivedNotTaken("Received: 10.00 wrapped CFE is in your balance.")).toBe(false);
+        expect(receivedNotTaken("It was received here already.")).toBe(false);
     });
 });

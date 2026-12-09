@@ -161,8 +161,8 @@ if [ "$CHAINS" = "a b" ]; then
     # (A chain is proven from a checkpoint: the carrier is asked until the
     # other chain holds the channel.)
     for _ in $(seq 1 40); do
-        [ "$(holds "$B")" -gt 0 ] || "$CARRY" "$A" "$B" --as carrier --register chaina --once > "$WORK/register-a-on-b.log" 2>&1 || true
-        [ "$(holds "$A")" -gt 0 ] || "$CARRY" "$B" "$A" --as carrier --register chainb --once > "$WORK/register-b-on-a.log" 2>&1 || true
+        [ "$(holds "$B")" -gt 0 ] || "$CARRY" "$A" "$B" --as carrier --register --once > "$WORK/register-a-on-b.log" 2>&1 || true
+        [ "$(holds "$A")" -gt 0 ] || "$CARRY" "$B" "$A" --as carrier --register --once > "$WORK/register-b-on-a.log" 2>&1 || true
         [ "$(holds "$A")" -gt 0 ] && [ "$(holds "$B")" -gt 0 ] && break
         sleep 3
     done

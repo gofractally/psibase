@@ -8,14 +8,19 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useStat
 import { ChainName } from "@/components/chain-name";
 
 import { type Bridge, useBridge } from "@/hooks/use-bridge";
+import { WALLET_CONFIRMS_ON_ITS_OWN_PAGES } from "@/lib/mode";
 import { type BridgePlugin, type Progress, STATE, type Waiting } from "@/lib/plugin";
+import { backToReceived, backToSend, returned, walletPage } from "@/lib/wallet";
 import {
+    ALSO_WHAT_YOU_PUT_IN,
     CANNOT_ASK_YET,
     CANNOT_SEE_BALANCES,
     DECIDE_IN_WALLET,
     DEFAULT_DAYS,
     HOW_IT_COMES_BACK,
     INTRO,
+    IN_NOW_SEND,
+    IN_YOUR_BALANCE,
     KEEP_THE_LINK,
     LET_IT_SEE,
     type LinkParts,
@@ -24,15 +29,21 @@ import {
     NOTHING_TO_SEND,
     NOTHING_WAITING,
     NOT_A_LINK,
+    NAME_PROVEN,
     NOT_LET,
+    NOT_PUT_IN,
+    NOT_TAKEN_OUT,
     NO_OTHER_CHAINS,
     NO_WRAPPED,
     OPEN_IT_THERE,
+    PROVE_ITS_NAME,
     PROVIDER_WHY,
+    RECEIVED_TAKE_IT,
     SEND_HINTS,
     SHOWN_NOT_KEPT,
     SIGN_IN,
     VOIDED,
+    WHY_TWO_STEPS,
     allowCommand,
     approvalPage,
     forgotten,
@@ -41,6 +52,8 @@ import {
     notAllowed,
     openedBy,
     providerKept,
+    putIn,
+    receivedNotTaken,
     sentState,
     steps,
     takeBackAfter,
@@ -130,7 +143,17 @@ const Link = ({ link, onCopy }: { link: string; onCopy: () => void }) => (
     </div>
 );
 
-export const App = ({ plugin }: { plugin: BridgePlugin }) => {
+export const App = ({
+    plugin,
+    twoSteps = WALLET_CONFIRMS_ON_ITS_OWN_PAGES,
+    leave = (address: string) => window.location.assign(address),
+}: {
+    plugin: BridgePlugin;
+    /** The wallet confirms what leaves and enters the balance on its own pages (`lib/mode.ts`). */
+    twoSteps?: boolean;
+    /** Leaves this page for another address (the wallet's page). */
+    leave?: (address: string) => void;
+}) => {
     const bridge: Bridge = useBridge(plugin);
     const { user, deposits, waiting, shown, sent, holdings, chains, providers, seen, tokens } = bridge;
     const { mutate: signIn } = useConnectAccount();
@@ -152,12 +175,14 @@ export const App = ({ plugin }: { plugin: BridgePlugin }) => {
      * everything is read again.
      */
     const press = useCallback(
-        async (key: string, chain: string | null, run: () => Promise<string>) => {
+        async (key: string, chain: string | null, run: () => Promise<string>, doneAt: string = key) => {
             say(key, null);
+            if (doneAt !== key) say(doneAt, null);
             setBusy((was) => ({ ...was, [key]: true }));
             let done = false;
             try {
-                say(key, { text: await run(), bad: false });
+                // (`doneAt`: where it is said that it was done, when what was pressed is gone by then.)
+                say(doneAt, { text: await run(), bad: false });
                 done = true;
             } catch (error) {
                 say(key, { text: why(error), bad: true, allow: notAllowed(error) && chain !== null ? chain : undefined });
@@ -218,6 +243,34 @@ export const App = ({ plugin }: { plugin: BridgePlugin }) => {
     const picked = home || (chains.includes(form.chain) ? form.chain : OTHER);
     const toChain = picked === OTHER ? form.other.trim() : picked;
 
+    // BACK FROM THE WALLET (the two-step mode): the form is as it was left,
+    // and what the wallet says was done is said. (It proves nothing: what
+    // the bridge holds is read again through the plugin, as on any load.)
+    const cameBack = useRef(false);
+    useEffect(() => {
+        if (user === undefined || cameBack.current) return;
+        cameBack.current = true;
+        if (window.location.pathname !== "/") return;
+        const back = returned(window.location.search);
+        if (!back) return;
+        if (back.to === "send") {
+            const { draft } = back;
+            setForm({ token: draft.token, amount: draft.amount, chain: draft.chain, other: draft.chain, receiver: draft.receiver, days: draft.days || String(DEFAULT_DAYS) });
+            if (back.status === "deposited") say("send", { text: IN_NOW_SEND, bad: false });
+            else if (back.status === "cancelled") say("send", { text: NOT_PUT_IN, bad: false });
+        } else if (back.status === "withdrawn") say("received", { text: IN_YOUR_BALANCE, bad: false });
+        else if (back.status === "cancelled") say("received", { text: NOT_TAKEN_OUT, bad: false });
+        window.history.replaceState(null, "", "/");
+    }, [user, say]);
+
+    /** STEP 1 of a send in two steps: the token is opened at the bridge, and the wallet's page puts the amount in. */
+    const putItIn = () =>
+        void press("send", null, async () => {
+            const token = await plugin.call("open_deposits", { token: form.token });
+            leave(walletPage("deposit", token, form.amount, backToSend({ token: form.token, amount: form.amount, chain: toChain, receiver: form.receiver, days: form.days }, window.location), window.location));
+            return "";
+        });
+
     const send = (event: FormEvent) => {
         event.preventDefault();
         setReceipt(null);
@@ -228,7 +281,8 @@ export const App = ({ plugin }: { plugin: BridgePlugin }) => {
             return;
         }
         void press("send", toChain, async () => {
-            const sentNow = await plugin.call("send", { token: form.token, amount: form.amount, to_chain: toChain, receiver: form.receiver, days: Number(days) });
+            // In two steps: out of what the person put in at their wallet, the bridge's own actions alone.
+            const sentNow = await plugin.call(twoSteps ? "send_from_deposit" : "send", { token: form.token, amount: form.amount, to_chain: toChain, receiver: form.receiver, days: Number(days) });
             if (sentNow.link) setReceipt({ link: sentNow.link, chain: toChain.toLowerCase() });
             bridge.name(toChain.toLowerCase());
             return sentNow.text;
@@ -295,9 +349,31 @@ export const App = ({ plugin }: { plugin: BridgePlugin }) => {
                                             testid="deposit"
                                             data={{ "data-token": String(deposit.token) }}
                                             buttons={
-                                                <Button size="sm" disabled={busy.received} data-testid="take" onClick={() => void press("received", null, async () => (await plugin.call("take", { token: deposit.token })).text)}>
-                                                    Take into balance
-                                                </Button>
+                                                twoSteps ? (
+                                                    // IN TWO STEPS an amount at the bridge always has both ways out: on, or back.
+                                                    <>
+                                                        <Button
+                                                            size="sm"
+                                                            variant="outline"
+                                                            data-testid="send-it"
+                                                            onClick={() => {
+                                                                setForm({ ...form, token: String(deposit.token), amount: deposit.amount });
+                                                                setReceipt(null);
+                                                                say("send", null);
+                                                                amountField.current?.focus();
+                                                            }}
+                                                        >
+                                                            Send it
+                                                        </Button>
+                                                        <Button size="sm" data-testid="take" onClick={() => leave(walletPage("withdraw", deposit.token, deposit.amount, backToReceived(window.location), window.location))}>
+                                                            Take it into your balance
+                                                        </Button>
+                                                    </>
+                                                ) : (
+                                                    <Button size="sm" disabled={busy.received} data-testid="take" onClick={() => void press("received", null, async () => (await plugin.call("take", { token: deposit.token })).text)}>
+                                                        Take into balance
+                                                    </Button>
+                                                )
                                             }
                                         >
                                             <p className="font-medium">{deposit.amount} {deposit.token_name}</p>
@@ -306,6 +382,7 @@ export const App = ({ plugin }: { plugin: BridgePlugin }) => {
                                 })}
                             </ul>
                         )}
+                        {twoSteps && <Quiet>{ALSO_WHAT_YOU_PUT_IN}</Quiet>}
                         <Note said={said.received} />
                     </Section>
                 )}
@@ -329,7 +406,13 @@ export const App = ({ plugin }: { plugin: BridgePlugin }) => {
                                         buttons={
                                             <>
                                                 {canReceive(row) && (
-                                                    <Button size="sm" disabled={busy[key]} data-testid="receive" onClick={() => void press(key, row.from_chain, async () => (await plugin.call("receive", { from_chain: row.from_chain, seq, body: "" })).text)}>
+                                                    <Button size="sm" disabled={busy[key]} data-testid="receive" onClick={() =>
+                                                        void press(key, row.from_chain, async () => {
+                                                            const { text } = await plugin.call("receive", { from_chain: row.from_chain, seq, body: "" });
+                                                            // In two steps it is received and waits above, where the wallet's page takes it.
+                                                            return twoSteps && receivedNotTaken(text) ? RECEIVED_TAKE_IT : text;
+                                                        }, "link")
+                                                    }>
                                                         Receive
                                                     </Button>
                                                 )}
@@ -390,6 +473,7 @@ export const App = ({ plugin }: { plugin: BridgePlugin }) => {
                 {/* 3. Send. */}
                 {user && (
                     <Section id="send" title="Send to another chain">
+                        {twoSteps && <p className="text-sm" data-testid="why-two-steps">{WHY_TWO_STEPS}</p>}
                         <form className="space-y-3" onSubmit={send}>
                             {bridge.tokensNotGranted && (
                                 <div className="flex flex-wrap items-center gap-3 text-sm" data-testid="balances-not-seen">
@@ -486,7 +570,16 @@ export const App = ({ plugin }: { plugin: BridgePlugin }) => {
                             {SEND_HINTS.map((hint) => (
                                 <Quiet key={hint}>{hint}</Quiet>
                             ))}
-                            <Button type="submit" disabled={busy.send} data-testid="send-button">Send</Button>
+                            {twoSteps ? (
+                                <div className="flex flex-wrap gap-2">
+                                    <Button type="button" variant="outline" disabled={busy.send} data-testid="put-in" onClick={putItIn}>
+                                        1. {putIn(form.amount, chosen?.token_name ?? form.token)}
+                                    </Button>
+                                    <Button type="submit" disabled={busy.send} data-testid="send-button">2. Send</Button>
+                                </div>
+                            ) : (
+                                <Button type="submit" disabled={busy.send} data-testid="send-button">Send</Button>
+                            )}
                         </form>
                         <Note said={said.send} provider={providers[toChain]} />
                         {receipt && (
@@ -515,7 +608,7 @@ export const App = ({ plugin }: { plugin: BridgePlugin }) => {
                                             data={{ "data-chain": row.to_chain, "data-seq": String(row.seq), "data-state": row.state }}
                                             buttons={
                                                 row.state === STATE.canTakeBack && row.has_body ? (
-                                                    <Button size="sm" disabled={busy[key]} data-testid="take-back" onClick={() => void press(key, row.to_chain, async () => (await plugin.call("take_back", { to_chain: row.to_chain, seq: Number(row.seq) })).text)}>
+                                                    <Button size="sm" disabled={busy[key]} data-testid="take-back" onClick={() => void press(key, row.to_chain, async () => (await plugin.call(twoSteps ? "refund" : "take_back", { to_chain: row.to_chain, seq: Number(row.seq) })).text)}>
                                                         Take back
                                                     </Button>
                                                 ) : undefined
@@ -581,6 +674,23 @@ export const App = ({ plugin }: { plugin: BridgePlugin }) => {
                                                 <Input id={`root-${chain}`} data-testid="provider-field" value={rootOf(chain)} onChange={(event) => setRoots({ ...roots, [chain]: event.target.value })} placeholder="example.org:8443" autoComplete="off" />
                                             </div>
                                             <Button type="submit" size="sm" variant="outline" disabled={busy[key]} data-testid="keep-provider">Keep</Button>
+                                            {!seen[chain]?.name && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    disabled={busy[key]}
+                                                    data-testid="prove-name"
+                                                    onClick={() =>
+                                                        void press(key, chain, async () => {
+                                                            await plugin.call("prove_name", { chain });
+                                                            return NAME_PROVEN;
+                                                        }).then(() => bridge.readChains())
+                                                    }
+                                                >
+                                                    {PROVE_ITS_NAME}
+                                                </Button>
+                                            )}
                                         </form>
                                         <Note said={said[key]} provider={rootOf(chain)} />
                                     </Row>

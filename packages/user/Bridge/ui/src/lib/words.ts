@@ -182,6 +182,24 @@ export const SEND_HINTS = [
     "Check the account on the other chain: this chain cannot see whether it exists there.",
     "You get a link: the transfer is received with it. Keep it.",
 ];
+// ---- two steps: the wallet confirms what leaves and enters the balance ----
+
+export const WHY_TWO_STEPS =
+    "Your wallet confirms what leaves and enters your balance, so sending is two steps here: put the amount in at your wallet, then send it. What you put in and do not send can be taken out again.";
+/** The first step's button: what is put in, where the form says. */
+export const putIn = (amount: string, name: string) =>
+    amount.trim() && name.trim() ? `Put ${amount.trim()} ${name.trim()} in at your wallet` : "Put it in at your wallet";
+export const PROVE_ITS_NAME = "Prove its name";
+export const NAME_PROVEN = "Its name is proven here now.";
+export const IN_NOW_SEND = "The bridge holds it for you now. Send it.";
+export const NOT_PUT_IN = "Nothing was put in.";
+export const IN_YOUR_BALANCE = "It is in your balance.";
+export const NOT_TAKEN_OUT = "Nothing was taken out: it is still here.";
+export const ALSO_WHAT_YOU_PUT_IN = "What you put in at your wallet and have not sent is here too.";
+export const RECEIVED_TAKE_IT = "Received. Take it into your balance at your wallet.";
+/** The plugin's answer where the wallet's part of a receive was not signed. */
+export const receivedNotTaken = (text: string) => text.startsWith("Received, not yet in your balance.");
+
 export const CANNOT_SEE_BALANCES = "The bridge cannot see your balances yet.";
 export const LET_IT_SEE = "Let the bridge see your balances";
 export const NOT_LET = "You did not let the bridge see your balances: name the token by its symbol or its number.";

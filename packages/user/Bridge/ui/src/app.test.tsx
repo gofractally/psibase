@@ -24,13 +24,27 @@ let copied: string[] = [];
 const settle = async () => {
     for (let i = 0; i < 30; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
 };
-const show = async (plugin: FakePlugin, address = "/") => {
-    window.history.replaceState(null, "", address);
+/** Where the page left for (the wallet's pages), in the order it did. */
+let left: string[] = [];
+/** The page's own address in these tests: the bridge's host of a network. */
+const ORIGIN = "https://bridge.chain-a.example";
+/**
+ * Draws the page. `twoSteps`: the wallet confirms on its own pages
+ * (`lib/mode.ts`); false, the one-transaction mode, which is what the
+ * tests of the sections below are written in.
+ */
+const show = async (plugin: FakePlugin, address = "/", twoSteps = false) => {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`${ORIGIN}${address}`);
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root!.render(<App plugin={plugin} />));
+    await act(async () => root!.render(<App plugin={plugin} twoSteps={twoSteps} leave={(to) => left.push(to)} />));
     await settle();
+};
+const again = async () => {
+    await act(async () => root?.unmount());
+    root = null;
+    document.body.innerHTML = "";
 };
 /** What a person reads: the text of each element, a space between two, spaces as one space. */
 const words = (el: Element | null = document.body) =>
@@ -87,6 +101,7 @@ const full = (user = "bob") => {
 beforeEach(() => {
     document.body.innerHTML = "";
     copied = [];
+    left = [];
     Object.defineProperty(globalThis.navigator, "clipboard", {
         configurable: true,
         value: { writeText: async (text: string) => { copied.push(text); } },
@@ -193,6 +208,8 @@ describe("waiting for you", () => {
         await press(one("receive", row));
         expect(plugin.acts()).toEqual([{ method: "receive", args: { from_chain: THERE, seq: 42, body: "" } }]);
         expect(all("waiting-row").map((r) => r.dataset.seq)).toEqual(["40"]);
+        // Its row is gone: what became of it is said under the list.
+        expect(notes(section("waiting"))).toEqual([["Received: 10.00 wrapped CFE is in your balance.", false]]);
     });
     it("voids an expired one, and says what happens next", async () => {
         const plugin = full();
@@ -938,5 +955,253 @@ describe("a narrow screen", () => {
             expect(long.getAttribute("class")).toContain("break-all");
         expect(all("link").length).toBeGreaterThan(0);
         expect(all("allow-command")).toHaveLength(2);
+    });
+});
+
+// ---- TWO STEPS: the wallet confirms what leaves and enters the balance on its own pages ----
+
+describe("in two steps (the browser host cannot ask the person to confirm the wallet's part)", () => {
+    const WALLET = "https://tokens.chain-a.example";
+    /** The parts of a wallet page's address, read back. */
+    const parts = (address: string): Record<string, string> => {
+        const url = new URL(address);
+        return { page: `${url.origin}${url.pathname}`, ...Object.fromEntries(url.searchParams) };
+    };
+    const fillSend = async () => {
+        await type(one("send-token"), "cfe");
+        await type(one("send-amount"), "10");
+        await type(one("send-chain"), THERE);
+        await type(one("send-receiver"), "bob");
+        await type(one("send-days"), "3");
+    };
+    /** No call that holds the wallet's action was ever made. */
+    const neverTheWallets = (plugin: FakePlugin) => {
+        for (const method of ["send", "take", "take_back"] as const) expect(plugin.made(method), method).toHaveLength(0);
+    };
+
+    it("is what the page does today: the switch is on", async () => {
+        const { WALLET_CONFIRMS_ON_ITS_OWN_PAGES } = await import("@/lib/mode");
+        expect(WALLET_CONFIRMS_ON_ITS_OWN_PAGES).toBe(true);
+    });
+
+    it("says once, plainly, why sending is two steps, and offers both", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin, "/", true);
+        expect(words(one("why-two-steps"))).toBe(
+            "Your wallet confirms what leaves and enters your balance, so sending is two steps here: put the amount in at your wallet, then send it. What you put in and do not send can be taken out again.",
+        );
+        expect(all("why-two-steps")).toHaveLength(1);
+        expect(words(one("put-in"))).toBe("1. Put it in at your wallet");
+        expect(words(one("send-button"))).toBe("2. Send");
+        await type(one("send-token"), "cfe");
+        await type(one("send-amount"), "10");
+        expect(words(one("put-in"))).toBe("1. Put 10 cfe in at your wallet");
+    });
+
+    it("STEP 1 opens the token at the bridge and goes to the wallet's deposit page, with the way back and the form's values in it", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin, "/", true);
+        await fillSend();
+        await press(one("put-in"));
+        // The bridge's own call first: the token must be open before the wallet can put anything in.
+        expect(plugin.acts()).toEqual([{ method: "open_deposits", args: { token: "cfe" } }]);
+        // THE WALLET'S DEPOSIT PAGE: the bridge as the holder, its deposits (kind 16), the token's NUMBER, the amount.
+        expect(left).toHaveLength(1);
+        const to = parts(left[0]);
+        expect(to).toMatchObject({ page: `${WALLET}/deposit`, custodian: "bridge", kind: "16", token: "7", amount: "10" });
+        // THE WAY BACK is this page, https and on its own host (the wallet follows no other), and keeps the form.
+        const back = new URL(to.return);
+        expect(`${back.origin}${back.pathname}`).toBe(`${ORIGIN}/`);
+        expect(Object.fromEntries(back.searchParams)).toEqual({ back: "send", token: "cfe", amount: "10", chain: THERE, receiver: "bob", days: "3" });
+        expect(left[0]).toBe(
+            `${WALLET}/deposit?custodian=bridge&kind=16&token=7&amount=10&return=${encodeURIComponent(`${ORIGIN}/?back=send&token=cfe&amount=10&chain=${THERE}&receiver=bob&days=3`)}`,
+        );
+        neverTheWallets(plugin);
+    });
+
+    it("STEP 1 refused by the bridge (a token that cannot be sent) is said in red, and the page stays", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.refuse.open_deposits = "only a token its issuer can no longer take back (unrecallable) can be sent to another chain";
+        await show(plugin, "/", true);
+        await fillSend();
+        await press(one("put-in"));
+        expect(left).toEqual([]);
+        expect(notes(section("send"))).toEqual([["only a token its issuer can no longer take back (unrecallable) can be sent to another chain", true]]);
+    });
+
+    it("back from the wallet the form is as it was left, and STEP 2 sends out of what was put in", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.deposits = [deposit(7, "10.00", "CFE")];
+        await show(plugin, `/?back=send&token=cfe&amount=10&chain=${THERE}&receiver=bob&days=3&status=deposited`, true);
+        // The form, restored; and what the wallet said was done.
+        expect((one("send-token") as HTMLInputElement).value).toBe("cfe");
+        expect((one("send-amount") as HTMLInputElement).value).toBe("10");
+        expect((one("send-chain") as HTMLInputElement).value).toBe(THERE);
+        expect((one("send-receiver") as HTMLInputElement).value).toBe("bob");
+        expect((one("send-days") as HTMLInputElement).value).toBe("3");
+        expect(notes(section("send"))).toEqual([["The bridge holds it for you now. Send it.", false]]);
+        // The address is the page's own again: a reload does not say it twice.
+        expect(window.location.pathname + window.location.search).toBe("/");
+        // What was put in is where the person sees it.
+        expect(words(one("deposit"))).toContain("10.00 CFE");
+        // STEP 2: the bridge's own actions alone.
+        await submit(section("send"));
+        expect(plugin.acts()).toEqual([{ method: "send_from_deposit", args: { token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 3 } }]);
+        expect(words(one("link", one("send-receipt")))).toBe(linkOf(HERE, 0));
+        neverTheWallets(plugin);
+    });
+
+    it("back from the wallet with nothing put in says so and keeps the form", async () => {
+        await show(new FakePlugin("alice"), `/?back=send&token=cfe&amount=10&chain=${THERE}&receiver=bob&days=3&status=cancelled`, true);
+        expect(notes(section("send"))).toEqual([["Nothing was put in.", false]]);
+        expect((one("send-amount") as HTMLInputElement).value).toBe("10");
+        // A chain the person already has to do with is chosen, not typed again.
+        await again();
+        const known = full("alice");
+        await show(known, `/?back=send&token=cfe&amount=10&chain=${THERE}&receiver=bob&days=3`, true);
+        expect((all("chain-choice", section("send"))[0].querySelector("input") as HTMLInputElement).checked).toBe(true);
+        expect(notes(section("send"))).toEqual([]);
+    });
+
+    it("STEP 2 with too little put in is refused in the plugin's words", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.refuse.send_from_deposit = "Only 2.50 of it is held by the bridge for you: put the amount in first, at your wallet.";
+        await show(plugin, "/", true);
+        await fillSend();
+        await submit(section("send"));
+        expect(plugin.made("send_from_deposit")).toHaveLength(1);
+        expect(notes(section("send"))).toEqual([["Only 2.50 of it is held by the bridge for you: put the amount in first, at your wallet.", true]]);
+    });
+
+    it("shows an amount at the bridge as its own row with BOTH ways out: send it, or take it into the balance at the wallet", async () => {
+        const plugin = full("alice");
+        await show(plugin, "/", true);
+        const row = one("deposit");
+        expect(words(row)).toBe("2.00 wrapped CFE Send it Take it into your balance");
+        expect(words(section("received"))).toContain("What you put in at your wallet and have not sent is here too.");
+        // SEND IT fills the form with the token and the amount; nothing is asked.
+        await press(one("send-it", row));
+        expect((one("send-token") as HTMLInputElement).value).toBe("12");
+        expect((one("send-amount") as HTMLInputElement).value).toBe("2.00");
+        expect(plugin.acts()).toEqual([]);
+        expect(left).toEqual([]);
+        // TAKE IT INTO YOUR BALANCE: the wallet's withdraw page, and back to this page.
+        await press(one("take", row));
+        expect(plugin.acts()).toEqual([]);
+        expect(left).toEqual([`${WALLET}/withdraw?custodian=bridge&kind=16&token=12&amount=2.00&return=${encodeURIComponent(`${ORIGIN}/?back=received`)}`]);
+        neverTheWallets(plugin);
+    });
+
+    it("back from the wallet's withdraw page says what was done", async () => {
+        await show(new FakePlugin("alice"), "/?back=received&status=withdrawn", true);
+        expect(notes(section("received"))).toEqual([["It is in your balance.", false]]);
+        expect(window.location.pathname + window.location.search).toBe("/");
+        await again();
+        await show(full("alice"), "/?back=received&status=cancelled", true);
+        expect(notes(section("received"))).toEqual([["Nothing was taken out: it is still here.", false]]);
+        expect(all("deposit")).toHaveLength(1);
+    });
+
+    it("after a receive says to take it at the wallet, and it is in the row above with its button", async () => {
+        const plugin = full("bob");
+        plugin.deposits = [];
+        // What the plugin answers where the host refused the wallet's part.
+        plugin.receives = "Received, not yet in your balance. Taking it into your balance was refused: this needs your confirmation, which this client cannot ask for yet. It shows under “Received, not yet in your balance”.";
+        await show(plugin, "/", true);
+        await press(one("receive", all("waiting-row")[0]));
+        expect(plugin.acts()).toEqual([{ method: "receive", args: { from_chain: THERE, seq: 42, body: "" } }]);
+        // Its row is gone: said under the list, in the page's words for this mode.
+        expect(notes(section("waiting"))).toEqual([["Received. Take it into your balance at your wallet.", false]]);
+        expect(words(section("waiting"))).not.toContain("this client cannot ask");
+        const row = one("deposit");
+        expect(words(row)).toBe("10.00 wrapped CFE Send it Take it into your balance");
+        await press(one("take", row));
+        expect(parts(left[0])).toMatchObject({ page: `${WALLET}/withdraw`, custodian: "bridge", kind: "16", token: "12", amount: "10.00" });
+    });
+
+    it("says what the plugin says of any other receive, unchanged", async () => {
+        const plugin = full("carol");
+        plugin.receives = "Received: 10.00 wrapped CFE is waiting for bob, who takes it into their balance.";
+        await show(plugin, "/", true);
+        await press(one("receive", all("waiting-row")[0]));
+        expect(plugin.made("receive")).toHaveLength(1);
+        expect(notes(section("waiting"))).toEqual([["Received: 10.00 wrapped CFE is waiting for bob, who takes it into their balance.", false]]);
+        expect(all("deposit").map((row) => words(row.querySelector("p")))).toEqual(["2.00 wrapped CFE"]);
+    });
+
+    it("takes a voided transfer back with the bridge's refund, and it is then a row to take out or send again", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.sentRows = [progress(0, STATE.sent), progress(1, STATE.canTakeBack)];
+        await show(plugin, "/", true);
+        await press(one("take-back"));
+        expect(plugin.acts()).toEqual([{ method: "refund", args: { to_chain: THERE, seq: 1 } }]);
+        expect(notes(all("sent-row")[1])).toEqual([["Given back: 10.00 CFE is held by the bridge for you. Take it into your balance.", false]]);
+        expect(words(one("deposit"))).toBe("10.00 CFE Send it Take it into your balance");
+        neverTheWallets(plugin);
+    });
+
+    it("never says a forbidden word, and loses no button, in this mode either", async () => {
+        const plugin = full("alice");
+        plugin.sentRows.push(progress(2, STATE.sent, { expires: 1_797_000_000 }));
+        plugin.tokens = [{ token: 7, token_name: "CFE", balance: "120.00", can_send: true, why: "", home_chain: "" }];
+        plugin.refuse.send_from_deposit = "Only 2.50 of it is held by the bridge for you: put the amount in first, at your wallet.";
+        await show(plugin, `/?back=send&token=7&amount=10&chain=${THERE}&receiver=bob&days=3&status=deposited`, true);
+        await submit(section("send"));
+        await press(one("take-back"));
+        const copy = document.body.cloneNode(true) as HTMLElement;
+        copy.querySelectorAll('[data-testid="link"]').forEach((link) => link.remove());
+        expect(words(copy)).not.toMatch(/\b(body|bodies|record|records|proof|proofs|claim|claims|channel|channels)\b/i);
+        const buttons = Array.from(document.querySelectorAll("main button"), (button) => words(button));
+        for (const label of ["Send it", "Take it into your balance", "1. Put 10 CFE in at your wallet", "2. Send", "Receive", "Void", "Forget", "Copy link", "Keep", "Send back"]) expect(buttons, label).toContain(label);
+        for (const button of Array.from(document.querySelectorAll("main button"))) {
+            const parent = button.parentElement?.getAttribute("class") ?? "";
+            expect(parent.includes("flex-wrap") || button.getAttribute("type") === "submit", words(button)).toBe(true);
+        }
+    });
+});
+
+describe("in one transaction each (when the host can ask)", () => {
+    it("has no first step, no wallet page and none of the two-step words", async () => {
+        const plugin = full("alice");
+        await show(plugin, "/", false);
+        expect(one("why-two-steps")).toBeNull();
+        expect(one("put-in")).toBeNull();
+        expect(one("send-it")).toBeNull();
+        expect(words(one("send-button"))).toBe("Send");
+        expect(words(one("deposit"))).toBe("2.00 wrapped CFE Take into balance");
+        expect(words(section("received"))).not.toContain("What you put in at your wallet");
+        await press(one("take"));
+        await press(one("take-back"));
+        expect(plugin.acts().map((call) => call.method)).toEqual(["take", "take_back"]);
+        expect(left).toEqual([]);
+        // An address that looks like a return from the wallet is still read: the form's values harm nothing.
+    });
+});
+
+describe("a chain's name", () => {
+    it("is proven on the press of “Prove its name”, offered only where none is proven", async () => {
+        const plugin = full("bob");
+        await show(plugin);
+        expect(words(one("prove-name", one("chain-row")))).toBe("Prove its name");
+        await press(one("prove-name"));
+        expect(plugin.acts()).toEqual([{ method: "prove_name", args: { chain: THERE } }]);
+        expect(notes(one("chain-row"))).toEqual([["Its name is proven here now.", false]]);
+        expect(words(one("chain-attested", one("chain-row")))).toBe("calls itself network, as of 2026-12-11");
+        expect(one("prove-name")).toBeNull();
+    });
+    it("that cannot be proven from a page says why, with the hosts to allow where that is why", async () => {
+        const plugin = full("bob");
+        plugin.refuse.prove_name = "not-allowed: relay.chain-b.example is not on your list of outside hosts for bridge through relay";
+        await show(plugin);
+        await press(one("prove-name"));
+        expect(notes(one("chain-row"))).toEqual([["relay.chain-b.example is not on your list of outside hosts for bridge through relay", true]]);
+        expect(all("allow-command", one("chain-row")).map((command) => words(command))).toEqual([
+            "clpsi outside allow bridge relay.chain-b.example --via relay",
+            "clpsi outside allow bridge merkle.chain-b.example --via relay",
+        ]);
+        plugin.refuse.prove_name = "not-ready: that chain has proven no name yet";
+        await press(one("prove-name"));
+        expect(notes(one("chain-row"))).toEqual([["not-ready: that chain has proven no name yet", true]]);
+        expect(one("allow-help")).toBeNull();
     });
 });

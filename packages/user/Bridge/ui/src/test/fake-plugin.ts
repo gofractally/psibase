@@ -96,6 +96,8 @@ export class FakePlugin implements BridgePlugin {
     /** The wallet lets the bridge read the person's balances; and what the person answers when asked. */
     granted = true;
     answer: "granted" | "refused" = "granted";
+    /** What `receive` answers, where a test says (the wallet's part refused, say). */
+    receives: string | null = null;
     /** What a link opens to, where a test says; else a ready transfer for bob. */
     found: Waiting | null = null;
     /** A method that is refused with this text, until a test takes it away. */
@@ -182,6 +184,13 @@ export class FakePlugin implements BridgePlugin {
                 const row = this.waitingRows.find(same);
                 this.waitingRows = this.waitingRows.filter((other) => !same(other));
                 this.changed();
+                if (this.receives !== null) {
+                    // (Received, and not taken: it is in the deposit.)
+                    if (row?.receiver === this.user) this.deposits.push({ token: row.token, token_name: row.token_name, amount: row.amount, units: row.units });
+                    this.changed();
+                    return done({ text: this.receives, taken: false });
+                }
+                this.changed();
                 return done({ text: `Received: ${row?.amount} ${row?.token_name} is in your balance.`, taken: true });
             }
             case "void":
@@ -203,6 +212,23 @@ export class FakePlugin implements BridgePlugin {
             }
             case "transfer":
                 return done({ ...(this.found ?? waiting(Number(a.seq), STATE.ready)), from_chain: String(a.from_chain), seq: Number(a.seq), kept: false, has_body: a.body !== "" });
+            case "open_deposits": {
+                this.own();
+                const named = String(a.token).trim().replace(/^#/, "");
+                return done(/^[0-9]+$/.test(named) ? Number(named) : 7);
+            }
+            case "refund":
+                this.own();
+                this.sentRows = this.sentRows.map((row) => (row.to_chain === a.to_chain && Number(row.seq) === a.seq ? { ...row, state: STATE.takenBack } : row));
+                this.deposits.push({ token: 7, token_name: "CFE", amount: "10.00", units: 1000 });
+                this.changed();
+                return done({ id: "cafe", block: 14, text: "Given back: 10.00 CFE is held by the bridge for you. Take it into your balance." });
+            case "prove_name":
+                this.own();
+                this.names[String(a.chain)] = { name: "network", name_time: 1_797_000_000 };
+                this.changed();
+                return done(null);
+            case "send_from_deposit":
             case "send": {
                 this.own();
                 const seq = this.sentRows.length;

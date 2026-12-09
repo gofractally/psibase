@@ -273,6 +273,23 @@ interface! {
         /// and the bridge's `send`. Refused before anything is signed
         /// where the plugin can know the service would refuse.
         fn send(token: String, amount: String, to_chain: String, receiver: String, days: u16) -> SendReceipt;
+        /// THE SAME, WITH THE BRIDGE'S OWN ACTIONS ALONE, out of what is
+        /// already in the user's deposit at the bridge: for a client
+        /// whose host cannot yet ask the user to confirm a transaction
+        /// that holds another app's action (a page, today). The user put
+        /// the amount in at the wallet first. Refused, saying how much
+        /// is in, where the deposit holds less.
+        fn send_from_deposit(token: String, amount: String, to_chain: String, receiver: String, days: u16) -> SendReceipt;
+        /// Opens a token of this chain to deposits at the bridge, if it
+        /// is not open yet (the bridge's own action; nothing for a
+        /// wrapped token): what must be so before the user can put an
+        /// amount in at the wallet. Answers the token's number. Refused
+        /// for a token that could not be sent.
+        fn open_deposits(token: String) -> u32;
+        /// `take_back` with the bridge's own action alone: the voided
+        /// transfer goes back into the user's deposit at the bridge, and
+        /// the user takes it out at the wallet.
+        fn refund(to_chain: String, seq: u64) -> Receipt;
         /// The transfers the user sent from this device, by the chain
         /// they are for and their number, each with how far it is.
         fn sent(page: Page) -> Connection<Progress>;
@@ -350,6 +367,13 @@ interface! {
         /// balances (the wallet's `request_read`): "granted" or
         /// "refused" once decided.
         fn ask_balances() -> String;
+        /// PROVES WHAT ANOTHER CHAIN CALLS ITSELF, for a chain whose name
+        /// is not proven here yet (or has changed): asks the relay app,
+        /// which fetches the name and its proof from that chain's
+        /// provider and submits its own transaction. `not-ready:` where
+        /// no name can be proven yet; from a page it meets the same
+        /// outside-host rule as a receive.
+        fn prove_name(chain: String);
         /// One other chain, as it is shown ([`ChainSeen`]).
         fn chain(chain: String) -> ChainSeen;
         /// The other chains this device knows: those the user sent to

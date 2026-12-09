@@ -945,8 +945,13 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Bridge.psi
     PATH packages/user/Bridge
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Bridge_js_DEP} ClientPlugins
+    DEPENDS ${Bridge_js_DEP}
 )
+# cargo_psibase_package takes ONE value after DEPENDS (the page's target);
+# the rest is dropped. The package takes `/client-plugin.wasm` and
+# `/cli.view.wasm` from Bridge/client-plugin/dist, so without this line
+# `ninja Bridge` packed whatever plugin an earlier build had left there.
+add_dependencies(Bridge_ext ClientPlugins)
 
 # Example and test issuer services for the token ledger's issuer overrides (proxied
 # tokens): in the package index, so that a test chain can install them
