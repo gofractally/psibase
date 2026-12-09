@@ -219,6 +219,12 @@ pub struct Source {
     pub whole_only: bool,
 }
 
+/// Where the wallet returns the user after deciding about a `take` of
+/// `token`: a path on the bridge's own site.
+pub fn back_to_take(token: u32) -> String {
+    format!("/?back=take-{token}")
+}
+
 /// A TOKEN THE USER HOLDS, FOR THE SEND FORM: its balance as the wallet
 /// says it, and whether it can be sent to another chain, with why not.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -350,10 +356,6 @@ interface! {
         /// the bridge already holds for the user is sent as it is, and
         /// the wallet is not asked.
         fn send(token: String, amount: String, to_chain: String, receiver: String, days: u16, from: PaidFrom) -> SendReceipt;
-        /// `take_back` with the bridge's own action alone: the voided
-        /// transfer goes back into what the bridge holds for the user
-        /// ("Received, not yet in your balance"), to be taken from there.
-        fn refund(to_chain: String, seq: u64) -> Receipt;
         /// The transfers the user sent from this device, by the chain
         /// they are for and their number, each with how far it is.
         fn sent(page: Page) -> Connection<Progress>;
@@ -362,9 +364,10 @@ interface! {
         fn status(to_chain: String, seq: u64) -> Progress;
         /// TAKES BACK a transfer the user sent from this device that was
         /// voided where it was for (`state::CAN_TAKE_BACK`). ONE
-        /// transaction: the bridge's `refund` with the transfer's body,
-        /// and out of the deposit into the balance (the wallet's plugin
-        /// adds that).
+        /// transaction, the bridge's own `refund` with the transfer's
+        /// body: it goes back into what the bridge holds for the user
+        /// ("Received, not yet in your balance"), and `take` brings it
+        /// into the balance.
         fn take_back(to_chain: String, seq: u64) -> Receipt;
 
         // ---- receiving chain ----
@@ -489,8 +492,16 @@ interface! {
         /// RECEIVED, NOT YET IN THE BALANCE: everything the bridge holds
         /// for the user.
         fn deposits() -> Vec<Deposit>;
-        /// All that is in the user's deposit of a token, into the user's
-        /// balance: one transaction.
+        /// All that the bridge holds for the user of a token, into the
+        /// user's balance. THE WALLET IS ASKED, as for a send (its
+        /// `accept_into` where the user does not hold the token yet:
+        /// asked once per token, and that acceptance is a transaction of
+        /// its own; then its `request_payment` out of the bridge's
+        /// holding into the user's balance: asked each time). Where the
+        /// wallet has to ask the user this FAILS WITH `needs-user` and the
+        /// request's id, as `send` does; the wallet returns the user to
+        /// [`back_to_take`]'s path and the view calls `take` again, the
+        /// same. Declined in the wallet: the kind `declined`.
         fn take(token: u32) -> Receipt;
 
         // ---- everywhere ----

@@ -97,6 +97,9 @@ const NOT_ALLOWED: &str = "not-allowed: node.chain-b.example is not on your list
 const NOT_READY: &str = "not-ready: that chain has not sent it, or its proof is not ready yet";
 const RELAY_NO_CHANNEL: &str = "no-channel: the bridge has declared no channel for that chain: nothing from it counts yet";
 
+/// What a receive of one's own transfer says: it is held, and where to take it.
+const HELD_12: &str = "Received: 10.00 wrapped #12 is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.";
+
 /// The bridge plugin's own sentences.
 const NO_CHANNEL: &str = "This chain does not accept transfers from that chain: its producers have endorsed no channel for it.";
 const NO_LINK: &str = "This page does not have that transfer's link, and it is received only with it. Its sender has the link.";
@@ -150,6 +153,15 @@ enum Describes {
 
 /// The wallet's three answers to `request_payment` (its rules are its
 /// own: the bridge sees only which of them it gets).
+/// The wallet's answers to `accept_into`.
+#[derive(Clone, Debug, PartialEq)]
+enum Accepts {
+    Held,
+    Added,
+    Declined,
+    NeedsUser(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Pays {
     /// A permission covers it, or the user approved exactly this request:
@@ -213,6 +225,11 @@ struct Host {
     prove_finds: Option<&'static str>,
     /// What the plugin asked relay to prove, and into which transaction.
     proofs_asked: Vec<(u64, String, u64)>,
+    /// What the wallet answers a `take` (its acceptance and its movement home), and what it was asked.
+    accepts: Accepts,
+    takes: Pays,
+    accepts_asked: Vec<u32>,
+    takes_asked: Vec<(u32, String, u64)>,
     /// Where the wallet says a token can be paid from, besides the balance; and where the send in hand names.
     sources: Vec<(u32, tokens_client_api::Source)>,
     paid_from: tokens_client_api::Address,
@@ -286,6 +303,10 @@ impl Host {
             prove_fails: None,
             prove_finds: None,
             proofs_asked: Vec::new(),
+            accepts: Accepts::Held,
+            takes: Pays::Covered,
+            accepts_asked: Vec::new(),
+            takes_asked: Vec::new(),
             sources: Vec::new(),
             paid_from: Default::default(),
             proofs_given: Vec::new(),
@@ -514,6 +535,25 @@ impl Host {
                 let info = self.tokens.iter().find(|t| t.id == a.token).expect("a token the wallet knows").clone();
                 let units = tokens_core::decimal::parse(&a.amount, info.precision).expect("the amount is a decimal of the token's");
                 assert_eq!(a.amount, tokens_core::decimal::format(units, info.precision), "the amount is written with the token's places");
+                // HOME: out of what the bridge holds for the user into their own balance (`take`).
+                if a.from.trustee == "bridge" {
+                    assert_eq!(a.from, tokens_client_api::Address { trustee: "bridge".to_string(), beneficiary: self.user.clone(), kind: 16, tag: String::new(), name: String::new() }, "from: what the bridge holds for the user");
+                    assert_eq!(a.to, tokens_client_api::Address { trustee: self.user.clone(), beneficiary: self.user.clone(), kind: 0, tag: String::new(), name: String::new() }, "to: the user's own balance, and nowhere else");
+                    assert_eq!(a.memo, logic::memo::RECEIVED);
+                    assert_eq!(a.standing, None, "no standing permission is asked for this direction");
+                    assert_eq!(a.back, bridge_client_plugin::api::back_to_take(a.token));
+                    self.takes_asked.push((a.token, a.amount.clone(), a.tx));
+                    return match self.takes.clone() {
+                        Pays::Covered => {
+                            let from = Address { trustee: bridge, beneficiary: me, kind: 16, tag: String::new() };
+                            let action = Tokens::pack().transfer(a.token, from, Address::own(me), Quantity::new(units), Memo::new(a.memo).unwrap(), vec![], 0, 0);
+                            self.open.get_mut(&a.tx).unwrap().push(Act { service: "tokens".to_string(), method: action.method.to_string(), data: action.rawData });
+                            (OK, psio::to_pssz(&true))
+                        }
+                        Pays::Declined => (OK, psio::to_pssz(&false)),
+                        Pays::NeedsUser(words) | Pays::Fails(words) => fail(&words),
+                    };
+                }
                 assert_eq!(a.from, self.paid_from, "from: all empty for the user's own balance, else the place of theirs the view named");
                 assert_eq!(a.to, tokens_client_api::Address { trustee: "bridge".to_string(), beneficiary: self.user.clone(), kind: 16, tag: String::new(), name: String::new() }, "to: what the bridge holds for the user");
                 assert_eq!(a.memo, logic::memo::TO_SEND);
@@ -532,12 +572,10 @@ impl Host {
                     Pays::NeedsUser(words) | Pays::Fails(words) => fail(&words),
                 }
             }
-            "withdraw_from" => {
-                let a: w::withdraw_from = psio::from_pssz(&envelope.body).unwrap();
-                let from = Address { trustee: bridge, beneficiary: me, kind: a.kind, tag: String::new() };
-                let action = Tokens::pack().transfer(a.token, from, Address::own(me), Quantity::new(a.amount_units.parse().unwrap()), Memo::new(a.memo).unwrap(), vec![], 0, 0);
-                self.open.get_mut(&a.tx).expect("an open transaction").push(Act { service: "tokens".to_string(), method: action.method.to_string(), data: action.rawData });
-                (OK, Vec::new())
+            "to_decimal" => {
+                let a: w::to_decimal = psio::from_pssz(&envelope.body).unwrap();
+                let precision = self.tokens.iter().find(|t| t.id == a.token).unwrap().precision;
+                (OK, psio::to_pssz(&tokens_core::decimal::format(a.units, precision)))
             }
             // The user's own balances, for an app the user let read them.
             "sources_of_user" => {
@@ -570,11 +608,26 @@ impl Host {
                 self.read_granted = self.read_answer == "granted";
                 (OK, psio::to_pssz(&self.read_answer.to_string()))
             }
+            // THE USER'S ACCEPTANCE OF A TOKEN, asked of the wallet: held
+            // already (nothing added), or approved (the wallet adds its
+            // `accept`), or declined, or the user has to decide.
             "accept_into" => {
                 let a: w::accept_into = psio::from_pssz(&envelope.body).unwrap();
-                let action = Tokens::pack().accept(a.token);
-                self.open.get_mut(&a.tx).expect("an open transaction").push(Act { service: "tokens".to_string(), method: action.method.to_string(), data: action.rawData });
-                (OK, Vec::new())
+                assert!(self.open.contains_key(&a.tx), "the transaction named is one the bridge opened");
+                assert_eq!(a.back, bridge_client_plugin::api::back_to_take(a.token));
+                self.accepts_asked.push(a.token);
+                match self.accepts.clone() {
+                    Accepts::Held => (OK, psio::to_pssz(&"held".to_string())),
+                    Accepts::Added => {
+                        let action = Tokens::pack().accept(a.token);
+                        self.open.get_mut(&a.tx).unwrap().push(Act { service: "tokens".to_string(), method: action.method.to_string(), data: action.rawData });
+                        // (Held from then on.)
+                        self.accepts = Accepts::Held;
+                        (OK, psio::to_pssz(&"added".to_string()))
+                    }
+                    Accepts::Declined => (OK, psio::to_pssz(&"declined".to_string())),
+                    Accepts::NeedsUser(words) => fail(&words),
+                }
             }
             other => fail(&format!("no such method: {other}")),
         }
@@ -852,7 +905,8 @@ impl Host {
             }
         }
         // (After the bridge's part: a take in the same transaction takes what was just given back.)
-        if actions.iter().any(|a| a.service == "tokens" && a.method == "transfer") && actions.iter().any(|a| a.service == "tokens" && a.method == "accept") {
+        // (A TAKE: the wallet's transfer alone, out of what the bridge holds. A send's transfer comes with the bridge's `send`.)
+        if actions.iter().any(|a| a.service == "tokens" && a.method == "transfer") && !actions.iter().any(|a| a.service == "bridge") {
             self.deposits.clear();
         }
         self.applied.push(actions);
@@ -1446,7 +1500,7 @@ fn the_transfers_a_user_was_given_are_kept_with_their_bodies_until_received_or_f
     // RECEIVED, with the body kept with the link: it is off the list.
     host.receive(&there(), 0, "").unwrap();
     assert!(host.waiting().is_empty());
-    assert_eq!(host.names(), [vec!["bridge.receive"], vec!["tokens.accept", "tokens.transfer"]]);
+    assert_eq!(host.names(), [vec!["bridge.receive"]]);
 }
 
 #[test]
@@ -1469,7 +1523,7 @@ fn a_device_keeps_at_most_a_hundred_links() {
 // ---- receive ----
 
 #[test]
-fn receiving_ones_own_transfer_is_one_press_and_two_transactions() {
+fn receiving_ones_own_transfer_is_one_transaction_into_what_the_bridge_holds_and_take_brings_it_home() {
     let mut host = Host::start_as("bob");
     host.wrapped.push((there(), 3, 12));
     let body = lock(0xbb, 3, 1000, "bob", "carol");
@@ -1477,16 +1531,23 @@ fn receiving_ones_own_transfer_is_one_press_and_two_transactions() {
     let proof = host.proof_of(&there(), 4);
     assert!(proof.checkpoint.is_some() && proof.record == record);
     let received = host.receive(&there(), 4, &text(&body)).unwrap();
-    // THE FIRST: the bridge's `receive`, ALONE, with the claims and the
-    // record relay proved into that very transaction, and the body. THE
-    // SECOND: the wallet's accept and the transfer out of the deposit.
-    assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)], logic::take_actions(account("bob"), 12, 1000)]);
-    assert_eq!(host.names(), [vec!["bridge.receive"], vec!["tokens.accept", "tokens.transfer"]]);
-    assert_eq!(host.carried_proof, [true, false], "the proof is in the first and not in the second");
+    // ONE TRANSACTION: the bridge's `receive`, ALONE, with the claims and
+    // the record relay proved into that very transaction, and the body.
+    // It is then held for him by the bridge: the wallet is not asked here.
+    assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)]]);
+    assert_eq!(host.names(), [vec!["bridge.receive"]]);
+    assert_eq!(host.carried_proof, [true]);
     assert_eq!(host.proofs_asked.iter().map(|(_, from, seq)| (from.clone(), *seq)).collect::<Vec<_>>(), [(there(), 4)], "relay is asked once, for that chain and number");
-    assert_eq!((received.text.as_str(), received.taken), ("Received: 10.00 wrapped #12 is in your balance.", true));
-    assert!(host.deposits().is_empty() && host.open.is_empty());
+    assert_eq!((received.text.as_str(), received.taken), (HELD_12, false));
+    assert!(host.accepts_asked.is_empty() && host.takes_asked.is_empty(), "the wallet is asked nothing by a receive");
+    assert!(!host.deposits().is_empty() && host.open.is_empty());
     assert_eq!(host.events, ["transfers_changed"]);
+    // TAKE brings it home: the wallet's transfer out of what the bridge holds, in a transaction of its own.
+    host.take(12).unwrap();
+    assert_eq!(host.applied[1], logic::take_actions(account("bob"), 12, 1000)[1..]);
+    assert_eq!(host.carried_proof, [true, false], "the proof is in the first and not in the second");
+    assert!(host.deposits().is_empty());
+    host.applied.truncate(1);
     // The arguments, read back as the service reads them.
     let (channel, checkpoint, events, read, bytes): (Checksum256, Option<CheckpointClaim>, EventsClaim, Record, Vec<u8>) = psio::from_pssz(&host.applied[0][0].data).unwrap();
     assert_eq!((channel, checkpoint, events, read, bytes), (channel_bytes(&there()), proof.checkpoint.clone(), proof.events.clone(), record, body));
@@ -1498,25 +1559,25 @@ fn receiving_ones_own_transfer_is_one_press_and_two_transactions() {
     let proof = host.proof_of(&there(), 5);
     assert!(proof.checkpoint.is_none());
     let received = host.receive(&there(), 5, &text(&body)).unwrap();
-    assert_eq!((received.text.as_str(), received.taken), ("Received: 4.00 CFE is in your balance.", true));
-    assert_eq!(host.applied[2..], [vec![logic::receive(&proof, &body)], logic::take_actions(account("bob"), 7, 400)]);
+    assert_eq!((received.text.as_str(), received.taken), ("Received: 4.00 CFE is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.", false));
+    assert_eq!(host.applied[1..], [vec![logic::receive(&proof, &body)]]);
 }
 
 #[test]
-fn a_wrapped_tokens_first_arrival_is_the_same_two_transactions_and_it_is_in_the_balance() {
+fn a_wrapped_tokens_first_arrival_is_the_same_one_transaction_and_it_is_held_for_the_receiver() {
     let mut host = Host::start_as("bob");
     let body = lock(0xbb, 3, 1000, "bob", "carol");
     host.arriving(&there(), 0, &body);
     // No wrapped token of it is here: before, the page can name none.
     let before = host.transfer(&there(), 0, &text(&body)).unwrap();
     assert_eq!((before.token, before.token_name.as_str()), (0, "wrapped token"));
-    // The receive makes it (number 12), and the second transaction takes it.
+    // The receive makes it (number 12).
     let proof = host.proof_of(&there(), 0);
     let received = host.receive(&there(), 0, &text(&body)).unwrap();
-    assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)], logic::take_actions(account("bob"), 12, 1000)]);
+    assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)]]);
     // The person is told what any arrival tells them.
-    assert_eq!((received.text.as_str(), received.taken), ("Received: 10.00 wrapped #12 is in your balance.", true));
-    assert!(host.deposits().is_empty());
+    assert_eq!((received.text.as_str(), received.taken), (HELD_12, false));
+    assert!(!host.deposits().is_empty());
     assert_eq!(host.wrapped, [(there(), 3, 12)]);
 }
 
@@ -1683,7 +1744,7 @@ fn receive_refuses_after_the_proof_what_the_chain_would_refuse_and_drops_its_tra
     host.nothing_signed();
     assert_eq!(host.waiting().len(), 1);
     // And then it is received with its true body.
-    assert_eq!(host.receive(&there(), 0, &text(&body)).unwrap().text, "Received: 10.00 wrapped #12 is in your balance.");
+    assert_eq!(host.receive(&there(), 0, &text(&body)).unwrap().text, HELD_12);
     assert!(host.open.is_empty());
 }
 
@@ -1705,7 +1766,7 @@ fn when_relay_cannot_prove_it_its_failure_is_the_answer_and_the_opened_transacti
 // ---- the first transfer from a chain ----
 
 #[test]
-fn the_first_transfer_from_a_chain_is_the_same_two_transactions_as_any_other() {
+fn the_first_transfer_from_a_chain_is_the_same_one_transaction_as_any_other() {
     let mut host = Host::start_as("bob");
     // The bridge here has never sent to that chain nor received from it:
     // it has declared no channel. This chain's producers have endorsed
@@ -1715,18 +1776,18 @@ fn the_first_transfer_from_a_chain_is_the_same_two_transactions_as_any_other() {
     let record = host.arriving(&there(), 0, &body);
     assert_eq!(host.transfer(&there(), 0, &text(&body)).unwrap().state, state::READY);
     let received = host.receive(&there(), 0, &text(&body)).unwrap();
-    // EXACTLY TWO: the bridge's `receive` alone, with the proof; the
-    // wallet's two. NO `listen` ANYWHERE (the played chain refuses one).
+    // EXACTLY ONE: the bridge's `receive` alone, with the proof. NO
+    // `listen` ANYWHERE (the played chain refuses one).
     let proof = host.proof_of(&there(), 0);
-    assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)], logic::take_actions(account("bob"), 12, 1000)]);
-    assert_eq!(host.names(), [vec!["bridge.receive"], vec!["tokens.accept", "tokens.transfer"]]);
-    assert_eq!(host.carried_proof, [true, false]);
+    assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)]]);
+    assert_eq!(host.names(), [vec!["bridge.receive"]]);
+    assert_eq!(host.carried_proof, [true]);
     assert_eq!(proof.record, record);
     // Relay was asked once, with no channel named, and nothing was dropped.
     assert_eq!(host.proofs_asked.iter().map(|(_, from, seq)| (from.clone(), *seq)).collect::<Vec<_>>(), [(there(), 0)]);
     assert_eq!(host.dropped, 0);
     assert!(host.open.is_empty() && host.proven.is_empty());
-    assert_eq!((received.text.as_str(), received.taken), ("Received: 10.00 wrapped #12 is in your balance.", true));
+    assert_eq!((received.text.as_str(), received.taken), (HELD_12, false));
     // (The bridge's `receive` declared the channel.)
     assert_eq!(host.channels, [there()]);
 }
@@ -1748,7 +1809,7 @@ fn a_transfer_from_a_chain_with_neither_a_declared_nor_an_endorsed_channel_is_re
     // Endorsed since: received, with no more ado.
     host.endorsed.push(there());
     host.receive(&there(), 0, &text(&body)).unwrap();
-    assert_eq!(host.names(), [vec!["bridge.receive"], vec!["tokens.accept", "tokens.transfer"]]);
+    assert_eq!(host.names(), [vec!["bridge.receive"]]);
 }
 
 #[test]
@@ -1769,35 +1830,7 @@ fn a_refused_first_transaction_is_said_in_the_chains_words_and_the_link_stays() 
     assert_eq!(host.waiting().len(), 1, "it still waits");
 }
 
-#[test]
-fn when_the_second_transaction_is_refused_it_is_received_and_in_the_deposit_and_take_finishes_it() {
-    let mut host = Host::start_as("bob");
-    let body = lock(0xbb, 4, 700, "bob", "carol");
-    host.arriving(&there(), 1, &body);
-    host.next_wrapped = 8;
-    host.refusals = vec![None, Some("chain: service 'tokens' aborted with message: the receiver rejects this token".to_string())];
-    let received = host.receive(&there(), 1, &text(&body)).unwrap();
-    assert_eq!(
-        (received.text.as_str(), received.taken),
-        ("Received, not yet in your balance. Taking it into your balance was refused: the receiver rejects this token. It shows under “Received, not yet in your balance”.", false)
-    );
-    assert_eq!(host.names(), [["bridge.receive"]], "the receive was applied; the take was not");
-    // IT IS IN THE DEPOSIT, and `take` finishes it: one transaction.
-    assert_eq!(host.deposits(), vec![Deposit { token: 8, token_name: "wrapped TEA".to_string(), amount: "7.00".to_string(), units: 700 }]);
-    let taken = host.take(8).unwrap();
-    assert_eq!(host.applied[1], logic::take_actions(account("bob"), 8, 700));
-    assert_eq!(taken.text, "7.00 wrapped TEA is in your balance.");
-    assert!(host.deposits().is_empty());
-    // The user says no to the second: the same.
-    let body = lock(0xbb, 4, 50, "bob", "carol");
-    host.arriving(&there(), 2, &body);
-    host.refusals = vec![None, Some("declined: you did not approve the transaction".to_string())];
-    let received = host.receive(&there(), 2, &text(&body)).unwrap();
-    assert_eq!(received.text, "Received, not yet in your balance. Taking it into your balance was refused: you did not approve the transaction. It shows under “Received, not yet in your balance”.");
-    assert_eq!(host.deposits()[0].units, 50);
-}
-
-// ---- void, the notice, and taking back ----
+// ---- void, the notice, and taking back ----// ---- void, the notice, and taking back ----
 
 #[test]
 fn void_asks_the_relay_app_and_signs_nothing_itself() {
@@ -1852,15 +1885,16 @@ fn a_notice_is_received_by_its_number_and_the_transfer_is_then_taken_back_once()
     assert!(host.open.is_empty() && host.proven.is_empty() && host.dropped == 1);
 
     // TAKE BACK: ONE transaction: the bridge's refund WITH THE ORIGINAL
-    // BODY, the wallet's accept, and out of the deposit.
+    // BODY, and nothing of the wallet's. It is then held for her by the bridge.
     let taken = host.take_back(&there(), 0).unwrap();
-    assert_eq!(host.applied[2], logic::take_back_actions(&on_there, 0, &body, account("alice"), 7, 1000));
-    assert_eq!(host.names()[2], ["bridge.refund", "tokens.accept", "tokens.transfer"]);
+    assert_eq!(host.applied[2], vec![logic::refund(&on_there, 0, &body)]);
+    assert_eq!(host.names()[2], ["bridge.refund"]);
     assert_eq!(host.carried_proof, [false, true, false]);
     let (channel, seq, bytes): (Checksum256, u64, Vec<u8>) = psio::from_pssz(&host.applied[2][0].data).unwrap();
     assert_eq!((channel, seq, bytes), (on_there, 0, body.clone()));
-    assert_eq!(taken.text, "Taken back: 10.00 CFE is in your balance again.");
-    assert!(host.deposits().is_empty());
+    assert_eq!(taken.text, "Given back: 10.00 CFE is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
+    assert_eq!(host.deposits(), vec![Deposit { token: 7, token_name: "CFE".to_string(), amount: "10.00".to_string(), units: 1000 }]);
+    assert!(host.accepts_asked.is_empty() && host.takes_asked.is_empty(), "the wallet is asked nothing by a take back");
     assert_eq!(host.status(&there(), 0).unwrap().state, state::TAKEN_BACK);
     // ONCE.
     assert_eq!(host.take_back(&there(), 0), Err("that transfer was taken back already".to_string()));
@@ -1903,7 +1937,7 @@ fn take_back_refuses_before_anything_is_signed_what_cannot_be_taken_back() {
     host.refusals = vec![Some("chain: service 'bridge' aborted with message: the token's issuer has frozen it".to_string())];
     assert_eq!(host.take_back(&there(), 0), Err("chain: the token's issuer has frozen it".to_string()));
     assert_eq!(host.status(&there(), 0).unwrap().state, state::CAN_TAKE_BACK);
-    assert_eq!(host.take_back(&there(), 0).unwrap().text, "Taken back: 10.00 CFE is in your balance again.");
+    assert_eq!(host.take_back(&there(), 0).unwrap().text, "Given back: 10.00 CFE is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
 }
 
 #[test]
@@ -1915,8 +1949,8 @@ fn a_wrapped_token_sent_home_and_voided_is_taken_back_as_the_wrapped_token() {
     host.notice_arriving(&there(), 0, 0, &body);
     assert_eq!(host.receive(&there(), 0, "").unwrap().text, "This chain now knows: your transfer number 0 was not received on the other chain in time. Take it back under “On its way”.");
     let taken = host.take_back(&there(), 0).unwrap();
-    assert_eq!(host.applied[2], logic::take_back_actions(&channel_bytes(&there()), 0, &body, account("alice"), 12, 400));
-    assert_eq!(taken.text, "Taken back: 4.00 wrapped #12 is in your balance again.");
+    assert_eq!(host.applied[2], vec![logic::refund(&channel_bytes(&there()), 0, &body)]);
+    assert_eq!(taken.text, "Given back: 4.00 wrapped #12 is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
 }
 
 #[test]
@@ -2322,12 +2356,12 @@ fn a_no_in_the_wallet_is_declined_in_one_sentence_and_nothing_is_sent() {
 }
 
 #[test]
-fn refund_gives_a_voided_transfer_back_to_the_deposit_with_the_bridges_action_alone() {
+fn take_back_gives_a_voided_transfer_back_into_what_the_bridge_holds_with_the_bridges_action_alone() {
     let mut host = Host::start();
     host.sends("cfe", 7, "10", 1000, &there(), "bob", 1);
     let body = host.sent_events[0].body.clone();
-    let call = |host: &mut Host, to: &str, seq: u64| -> Result<Receipt, String> { host.view("refund", psio::to_pssz(&(to.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap()) };
-    // Not voided: `take_back`'s own refusal.
+    let call = |host: &mut Host, to: &str, seq: u64| -> Result<Receipt, String> { host.view("take_back", psio::to_pssz(&(to.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap()) };
+    // Not voided: refused.
     assert_eq!(call(&mut host, &there(), 0), Err("That transfer cannot be taken back yet: it has not been voided on the other chain, or this chain has not been told. Until it expires it can still be received there.".to_string()));
     host.voids.push(VoidRow { channel: channel_of(&there()), seq: 0, body_hash: sha256(&body), refunded: false });
     // ONE transaction: the bridge's `refund` ALONE, with the transfer's
@@ -2335,45 +2369,75 @@ fn refund_gives_a_voided_transfer_back_to_the_deposit_with_the_bridges_action_al
     let given = call(&mut host, &there(), 0).unwrap();
     assert_eq!(host.applied[1], vec![logic::refund(&channel_bytes(&there()), 0, &body)]);
     assert_eq!(host.names()[1], ["bridge.refund"]);
-    assert_eq!(given.text, "Given back: 10.00 CFE is held by the bridge for you. Take it into your balance.");
+    assert_eq!(given.text, "Given back: 10.00 CFE is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
     // IT IS IN THE DEPOSIT, where the person sees it and takes it out.
     assert_eq!(host.deposits(), vec![Deposit { token: 7, token_name: "CFE".to_string(), amount: "10.00".to_string(), units: 1000 }]);
     assert_eq!(host.status(&there(), 0).unwrap().state, state::TAKEN_BACK);
     assert_eq!(host.events.iter().filter(|e| *e == "transfers_changed").count(), 2);
-    // ONCE; and the other refusals are `take_back`'s.
+    // ONCE; and what is no transfer of this device's.
     assert_eq!(call(&mut host, &there(), 0), Err("that transfer was taken back already".to_string()));
     assert_eq!(call(&mut host, &there(), 5), Err("no transfer number 5 to that chain was sent from this device".to_string()));
     assert_eq!(call(&mut host, "bbbb", 0), Err(NOT_AN_ID.to_string()));
     assert_eq!(host.applied.len(), 2);
-    assert_eq!(host.call_on("shop", "shop/view", "refund", psio::to_pssz(&(there(), 0u64))), Err("this is for the Bridge app's own view".to_string()));
+    assert_eq!(host.call_on("shop", "shop/view", "take_back", psio::to_pssz(&(there(), 0u64))), Err("this is for the Bridge app's own view".to_string()));
+}
+
+// ---- take: the wallet is asked ----
+
+const ACCEPT_NEEDS: &str = "needs-user: tokens Acc3pt_0123456789: bridge asks to have you hold #12: that is yours to decide, in tokens";
+const HOME_NEEDS: &str = "needs-user: tokens H0me_0123456789ab: bridge asks to move 2.50 #12: that is yours to decide, in tokens";
+
+#[test]
+fn a_take_of_a_token_not_held_yet_asks_the_wallet_for_the_acceptance_first_and_passes_its_answer_up() {
+    let mut host = Host::start_as("bob");
+    host.wrapped.push((there(), 3, 12));
+    host.deposits.insert(12, 250);
+    // THE USER HAS TO DECIDE (asked once per token): the wallet's failure, kind and id and words, as it is.
+    host.accepts = Accepts::NeedsUser(ACCEPT_NEEDS.to_string());
+    assert_eq!(host.take(12), Err(ACCEPT_NEEDS.to_string()));
+    assert_eq!((host.accepts_asked.len(), host.takes_asked.len(), host.dropped, host.open.len()), (1, 0, 1, 0), "the movement is not asked for before the acceptance is had");
+    host.nothing_signed();
+    // APPROVED: the wallet adds its `accept`, which is A TRANSACTION OF ITS OWN, submitted then (an
+    // approval is used up when the wallet adds its action); then the movement home is asked for,
+    // and the user has to decide that too.
+    host.accepts = Accepts::Added;
+    host.takes = Pays::NeedsUser(HOME_NEEDS.to_string());
+    assert_eq!(host.take(12), Err(HOME_NEEDS.to_string()));
+    assert_eq!(host.names(), [["tokens.accept"]]);
+    assert_eq!(host.applied[0], logic::take_actions(account("bob"), 12, 250)[..1]);
+    assert_eq!((host.takes_asked.len(), host.open.len()), (1, 0));
+    // APPROVED TOO: held by now, so nothing more is accepted; the wallet's transfer out of what the bridge holds.
+    host.takes = Pays::Covered;
+    let taken = host.take(12).unwrap();
+    assert_eq!(host.names(), [["tokens.accept"], ["tokens.transfer"]]);
+    assert_eq!(host.applied[1], logic::take_actions(account("bob"), 12, 250)[1..]);
+    assert_eq!(taken.text, "2.50 wrapped #12 is in your balance.");
+    assert!(host.deposits().is_empty() && host.open.is_empty());
 }
 
 #[test]
-fn where_the_host_refuses_the_wallets_part_of_a_receive_it_is_received_and_stays_in_the_deposit() {
-    // A PAGE TODAY: the host signs a transaction of the bridge's own
-    // actions and refuses one that holds the wallet's, since it cannot
-    // ask the person to confirm it.
-    let cannot_ask = "declined: this needs your confirmation, which this client cannot ask for yet";
+fn a_no_in_the_wallet_to_a_take_is_said_once_and_it_stays_held_by_the_bridge() {
     let mut host = Host::start_as("bob");
     host.wrapped.push((there(), 3, 12));
-    let body = lock(0xbb, 3, 1000, "bob", "carol");
-    host.arriving(&there(), 0, &body);
-    host.refusals = vec![None, Some(cannot_ask.to_string())];
-    let received = host.receive(&there(), 0, &text(&body)).unwrap();
-    // The first transaction, the bridge's own, was applied; the second was refused.
-    assert_eq!(host.names(), [["bridge.receive"]]);
-    assert_eq!(
-        (received.text.as_str(), received.taken),
-        ("Received, not yet in your balance. Taking it into your balance was refused: this needs your confirmation, which this client cannot ask for yet. It shows under “Received, not yet in your balance”.", false)
-    );
-    assert_eq!(host.deposits(), vec![Deposit { token: 12, token_name: "wrapped #12".to_string(), amount: "10.00".to_string(), units: 1000 }]);
-    // `send`, `take` and `take_back` are refused whole, in the host's words: nothing of them is signed.
-    host.refusals = vec![Some(cannot_ask.to_string())];
-    assert_eq!(host.take(12), Err(cannot_ask.to_string()));
-    assert_eq!(host.applied.len(), 1);
+    host.deposits.insert(12, 250);
+    let declined = Err("declined: You declined it in your wallet. It stays held for you by the bridge.".to_string());
+    // No to holding the token: the movement is not asked for.
+    host.accepts = Accepts::Declined;
+    assert_eq!(host.take(12), declined);
+    assert_eq!((host.takes_asked.len(), host.open.len()), (0, 0));
+    // No to the movement.
+    host.accepts = Accepts::Held;
+    host.takes = Pays::Declined;
+    assert_eq!(host.take(12), declined);
+    host.nothing_signed();
+    assert_eq!(host.deposits()[0].units, 250);
+    // Any other failure of the wallet's: its words.
+    host.takes = Pays::Fails("out of what bridge holds for you, it may ask only to bring your tokens into your own balance".to_string());
+    assert_eq!(host.take(12), Err("out of what bridge holds for you, it may ask only to bring your tokens into your own balance".to_string()));
+    assert!(host.open.is_empty());
 }
 
-// ---- where a send is paid from ----
+// ---- where a send is paid from ----// ---- where a send is paid from ----
 
 #[test]
 fn a_token_is_listed_with_where_the_wallet_says_it_can_be_paid_from() {
@@ -2500,8 +2564,9 @@ fn take_moves_all_that_is_in_the_deposit_and_refuses_an_empty_one() {
     assert_eq!(listed.iter().map(|d| (d.token, d.token_name.as_str(), d.units)).collect::<Vec<_>>(), vec![(7, "CFE", 40), (12, "wrapped #12", 250)]);
     assert_eq!(listed[1], Deposit { token: 12, token_name: "wrapped #12".to_string(), amount: "2.50".to_string(), units: 250 });
     let taken = host.take(12).unwrap();
-    assert_eq!(host.applied, vec![logic::take_actions(account("bob"), 12, 250)]);
-    assert_eq!(host.names(), [["tokens.accept", "tokens.transfer"]]);
+    // (He holds the token already: the wallet's transfer home, alone.)
+    assert_eq!(host.applied, vec![logic::take_actions(account("bob"), 12, 250)[1..].to_vec()]);
+    assert_eq!(host.names(), [["tokens.transfer"]]);
     assert_eq!(taken.text, "2.50 wrapped #12 is in your balance.");
     host.refusals = vec![Some("chain: service 'tokens' aborted with message: the receiver rejects this token".to_string())];
     host.deposits.insert(12, 1);

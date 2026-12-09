@@ -282,6 +282,37 @@ describe("what is asked, in words", () => {
         expect(said(meaningWords, held, "alice")).toBe("@bob will own it.");
     });
 
+    it("asks to hold a token by saying who asks, what holding it means, and what the wallet itself read of the token", () => {
+        const hold = deposit({ asker: "bridge", sender: "bridge", what: "accept", token: 12, label: "#12", amount: "", units: "" });
+        const none = { trustee: "", beneficiary: "", kind: 0, tag: "", name: "" };
+        const ask = { ...hold, from: none, to: none, facts: { issuer: "bridge", unrecallable: true, unfreezable: false } };
+        expect(screenFor(ask, "alice", 0)).toEqual({ kind: "decide", ask });
+        expect(screenFor({ ...ask, state: "approved" }, "alice", 0)).toEqual({ kind: "over", ask: { ...ask, state: "approved" }, how: "approved" });
+        expect(said(askWords, ask, "alice")).toBe("Hold #12 in your balance? @bridge asks, so that it can give you what it has for you.");
+        expect(said(meaningWords, ask, "alice")).toBe(
+            "You do not hold it yet. Nothing is moved by this. Once you hold it, anyone can send it to you. It is issued by @bridge: a name alone proves nothing. Its issuer can freeze what you hold.",
+        );
+        expect(said(meaningWords, { ...ask, facts: { issuer: "carol", unrecallable: false, unfreezable: false } }, "alice")).toContain("Its issuer can take it back from you and freeze what you hold.");
+        expect(said(meaningWords, { ...ask, facts: { issuer: "carol", unrecallable: true, unfreezable: true } }, "alice")).toContain("Its issuer can neither take it back from you nor freeze what you hold.");
+        expect(said(meaningWords, { ...ask, facts: undefined }, "alice")).toContain("The wallet could not read who issued it: a name alone proves nothing.");
+        expect(approveLabel(ask)).toBe("Hold #12, asked by @bridge");
+        // A kind the page does not know is still never shown.
+        expect(screenFor({ ...ask, what: "something" }, "alice", 0)).toEqual({ kind: "unsupported", app: "bridge" });
+    });
+
+    it("says a movement home as taking it out of what the app holds, into the balance", () => {
+        const home = deposit({
+            from: { trustee: "bridge", beneficiary: "alice", kind: 16, tag: "", name: "" },
+            to: { trustee: "alice", beneficiary: "alice", kind: 0, tag: "", name: "" },
+        });
+        expect(said(askWords, home, "alice")).toBe(
+            "Take 5.0000 PSI out of your account at @bridge into your balance.",
+        );
+        expect(said(meaningWords, home, "alice")).toBe(
+            "It is yours already: @bridge holds it for you. After this it is in your own balance.",
+        );
+    });
+
     it("names an account by the name the plugin read from its tag", () => {
         const savings = {
             trustee: "alice",

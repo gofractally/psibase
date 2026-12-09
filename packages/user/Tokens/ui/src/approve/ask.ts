@@ -36,7 +36,7 @@ export type Requested = {
     sender: string;
     /** The account it was made as. */
     user: string;
-    /** "payment", "permission", "balances". */
+    /** "payment", "permission", "balances", "accept". */
     what: string;
     token: number;
     /** For a payment: the amount with the token's places, and the same in the smallest unit. */
@@ -66,8 +66,14 @@ export type Requested = {
     back?: string | null;
 };
 
+/**
+ * What the page reads of a token itself, from the wallet's own plugin, to
+ * say of a token the user is asked to hold. Absent: it could not be read.
+ */
+export type TokenFacts = { issuer: string; unrecallable: boolean; unfreezable: boolean };
+
 /** A request with the label of its token ("PSI", "#7"), which the page reads from the plugin. */
-export type Asking = Requested & { label: string };
+export type Asking = Requested & { label: string; facts?: TokenFacts };
 
 /** How a token is called: its symbol in capitals, or "#7" for one without. */
 export const labelOf = (
@@ -165,6 +171,17 @@ export function screenFor(
             : ask.expires && nowSeconds >= ask.expires
               ? { kind: "over", ask, how: "expired" }
               : { kind: "decide", ask };
+    // TO HOLD A TOKEN (APP-REQUESTS.md, 3): decided here; approved, the
+    // asking app's next try adds the acceptance and the record is used up.
+    if (isAcceptAsk(ask)) {
+        if (ask.state === "pending")
+            return ask.expires && nowSeconds >= ask.expires
+                ? { kind: "over", ask, how: "expired" }
+                : { kind: "decide", ask };
+        if (ask.state === "approved" || ask.state === "declined")
+            return { kind: "over", ask, how: ask.state };
+        return { kind: "unknown" };
+    }
     // A kind this page does not know is never shown as a payment.
     if (ask.what !== "payment" || !ask.amount || !ask.to || !ask.from)
         return { kind: "unsupported", app: asker(ask) };
@@ -176,6 +193,9 @@ export function screenFor(
         return { kind: "over", ask, how: ask.state };
     return { kind: "unknown" };
 }
+
+/** A request to hold a token the user does not hold: a token, no amount, nothing moves. */
+export const isAcceptAsk = (ask: Requested): boolean => ask.what === "accept";
 
 /** A request for the read grant: no token, no amount, nothing moves. */
 export const isReadAsk = (ask: Requested): boolean => ask.what === "balances";
@@ -257,6 +277,15 @@ export function placeWords(a: Address, me: string): Words {
     ];
 }
 
+/** Out of what another account holds for the user, into the user's own balance. */
+export const comesHome = (ask: Requested, me: string): boolean =>
+    !!ask.from &&
+    !!ask.to &&
+    ask.from.beneficiary === me &&
+    ask.from.trustee !== me &&
+    isOwn(ask.to) &&
+    ask.to.trustee === me;
+
 /** Whether the funds are still the user's afterwards (held for them). */
 export const staysMine = (ask: Requested, me: string): boolean =>
     !!ask.to && ask.to.beneficiary === me;
@@ -276,7 +305,20 @@ export function askWords(ask: Asking, me: string): Words {
             name(asker(ask)),
             ` wants to read, on this device: ${READ_SCOPE}.`,
         ];
+    if (isAcceptAsk(ask))
+        return [
+            `Hold ${ask.label} in your balance? `,
+            name(asker(ask)),
+            " asks, so that it can give you what it has for you.",
+        ];
     if (!ask.from || !ask.to) return [];
+    // HOME: out of what an app holds for the user, into the user's own balance.
+    if (comesHome(ask, me))
+        return [
+            `Take ${amountText(ask)} out of your account${called(ask.from)} at `,
+            name(ask.from.trustee),
+            " into your balance.",
+        ];
     return [
         `Move ${amountText(ask)} from `,
         ...placeWords(ask.from, me),
@@ -295,7 +337,14 @@ export function meaningWords(ask: Requested, me: string): Words {
         return [
             "Nothing is moved, and it cannot move anything. It is told your own balances, not what others hold for you. It reads them without asking again until you take this back in the wallet's Settings.",
         ];
+    if (isAcceptAsk(ask)) return acceptMeaning(ask as Asking);
     if (!ask.to) return [];
+    if (comesHome(ask, me))
+        return [
+            "It is yours already: ",
+            name(ask.from!.trustee),
+            " holds it for you. After this it is in your own balance.",
+        ];
     if (staysMine(ask, me)) {
         return ask.to.trustee === me
             ? ["It stays yours."]
@@ -308,9 +357,36 @@ export function meaningWords(ask: Requested, me: string): Words {
     return [name(ask.to.beneficiary), " will own it."];
 }
 
+/**
+ * What holding a token means, and what the wallet itself read of the
+ * token: who issued it, and what its issuer can still do to what the
+ * user holds of it. A token's name is never taken as proof of what it is.
+ */
+export function acceptMeaning(ask: Asking): Words {
+    const first =
+        "You do not hold it yet. Nothing is moved by this. Once you hold it, anyone can send it to you. ";
+    if (!ask.facts)
+        return [first, "The wallet could not read who issued it: a name alone proves nothing."];
+    const can = [
+        ask.facts.unrecallable ? null : "take it back from you",
+        ask.facts.unfreezable ? null : "freeze what you hold",
+    ].filter((what): what is string => !!what);
+    return [
+        first,
+        "It is issued by ",
+        name(ask.facts.issuer),
+        ": a name alone proves nothing. ",
+        can.length
+            ? `Its issuer can ${can.join(" and ")}.`
+            : "Its issuer can neither take it back from you nor freeze what you hold.",
+    ];
+}
+
 /** The button that approves: who and what, so that it cannot be pressed unread. */
 export const approveLabel = (ask: Asking): string =>
-    isReadAsk(ask)
+    isAcceptAsk(ask)
+        ? `Hold ${ask.label}, asked by @${asker(ask)}`
+        : isReadAsk(ask)
         ? `Let @${asker(ask)} read these`
         : `Approve ${amountText(ask)} for @${asker(ask)}`;
 

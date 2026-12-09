@@ -632,6 +632,16 @@ pub mod what {
     /// One movement of the user's tokens to an address, into a transaction
     /// the asking app is building (`request_payment`).
     pub const PAYMENT: &str = "payment";
+    /// The user's acceptance of a token they do not hold yet, into a
+    /// transaction the asking app is building (`accept_into`).
+    pub const ACCEPT: &str = "accept";
+}
+
+/// What `accept_into` answers.
+pub mod accepting {
+    pub const HELD: &str = "held";
+    pub const ADDED: &str = "added";
+    pub const DECLINED: &str = "declined";
 }
 
 pub mod decision {
@@ -1929,7 +1939,11 @@ interface! {
         /// WHERE `token` CAN BE PAID FROM, under the read grant: the
         /// user's own balance first (also when it is 0), then their
         /// sub-accounts of it, then what others hold for them of it that
-        /// THEY may take out (not frozen, not empty). From the wallet's
+        /// THEY may take out (not frozen, not empty) and the calling app
+        /// may ask about: what the calling app itself holds for them, and
+        /// what an account holds for them outside an app's escrow. What
+        /// ANOTHER app holds for them is not listed (`request_payment`
+        /// refuses it to this app). From the wallet's
         /// tables, so as far as the user's first hundred lines go
         /// (`summary().more_balances`). What an app then asks for with
         /// `request_payment` is still the user's to decide.
@@ -1992,15 +2006,22 @@ interface! {
         /// is not withdrawn from in part. `amount_units` is digits, the
         /// smallest unit. It submits nothing.
         fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
-        /// Adds, to a transaction the calling app's plugin opened, the
-        /// user's own acceptance of `token` (the service's `accept`): the
-        /// user holds a balance of it from then on, which is what lets a
-        /// `withdraw_from` after it in the same transaction land in a
-        /// balance that never held the token. Accepting a token already
-        /// accepted changes nothing. It moves nothing and asks the user
-        /// nothing of its own; the transaction is shown and signed as any
-        /// that crosses apps. It submits nothing.
-        fn accept_into(tx: u64, token: u32);
+        /// THE WALLET IS ASKED to add the user's `tokens.accept(token)` to
+        /// the transaction `tx` the caller opened: what lets an arrived
+        /// token into the balance of an account that never held it. It
+        /// makes the user a holder of that token, so THE USER DECIDES,
+        /// once per token (the acceptance itself is what is kept, on
+        /// chain).
+        ///
+        /// `accepting::HELD`: the user holds the token already; nothing is
+        /// added. `ADDED`: the user approved exactly this request, and the
+        /// wallet added its own action to `tx` (the caller submits it).
+        /// `DECLINED`: the user declined, for this request only. A token the
+        /// user REJECTED is refused in words: it is the user's to undo in
+        /// the wallet, not an app's to ask about again. Otherwise the
+        /// request is recorded and the answer is the failure `needs-user`
+        /// with its id, as `request_payment`'s. `back`: as there.
+        fn accept_into(tx: u64, token: u32, back: String) -> String;
         /// For the network's resource app (`vserver`) only: adds, to the
         /// transaction `tx`, a deposit of the user's into their FUEL (what
         /// the resource service holds for them, under its own kind): at most

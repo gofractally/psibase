@@ -192,6 +192,9 @@ pub struct Asked {
     /// (`each` / `total` / `days` above, `payment.standing`), which stays
     /// as asked because the asker's retry is matched against it.
     pub given: Option<api::Limits>,
+    /// For a request that is no payment (`what::ACCEPT`): where the user
+    /// returns after deciding (a payment keeps its own).
+    pub back: Option<String>,
 }
 table!(Asked, persistent, String, |row| row.id.clone());
 

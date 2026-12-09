@@ -546,7 +546,7 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
         ("shop", buy("2", "bob")),
         ("shop", buy("1", "carol")),
         ("bank", buy("1", "bob")),
-        ("shop", Buy { from: Address::held("bank", "alice", 16), ..buy("1", "bob") }),
+        ("shop", Buy { from: Address::held("alice", "alice", 16), ..buy("1", "bob") }),
     ] {
         let (reply, out) = pays(&mut store, from, &other);
         needed(&reply.unwrap_err());
@@ -662,6 +662,45 @@ fn only_the_users_own_tokens_are_asked_for_and_what_cannot_be_paid_is_refused_be
     assert_eq!(rows(&store, "Asked"), 0);
     // What somebody holds FOR the user is the user's: asked for.
     recorded(&mut store, "shop", &Buy { from: Address::held("shop", "alice", 16), ..buy("1", "alice") });
+}
+
+/// OUT OF WHAT AN APP HOLDS FOR THE USER: the app that holds it may ask to
+/// bring it home, to the user's own balance, and the user is asked each
+/// time. Out of another app's holding, to anywhere else, or with a
+/// standing permission: refused before the user is asked.
+#[test]
+fn an_app_asks_to_bring_home_only_what_it_holds_for_the_user_and_only_to_the_users_balance() {
+    let mut store = wallet_of_alice();
+    let refused = |store: &mut Store, asker: &str, buy: Buy| -> String {
+        let (reply, out) = pays(store, asker, &buy);
+        assert!(!out.iter().any(|e| e.method == "present" || e.method.starts_with("tx_add")));
+        let said = reply.unwrap_err();
+        assert!(!said.starts_with("needs-user"), "{said}");
+        said
+    };
+    let home = |holder: &str| Buy { from: Address::held(holder, "alice", 16), memo: "home", ..buy("1", "alice") };
+    // ANOTHER APP'S HOLDING: not this app's to ask about.
+    assert_eq!(refused(&mut store, "shop", home("bazaar")), "shop may ask to take your tokens out of what it holds for you, not out of what bazaar holds for you");
+    // ANOTHER USER'S: not the user's tokens at all (the rule above this one).
+    refused(&mut store, "shop", Buy { from: Address::held("shop", "bob", 16), ..buy("1", "alice") });
+    // A DESTINATION THAT IS NOT THE USER'S BALANCE: somebody else, another holding of the app's, a sub-account.
+    for to in [Address::own("bob"), Address::held("shop", "alice", 17), Address::held("alice", "alice", 16)] {
+        assert_eq!(refused(&mut store, "shop", Buy { to, ..home("shop") }), "out of what shop holds for you, it may ask only to bring your tokens into your own balance");
+    }
+    // NO STANDING PERMISSION for this direction yet.
+    refused(&mut store, "shop", Buy { standing: Some(Limits { each: "1".into(), total: "5".into(), days: 30 }), ..home("shop") });
+    assert_eq!(rows(&store, "Asked"), 0);
+    // ITS OWN HOLDING, HOME: the user is asked; approved, the wallet adds the transfer out of the holding, once.
+    let id = recorded(&mut store, "shop", &home("shop"));
+    let asked = request(&mut store, &id).unwrap();
+    let place = |a: &api::Address| (a.trustee.clone(), a.beneficiary.clone(), a.kind);
+    assert_eq!((asked.asker.as_str(), place(&asked.from), place(&asked.to)), ("shop", ("shop".to_string(), "alice".to_string(), 16), ("alice".to_string(), "alice".to_string(), 0)));
+    decide(&mut store, &id, true).unwrap();
+    let (reply, out) = pays(&mut store, "shop", &home("shop"));
+    assert_eq!(reply, Ok(true));
+    assert!(!added(&out, Allowed::Once).is_empty());
+    // A sub-account of the user's own (held by the user) is not an app's holding: asked for as before.
+    recorded(&mut store, "shop", &Buy { from: Address::held("alice", "alice", 16), ..buy("1", "shop") });
 }
 
 #[test]

@@ -22,6 +22,7 @@ import {
     balanceText,
     historyWords,
     isNoRequest,
+    isAcceptAsk,
     isReadAsk,
     labelOf,
     mayApprove,
@@ -46,7 +47,7 @@ type Page = {
     last: number | null;
     before: string | null;
 };
-type TokenInfo = { id: number; precision: number; symbol: string };
+type TokenInfo = { id: number; precision: number; symbol: string; issuer?: string; unrecallable?: boolean; unfreezable?: boolean };
 type BalanceLine = { token: TokenInfo; amount: string };
 type Methods = {
     /**
@@ -272,13 +273,13 @@ const drawOver = (ask: Asking, how: "approved" | "declined" | "expired") => {
     if (how === "declined")
         return other(
             ["You declined this"],
-            ["Nothing was moved. ", acct(app), " was told."],
+            [isAcceptAsk(ask) ? "You do not hold it. " : "Nothing was moved. ", acct(app), " was told."],
             undefined,
             backLink,
         );
     return other(
         ["This request has expired"],
-        ["Nothing was moved. Go back to ", acct(app), " and ask again."],
+        [isAcceptAsk(ask) ? "Nothing changed. Go back to " : "Nothing was moved. Go back to ", acct(app), " and ask again."],
         undefined,
         backLink,
     );
@@ -392,7 +393,9 @@ const labelled = async (record: Requested): Promise<Asking> => {
     const token = await plugin
         .call("token", { id: record.token })
         .catch(() => null);
-    return { ...record, label: labelOf(token, record.token) };
+    // (What the wallet's own plugin read of the token; what it left out is not guessed.)
+    const facts = token?.issuer ? { issuer: token.issuer, unrecallable: token.unrecallable === true, unfreezable: token.unfreezable === true } : undefined;
+    return { ...record, label: labelOf(token, record.token), facts };
 };
 
 let reading = 0;

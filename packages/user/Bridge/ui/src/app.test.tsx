@@ -1465,9 +1465,9 @@ describe("a send the wallet has to ask the person about", () => {
     });
 });
 
-describe("out of what the bridge holds into the balance (the wallet's part, asked of the plugin as ever)", () => {
-    const HOSTS = "declined: this needs your confirmation, which this client cannot ask for yet";
-    const PLAIN = "This browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.";
+describe("out of what the bridge holds into the balance: the wallet is asked", () => {
+    const NEEDS = "needs-user: tokens Acc3pt_0123456789: bridge asks to have you hold #12: that is yours to decide, in tokens";
+    const WALLETS = "bridge asks to have you hold #12: that is yours to decide, in tokens";
     it("take, take back and receive are one call each, and nothing leaves for the wallet's pages", async () => {
         const plugin = full("alice");
         await show(plugin);
@@ -1479,18 +1479,62 @@ describe("out of what the bridge holds into the balance (the wallet's part, aske
         expect(left).toEqual([]);
         expect(told).toEqual([]);
     });
-    it("where the browser host cannot sign them yet, each says so plainly", async () => {
+    it("TAKE that the wallet has to ask about: the wallet's own sentence and one button to the wallet's approval page, nothing by itself", async () => {
         const plugin = full("alice");
-        plugin.refuse.take = HOSTS;
-        plugin.refuse.take_back = HOSTS;
-        plugin.receives = `Received, not yet in your balance. Taking it into your balance was refused: ${HOSTS}`;
+        plugin.refuse.take = NEEDS;
         await show(plugin);
         await press(one("take"));
-        expect(notes(section("received"))).toEqual([[PLAIN, true]]);
-        await press(one("take-back"));
-        expect(notes(section("sent"))).toEqual([[PLAIN, true]]);
-        await press(one("receive"));
-        expect(notes(section("waiting"))).toContainEqual([`Received, not yet in your balance. ${PLAIN}`, false]);
+        expect(plugin.made("take")).toEqual([{ token: 12 }]);
+        // Not a refusal: the wallet's sentence, without the kind and the id.
+        expect(notes(section("received"))).toEqual([[WALLETS, false]]);
+        expect(one("needs-you", section("received"))!.dataset).toMatchObject({ app: "tokens", request: "Acc3pt_0123456789" });
+        expect(left).toEqual([]);
+        await press(one("decide-in-wallet", section("received")));
+        expect(left).toEqual(["https://tokens.chain-a.example/approve.html?request=Acc3pt_0123456789&user=alice"]);
+        // What is held stays listed.
+        expect(words(one("deposit"))).toBe("2.00 wrapped CFE Take into balance");
+    });
+    it("FRAMED, the host is told which app the person is needed in, and nothing navigates", async () => {
+        const plugin = full("alice");
+        plugin.refuse.take = NEEDS;
+        await show(plugin, "/", true);
+        await press(one("take"));
+        await press(one("decide-in-wallet", section("received")));
+        expect(left).toEqual([]);
+        expect(told).toEqual([[{ dock: 1, type: "needs-user", app: "tokens", request: "Acc3pt_0123456789", user: "alice" }, "https://home.chain-a.example"]]);
+    });
+    it("BACK FROM THE WALLET the take is asked again ONCE by itself, the address is the page's own, and a reload takes nothing", async () => {
+        const plugin = full("alice");
+        await show(plugin, "/?back=take-12&status=approved");
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(plugin.acts()).toEqual([{ method: "take", args: { token: 12 } }]);
+        expect(notes(section("received"))).toEqual([["2.00 wrapped CFE is in your balance.", false]]);
+        await again();
+        const reloaded = full("alice");
+        await show(reloaded, "/");
+        expect(reloaded.acts()).toEqual([]);
+        // What is no such address takes nothing.
+        await again();
+        const other = full("alice");
+        await show(other, "/?back=take-x");
+        expect(other.acts()).toEqual([]);
+    });
+    it("back, and the wallet asks the second thing (to bring it home, after holding it): its sentence and the button again", async () => {
+        const plugin = full("alice");
+        plugin.refuse.take = "needs-user: tokens H0me_0123456789ab: bridge asks to move 2.00 #12: that is yours to decide, in tokens";
+        await show(plugin, "/?back=take-12");
+        expect(plugin.made("take")).toHaveLength(1);
+        expect(notes(section("received"))).toEqual([["bridge asks to move 2.00 #12: that is yours to decide, in tokens", false]]);
+        expect(one("needs-you", section("received"))!.dataset).toMatchObject({ request: "H0me_0123456789ab" });
+    });
+    it("declined in the wallet, or refused: red, in its own words, and it stays listed", async () => {
+        const plugin = full("alice");
+        plugin.refuse.take = "declined: You declined it in your wallet. It stays held for you by the bridge.";
+        await show(plugin);
+        await press(one("take"));
+        expect(notes(section("received"))).toEqual([["You declined it in your wallet. It stays held for you by the bridge.", true]]);
+        expect(one("decide-in-wallet", section("received"))).toBeNull();
+        expect(words(one("deposit"))).toBe("2.00 wrapped CFE Take into balance");
     });
     it("has no link to the wallet's deposit or withdraw pages, no step buttons and none of their words", async () => {
         const plugin = full("alice");

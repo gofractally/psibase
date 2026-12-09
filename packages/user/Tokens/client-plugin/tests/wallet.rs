@@ -725,36 +725,6 @@ fn an_app_withdraws_into_its_transaction_only_from_what_it_holds_for_the_user_it
     }
 }
 
-#[test]
-fn an_app_adds_the_users_acceptance_of_a_token_to_its_transaction() {
-    use psibase::ServiceWrapper;
-    let subscription = start();
-    answer(subscription, 40);
-    // Beside `deposit_into` and `withdraw_from`: the user's own `accept`,
-    // into the transaction the caller opened. Nothing is sent, nobody is asked.
-    broker::request(plugin, "shop", 41, "accept_into", psio::to_pssz(&(81u64, 1u32)));
-    let out = sent();
-    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "nothing is sent and nobody is asked: {out:?}");
-    let add = one(out, "tx_add");
-    assert_eq!(add.to, HOST);
-    broker::reply(plugin, add.request, OK, Vec::new());
-    let add = psio::from_pssz::<args::tx_add>(&add.body).unwrap();
-    assert_eq!(add.handle, 81, "into the transaction the caller opened");
-    assert_eq!(add.actions.len(), 1, "the acceptance, and nothing that moves anything");
-    assert_eq!(add.actions[0].method, "accept");
-    assert_eq!(add.actions[0].data, tokens::Wrapper::pack().accept(1).rawData.to_vec());
-    let out = sent();
-    let reply = out.iter().find(|e| e.in_reply_to == Some(41)).unwrap();
-    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
-    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "{out:?}");
-
-    // Refused before anything is added: the wallet's own view, which is no app.
-    broker::request(plugin, VIEW, 42, "accept_into", psio::to_pssz(&(82u64, 1u32)));
-    let out = sent();
-    assert!(out.iter().all(|e| e.method != "tx_add"), "{out:?}");
-    assert_eq!(out.iter().find(|e| e.in_reply_to == Some(42)).unwrap().method, ERROR);
-}
-
 // ---------------------------------------------------------------------
 // Other apps' requests that the user decides: the request table's rules.
 
@@ -893,8 +863,12 @@ fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
     };
     let rows = [
         row(1, "alice", 0, "", "1000000", 3, token),
-        // Held by the bridge for her, hers to take out; listed after her sub-account.
-        row(1, "bridge", 16, "", "25000", 2, token),
+        // Held by the asking app for her, hers to take out; listed after her sub-account.
+        row(1, "shop", 16, "", "25000", 2, token),
+        // Held by ANOTHER app for her: not this app's to ask about, so not offered to it.
+        row(1, "bridge", 16, "", "33000", 2, token),
+        // Held for her by an account outside any app's escrow (a type under 16): hers to pay from.
+        row(1, "carol", 3, "", "10000", 2, token),
         row(1, "alice", api::sub_account::KEPT, &rent, "400000", api::sub_account::KEPT_TERMS, token),
         // Only the holder may take it out; empty; of another token: none is listed.
         row(1, "shop", 20, "", "70000", 1, token),
@@ -921,7 +895,8 @@ fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
         [
             ("balance", "", "", 0, "", "100.0000", 1_000_000),
             ("sub-account", "alice", "alice", api::sub_account::KEPT, "rent", "40.0000", 400_000),
-            ("holding", "bridge", "alice", 16, "", "2.5000", 25_000),
+            ("holding", "carol", "alice", 3, "", "1.0000", 10_000),
+            ("holding", "shop", "alice", 16, "", "2.5000", 25_000),
         ]
     );
     assert_eq!(sources[1].from.tag, rent);
@@ -967,6 +942,97 @@ fn acceptance_told(store: &mut Store, app: &str, row: &str) -> Result<String, St
 fn readers(store: &mut Store) -> Vec<(String, bool)> {
     let list: Connection<api::BalanceReader> = psio::from_pssz(&asks(store, VIEW, "readers", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
     list.edges.into_iter().map(|e| (e.node.app, e.node.allowed)).collect()
+}
+
+/// `app` asks the wallet to add alice's acceptance of token 1 to its
+/// transaction 81; the node says of her own row for it what `row` says.
+fn asks_to_accept(store: &mut Store, app: &str, row: &str) -> (Result<String, String>, Vec<Envelope>) {
+    broker::request(plugin, app, 720, "accept_into", psio::to_pssz(&(81u64, 1u32, "/?back=take".to_string())));
+    let mut out = host_serves(store);
+    if let Some(asked) = out.iter().find(|e| e.method == "query").cloned() {
+        let query = query_of(&asked);
+        assert!(query.contains(r#"address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "")"#), "{query}");
+        broker::reply(plugin, asked.request, OK, psio::to_pssz(&format!(r#"{{"data":{{"address":{row},"holder":0,{CAT}}}}}"#).into_bytes()));
+        out.extend(host_serves(store));
+    }
+    // (The host takes the action the wallet adds to the app's transaction.)
+    if let Some(add) = out.iter().find(|e| e.method == "tx_add_allowed").cloned() {
+        broker::reply(plugin, add.request, OK, Vec::new());
+        out.extend(host_serves(store));
+    }
+    let reply = out.iter().find(|e| e.in_reply_to == Some(720)).unwrap_or_else(|| panic!("no answer: {:?}", out.iter().map(|e| (e.method.clone(), e.to.clone())).collect::<Vec<_>>())).clone();
+    let result = if reply.method == OK { Ok(psio::from_pssz::<String>(&reply.body).unwrap()) } else { Err(psio::from_pssz::<String>(&reply.body).unwrap()) };
+    (result, out)
+}
+
+/// ACCEPTING A TOKEN IS THE USER'S DECISION, ONCE PER TOKEN: an app that
+/// asks for it is told the user has to decide; approved, the wallet adds
+/// its own `accept` to the app's transaction with its word, once. A token
+/// held already needs nothing and nobody; a rejected one is not asked about.
+#[test]
+fn an_app_asks_for_the_users_acceptance_of_a_token_and_the_user_decides_once() {
+    use psibase::ServiceWrapper;
+    let mut store = wallet_of_alice();
+    const NOT_HELD: &str = "null";
+    let nothing_added = |out: &[Envelope]| assert!(out.iter().all(|e| !e.method.starts_with("tx_add") && e.method != "submit" && e.method != "tx_submit"), "{out:?}");
+
+    // NOT HELD: recorded, the wallet's own view is asked for, nothing is added.
+    let (reply, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    let said = reply.unwrap_err();
+    assert!(said.starts_with("needs-user: tokens ") && said.contains("shop asks to have you hold"), "{said}");
+    let id = said.split(':').nth(1).unwrap().trim().strip_prefix("tokens ").unwrap().to_string();
+    assert!(out.iter().any(|e| e.method == "present"));
+    nothing_added(&out);
+    let asked: api::Requested = psio::from_pssz(&asks(&mut store, VIEW, "request", psio::to_pssz(&(id.clone(),))).0.unwrap()).unwrap();
+    assert_eq!((asked.asker.as_str(), asked.sender.as_str(), asked.user.as_str(), asked.what.as_str(), asked.token, asked.amount.as_str(), asked.back.clone()), ("shop", "shop", "alice", api::what::ACCEPT, 1, "", None));
+    // Asked again while it waits: the same request.
+    let (again, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    assert!(again.unwrap_err().contains(&id));
+    nothing_added(&out);
+    // Only the wallet's own view decides; it is told where the app wants the user back.
+    assert!(asks(&mut store, "shop", "decide", psio::to_pssz(&(id.clone(), true))).0.is_err());
+    let back: api::Back = psio::from_pssz(&asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true))).0.unwrap()).unwrap();
+    assert_eq!(back.back, "/?back=take");
+    // ANOTHER APP is not covered by it.
+    let (other, out) = asks_to_accept(&mut store, "bazaar", NOT_HELD);
+    assert!(other.unwrap_err().starts_with("needs-user: tokens "));
+    nothing_added(&out);
+    // APPROVED: the wallet's own action, with its word, into the app's transaction; once.
+    let (reply, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    assert_eq!(reply.as_deref(), Ok(api::accepting::ADDED));
+    assert!(!out.iter().any(|e| e.method == "tx_add"), "never added without the wallet's word");
+    let adds: Vec<_> = out.iter().filter(|e| e.method == "tx_add_allowed").collect();
+    assert_eq!(adds.len(), 1);
+    let add = psio::from_pssz::<args::tx_add_allowed>(&adds[0].body).unwrap();
+    assert_eq!((add.handle, add.actions.len(), add.actions[0].method.as_str()), (81, 1, "accept"));
+    assert_eq!(add.actions[0].data, tokens::Wrapper::pack().accept(1).rawData.to_vec());
+    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit"), "nothing is sent by the wallet");
+    // The approval is used up: asked again (still not held), the user is asked again.
+    let (reply, _) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    let second = reply.unwrap_err();
+    assert!(second.starts_with("needs-user: tokens ") && !second.contains(&id), "{second}");
+    // DECLINED: no, heard once, and nothing is added.
+    let second = second.split(':').nth(1).unwrap().trim().strip_prefix("tokens ").unwrap().to_string();
+    asks(&mut store, VIEW, "decide", psio::to_pssz(&(second, false))).0.unwrap();
+    let (reply, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    assert_eq!(reply.as_deref(), Ok(api::accepting::DECLINED));
+    nothing_added(&out);
+
+    // HELD ALREADY: yes, with nothing added and nobody asked.
+    let (reply, out) = asks_to_accept(&mut store, "shop", r#"{"amount":"0","terms":3}"#);
+    assert_eq!(reply.as_deref(), Ok(api::accepting::HELD));
+    nothing_added(&out);
+    assert!(out.iter().all(|e| e.method != "present"));
+    // REJECTED: refused in words; it is the user's to undo, and nobody is asked.
+    let (reply, out) = asks_to_accept(&mut store, "shop", r#"{"amount":"250","terms":19}"#);
+    let said = reply.unwrap_err();
+    assert!(said.starts_with("you have rejected ") && !said.starts_with("needs-user"), "{said}");
+    nothing_added(&out);
+    assert!(out.iter().all(|e| e.method != "present"));
+    // The wallet's own view is no app: refused before anything.
+    let (reply, out) = asks_to_accept(&mut store, VIEW, NOT_HELD);
+    assert!(reply.is_err());
+    nothing_added(&out);
 }
 
 #[test]

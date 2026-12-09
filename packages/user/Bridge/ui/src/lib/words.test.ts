@@ -16,8 +16,6 @@ import {
     APPROVED_NOT_SIGNED,
     NOT_SIGNED,
     hostCannotConfirm,
-    receivedNotTaken,
-    receivedSaid,
     sentState,
     steps,
     takeBackAfter,
@@ -248,13 +246,5 @@ describe("what this browser cannot sign yet", () => {
     it("is said plainly, with where it does work", () => {
         expect(APPROVED_NOT_SIGNED).toBe("Your wallet approved it, but this browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.");
         expect(NOT_SIGNED).toBe("This browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.");
-    });
-    it("know the plugin's answer where the wallet's part of a receive was not signed", () => {
-        expect(receivedNotTaken("Received, not yet in your balance. Taking it into your balance was refused: x. It shows under …")).toBe(true);
-        expect(receivedNotTaken("Received: 10.00 wrapped CFE is in your balance.")).toBe(false);
-        expect(receivedNotTaken("It was received here already.")).toBe(false);
-        expect(receivedSaid(`Received, not yet in your balance. Taking it into your balance was refused: ${HOSTS}`)).toBe(`Received, not yet in your balance. ${NOT_SIGNED}`);
-        expect(receivedSaid("Received, not yet in your balance. Taking it into your balance was refused: chain: frozen")).toBe("Received, not yet in your balance. Taking it into your balance was refused: chain: frozen");
-        expect(receivedSaid("Received: 10.00 wrapped CFE is in your balance.")).toBe("Received: 10.00 wrapped CFE is in your balance.");
     });
 });

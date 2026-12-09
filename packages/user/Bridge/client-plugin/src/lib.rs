@@ -122,16 +122,12 @@ interface! {
         fn token(id: u32) -> Option<TokenInfo>;
         /// An amount as typed, in the token's smallest unit.
         fn to_units(token: u32, amount: String) -> u64;
-        /// Adds the user's transfer into what the CALLER holds for them
-        /// (`{bridge, user, kind}`) to a transaction the caller opened.
-        fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
-        /// The mirror: out of what the caller holds for the user, into
-        /// the user's own balance.
-        fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
-        /// Adds the user's `tokens.accept(token)` to a transaction the
-        /// caller opened: what lets an arrived token into the balance of
-        /// an account that never held it.
-        fn accept_into(tx: u64, token: u32);
+        /// The same back: an amount in the smallest unit, as it is written.
+        fn to_decimal(token: u32, units: u64) -> String;
+        /// THE WALLET IS ASKED for the user's acceptance of a token they
+        /// do not hold yet, into a transaction the caller opened: "held",
+        /// "added" or "declined", or `needs-user` (asked once per token).
+        fn accept_into(tx: u64, token: u32, back: String) -> String;
         /// THE WALLET IS ASKED to move the user's tokens as part of a
         /// transaction the caller opened (the skill's "Asking another app
         /// for something"): the wallet consults ITS rules; with a
@@ -493,20 +489,9 @@ async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<
     if said.receiver != user.to_string() {
         return Ok(Received { text: format!("Received: {amount} {name} is waiting for {}, who takes it into their balance.", said.receiver), taken: false });
     }
-    // THE SECOND TRANSACTION: out of the deposit into the balance.
-    let second = async {
-        let Some(token) = token else {
-            return Err(Error::new("the wrapped token the bridge made is not shown yet"));
-        };
-        let tx = host::open_transaction().await?;
-        into_balance(&tx, token, units).await?;
-        tx.submit().await.map_err(plain)?;
-        Ok(())
-    };
-    Ok(match second.await {
-        Ok(()) => Received { text: format!("Received: {amount} {name} is in your balance."), taken: true },
-        Err(error) => Received { text: format!("Received, not yet in your balance. Taking it into your balance was refused: {}. It shows under “Received, not yet in your balance”.", error.text()), taken: false },
-    })
+    // RECEIVED INTO WHAT THE BRIDGE HOLDS FOR THEM. Into the balance is
+    // `take`: the wallet asks about that, which is its own press.
+    Ok(Received { text: format!("Received: {amount} {name} is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”."), taken: false })
 }
 
 fn body_given(text: &str) -> Result<Vec<u8>> {
@@ -570,11 +555,55 @@ const WOULD_RECORD: &str = "recorded";
 const WOULD_REFUSE: &str = "refused";
 const WOULD_NOT_HEAR: &str = "no-channel";
 
-/// Out of the user's deposit into their balance: the wallet's two
-/// actions, added to `tx`.
-async fn into_balance(tx: &host::SharedTransaction, token: u32, units: u64) -> Result<()> {
-    the_wallet().accept_into(tx.handle(), token).await?;
-    the_wallet().withdraw_from(tx.handle(), token, api::KIND_DEPOSIT, units.to_string(), logic::memo::RECEIVED.to_string()).await
+/// OUT OF WHAT THE BRIDGE HOLDS FOR THE USER INTO THEIR BALANCE: the
+/// wallet is asked, and the user decides in the wallet where it has no
+/// answer yet (`needs-user`, passed up as it is).
+///
+/// 1. The user's acceptance of the token, where they do not hold it: the
+///    wallet asks once per token. It is A TRANSACTION OF ITS OWN: an
+///    approval is used up when the wallet adds its action, so it is
+///    submitted then, and not left to wait on the second question.
+/// 2. The movement home: the wallet asks each time.
+///
+/// False: declined in the wallet.
+async fn into_balance(token: u32, units: u64, user: AccountNumber) -> Result<Option<host::Applied>> {
+    let back = api::back_to_take(token);
+    let accepting = host::open_transaction().await?;
+    match the_wallet().accept_into(accepting.handle(), token, back.clone()).await {
+        Ok(said) if said == tokens_client_api::accepting::ADDED => {
+            accepting.submit().await.map_err(plain)?;
+        }
+        Ok(said) if said == tokens_client_api::accepting::HELD => accepting.drop().await?,
+        Ok(_) => {
+            accepting.drop().await?;
+            return Ok(None);
+        }
+        Err(error) => {
+            accepting.drop().await?;
+            return Err(error);
+        }
+    }
+    let tx = host::open_transaction().await?;
+    let from = tokens_client_api::Address { trustee: logic::BRIDGE.to_string(), beneficiary: user.to_string(), kind: api::KIND_DEPOSIT, ..Default::default() };
+    let to = tokens_client_api::Address { trustee: user.to_string(), beneficiary: user.to_string(), ..Default::default() };
+    let amount = match the_wallet().to_decimal(token, units).await {
+        Ok(amount) => amount,
+        Err(error) => {
+            tx.drop().await?;
+            return Err(error);
+        }
+    };
+    match the_wallet().request_payment(tx.handle(), token, amount, from, to, logic::memo::RECEIVED.to_string(), None, back).await {
+        Ok(true) => Ok(Some(tx.submit().await.map_err(plain)?)),
+        Ok(false) => {
+            tx.drop().await?;
+            Ok(None)
+        }
+        Err(error) => {
+            tx.drop().await?;
+            Err(error)
+        }
+    }
 }
 
 /// THE BODY OF A NOTICE, rebuilt: the notice says one of the transfers
@@ -591,11 +620,9 @@ async fn notice_of(chain: &str, body_hash: &[u8; 32]) -> Result<Option<(Sent, Ve
     Ok(None)
 }
 
-/// TAKE BACK. `into_the_balance` true: one transaction, the bridge's
-/// refund and the wallet's two actions. False: THE REFUND ALONE, into the
-/// person's deposit at the bridge, which a page can sign; the person then
-/// takes it out at the wallet.
-async fn take_back_as(to_chain: String, seq: u64, into_the_balance: bool) -> Result<Receipt> {
+/// TAKE BACK: the bridge's refund alone, into what the bridge holds for
+/// the person; `take` then brings it into the balance.
+async fn take_back_now(to_chain: String, seq: u64) -> Result<Receipt> {
         mine()?;
         let to_chain = logic::hex(&chain_of(&to_chain)?);
         let Some(row) = Table::<Sent>::new().get(&(to_chain.clone(), seq)).await? else {
@@ -612,15 +639,10 @@ async fn take_back_as(to_chain: String, seq: u64, into_the_balance: bool) -> Res
             Some(void) if void.refunded => return Err(Error::new("that transfer was taken back already")),
             Some(_) => {}
         }
-        // ONE transaction, in `logic::take_back_actions`' order: the
-        // bridge's refund, then (the wallet adds them) the accept and the
-        // transfer out of the deposit.
+        // ONE transaction: the bridge's refund.
         let tx = host::open_transaction().await?;
         let action = logic::refund(&channel, seq, &row.body);
         tx.add(action.method, action.data).await?;
-        if into_the_balance {
-            into_balance(&tx, row.token, row.units).await?;
-        }
         let applied = tx.submit().await.map_err(plain)?;
         let (id, block) = receipt_of(&applied);
         let (name, amount) = shown(row.token, !row.locked, row.units).await?;
@@ -628,10 +650,7 @@ async fn take_back_as(to_chain: String, seq: u64, into_the_balance: bool) -> Res
         Ok(Receipt {
             id,
             block,
-            text: match into_the_balance {
-                true => format!("Taken back: {amount} {name} is in your balance again."),
-                false => format!("Given back: {amount} {name} is held by the bridge for you. Take it into your balance."),
-            },
+            text: format!("Given back: {amount} {name} is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”."),
         })
 }
 
@@ -784,10 +803,6 @@ impl ApiHandler for Bridge {
         Ok(receipt)
     }
 
-    async fn refund(&self, to_chain: String, seq: u64) -> Result<Receipt> {
-        take_back_as(to_chain, seq, false).await
-    }
-
     async fn sent(&self, page: Page) -> Result<Connection<Progress>> {
         mine()?;
         let rows = Table::<Sent>::new().range(page).await?;
@@ -808,7 +823,7 @@ impl ApiHandler for Bridge {
     }
 
     async fn take_back(&self, to_chain: String, seq: u64) -> Result<Receipt> {
-        take_back_as(to_chain, seq, true).await
+        take_back_now(to_chain, seq).await
     }
 
     async fn transfer(&self, from_chain: String, seq: u64, body: String) -> Result<Waiting> {
@@ -1146,9 +1161,9 @@ impl ApiHandler for Bridge {
             let (name, _) = shown(token, wrapped, 0).await?;
             return Err(Error::new(format!("nothing of {name} waits in your deposit")));
         }
-        let tx = host::open_transaction().await?;
-        into_balance(&tx, token, units).await?;
-        let applied = tx.submit().await.map_err(plain)?;
+        let Some(applied) = into_balance(token, units, user).await? else {
+            return Err(Error::of(kind::DECLINED, "You declined it in your wallet. It stays held for you by the bridge."));
+        };
         let (id, block) = receipt_of(&applied);
         let (name, amount) = shown(token, wrapped, units).await?;
         emit().transfers_changed();

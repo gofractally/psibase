@@ -677,7 +677,17 @@ async fn decided(mut row: Asked, allow: bool) -> Result<api::Back> {
     batch.commit().await?;
     state::decisions_changed();
     let _ = host::dismiss(row.id.clone()).await;
-    Ok(api::Back { back: row.payment.map(|payment| payment.back).unwrap_or_default() })
+    Ok(api::Back { back: row.payment.map(|payment| payment.back).or(row.back).unwrap_or_default() })
+}
+
+/// Where to return is a path on the asker's own origin, whatever origin
+/// that is: it cannot name another.
+fn back_on_the_askers_origin(back: &str, asker: &str) -> Result<()> {
+    let on_it = back.is_empty() || (back.starts_with('/') && !back.starts_with("//") && back.len() <= api::MAX_BACK && !back.chars().any(|c| c.is_control() || c == '\\'));
+    match on_it {
+        true => Ok(()),
+        false => Err(Error::new(format!("where to return is a path on {asker}'s own pages (it begins with one /), at most {} characters", api::MAX_BACK))),
+    }
 }
 
 fn place_address(place: &Place) -> api::Address {
@@ -755,7 +765,7 @@ async fn requested(row: Asked) -> Result<api::Requested> {
         first_time: first.is_none(),
         first_approved: first.map(|approved| approved.first),
         // Only once decided: before, the view has no address at all.
-        back: (state != api::request_state::PENDING).then_some(payment.back),
+        back: (state != api::request_state::PENDING).then_some(if row.payment.is_some() { payment.back } else { row.back.unwrap_or_default() }),
     })
 }
 
@@ -2807,7 +2817,7 @@ impl ApiHandler for Tokens {
     }
 
     async fn sources_of_user(&self, token: u32) -> Result<Vec<api::Source>> {
-        readers_app().await?;
+        let app = readers_app().await?;
         let info = known_token(token).await?;
         state::ready().await?;
         let user = host::user();
@@ -2822,6 +2832,10 @@ impl ApiHandler for Tokens {
         // What is held for the user of this token, as the wallet's tables
         // have it: the user's own sub-accounts first, then others'.
         let mut held: Vec<HeldRow> = Table::<HeldRow>::new().range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?.nodes().filter(|row| row.token_id == token && row.withdrawable && !row.frozen).cloned().collect();
+        // NOT what ANOTHER app holds for the user (an app's escrow, type
+        // 16 or more): `request_payment` refuses the calling app that
+        // source, so it is not offered as one.
+        held.retain(|row| row.custodian == user || row.custodian == app || row.kind < tokens_core::kind::FIRST_FREE);
         held.sort_by_key(|row| !is_sub(row, &user));
         for row in held {
             let units = logic::parse_amount(&row.amount, info.precision)?;
@@ -3107,14 +3121,24 @@ impl ApiHandler for Tokens {
         if from == to {
             return Err(Error::new("from an address to itself is no payment"));
         }
-        let memo = memo(&memo_text)?;
-        // Where to return is a path on the asker's own origin, whatever
-        // origin that is: it cannot name another.
-        let on_the_askers_origin = back.is_empty()
-            || (back.starts_with('/') && !back.starts_with("//") && back.len() <= api::MAX_BACK && !back.chars().any(|c| c.is_control() || c == '\\'));
-        if !on_the_askers_origin {
-            return Err(Error::new(format!("where to return is a path on {asker}'s own pages (it begins with one /), at most {} characters", api::MAX_BACK)));
+        // OUT OF WHAT AN APP HOLDS FOR THE USER (an app's escrow: a type
+        // of 16 or more, held by another account than the user): an app
+        // may ask to bring the user's tokens HOME, out of what IT holds,
+        // and nothing else. Not out of what another app holds, and not
+        // to anywhere but the user's own balance. (`../../APP-REQUESTS.md`, 2.)
+        if from.trustee != user && from.kind >= tokens_core::kind::FIRST_FREE {
+            if from.trustee != sender {
+                return Err(Error::new(format!("{sender} may ask to take your tokens out of what it holds for you, not out of what {} holds for you", from.trustee)));
+            }
+            if !is_own(&to, &user) {
+                return Err(Error::new(format!("out of what {sender} holds for you, it may ask only to bring your tokens into your own balance")));
+            }
+            if standing.is_some() {
+                return Err(Error::new("a standing permission to bring your tokens home is not given yet: each time is asked"));
+            }
         }
+        let memo = memo(&memo_text)?;
+        back_on_the_askers_origin(&back, &asker)?;
         if let Some(limits) = &standing {
             // Only the app the user is in asks for one, and never for
             // limits that could not be given.
@@ -3348,14 +3372,86 @@ impl ApiHandler for Tokens {
         add(&host::join_transaction(tx), action).await
     }
 
-    async fn accept_into(&self, tx: u64, token: u32) -> Result<()> {
-        // As `deposit_into` and `withdraw_from`: for another app's plugin,
-        // with somebody signed in, of a token that exists, into the
-        // transaction that app opened. The acceptance is the signed-in
-        // account's own and nobody else's: there is no argument for whose.
-        calling_app()?;
+    async fn accept_into(&self, tx: u64, token: u32, back: String) -> Result<String> {
+        // Who asks is the broker's word, as for a payment. The acceptance
+        // is the signed-in account's own: there is no argument for whose.
+        let sender = calling_app()?;
         signed_in()?;
-        known_token(token).await?;
-        add(&host::join_transaction(tx), Service::pack().accept(token)).await
+        let (asker, user, now) = (host::origin(), host::user(), now_seconds());
+        let info = known_token(token).await?;
+        back_on_the_askers_origin(&back, &asker)?;
+        // WHAT THE CHAIN SAYS, read by the wallet itself: held already,
+        // nothing is added and nobody is asked; rejected, it is the
+        // user's to undo in the wallet and no app's to ask about.
+        match acceptance_of(token).await?.answer() {
+            logic::Accepted::Accepted => return Ok(api::accepting::HELD.to_string()),
+            logic::Accepted::Rejected => {
+                return Err(Error::new(format!("you have rejected {}: nothing asks you to hold it again. You can accept it yourself in your wallet.", info.label())))
+            }
+            logic::Accepted::None => {}
+        }
+        // This very request, decided since it was asked: used once.
+        let table = Table::<Asked>::new();
+        let rows = table.range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+        let (mut waiting_id, mut waiting) = (None, 0);
+        for row in rows.nodes().filter(|row| row.app == sender && row.user.as_deref() == Some(user.as_str())) {
+            if row.what != api::what::ACCEPT {
+                if row.status == api::decision::WAITING && !past(row, now) {
+                    waiting += 1;
+                }
+                continue;
+            }
+            let live = !past(row, now) && matches!(row.status.as_str(), api::decision::WAITING | api::decision::ALLOWED | api::decision::DECLINED);
+            if !live {
+                table.erase(&row.id).await?;
+                state::decisions_changed();
+                continue;
+            }
+            let same = row.origin == asker && row.token_id == token;
+            match (same, row.status.as_str()) {
+                (true, api::decision::ALLOWED) => {
+                    if table.erase_if(&row.id, row).await? {
+                        state::decisions_changed();
+                        // THE WALLET'S WORD: the user approved exactly this on the wallet's own page.
+                        add_allowed(&host::join_transaction(tx), Service::pack().accept(token), host::Allowed::Once).await?;
+                        return Ok(api::accepting::ADDED.to_string());
+                    }
+                }
+                (true, api::decision::DECLINED) => {
+                    table.erase(&row.id).await?;
+                    state::decisions_changed();
+                    return Ok(api::accepting::DECLINED.to_string());
+                }
+                (true, _) => waiting_id = Some(row.id.clone()),
+                (false, api::decision::WAITING) => waiting += 1,
+                _ => {}
+            }
+        }
+        let about = format!("to have you hold {}", info.label());
+        if let Some(id) = waiting_id {
+            return Err(shown_to_the_user(&id, &sender, &about).await);
+        }
+        if waiting >= api::MAX_WAITING {
+            return Err(Error::new(format!(
+                "{sender} has {} requests waiting for {user} in the wallet already: no more are taken until those are decided or run out",
+                api::MAX_WAITING
+            )));
+        }
+        let request = Asked {
+            id: new_id()?,
+            app: sender.clone(),
+            origin: asker,
+            what: api::what::ACCEPT.to_string(),
+            status: api::decision::WAITING.to_string(),
+            token_id: token,
+            asked_at: now,
+            user: Some(user),
+            decide_by: Some(now + api::PAYMENT_WITHIN),
+            back: Some(back),
+            ..Asked::default()
+        };
+        table.put(&request).await?;
+        state::decisions_changed();
+        Err(shown_to_the_user(&request.id, &sender, &about).await)
     }
 }

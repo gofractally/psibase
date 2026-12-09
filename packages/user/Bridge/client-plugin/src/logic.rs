@@ -117,14 +117,6 @@ pub fn refund(channel: &[u8; 32], seq: u64, body: &[u8]) -> Act {
     of_bridge("refund", psio::to_pssz(&(channel, seq, body.to_vec())))
 }
 
-/// TAKE BACK: one transaction. The bridge's `refund`, then out of the
-/// sender's deposit into its balance.
-pub fn take_back_actions(channel: &[u8; 32], seq: u64, body: &[u8], user: AccountNumber, token: u32, units: u64) -> Vec<Act> {
-    let mut actions = vec![refund(channel, seq, body)];
-    actions.extend(take_actions(user, token, units));
-    actions
-}
-
 /// The body of the notice that says transfer `seq`, whose body is
 /// `body`, was voided: what anybody rebuilds.
 pub fn notice_body(seq: u64, body: &[u8]) -> Vec<u8> {

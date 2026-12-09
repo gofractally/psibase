@@ -213,9 +213,6 @@ export const APPROVED_NOT_SIGNED = `Your wallet approved it, but ${CANNOT_SIGN_F
 /** For what the wallet is not asked about (out of the deposit into the balance). */
 export const NOT_SIGNED = `T${CANNOT_SIGN_FOR_TWO_APPS.slice(1)}`;
 /** The plugin's answer where the wallet's part of a receive was not signed. */
-export const receivedNotTaken = (text: string) => text.startsWith("Received, not yet in your balance.");
-/** That answer, with the host's refusal said plainly. */
-export const receivedSaid = (text: string) => (receivedNotTaken(text) && hostCannotConfirm(text) ? `Received, not yet in your balance. ${NOT_SIGNED}` : text);
 
 export const CANNOT_SEE_BALANCES = "The bridge cannot see your balances yet.";
 export const LET_IT_SEE = "Let the bridge see your balances";

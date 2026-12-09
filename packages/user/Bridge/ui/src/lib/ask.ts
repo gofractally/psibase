@@ -55,6 +55,16 @@ export const BACK_TO_SEND = "back=send";
 export const backToSend = (where: { pathname: string; search: string }): boolean =>
     where.pathname === "/" && new URLSearchParams(where.search).get("back") === "send";
 
+/**
+ * The token of a take the wallet returned the person from: the path the
+ * bridge's plugin gave it (`back_to_take`: `/?back=take-<token>`). Null:
+ * the page was not opened at such an address.
+ */
+export const backToTake = (where: { pathname: string; search: string }): number | null => {
+    const found = /^take-([0-9]{1,10})$/.exec(new URLSearchParams(where.search).get("back") ?? "");
+    return where.pathname === "/" && found ? Number(found[1]) : null;
+};
+
 // ---- framed: the host shows the other app ----
 
 /** The trusted page that frames apps (the home page with its dock). */

@@ -8,7 +8,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useStat
 import { ChainName } from "@/components/chain-name";
 
 import { type Bridge, useBridge } from "@/hooks/use-bridge";
-import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, keepDraft, needOf, takeDraft } from "@/lib/ask";
+import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, backToTake, keepDraft, needOf, takeDraft } from "@/lib/ask";
 import { type Other, type Windows, browserWindows, otherWindow } from "@/lib/other";
 import { type BridgePlugin, OWN_BALANCE, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
@@ -53,7 +53,6 @@ import {
     notAllowed,
     openedBy,
     providerKept,
-    receivedSaid,
     sentState,
     steps,
     takeBackAfter,
@@ -423,6 +422,14 @@ export const App = ({
     useEffect(() => {
         if (!user || cameBack.current) return;
         cameBack.current = true;
+        // BACK FROM THE WALLET AFTER A TAKE'S QUESTION: the take is asked again, the same, once by itself.
+        // (The wallet asks twice for a token not held yet: to hold it, then to bring it home.)
+        const taking = backToTake(window.location);
+        if (taking !== null) {
+            window.history.replaceState(null, "", "/");
+            void press("received", null, async () => (await plugin.call("take", { token: taking })).text);
+            return;
+        }
         if (!backToSend(window.location)) return;
         window.history.replaceState(null, "", "/");
         const draft = takeDraft(user);
@@ -586,7 +593,7 @@ export const App = ({
                                 })}
                             </ul>
                         )}
-                        <Note said={said.received} />
+                        <Note said={said.received} decide={decide("received")} />
                     </Section>
                 )}
 
@@ -610,8 +617,7 @@ export const App = ({
                                             <>
                                                 {canReceive(row) && (
                                                     <Button size="sm" disabled={busy[key]} data-testid="receive" onClick={() =>
-                                                        // (Received, and the wallet's part not signed by this browser: said plainly.)
-                                                        void press(key, row.from_chain, async () => receivedSaid((await plugin.call("receive", { from_chain: row.from_chain, seq, body: "" })).text), "link")
+                                                        void press(key, row.from_chain, async () => (await plugin.call("receive", { from_chain: row.from_chain, seq, body: "" })).text, "link")
                                                     }>
                                                         Receive
                                                     </Button>
