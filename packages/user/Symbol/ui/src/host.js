@@ -3,7 +3,6 @@
 // (packages/user/Supervisor/DOCK-APPS.md); the page adds no message code of
 // its own, so the same page runs in a frame of the dock and on its own host.
 import * as lib from '/common/common-lib.js';
-import { needFrom } from './view.js';
 
 /** This app's client plugin. A page reaches its own plugin and no other. */
 export const plugin = lib.clientPlugin();
@@ -13,21 +12,12 @@ export const account = lib.account;
 /**
  * A call that failed because the person must decide something in ANOTHER
  * app's own page (a payment: the wallet's): `{ app, sentence, hop }`, or
- * null for any other failure. In the dock this never happens: the dock
- * shows that app's page on top and the call is answered afterwards.
- *
- * The library's `needsUser` where it has one. Until then (DOCK-APPS.md 5,
- * "coming") the same answer is read here from the failure as the plugin
- * passed it on: `needs-user: <app> <id>: <that app's sentence>`. The hop is
- * that app's approval page, by the fixed address every owning app serves.
+ * null for any other failure. The library's (DOCK-APPS.md, 5): the page
+ * reads no request's id and builds no address. In the dock this is never
+ * non-null: the dock shows that app's page on top and the call is answered
+ * afterwards.
  */
-export function needsUser(error) {
-  if (typeof lib.needsUser === 'function') return lib.needsUser(error);
-  return needFrom(error?.message, account.current);
-}
+export const needsUser = error => lib.needsUser(error);
 
-/** On the person's press: on to the page where they decide. */
-export function proceed(need) {
-  if (typeof plugin.proceed === 'function') return plugin.proceed(need);
-  globalThis.location.assign(need.hop);
-}
+/** On the person's press: the library is told where to go, and goes. */
+export const proceed = need => plugin.proceed(need);

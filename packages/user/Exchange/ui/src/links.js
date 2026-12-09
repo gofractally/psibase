@@ -27,29 +27,13 @@ export function marketUrl(current,id){
 // In the dock the wallet asks in its own frame and the call is answered
 // afterwards. On a host of its own the call fails with `needs-user`, which
 // names the wallet's request: the page shows the wallet's sentence and ONE
-// button, and on the way back asks again by itself (app.js, "THE HOST").
+// button, and on the way back asks again by itself (app.js, "THE HOST":
+// the library's `needsUser` and `proceed`; no request's id is read here).
 const walletOrigin = (location) => `${location.protocol}//tokens.${location.host.split('.').slice(1).join('.')}`;
 /** The kind of a trading balance in the token ledger (`{exchange, user, 16}`). */
 export const KIND_FUNDS = 16;
 /** The wallet's own pages: a token's, its history, its settings (standing permissions). */
 export const walletPage = (path = '/', location = globalThis.location) => walletOrigin(location) + path;
-/**
- * What a `needs-user` failure names, as the plugin passed it on
- * (`needs-user: <app> <id>: <that app's sentence>`): the app whose page
- * asks, its sentence, and its approval page (the fixed address every
- * owning app serves:
- *   https://<app>.<root>/approve.html?request=<id>&user=<account>).
- * Null for any other failure, and with nobody signed in. For a host whose
- * library does not say this itself yet (app.js, "THE HOST"): nothing else
- * reads a request's id, and no amount or token is ever put in an address.
- */
-export function needFrom(message, user, location = globalThis.location) {
-  const found = /^needs-user: ([a-z][a-z0-9-]{0,17}) ([A-Za-z0-9_-]{1,64}): ([\s\S]*)$/.exec(String(message ?? ''));
-  if (!found || !user) return null;
-  const [, app, request, sentence] = found;
-  const root = location.host.split('.').slice(1).join('.');
-  return { app, sentence, hop: `${location.protocol}//${app}.${root}/approve.html?${new URLSearchParams({ request, user })}` };
-}
 /** A failure as a person reads it: the sentence, without the kind in front. */
 export function failureText(error) {
   const message = String(error?.message ?? error ?? '');

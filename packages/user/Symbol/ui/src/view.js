@@ -87,21 +87,6 @@ export function failureText(error) {
   return cut ? cut[2] : message;
 }
 
-/**
- * What a `needs-user` failure names, as the plugin passed it on
- * (`needs-user: <app> <id>: <that app's sentence>`): the app, its sentence,
- * and its approval page (the fixed address every owning app serves). Null
- * for any other failure. For a host whose library does not say it yet
- * (host.js): nothing else reads a request's id.
- */
-export function needFrom(message, user, location = globalThis.location) {
-  const found = /^needs-user: ([a-z][a-z0-9-]{0,17}) ([A-Za-z0-9_-]{1,64}): ([\s\S]*)$/.exec(String(message ?? ''));
-  if (!found || !user) return null;
-  const [, app, request, sentence] = found;
-  const root = location.host.split('.').slice(1).join('.');
-  return { app, sentence, hop: `${location.protocol}//${app}.${root}/approve.html?${new URLSearchParams({ request, user })}` };
-}
-
 // ---- the draft kept across a visit to the wallet (own host only)
 const DRAFT = 'symbol-draft';
 /** What the person had chosen, kept for the account that chose it. */

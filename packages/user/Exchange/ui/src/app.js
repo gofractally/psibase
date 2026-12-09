@@ -20,7 +20,7 @@
 import * as lib from '/common/common-lib.js';
 import { accessHtml, issuersHtml, empty, estimateParts, fieldValues, formDraft, formHtml, historyHtml, livenessLine, loansHtml, marketRowHtml, ordersHtml, positionHtml, sentHtml, shareHtml, typed, typedValues, u64, safeText as esc } from './draw.js';
 import { bars, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
-import { account, accountRoute, accountText, cameBackFromWallet, failureText, initialMarket, marketUrl, needFrom, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
+import { account, accountRoute, accountText, cameBackFromWallet, failureText, initialMarket, marketUrl, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
 
 // ---- THE HOST: the one place this page touches common-lib
 // (packages/user/Supervisor/DOCK-APPS.md). The same page runs in a frame of
@@ -31,16 +31,16 @@ const exchange = lib.clientPlugin();
 const who = lib.account;
 /**
  * A call that failed because the person must decide in ANOTHER app's own
- * page (a deposit: the wallet's): `{ app, sentence, hop }`, else null. In
- * the dock it never happens: the dock shows that app's page on top and the
- * call is answered afterwards. The library's `needsUser` where it has one.
+ * page (a deposit: the wallet's): `{ app, sentence, hop }`, else null. The
+ * library's: the page reads no request's id and builds no address. In the
+ * dock it is never non-null: the dock shows that app's page on top and the
+ * call is answered afterwards.
  */
-const needsUser = error => typeof lib.needsUser === 'function' ? lib.needsUser(error) : needFrom(error?.message, state.user);
-/** On the person's press: on to the page where they decide. What they had entered is kept first. */
+const needsUser = error => lib.needsUser(error);
+/** On the person's press: what they had entered is kept, the library is told where to go, and goes. */
 function proceed(need, resume) {
   rememberDraft(resume);
-  if (typeof exchange.proceed === 'function') return exchange.proceed(need);
-  location.assign(need.hop);
+  exchange.proceed(need);
 }
 const $ = selector => document.querySelector(selector);
 const first = (n, after = null) => ({ first: n, after, last: null, before: null });
@@ -297,17 +297,14 @@ async function readAccess() { const got = await exchange.attempt('access', {}); 
 // The user pressed the button: the wallet asks them; then the list and
 // the ticket are the plugin's to answer again. In the dock the wallet asks
 // in its own frame and this call is answered afterwards. On a host of its
-// own the wallet asks on its approval page, opened BESIDE this page (the
-// person is in the middle of trading, and reading balances is an extra,
-// not a step of what they were doing); the button asks again when they
-// are back. (A payment is different: see `moveFundsNow`.)
+// own the wallet asks on its approval page: its sentence and one button
+// are shown in the line, and on the way back the page asks again by itself.
 async function grantAccess() {
   const got = await exchange.attempt('grant', {});
   if (!got.ok) {
     const need = needsUser(got.error);
     if (!need) { toast(failureText(got.error), 'error'); return; }
-    window.open(need.hop, '_blank', 'noopener');
-    toast('Decide in your wallet (opened in another tab), then press the button again.');
+    showNeed($('#access-line'), need, { grant: true });
     return;
   }
   state.access = got.value; renderAccess();
@@ -846,7 +843,7 @@ async function readEverything() {
   // same. The outcome is the plugin's answer now; the address proves nothing.
   if (backFromWallet && kept?.resume && kept.account === state.user) {
     backFromWallet = false;
-    if (kept.resume.funds) moveFundsNow(kept.resume.funds);
+    if (kept.resume.funds) moveFundsNow(kept.resume.funds); else if (kept.resume.grant) grantAccess();
   }
   Object.assign(state.history, { rows: [], more: null, read: false, scope: null });
   if (accountRoute(location.pathname, location.search)) setView('account', { address: false });

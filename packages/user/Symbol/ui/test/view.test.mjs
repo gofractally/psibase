@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { BACK, accountName, asked, failureText, keepDraft, needFrom, needHtml, offerHtml, purchaseHtml, takeDraft, tokenName, tokenNumber, yoursHtml } from '../src/view.js';
+import { BACK, accountName, asked, failureText, keepDraft, needHtml, offerHtml, purchaseHtml, takeDraft, tokenName, tokenNumber, yoursHtml } from '../src/view.js';
 
 const gold = { symbol: 'GOLD', state: 'for-sale', says: 'GOLD is available for 12.5 PSI.', price: '12.5', price_units: '1250', paid_in: { id: 1, label: 'PSI', note: 'symbol.#1' } };
 const hers = { token: { id: 7, label: 'alice.#7', note: '' }, yours: true, symbol: '', problem: '' };
@@ -42,18 +42,12 @@ test('a token is called by the wallet\'s rule: its symbol with an (i) for its cr
 });
 
 test('where the wallet must ask: its own sentence, as it said it, and ONE button; the id is not shown', () => {
-  const need = needFrom('needs-user: tokens 0123456789abcdef0123456789abcdef: Pay 12.5 PSI to @symbol?', 'alice', at);
-  assert.deepEqual(need, { app: 'tokens', sentence: 'Pay 12.5 PSI to @symbol?', hop: 'https://tokens.open.localhost:8861/approve.html?request=0123456789abcdef0123456789abcdef&user=alice' });
+  // (What the library's `needsUser` answers for the wallet's refusal.)
+  const need = { app: 'tokens', sentence: 'Pay 12.5 PSI to @symbol?', hop: 'https://tokens.open.localhost:8861/approve.html?request=0123456789abcdef0123456789abcdef&user=alice' };
   const html = needHtml(need);
   assert.match(html, /<p>Pay 12\.5 PSI to @symbol\?<\/p><button type="button" data-act="proceed">Continue in your wallet<\/button>/);
   assert.equal((html.match(/<button/g) ?? []).length, 1);
   assert.doesNotMatch(html, /0123456789abcdef/);
-  // Any other failure is not such a request; nor one with nobody signed in.
-  assert.equal(needFrom('declined: You declined the payment in your wallet. Nothing was bought.', 'alice', at), null);
-  assert.equal(needFrom('needs-user: tokens x y z', 'alice', at), null);
-  assert.equal(needFrom('needs-user: tokens abc: text', null, at), null);
-  // A request's id cannot write the address.
-  assert.equal(needFrom('needs-user: tokens a&user=bob: text', 'alice', at), null);
 });
 
 test('your symbols: each with its one act; none, a failure and signed out each say so', () => {
@@ -112,5 +106,8 @@ test('the page: host-only, its modules preloaded, the dock\'s chrome marked, no 
     assert.doesNotMatch(source, /\bfetch\(|location\.(href|assign|replace)\s*[=(]|window\.open|common-lib/);
   }
   const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
-  assert.equal((host.match(/location\.assign/g) ?? []).length, 1, 'one hop, in host.js, on the person\'s press');
+  // The hand-over is the library's: host.js builds no address and goes nowhere itself.
+  assert.doesNotMatch(host, /location\.|approve\.html|needs-user/);
+  assert.match(host, /lib\.needsUser\(error\)/);
+  assert.match(host, /plugin\.proceed\(need\)/);
 });
