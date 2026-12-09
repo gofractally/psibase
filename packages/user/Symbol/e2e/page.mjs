@@ -1,0 +1,333 @@
+// The symbol app's page in Chromium against a running node, on a host of its
+// own: a person signs in, sees what a name costs, buys a symbol (the wallet
+// asks them on ITS page; back here the purchase goes through by itself, as
+// one transaction), puts it on a token they created, and takes it off.
+//
+// Every step asserts on what the page SHOWS a person, and prints PASS or FAIL.
+//
+// The chain is any test chain booted with the default packages (Genesis puts
+// symbols of 3 to 7 letters on sale for the network's token) and the Symbol
+// package of this tree; the one `rust/clpsi/tests/exchange_test.py --keep`
+// leaves will do.
+//
+//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
+//   PSIBASE_HOST=<the network's host; default psibase.localhost> PSIBASE_CA=<its developer CA's directory; default ~/.psibase-dev-ca> \
+//   node page.mjs <port> [name]
+import { appendFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+
+const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
+const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
+const [port] = process.argv.slice(2);
+if (!/^\d+$/.test(port ?? "")) {
+    console.error("usage: node page.mjs <port> [name]");
+    process.exit(2);
+}
+const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+const A = process.argv[3] ?? `sym${letters(5)}`;
+// Two names nobody has: five letters each (every run its own).
+const FIRST = letters(5);
+const SECOND = letters(5);
+const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
+const root = `${host}:${port}`;
+const home = `https://symbol.${root}/`;
+const exe =
+    process.env.CHROME ??
+    path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks"] });
+const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+const page = await context.newPage();
+const log = [];
+const refusals = [];
+const errors = [];
+const heard = (line) => {
+    log.push(line);
+    if (process.env.CONSOLE) appendFileSync(process.env.CONSOLE, `${new Date().toISOString().slice(11, 23)} ${line}\n`);
+};
+page.on("console", (m) => heard(`[${m.type()}] ${m.text().slice(0, process.env.CONSOLE ? 4000 : 300)}`));
+page.on("pageerror", (e) => {
+    heard(`[pageerror] ${e.message.slice(0, 300)}`);
+    if (page.url().startsWith(home)) errors.push(e.message.slice(0, 200));
+});
+page.on("response", (r) => {
+    if (r.status() === 401 && page.url().startsWith(home)) refusals.push(r.url());
+});
+const cdp = await context.newCDPSession(page);
+await cdp.send("WebAuthn.enable");
+await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
+});
+
+let failed = 0;
+let passed = 0;
+let stop = false;
+const step = async (label, fn) => {
+    if (stop) return;
+    try {
+        if (process.env.CONSOLE) appendFileSync(process.env.CONSOLE, `==== ${label}\n`);
+        const note = await fn();
+        passed += 1;
+        console.log(`PASS ${label}${note ? " — " + note : ""}`);
+    } catch (e) {
+        failed += 1;
+        console.log(`FAIL ${label} — ${String(e.message).slice(0, 700)}`);
+        for (const l of log.slice(-8)) console.log("     " + l);
+        // Without an account that is signed in and funded nothing after can be shown.
+        if (/^(SIGN IN|FUNDS|A TOKEN)/.test(label)) stop = true;
+    }
+};
+const expect = (cond, text) => {
+    if (!cond) throw new Error(text);
+};
+const text = (selector) => page.evaluate((s) => (document.querySelector(s)?.textContent ?? "").replace(/\s+/g, " ").trim(), selector);
+const until = (selector, wanted, timeout = 45000) =>
+    page.waitForFunction(([s, w]) => (document.querySelector(s)?.textContent ?? "").includes(w), [selector, wanted], { timeout });
+/** One request of the page's own plugin, as the page makes it. */
+const plugin = (method, args) => page.evaluate(async ([m, a]) => (await import("/common/common-lib.js")).clientPlugin().call(m, a), [method, args ?? {}]);
+
+/** Answers whatever the sign-in page asks until the browser is on `host`. (As Supervisor/ui/e2e/live-apps.mjs does.) */
+const answerSignIn = async (name, host) => {
+    const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
+    const end = Date.now() + 120000;
+    const did = new Set();
+    const once = async (what, run) => {
+        if (did.has(what)) return false;
+        did.add(what);
+        await run();
+        return true;
+    };
+    for (;;) {
+        if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${[...did].join(", ")}; at ${page.url()}`);
+        const at = new URL(page.url());
+        if (at.host === host && !(await visible("#signin"))) {
+            await page.waitForTimeout(500);
+            if (new URL(page.url()).host === host) return;
+        }
+        if (await visible(`#acct-list button:has-text("${name}")`)) {
+            await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
+        } else if ((await visible("#view-welcome:not([hidden]) #start-name")) && !did.has("start")) {
+            await once("start", async () => {
+                await page.fill("#start-name", name);
+                await page.click("#btn-create");
+            });
+        } else if (await visible("#acct-providers button")) {
+            await once("provider", () => page.click("#acct-providers button >> nth=0"));
+        } else if (await visible("#login")) {
+            await once("login", async () => {
+                await page.fill("#login", name);
+                await page.click("#approve");
+            });
+        } else if (await visible("#acct-create:not([disabled])")) {
+            await once("create", () => page.click("#acct-create"));
+        }
+        await page.waitForTimeout(300);
+    }
+};
+const ready = async () => {
+    await page.waitForFunction((h) => location.href.startsWith(h), home, { timeout: 45000 });
+    await until("#who", "@" + A);
+};
+
+/**
+ * The wallet's approval page, where this page sent the person on their
+ * press: the wallet shows ITS record of the request and the person decides.
+ * The wallet then leads back to the path the symbol plugin named.
+ */
+const decideInWallet = async (approve = true) => {
+    await page.waitForFunction((h) => location.host === h && location.pathname === "/approve.html", `tokens.${root}`, { timeout: 45000 });
+    const at = new URL(page.url());
+    // The address carries the request's id and the account, and nothing of what is paid.
+    expect([...at.searchParams.keys()].sort().join(",") === "request,user" && at.searchParams.get("user") === A, `the wallet's approval page was entered at ${page.url()}`);
+    const button = page.getByTestId(approve ? "approve-yes" : "approve-no");
+    const end = Date.now() + 120000;
+    for (;;) {
+        if ((await button.isVisible().catch(() => false)) && !(await button.isDisabled().catch(() => true))) break;
+        if (await page.locator("#other-act").isVisible().catch(() => false)) {
+            await page.click("#other-act");
+            await answerSignIn(A, `tokens.${root}`);
+        }
+        if (Date.now() > end) throw new Error(`the wallet's approval page never offered to decide: ${(await page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 300)}`);
+        await page.waitForTimeout(300);
+    }
+    const asker = (await page.getByTestId("approve-asker").innerText()).trim();
+    const asks = (await page.getByTestId("approve-asks").innerText()).replace(/\s+/g, " ").trim();
+    expect(asker === "@symbol", `the wallet says ${asker} asks`);
+    await button.click();
+    await page.waitForFunction((h) => location.href.startsWith(h), home, { timeout: 45000 });
+    return asks;
+};
+
+/** Types a name and has the page say what it costs. */
+const check = async (name) => {
+    await page.fill("#name", name);
+    await page.click("#check");
+    await page.waitForFunction(() => document.querySelector("#offer [data-offer]"), null, { timeout: 30000 });
+    return { state: await page.getAttribute("#offer [data-offer]", "data-offer"), says: await text("#offer [data-offer]") };
+};
+/**
+ * A purchase from the page, on a host of its own: one press; the page shows
+ * the wallet's sentence and ONE button; the person decides on the wallet's
+ * page; back here the page asks again by itself.
+ */
+const buyThroughWallet = async (approve) => {
+    const label = await text('[data-act="buy"]');
+    await page.click('[data-act="buy"]');
+    await page.waitForSelector('#purchase .need [data-act="proceed"]', { timeout: 60000 });
+    const need = await page.evaluate(() => ({ sentence: document.querySelector("#purchase .need p").textContent.trim(), buttons: [...document.querySelectorAll("#purchase button")].map((b) => b.textContent.trim()), all: document.querySelector("#purchase").textContent }));
+    expect(need.sentence.length > 10 && need.buttons.length === 1 && need.buttons[0] === "Continue in your wallet", `the page shows "${need.sentence}" and the buttons ${JSON.stringify(need.buttons)}`);
+    expect(!/[0-9a-f]{32}/.test(need.all) && !need.all.includes("needs-user"), `the page shows the request's id or the failure's kind: ${need.all}`);
+    await page.click('#purchase .need [data-act="proceed"]');
+    const asks = await decideInWallet(approve);
+    await ready();
+    await page.waitForFunction(() => /\S/.test(document.querySelector("#result")?.textContent ?? ""), null, { timeout: 60000 });
+    expect(!new URL(page.url()).search, `the address still says ${page.url()}`);
+    return { label, need: need.sentence, asks, result: await text("#result"), kind: await page.getAttribute("#result", "class") };
+};
+
+let token = 0;
+let price = "";
+
+await step("SIGN IN: the symbol app's page, entered with an account made in the browser with a passkey; it says what a symbol is", async () => {
+    await page.goto(home);
+    // The page loads for a visitor and offers to sign in, or the node's gate sends a visitor with no session to the sign-in page.
+    await page.waitForFunction(() => location.pathname === "/sign-in.html" || document.querySelector("#sign-in:not([hidden])"), null, { timeout: 60000 });
+    if (new URL(page.url()).pathname !== "/sign-in.html") await page.click("#sign-in");
+    await answerSignIn(A, `symbol.${root}`);
+    await ready();
+    const lead = await text(".lead");
+    expect(lead.startsWith("A symbol is a short name for a token"), `the page begins: ${lead}`);
+    expect((await text("#yours")).includes("You have no symbols waiting"), `a new account's symbols: ${await text("#yours")}`);
+    return `@${A}; "${lead.replace(/ i$/, "")}"`;
+});
+
+await step("THE PAGE: one frame (the host's), no request of its own to its service, and nothing technical in what a person reads", async () => {
+    const frames = page.frames().filter((f) => f !== page.mainFrame()).map((f) => new URL(f.url()).pathname);
+    expect(frames.length === 1 && frames[0] === "/host.html", `the frames are ${JSON.stringify(frames)}`);
+    const shown = await page.evaluate(() => document.body.innerText);
+    for (const jargon of [/smallest unit/i, /\bNFT\b/, /escrow/i, /transaction/i, /plugin/i, /Token #\d/]) expect(!jargon.test(shown), `the page says ${jargon}: ${shown.replace(/\s+/g, " ").slice(0, 200)}`);
+    const tips = await page.evaluate(() => [...document.querySelectorAll("button.info")].map((b) => b.dataset.tip.length));
+    expect(tips.length >= 2 && tips.every((n) => n > 20 && n < 260), `the (i) explainers: ${JSON.stringify(tips)}`);
+    return `frames ${JSON.stringify(frames)}; ${tips.length} (i) explainers`;
+});
+
+await step("THE PRICE: a name that is free is said to be available, for an amount of the network's token called by its symbol with an (i) for its issuer's name; what is no name, and a taken one, are said in words and offer nothing to buy", async () => {
+    const no = await check("ab");
+    expect(no.state === "not-a-name" && no.says === "A symbol is 3 to 7 letters." && !(await page.locator('[data-act="buy"]').count()), `"ab": ${JSON.stringify(no)}`);
+    const digits = await check("go1d");
+    expect(digits.says === "A symbol has letters only: no digits, spaces or signs.", `"go1d": ${JSON.stringify(digits)}`);
+    // (The network's own symbol is in use.)
+    const taken = await check("psi");
+    expect(taken.state === "taken" && taken.says === "PSI is taken. Try another name." && !(await page.locator('[data-act="buy"]').count()), `"psi": ${JSON.stringify(taken)}`);
+    const free = await check(FIRST);
+    const found = new RegExp(`^${FIRST.toUpperCase()} is available for ([0-9.]+) PSI\\.$`).exec(free.says);
+    expect(free.state === "for-sale" && found, `"${FIRST}": ${JSON.stringify(free)}`);
+    price = found[1];
+    const tip = await page.getAttribute("#offer button.info", "data-tip");
+    expect(tip.startsWith("The price moves with demand"), `the (i) beside the price: ${tip}`);
+    return `"ab": ${no.says} "go1d": ${digits.says} "psi": ${taken.says} "${FIRST}": ${free.says}`;
+});
+
+await step("FUNDS: the welcome payment waits in the wallet until the person accepts the token there (the wallet's own screen); nothing of that is this app's", async () => {
+    await page.goto(`https://tokens.${root}/token/1`);
+    await answerSignIn(A, `tokens.${root}`);
+    const waitingRow = page.locator('main [data-testid="group"][data-group="held-for-you"] [data-testid="address-row"][data-what="waiting"]').first();
+    await waitingRow.getByRole("button", { name: /^(Claim|Accept .+'s terms to claim)$/ }).click({ timeout: 60000 });
+    const claim = page.getByRole("dialog").locator('[data-testid="form-submit"]');
+    await claim.waitFor({ timeout: 30000 });
+    await claim.click();
+    await page.locator("[data-sonner-toast]").filter({ hasText: "It is in your balance" }).first().waitFor({ timeout: 60000 });
+});
+
+await step("A TOKEN of the person's own, made in the wallet (the wallet's plugin, from the wallet's page): the token a symbol will go on", async () => {
+    const receipt = await plugin("create", { precision: 4, max_issued: "1000000" });
+    await page.goto(home);
+    await ready();
+    // Its number: the newest token this account created (asked of the symbol app's plugin, one token at a time).
+    for (let id = 2; id < 400; id += 1) {
+        const found = await plugin("token", { token: id }).catch(() => null);
+        if (!found) break;
+        if (found.yours) token = id;
+    }
+    expect(token > 1, `no token of @${A} was found (the wallet said: ${JSON.stringify(receipt).slice(0, 200)})`);
+    return `token ${token}`;
+});
+
+await step("BUY, kept for later: one press; the page shows the WALLET'S sentence and one button; approved on the wallet's page, the purchase goes through back here BY ITSELF, and the symbol is under Your symbols", async () => {
+    await check(FIRST);
+    await page.check('input[name="where"][value="later"]');
+    const went = await buyThroughWallet(true);
+    expect(went.label === `Buy ${FIRST.toUpperCase()} for ${price} PSI`, `the button said "${went.label}"`);
+    expect(went.kind.includes("ok") && went.result === `${FIRST.toUpperCase()} is yours. Put it on one of your tokens whenever you like.`, `back from the wallet the page says "${went.result}"`);
+    await page.waitForSelector(`#yours li[data-symbol="${FIRST}"]`, { timeout: 30000 });
+    // Bought, it is no longer for sale.
+    const again = await check(FIRST);
+    expect(again.state === "taken", `after the purchase "${FIRST}" reads ${JSON.stringify(again)}`);
+    return `[${went.label}] -> the page: "${went.need}" [Continue in your wallet] -> the wallet: "${went.asks}" -> back, by itself: "${went.result}"`;
+});
+
+await step("THE TOKEN: typed by its number, it is called by the wallet's rule (its creator's name of it, never a bare number); somebody else's token cannot take a symbol, and the page says so before anything is paid", async () => {
+    await check(SECOND);
+    await page.check('input[name="where"][value="token"]');
+    await page.fill("#token", "1");
+    await until("#token-said", "Only the account that created a token gives it a symbol.");
+    expect(await page.locator('[data-act="buy"]').isDisabled(), "the button is live for somebody else's token");
+    await page.fill("#token", String(token));
+    await page.waitForFunction(() => document.querySelector("#token-said .token-name"), null, { timeout: 30000 });
+    const called = await text("#token-said .token-name");
+    expect(called === `${A}.#${token}` && !(await page.locator('[data-act="buy"]').isDisabled()), `the token is called "${called}"`);
+    return `token ${token} is shown as "${called}"; the network's token: "${await text("#token-said")}" was refused in words`;
+});
+
+await step("PUT ON A TOKEN: a symbol kept for later goes on the person's token from Your symbols with one press and no visit anywhere; the page says what the token is called now", async () => {
+    await page.click(`#yours li[data-symbol="${FIRST}"] [data-act="put"]`);
+    await page.fill(`#yours form[data-put="${FIRST}"] input[name="token"]`, String(token));
+    await page.click(`#yours form[data-put="${FIRST}"] button[type="submit"]`);
+    await until("#result", "is now called");
+    const said = await text("#result");
+    expect(said === `${A}.#${token} is now called ${FIRST.toUpperCase()}.`, `the page says "${said}"`);
+    await page.waitForFunction((s) => !document.querySelector(`#yours li[data-symbol="${s}"]`), FIRST, { timeout: 30000 });
+    expect(new URL(page.url()).href === home, `the page went to ${page.url()}`);
+    // The token is now called by its symbol, with an (i) that shows its creator's name of it.
+    const seen = await plugin("token", { token });
+    expect(seen.token.label === FIRST.toUpperCase() && seen.token.note === `${A}.#${token}` && seen.symbol === FIRST.toUpperCase(), `the token reads ${JSON.stringify(seen)}`);
+    await check(SECOND);
+    await page.check('input[name="where"][value="token"]');
+    await page.fill("#token", String(token));
+    await until("#token-said", `It is called ${FIRST.toUpperCase()} already`);
+    return `"${said}"; then, asked for another symbol: "${await text("#token-said")}"`;
+});
+
+await step("DECLINED in the wallet: back here the page says so, nothing was bought, and it does not ask again", async () => {
+    await check(SECOND);
+    await page.check('input[name="where"][value="later"]');
+    const went = await buyThroughWallet(false);
+    expect(went.kind.includes("bad") && went.result === "You declined the payment in your wallet. Nothing was bought.", `after a decline the page says "${went.result}"`);
+    expect(!(await page.locator("#purchase .need").count()), "the page asks again after a decline");
+    const still = await check(SECOND);
+    expect(still.state === "for-sale" && !(await page.locator(`#yours li[data-symbol="${SECOND}"]`).count()), `after a decline "${SECOND}" reads ${JSON.stringify(still)}`);
+    return `"${went.result}"; ${SECOND.toUpperCase()} is still for sale`;
+});
+
+await step("TAKEN OFF (the plugin's command, which the terminal and the wallet use): the symbol is back under Your symbols, and goes on again with one press", async () => {
+    const off = await plugin("take_off", { token });
+    expect(off.text === `${FIRST.toUpperCase()} is off ${A}.#${token}. It is still yours, to put on a token again.`, `taking it off says "${off.text}"`);
+    await page.reload();
+    await ready();
+    await page.waitForSelector(`#yours li[data-symbol="${FIRST}"]`, { timeout: 30000 });
+    await page.click(`#yours li[data-symbol="${FIRST}"] [data-act="put"]`);
+    await page.fill(`#yours form[data-put="${FIRST}"] input[name="token"]`, String(token));
+    await page.click(`#yours form[data-put="${FIRST}"] button[type="submit"]`);
+    await until("#result", "is now called");
+    return `"${off.text}" then "${await text("#result")}"`;
+});
+
+await step("the signed-in walk had no page error and no refused request on the symbol app's page", async () => {
+    expect(errors.length === 0, `page errors: ${errors.join(" | ")}`);
+    expect(refusals.length === 0, `401: ${refusals.join(", ")}`);
+});
+
+await browser.close();
+console.log(failed ? `${passed} passed, ${failed} FAILED${stop ? ", the rest not run" : ""}` : `all ${passed} passed`);
+process.exit(failed ? 1 : 0);
