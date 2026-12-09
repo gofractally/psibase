@@ -71,6 +71,8 @@ struct Ui {
     /// A transfer opened by its link with nobody signed in: shown, not kept.
     shown: Option<api::Waiting>,
     deposits: Vec<api::Deposit>,
+    /// The other chains this device knows, as they are shown.
+    chains: Vec<api::ChainSeen>,
     holdings: api::Holdings,
     message: String,
     failed: bool,
@@ -93,7 +95,7 @@ fn plugin() -> api::api::Proxy<Remote> {
 const MENU_HINT: &str = "w received and waiting   s send   o on its way   h wrapped and locked   Esc leave";
 const SEND_HINT: &str = "Tab the next field   Enter send   Esc back";
 const SENT_HINT: &str = "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
-const WAITING_HINT: &str = "↑↓ a row   Enter take into balance, or receive   v void one that expired   l open a link   p the other chain's provider   f forget   r read again   Esc back";
+const WAITING_HINT: &str = "Enter take or receive   l open a link   p provider   v void   f forget   r read again   Esc back";
 const PROVIDER_HINT: &str = "type the root host of a network that runs that chain (example.org:8443)   Enter keep   Esc cancel";
 const LINK_HINT: &str = "paste the link the sender gave you   Enter open   Esc cancel";
 const HOLDINGS_HINT: &str = "↑↓ a wrapped token   b send it back   r read again   Esc back";
@@ -127,6 +129,43 @@ fn short(chain: &str) -> String {
         Some(first) if chain.len() > 8 => format!("{first}…"),
         _ => chain.to_string(),
     }
+}
+
+/// A day, from seconds since 1970: 2026-12-08.
+pub fn day_of(seconds: i64) -> String {
+    // (Days to a civil date: the era of 400 years, as every calendar routine does it.)
+    let z = seconds.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    format!("{:04}-{:02}-{:02}", yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// ANOTHER CHAIN, AS IT IS SHOWN: never by its id alone. The name it has
+/// proven through the channel ("calls itself"), and beside it the DNS
+/// name of the provider the person entered for it, which is the host
+/// this device actually reaches. Nothing compares the two. Where another
+/// chain here uses the same name, the provider comes first and a short
+/// id goes with it, and the line says so.
+pub fn chain_words(seen: Option<&api::ChainSeen>, id: &str) -> String {
+    let none = api::ChainSeen::default();
+    let seen = seen.unwrap_or(&none);
+    let provider = if seen.provider.is_empty() { "no provider entered".to_string() } else { seen.provider.clone() };
+    if seen.name.is_empty() {
+        return format!("name not proven yet · {provider}");
+    }
+    let name = format!("calls itself {}, as of {}", seen.name, day_of(seen.name_time));
+    match seen.same_name {
+        true => format!("{provider} · id {} · {name} (another chain here uses the same name)", short(id)),
+        false => format!("{name} · {provider}"),
+    }
+}
+
+fn chain_of_ui(ui: &Ui, id: &str) -> String {
+    chain_words(ui.chains.iter().find(|seen| seen.chain == id), id)
 }
 
 /// `text` in lines of at most `width` characters, broken between words.
@@ -272,14 +311,14 @@ fn redraw() {
                     for (i, row) in ui.sent.iter().enumerate() {
                         hits.push((lines.len(), format!("row:{i}")));
                         lines.push(Line::styled(
-                            format!("{} {} {} to {} on chain {}   number {}", mark(i == *selected), row.amount, row.token_name, row.receiver, short(&row.to_chain), row.seq),
+                            format!("{} {} {} to {}   number {}", mark(i == *selected), row.amount, row.token_name, row.receiver, row.seq),
                             row_style(i == *selected),
                         ));
                     }
                     if let Some(row) = ui.sent.get(*selected) {
-                        let chain = short(&row.to_chain);
                         lines.push(Line::from(""));
-                        lines.push(Line::styled(format!("{} {} to {} on chain {chain}", row.amount, row.token_name, row.receiver), head));
+                        lines.push(Line::styled(format!("{} {} to {}", row.amount, row.token_name, row.receiver), head));
+                        note(&mut lines, &format!("To: {}", chain_of_ui(ui, &row.to_chain)), dim);
                         let first = if row.locked { "Locked here" } else { "Wrapped token on its way home from here" };
                         let sent = matches!(row.state.as_str(), state::SENT | state::CAN_TAKE_BACK | state::TAKEN_BACK);
                         lines.push(Line::from(format!("  (1) {first:<44}{:>22}", if sent { "done" } else { "not known" })));
@@ -287,7 +326,7 @@ fn redraw() {
                             state::CAN_TAKE_BACK | state::TAKEN_BACK => "not received in time",
                             _ => "this chain is not told",
                         };
-                        lines.push(Line::from(format!("  (2) {:<44}{:>22}", format!("Received on chain {chain}"), there)));
+                        lines.push(Line::from(format!("  (2) {:<44}{:>22}", "Received on that chain".to_string(), there)));
                         match row.state.as_str() {
                             state::SENT => note(&mut lines, "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.", Style::new()),
                             state::CAN_TAKE_BACK if row.has_body => note(&mut lines, "It was not received in time and was voided there. t takes it back into your balance.", warn),
@@ -332,7 +371,10 @@ fn redraw() {
                         let at = before_links(ui) + i;
                         hits.push((lines.len(), format!("row:{at}")));
                         let what = waiting_what(row).map(|what| format!("{what}   ")).unwrap_or_default();
-                        lines.push(Line::styled(format!("{} {what}from chain {}   number {}", mark(selected == Some(at)), short(&row.from_chain), row.seq), row_style(selected == Some(at))));
+                        lines.push(Line::styled(format!("{} {what}number {}", mark(selected == Some(at)), row.seq), row_style(selected == Some(at))));
+                        for line in wrapped(&format!("From: {}", chain_of_ui(ui, &row.from_chain)), width.saturating_sub(2)) {
+                            lines.push(Line::styled(format!("    {line}"), dim));
+                        }
                         // Below the row, laid out by the screen's width.
                         let state = if row.refused.is_empty() { waiting_state(row) } else { format!("The bridge would refuse it: {}.", row.refused) };
                         for text in waiting_about(row).into_iter().chain([state.as_str()]) {
@@ -350,7 +392,8 @@ fn redraw() {
                     }
                     if let Mode::Provider { chain, root, .. } = &ui.mode {
                         lines.push(Line::from(""));
-                        lines.push(Line::styled(format!("The provider of chain {}", short(chain)), head));
+                        lines.push(Line::styled("Where that chain is reached", head));
+                        note(&mut lines, &format!("Chain: {}", chain_of_ui(ui, chain)), dim);
                         note(&mut lines, "To receive a transfer, this chain is shown that the other chain really sent it. That is fetched from a network that runs the other chain: type its address, as in example.org:8443. Before it is first used, two of its hosts (relay. and merkle. before that address) must be on your list of outside hosts for the bridge.", dim);
                         lines.push(Line::from(format!("  Root host   {root}")));
                         cursor = Some((14 + root.chars().count() as u16, (lines.len() - 1) as u16));
@@ -361,12 +404,15 @@ fn redraw() {
                     if ui.holdings.wrapped.is_empty() {
                         lines.push(Line::styled(if ui.loaded { "  None: no token of another chain has arrived here." } else { "  …" }, dim));
                     }
-                    for (i, wrapped) in ui.holdings.wrapped.iter().enumerate() {
+                    for (i, token) in ui.holdings.wrapped.iter().enumerate() {
                         hits.push((lines.len(), format!("row:{i}")));
                         lines.push(Line::styled(
-                            format!("{} {:<20} home: chain {}, token {}   b send back", mark(i == *selected), wrapped.token_name, short(&wrapped.home_chain), wrapped.home_token),
+                            format!("{} {:<20} token {} at home   b send back", mark(i == *selected), token.token_name, token.home_token),
                             row_style(i == *selected),
                         ));
+                        for line in wrapped(&format!("Home: {}", chain_of_ui(ui, &token.home_chain)), width.saturating_sub(2)) {
+                            lines.push(Line::styled(format!("    {line}"), dim));
+                        }
                     }
                     lines.push(Line::from(""));
                     lines.push(Line::styled("Locked here for other chains", head));
@@ -374,7 +420,10 @@ fn redraw() {
                         lines.push(Line::styled("  Nothing you sent from this device is locked here.", dim));
                     }
                     for locked in &ui.holdings.locked {
-                        lines.push(Line::from(format!("  {:<20} chain {}   {}", locked.token_name, short(&locked.chain), locked.amount)));
+                        lines.push(Line::from(format!("  {:<20} {}", locked.token_name, locked.amount)));
+                        for line in wrapped(&format!("For: {}", chain_of_ui(ui, &locked.chain)), width.saturating_sub(2)) {
+                            lines.push(Line::styled(format!("    {line}"), dim));
+                        }
                     }
                 }
             }
@@ -427,7 +476,8 @@ async fn load() -> Result<()> {
                 let sent = plugin().sent(Page::first(PAGE)).await?;
                 let waiting = plugin().waiting(Page::first(PAGE)).await?;
                 let deposits = plugin().deposits().await?;
-                Ok::<_, pcp::Error>((sent, waiting, deposits))
+                let chains = plugin().chains().await?;
+                Ok::<_, pcp::Error>((sent, waiting, deposits, chains))
             };
             let own = match own.await {
                 Ok(own) => Some(own),
@@ -438,7 +488,8 @@ async fn load() -> Result<()> {
                 ui.loaded = true;
                 ui.holdings = holdings;
                 ui.signed_in = own.is_some();
-                let (sent, waiting, deposits) = own.map(|(s, w, d)| (s.edges, w.edges, d)).unwrap_or((Vec::new(), Vec::new(), Vec::new()));
+                let (sent, waiting, deposits, chains) = own.map(|(s, w, d, c)| (s.edges, w.edges, d, c)).unwrap_or((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+                ui.chains = chains;
                 ui.sent = sent.into_iter().map(|e| e.node).collect();
                 ui.waiting = waiting.into_iter().map(|e| e.node).collect();
                 ui.deposits = deposits;
@@ -629,7 +680,7 @@ impl ViewHandler for View {
                                 say(Ok(String::new()));
                             } else {
                                 let result = plugin().forget_link(row.from_chain.clone(), row.seq).await;
-                                say(result.map(|_| format!("Transfer number {} from chain {} is no longer shown here. It can still be received by its link.", row.seq, short(&row.from_chain))));
+                                say(result.map(|_| format!("Transfer number {} is no longer shown here. It can still be received by its link.", row.seq)));
                                 reload().await;
                             }
                         }
@@ -639,7 +690,7 @@ impl ViewHandler for View {
                             say(Ok("Voiding it: the relay app's transaction…".to_string()));
                             let voided = plugin().void(row.from_chain.clone(), row.seq).await;
                             reload().await;
-                            say(voided.map(|_| format!("Voided. Chain {} is sent a notice, and the sender takes the transfer back there once the notice is received.", short(&row.from_chain))));
+                            say(voided.map(|_| "Voided. The chain it came from is sent word of it, and the sender takes the transfer back there once that word is received.".to_string()));
                         }
                     }
                     "Enter" => {
@@ -710,8 +761,8 @@ impl ViewHandler for View {
                         reload().await;
                     }
                     say(kept.map(|_| match root.trim().is_empty() {
-                        true => format!("No provider is kept for chain {} now.", short(&chain)),
-                        false => format!("Kept: chain {} is reached through {}.", short(&chain), root.trim()),
+                        true => "No provider is kept for that chain now.".to_string(),
+                        false => format!("Kept: that chain is reached through {}.", root.trim()),
                     }));
                 }
                 _ => {

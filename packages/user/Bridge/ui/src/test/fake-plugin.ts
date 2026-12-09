@@ -1,0 +1,253 @@
+// The client plugin, mocked at its API (../lib/plugin.ts): it holds what a
+// test puts there, answers as the plugin does, tells the page when
+// something changed, and writes down every call it was given, so that a
+// test can say what the page asked.
+import type { ClientPluginState } from "@psibase/common-lib";
+
+import {
+    type BridgePlugin,
+    type ChainSeen,
+    type Connection,
+    type Deposit,
+    type Events,
+    type Holdings,
+    type Methods,
+    type Progress,
+    STATE,
+    type Sendable,
+    type Waiting,
+} from "@/lib/plugin";
+
+export type Call = { method: keyof Methods; args: Record<string, unknown> };
+
+export const HERE = "aa".repeat(32);
+export const THERE = "bb".repeat(32);
+export const THIRD = "cc".repeat(32);
+
+/** What a link says of a transfer, as the plugin carries it. */
+export const SAID = "AD6qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcAAAACAMqaOwAAAADoAwAAAAAAAAAAAAAAOkA-AFjMNI4AAAAAA";
+
+export const linkOf = (from: string, seq: number) => `/receive?from=${from}&n=${seq}&body=${SAID}`;
+
+export const progress = (seq: number, state: string, more: Partial<Progress> = {}): Progress => ({
+    to_chain: THERE,
+    seq,
+    token: 7,
+    token_name: "CFE",
+    amount: "10.00",
+    units: 1000,
+    receiver: "bob",
+    locked: true,
+    state,
+    problem: "",
+    link: linkOf(HERE, seq),
+    has_body: true,
+    expires: 0,
+    expired: false,
+    ...more,
+});
+
+export const waiting = (seq: number, state: string, more: Partial<Waiting> = {}): Waiting => ({
+    from_chain: THERE,
+    seq,
+    state,
+    problem: "",
+    kept: true,
+    has_body: true,
+    token: 12,
+    token_name: "wrapped CFE",
+    amount: "10.00",
+    units: 1000,
+    receiver: "bob",
+    refused: "",
+    ...more,
+});
+
+export const deposit = (token = 12, amount = "2.00", token_name = "wrapped CFE"): Deposit => ({
+    token,
+    token_name,
+    amount,
+    units: 200,
+});
+
+const connection = <T>(rows: T[]): Connection<T> => ({
+    edges: rows.map((node, i) => ({ node, cursor: `C${i}` })),
+    pageInfo: { hasNextPage: false },
+    block: 0,
+});
+
+const NOT_SIGNED_IN = "not-signed-in: sign in first";
+
+export class FakePlugin implements BridgePlugin {
+    calls: Call[] = [];
+    deposits: Deposit[] = [];
+    waitingRows: Waiting[] = [];
+    sentRows: Progress[] = [];
+    held: Holdings = { wrapped: [], locked: [] };
+    providers: Record<string, string> = {};
+    /** What each chain has proven of its name, and what the relay app could not say of one. */
+    names: Record<string, { name: string; name_time: number; same_name?: boolean }> = {};
+    problems: Record<string, string> = {};
+    /**
+     * The person's tokens, as the wallet lets the bridge see them. Null:
+     * the plugin cannot list them (and it is not for want of the grant).
+     */
+    tokens: Sendable[] | null = null;
+    /** The wallet lets the bridge read the person's balances; and what the person answers when asked. */
+    granted = true;
+    answer: "granted" | "refused" = "granted";
+    /** What a link opens to, where a test says; else a ready transfer for bob. */
+    found: Waiting | null = null;
+    /** A method that is refused with this text, until a test takes it away. */
+    refuse: Partial<Record<keyof Methods, string>> = {};
+    private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
+
+    constructor(public user = "alice") {}
+
+    made(method: keyof Methods) {
+        return this.calls.filter((call) => call.method === method).map((call) => call.args);
+    }
+    /** The calls that are not the reads of a load. */
+    acts() {
+        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable"];
+        return this.calls.filter((call) => !reads.includes(call.method));
+    }
+
+    state(): ClientPluginState {
+        return { status: "live", user: this.user, service: "bridge", session: 1 } as unknown as ClientPluginState;
+    }
+    onState(handler: (state: ClientPluginState) => void) {
+        handler(this.state());
+        return () => {};
+    }
+    onSession() {
+        return () => {};
+    }
+    on<K extends keyof Events>(event: K, handler: (args: Events[K]) => void) {
+        const list = (this.handlers[event] ??= []) as ((args: Events[K]) => void)[];
+        list.push(handler);
+        return () => {
+            list.splice(list.indexOf(handler), 1);
+        };
+    }
+    /** The plugin says something changed. */
+    changed() {
+        for (const handler of [...(this.handlers.transfers_changed ?? [])]) handler({});
+    }
+
+    private seen(chain: string): ChainSeen {
+        const named = this.names[chain];
+        return {
+            chain,
+            name: named?.name ?? "",
+            name_time: named?.name_time ?? 0,
+            same_name: !!named?.same_name,
+            provider: this.providers[chain] ?? "",
+            problem: this.problems[chain] ?? "",
+        };
+    }
+
+    private own() {
+        if (!this.user) throw new Error(NOT_SIGNED_IN);
+    }
+
+    async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]> {
+        this.calls.push({ method, args: args as Record<string, unknown> });
+        const refusal = this.refuse[method];
+        if (refusal) throw new Error(refusal);
+        const done = <R>(result: R) => result as Methods[K]["result"];
+        const a = args as Record<string, unknown>;
+        const same = (row: Waiting) => row.from_chain === a.from_chain && Number(row.seq) === a.seq;
+        switch (method) {
+            case "holdings":
+                return done(this.held);
+            case "sent":
+                this.own();
+                return done(connection(this.sentRows));
+            case "waiting":
+                this.own();
+                return done(connection(this.waitingRows));
+            case "deposits":
+                this.own();
+                return done(this.deposits);
+            case "take": {
+                this.own();
+                const taken = this.deposits.find((row) => row.token === a.token);
+                this.deposits = this.deposits.filter((row) => row.token !== a.token);
+                this.changed();
+                return done({ id: "beef", block: 13, text: `${taken?.amount} ${taken?.token_name} is in your balance.` });
+            }
+            case "receive": {
+                this.own();
+                const row = this.waitingRows.find(same);
+                this.waitingRows = this.waitingRows.filter((other) => !same(other));
+                this.changed();
+                return done({ text: `Received: ${row?.amount} ${row?.token_name} is in your balance.`, taken: true });
+            }
+            case "void":
+                this.own();
+                this.waitingRows = this.waitingRows.map((row) => (same(row) ? { ...row, state: STATE.voided } : row));
+                this.changed();
+                return done(null);
+            case "forget_link":
+                this.own();
+                this.waitingRows = this.waitingRows.filter((row) => !same(row));
+                this.changed();
+                return done(null);
+            case "add_link": {
+                this.own();
+                const kept = { ...(this.found ?? waiting(Number(a.seq), STATE.ready)), from_chain: String(a.from_chain), seq: Number(a.seq), kept: true, has_body: a.body !== "" };
+                if (!this.waitingRows.some(same)) this.waitingRows.push(kept);
+                this.changed();
+                return done(kept);
+            }
+            case "transfer":
+                return done({ ...(this.found ?? waiting(Number(a.seq), STATE.ready)), from_chain: String(a.from_chain), seq: Number(a.seq), kept: false, has_body: a.body !== "" });
+            case "send": {
+                this.own();
+                const seq = this.sentRows.length;
+                this.sentRows.push(progress(seq, STATE.sent, { to_chain: String(a.to_chain).toLowerCase(), receiver: String(a.receiver), amount: String(a.amount) }));
+                this.changed();
+                return done({
+                    id: "f00d",
+                    block: 12,
+                    seq,
+                    link: linkOf(HERE, seq),
+                    text: `${a.amount} CFE is locked here. ${a.receiver} receives ${a.amount} wrapped CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number ${seq}, and can be received there for ${a.days} days. Keep the link: it is what the transfer is received with.`,
+                });
+            }
+            case "take_back":
+                this.own();
+                this.sentRows = this.sentRows.map((row) => (row.to_chain === a.to_chain && Number(row.seq) === a.seq ? { ...row, state: STATE.takenBack } : row));
+                this.changed();
+                return done({ id: "cafe", block: 14, text: "Taken back: 10.00 CFE is in your balance again." });
+            case "sendable":
+                this.own();
+                if (!this.granted) throw new Error("not-granted: the bridge may not read your balances");
+                if (!this.tokens) throw new Error("the wallet could not be asked");
+                return done(this.tokens);
+            case "ask_balances":
+                this.own();
+                this.granted = this.answer === "granted";
+                return done(this.answer);
+            case "provider":
+                return done(this.providers[String(a.chain)] ?? "");
+            case "chain":
+                return done(this.seen(String(a.chain)));
+            case "chains": {
+                // Those this device sent to, and those a kept link is from. Signed out: none.
+                if (!this.user) return done([]);
+                const ids = [...new Set([...this.sentRows.map((row) => row.to_chain), ...this.waitingRows.map((row) => row.from_chain)])];
+                return done(ids.map((id) => this.seen(id)));
+            }
+            case "set_provider":
+                this.own();
+                if (String(a.root).trim()) this.providers[String(a.chain)] = String(a.root).trim();
+                else delete this.providers[String(a.chain)];
+                this.changed();
+                return done(null);
+            default:
+                throw new Error(`the page asked its plugin for ${method}`);
+        }
+    }
+}

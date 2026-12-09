@@ -938,13 +938,14 @@ cargo_psibase_package(
 )
 
 # The bridge between chains that run psibase (gofractally/psibase#2449): the
-# `bridge` service and its queries, with its client plugin and its terminal
-# view as its site's files. In the package index; in no default set.
+# `bridge` service and its queries, with its page (packages/user/Bridge/ui),
+# its client plugin and its terminal view as its site's files. In the
+# package index; in no default set.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Bridge.psi
     PATH packages/user/Bridge
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
+    DEPENDS ${Bridge_js_DEP} ClientPlugins
 )
 
 # Example and test issuer services for the token ledger's issuer overrides (proxied

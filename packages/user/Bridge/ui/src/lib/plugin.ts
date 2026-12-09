@@ -1,0 +1,190 @@
+// The bridge's client plugin (../../client-plugin/api/src/lib.rs), as this
+// page calls it. The page is a VIEW of it: every button of the page is one
+// of these methods, every refusal shown is the plugin's (or the service's)
+// own sentence, and what is listed is read again when the plugin says it
+// changed. Nothing else is asked of anything.
+import type { ClientPluginState } from "@psibase/common-lib";
+
+export type Page = {
+    first: number | null;
+    after: string | null;
+    last: number | null;
+    before: string | null;
+};
+export type Connection<T> = {
+    edges: { node: T; cursor: string }[];
+    pageInfo?: { hasNextPage: boolean; endCursor?: string | null };
+    block?: number;
+};
+
+/** A number a chain counts with: it may cross as digits. */
+export type Count = number | string;
+
+/** How far a transfer is (`state::*`). */
+export const STATE = {
+    notSent: "not-sent",
+    sent: "sent",
+    waiting: "waiting",
+    ready: "ready",
+    notReceived: "not-received",
+    received: "received",
+    voided: "voided",
+    expired: "expired",
+    lost: "lost",
+    canTakeBack: "can-take-back",
+    takenBack: "taken-back",
+    unknown: "unknown",
+} as const;
+
+/** What became of `send`. */
+export type SendReceipt = {
+    id: string;
+    block: number;
+    /** None: applied, and its number could not be read yet. */
+    seq: Count | null;
+    /** `/receive?from=<this chain>&n=<seq>&body=…`; empty without a number. */
+    link: string;
+    text: string;
+};
+
+/** A transfer the person sent from this chain, from this device. */
+export type Progress = {
+    to_chain: string;
+    seq: Count;
+    token: number;
+    token_name: string;
+    amount: string;
+    units: Count;
+    receiver: string;
+    /** A token of this chain was locked here; false: a wrapped token is on its way home. */
+    locked: boolean;
+    state: string;
+    problem: string;
+    link: string;
+    /** This device has the transfer's link: it can be taken back from here. */
+    has_body: boolean;
+    /** Until when it can be received on the other chain, seconds since 1970; 0: not known. */
+    expires: Count;
+    /** That time has passed by this device's clock. */
+    expired: boolean;
+};
+
+/** A token the person holds, for the send form. */
+export type Sendable = {
+    token: number;
+    /** As it is shown; a wrapped token says so. */
+    token_name: string;
+    /** The person's own balance, as a person writes it. */
+    balance: string;
+    can_send: boolean;
+    /** Why it cannot be sent, in the service's words; empty where it can. */
+    why: string;
+    /** A wrapped token goes only to its home chain: that chain's id. Empty for a token of this chain. */
+    home_chain: string;
+};
+
+/** A transfer from another chain to this one. */
+export type Waiting = {
+    from_chain: string;
+    seq: Count;
+    state: string;
+    problem: string;
+    kept: boolean;
+    /** The link said what the transfer is. */
+    has_body: boolean;
+    token: number;
+    token_name: string;
+    amount: string;
+    units: Count;
+    receiver: string;
+    /** The bridge would refuse it now: why, in the service's words. */
+    refused: string;
+};
+
+export type Received = { text: string; taken: boolean };
+export type Receipt = { id: string; block: number; text: string };
+export type Deposit = { token: number; token_name: string; amount: string; units: Count };
+export type WrappedToken = { token: number; token_name: string; home_chain: string; home_token: number };
+export type Locked = { token: number; token_name: string; chain: string; amount: string; units: Count };
+export type Holdings = { wrapped: WrappedToken[]; locked: Locked[] };
+
+/**
+ * ANOTHER CHAIN, AS IT IS SHOWN: never by its id alone. Two things are
+ * known of it and both are shown, side by side: the name it has proven,
+ * and the provider the person entered for it. Nothing compares the two.
+ * (The display rule is `ChainSeen`'s in the plugin's interface, and
+ * `components/chain-name.tsx` is the one place that follows it.)
+ */
+export type ChainSeen = {
+    /** The chain's id, hex: for details, not for a label. */
+    chain: string;
+    /** The name it has proven (at most 10 characters); empty: none yet. */
+    name: string;
+    /** When, seconds since 1970 by the OTHER chain's clock; 0 with no name. */
+    name_time: Count;
+    /** Another chain here uses the same name. */
+    same_name: boolean;
+    /** The provider the person entered: a DNS name; empty: none. */
+    provider: string;
+    /** The relay app could not say (its sentence); empty otherwise. */
+    problem: string;
+};
+
+export type Methods = {
+    send: {
+        args: { token: string; amount: string; to_chain: string; receiver: string; days: number };
+        result: SendReceipt;
+    };
+    sent: { args: { page: Page }; result: Connection<Progress> };
+    status: { args: { to_chain: string; seq: number }; result: Progress };
+    take_back: { args: { to_chain: string; seq: number }; result: Receipt };
+    transfer: { args: { from_chain: string; seq: number; body: string }; result: Waiting };
+    add_link: { args: { from_chain: string; seq: number; body: string }; result: Waiting };
+    forget_link: { args: { from_chain: string; seq: number }; result: null };
+    waiting: { args: { page: Page }; result: Connection<Waiting> };
+    receive: { args: { from_chain: string; seq: number; body: string }; result: Received };
+    void: { args: { from_chain: string; seq: number }; result: null };
+    deposits: { args: Record<string, never>; result: Deposit[] };
+    take: { args: { token: number }; result: Receipt };
+    holdings: { args: Record<string, never>; result: Holdings };
+    locked: { args: { token: number; chain: string }; result: Locked };
+    provider: { args: { chain: string }; result: string };
+    /** The tokens the person can send; fails `not-granted` until the wallet lets the bridge read them. */
+    sendable: { args: Record<string, never>; result: Sendable[] };
+    /** Asks the person, in the wallet, to let the bridge read their balances: "granted" or "refused". */
+    ask_balances: { args: Record<string, never>; result: string };
+    /** One other chain, as it is shown. */
+    chain: { args: { chain: string }; result: ChainSeen };
+    /** The chains this device sent to or holds a link from; signed out: none. */
+    chains: { args: Record<string, never>; result: ChainSeen[] };
+    set_provider: { args: { chain: string; root: string }; result: null };
+};
+
+export type Events = {
+    /** Something the person sent, was given, or holds changed. */
+    transfers_changed: Record<string, never>;
+};
+
+/**
+ * What the page has of the plugin: `clientPlugin<Methods, Events>()` of
+ * common-lib is one; the tests give another.
+ */
+export interface BridgePlugin {
+    call<K extends keyof Methods>(
+        method: K,
+        args: Methods[K]["args"],
+    ): Promise<Methods[K]["result"]>;
+    on<K extends keyof Events>(
+        event: K,
+        handler: (args: Events[K]) => void,
+    ): () => void;
+    state(): ClientPluginState;
+    onState(handler: (state: ClientPluginState) => void): () => void;
+    onSession(handler: (state: ClientPluginState) => void): () => void;
+}
+
+/** One screen's worth: the page lists no more (the terminal view asks for 20). */
+export const PAGE: Page = { first: 100, after: null, last: null, before: null };
+
+export const nodesOf = <T>(connection: Connection<T>): T[] =>
+    connection.edges.map((edge) => edge.node);

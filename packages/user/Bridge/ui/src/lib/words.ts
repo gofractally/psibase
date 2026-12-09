@@ -1,0 +1,284 @@
+// The page's words. Where the terminal view (../../cli-view/src/lib.rs)
+// says the same thing, the sentence here is the view's, letter for letter,
+// but for the name of a key: a page has buttons.
+//
+// NEVER ON THE PAGE, in the page's own words: "body", "record", "proof",
+// "claim", "channel". (A refusal quoted from a service says what it says.)
+import { type Progress, STATE, type Waiting } from "./plugin";
+
+const messageOf = (error: unknown): string =>
+    ((error as { message?: string })?.message ?? String(error)).trim();
+
+// ---- a transfer's link ----
+
+export type LinkParts = { from: string; seq: number; body: string };
+
+/**
+ * A link's three parts: the sending chain, the number, and what the
+ * transfer is (which a link may lack). `…/receive?from=<chain>&n=<number>&body=<…>`,
+ * with or without what comes before the `?`. The view's `link_parts`.
+ */
+export const linkParts = (link: string): LinkParts | null => {
+    const query = link.trim().split("?").pop() ?? "";
+    const part = (name: string) => {
+        for (const pair of query.split("&")) {
+            if (pair.startsWith(`${name}=`)) return pair.slice(name.length + 1);
+        }
+        return null;
+    };
+    const from = part("from");
+    const n = part("n");
+    if (from === null || n === null || !/^[0-9]+$/.test(n)) return null;
+    const seq = Number(n);
+    if (!Number.isSafeInteger(seq)) return null;
+    return { from, seq, body: part("body") ?? "" };
+};
+
+/** The link this page was opened by, if it was: `/receive?from=…&n=…`. */
+export const openedBy = (location: { pathname: string; search: string }): LinkParts | null =>
+    /^\/receive\/?$/.test(location.pathname) ? linkParts(location.search) : null;
+
+export const NOT_A_LINK = "That is not a transfer's link. Paste the whole link the sender gave you.";
+
+/**
+ * THE LINK IS COPIED AS THE PLUGIN GIVES IT: a path of the OTHER chain's
+ * bridge page, with its values. The page puts no host before it: a wrong
+ * guessed address is worse than none. This line stands beside it.
+ */
+export const OPEN_IT_THERE = "Open this on the other chain's bridge page.";
+
+// ---- a chain ----
+
+/** A chain's id, short enough to read beside other things. */
+export const shortId = (chain: string) => (chain.length > 8 ? `${chain.slice(0, 8)}…` : chain);
+
+/** A day, as the other chain's clock had it (seconds since 1970). */
+export const dayOf = (seconds: number | string) => {
+    const at = new Date(Number(seconds) * 1000);
+    return Number.isFinite(at.getTime()) ? at.toISOString().slice(0, 10) : "";
+};
+
+/** What the other chain has proven its name to be, and when; or that it has proven none. */
+export const chainNameWords = (name?: string | null, nameTime?: number | string) => {
+    if (!name) return "name not proven yet";
+    const day = nameTime ? dayOf(nameTime) : "";
+    return day ? `calls itself ${name}, as of ${day}` : `calls itself ${name}`;
+};
+export const SAME_NAME = "Another chain here uses the same name.";
+
+/** The host the person's device reaches that chain through: its DNS name, as entered. */
+export const providerWords = (provider?: string | null) => provider || "no provider entered";
+
+// ---- waiting for you ----
+
+/** How far a transfer from another chain is. */
+export const waitingState = (row: Waiting): string => {
+    switch (row.state) {
+        case STATE.received:
+            return "Received.";
+        case STATE.ready:
+            return "Ready.";
+        case STATE.waiting:
+            return "Sent only a moment ago: it can be received shortly.";
+        case STATE.expired:
+            return "Expired, not received. Void it; its sender then takes it back.";
+        case STATE.voided:
+            return "Voided: it was not received in time. Its sender takes it back.";
+        case STATE.lost:
+            return "Expired, and the time to void it has passed.";
+        case STATE.notSent:
+            return "That chain knows no such transfer.";
+        case STATE.notReceived:
+            return "Not received here yet. Enter where that chain is reached under “Other chains”, to see more and to receive it.";
+        default:
+            return `Not known: ${row.problem}`;
+    }
+};
+
+/** What a transfer says, where its link said. */
+export const waitingWhat = (row: Waiting): string | null =>
+    row.has_body && row.receiver ? `${row.amount} ${row.token_name} for ${row.receiver}` : null;
+
+/** Why a row says nothing of a transfer. */
+export const waitingAbout = (row: Waiting): string | null => {
+    if (!row.has_body)
+        return "This link is incomplete: it does not say what the transfer is, so it cannot be received from here.";
+    if (!row.receiver)
+        return "Not a transfer: that chain's word that a transfer sent from here was not received in time.";
+    return null;
+};
+
+/** The line under a waiting transfer: what the bridge would refuse, else how far it is. */
+export const waitingNote = (row: Waiting): string =>
+    row.refused ? `The bridge would refuse it: ${row.refused}.` : waitingState(row);
+
+export const NOTHING_WAITING = "No transfer you were given is waiting. Open one by its link.";
+export const SHOWN_NOT_KEPT = "Sign in to keep it in this list, and to receive it.";
+export const SIGN_IN = "Sign in to send, and to receive what waits for you.";
+export const forgotten = (seq: number | string) =>
+    `Transfer number ${seq} is no longer shown here. It can still be received by its link.`;
+export const VOIDED =
+    "Voided. The chain it came from is sent word of it, and the sender takes the transfer back there once that word is received.";
+
+// ---- on its way ----
+
+/** The two steps of a transfer sent from here. */
+export const steps = (row: Progress): [string, string][] => {
+    const sent = row.state === STATE.sent || row.state === STATE.canTakeBack || row.state === STATE.takenBack;
+    const back = row.state === STATE.canTakeBack || row.state === STATE.takenBack;
+    return [
+        [row.locked ? "Locked here" : "Wrapped token on its way home from here", sent ? "done" : "not known"],
+        ["Received on that chain", back ? "not received in time" : "this chain is not told"],
+    ];
+};
+
+/** What this chain knows of a transfer sent from here. */
+export const sentState = (row: Progress): string => {
+    switch (row.state) {
+        case STATE.sent:
+            return "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.";
+        case STATE.canTakeBack:
+            return row.has_body
+                ? "It was not received in time and was voided there."
+                : "It was not received in time and was voided there. To take it back this device needs the transfer's link, which it does not have: the device it was sent from has it.";
+        case STATE.takenBack:
+            return "It was not received in time, and you took it back.";
+        case STATE.notSent:
+            return "This chain does not show this transfer as sent yet.";
+        default:
+            return `Whether it was sent could not be read: ${row.problem}`;
+    }
+};
+
+/** A moment, as the clock says it everywhere: seconds since 1970, to the minute. */
+export const momentOf = (seconds: number | string) => {
+    const at = new Date(Number(seconds) * 1000);
+    return Number.isFinite(at.getTime()) ? `${at.toISOString().slice(0, 10)} ${at.toISOString().slice(11, 16)} UTC` : "";
+};
+
+/**
+ * UNTIL WHEN a transfer sent from here can be received, while this chain
+ * shows it as sent; nothing where that is not known.
+ */
+export const untilWhen = (row: Progress): string | null => {
+    if (row.state !== STATE.sent || !Number(row.expires)) return null;
+    return row.expired
+        ? `It could be received until ${dayOf(row.expires)}. If it was not, it is first voided on the other chain; this chain is then told, and you take it back here.`
+        : `It can be received until ${momentOf(row.expires)}.`;
+};
+
+export const KEEP_THE_LINK =
+    "Anyone can receive it on that chain with this link, until it expires. Without the link it can be neither received nor taken back: keep it.";
+export const NOTHING_SENT = "Nothing you sent from this device is on its way.";
+/** How a transfer that was not received comes back. */
+export const HOW_IT_COMES_BACK =
+    "A transfer that is not received in time is first voided on the other chain: anybody can do that, from that chain's bridge page or with the carrier program. This chain is then told, and only then can you take it back here.";
+
+// ---- send ----
+
+export const SEND_HINTS = [
+    "Token: its number or its symbol.",
+    "The amount is locked here. The receiver gets the same amount wrapped on the other chain, which can be sent back at any time. A wrapped token is sent only to its home chain.",
+    "Check the account on the other chain: this chain cannot see whether it exists there.",
+    "You get a link: the transfer is received with it. Keep it.",
+];
+export const CANNOT_SEE_BALANCES = "The bridge cannot see your balances yet.";
+export const LET_IT_SEE = "Let the bridge see your balances";
+export const NOT_LET = "You did not let the bridge see your balances: name the token by its symbol or its number.";
+export const NOTHING_TO_SEND = "You hold no token here. Name one by its symbol or its number if that is wrong.";
+/**
+ * WHERE THE PERSON DECIDES A QUESTION THE WALLET HAS FOR THEM, from the
+ * failure the plugin's call ended with: `needs-user: tokens <id>: …` (the
+ * wallet's words, passed on: letting the bridge see the balances is such
+ * a question). In a browser the wallet's view is not shown over another
+ * app's page: the page opens the wallet's own approval page,
+ *   https://tokens.<network>/approve.html?request=<id>&user=<account>
+ * as the Exchange's page does (Exchange/ui/src/links.js). Null for any
+ * other failure, and for a question that is not the wallet's.
+ */
+export const approvalPage = (error: unknown, user: string, location: { protocol: string; host: string }): string | null => {
+    const found = /^needs-user: tokens ([A-Za-z0-9_-]{1,64}): /.exec(messageOf(error));
+    if (!found || !user) return null;
+    const network = location.host.split(".").slice(1).join(".");
+    return `${location.protocol}//tokens.${network}/approve.html?${new URLSearchParams({ request: found[1], user })}`;
+};
+export const DECIDE_IN_WALLET = "Decide in your wallet (opened in another tab), then press the button again.";
+/** A token of the send form: its name, and what the person has of it. */
+export const youHave = (name: string, balance: string) => `${name}   you have ${balance}`;
+export const DEFAULT_DAYS = 7;
+export const takeBackAfter = (days: string) => {
+    const n = days.trim() === "" ? String(DEFAULT_DAYS) : days.trim();
+    return `If it is not received in ${n} ${n === "1" ? "day" : "days"} you can take it back.`;
+};
+
+// ---- other chains ----
+
+export const PROVIDER_WHY =
+    "To receive a transfer, this chain is shown that the other chain really sent it. That is fetched from a network that runs the other chain: type its address, as in example.org:8443. Before it is first used, two of its hosts (relay. and merkle. before that address) must be on your list of outside hosts for the bridge.";
+export const providerKept = (root: string) =>
+    root.trim() ? `Kept: that chain is reached through ${root.trim()}.` : "No provider is kept for that chain now.";
+export const NO_OTHER_CHAINS =
+    "None yet: a chain is listed here once you send to it or open a link from it.";
+
+/** The two hosts of a provider that must be allowed before it is used. */
+export const hostsToAllow = (root: string): [string, string] => {
+    const at = root.trim() || "<that chain's address>";
+    return [`relay.${at}`, `merkle.${at}`];
+};
+export const allowCommand = (host: string) => `clpsi outside allow bridge ${host} --via relay`;
+export const CANNOT_ASK_YET =
+    "A page cannot ask you to allow a host yet. Until it can, allow these two in the terminal client, then try again:";
+
+// ---- everywhere ----
+
+export const NO_WRAPPED = "None: no token of another chain has arrived here.";
+export const NOTHING_LOCKED = "Nothing you sent from this device is locked here.";
+export const INTRO =
+    "A token is locked on the chain it comes from, and the receiver gets it wrapped on the other.";
+
+// ---- why something did not happen ----
+
+/** The kinds of failure the plugin library puts before a sentence (`kind::ALL`). */
+const KINDS = [
+    "declined",
+    "chain",
+    "unknown-outcome",
+    "instance-ended",
+    "not-signed-in",
+    "host",
+    "needs-user",
+    "no-place",
+    "lost",
+    "too-slow",
+    "reset",
+    "refused",
+    "key-replaced",
+    "out-of-fuel",
+    "unvouch-failed",
+    "not-allowed",
+    "plugin",
+];
+
+
+/** The kind a failure begins with, if it is one of the library's. */
+export const kindOf = (error: unknown): string => {
+    const first = messageOf(error).split(": ")[0];
+    return KINDS.includes(first) ? first : "";
+};
+
+/**
+ * A refusal as it is shown: the plugin's (or the service's) own sentence,
+ * without the kind of failure before it, as the terminal view shows it.
+ */
+export const why = (error: unknown): string => {
+    const text = messageOf(error);
+    const kind = kindOf(error);
+    if (kind === "not-signed-in") return SIGN_IN;
+    return kind ? text.slice(kind.length + 2) : text;
+};
+
+/** The wallet has not let the bridge read the person's balances (the wallet's own kind of failure). */
+export const notGranted = (error: unknown) => messageOf(error).startsWith("not-granted:");
+
+/** A call failed because a host of the provider is not on the person's list. */
+export const notAllowed = (error: unknown) => kindOf(error) === "not-allowed";

@@ -4,7 +4,7 @@
 //! are read back as text: what a person sees, and in which colour.
 
 use bridge_cli_view::__dispatcher as view;
-use bridge_cli_view::link_parts;
+use bridge_cli_view::{chain_words, day_of, link_parts};
 use bridge_client_api::{self as api, api::args, state};
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::rt::testing as client;
@@ -69,6 +69,8 @@ struct Played {
     /// The provider kept for each chain (the relay app's plugin keeps
     /// them; the bridge's passes them on), and what reading one fails with.
     providers: std::collections::BTreeMap<String, String>,
+    /// The other chains this device knows, as the plugin gives them (`chains`).
+    chains: Vec<api::ChainSeen>,
     refuse_provider: Option<String>,
     /// (method, its arguments in words), for everything but the reads of a load.
     asked: Vec<(String, String)>,
@@ -88,7 +90,7 @@ fn connection<T>(rows: Vec<T>) -> Connection<T> {
 }
 
 const NOT_SIGNED_IN: &str = "not-signed-in: sign in first";
-const SENT_TEXT: &str = "10.00 CFE is locked here. bob receives 10.00 wrapped CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with.";
+const SENT_TEXT: &str = "10.00 CFE is locked here. bob receives 10.00 wrapped CFE on the other chain, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with.";
 const RECEIVED_TEXT: &str = "Received: 10.00 wrapped #12 is in your balance.";
 const TAKEN_BACK_TEXT: &str = "Taken back: 10.00 CFE is in your balance again.";
 
@@ -211,6 +213,7 @@ impl Played {
                 self.asked.push(("transfer".to_string(), format!("{}|{}|{}", a.from_chain, a.seq, a.body)));
                 (OK, psio::to_pssz(self.found.as_ref().unwrap()))
             }
+            "chains" => own(self.signed_out, psio::to_pssz(&self.chains)),
             "provider" => {
                 let a: args::provider = psio::from_pssz(&envelope.body).unwrap();
                 self.asked.push(("provider".to_string(), a.chain.clone()));
@@ -289,6 +292,14 @@ impl Played {
         words(self.screen.lines().find(|line| line.contains(what)).unwrap_or_else(|| panic!("no row has “{what}”:\n{}", self.screen)))
     }
 
+    /// The n-th row below the one that has `what`.
+    #[track_caller]
+    fn rows_below(&self, what: &str, n: usize) -> String {
+        let mut lines = self.screen.lines().skip_while(|line| !line.contains(what));
+        lines.next().unwrap_or_else(|| panic!("no row has “{what}”:\n{}", self.screen));
+        words(lines.nth(n - 1).unwrap_or_default())
+    }
+
     /// The row below the one that has `what`.
     #[track_caller]
     fn row_below(&self, what: &str) -> String {
@@ -316,6 +327,8 @@ fn progress(seq: u64, state: &str) -> api::Progress {
         problem: String::new(),
         link: link_of(&here(), seq),
         has_body: true,
+        expires: 0,
+        expired: false,
     }
 }
 
@@ -388,7 +401,7 @@ fn it_opens_on_what_was_received_when_something_is_in_a_deposit() {
     let played = Played { deposits: vec![deposit()], waiting: vec![waiting(4, state::READY)], ..Default::default() }.open();
     assert!(played.screen.starts_with("Received, not yet in your balance"), "{}", played.screen);
     assert_eq!(played.row_with("Enter take into balance"), "▸ 10.00 wrapped #12 Enter take into balance");
-    assert_eq!(played.hint, "↑↓ a row   Enter take into balance, or receive   v void one that expired   l open a link   p the other chain's provider   f forget   r read again   Esc back");
+    assert_eq!(played.hint, "Enter take or receive   l open a link   p provider   v void   f forget   r read again   Esc back");
 }
 
 #[test]
@@ -440,7 +453,7 @@ fn send_is_a_form_with_the_days_and_one_press_and_then_shows_the_transfer_on_its
     assert_eq!(played.asked(), [said("send", &format!("cfe|10|{}|bob|3", there()))]);
     // It is ON ITS WAY: that screen, the transfer selected, the plugin's words in green.
     assert!(screen.starts_with("On its way"), "{screen}");
-    assert_eq!(played.row_with("▸"), "▸ 10.00 CFE to bob on chain bbbbbbbb… number 0");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 CFE to bob number 0");
     assert_eq!(played.green, SENT_TEXT);
     assert_eq!(played.red, "");
     assert!(played.hint.starts_with("↑↓ a transfer   t take back one that was not received"), "{}", played.hint);
@@ -516,20 +529,20 @@ fn on_its_way_says_of_each_transfer_what_this_chain_knows_and_what_can_be_done()
     let mut played = Played { sent: rows, ..Default::default() }.open();
     let screen = played.key("o").to_string();
     assert!(screen.starts_with("On its way"), "{screen}");
-    assert_eq!(screen.lines().filter(|line| line.contains(" to bob on chain bbbbbbbb…   number ")).count(), 7, "a row for each: {screen}");
+    assert_eq!(screen.lines().filter(|line| line.contains(" to bob   number ")).count(), 7, "a row for each: {screen}");
     // (the two steps, the sentence, whether the link is shown)
     let expected: [(&[&str; 2], &str, bool); 7] = [
-        (&["(1) Locked here done", "(2) Received on chain bbbbbbbb… this chain is not told"], "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.", true),
-        (&["(1) Locked here done", "(2) Received on chain bbbbbbbb… not received in time"], "It was not received in time and was voided there. t takes it back into your balance.", false),
-        (&["(1) Locked here done", "(2) Received on chain bbbbbbbb… not received in time"], "It was not received in time and was voided there. To take it back this device needs the transfer's link, which it does not have: the device it was sent from has it.", false),
-        (&["(1) Locked here done", "(2) Received on chain bbbbbbbb… not received in time"], "It was not received in time, and you took it back.", false),
-        (&["(1) Locked here not known", "(2) Received on chain bbbbbbbb… this chain is not told"], "This chain does not show this transfer as sent yet. r reads again.", false),
-        (&["(1) Locked here not known", "(2) Received on chain bbbbbbbb… this chain is not told"], "Whether it was sent could not be read: no provider of that chain is entered", false),
-        (&["(1) Wrapped token on its way home from here done", "(2) Received on chain bbbbbbbb… this chain is not told"], "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.", true),
+        (&["(1) Locked here done", "(2) Received on that chain this chain is not told"], "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.", true),
+        (&["(1) Locked here done", "(2) Received on that chain not received in time"], "It was not received in time and was voided there. t takes it back into your balance.", false),
+        (&["(1) Locked here done", "(2) Received on that chain not received in time"], "It was not received in time and was voided there. To take it back this device needs the transfer's link, which it does not have: the device it was sent from has it.", false),
+        (&["(1) Locked here done", "(2) Received on that chain not received in time"], "It was not received in time, and you took it back.", false),
+        (&["(1) Locked here not known", "(2) Received on that chain this chain is not told"], "This chain does not show this transfer as sent yet. r reads again.", false),
+        (&["(1) Locked here not known", "(2) Received on that chain this chain is not told"], "Whether it was sent could not be read: no provider of that chain is entered", false),
+        (&["(1) Wrapped token on its way home from here done", "(2) Received on that chain this chain is not told"], "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.", true),
     ];
     for (at, (two, sentence, link)) in expected.into_iter().enumerate() {
         let screen = played.screen.clone();
-        assert_eq!(played.row_with("▸"), format!("▸ 10.00 {} to bob on chain bbbbbbbb… number {at}", if at == 6 { "wrapped #12" } else { "CFE" }));
+        assert_eq!(played.row_with("▸"), format!("▸ 10.00 {} to bob number {at}", if at == 6 { "wrapped #12" } else { "CFE" }));
         assert_eq!(steps(&screen), two, "transfer {at}:\n{screen}");
         // (A sentence is laid out by the screen's width: it may take two rows.)
         assert!(words(&screen).contains(sentence), "transfer {at}:\n{screen}");
@@ -608,8 +621,9 @@ fn a_waiting_transfer_shows_what_its_link_says_and_how_far_it_is_on_the_row_belo
     for (row, sentence) in cases {
         played.waiting = vec![row.clone()];
         let screen = played.key("r").to_string();
-        assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob from chain bbbbbbbb… number 0", "{screen}");
-        assert_eq!(played.row_below("▸"), sentence, "{}:\n{screen}", row.state);
+        assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob number 0", "{screen}");
+        assert_eq!(played.rows_below("▸", 2), sentence, "{}:\n{screen}", row.state);
+        assert_eq!(played.row_below("▸"), "From: name not proven yet · no provider entered", "{screen}");
     }
     // WHAT THE BRIDGE WOULD REFUSE takes the place of the state.
     let mut refused = waiting(1, state::READY);
@@ -619,11 +633,11 @@ fn a_waiting_transfer_shows_what_its_link_says_and_how_far_it_is_on_the_row_belo
     let notice = api::Waiting { from_chain: there(), seq: 3, state: state::READY.to_string(), kept: true, has_body: true, ..Default::default() };
     played.waiting = vec![refused, bare, notice];
     let screen = played.key("r").to_string();
-    assert_eq!(played.row_below("number 1"), "The bridge would refuse it: its receiver is not an account here.", "{screen}");
-    assert_eq!(played.row_with("number 2"), "from chain bbbbbbbb… number 2");
-    assert_eq!(played.row_below("number 2"), "This link is incomplete: it does not say what the transfer is, so it cannot be received from here.");
-    assert_eq!(played.row_with("number 3"), "from chain bbbbbbbb… number 3");
-    assert_eq!(played.row_below("number 3"), "Not a transfer: that chain's word that a transfer sent from here was not received in time.");
+    assert_eq!(played.rows_below("number 1", 2), "The bridge would refuse it: its receiver is not an account here.", "{screen}");
+    assert_eq!(played.row_with("number 2"), "number 2");
+    assert_eq!(played.rows_below("number 2", 2), "This link is incomplete: it does not say what the transfer is, so it cannot be received from here.");
+    assert_eq!(played.row_with("number 3"), "number 3");
+    assert_eq!(played.rows_below("number 3", 2), "Not a transfer: that chain's word that a transfer sent from here was not received in time.");
     assert!(words(&screen).contains("Enter receives one, in two steps: it is received here, then taken into your balance."), "{screen}");
     // Nothing: said, with how one is opened.
     played.waiting.clear();
@@ -641,22 +655,22 @@ fn enter_takes_what_arrived_or_receives_with_the_kept_link_and_v_voids_and_f_for
     assert!(played.screen.contains("  Nothing."), "{}", played.screen);
     // THE TRANSFER: Enter receives it, by its chain and number, WITH NO
     // BODY: the plugin has the link's.
-    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob from chain bbbbbbbb… number 4");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob number 4");
     played.key("Enter");
     assert_eq!(played.asked(), [said("receive", &format!("{}|4|", there()))]);
     assert_eq!((played.green.as_str(), played.red.as_str()), (RECEIVED_TEXT, ""));
     assert!(!played.screen.contains("…   number 4"), "it is off the list: {}", played.screen);
     // v VOIDS the expired one: the plugin is asked, with the chain and the number.
-    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob from chain bbbbbbbb… number 5");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob number 5");
     played.key("v");
     assert_eq!(played.asked(), [said("void", &format!("{}|5", there()))]);
-    assert_eq!(played.green, "Voided. Chain bbbbbbbb… is sent a notice, and the sender takes the transfer back there once the notice is received.");
-    assert_eq!(played.row_below("number 5"), "Voided: it was not received in time. Its sender takes it back.");
+    assert_eq!(played.green, "Voided. The chain it came from is sent word of it, and the sender takes the transfer back there once that word is received.");
+    assert_eq!(played.rows_below("number 5", 2), "Voided: it was not received in time. Its sender takes it back.");
     // f FORGETS the next.
     played.key("Down");
     played.key("f");
     assert_eq!(played.asked(), [said("forget_link", &format!("{}|6", there()))]);
-    assert_eq!(played.green, "Transfer number 6 from chain bbbbbbbb… is no longer shown here. It can still be received by its link.");
+    assert_eq!(played.green, "Transfer number 6 is no longer shown here. It can still be received by its link.");
     assert!(!played.screen.contains("…   number 6"), "its row is gone: {}", played.screen);
 }
 
@@ -727,10 +741,10 @@ fn l_opens_one_field_for_a_pasted_link_and_the_transfer_is_kept_and_selected() {
     played.key("Enter");
     // KEPT: the plugin is given the three parts, the body as the link has it.
     assert_eq!(played.asked(), [said("add_link", &format!("{}|9|{BODY}", there()))]);
-    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob from chain bbbbbbbb… number 9", "the new one is selected:\n{}", played.screen);
+    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob number 9", "the new one is selected:\n{}", played.screen);
     assert!(!played.screen.contains("Open a transfer by its link"));
     assert_eq!((played.red.as_str(), played.green.as_str()), ("", ""));
-    assert!(played.hint.starts_with("↑↓ a row"), "{}", played.hint);
+    assert!(played.hint.starts_with("Enter take or receive   l open a link"), "{}", played.hint);
     // Enter now receives it.
     played.key("Enter");
     assert_eq!(played.asked(), [said("receive", &format!("{}|9|", there()))]);
@@ -792,8 +806,8 @@ fn a_link_opened_with_nobody_signed_in_is_shown_and_not_kept() {
     let screen = played.key("Enter").to_string();
     // The plugin refuses to keep it for nobody, and is asked to show it.
     assert_eq!(played.asked(), [said("add_link", &format!("{}|9|{BODY}", there())), said("transfer", &format!("{}|9|{BODY}", there()))]);
-    assert_eq!(played.row_with("number 9"), "▸ 10.00 wrapped #12 for bob from chain bbbbbbbb… number 9", "{screen}");
-    assert_eq!(played.row_below("number 9"), "Ready: Enter receives it.");
+    assert_eq!(played.row_with("number 9"), "▸ 10.00 wrapped #12 for bob number 9", "{screen}");
+    assert_eq!(played.rows_below("number 9", 2), "Ready: Enter receives it.");
     assert_eq!(played.green, "Sign in to keep it in this list, and to receive it.");
     // f takes it off the screen: nothing was kept, so the plugin is not asked.
     played.key("f");
@@ -825,7 +839,7 @@ fn p_opens_one_field_with_the_provider_kept_and_enter_keeps_what_is_typed() {
     let screen = played.key("p").to_string();
     assert_eq!(played.asked(), [said("provider", &there())]);
     assert_eq!(played.hint, "type the root host of a network that runs that chain (example.org:8443)   Enter keep   Esc cancel");
-    assert!(screen.contains("\nThe provider of chain bbbbbbbb…\n"), "{screen}");
+    assert!(screen.contains("\nWhere that chain is reached\n"), "{screen}");
     assert!(words(&screen).contains("To receive a transfer, this chain is shown that the other chain really sent it. That is fetched from a network that runs the other chain: type its address, as in example.org:8443. Before it is first used, two of its hosts (relay. and merkle. before that address) must be on your list of outside hosts for the bridge."), "{screen}");
     assert_eq!(screen.lines().filter(|line| line.starts_with("  Root host")).collect::<Vec<_>>(), ["  Root host   old.example"]);
     // The cursor is after what is kept, and nothing is cut at 80 columns.
@@ -844,9 +858,9 @@ fn p_opens_one_field_with_the_provider_kept_and_enter_keeps_what_is_typed() {
     assert!(played.asked().is_empty(), "typing asks nothing");
     let screen = played.key("Enter").to_string();
     assert_eq!(played.asked(), [said("set_provider", &format!("{}|chain-b.example:8443", there()))]);
-    assert_eq!((played.green.as_str(), played.red.as_str()), ("Kept: chain bbbbbbbb… is reached through chain-b.example:8443.", ""));
-    assert!(!screen.contains("Root host") && !screen.contains("The provider of chain"), "the field is closed: {screen}");
-    assert!(played.hint.starts_with("↑↓ a row"), "{}", played.hint);
+    assert_eq!((played.green.as_str(), played.red.as_str()), ("Kept: that chain is reached through chain-b.example:8443.", ""));
+    assert!(!screen.contains("Root host") && !screen.contains("Where that chain is reached"), "the field is closed: {screen}");
+    assert!(played.hint.starts_with("Enter take or receive   l open a link"), "{}", played.hint);
     assert_eq!(played.loads, 2, "and everything is read again: what could not be said of the transfer may be known now");
 
     // AGAIN: what was kept is there. EMPTIED, AND ENTER: none is kept.
@@ -857,7 +871,7 @@ fn p_opens_one_field_with_the_provider_kept_and_enter_keeps_what_is_typed() {
     }
     played.key("Enter");
     assert_eq!(played.asked(), [said("provider", &there()), said("set_provider", &format!("{}|", there()))]);
-    assert_eq!(played.green, "No provider is kept for chain bbbbbbbb… now.");
+    assert_eq!(played.green, "No provider is kept for that chain now.");
     assert!(played.providers.is_empty());
 }
 
@@ -873,7 +887,7 @@ fn esc_leaves_the_provider_as_it_was_and_a_refusal_is_shown_in_red_with_the_fiel
     let screen = played.key("Esc").to_string();
     assert_eq!(played.asked(), [said("provider", &there())]);
     assert!(!screen.contains("Root host") && played.providers.is_empty(), "{screen}");
-    assert!(played.hint.starts_with("↑↓ a row"), "{}", played.hint);
+    assert!(played.hint.starts_with("Enter take or receive   l open a link"), "{}", played.hint);
 
     // A REFUSAL OF WHAT WAS TYPED: in red, in its own words; the field
     // stays open with what was typed.
@@ -883,7 +897,7 @@ fn esc_leaves_the_provider_as_it_was_and_a_refusal_is_shown_in_red_with_the_fiel
     let screen = played.key("Enter").to_string();
     assert_eq!(played.asked(), [said("provider", &there()), said("set_provider", &format!("{}|not a host", there()))]);
     assert_eq!((played.red.as_str(), played.green.as_str()), ("that is not a host: give the root host of a network that runs that chain", ""));
-    assert!(screen.contains("  Root host   not a host") && screen.contains("The provider of chain bbbbbbbb…"), "{screen}");
+    assert!(screen.contains("  Root host   not a host") && screen.contains("Where that chain is reached"), "{screen}");
     assert_eq!(cut_at_eighty(&screen), Vec::<&str>::new(), "{screen}");
     assert_eq!(played.hint, "type the root host of a network that runs that chain (example.org:8443)   Enter keep   Esc cancel");
     // Not signed in (a session that ended): said as what to do.
@@ -898,7 +912,7 @@ fn esc_leaves_the_provider_as_it_was_and_a_refusal_is_shown_in_red_with_the_fiel
     played.keys(" chain-b.example ");
     played.key("Enter");
     assert_eq!(played.asked().last(), Some(&said("set_provider", &format!("{}| chain-b.example ", there()))));
-    assert_eq!(played.green, "Kept: chain bbbbbbbb… is reached through chain-b.example.");
+    assert_eq!(played.green, "Kept: that chain is reached through chain-b.example.");
 
     // WHAT IS KEPT CANNOT BE READ (the relay app is not there): said in
     // red, and no field opens.
@@ -914,6 +928,137 @@ fn esc_leaves_the_provider_as_it_was_and_a_refusal_is_shown_in_red_with_the_fiel
     assert!(played.asked().is_empty());
 }
 
+// ---- a chain, as it is shown ----
+
+fn seen(name: &str, name_time: i64, same_name: bool, provider: &str) -> api::ChainSeen {
+    api::ChainSeen { chain: there(), name: name.to_string(), name_time, same_name, provider: provider.to_string(), problem: String::new() }
+}
+
+#[test]
+fn a_chain_is_said_by_the_name_it_has_proven_and_the_provider_entered_never_by_its_id() {
+    // WITH A NAME: the name and the day it was proven, beside the provider.
+    assert_eq!(chain_words(Some(&seen("ChainB", 1_797_000_000, false, "chain-b.example")), &there()), "calls itself ChainB, as of 2026-12-11 · chain-b.example");
+    // WITHOUT: that none is proven yet, and the provider.
+    assert_eq!(chain_words(Some(&seen("", 0, false, "chain-b.example")), &there()), "name not proven yet · chain-b.example");
+    // NO PROVIDER.
+    assert_eq!(chain_words(Some(&seen("ChainB", 1_797_000_000, false, "")), &there()), "calls itself ChainB, as of 2026-12-11 · no provider entered");
+    assert_eq!(chain_words(Some(&seen("", 0, false, "")), &there()), "name not proven yet · no provider entered");
+    // A chain the plugin's list does not have: as one of which nothing is known.
+    assert_eq!(chain_words(None, &there()), "name not proven yet · no provider entered");
+    // ANOTHER CHAIN HERE USES THE SAME NAME: never the name alone. The
+    // provider and a short id come first, and it is said.
+    assert_eq!(
+        chain_words(Some(&seen("ChainB", 1_797_000_000, true, "chain-b.example")), &there()),
+        "chain-b.example · id bbbbbbbb… · calls itself ChainB, as of 2026-12-11 (another chain here uses the same name)"
+    );
+    assert_eq!(
+        chain_words(Some(&seen("ChainB", 1_797_000_000, true, "")), &there()),
+        "no provider entered · id bbbbbbbb… · calls itself ChainB, as of 2026-12-11 (another chain here uses the same name)"
+    );
+    // Only then is anything of the id shown.
+    for one in [seen("ChainB", 1, false, "chain-b.example"), seen("", 0, false, ""), seen("", 0, true, "x.example")] {
+        assert!(!chain_words(Some(&one), &there()).contains("bbbb"), "{}", chain_words(Some(&one), &there()));
+    }
+}
+
+#[test]
+fn a_day_is_written_from_the_other_chains_seconds() {
+    assert_eq!(day_of(0), "1970-01-01");
+    assert_eq!(day_of(86_399), "1970-01-01");
+    assert_eq!(day_of(86_400), "1970-01-02");
+    // A leap day, and the days around it; a century that is no leap year's neighbour.
+    assert_eq!(day_of(1_709_164_800), "2024-02-29");
+    assert_eq!(day_of(1_709_164_799), "2024-02-28");
+    assert_eq!(day_of(1_709_251_200), "2024-03-01");
+    assert_eq!(day_of(951_782_400), "2000-02-29");
+    // 2026-12-08, its first second and its last.
+    assert_eq!(day_of(1_796_688_000), "2026-12-08");
+    assert_eq!(day_of(1_796_774_399), "2026-12-08");
+    assert_eq!(day_of(1_796_774_400), "2026-12-09");
+    assert_eq!(day_of(1_797_000_000), "2026-12-11");
+}
+
+/// A shortened chain id: eight hex digits and "…".
+fn short_ids(screen: &str) -> Vec<String> {
+    let letters: Vec<char> = screen.chars().collect();
+    let mut found = Vec::new();
+    for at in 0..letters.len().saturating_sub(8) {
+        if letters[at + 8] == '…' && letters[at..at + 8].iter().all(|c| c.is_ascii_hexdigit()) {
+            found.push(letters[at..at + 9].iter().collect());
+        }
+    }
+    found
+}
+
+#[test]
+fn no_screen_shows_a_chain_by_its_id_but_where_two_chains_here_use_one_name() {
+    let mut played = Played {
+        sent: vec![progress(0, state::SENT), progress(1, state::CAN_TAKE_BACK)],
+        waiting: vec![waiting(4, state::EXPIRED), waiting(5, state::READY)],
+        deposits: vec![deposit()],
+        holdings: holdings(),
+        chains: vec![seen("ChainB", 1_797_000_000, false, "chain-b.example")],
+        ..Default::default()
+    }
+    .open_at(100, 50);
+    /// Every screen, each of its rows selected in turn, the provider's field and the link's too.
+    fn walk(played: &mut Played) -> Vec<String> {
+        let mut screens = vec![played.screen.clone()];
+        played.key("Esc");
+        screens.push(played.screen.clone());
+        for key in ["s", "o", "w", "h"] {
+            screens.push(played.key(key).to_string());
+            if key != "s" {
+                for _ in 0..3 {
+                    screens.push(played.key("Down").to_string());
+                }
+            }
+            if key == "w" {
+                // A press of each kind, for what the view says after it.
+                screens.push(played.key("p").to_string());
+                screens.push(played.key("Enter").to_string());
+                screens.push(played.key("l").to_string());
+                screens.push(played.key("Esc").to_string());
+                played.key("Down");
+                screens.push(played.key("v").to_string());
+                screens.push(played.key("f").to_string());
+            }
+            if key == "o" {
+                screens.push(played.key("t").to_string());
+            }
+            played.key("Esc");
+        }
+        // Back to what was received, for the next walk.
+        played.key("w");
+        screens
+    }
+    for screen in walk(&mut played) {
+        assert_eq!(short_ids(&screen), Vec::<String>::new(), "a shortened chain id is shown:\n{screen}");
+        assert!(!screen.contains(&there()[..16]), "a chain's id is shown:\n{screen}");
+    }
+    // The chain is said by its name and its provider where it is shown.
+    played.key("Esc");
+    let screen = played.key("o").to_string();
+    assert!(words(&screen).contains("To: calls itself ChainB, as of 2026-12-11 · chain-b.example"), "{screen}");
+    played.key("Esc");
+    played.key("w");
+
+    // TWO CHAINS HERE USE ONE NAME: there, and only there, a short id is
+    // shown, with the provider before the name.
+    played.sent = vec![progress(0, state::SENT)];
+    played.waiting = vec![waiting(6, state::READY)];
+    played.chains = vec![seen("ChainB", 1_797_000_000, true, "chain-b.example")];
+    played.key("r");
+    played.key("Esc");
+    let screen = played.key("o").to_string();
+    assert!(words(&screen).contains("To: chain-b.example · id bbbbbbbb… · calls itself ChainB, as of 2026-12-11 (another chain here uses the same name)"), "{screen}");
+    assert_eq!(short_ids(&screen), ["bbbbbbbb…"]);
+    // (The link's own text has the sending chain's id in it: this chain's, whole, never shortened.)
+    played.key("Esc");
+    let screen = played.key("w").to_string();
+    assert_eq!(short_ids(&screen), ["bbbbbbbb…"], "{screen}");
+}
+
 // ---- wrapped and locked ----
 
 #[test]
@@ -921,9 +1066,11 @@ fn wrapped_tokens_and_what_is_locked_are_shown_and_a_wrapped_token_is_sent_back_
     let mut played = Played { holdings: holdings(), ..Default::default() }.open();
     let screen = played.key("h").to_string();
     assert!(screen.starts_with("Wrapped tokens here"), "{screen}");
-    assert_eq!(played.row_with("▸"), "▸ wrapped #12 home: chain bbbbbbbb…, token 3 b send back");
-    assert_eq!(played.row_with("wrapped TEA"), "wrapped TEA home: chain cccccccc…, token 1 b send back");
-    assert_eq!(played.row_below("Locked here for other chains"), "CFE chain bbbbbbbb… 1240.00");
+    assert_eq!(played.row_with("▸"), "▸ wrapped #12 token 3 at home b send back");
+    assert_eq!(played.row_with("wrapped TEA"), "wrapped TEA token 1 at home b send back");
+    assert_eq!(played.row_below("Locked here for other chains"), "CFE 1240.00");
+    assert_eq!(played.rows_below("Locked here for other chains", 2), "For: name not proven yet · no provider entered");
+    assert_eq!(played.row_below("▸"), "Home: name not proven yet · no provider entered");
     assert_eq!(played.hint, "↑↓ a wrapped token   b send it back   r read again   Esc back");
     // b: the send form, with the token and its home chain filled in, the amount to type.
     played.key("Down");

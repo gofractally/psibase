@@ -112,6 +112,13 @@ pub struct Progress {
     /// This device has the transfer's body: it can be taken back from
     /// here if it is voided.
     pub has_body: bool,
+    /// Until when it can be received on the other chain, seconds since
+    /// 1970: when this device sent it plus the days it was given (the
+    /// chains' own clocks decide, within seconds of this). 0: not known.
+    pub expires: i64,
+    /// That time has passed by this device's clock. Not received by
+    /// then, it can be voided on the other chain and then taken back.
+    pub expired: bool,
 }
 
 /// A transfer from another chain to this one: the chain and the number
@@ -153,6 +160,53 @@ pub struct Received {
     pub text: String,
     /// It is in the signed-in account's balance.
     pub taken: bool,
+}
+
+/// A TOKEN THE USER HOLDS, FOR THE SEND FORM: its balance as the wallet
+/// says it, and whether it can be sent to another chain, with why not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Sendable {
+    pub token: u32,
+    /// As it is shown; a wrapped token says so.
+    pub token_name: String,
+    /// The user's own balance, as a person writes it.
+    pub balance: String,
+    pub can_send: bool,
+    /// Why it cannot be sent, in the service's words; empty where it can.
+    pub why: String,
+    /// A wrapped token goes only to its home chain: that chain's id.
+    /// Empty for a token of this chain.
+    pub home_chain: String,
+}
+
+/// ANOTHER CHAIN, AS IT IS SHOWN: never by its id alone. Two things are
+/// known of it and both are shown, side by side: the name it has PROVEN
+/// through the channel this chain accepts it on, and the DNS name of the
+/// provider the person entered for it, which is the host their device
+/// actually reaches. Nothing compares the two.
+///
+/// The rule for a page: "calls itself <name>, as of <date>" beside the
+/// provider; with no name, "name not proven yet" and the provider; with
+/// no provider, "no provider entered"; and where `same_name` is true,
+/// never the name alone: the provider and a short chain id with it, and
+/// one plain line that another chain here uses the same name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ChainSeen {
+    /// The chain's id, hex: for details, not for a label.
+    pub chain: String,
+    /// The name the other chain's branding has proven; empty: none yet.
+    pub name: String,
+    /// When that name was proven, seconds since 1970 by the OTHER
+    /// chain's clock; 0 with no name.
+    pub name_time: i64,
+    /// Another channel on this chain holds the same name.
+    pub same_name: bool,
+    /// The provider the person entered for it: a DNS name, with a port
+    /// where it has one; empty: none entered.
+    pub provider: String,
+    /// The relay app could not say (its sentence); empty otherwise. The
+    /// provider is still given where it could be read.
+    pub problem: String,
 }
 
 /// What became of `take` or of `take_back`.
@@ -286,6 +340,22 @@ interface! {
         /// `not-allowed` and names the host.
         fn provider(chain: String) -> String;
         fn set_provider(chain: String, root: String);
+        /// THE TOKENS THE USER CAN SEND: every token the user has a
+        /// balance of, each with that balance and whether the bridge
+        /// takes it. The balances are the WALLET'S, read under the
+        /// wallet's read grant for this app: without it this fails with
+        /// the wallet's kind `not-granted`, and `ask_balances` asks.
+        fn sendable() -> Vec<Sendable>;
+        /// Asks the user, in the wallet, to let the bridge read their
+        /// balances (the wallet's `request_read`): "granted" or
+        /// "refused" once decided.
+        fn ask_balances() -> String;
+        /// One other chain, as it is shown ([`ChainSeen`]).
+        fn chain(chain: String) -> ChainSeen;
+        /// The other chains this device knows: those the user sent to
+        /// from here and those a kept link is from, each as it is shown.
+        /// Signed out: none.
+        fn chains() -> Vec<ChainSeen>;
         /// RECEIVED, NOT YET IN THE BALANCE: everything the bridge holds
         /// for the user.
         fn deposits() -> Vec<Deposit>;

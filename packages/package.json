@@ -21,6 +21,7 @@
             "user/Tokens/ui",
             "user/Escrow/ui",
             "user/Ipfs/ui",
+            "user/Bridge/ui",
             "user/Contacts/ui",
             "user/Profiles/ui",
             "user/Www/ui",
