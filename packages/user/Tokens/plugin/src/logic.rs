@@ -151,7 +151,7 @@ pub fn temp_icon_path(hash: &Hash) -> String {
 // ---------------------------------------------------------------------
 // The text of the queries
 
-const TOKEN_FIELDS: &str = "id precision flags proxies mayProxy cancelled issuer issued retired maxIssued iconHash symbol";
+const TOKEN_FIELDS: &str = "id precision flags proxies mayProxy cancelled issuer issued retired maxIssued iconHash symbol name group";
 
 const ROW_FIELDS: &str = "tokenId trustee beneficiary kind tag amount terms orders";
 
@@ -733,12 +733,16 @@ pub fn setting_index(bit: u8) -> Result<u8> {
     Ok(token_flag::index(bit))
 }
 
-/// What a person typed to name a token: its number ("3", "#3"), or its
-/// symbol ("cfe"). A symbol is never all digits, so the two never clash.
+/// What a person typed to name a token: its number ("3", "#3"), its
+/// symbol ("cfe"), or its issuer's name of it ("alice.GOLD",
+/// "bridge.open.PSI": the issuer, then the group if it has one, then the
+/// name). A symbol is never all digits and has no dot, so they never
+/// clash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenName {
     Number(u32),
     Symbol(String),
+    Issued { issuer: String, group: String, name: String },
 }
 
 pub fn token_name(text: &str) -> Result<TokenName> {
@@ -750,11 +754,52 @@ pub fn token_name(text: &str) -> Result<TokenName> {
             _ => Err(ErrorType::TokenNotFound(0)),
         };
     }
+    // The issuer's name of it: the name is last and in capitals; the
+    // group, if there is one, is before it; the rest is the issuer (an
+    // account's own name may have dots in it).
+    if let Some((before, name)) = text.rsplit_once('.') {
+        let bad = || ErrorType::InvalidAccount(text.to_string());
+        if let Some(number) = name.strip_prefix('#') {
+            // ("alice.#7": a token its issuer has not named.)
+            return token_name(number);
+        }
+        let name = name.to_ascii_uppercase();
+        let whole = |issuer: &str, group: &str| {
+            (account_value(issuer).is_ok_and(|v| v != 0) && tokens_core::name::TokenName::parse(group, &name).is_some())
+                .then(|| TokenName::Issued { issuer: issuer.to_string(), group: group.to_string(), name: name.clone() })
+        };
+        let before = before.to_ascii_lowercase();
+        // (With a group first: `bridge.open.PSI` is bridge's, not an
+        // account `bridge.open`'s. The lookup tries the other reading if
+        // this one finds nothing: `other_reading`.)
+        let grouped = before.rsplit_once('.').and_then(|(issuer, group)| whole(issuer, group));
+        return grouped.or_else(|| whole(&before, "")).ok_or_else(bad);
+    }
     let symbol = text.to_ascii_lowercase();
     match account_value(&symbol) {
         Ok(value) if value != 0 => Ok(TokenName::Symbol(symbol)),
         _ => Err(ErrorType::InvalidAccount(text.to_string())),
     }
+}
+
+/// `a.b.NAME` read as the token NAME of the account `a.b`, where it was
+/// first read as the token `b`/NAME of the account `a`.
+pub fn other_reading(name: &TokenName) -> Option<TokenName> {
+    match name {
+        TokenName::Issued { issuer, group, name } if !group.is_empty() => {
+            let whole = format!("{issuer}.{group}");
+            account_value(&whole).is_ok_and(|v| v != 0).then(|| TokenName::Issued {
+                issuer: whole,
+                group: String::new(),
+                name: name.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+pub fn token_by_name_query(issuer: &str, group: &str, name: &str) -> String {
+    format!("query {{ tokenByName(issuer: \"{issuer}\", group: \"{group}\", name: \"{name}\") {{ {TOKEN_FIELDS} }} }}")
 }
 
 pub fn token_by_symbol_query(symbol: &str) -> String {
@@ -1192,6 +1237,11 @@ pub struct TokenJson {
     max_issued: String,
     icon_hash: Option<String>,
     symbol: String,
+    /// The name its issuer gave it, and the group; empty for none.
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    group: String,
 }
 
 impl TokenJson {
@@ -1214,6 +1264,14 @@ impl TokenJson {
                 max_issued: raw_amount(&self.max_issued)?,
                 icon,
                 symbol: account_value(&self.symbol).map_err(|_| query_error("bad symbol"))?,
+                name: if self.name.is_empty() {
+                    None
+                } else {
+                    Some(
+                        tokens_core::name::TokenName::parse(&self.group, &self.name)
+                            .ok_or_else(|| query_error("bad token name"))?,
+                    )
+                },
             },
         ))
     }
@@ -1393,6 +1451,17 @@ pub fn token_by_symbol_from_json(json: &str) -> Result<Option<(u32, TokenInfo)>>
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenByNameData {
+    token_by_name: Option<TokenJson>,
+}
+
+pub fn token_by_name_from_json(json: &str) -> Result<Option<(u32, TokenInfo)>> {
+    let data: TokenByNameData = data(json)?;
+    data.token_by_name.map(|token| token.info()).transpose()
+}
+
+#[derive(Deserialize)]
 struct TokensData {
     tokens: Vec<Option<TokenJson>>,
 }
@@ -1487,14 +1556,24 @@ pub struct Notice {
     pub link: String,
 }
 
-/// How a token is called: its symbol if it has one (an account number,
-/// 0 for none), otherwise its number.
-pub fn token_label(id: u32, symbol: u64) -> String {
-    if symbol == 0 {
-        format!("Token #{id}")
-    } else {
-        account_name(symbol).to_ascii_uppercase()
-    }
+/// HOW A TOKEN IS CALLED, everywhere the wallet says it: the symbol this
+/// chain registered for it, or else its issuer's name of it
+/// (`tokens_core::name::label`: "PSI", "bridge.open.PSI", "alice.#7").
+pub fn token_label(id: u32, info: &TokenInfo) -> String {
+    let symbol = if info.symbol == 0 { String::new() } else { account_name(info.symbol) };
+    tokens_core::name::label(&symbol, &account_name(info.issuer), info.name.as_ref(), id)
+}
+
+/// The issuer's name of a token, whole ("bridge.open.PSI"): what stands
+/// beside a symbol on request.
+pub fn issuer_name(id: u32, info: &TokenInfo) -> String {
+    tokens_core::name::issuer_name(&account_name(info.issuer), info.name.as_ref(), id)
+}
+
+/// A token the wallet holds no details of (it is gone, or not read
+/// yet): its number.
+pub fn unknown_token_label(id: u32) -> String {
+    format!("#{id}")
 }
 
 /// The decimal places and the label of every token the view holds. A
@@ -1503,7 +1582,7 @@ pub fn token_label(id: u32, symbol: u64) -> String {
 pub fn precisions(view: &View) -> BTreeMap<u32, (u8, String)> {
     view.tokens
         .iter()
-        .map(|(id, info)| (*id, (info.precision, token_label(*id, info.symbol))))
+        .map(|(id, info)| (*id, (info.precision, token_label(*id, info))))
         .collect()
 }
 
@@ -1624,8 +1703,8 @@ pub fn card(view: &View) -> Card {
         .take(CARD_BALANCES)
         .map(|((token, _), row)| {
             let (places, label) = match view.tokens.get(token) {
-                Some(info) => (info.precision, token_label(*token, info.symbol)),
-                None => (0, token_label(*token, 0)),
+                Some(info) => (info.precision, token_label(*token, info)),
+                None => (0, unknown_token_label(*token)),
             };
             (label, grouped(&decimal::format(row.amount, places)))
         })
@@ -1650,6 +1729,11 @@ pub struct TokenDetails {
     pub id: u32,
     pub precision: u8,
     pub symbol: String,
+    /// The name its issuer gave it and the group, each empty for none;
+    /// and the issuer's name of it, whole ("bridge.open.PSI").
+    pub name: String,
+    pub group: String,
+    pub issuer_name: String,
     /// The token's issuer: the account that created it, for good.
     pub issuer: String,
     pub unrecallable: bool,
@@ -1819,6 +1903,9 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
         id,
         precision: info.precision,
         symbol: account_name(info.symbol),
+        name: info.name.map(|n| n.name().to_string()).unwrap_or_default(),
+        group: info.name.map(|n| n.group().to_string()).unwrap_or_default(),
+        issuer_name: issuer_name(id, info),
         issuer: account_name(info.issuer),
         unrecallable: info.flags & token_flag::UNRECALLABLE != 0,
         unfreezable: info.flags & token_flag::UNFREEZABLE != 0,

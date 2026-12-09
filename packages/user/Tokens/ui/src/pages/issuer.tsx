@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { AmountDialog } from "@/components/amount-dialog";
+import { Info, TokenName } from "@/components/info";
 import { TokenFacts } from "@/components/token-facts";
 import { TokenIcon } from "@/components/token-icon";
 import { TokenSymbol } from "@/components/token-symbol";
@@ -43,7 +44,7 @@ import {
     zHolderPage,
     zHolderStanding,
 } from "@/lib/schemas";
-import { ACCOUNT_PATTERN, tokenName } from "@/lib/wallet";
+import { ACCOUNT_PATTERN, ISSUER_NAME_PATTERN, tokenName } from "@/lib/wallet";
 
 import { PageContainer } from "@shared/components/page-container";
 import {
@@ -96,6 +97,7 @@ const useRefreshOwned = (user: string) => {
 
 const CreateToken = ({ user }: { user: string }) => {
     const refresh = useRefreshOwned(user);
+    const [nameText, setNameText] = useState("");
     const [precisionText, setPrecisionText] = useState("4");
     const [maxIssued, setMaxIssued] = useState("");
     // Whether the issuer may read every balance and transfer of the token:
@@ -106,19 +108,6 @@ const CreateToken = ({ user }: { user: string }) => {
     const [mayProxy, setMayProxy] = useState(0);
     const proxied = mayProxy !== 0;
 
-    const createProxied = useCommand(commands.createProxied, {
-        toast: {
-            loading: "Creating your token",
-            success: "Token created",
-            error: "Could not create the token",
-        },
-        onSuccess: () => {
-            setMaxIssued("");
-            setSeesAll(false);
-            setMayProxy(0);
-            refresh();
-        },
-    });
     const create = useCommand(commands.create, {
         toast: {
             loading: "Creating your token",
@@ -126,12 +115,17 @@ const CreateToken = ({ user }: { user: string }) => {
             error: "Could not create the token",
         },
         onSuccess: () => {
+            setNameText("");
             setMaxIssued("");
             setSeesAll(false);
+            setMayProxy(0);
             // The new token is listed below: its creator is its issuer.
             refresh();
         },
     });
+    // What the issuer calls the token: in capitals, as it will be shown.
+    const name = nameText.trim().toUpperCase();
+    const nameOk = ISSUER_NAME_PATTERN.test(name);
 
     const precision = /^\d{1,2}$/.test(precisionText)
         ? Number(precisionText)
@@ -152,7 +146,8 @@ const CreateToken = ({ user }: { user: string }) => {
             maxError = "Enter more than zero.";
         }
     }
-    const ready = precisionOk && normalized !== null && maxError === null;
+    const ready =
+        nameOk && precisionOk && normalized !== null && maxError === null;
 
     return (
         <Card>
@@ -160,9 +155,8 @@ const CreateToken = ({ user }: { user: string }) => {
                 <CardTitle>Create a token</CardTitle>
                 <CardDescription>
                     You will be its issuer, for good: only you can mint it and
-                    set its rules, and a token's issuer never changes. It gets
-                    the next free number, and is known by that until you put a
-                    symbol you hold on it.
+                    set its rules. People see it under your account and the
+                    name you give it here.
                 </CardDescription>
             </CardHeader>
             <CardContent>
@@ -170,24 +164,58 @@ const CreateToken = ({ user }: { user: string }) => {
                     className="space-y-4"
                     onSubmit={(e) => {
                         e.preventDefault();
-                        if (
-                            !ready ||
-                            normalized === null ||
-                            create.isPending ||
-                            createProxied.isPending
-                        )
+                        if (!ready || normalized === null || create.isPending)
                             return;
-                        if (proxied) {
-                            createProxied.mutate([
-                                precision,
-                                normalized,
-                                mayProxy,
-                            ]);
-                        } else {
-                            create.mutate([precision, normalized, seesAll]);
-                        }
+                        create.mutate([
+                            name,
+                            precision,
+                            normalized,
+                            seesAll || proxied,
+                            mayProxy,
+                        ]);
                     }}
                 >
+                    <div className="space-y-1.5">
+                        <Label
+                            htmlFor="create-name"
+                            className="flex items-center gap-1"
+                        >
+                            Name
+                            <Info about="About a token's name">
+                                A short name of your choosing, up to 6 letters
+                                and digits. Your token is shown as your account
+                                and this name, like <b>{user}.GOLD</b>, so two
+                                issuers can use the same name without being
+                                mistaken for each other. You can also register
+                                a short symbol for it later.
+                            </Info>
+                        </Label>
+                        <Input
+                            id="create-name"
+                            data-testid="create-name"
+                            value={nameText}
+                            onChange={(e) => setNameText(e.target.value)}
+                            placeholder="GOLD"
+                            maxLength={6}
+                            autoCapitalize="characters"
+                            className="w-32 uppercase"
+                        />
+                        <p
+                            data-testid="create-name-hint"
+                            className={cn(
+                                "text-xs",
+                                nameText.trim() === "" || nameOk
+                                    ? "text-muted-foreground"
+                                    : "text-destructive",
+                            )}
+                        >
+                            {nameText.trim() !== "" && !nameOk
+                                ? "Up to 6 letters and digits, starting with a letter."
+                                : nameOk
+                                  ? `Your token will be shown as ${user}.${name}. This cannot be changed later.`
+                                  : "This cannot be changed later."}
+                        </p>
+                    </div>
                     <div className="space-y-1.5">
                         <Label htmlFor="create-precision">Decimal places</Label>
                         <Input
@@ -1356,7 +1384,7 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
                 <TokenIcon tokenId={token.id} iconHash={token.iconHash} />
                 <CardTitle className="flex-1">
                     <Link to={`/token/${token.id}`} className="hover:underline">
-                        {tokenName(token.id)}
+                        <TokenName tokenId={token.id} />
                     </Link>
                 </CardTitle>
                 <div className="flex gap-2">

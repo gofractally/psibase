@@ -160,14 +160,31 @@ export const commands = {
     // The account that creates a token is its issuer, for good. Whether
     // it may read every balance and transfer of the token is said here or
     // never.
+    // It is created with the name its issuer gives it ("GOLD": the
+    // token is then called `<issuer>.GOLD`), which is never changed.
+    // `mayProxy` (0 for none): the groups of its actions the issuer's own
+    // contract may come to run, said here or never.
     create: command(
-        "create_with",
-        (precision: number, maxIssued: Decimal, issuerSeesAll: boolean) => ({
+        "create_named",
+        (
+            name: string,
+            precision: number,
+            maxIssued: Decimal,
+            issuerSeesAll: boolean,
+            mayProxy: number,
+        ) => ({
+            name,
             precision,
             max_issued: maxIssued,
             issuer_sees_all: issuerSeesAll,
+            may_proxy: mayProxy,
         }),
     ),
+    // The issuer names a token it created without a name: once.
+    setIssuerName: command("set_issuer_name", (token: TID, name: string) => ({
+        token,
+        name,
+    })),
     // What the issuer records for an account before it accepts the token.
     setHolder: command(
         "set_holder",
@@ -218,16 +235,6 @@ export const commands = {
             token,
             flag,
             enabled,
-        }),
-    ),
-    // A token its issuer's own contract may come to run: the groups of
-    // its actions that may be routed there are said here or never.
-    createProxied: command(
-        "create_proxied",
-        (precision: number, maxIssued: Decimal, mayProxy: number) => ({
-            precision,
-            max_issued: maxIssued,
-            may_proxy: mayProxy,
         }),
     ),
     // Which groups ask the issuer's contract from now on; and giving the

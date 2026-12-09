@@ -249,6 +249,24 @@ pub mod service {
             .unwrap()
     }
 
+    /// `createWith` and `setName` as one action: a token that has its
+    /// issuer's name of it from the start (`setName` for what a name
+    /// is). Refused whole where the sender has a token of that name.
+    #[action]
+    fn createNamed(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8, group: String, name: String) -> u32 {
+        let Some(name) = tokens_core::name::TokenName::parse(&group, &name) else {
+            abort_message(Error::BadName.message());
+        };
+        run(Action::CreateNamed {
+            precision: precision.value(),
+            max_issued: max_issued.value,
+            flags: settings,
+            may_proxy,
+            name,
+        })
+        .unwrap()
+    }
+
     /// ALIAS of `transfer`: from `{sender, sender, unissued}` to the
     /// sender's own balance. Only the token's issuer is that address's
     /// trustee, and no more leaves it than is authorized and not issued.

@@ -28,7 +28,7 @@ fn marks(row: &api::GroupRow) -> Vec<&str> {
 #[test]
 fn the_layout_its_owner_approved_a_new_accounts_three_groups() {
     let g = the("a new account").groups();
-    assert_eq!(g.title, "PSI · Token #1");
+    assert_eq!(g.title, "PSI · genesis.PSI");
     assert!(!g.accepted);
     // YOURS: nothing yet, and always shown; no rows without a sub-account.
     assert_eq!((g.yours.id.as_str(), g.yours.heading.as_str(), g.yours.total.as_str()), (group::YOURS, "YOURS", "0.0000"));
@@ -272,7 +272,7 @@ fn a_token_whose_issuer_keeps_its_balances_shows_the_issuers_answer() {
 #[test]
 fn the_tokens_issuer_may_freeze_and_take_a_step_away() {
     let g = the("the issuer's own token").groups();
-    assert_eq!(g.title, "Token #3");
+    assert_eq!(g.title, format!("{ME}.#3"));
     assert_eq!(labels(&g.balance.more), ["Freeze"]);
     let held = row_of(&g.held_for_you, "exchange");
     assert_eq!(labels(&held.more), ["Place a standing order", "Freeze", "Take as issuer"]);

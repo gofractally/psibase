@@ -712,6 +712,14 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     assert_eq!((l.named(ALICE, &psi), l.named(BOB, &psi)), (Some(t), Some(bobs)));
     assert_eq!(l.named(ALICE, &name("closed", "PSI")), Some(third));
 
+    // Created with its name: all of it or none.
+    let born = |name| Action::CreateNamed { precision: 2, max_issued: 500, flags: 0, may_proxy: 0, name };
+    let before = l.config().last_token;
+    assert_eq!(l.push(ALICE, &born(psi)), Err(Error::NameTaken));
+    assert_eq!(l.config().last_token, before);
+    let gold = l.push(ALICE, &born(name("", "GOLD"))).unwrap().unwrap();
+    assert_eq!((l.name(gold), l.named(ALICE, &name("", "GOLD"))), (Some(name("", "GOLD")), Some(gold)));
+
     // A cancelled token is not named; swept, its name is the issuer's to
     // give again.
     let fourth = token(&mut l, BOB, 0);

@@ -282,7 +282,7 @@ pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
 #[crate::service(name = "tokens", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
-    use super::{Address, Escrow, OfferKey, TokenRow};
+    use super::{Address, Escrow, OfferKey, TokenName, TokenRow};
     use crate::services::token_types::{Precision, Quantity};
     use crate::{AccountNumber, Checksum256, Memo};
 
@@ -306,6 +306,13 @@ pub mod Service {
     /// here or never.
     #[action]
     fn createWith(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8) -> u32 {
+        unimplemented!()
+    }
+
+    /// `createWith` and `setName` as one action: a token that has its
+    /// issuer's name of it from the start.
+    #[action]
+    fn createNamed(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8, group: String, name: String) -> u32 {
         unimplemented!()
     }
 

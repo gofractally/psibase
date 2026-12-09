@@ -125,6 +125,15 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         Action::SetSymbol { token, symbol } => {
             done(w.setSymbol(token, (symbol != 0).then(|| AccountNumber::new(symbol))))
         }
+        Action::CreateNamed { precision, max_issued, flags, may_proxy, name } => {
+            let precision = Precision::new(precision).map_err(|_| OUT_OF_RANGE.to_string())?;
+            let r = w.createNamed(precision, Quantity::new(max_issued), flags, may_proxy, name.group().to_string(), name.name().to_string());
+            match r.trace.error_text() {
+                Some(error) => Err(error),
+                None => Ok(Some(r.get().unwrap())),
+            }
+        }
+        Action::SetName { token, name } => done(w.setName(token, name.group().to_string(), name.name().to_string())),
         Action::Accept { token } => done(w.accept(token)),
         Action::SetHolder { token, account, holder } => {
             done(w.setHolder(token, n(account), tokens_core::Holder::to_u8(holder)))
@@ -244,6 +253,16 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     let accepted: BTreeSet<(Tid, Account)> =
         chain.open::<_, AcceptedTable>().get_index_pk().iter().map(|r| (r.token, r.account.value)).collect();
     assert_eq!(accepted, s.accepted, "who accepted a token its issuer sees all of, at {at}");
+
+    // The names issuers gave their tokens.
+    let names: Vec<_> = chain
+        .open::<_, NameTable>()
+        .get_index_pk()
+        .iter()
+        .map(|r| (r.token, tokens_core::name::TokenName::parse(&r.group, &r.name).unwrap()))
+        .collect();
+    let expected: Vec<_> = s.names.iter().map(|(token, name)| (*token, *name)).collect();
+    assert_eq!(names, expected, "the names of tokens, at {at}");
 
     let settings = chain.open::<_, SettingsTable>().get_index_pk().get(&()).unwrap();
     assert_eq!(settings.last_token, s.config.last_token);
@@ -1810,5 +1829,105 @@ fn the_declared_layout_of_an_address_row_is_this_services(chain: psibase::Chain)
     // A tag that is not one has no key.
     let bad = declared::Address { trustee: alice, beneficiary: bob, kind: 40, tag: "xyz".into() };
     assert!(declared::address_key(token, &bad).is_none());
+    Ok(())
+}
+
+/// THE ISSUER'S NAME OF A TOKEN, on a chain: given once by the issuer,
+/// unique for the issuer by group and name, read by other services
+/// (`getName`, `getNamed`) and by pages (the query's `name`, `group`,
+/// `issuerName` and `tokenByName`). One issuer holds PSI of two networks
+/// as `bridge.open.PSI` and `bridge.closed.PSI`.
+#[psibase::test_case(packages("Tokens"))]
+fn an_issuer_names_its_token_and_a_page_reads_the_whole_name(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let bridge = account!("bridge");
+    let alice = account!("alice");
+    for account in [bridge, alice] {
+        chain.new_account(account)?;
+    }
+    let b = Wrapper::push_from(&chain, bridge);
+    let a = Wrapper::push_from(&chain, alice);
+    let create = |who: AccountNumber| Wrapper::push_from(&chain, who).create(Precision::new(4).unwrap(), 1_000_000.into()).get();
+    let (from_open, from_closed, unnamed) = (create(bridge)?, create(bridge)?, create(bridge)?);
+    let alices = create(alice)?;
+    let refused = |r: ChainEmptyResult, why: &str| {
+        let error = r.trace.error_text().unwrap_or_default();
+        assert!(error.contains(why), "{error:?} is not {why:?}");
+    };
+    let set = |who: AccountNumber, token: u32, group: &str, name: &str| Wrapper::push_from(&chain, who).setName(token, group.into(), name.into());
+
+    // Not a name: too long, the wrong letters, a group with a dot.
+    for (group, name) in [("", ""), ("", "TOOLONG"), ("", "psi"), ("", "1A"), ("Open", "PSI"), ("open.x", "PSI"), ("abcdefghijklm", "PSI")] {
+        refused(set(bridge, from_open, group, name), "not a token name");
+    }
+    // Only the issuer.
+    refused(set(alice, from_open, "open", "PSI"), "owner");
+    assert_eq!(b.getName(from_open).get()?, None);
+
+    set(bridge, from_open, "open", "PSI").get()?;
+    // Once: never changed, never given again.
+    refused(set(bridge, from_open, "open", "PSI"), "named already");
+    refused(set(bridge, from_open, "", "GOLD"), "named already");
+    // The same name in another group; not the same pair twice.
+    refused(set(bridge, from_closed, "open", "PSI"), "has a token of this name");
+    set(bridge, from_closed, "closed", "PSI").get()?;
+    // Another issuer's names are its own.
+    set(alice, alices, "", "PSI").get()?;
+    // Created with its name: all of it or none.
+    let born = |who: AccountNumber, group: &str, name: &str| {
+        Wrapper::push_from(&chain, who).createNamed(Precision::new(2).unwrap(), 500.into(), 0, 0, group.into(), name.into())
+    };
+    assert!(born(alice, "", "PSI").trace.error_text().is_some_and(|e| e.contains("has a token of this name")));
+    assert!(born(alice, "", "toolong").trace.error_text().is_some_and(|e| e.contains("not a token name")));
+    let gold = born(alice, "", "GOLD").get()?;
+    assert_eq!(gold, alices + 1, "a refused creation makes no token");
+    assert_eq!(a.getNamed(alice, "".into(), "GOLD".into()).get()?, Some(gold));
+
+    let named = |issuer: AccountNumber, group: &str, name: &str| crate::TokenName { issuer, group: group.into(), name: name.into() };
+    assert_eq!(a.getName(from_open).get()?, Some(named(bridge, "open", "PSI")));
+    assert_eq!(a.getName(from_closed).get()?, Some(named(bridge, "closed", "PSI")));
+    assert_eq!(a.getName(alices).get()?, Some(named(alice, "", "PSI")));
+    assert_eq!(a.getName(unnamed).get()?, None);
+    assert_eq!(a.getNamed(bridge, "open".into(), "PSI".into()).get()?, Some(from_open));
+    assert_eq!(a.getNamed(bridge, "closed".into(), "PSI".into()).get()?, Some(from_closed));
+    assert_eq!(a.getNamed(alice, "".into(), "PSI".into()).get()?, Some(alices));
+    assert_eq!(a.getNamed(bridge, "".into(), "PSI".into()).get()?, None);
+    assert_eq!(a.getNamed(bridge, "not a group".into(), "PSI".into()).get()?, None);
+    chain.finish_block();
+
+    // What a page reads, signed in or not.
+    let login = chain.login(alice, Wrapper::SERVICE)?;
+    let ask = |query: &str| -> serde_json::Value {
+        chain.graphql_auth(Wrapper::SERVICE, &format!("query {{ {query} }}"), &login).unwrap()
+    };
+    let reply = ask(&format!(
+        "tokens(ids: [{from_open}, {from_closed}, {unnamed}, {alices}]) {{ id issuer name group issuerName symbol }}"
+    ));
+    let whole: Vec<(String, String, String)> = reply["data"]["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let text = |field: &str| t[field].as_str().unwrap().to_string();
+            (text("group"), text("name"), text("issuerName"))
+        })
+        .collect();
+    let line = |group: &str, name: &str, whole: &str| (group.to_string(), name.to_string(), whole.to_string());
+    assert_eq!(
+        whole,
+        vec![
+            line("open", "PSI", "bridge.open.PSI"),
+            line("closed", "PSI", "bridge.closed.PSI"),
+            line("", "", &format!("bridge.#{unnamed}")),
+            line("", "PSI", "alice.PSI"),
+        ]
+    );
+    let by_name = |issuer: &str, group: &str, name: &str| {
+        ask(&format!(r#"tokenByName(issuer: "{issuer}", group: "{group}", name: "{name}") {{ id issuerName }}"#))["data"]["tokenByName"].clone()
+    };
+    assert_eq!(by_name("bridge", "closed", "PSI")["id"], from_closed);
+    assert_eq!(by_name("bridge", "closed", "PSI")["issuerName"], "bridge.closed.PSI");
+    assert_eq!(by_name("alice", "", "PSI")["id"], alices);
+    assert!(by_name("bridge", "", "PSI").is_null());
+    assert!(by_name("bridge", "", "not a name").is_null());
     Ok(())
 }

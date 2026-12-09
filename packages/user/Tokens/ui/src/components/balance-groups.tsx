@@ -36,19 +36,15 @@ export const Said = ({ text, names }: { text: string; names: readonly string[] }
 );
 
 /**
- * The token's screen is headed by what the plugin calls it: its name,
- * and for a token with a symbol its number ("PSI · Token #1").
+ * The token's screen is headed by what the plugin calls it; where that
+ * is a symbol of this network, the (i) beside it shows the issuer's own
+ * name of the token.
  */
 export const GroupTitle = ({ groups }: { groups: Groups }) => (
-    <>
-        <span data-testid="token-title">{groups.token_name}</span>
-        {groups.title.startsWith(groups.token_name) &&
-            groups.title.length > groups.token_name.length && (
-                <span className="text-muted-foreground whitespace-nowrap text-[13px] font-normal">
-                    {groups.title.slice(groups.token_name.length)}
-                </span>
-            )}
-    </>
+    <span data-testid="token-title" className="inline-flex items-center gap-1">
+        {groups.token_name}
+        <TokenNote tokenId={groups.token.id} name={groups.token_name} />
+    </span>
 );
 
 const SMALL = "h-7 rounded-xl px-2.5 text-xs";

@@ -52,15 +52,24 @@ export const waitingToClaim = (
     return `${formatAmount(total)} waiting${from}: accept ${tokenName(tokenId)}'s terms to claim it`;
 };
 
-// The symbols of the tokens this page has been told about. A token is
-// called by its symbol where it has one ("CFE") and by its number where
-// it has not ("Token #3"); a symbol is never all digits, so the two never
-// look alike. Every answer of the plugin that carries token details is
-// noted here, so that a token can be named from its number alone.
+// What the tokens this page has been told about are called. THE RULE IS
+// THE PLUGIN'S (`TokenInfo.label`): a token is called by the symbol this
+// network registered for it ("PSI"), or else by its issuer's name of it
+// ("bridge.open.PSI"; "alice.#7" while its issuer has not named it).
+// Every answer of the plugin that carries token details is noted here,
+// so that a token can be named from its number alone. A token nothing
+// was told of is "Token #3".
 const symbols = new Map<number, string>();
+const labels = new Map<number, { label: string; issuerName: string }>();
 
 export const noteTokens = (tokens: readonly TokenInfo[]) => {
-    for (const token of tokens) symbols.set(token.id, token.symbol);
+    for (const token of tokens) {
+        symbols.set(token.id, token.symbol);
+        labels.set(token.id, {
+            label: token.label,
+            issuerName: token.issuerName,
+        });
+    }
 };
 
 // The tokens the live wallet mentions. Their symbols are kept current by
@@ -80,13 +89,37 @@ export const followsToken = (tokenId: number) => followed.has(tokenId);
 /** The token's symbol as this page knows it; empty if it has none. */
 export const tokenSymbol = (tokenId: number) => symbols.get(tokenId) ?? "";
 
-export const tokenName = (tokenId: number) => {
+/** The first letter of what the token is called, for its disc; empty for a token with no name. */
+export const tokenInitial = (tokenId: number) => {
     const symbol = symbols.get(tokenId);
-    return symbol ? symbol.toUpperCase() : `Token #${tokenId}`;
+    if (symbol) return symbol.charAt(0).toUpperCase();
+    // (Of the issuer's name, the token's own part: the last one.)
+    const last = labels.get(tokenId)?.label.split(".").pop() ?? "";
+    return /^[A-Za-z]/.test(last) ? last.charAt(0).toUpperCase() : "";
 };
 
-/** A token as a person may name it: its symbol, or its number ("3", "#3"). */
-export const TOKEN_NAME_PATTERN = /^(#?[1-9]\d{0,9}|[A-Za-z]{3,7})$/;
+export const tokenName = (tokenId: number) =>
+    labels.get(tokenId)?.label || `Token #${tokenId}`;
+
+/**
+ * What stands behind the (i) beside a token's name: its issuer's name of
+ * it, where the token is called by a symbol. Empty where the name shown
+ * already is the issuer's.
+ */
+export const tokenIssuerName = (tokenId: number) => {
+    const known = labels.get(tokenId);
+    return known && known.issuerName !== known.label ? known.issuerName : "";
+};
+
+/**
+ * A token as a person may name it: its symbol, its number ("3", "#3"),
+ * or its issuer's name of it ("alice.GOLD", "bridge.open.PSI").
+ */
+export const TOKEN_NAME_PATTERN =
+    /^(#?[1-9]\d{0,9}|[A-Za-z]{3,7}|[a-z0-9][a-z0-9.-]{0,30}\.([A-Za-z][A-Za-z0-9]{0,5}|#[1-9]\d{0,9}))$/;
+
+/** What an issuer may call its token: 1 to 6 letters and digits, a letter first. */
+export const ISSUER_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9]{0,5}$/;
 
 const nonZero = (amount: string) => /[1-9]/.test(amount);
 

@@ -127,6 +127,9 @@ pub enum Action {
     /// the issuer, at any time after the token is created; unique for
     /// the issuer; never changed. Never proxied.
     SetName { token: Tid, name: TokenName },
+    /// `Create` and `SetName` as one act: a token that has its name from
+    /// the start. All of it or none.
+    CreateNamed { precision: u8, max_issued: Amount, flags: u8, may_proxy: u8, name: TokenName },
     /// ISSUER OVERRIDES. The groups of actions (`proxy` bits) routed to
     /// the issuer's service from now on; within what the token may proxy.
     /// Issuer only.
@@ -185,6 +188,14 @@ pub fn execute<L: Ledger>(l: &mut L, _service: Account, sender: Account, action:
         Action::RemoveIcon { token } => remove_icon(l, sender, *token),
         Action::SetSymbol { token, symbol } => set_symbol(l, sender, *token, *symbol),
         Action::SetName { token, name } => set_name(l, sender, *token, name),
+        Action::CreateNamed { precision, max_issued, flags, may_proxy, name } => {
+            // (Before anything is written: the name must be free.)
+            require(l.named(sender, name).is_none(), Error::NameTaken)?;
+            let id = create(l, sender, *precision, *max_issued, *flags, *may_proxy)?;
+            l.set_name(id, sender, Some(name));
+            l.emit(Audience::Public, Event::NameSet { token: id, name: *name });
+            Ok(Some(id))
+        }
         Action::SetProxies { token, proxies } => set_proxies(l, sender, *token, *proxies, 0),
         Action::GiveUpProxy { token, bits } => set_proxies(l, sender, *token, 0, *bits),
         Action::IssuerEvent { token, from, to, amount, memo, data } => {

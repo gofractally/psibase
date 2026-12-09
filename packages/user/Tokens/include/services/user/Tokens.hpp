@@ -211,6 +211,14 @@ namespace UserService
                                Quantity     max_issued,
                                std::uint8_t settings,
                                std::uint8_t may_proxy);
+      /// `createWith` and `setName` as one action: a token that has its
+      /// issuer's name of it from the start.
+      std::uint32_t createNamed(Precision    precision,
+                                Quantity     max_issued,
+                                std::uint8_t settings,
+                                std::uint8_t may_proxy,
+                                std::string  group,
+                                std::string  name);
       /// The same as `transfer` from `{sender, sender, unissued}` to the
       /// sender's own balance: only the token's issuer can.
       void mint(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
@@ -358,6 +366,7 @@ namespace UserService
       method(init),
       method(create, precision, max_issued),
       method(createWith, precision, max_issued, settings, may_proxy),
+      method(createNamed, precision, max_issued, settings, may_proxy, group, name),
       method(mint, token_id, amount, memo),
       method(burn, token_id, amount, memo),
       method(transfer, token_id, from, to, amount, memo, data, flags, terms),

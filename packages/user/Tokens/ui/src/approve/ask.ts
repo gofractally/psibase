@@ -75,11 +75,16 @@ export type TokenFacts = { issuer: string; unrecallable: boolean; unfreezable: b
 /** A request with the label of its token ("PSI", "#7"), which the page reads from the plugin. */
 export type Asking = Requested & { label: string; facts?: TokenFacts };
 
-/** How a token is called: its symbol in capitals, or "#7" for one without. */
+/**
+ * How a token is called: what the wallet's plugin worked out (`label`:
+ * its symbol on this network, or else its issuer's name of it); "#7" for
+ * a token the plugin could not read.
+ */
 export const labelOf = (
-    token: { symbol: string } | null | undefined,
+    token: { label?: string; symbol?: string } | null | undefined,
     id: number,
-): string => (token?.symbol ? token.symbol.toUpperCase() : `#${id}`);
+): string =>
+    token?.label || (token?.symbol ? token.symbol.toUpperCase() : `#${id}`);
 
 /** What the page shows. */
 export type Screen =
