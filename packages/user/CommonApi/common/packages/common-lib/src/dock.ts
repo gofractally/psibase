@@ -188,7 +188,20 @@ const post = (message: object) => {
     }
 };
 
-const reportRoute = (how: "load" | "moved") => post({ type: "route", path: here(), title: document.title, how });
+/**
+ * THE PAGE'S OWN ICON, where it carries one in itself (`<link rel="icon" href="data:image/…">`): told to the dock,
+ * which shows it beside the app's name in place of a letter. Only an image that is IN the page (a `data:` address
+ * of an SVG or a PNG, of modest size): the dock asks no host for an icon, so one that is a file is not told.
+ */
+const ownIcon = (): string | undefined => {
+    const href = document.querySelector<HTMLLinkElement>('link[rel~="icon"]')?.getAttribute("href") ?? "";
+    return /^data:image\/(svg\+xml|png)[;,]/.test(href) && href.length <= 8192 ? href : undefined;
+};
+
+const reportRoute = (how: "load" | "moved") => {
+    const icon = how === "load" ? ownIcon() : undefined;
+    post({ type: "route", path: here(), title: document.title, how, ...(icon ? { icon } : {}) });
+};
 
 const reportHeight = () => {
     const height = Math.ceil(Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0));

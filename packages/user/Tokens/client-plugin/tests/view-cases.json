@@ -9,6 +9,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -150,6 +154,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -292,6 +300,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -350,6 +362,10 @@
           "id": 3,
           "precision": 0,
           "symbol": "",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -491,6 +507,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -632,6 +652,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -732,6 +756,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -832,6 +860,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -1017,6 +1049,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -1161,6 +1197,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -1264,6 +1304,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -1367,6 +1411,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -1470,6 +1518,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "",
+          "group": "",
+          "issuer_name": "",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -16722,6 +16774,17 @@
         "title": "A new token",
         "fields": [
           {
+            "name": "name",
+            "label": "Name",
+            "unit": "",
+            "value": "",
+            "placeholder": "GOLD",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
             "name": "option",
             "label": "Decimals",
             "unit": "",
@@ -16744,7 +16807,7 @@
             "fixed": null
           }
         ],
-        "note": "At most: how many can ever exist. This cannot be changed later.",
+        "note": "Name: what you call your token, up to 6 letters and digits. At most: how many can ever exist. Neither can be changed later.",
         "caution": "",
         "problem": "",
         "confirm": [],
@@ -16752,7 +16815,7 @@
         "doing": "Creating your token",
         "done": "Token created",
         "failed": "Could not create the token",
-        "ready": true,
+        "ready": false,
         "draft": {
           "kind": "create",
           "token": 0,
@@ -16795,11 +16858,12 @@
       },
       "says": [
         "A new token",
+        "Name",
         "Decimals",
         "4",
         "At most",
         "1,000,000",
-        "At most: how many can ever exist. This cannot be changed later.",
+        "Name: what you call your token, up to 6 letters and digits. At most: how many can ever exist. Neither can be changed later.",
         "Create token"
       ]
     },
@@ -16845,6 +16909,17 @@
         "title": "A new token",
         "fields": [
           {
+            "name": "name",
+            "label": "Name",
+            "unit": "",
+            "value": "",
+            "placeholder": "GOLD",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
             "name": "option",
             "label": "Decimals",
             "unit": "",
@@ -16867,7 +16942,7 @@
             "fixed": null
           }
         ],
-        "note": "At most: how many can ever exist. This cannot be changed later.",
+        "note": "Name: what you call your token, up to 6 letters and digits. At most: how many can ever exist. Neither can be changed later.",
         "caution": "",
         "problem": "",
         "confirm": [],
@@ -16918,12 +16993,13 @@
       },
       "says": [
         "A new token",
+        "Name",
         "Decimals",
         "9",
         "Decimals: a number from 0 to 8.",
         "At most",
         "1",
-        "At most: how many can ever exist. This cannot be changed later.",
+        "Name: what you call your token, up to 6 letters and digits. At most: how many can ever exist. Neither can be changed later.",
         "Create token"
       ]
     },
@@ -16969,6 +17045,17 @@
         "title": "A new token",
         "fields": [
           {
+            "name": "name",
+            "label": "Name",
+            "unit": "",
+            "value": "",
+            "placeholder": "GOLD",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
             "name": "option",
             "label": "Decimals",
             "unit": "",
@@ -16991,7 +17078,7 @@
             "fixed": null
           }
         ],
-        "note": "At most: how many can ever exist. This cannot be changed later.",
+        "note": "Name: what you call your token, up to 6 letters and digits. At most: how many can ever exist. Neither can be changed later.",
         "caution": "",
         "problem": "",
         "confirm": [],
@@ -17042,12 +17129,13 @@
       },
       "says": [
         "A new token",
+        "Name",
         "Decimals",
         "2",
         "At most",
         "0",
         "Enter more than zero.",
-        "At most: how many can ever exist. This cannot be changed later.",
+        "Name: what you call your token, up to 6 letters and digits. At most: how many can ever exist. Neither can be changed later.",
         "Create token"
       ]
     },
@@ -30666,6 +30754,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -30682,7 +30774,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": false,
         "refused": false,
         "balance": {
@@ -31015,7 +31107,7 @@
         ]
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "0.0000",
         "HELD FOR YOU",
@@ -31073,6 +31165,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -31089,7 +31185,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -31162,7 +31258,7 @@
         "names": []
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "1,204.5000",
         "HELD FOR YOU",
@@ -31189,6 +31285,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -31205,7 +31305,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -31717,7 +31817,7 @@
         "names": []
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "1,456.0000",
         "Name",
@@ -31772,6 +31872,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -31788,7 +31892,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -31976,7 +32080,7 @@
         "names": []
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "3.0000",
         "HELD FOR YOU",
@@ -32015,6 +32119,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -32031,7 +32139,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": false,
         "refused": true,
         "balance": {
@@ -32176,7 +32284,7 @@
         ]
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "0.0000",
         "HELD FOR YOU",
@@ -32213,6 +32321,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -32229,7 +32341,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": false,
         "refused": false,
         "balance": {
@@ -32526,7 +32638,7 @@
         "names": []
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "0.0000",
         "HELD FOR YOU",
@@ -32573,6 +32685,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -32589,7 +32705,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -32731,7 +32847,7 @@
         "names": []
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "10.0000",
         "HELD FOR YOU",
@@ -32768,6 +32884,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -32784,7 +32904,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -32972,7 +33092,7 @@
         "names": []
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "10.0000",
         "HELD FOR YOU",
@@ -33012,6 +33132,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -33028,7 +33152,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -33558,7 +33682,7 @@
         "names": []
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "10.0000",
         "HELD FOR YOU",
@@ -33616,6 +33740,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -33632,7 +33760,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -34549,7 +34677,7 @@
         "names": []
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "10.0000",
         "HELD FOR YOU",
@@ -34635,6 +34763,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -34651,7 +34783,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -34919,7 +35051,7 @@
         "names": []
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "10.0000",
         "HELD FOR YOU",
@@ -34980,6 +35112,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -34996,7 +35132,7 @@
           "cancelled": 1800000000
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -35170,7 +35306,7 @@
         ]
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "10.0000",
         "HELD FOR YOU",
@@ -35225,6 +35361,10 @@
           "id": 9,
           "precision": 2,
           "symbol": "books",
+          "name": "BOOKS",
+          "group": "",
+          "issuer_name": "bookkeeper.BOOKS",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -35241,7 +35381,7 @@
           "cancelled": 0
         },
         "token_name": "BOOKS",
-        "title": "BOOKS · Token #9",
+        "title": "BOOKS · bookkeeper.BOOKS",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -35313,7 +35453,7 @@
         "names": []
       },
       "says": [
-        "BOOKS · Token #9",
+        "BOOKS · bookkeeper.BOOKS",
         "YOURS",
         "7.00",
         "HELD FOR YOU",
@@ -35340,6 +35480,10 @@
           "id": 9,
           "precision": 2,
           "symbol": "books",
+          "name": "BOOKS",
+          "group": "",
+          "issuer_name": "bookkeeper.BOOKS",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -35356,7 +35500,7 @@
           "cancelled": 0
         },
         "token_name": "BOOKS",
-        "title": "BOOKS · Token #9",
+        "title": "BOOKS · bookkeeper.BOOKS",
         "accepted": false,
         "refused": false,
         "balance": {
@@ -35428,7 +35572,7 @@
         "names": []
       },
       "says": [
-        "BOOKS · Token #9",
+        "BOOKS · bookkeeper.BOOKS",
         "YOURS",
         "not answered",
         "HELD FOR YOU",
@@ -35455,6 +35599,10 @@
           "id": 3,
           "precision": 0,
           "symbol": "",
+          "name": "",
+          "group": "",
+          "issuer_name": "alice.#3",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -35470,8 +35618,8 @@
           "may_proxy": 0,
           "cancelled": 0
         },
-        "token_name": "Token #3",
-        "title": "Token #3",
+        "token_name": "alice.#3",
+        "title": "alice.#3",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -36017,7 +36165,7 @@
         "names": []
       },
       "says": [
-        "Token #3",
+        "alice.#3",
         "YOURS",
         "1,000",
         "HELD FOR YOU",
@@ -36072,6 +36220,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36088,7 +36240,7 @@
           "cancelled": 0
         },
         "token_name": "PSI",
-        "title": "PSI · Token #1",
+        "title": "PSI · genesis.PSI",
         "accepted": true,
         "refused": false,
         "balance": {
@@ -36161,7 +36313,7 @@
         "names": []
       },
       "says": [
-        "PSI · Token #1",
+        "PSI · genesis.PSI",
         "YOURS",
         "1.0000",
         "and more",
@@ -36194,6 +36346,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36257,6 +36413,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36317,6 +36477,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36377,6 +36541,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36437,6 +36605,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36500,6 +36672,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36561,6 +36737,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36621,6 +36801,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36681,6 +36865,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36741,6 +36929,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36801,6 +36993,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36861,6 +37057,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36922,6 +37122,10 @@
           "id": 3,
           "precision": 0,
           "symbol": "",
+          "name": "",
+          "group": "",
+          "issuer_name": "alice.#3",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",
@@ -36937,7 +37141,7 @@
           "may_proxy": 0,
           "cancelled": 0
         },
-        "token_name": "Token #3",
+        "token_name": "alice.#3",
         "route": "/token/3",
         "figures": [
           {
@@ -36965,7 +37169,7 @@
         "names": []
       },
       "says": [
-        "Token #3",
+        "alice.#3",
         "Yours",
         "1,000",
         "Held for you",
@@ -36982,6 +37186,10 @@
           "id": 1,
           "precision": 4,
           "symbol": "psi",
+          "name": "PSI",
+          "group": "",
+          "issuer_name": "genesis.PSI",
+          "label": "",
           "unrecallable": false,
           "issued": "1000000.0000",
           "retired": "",

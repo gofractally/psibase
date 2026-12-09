@@ -354,6 +354,14 @@ const liveStep = async (id, label, p, fn) => {
 const signUp = async (p, name) => {
     const page = p.page;
     await page.goto(`${APP}/`);
+    // Signed out, the wallet's own page says "Log in to continue": that
+    // press is the visit to the sign-in page. (An older wallet was sent
+    // there at once: either way the welcome is waited for next.)
+    const logIn = page.getByRole("button", { name: "Log in", exact: true }).first();
+    await Promise.race([
+        logIn.waitFor({ timeout: T }).then(() => logIn.click()),
+        page.waitForSelector("#view-welcome:not([hidden])", { timeout: T }),
+    ]);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     // A first account starts with the provider's button under "New
     // here?"; the username it proposes is the login typed on its page.

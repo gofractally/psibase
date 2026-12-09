@@ -3,6 +3,7 @@
 
 use crate::actions::{execute, Action};
 use crate::events::{Audience, Event};
+use crate::name::TokenName;
 use crate::ledger::{
     held_key, mine_key, take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice, Token,
     Totals,
@@ -22,6 +23,9 @@ pub struct State {
     pub tokens: BTreeMap<Tid, Token>,
     pub totals: BTreeMap<Tid, Totals>,
     pub icons: BTreeMap<Tid, Hash>,
+    /// The name each token's issuer gave it, and the same by issuer.
+    pub names: BTreeMap<Tid, TokenName>,
+    pub named: BTreeMap<(Account, TokenName), Tid>,
     /// Every address that has a row, own balances among them.
     pub rows: BTreeMap<(Tid, Addr), Row>,
     /// What each trustee offers: (trustee, token, kind) to terms.
@@ -329,6 +333,22 @@ impl Ledger for MemLedger {
             Some(hash) => self.state.icons.insert(token, hash),
             None => self.state.icons.remove(&token),
         };
+    }
+    fn name(&self, token: Tid) -> Option<TokenName> {
+        self.state.names.get(&token).copied()
+    }
+    fn named(&self, issuer: Account, name: &TokenName) -> Option<Tid> {
+        self.state.named.get(&(issuer, *name)).copied()
+    }
+    fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>) {
+        self.writes += 1;
+        if let Some(old) = self.state.names.remove(&token) {
+            self.state.named.remove(&(issuer, old));
+        }
+        if let Some(name) = name {
+            self.state.names.insert(token, *name);
+            self.state.named.insert((issuer, *name), token);
+        }
     }
     fn row(&self, token: Tid, addr: &Addr) -> Option<Row> {
         assert!(!addr.is_of_token(), "{addr:?} is not a row");
@@ -741,6 +761,10 @@ pub mod fuzz {
                 token,
                 hash: [r.below(4) as u8; 32],
                 kind: r.pick(&[IconType::Png, IconType::Jpeg, IconType::Webp]),
+            },
+            11 if r.below(5) == 0 => Action::SetName {
+                token,
+                name: crate::name::TokenName::parse(r.pick(&["", "open"]), r.pick(&["PSI", "GOLD", "A1"])).unwrap(),
             },
             10 => Action::RemoveIcon { token },
             11 => {
