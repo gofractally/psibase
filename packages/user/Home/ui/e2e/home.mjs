@@ -133,6 +133,10 @@ await step(p, `${A} signs up, and the dock opens as ${A}: a header with the acco
     check((await page.locator("#me .label").innerText()) === A, `the header says ${await page.locator("#me").innerText()}`);
     check((await page.locator("#stage iframe").count()) === 0, "an app's frame is there before any app was opened");
     check(await page.evaluate(() => window.__home.oneSupervisor === true), "the dock holds no supervisor");
+    // The dock asked for nothing that is not there: no 404 of its own making (it once probed each app for a page).
+    const missing = p.log.filter((l) => /\[http 404\].*https:\/\/home\./.test(l));
+    check(missing.length === 0, `the dock's page asked for what is not there: ${missing.join(" | ")}`);
+    check((await page.locator("#lead").innerText()).startsWith("Choose an app to open it."), "the page in the middle says nothing of what to do");
     await shot("1-home");
     return `the dock: ${names.join(", ")}${pressed ? "; the dock's Sign in was pressed once (this browser keeps frames' storage apart)" : "; entered with nothing asked"}`;
 });
@@ -361,10 +365,18 @@ await step(p, "a WINDOW of another network: the app asks, the dock asks the pers
     await page.waitForTimeout(500);
     check(!(await f.evaluate(() => window.heard)).some((m) => m.echo?.intruder), "another app's page posted into the window");
     await shot("5-other-network");
-    const note = (await page.locator("#bar").innerText()).replace(/\s+/g, " ");
-    check(/is open in another window/.test(note), `while it is open the dock says: ${note}`);
+    // WHILE IT IS OPEN the dock says so in its own header, and nothing of the dock's lies over the app's page.
+    const note = (await page.locator("#win").innerText()).replace(/\s+/g, " ");
+    check(/bridge\.other-network\.example is open in another window/.test(note), `while it is open the dock's header says: ${note}`);
+    check(!(await page.locator("#bar").isVisible()), "the dock's bar still lies over the app's page while the window is open");
+    const over = await page.evaluate(() => {
+        const win = document.getElementById("win").getBoundingClientRect();
+        const stage = document.getElementById("stage").getBoundingClientRect();
+        return win.bottom <= stage.top + 1;
+    });
+    check(over, "the note of the open window reaches into the app's area");
     // Closed from the dock: the window closes and the app is told.
-    await page.click('#bar [data-do="outside-close"]');
+    await page.click('#win [data-do="outside-close"]');
     await f.evaluate(() => window.other.closed);
     await opened.waitForEvent("close", { timeout: 5000 }).catch(() => undefined);
     check(opened.isClosed(), "the window is still open");
