@@ -7,6 +7,7 @@ mod credit;
 mod curve_math;
 mod differential;
 mod disk;
+mod event_root;
 mod disk_market;
 mod disk_queries;
 mod helpers;
