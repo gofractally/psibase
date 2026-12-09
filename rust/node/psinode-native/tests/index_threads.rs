@@ -9,12 +9,12 @@
 //!   blocks instead of producing them;
 //! * a service on the chain thread reads an `events` database as the block
 //!   before left it, never as the block in progress has it;
-//! * an event that fails leaves no row and one bit; a node that follows
-//!   skips it without running it;
+//! * an event that fails leaves no row of its own and one bit; a node
+//!   that follows runs it too and holds the block to the bit;
 //! * a block whose record is not valid is refused;
 //! * a block that is given up leaves nothing, and two blocks on one parent
 //!   each have their own `events` databases;
-//! * the combined root goes into the header only when a node is told so.
+//! * the header's root is the chain's root service's.
 
 mod common;
 use common::index_services::*;
@@ -108,6 +108,10 @@ enum Load {
     /// counted this many events (0: never), and first makes this many
     /// turns of a loop.
     Tree(u32, u32),
+    /// A request to `idxtree` on thread 1, here a root service whose
+    /// event fails, after it has stored and reported, when it is this
+    /// many-th event of its instance ([`rooting`]).
+    Rooting(u32),
     /// A request to each of `idxown`, `idxpeek` and `idxnum` on thread 3.
     /// The first is an ordinary service without a flag and stores what it
     /// is given in its standard database; the second asks for `idxown`'s
@@ -158,7 +162,7 @@ fn transact(load: Load) -> Vec<u8> {
         Load::Calls => request(second, 3, "idxcall", (32, 2), (40, 5)),
         Load::Fails(len) => request(second, 3, "idxfail", (48, 1), (2048, len)),
         Load::RootValue(len) => request(0, 1, "idxroot", (32, 2), (2048, len)),
-        Load::Tree(..) => request(0, 1, "idxtree", (32, 2), (40, 5)),
+        Load::Tree(..) | Load::Rooting(_) => request(0, 1, "idxtree", (32, 2), (40, 5)),
         Load::Open | Load::Outside(_) => request(second, 3, "idxown", (32, 2), (40, 5)),
         Load::Library => request(second, 3, "idxlib", (32, 2), (40, 5)),
         Load::Requests(_, thread, service, gas) => request(gas, thread, service, (32, 2), (40, 5)),
@@ -210,7 +214,7 @@ fn transact(load: Load) -> Vec<u8> {
         // node that produces stops it, after 1 ms)
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Tree(..) | Load::Open | Load::Outside(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
+    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Tree(..) | Load::Rooting(_) | Load::Open | Load::Outside(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         if load != Load::Three {
@@ -598,6 +602,47 @@ fn numbering(db: DbId) -> Vec<u8> {
     ))
 }
 
+/// A root service that counts its events in row `n` and reports the count
+/// as its root (in the first four bytes) at every event. It also counts
+/// its events in a global, and the event that makes that count `fails_at`
+/// fails, after it has stored the new count and reported it. Its
+/// `endBlock` does nothing.
+fn rooting(fails_at: u32) -> Vec<u8> {
+    let marker = psibase::MethodNumber::new(0x0123_4567_89ab_cdef);
+    let packed = psio::to_pssz(&Action {
+        sender: AccountNumber::default(),
+        service: AccountNumber::default(),
+        method: marker,
+        rawData: Vec::new().into(),
+    });
+    let method_at = 1024 + packed.windows(8).position(|bytes| bytes == marker.value.to_le_bytes()).expect("the method");
+    assemble(format!(
+        r#"
+(module
+  {IMPORTS}
+  (memory (export "memory") 2)
+  (global $opened (mut i32) (i32.const -1))
+  (global $seen (mut i32) (i32.const 0))
+  (data (i32.const 16) "n")
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (drop (call $getResult (i32.const 1024) (call $getCurrentAction) (i32.const 0)))
+    (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {end_block})) (then (return)))
+    (if (i32.eq (global.get $opened) (i32.const -1))
+      (then (global.set $opened (call $own (local.get 0)))))
+    (global.set $seen (i32.add (global.get $seen) (i32.const 1)))
+    (i32.store (i32.const 64) (i32.const 0))
+    (if (i32.ne (call $kvGet (global.get $opened) (i32.const 16) (i32.const 1)) (i32.const -1))
+      (then (drop (call $getResult (i32.const 64) (i32.const 4) (i32.const 0)))))
+    (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (i32.const 1)))
+    (call $kvPut (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
+    (call $indexSetRoot (i32.const 64) (i32.const 32))
+    (if (i32.eq (global.get $seen) (i32.const {fails_at})) (then unreachable))))
+"#,
+        end_block = psibase::MethodNumber::from("endBlock").value as i64,
+    ))
+}
+
 /// A STAND-IN for the `db` service, for reads of an `events` database
 /// from outside an index thread (`packages/system/Db` does not open them
 /// yet). It gives its caller a handle of `events3` under the first 7
@@ -730,6 +775,7 @@ fn genesis(load: Load) -> SignedTransaction {
                 CodeRow::INDEX_CANNOT_FAIL,
                 match load {
                     Load::Tree(trap_at, turns) => tree(trap_at, turns),
+                    Load::Rooting(fails_at) => rooting(fails_at),
                     _ => tree(0, 0),
                 },
             ),
@@ -1327,6 +1373,69 @@ fn an_end_of_block_that_fails_leaves_the_root_as_it_was() {
 /// nothing is in the `service` database. It cannot reach another
 /// service's rows, and no service on an index thread opens a database by
 /// its number, with the privileged flag or through the standard call.
+/// What a failed event reported is taken back with what it wrote: the
+/// header's root is the last one the root service reported in an event of
+/// the block that did not fail, and zero if there is none. (The root
+/// service is on the thread of the services that cannot fail; when one of
+/// its events fails anyway, nothing is marked and the block goes on.) The
+/// same on a node that works on the chain thread and on one that follows.
+#[test]
+fn a_failed_event_leaves_the_root_as_it_was() {
+    let root_of = |count: u32| {
+        let mut root = [0u8; 32];
+        root[..4].copy_from_slice(&count.to_le_bytes());
+        root
+    };
+    // (how many-th event of an instance fails; for each block its
+    // transactions, the root in its header and the count stored after it)
+    for (fails_at, blocks) in [
+        // The second event of every instance fails
+        (
+            2,
+            vec![
+                // 1 is stored and reported; the next reports 2 and fails;
+                // a new instance: 2 is stored and reported; the next
+                // reports 3 and fails
+                (4, root_of(2), Some(2)),
+                // one event: it reports 3
+                (1, root_of(3), Some(3)),
+                // 4 is reported, then 5 by the event that fails
+                (2, root_of(4), Some(4)),
+                // no event: nothing was reported in this block
+                (0, [0u8; 32], Some(4)),
+            ],
+        ),
+        // Every event fails: none of what they report stands
+        (1, vec![(3, [0u8; 32], None), (1, [0u8; 32], None)]),
+    ] {
+        let mut node = Node::new("root-failed", Mode::Threads);
+        let mut inline = Node::new("root-failed-inline", Mode::Inline);
+        let mut follower = Node::new("root-failed-follower", Mode::Threads);
+        let load = Load::Rooting(fails_at);
+        let (genesis_block, _) = node.produce_genesis(load);
+        inline.produce_genesis(load);
+        follower.apply(&genesis_block).unwrap();
+        let row = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
+        let (block, id) = node.produce_setting(&row, 0);
+        assert_eq!(inline.produce_setting(&row, 0).1, id);
+        assert_eq!(follower.apply_setting(&block, Some(row.clone())).unwrap(), id);
+        for (transactions, root, stored) in blocks {
+            let (block, id) = node.produce(transactions);
+            assert_eq!(block.header.eventMerkleRoot, root, "{fails_at}: {transactions} transactions");
+            // Nothing is marked for a service that cannot fail, and it
+            // has no row in the table of failed events
+            assert_eq!(record_of(&block), None);
+            assert!(failed_events(&node.rows(DbId::Events1)).is_empty());
+            let count = scoped(&node.rows(DbId::Events1)).get(&b"n"[..]).map(|n| u32::from_le_bytes(n[..].try_into().unwrap()));
+            assert_eq!(count, stored);
+            assert_eq!(inline.produce(transactions).1, id);
+            assert_eq!(follower.apply(&block).unwrap(), id);
+        }
+        assert_eq!(follower.events(), node.events());
+        assert_eq!(inline.events(), node.events());
+    }
+}
+
 #[test]
 fn an_ordinary_service_is_an_index_service_with_its_standard_database() {
     let mut node = Node::new("own", Mode::Threads);

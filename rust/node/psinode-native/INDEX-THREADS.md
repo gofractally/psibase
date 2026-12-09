@@ -3,7 +3,10 @@
 For the docs agent. Branch `claude/rs-index-threads`, a prototype, pushed
 by the coordinator. Tracked in gofractally/psibase#2405.
 
-This file says what the Rust node does on that branch. Each statement names
+This file says what the Rust node does on that branch **now**: one design.
+What was built before and replaced is in one place at the end,
+[Earlier designs](#earlier-designs). The files a second implementation can
+check itself against are listed in [Vectors](#vectors). Each statement names
 the requirement of the design pages it answers (`PB-E..` is
 `psibase/events.md`, `PB-I..` is `psibase/index-billing.md`, `PB-S..` is
 `psibase/storage.md`, `PB-T..` is `psibase/threading.md`). The last section
@@ -16,7 +19,8 @@ Code: `src/index_threads.rs` (the log, the record, the threads, the join),
 may read and write them), `src/native_functions.rs` (`index_event`,
 `index_set_root`, `standard_open`), `src/index_gas.rs` (what an index
 service may call), `src/event_indexer.rs` (`index_stream`). Tests:
-`tests/index_threads.rs`, the tests in `src/index_threads.rs`,
+`tests/index_threads.rs`, `tests/index_vectors.rs` (the vector files), the
+tests in `src/index_threads.rs`,
 `../psinode/live/index_threads_live.py` (the history index) and
 `../psinode/live/index_requests_live.py` (index requests, a producer and a
 node that follows).
@@ -27,7 +31,8 @@ node that follows).
 |---|---|
 | A block that makes no index request | Has the same bytes, the same header and the same id as before. Nothing an existing service does is changed |
 | Order of closing a block | Changed in the node, with no effect on bytes: the index threads are joined first, then the header is computed |
-| New, in the Rust node only | The three host functions (`indexEvent`, `indexSetRoot`, `indexGasStated`), the three databases, the record of failed events inside a block, one code row flag, one native row (`IndexConfigRow`, table 24), one member of the signed state checksum (`eventsRoots`, absent on a chain without index requests). `ConfigRow` is exactly as on head. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
+| New, in the Rust node only | The three host functions (`indexEvent`, `indexSetRoot`, `indexGasStated`), the three databases, the record of failed events inside a block, one code row flag, one native row (`IndexConfigRow`, table 24), one member of the signed state checksum (`eventsRoots`, absent on a chain without index requests), the gas rules of an index event, and the removal of erased rows of the table of failed events by blocks. `ConfigRow` is exactly as on head. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
+| Consensus constants | `NUM_INDEX_THREADS` 4. `MAX_BLOCK_INDEX_EVENTS` 65,535. `MAX_INDEX_KEY` 64. `MAX_CANNOT_FAIL_EVENT_VALUE` 1,024. `FAILED_INDEX_EVENT_LIFETIME` 3,600,000,000 us. `FAILED_INDEX_EVENT_REMOVALS` 64 and `FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE` 2. `HOST_CALL` 500, `DATABASE_CALL` 5,000, `HOST_BYTE` 1 (gas). Defaults of `IndexConfigRow`: 7, 1,000, no root service |
 | On a chain whose `IndexConfigRow` names a root service (`eventRootService`) | The header's `eventMerkleRoot` is that service's root, and the service's `endBlock` runs in every block. A chain that names none is as before: the root is what `transact` wrote to the status row |
 
 ## The databases
@@ -56,9 +61,8 @@ node that follows).
   PB-N-O47, decided): 0 `native`, 1 `service`, 2 to 5 `events0` to
   `events3`. That is `2 + thread`, the same order. This branch writes no
   `events` database into a state delta and uses those numbers nowhere.
-  State deltas are on another branch (header v2). **When the branches
-  meet, `events1` to `events3` must enter a block's delta as numbers 3 to
-  5** (and `events0` as 2 if it ever becomes consensus state).
+  State deltas are on another branch (header v2): see
+  [Open with header v2](#open-with-header-v2).
 - Part `11` to `13` of a block's entry is written only once its thread has
   stored something. A reader takes a missing part as an empty database. So
   a chain without index requests stores what it stored before.
@@ -171,8 +175,13 @@ page states it. It is not forced by the order of steps.
   whether or not the node has index threads.
 - If the transaction fails or is not committed, its requests are forgotten
   and their numbers go to the next transaction.
-- `gas` is recorded and handed on. Nothing is charged (PB-E2 is not
-  built).
+- `gas` is the event's limit: the index thread gives the engine exactly
+  that much for the event ([rule 1](#the-rules)). For thread 1 it must
+  be 0.
+- The node adds `gas` to the sum a privileged service reads with
+  `indexGasStated` ([Billing](#billing-where-the-hand-over-is-step-e-the-node-side-is-built-the-service-side-is-not)).
+  Charging the user for it is the service side, which is not built
+  (PB-E2).
 
 **Handing over (PB-T: "mark over the block's event log").** Each index
 thread has an append-only log for the block. The chain thread appends while
@@ -200,11 +209,6 @@ events.. nearing the end right behind."
 - `IndexStats::max_queued` and `max_queued_events` say how far behind a
   thread got at the worst: the transactions and the events that were
   published and not done when it took up an event.
-- There was a bound for a few hours on 2026-12-08 (commit 4b8d0168b: the
-  chain thread waited until a thread had finished the transaction before).
-  It was a misreading of "at most 1 trx behind", which is what the owner
-  expects of an indexer and not a rule the chain thread enforces. It is
-  removed, with `lag_wait_ns`.
 - **What can grow.** The log of a block for threads 1 to 3 holds at most
   65,535 requests in all, each a key of at most 64 bytes and a value of at
   most 2,591 (`MAX_UI_EVENT_SIZE`): under 180 MB at the very worst, freed
@@ -212,7 +216,8 @@ events.. nearing the end right behind."
   chain's limit on events a block may emit bounds (`max_events`). Nothing
   is carried from one block to the next but the compiled modules (a cache
   of fixed size) and the databases. In the databases the table of failed
-  events grows without end (expiry is not built).
+  events holds a row for an hour and then a block removes it
+  ([The table of failed events](#the-table-of-failed-events)).
 
 - One allocation per event (its key and value are copied once), and one
   per 1,024 events for the log itself.
@@ -246,15 +251,16 @@ event to event and from transaction to transaction of the block.
 
 **What an index service may touch.** Its own thread's `events` database, to
 read and to write. Nothing else of the chain: not `service`, not `native`,
-not another thread's database, no node-local database, no sockets. It may
-call other services, which run under the same rule. It cannot emit events,
+not another thread's database, no node-local database, no sockets. It
+cannot call another service ([rule 4](#the-rules)): the one call it makes
+is the standard open, which the node answers itself. It cannot emit events,
 make index requests, or change the run mode. The code of the service is
 loaded by the node from the parent block's state, so a service installed in
 block B indexes from block B + 1.
 
 **The history index.** Thread 0 runs `x-index::run(blockNum)` once for a
 block that has history events, as the node did before, with two changes: it
-runs on its own thread, and `eventsWait` now waits for the chain thread to
+runs on its own thread, and `eventsWait` waits for the chain thread to
 publish more events instead of having them all at the start. It reads
 `main` as the parent block left it, as it always has ([choice 3](#where-the-page-could-not-be-built-as-written-was-silent-or-i-chose)).
 
@@ -282,7 +288,7 @@ between emit thread and database number".
   with the caller's account, 8 bytes. To read only: the prefix begins with
   the first 7 of those bytes. The rule is in one function,
   `standard_open_allowed` in `src/db_mode.rs`.
-- **The rule is now written twice**, in `Db.cpp` and in each node. A list
+- **The rule is written twice**, in `Db.cpp` and in each node. A list
   of 25 cases holds them to the same answers:
   `tests/data/standard-open-vectors.txt` (caller, prefix, mode, allowed or
   refused). The Rust test `standard_open_vectors` reads it. psibase-ea can
@@ -312,8 +318,8 @@ answered from the code):
   (it begins with the service's 8 bytes) and the chain's key size. The
   table of failed events is found by its own prefix (account 0). Outside
   reads go by prefix. A schema is for tools and queries, not the node.
-  Snapshots and state deltas of these databases are not built here; they
-  will carry raw rows, as they do for `service`.
+  A snapshot carries the raw rows, as it does for `service`
+  ([Snapshots](#snapshots-and-the-signed-state-checksum-built)).
 
 **What else is refused inside** (each fails the event):
 
@@ -370,10 +376,10 @@ threads.
   load average 8.3 (not a clean number).
 - Building it needs `cargo psibase build` and a `psitest` for the schema
   step. The wasm itself is written before that step.
-- **What the library does not have yet:** a wrapper for `indexEvent`,
-  `indexSetRoot` and `indexGasStated`, the declared shape of `index` and
-  `endBlock`, and a place for the cannot-fail flag in a package. That is
-  the SDK step, not built.
+- The wrappers for `indexEvent`, `indexSetRoot` and `indexGasStated`, the
+  shapes of `index` and `endBlock`, and the cannot-fail flag in a package
+  are in
+  [The service library](#the-service-library-the-native-layer-built).
 
 Tests: `an_ordinary_service_is_an_index_service_with_its_standard_database`
 (no flag; rows under its account in the thread's database; nothing in
@@ -381,7 +387,7 @@ Tests: `an_ordinary_service_is_an_index_service_with_its_standard_database`
 standard call, and `kvOpen` by a privileged service all fail the event),
 `a_service_cannot_write_the_table_of_failed_events`,
 `an_index_service_cannot_call_another_service`, `standard_open_vectors`.
-**Every test index service and every live one now uses the standard call,
+**Every test index service and every live one uses the standard call,
 and none has the privileged flag** (but the one that is there to be
 refused).
 
@@ -390,9 +396,10 @@ refused).
 **Lifetime.** An index thread makes one instance of an index service at
 the service's first event of a block and keeps it to the end of the block.
 Every event of the block for that service runs in it. Its linear memory,
-its globals and its tables are not touched between events. The services it
-calls have one instance each beside it, kept as long. The compiled module
-is kept for the life of the node (the thread's module cache).
+its globals and its tables are not touched between events. An index
+service calls no other service, so there is no other instance. The
+compiled module is kept for the life of the node (the thread's module
+cache).
 
 **The one boundary: the start of a block.** A block's first event for a
 service finds memory, globals and tables as the module defines them. Why
@@ -441,6 +448,29 @@ once. It happens once a block for a service, and once more after each
 failed event: never for an event. Its cost is in
 [Measurements](#measurements).
 
+**Who pays the gas of `start`.** The event that finds no instance of its
+service. On threads 2 and 3:
+
+| | |
+|---|---|
+| What runs when an instance is made | The module's start function (the wasm start section), if it has one, then its export `start(service)`. Both run under the gas of the event that needed the instance, before the event's action |
+| So the payer is | The service's first event of a block, and its first event after one of its events failed |
+| An event that finds an instance | Pays nothing for `start`: not even the one gas an empty `start` costs |
+| Data segments, the memory's first size, tables, globals | No gas. Making the instance is not counted: only operators that run are |
+| `start` uses more than the event has | The event fails (out of gas). No instance is kept, so the service's next event pays for `start` again and may fail the same way |
+| `start` traps | The same: the event fails, and so does every later one |
+| Thread 1 | No gas is counted, so nobody pays |
+| `endBlock` | No gas is counted. If the root service had no event in the block, its instance is made for `endBlock` |
+| A trial run | Each transaction's trial is a block of its own: its first event for a service pays for `start` there, whatever it will find in the real block. That is the producer's estimate only |
+
+Vector: the case `start-is-paid-by-the-event-that-needs-the-instance` in
+`tests/data/index-event-vectors.txt`. Seven events to a service whose
+`start` makes 1,000 turns of a loop and whose third event in an instance
+fails: 17,017 gas, 9, fails, 17,017, 9, fails, 17,017. Also
+`start-export-1000-turns`, `start-function-1000-turns`,
+`data-segment-4096` (the same gas as `empty`), `start-out-of-gas`,
+`fails-trap-in-start`.
+
 **Is this "a reset, not a re-instantiation"?** Not in the strict sense,
 and it cannot be with this engine. What is not done again: reading the
 code, admitting it, compiling it. What is done again: a store and an
@@ -451,29 +481,13 @@ module does not export and the size of its memory; wasmtime has none.
 
 **What the reset costs.** On a nearly quiet machine (load 12): 1.6 us for
 a module that touched a few bytes, 44.7 us for one that touched 1 MiB
-(copying 1 MiB: 14.6 us). The table below is the first, loaded-machine
-measurement.
-
-**What the reset cost on a loaded machine** (`cargo test -r -p psizam --features
-engine --test engine measure_a_new_instance -- --ignored --nocapture`;
-two runs with the machine's load average at 265 and 772, so **not clean
-numbers**):
-
-| | A new instance from the pool, after the old one was used | Copying as much memory as was touched |
-|---|---|---|
-| A module that touched a few bytes | 2.8 to 3.9 us | nothing |
-| A module that touched 1 MiB | 126 to 143 us (it writes the 1 MiB again into pages the pool gave back) | 18 to 27 us |
-
-So for a small indexer the pool's reset is about 3 us, and the 65 us of a
-failed event is mostly not the new instance (the failure itself, its
-report, a new execution context). For an indexer with a megabyte of live
-memory a reset that puts a saved copy back would be about five times
-cheaper than the pool's.
+(copying 1 MiB: 14.6 us). The first, loaded-machine measurement is in
+[Earlier designs](#earlier-designs).
 
 **The owner chose the pool (2026-12-08).** No entry point that resets a
 live instance is added to the wasmtime fork, no partial reset is built,
 and no spare instances are made ahead. Why: a new instance from the pool
-is about 3 us for a small indexer. The megabyte case is the cost of
+is 2 to 4 us for a small indexer. The megabyte case is the cost of
 using pages again after the pool gave them back; if a real indexer needs
 it, the lever is the pool's `linear_memory_keep_resident` (256 KiB today,
 `psizam/src/engine/config.rs`), which is not changed now.
@@ -490,14 +504,12 @@ library opens at every event.
 failure with one atomic OR. Each thread also publishes the number of the
 last event it finished (`BlockShared::progress`).
 
-**Who decides (PB-E9, PB-E-O12).**
-
-Changed on 2026-12-08: see
-[Limits](#limits-gas-budget-postponement-owner-2026-12-08). In short:
+**Who decides (PB-E9, PB-E-O12).** Nobody: an event fails by what it
+does, the same on every node.
 
 | On the node that produces the block | On every other node |
 |---|---|
-| It runs the event with the event's stated gas and sets the bit when the event fails: an abort, a trap, a call to another service, no such service, or out of gas. No clock | It runs the event with the same gas, marked or not |
+| It runs the event with the event's stated gas and sets the bit when the event fails ([How an event fails](#how-an-event-fails-the-closed-list)). No clock | It runs the event with the same gas, marked or not |
 | Why an event failed stays in this node's log (debug level). It is not in the block and not in any database | Fails here and not marked: **the block is refused**. Marked and does not fail here: **the block is refused** |
 
 Each event runs in a database transaction of its own on the thread's
@@ -507,7 +519,7 @@ database: tested with a service that writes a row and traps, and one that
 writes a row and never ends.
 
 **A service that cannot fail** (`CodeRow::INDEX_CANNOT_FAIL`) is outside
-all of this, as before:
+all of this:
 
 - No node gives its events a gas limit, and the producer never marks one.
 - A block whose record marks one of its events is refused.
@@ -524,23 +536,75 @@ Every `events` database has a table the node writes (PB-I8, in part).
 | | |
 |---|---|
 | Where | In the `events` database of the thread the request was for. `psibase::FailedIndexEventRow`, `psibase::failed_index_event_key` |
-| Key | `(account 0, table: u16 = 0, index: u8 = 0, blockNum: u32, eventNum: u32)` in key order: the 8 zero bytes of account 0, which no service has, the two zero bytes of the table, one zero byte (11 zero bytes in all), then block number and event number, big-endian. A scan gives the rows in block and event order. Moved there on 2026-12-09: keys are now scoped by account, and the old three zero bytes could begin a real account's key |
-| Value | `{ blockNum: u32, blockTime, eventNum: u32, service, emitter, key: bytes, value: optional bytes, gas: u64 }`: the time of the block, the index service the request was for, the service that made it, the request's key, its value (absent for a tombstone) and its stated gas. `blockTime` is there because erasure is counted from it and an index thread cannot read the chain's blocks |
+| Key | `(account 0, table: u16 = 0, index: u8 = 0, blockNum: u32, eventNum: u32)` in key order: the 8 zero bytes of account 0, which no service has, the two zero bytes of the table, one zero byte (11 zero bytes in all), then block number and event number, big-endian. 19 bytes. A scan gives the rows in block and event order. Vectors: `failed-key` |
+| Value | pssz of `{ blockNum: u32, blockTime, eventNum: u32, service, emitter, key: bytes, value: optional bytes, gas: u64 }` (vectors: `failed-row`, with a value, with an empty value, and a tombstone): the time of the block, the index service the request was for, the service that made it, the request's key, its value (absent for a tombstone) and its stated gas. `blockTime` is there because erasure is counted from it and an index thread cannot read the chain's blocks |
 | Cost of the value | Writing the row of a failed event: 0.51 us with a value of 5 bytes, 1.00 us with one at the limit (2,591 bytes, `MAX_UI_EVENT_SIZE`). Measured in release, load average 7.5 to 8.5. The row then holds up to about 2.7 KB for an hour |
 | What is not in it | Why the event failed. The block's record has one bit an event and no reason, and the producer's reason is its own. No text made on a node is in the database |
 | Rows | Exactly one for each bit set in the record of a block. Every node writes the row when the event fails on it, and the record is checked against that, so they are the same on every node. Tested on a producer, a follower on threads, a follower on the chain thread, and a restarted node |
 | When | In a database transaction of its own, after the event's own was rolled back |
 | Who may write | The node only. A service's put or remove under the table's prefix in an `events` database is refused ("the table of failed events is written by the node only"). Tested |
 | Who may read | No index service: the prefix of account 0 is not its own. From outside, one block late: a privileged or system service only (coordinator, 2026-12-09). An ordinary service that wants to know has to be told by a query of such a service; none is built |
-| Erased after an hour | `psibase::FAILED_INDEX_EVENT_LIFETIME`: 3,600,000,000 us of block time, a consensus constant. A row is erased for a block whose time is more than that after the row's block. From then on no read by a service returns it: `kvGet` finds nothing, `kvGreaterEqual` goes past it, `kvLessThan` and `kvMax` go below the table (the table is in block order, so every row under an erased row is erased). The read is filtered by block time, so it is the same on every node whatever the node still stores |
-| Dropped later | Each index thread, at the end of a block, removes erased rows from its store, oldest first: at most 64 and two for each event the block failed (`DROP_ERASED`). This is local. No service can tell |
-| Tested | `a_failed_event_is_read_for_an_hour`: read by all four calls at 59 minutes; not read at 61 minutes while the node still stores the row; not read at 62 minutes after it dropped the row; a follower on threads and a node working on the chain thread reach the same blocks |
-| In a snapshot and the state checksum | Only rows that are not erased at the block's time, whatever the node still stores ([Snapshots](#snapshots-and-the-signed-state-checksum-built)). State deltas (another branch) must do the same |
+| Erased after an hour | `psibase::FAILED_INDEX_EVENT_LIFETIME`: 3,600,000,000 us of block time, a consensus constant. A row is **erased** for a block when `block time - row.blockTime > 3,600,000,000` (strictly more; `FailedIndexEventRow::is_erased`). From then on no read by a service returns it: `kvGet` finds nothing, `kvGreaterEqual` goes past it, `kvLessThan` and `kvMax` go below the table (the table is in block order, so every row under an erased row is erased). The read is filtered by the reading block's time, so it is the same on every node whatever is still stored. The owner: "they are considered erased after 1 hour.. they can then be dropped" |
+| Removed by a block (consensus) | See the rule below. The removals are writes of the block: every node makes the same ones, and they are in the block's state, its roots and (on the other branch) its state delta |
+| Tested | `a_failed_event_is_read_for_an_hour`: read by all four calls at 59 minutes; not read at 61 minutes while the row is still stored; a follower on threads and a node working on the chain thread reach the same blocks. `erased_rows_are_removed_by_blocks_the_same_on_every_node`: below |
+| In a snapshot and the state checksum | Every row the state holds, erased or not: a row is state until the block that removes it ([Snapshots](#snapshots-and-the-signed-state-checksum-built)) |
+
+**The removal rule** (coordinator and the C++ agent, 2026-12-09, so that
+state deltas can carry it; consensus):
+
+1. **When.** In every block, for each of `events1` to `events3`, after
+   the thread's last event of the block and, on thread 1, after the root
+   service's `endBlock`. Before the join hands the database to the block.
+2. **Which rows.** Rows of the table of failed events that are erased for
+   this block's time (the same test as the read: `block time -
+   row.blockTime > FAILED_INDEX_EVENT_LIFETIME`).
+3. **Order.** In key order from the start of the table. That is block
+   order, so the oldest first, and an erased row is never behind a row
+   that is not.
+4. **How many.** At most `FAILED_INDEX_EVENT_REMOVALS` (64), and
+   `FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE` (2) more for each row this
+   block added to this database's table. Both are constants in
+   `rust/psibase/src/native_tables.rs`. (A failed event of a service that
+   cannot fail adds no row and so adds nothing here.)
+5. **A block with no event for a thread still removes.** The chain thread
+   reads the first row of the table in the state of the block before; if
+   it is erased for this block's time, the thread is given the block at
+   the join (`index_threads::has_erased`).
+6. **What is over the limit waits.** A block can add up to 65,535 rows,
+   and an hour later they are all erased at once. They leave at 64 a
+   block (more in blocks that fail events). Until then they are stored
+   and are in the state and its roots, and **no read returns them**: the
+   read filter of the row above does not depend on the removal. A backlog
+   only delays freeing the storage.
+7. **Why the two for each added row.** With 64 alone, a chain that fails
+   more than 64 events in every block would add rows faster than it could
+   ever remove them. With two more for each row added, a block removes at
+   least as many as it adds once there is a backlog. This part is my
+   choice; the coordinator proposed 64 alone.
+8. **Every node the same.** A producer, a node that follows, a node that
+   replays, a node that works on the chain thread and the tester all run
+   the same code (`remove_erased` in `src/index_threads.rs`). A trial run
+   makes the removals too and keeps nothing.
+9. **A node without index threads** (`PSINODE_INDEX_THREADS=off`) makes
+   no removals and cannot follow a chain that has failed events.
+
+Test: `erased_rows_are_removed_by_blocks_the_same_on_every_node`. 200
+events fail in one block. 59 minutes later all are read. At 61 minutes a
+transaction reads none of the 200 that are stored, and its block removes
+64 (136 left). The next block fails an event of its own: it adds one row
+and removes 66 (71 left). The next block's transaction reads the new row
+past 70 erased ones by every range call, and the block removes 64 (7
+left). A block with no transaction removes the last 6. The row that is
+left is the new one. After every block the three `events` databases have
+the same bytes, and the state checksum is the same, on: the producer; a
+node that works on the chain thread; a node that follows; a node that was
+stopped and started when 136 erased rows were still stored; and a node
+that began on the rows a snapshot of that same block holds.
 
 This is **in addition** to the record in the block. The record is what
 makes nodes agree; the table is how a system service learns of it.
 
-**In the block (PB-E11).** Changed on 2026-12-08: one byte that says what
+**In the block (PB-E11).** One byte that says what
 a set bit means, `count` in 16 bits, little-endian, then one bit an event
 for exactly `count` events, as 64-bit words, zero-compressed with the
 packing of Cap'n Proto in the one form the page gives (`pack_record`,
@@ -554,6 +618,16 @@ field was added to a block.
 
 - A block in which an index request failed has a record. Any other block
   has none, and that says that no event failed.
+- **How a node that follows finds it.** After it has run the block's
+  first transaction: if that transaction has exactly one more entry of
+  subjective data than the run read, the last entry is the record. It
+  must unpack as one ("the block's record of failed events is not
+  valid"). Any other number of entries left over is the old error
+  ("transaction has unread subjective data"). The bits are given to the
+  index threads before the first transaction's events are, so no event
+  runs before its bit is known. At the join the record's count must be
+  the number of index requests the block made ("the block's record of
+  failed events does not match its index requests").
 - A node that follows refuses the block if the record is not in the one
   valid form, has a bit set past its count, has a count that is not the
   number of index requests the block made, or marks an event of a service
@@ -566,13 +640,18 @@ field was added to a block.
 
 `BlockContext::write_revision` begins with the join (PB-E6, PB-I3):
 
-1. It closes every log of the block.
+1. It closes every log of the block. A thread that had no event in the
+   block is given the block now if it has work without one: thread 1 on a
+   chain with a root service (`endBlock`), and any thread whose table of
+   failed events has rows to remove.
 2. It waits until each thread that was given the block has handed back its
    result: the tree of its `events` database, the events it counted and
-   failed, the time it worked, and its root.
+   failed, the time it worked, and its root. Each thread, after its last
+   event: `endBlock` (thread 1, root service), then the block's removals
+   from the table of failed events.
 3. On the producer it packs the record of failed events and appends it to
    the first transaction's subjective data.
-4. Only then is the header computed: the transaction root (which now covers
+4. Only then is the header computed: the transaction root (which covers
    the record), the event root, the block id, the signature.
 5. The status row, the block log entry and the `onBlock` callbacks follow
    as before.
@@ -600,14 +679,38 @@ tree once at the end of the block".
 
 - One tree, one root. A chain names one root service in
   `IndexConfigRow::eventRootService`. There is no root for each thread and no
-  combined root any more.
+  combined root.
 - The root service reports its root with `indexSetRoot(root)`, 32 bytes.
   It may do so at every event (the tree kept with every insert) or once in
   `endBlock` (the tree computed at the end). The service chooses.
 - The header's `eventMerkleRoot` is the last value the root service
   reported in the block. If it reported none, the root is 32 zero bytes.
   Nothing is carried from one block to the next.
-- What any other service reports is not kept. The call does not fail.
+- **Who may call `indexSetRoot(root: ptr, len: u32)`, exactly** (the
+  checks in this order, `index_set_root` in `src/native_functions.rs`):
+
+  | The caller | What happens |
+  |---|---|
+  | Any service outside an index thread (a transaction, a query, a callback) | The call fails: "a root is reported on an index thread only". In a transaction that fails the transaction |
+  | A service running on thread 2 or 3 | First the host-call rule: `HOST_CALL` gas. Then the call fails: "only an index service that cannot fail reports a root". The event fails |
+  | A service running on thread 1, `len` not 32 | The call fails: "a root is 32 bytes". The event fails (a failure of a service that cannot fail: logged, not marked) |
+  | A service running on thread 1, the 32 bytes not inside its memory | The call fails. The same |
+  | The chain's root service, on thread 1, in an event or in `endBlock` | The 32 bytes become the block's root so far |
+  | Any other service on thread 1 | Nothing is kept. The call returns normally |
+
+  "Running on thread 1" is the test the node makes, not the flag: the
+  chain thread lets only flagged services be asked on thread 1, and the
+  root service's `endBlock` runs there whether or not the account has the
+  flag.
+- **A failed event's root is taken back.** When an event of the root
+  service fails, or its `endBlock` fails, the block's root is set back to
+  what it was before that event or call began. So the header has the last
+  root reported in an event (or `endBlock`) of the block that did not
+  fail, and zero if there is none. Tests:
+  `a_failed_event_leaves_the_root_as_it_was` (the second event of every
+  instance reports and then fails: the header has the root of the event
+  before; every event fails: zero; a block with no event: zero),
+  `an_end_of_block_that_fails_leaves_the_root_as_it_was`.
 - A chain that names no root service is unchanged: the header's root is
   what `transact` wrote to the status row. So the services on head work
   until the merkle service is rewritten.
@@ -647,7 +750,8 @@ indexes.
     named, through the standard-open mapping;
   - threads 2 and 3 count gas; thread 1 does not;
   - a failed event is in the block's record and in the table of failed
-    events under account 0;
+    events under account 0, and a block removes erased rows of that
+    table;
   - the limits and the root service come from `IndexConfigRow`, read at
     the start of each block;
   - the root service's `endBlock` runs in every block and the header has
@@ -705,7 +809,8 @@ tree): they feed every later root. So a snapshot carries `events1` to
 | Present | When any of the three has a row. All three roots are then there; an empty database's root is 32 zero bytes. 162 bytes: one byte `41` hex = 65 (the fixed part: two roots and a one-byte offset), the two roots, the offset `41` hex = 65, the three roots |
 | One form only | Three empty roots written out is refused wherever a checksum is taken from outside ("State checksum is not in its one form", "Snapshot checksum is not in its one form"). `StateChecksum::is_canonical` |
 | `events0` (`writeOnly`) | **Not covered, and not in a snapshot.** It is not the same on every node (the history index is node-local) |
-| Rows of the table of failed events | A row that is erased at the time of the checksum's block (more than an hour after its own block) is **not a row**: not in the root, not in a snapshot, whether or not the node still stores it. A joining node starts without it. Rows that are not erased are in |
+| Rows of the table of failed events | Rows like any other. An erased row is state until the block that removes it ([the removal rule](#the-table-of-failed-events)), the same block on every node, so the root needs no special case. A node that joins has the erased rows the chain still holds, reads through the same filter, and removes them in the same blocks |
+| Vectors | `state-checksum`, `state-checksum-refused` and `events-root` in `tests/data/index-bytes-vectors.txt` |
 | What is signed | As before: `sha256` of the packed checksum, after 4 fixed bytes (`StateSignatureInfo`) |
 
 **The two paths.** Both carry the rows and check them against the signed
@@ -724,28 +829,17 @@ root. Any other database number is still refused.
   for is taken as empty; what is missing shows in the checksum. After the
   signatures are checked the node computes the checksum of what it was
   given and refuses the snapshot if it differs ("State checksum does not
-  match"), or if it was given an erased row ("The snapshot holds an erased
-  row of the table of failed events": nothing vouches for such a row).
+  match").
 - A node that does not know index requests cannot take a snapshot of a
   chain that has them (a database number it refuses, a checksum form it
-  does not know). On a chain without them nothing changed.
+  does not know). On a chain without them a snapshot is what it is on
+  head.
 
 **Not in a snapshot:** a service's instance (memory, handles). It is made
 again at the start of each block.
 
-**State deltas (header v2, another branch).** There, databases 0 to 5
-(`native`, `service`, `events0` to `events3`) get roots of their own in
-every block. When the branches meet:
-
-- The snapshot's rows of an `events` database can be checked against that
-  block's root for it, and `eventsRoots` here may then be redundant. Until
-  the two are reconciled, both must say the same thing about the same
-  rows. In particular the delta's root must also leave out the erased
-  rows of the table of failed events, or the two roots differ.
-- The numbers differ: a delta names `events1` to `events3` 3 to 5; a
-  snapshot and a reader name them 17 to 19.
-- `events0` is in the delta numbering (2) and not in a snapshot. That has
-  to be settled there: it is not the same on every node today.
+**State deltas** are on another branch:
+[Open with header v2](#open-with-header-v2).
 
 **Tests.**
 
@@ -755,10 +849,16 @@ every block. When the branches meet:
 - `the_state_checksum_and_a_snapshot_cover_the_events_databases`
   (`tests/index_threads.rs`): no member before anything is indexed; then
   the three roots, the same on threads and on the chain thread; an erased
-  row the node still stores changes neither the checksum nor what is
-  sent; a chain without index requests sends `service` and `native` only.
+  row that is still stored is in the checksum and in what is sent, like
+  any row; a chain without index requests sends `service` and `native`
+  only.
+- `erased_rows_are_removed_by_blocks_the_same_on_every_node`: a node that
+  begins on the rows a snapshot holds, 136 erased rows among them, has
+  the producer's bytes and checksum after every later block.
 - **Live** (`../psinode/live/index_requests_live.py`, step 8; 2026-12-09,
-  load average 15.9 at the start and 20.5 at the end, so no timings). A
+  load average 15.9 at the start and 20.5 at the end, so no timings; run
+  before the removal of erased rows became a rule of the block, and not
+  run again since: no row was an hour old in it). A
   producer with a root service and index events; `setSnapTime(1)`; a
   follower is stopped and `psinode-rs-create-snapshot` makes a file of
   its directory (block 75, 1 signature; 2, 42 and 122 rows of databases
@@ -800,10 +900,10 @@ writes the service macros on top.
 | `FailedIndexEventRow`, `failed_index_event_key`, `failed_index_event_prefix` | The table of failed events (already there) |
 | `"indexCannotFail"` in a package's service flags | `CodeRow::INDEX_CANNOT_FAIL` (`1 << 4`) |
 
-- **One definition of the shapes.** The node now packs the two actions'
-  arguments from `IndexArgs` and `EndBlockArgs`. A test holds them to the
-  bytes of the plain lists the node packed before
-  (`the_shapes_are_the_lists_the_node_packs`). No byte changed.
+- **One definition of the shapes.** The node packs the two actions'
+  arguments from `IndexArgs` and `EndBlockArgs`
+  (`the_shapes_are_the_lists_the_node_packs`). Vectors: `index-action`
+  and `end-block-action` in `tests/data/index-bytes-vectors.txt`.
 - **How a service declares the actions.** As ordinary actions with those
   arguments: `fn index(emitter, key, value: Option<Vec<u8>>, eventNum,
   gas, blockNum, blockTime)` and `fn endBlock(blockNum, blockTime)`.
@@ -829,7 +929,7 @@ writes the service macros on top.
 | | |
 |---|---|
 | `indexEvent(gas: u64, thread: u32, service: u64, key: ptr, keyLen: u32, value: ptr, valueLen: u32, flags: u32) -> u32` | Wasm type `(i64 i32 i64 i32 i32 i32 i32 i32) -> i32`. Transaction and trial run only |
-| `indexSetRoot(root: ptr, len: u32)` | Wasm type `(i32 i32) -> ()`. On an index thread, by a service that cannot fail |
+| `indexSetRoot(root: ptr, len: u32)` | Wasm type `(i32 i32) -> ()`. Succeeds only for a service running on thread 1 with `len` 32; kept only when the caller is the chain's root service. Every case: [The root in the header](#the-root-in-the-header) |
 | `indexGasStated() -> u64` | Wasm type `() -> i64`. In a transaction, by a privileged service. The gas the transaction's `indexEvent` calls have stated so far |
 | `kvOpen(17 \| 18 \| 19, prefix, read)` | Outside an index thread, by a privileged service, anywhere but a proof. `16 + thread`. A write mode is refused. On an index thread `kvOpen` is refused for everyone |
 | `call` of `db::open(service, prefix, mode)`, then `importHandles` | On an index thread: answered by the node with the thread's `events` database ([The standard database](#the-standard-database-of-an-index-service-built)) |
@@ -837,13 +937,73 @@ writes the service macros on top.
 | `IndexConfigRow` | Native database, table 24: the two limits of thread 1 and the root service ([the row](#the-cannot-fail-thread), rule 5) |
 | Action `index` on the index service | Arguments above. Sender 0 |
 | `CodeRow::INDEX_CANNOT_FAIL` | `1 << 4` in the code row's flags |
+| `FailedIndexEventRow`, under account 0 in each `events` database | Written and removed by the node only ([the table](#the-table-of-failed-events)) |
+| `StateChecksum::eventsRoots` | [Snapshots](#snapshots-and-the-signed-state-checksum-built) |
+| The record of failed events | The last entry of the subjective data of the block's first transaction ([the form](#the-records-form)) |
 | Admission | A module that imports `indexEvent`, `indexSetRoot` or `indexGasStated` is admitted (`psizam::admission::INDEX_HOST_FUNCTIONS`, a table of its own after the two the C++ derives) |
+
+## Vectors
+
+Files a second implementation runs or reads. Plain lines, fields
+separated by a tab, bytes and modules in hexadecimal. Each is written
+again from the code by the test named, which fails when the file and the
+node differ. Paths are under `rust/node/`.
+
+| File | What it pins | Test (and how it is written again) |
+|---|---|---|
+| `psizam/tests/engine-data/gas-vectors.txt` | The engine's gas: one gas an operator, one a byte of `memory.fill` and `memory.copy`, `memory.grow` granted and refused, `call_indirect`, nested calls, a loop; where the engine looks at the gas left (every amount within 24 of what a call uses); one module for each kind of trap. 295 lines, 16 modules. A line: name, module, export (one i32 parameter), argument, gas given, `ends` or `fails`, gas left | `gas_vectors` in `psizam/src/engine/config.rs` (`cargo test -p psizam --features engine --lib gas_vectors`; `PSIZAM_WRITE_GAS_VECTORS=1`) |
+| `psinode-native/tests/data/index-event-vectors.txt` | Index events as an index thread runs them: a case is the events of one block for one service. For each event: thread, the code under the service's account, key, value, gas stated, `ends` / `fails` / `node`, gas used. 172 lines: the gas of each allowed host function with its bytes; the least gas each case ends with and one less; who pays for `start`; data segments; every way an event fails ([the closed list](#how-an-event-fails-the-closed-list)); thread 1, where nothing is counted. Its head says what is fixed (accounts, block number, block time, empty databases) | `index_event_vectors` in `psinode-native/tests/index_vectors.rs` (`PSINODE_WRITE_INDEX_VECTORS=1`) |
+| `psinode-native/tests/data/index-bytes-vectors.txt` | Bytes. `record`: the block's record for (count, failed set), with none, one, all but one, all, every other, and 65,535 events; `record-refused`: 15 records a node refuses. `failed-key`, `failed-row` (with a value, an empty value, a tombstone). `index-config-key`, `index-config` (the default row first). `state-checksum` (member absent and present), `state-checksum-refused`, `events-root` (the root of a small fixed set of rows, and of none). `method`, `index-action`, `end-block-action` (the packed actions the node makes). Its head gives each line's fields | `index_bytes_vectors`, the same file and variable |
+| `psinode-native/tests/data/standard-open-vectors.txt` | The rule of the standard open: caller, prefix, mode, allowed or refused. 25 cases. The same lines hold `Db::open` in `packages/` | `standard_open_vectors` in `psinode-native/src/db_mode.rs` (written by hand) |
+
+What no file pins, and where it is instead:
+
+| | |
+|---|---|
+| A whole block with index requests (ids, header root, where the record sits in the block) | The tests of `tests/index_threads.rs` compare nodes with each other, not with recorded bytes. No recorded block exists |
+| The removal of erased rows | The rule and its test ([The table of failed events](#the-table-of-failed-events)); no file |
+| The limits of thread 1 and the errors of `indexEvent` | [The cannot-fail thread](#the-cannot-fail-thread); tests only |
+| Trial runs, the budget, postponement, what the node shows | Not consensus. No vectors on purpose |
+
+## Open with header v2
+
+Not designed in this round. Header v2 (blocks with sections, state
+deltas) is on another branch. The coordinator is asking the owner whether
+the two land together. These are the questions the C++ agent raised, with
+what this branch does today:
+
+1. **Where the record of failed events goes.** Today: the last entry of
+   the subjective data of the block's first transaction, appended at the
+   join. In v2 subjective data is kept for each transaction
+   (`Block::subjectiveData[i]`) and is hashed as transactions are added,
+   so appending at the join means hashing again. Open: its own place in
+   the block, and what commits to it.
+2. **Replay and "unread subjective data".** A node that replays must take
+   the record off before the first transaction's subjective data is
+   checked for entries nobody read, or the block is refused for it.
+   Today: after the first transaction has run, exactly one entry more
+   than it read is taken as the record
+   ([the rule](#the-table-of-failed-events), "How a node that follows
+   finds it"). Open: the rule in v2.
+3. **The order of closing.** The join has to come before the transaction
+   hash, `eventMerkleRoot`, the block id and the signature. Today it is
+   the first thing `write_revision` does. Open: where it sits when a
+   block is closed section by section.
+4. **Deltas of the `events` databases.** A delta names them 3 to 5 (2 for
+   `events0`); a snapshot and a reader name them 17 to 19. With the
+   removal rule the deletes of erased rows are ordinary writes, so a
+   delta holds: the rows index services wrote and removed, the rows of
+   failed events added, and the erased rows the block removed. The read
+   filter is not in a delta: an erased row that is still stored is still
+   in the state. Open: whether `eventsRoots` in the signed checksum stays
+   once every block has a root for each database, and what `events0` is
+   there (it is not the same on every node today).
 
 ## Failure, forks, restart, catch-up
 
 | Case | Handled | How |
 |---|---|---|
-| A service fails or runs out of its limit on an event | Yes | Writes undone, instance dropped, bit set, a row in the table of failed events, block goes on. Tested, with a service that never ends |
+| A service fails or runs out of its gas on an event | Yes | Writes undone, instance dropped, bit set, a row in the table of failed events, block goes on. Tested, with a service that never ends. Every way: [How an event fails](#how-an-event-fails-the-closed-list) |
 | An event fails on a node that follows and the record does not mark it | Yes | The block is refused on that node. Tested |
 | Replay gives what production gave | Yes | The record is followed. Tested: same ids and same rows on a producer, a follower on threads and a follower on the chain thread |
 | A producer marks an event that would have fit | Yes | Every node follows it (PB-E-O12). Tested |
@@ -852,16 +1012,17 @@ writes the service macros on top.
 | Restart mid-block | Yes | Nothing of the block was stored; the parts of finished blocks are read back from their entries. The read-back is tested; a kill of a live node is not |
 | Catch-up | By construction | The parts are in the state the run carries. Not tested live |
 | A thread that cannot start (no storage session) | The block fails on that node | For index requests: the node's index would differ from every other node's. For the history index: logged once, the block goes on, as before |
-| A node that joins by snapshot or state deltas | **Not handled** | `events1` to `events3` are in neither. Such a node starts with them empty and would disagree with the chain as soon as a transaction reads one |
-| `psitest` | **Not handled** | Index requests are numbered; nothing indexes them |
-| `psinode-rs-verify-store`, `--dump-state` | **Not handled** | They do not look at `events1` to `events3` |
+| A node that joins by snapshot | Yes | The snapshot carries `events1` to `events3` and the signed checksum covers them ([Snapshots](#snapshots-and-the-signed-state-checksum-built)). Tested live |
+| A node that joins by state deltas | Not here | State deltas are another branch ([Open with header v2](#open-with-header-v2)) |
+| `psitest` | Yes | A test chain indexes with the node's code ([The tester](#the-tester-psitest-rs-built)) |
+| `--dump-state` | Yes | With `--dump-dbs` it writes the rows of 17, 18 and 19; the live script compares nodes with it |
+| `psinode-rs-verify-store` | **Not looked at** | I did not check what it does with `events1` to `events3` |
 
 ## Limits: gas, budget, postponement (owner, 2026-12-08)
 
 This section is the owner's design of 2026-12-08 for limiting index events,
 with what is built of it. Each item is marked **BUILT** or **NOT BUILT**.
-Where this section and an older section of this file differ, this one is
-right. Words in quotation marks are the owner's.
+Words in quotation marks are the owner's.
 
 ### The rules
 
@@ -875,11 +1036,11 @@ right. Words in quotation marks are the owner's.
 | 5 | "the virtual server needs to charge based on estimate gas when indexEvent(gas...) so the total cost of gas is billed like CPU." "the user is always billed the upper estimate." | **The node side is BUILT** (`indexGasStated`); the service side and the C++ twin are not. See [Billing](#billing-where-the-hand-over-is-step-e-the-node-side-is-built-the-service-side-is-not) |
 | 6 | The node's trial run of a transaction also runs its events, one after another on one worker, and records for each transaction and thread the gas used and the time | **BUILT** and tested, and seen on a live node: every thread that tries transactions runs them. See [Trial runs, records and the budget](#trial-runs-records-and-the-budget-steps-c-and-d) |
 | 7 | The producer's budget for an index thread: time to the block's deadline, less a reserve (50 ms, configurable), less what is already admitted. A transaction whose events do not fit on every thread it uses is put off to the next block; nothing is recorded. The thread publishes real gas and time; the chain thread takes back the difference. "the producer still maintains its own subjective measure of gas per sec, per service and uses estimated wallclock remaining to soft-fail transaction that might blow past the limit regardless of the objective gas left." "basic principle, the producer attempts to use its own metrics to determine if it should 'soft abort' a transaction, the user is always billed the upper estimate." | **BUILT** and tested, and wired into the producer's loop. See the same section |
-| 8 | "each indexer service gets a reputation for the variance in its runtime, and variance in its gas usage relative to dry-run estimate. We can track this subjectively, logging it in block summary." For each index service: ns a gas, variance of time, the ratio of real gas to trial gas and its variance. The budget charges the trial estimate widened by the variance, never more than the stated limit at the service's ns a gas (this last reading is the coordinator's, not the owner's words). One log line a block for each active service; shown under `/native/admin/perf` | **BUILT**: the record and the log line. **NOT BUILT**: `/native/admin/perf` (it does not show the index threads' other numbers either) |
+| 8 | "each indexer service gets a reputation for the variance in its runtime, and variance in its gas usage relative to dry-run estimate. We can track this subjectively, logging it in block summary." For each index service: ns a gas, variance of time, the ratio of real gas to trial gas and its variance. The budget charges the trial estimate widened by the variance, never more than the stated limit at the service's ns a gas (this last reading is the coordinator's, not the owner's words). One log line a block for each active service; shown under `/native/admin/perf` | **BUILT**: the record, the log line, and the member `indexThreads` of `GET /native/admin/perf` ([what the node shows](#trial-runs-records-and-the-budget-steps-c-and-d)) |
 | 9 | A consensus cap on stated event gas for a thread in a block | **OPEN**. The coordinator's proposal. Not confirmed by the owner. Not built |
-| 10 | "* merkle events cannot fail *... they are a special class, a trusted service, with a defined workload." "there is no gas estimate for merkles, and they run without gas metering." | **BUILT** (`CodeRow::INDEX_CANNOT_FAIL`): its events state no gas (`gas` must be 0), run in an engine that counts none, are never marked, and a record that marks one is refused. A trap in one is handled as before |
+| 10 | "* merkle events cannot fail *... they are a special class, a trusted service, with a defined workload." "there is no gas estimate for merkles, and they run without gas metering." | **BUILT** (`CodeRow::INDEX_CANNOT_FAIL`): its events state no gas (`gas` must be 0), run in an engine that counts none, are never marked, and a record that marks one is refused. A trap in one: [The record of failed events](#the-record-of-failed-events) |
 | 11 | "as a result there is a consensus budget of number merkle events per block, and all merkle events go to a single thread so that they do not compete with other threads. The problem we face is that the last transaction of a block could flood the merkle index... thus we have a max merkle event emit per transaction... configured by producers, defaulting to 7." | **BUILT** and tested. The block's limit is 1,000 and a value is at most 1,024 bytes ("1000 is fine. value size of 1024", 2026-12-09): [The cannot-fail thread](#the-cannot-fail-thread) |
-| 12 | "failed events go into a simple fail table sorted by blocknum/the event number/data... and they are considered erased after 1 hour.. they can then be dropped." | **BUILT** and tested: the row holds the event's key and value, and is erased one hour of block time after its block. See [The table of failed events](#the-table-of-failed-events) |
+| 12 | "failed events go into a simple fail table sorted by blocknum/the event number/data... and they are considered erased after 1 hour.. they can then be dropped." | **BUILT** and tested: the row holds the event's key and value, is erased one hour of block time after its block, and is then removed by a block, the same on every node. See [The table of failed events](#the-table-of-failed-events) |
 
 ### What is built (steps A and B)
 
@@ -889,8 +1050,10 @@ right. Words in quotation marks are the owner's.
   deterministic meter: fuel (`Config::consume_fuel`). Gas here is fuel.
 - The unit: one gas for each WebAssembly operator that runs. A loop turn of
   20 operators costs exactly 20 (tested). A bulk memory operation costs one
-  gas a byte (`memory.fill` of n bytes: n + 6, tested). A call to a host
-  function costs one gas, whatever the host then does.
+  gas a byte (`memory.fill` of n bytes: n + 6, tested). To the engine a
+  call to a host function is one gas; the node charges an index service
+  more for it
+  ([Host calls](#host-calls-what-an-index-service-may-call-and-what-it-costs)).
 - It has nothing of the clock in it. The same call uses the same gas every
   time (tested).
 - **The definition** (accepted by the coordinator, 2026-12-08): gas is
@@ -905,11 +1068,22 @@ right. Words in quotation marks are the owner's.
   the C++ twin to run. One vector a line, fields separated by a tab: a
   name, the module in hexadecimal, the export to call (one i32
   parameter), its argument, the gas given, `ends` or `fails`, and the gas
-  left when it ends. 89 vectors over three modules (a loop, nested calls,
-  a bulk fill): from no gas to more than enough, and every amount within
-  24 of what the call uses. Example: the loop uses 2,006 and ends from
-  2,002 up; the calls use 43 and end from 40 up. The test `gas_vectors`
-  (engine crate) holds the engine to the file.
+  left when it ends. 295 vectors over 16 modules. Seven that end (a loop,
+  nested calls, a bulk fill, a bulk copy, `memory.grow` that is granted
+  and one that is refused, `call_indirect` in a loop): from no gas to
+  more than enough, and every amount within 24 of what the call uses.
+  Nine that trap, one for each kind of trap (`unreachable`, division by
+  zero, integer overflow, a float that is no integer, memory read out of
+  bounds, a fill out of bounds, `call_indirect` to null, with the wrong
+  signature, and past the table): they fail with any gas. Example: the
+  loop uses 2,006 and ends from 2,002 up; the calls use 43 and end from
+  40 up; `memory.grow` of 3 pages uses 6 and ends only from 7 up. The
+  test `gas_vectors` (engine crate) holds the engine to the file.
+- **The least gas a call ends with is not always the gas it uses.** It can
+  be a few less (the engine does not look between two checks) or one more
+  (where the engine looks, it wants some gas left, not none). The vectors
+  give both numbers. An event of a service that does nothing uses 2 gas
+  and needs 3.
 - **Two kinds of engine in one process.** Index threads 1 to 3 run their
   services in engines made with `EngineOptions::metered()`
   (`WasmCache::metered`, `Runtimes::metered`). Every other execution
@@ -943,14 +1117,13 @@ depends on it. One of the two has to change. The code follows rule 2.
 | | |
 |---|---|
 | Every node runs every event (**decided**, the owner, 2026-12-09: "all nodes run the indexers (event processors)"; it is what was built) | With `gas` as its limit. Marked or not. The producer, a node that follows, a node that replays, and a node that does the work on the chain thread do the same |
-| An event fails | By `abortMessage`, by a trap, by a call to another service, by having no such service, or by running out of its gas. Nothing else |
+| An event fails | In the ways listed in [How an event fails](#how-an-event-fails-the-closed-list), and no other |
 | The producer | Sets the event's bit when it fails |
 | Any other node | Compares. An event that fails here and is not marked: the block is refused ("event N of the block is not in its record of failed events and failed in index service S here"). An event that is marked and does not fail here: the block is refused ("the block's record of failed events marks event N and index service S indexed it here"). A producer cannot fail an event by its own word. Tested both ways |
-| What was removed | The index thread's wall-clock stop of an event (`ns_per_gas`, the watchdog on threads 1 to 3). Skipping a marked event on a node that follows |
-| After a failed event | As before: its writes are undone, its instance is dropped, its row is written to the table of failed events. Now on every node by running it, not by reading the bit |
-| A service that cannot fail | On thread 1, in an engine that counts no gas. A trap is handled as before. A record that marks one of its events is refused |
+| After a failed event | Its writes are undone, what it reported as root is taken back, its instance is dropped, its row is written to the table of failed events. On every node, by running it |
+| A service that cannot fail | On thread 1, in an engine that counts no gas. A record that marks one of its events is refused. If it fails anyway: [The record of failed events](#the-record-of-failed-events) |
 | Calls | `call` from an index service is refused before anything else is looked at. So an index service also cannot reach another service's database through a call |
-| A node's own failure | A closed list (`index_threads::is_node_failure`): the store has no room (`Error::StorageFull`); the engine could not make an instance or reported something that is not a wasm outcome (`Error::Engine`, new: the engine's `Instantiation` and `Engine` errors); this node's clock or queue (`Error::Timeout`, `Error::Deferred`, which nothing raises for an index event). Then the thread stops, nothing is marked, no row is written, and the block is not valid on this node: a producer does not produce it, a node that follows does not take it and can take it later. Everything else is the event's failure. Tested with an engine failure injected under an event, on threads and on the chain thread |
+| A node's own failure | A closed list: [A node's own failure](#a-nodes-own-failure-the-closed-list) |
 | Thread 0 (the history index) | Not metered. It still runs under the node's watchdog. It takes no index requests, and nothing it does is in the record |
 | A node without index threads (a tool) | Cannot run the events, so it cannot check the bits. It checks the record's form and count. Accepted by the coordinator; stated here so nobody takes a tool's replay for a check of the record |
 
@@ -959,11 +1132,106 @@ Tests (`tests/index_threads.rs`): `an_event_out_of_gas_fails_the_same_on_every_n
 producer, on a node that works on the chain thread and on a follower: the
 same number on all three), `a_block_whose_record_is_not_valid_is_refused`
 (a mark too many and a mark too few), `an_index_service_cannot_call_another_service`,
-`only_an_applied_transaction_reaches_an_index_service` (now with a
+`only_an_applied_transaction_reaches_an_index_service` (with a
 transaction the producer's clock stops), `a_failed_event_is_read_for_an_hour`,
 `a_host_call_is_paid_in_gas`, `a_failure_of_the_node_is_not_the_events`.
 In the engine crate: `gas_is_a_count_of_operators`, `gas_vectors`, and the
 ignored `measure_gas`. Ignored here: `measure_host_calls`.
+
+### How an event fails: the closed list
+
+An event **fails** when the call of its action ends in an error that is
+not the node's own. These are all the ways. Each is the same on every
+node, because each follows from the block, the state of the block before
+and the engine. The node's text is in quotation marks; it goes to this
+node's log only. "Vector" names a case in
+`tests/data/index-event-vectors.txt` (run by the test
+`index_event_vectors`), or a module in the engine's `gas-vectors.txt`.
+
+*The service is not there or cannot run* (checked when the event needs an
+instance; the state read is the block before's):
+
+| # | Way | Node's text | Vector |
+|---|---|---|---|
+| 1 | The account has no code row | "unknown service account: S" | `fails-no-such-account` |
+| 2 | Its code hash is zero | "service account has no code" | `fails-account-without-code` |
+| 3 | The row of the code itself is missing | "service code record is missing" | `fails-code-record-missing` |
+| 4 | `vmType` is not 0, or `vmVersion` is not one the node runs | "vmType is not 0", "vmVersion is not supported" | `fails-vm-type-1` |
+| 5 | The code is not a module the chain's limits admit (not wasm, an import that is not a host function, over a limit of `WasmConfigRow`) | the admission's text | `fails-code-that-is-not-wasm` |
+| 6 | The module has no export `called`, or no export `start` | "no callable export named ..." | `fails-no-called-export`, `fails-no-start-export` |
+
+*The code traps* (in the start function, in `start`, or in the action):
+
+| # | Way | Vector |
+|---|---|---|
+| 7 | `unreachable` | `fails-trap-unreachable`, `fails-trap-in-start`, `fails-trap-in-start-function` |
+| 8 | Integer division by zero | `fails-trap-divide-by-zero` |
+| 9 | Integer overflow (`i32.div_s` of the least number by -1) | `fails-trap-integer-overflow` |
+| 10 | A float that cannot be made an integer | engine: `trap-bad-conversion` |
+| 11 | Memory read or written out of bounds, by an operator or a bulk operation | `fails-trap-memory-read-out-of-bounds`, `fails-trap-memory-write-out-of-bounds`, `fails-trap-fill-out-of-bounds` |
+| 12 | `call_indirect` to a null entry, to a function of another signature, or past the table | `fails-trap-indirect-call-null`, `fails-trap-indirect-call-signature`, `fails-trap-table-out-of-bounds` |
+| 13 | The stack is used up | `fails-trap-stack-overflow` |
+| 14 | **Out of gas** (threads 2 and 3 only): the engine finds no gas left at the head of a loop, at the entry of a function or when the memory grows | `fails-out-of-gas`, `start-out-of-gas`, every case named `/short` |
+
+*A host function ends the event:*
+
+| # | Way | Node's text | Vector |
+|---|---|---|---|
+| 15 | `abortMessage` | the service's own text | `fails-abortMessage` |
+| 16 | **Out of gas in a host call** (threads 2 and 3): the event has less gas left than the call's fixed charge or than its bytes. All its gas is gone | "the event is out of gas" | `fails-out-of-gas-in-a-host-call`, cases named `/short` |
+| 17 | A host function an index service may not call ([the table](#host-calls-what-an-index-service-may-call-and-what-it-costs)) | "an index service cannot call NAME" | `fails-refused-NAME`, one for each of the 16 a chain service can import |
+| 18 | `call` of anything but the standard open: another service, itself, another action of `db`, with flags | "an index service cannot call another service" | `fails-call-another-service`, `fails-call-itself`, `fails-call-another-action-of-db`, `fails-open-with-call-flags` |
+| 19 | `call` with bytes that are not a packed action; `db::open` with arguments that do not unpack | "call: invalid data format", "invalid argument encoding for open" | `fails-call-that-is-not-an-action`, `fails-open-with-arguments-that-do-not-unpack` |
+| 20 | The standard open as another sender | "service is not authorized to call as another sender" | `fails-open-as-another-sender` |
+| 21 | The standard open naming a database other than `service` | "S cannot open db N: an index service has its standard database only" | `fails-open-native-by-number`, `-writeOnly-`, `-events1-`, `-events2-`, `-events3-` |
+| 22 | The standard open with a prefix or a mode the rule refuses ([the rule](#the-standard-database-of-an-index-service-built); `standard-open-vectors.txt`) | the rule's text | `fails-open-another-services-rows`, `fails-open-the-table-of-failed-events`, `fails-open-7-bytes-to-write`, `fails-open-no-such-mode` |
+| 23 | A database call with a handle that does not exist, or a write through a handle opened to read | the database's text | `fails-host-no-such-handle`, `fails-write-through-a-handle-to-read` |
+| 24 | A key longer than the chain's `maxKeySize`, or a value longer than its `maxValueSize` | "key is too big", "value is too big" | `fails-host-key-too-long` (no vector for the value) |
+| 25 | A put or a remove under the prefix of the table of failed events | "the table of failed events is written by the node only" | test `a_service_cannot_write_the_table_of_failed_events` (it cannot be reached through the standard open, whose prefix is never account 0) |
+| 26 | A pointer or a length a host function is given that is not inside the service's memory | the engine's text | `fails-host-pointer-out-of-memory`, `fails-host-getResult-out-of-memory` |
+| 27 | More handles than `WasmConfigRow::MAX_HANDLES` open at once | the database's text | no vector |
+| 28 | `indexSetRoot` on thread 2 or 3, or on thread 1 with a length other than 32 | [The root in the header](#the-root-in-the-header) | `fails-indexSetRoot-on-a-thread-that-counts-gas`, `thread-1-fails-indexSetRoot-31-bytes` |
+
+*What is not in the node's list because it is the service's own doing:*
+an action the service does not have, arguments it cannot unpack, a rule of
+its own. The node gives every action to the export `called`; a service
+that refuses one does so with `abortMessage` or a trap (ways 7 and 15).
+The node does not look at the method or the arguments.
+
+*What is not a failure:* `memory.grow` past what a module may have
+returns -1 and the event goes on (`memory-grow-refused`). A read that
+finds nothing returns -1. `kvClose` of a handle, `importHandles` with
+nothing to import.
+
+**What follows a failure**, on every node: the event's database
+transaction is dropped; the root it reported is taken back; its instance
+is dropped; on threads 2 and 3 its bit is set (producer) or checked (any
+other node) and its row is written to the table of failed events; on
+thread 1 an error is logged and nothing is marked or written.
+
+**One thing I could not close.** A storage error that is not "no room"
+(an I/O error, a damaged file) reaches the index thread as an ordinary
+error, and is today taken for the event's failure
+([point 34](#where-the-page-could-not-be-built-as-written-was-silent-or-i-chose)).
+
+### A node's own failure: the closed list
+
+`index_threads::is_node_failure`. These, and no other:
+
+| # | Kind | When |
+|---|---|---|
+| 1 | `Error::StorageFull` | The store refused a write for lack of room |
+| 2 | `Error::Engine` | The engine could not make an instance (the module does not link, the pool has no free slot), or it reported something that is neither a trap, a host function's failure nor a missing export (the engine's `Instantiation` and `Engine` errors) |
+| 3 | `Error::Timeout` | This node's clock. Nothing raises it for an index event: threads 1 to 3 have no watchdog |
+| 4 | `Error::Deferred` | This node's queue. Nothing raises it for an index event |
+| 5 | The thread could not begin the block at all: no context, no storage session, a thread that is gone | "index thread N could not run: ..." |
+
+Then: the thread stops, no event is marked, no row is written, and the
+block is not valid **on this node**. A producer does not produce it. A
+node that follows does not take it, and can take it later when the cause
+is gone. Tested with an engine failure put under an event, on threads and
+on the chain thread (`a_failure_of_the_node_is_not_the_events`). In the
+vector file such an outcome would be the word `node`; no case has it.
 
 ### Trial runs, records and the budget (steps C and D)
 
@@ -1164,10 +1432,20 @@ For any other execution nothing is checked or charged.
 
 | Host function | On an index thread |
 |---|---|
-| `getCurrentAction`, `getResult`, `getKey`, `setRetval`, `writeConsole`, `kvOpenAt`, `kvClose`, `importHandles`, `indexSetRoot` | Allowed. `HOST_CALL` = 500 gas, and `HOST_BYTE` = 1 gas for each byte copied in or out |
-| `call` | Allowed for one thing: the standard open, `db::open(service, own prefix, mode)`. Same cost. Anything else fails the event |
-| `kvPut`, `kvRemove`, `kvGet`, `kvGreaterEqual`, `kvLessThan`, `kvMax` | Allowed, on its own database. `DATABASE_CALL` = 5,000 gas, and 1 gas for each byte of the key given and of the key and value found or written. A range call returns one row; there is no call that returns many |
-| `abortMessage` | Allowed, free: it ends the event |
+| `getCurrentAction` | 500 (`HOST_CALL`) + the length of the packed action |
+| `getResult(dest, len, offset)` | 500 + the smaller of `len` and the length of the result |
+| `getKey(dest, len)` | 500 + the smaller of `len` and the length of the key |
+| `setRetval(data, len)`, `writeConsole(text, len)` | 500 + `len` |
+| `kvOpenAt`, `kvClose`, `importHandles` | 500 |
+| `call` | 500 + the length of the bytes given. Allowed for one thing: the standard open, `db::open(service, own prefix, mode)`. Anything else fails the event, after the charge |
+| `indexSetRoot` | 500 on threads 2 and 3, and then it fails there ([who may call it](#the-root-in-the-header)). Nothing on thread 1 |
+| `kvPut(handle, key, value)` | 5,000 (`DATABASE_CALL`) + the length of the key + the length of the value |
+| `kvRemove(handle, key)` | 5,000 + the length of the key, whether or not there was a row |
+| `kvGet(handle, key)` | 5,000 + the length of the key + the length of the value found (0 when none) |
+| `kvGreaterEqual`, `kvLessThan`, `kvMax` | 5,000 + the length of the key given + the length of the key found and of the value found (0 when none). The key found is counted whole, with the handle's prefix. A range call returns one row; there is no call that returns many |
+| `abortMessage` | Free: it ends the event |
+| Every call | Besides the above, the engine counts the call as one operator (1 gas), and the operators that put its arguments on the stack |
+| Order | The fixed charge is taken before the call is looked at, the bytes inside it. A call the event cannot pay takes all the gas left and fails the event |
 | `kvOpen`, `exportHandles` | Refused: no database by number, no other service |
 | `clockTimeGet`, `getRandom`, `setMaxCpuTime` | Refused: nothing of this node's clock or chance |
 | `kvGetStorageUsage`, `checkoutSubjective`, `commitSubjective`, `abortSubjective`, `readFile`, `fileAppend`, `fileCommit`, `fileRemove`, `fileSize`, `fileRead` | Refused: this node's own stores |
@@ -1175,11 +1453,18 @@ For any other execution nothing is checked or charged.
 | `emitEvent`, `indexEvent`, `eventsRegion`, `eventsWait` | Refused: an index service makes no events and is not the history index |
 
 - **Cost of the check for everything else.** Every host call of every
-  execution now passes one test of a flag before it runs. Measured on the
+  execution passes one test of a flag before it runs. Measured on the
   transaction path with no index threads, release, load average 8.9 to
   9.4 (not clean): 148,000 to 173,000 transactions a second with the
   check, 152,000 to 173,000 without it, over three loads and two to
   three runs each. No difference outside the spread between runs.
+- **Vectors.** `tests/data/index-event-vectors.txt` has a case for each
+  allowed function, with the gas the event used, the least gas it ends
+  with and one less. The test also holds differences between cases to
+  the rule: a second `kvPut` of a 2-byte key and a 5-byte value costs
+  5,000 + 7 + 6 operators = 5,013; a `kvGet` that finds 5 bytes costs
+  5,000 + 2 + 5 + 4 = 5,011; `kvClose` 500 + 2; a value 995 bytes longer
+  costs 995 more in `getCurrentAction` and in `kvPut`.
 - A refused call fails the event ("an index service cannot call NAME").
 - A call the event cannot pay for fails it ("the event is out of gas"),
   with all its gas gone.
@@ -1327,8 +1612,7 @@ value size of 1024, all nodes run the indexers (event processors)".
    MAX_CANNOT_FAIL_EVENT_VALUE (1024)". Threads 2 and 3 keep the limit of
    a UI event. Tested at 1,024 and 1,025.
 5. **The row: `psibase::IndexConfigRow`, a native row of its own**
-   (changed 2026-12-09; before, the three were members at the end of
-   `ConfigRow`).
+   (vectors: `index-config-key`, `index-config`).
 
    | | |
    |---|---|
@@ -1347,7 +1631,7 @@ value size of 1024, all nodes run the indexers (event processors)".
      member and write it back through the C++ struct, which does not know
      members added at the end. Any such setter silently dropped the root
      service and both limits. And the C++ tester refused a row that had
-     them. `ConfigRow` is now exactly as on head.
+     them. `ConfigRow` is exactly as on head.
    - **The form is fixed on purpose.** A setting added later gets a row
      or a table of its own, not a member at the end, so the same thing
      cannot happen again. This is my choice.
@@ -1398,8 +1682,8 @@ Needed by merkle: a service is not told which event is its last of a block.
    `endBlock` runs in the same instance, with the same memory.
 7. **If it fails** (a trap, an abort): its writes are undone, its instance
    is dropped, an error is logged, and the root is the last one the
-   service reported in this block before the call, or zero if it reported
-   none. The same on every node, since a trap does not depend on the node.
+   service reported in an event of this block that did not fail, or zero
+   if there is none. The same on every node, since a trap does not depend on the node.
    The block is valid.
 8. **A failure of the node** (no storage, the engine): as for an event.
    The block is not valid on this node.
@@ -1434,7 +1718,7 @@ that names the service is not), and
 
 **Live** (2026-12-09): the live script names a root service and checks
 the header of the head block on both nodes
-("A live node with index requests, again" under Measurements).
+("A live node with index requests" under [Live nodes](#live-nodes)).
 It names it with `idxconf`, a **test-only** privileged service that writes
 the row `IndexConfigRow`. No package has an action that names a root
 service; one is needed before a real chain can.
@@ -1517,7 +1801,7 @@ end is above 8: not a clean number).
 
 Release build, `measure_the_join`, 500 transactions a block. Load average
 4.9 / 8.0 / 18.6 at the start and 5.4 / 8.0 / 18.6 at the end. One run.
-Gas an event is now mostly what the host takes.
+Gas an event is mostly what the host takes.
 
 | Load | Transactions a second, chain thread | Join, us a block | Gas an event | Behind by at most |
 |---|---|---|---|---|
@@ -1534,9 +1818,7 @@ Gas an event is now mostly what the host takes.
 | Index threads, 1 request that traps, value of 5 bytes | 56,000 | 5,427 | 5,514 | |
 | Index threads, 1 request that traps, value of 2,591 bytes | 54,200 | 5,587 | 5,514 | |
 
-- Against the table below (before host charges, the per-event sample and
-  the budget's bookkeeping): the same within the spread between runs. No
-  deadline is set in this measurement, so nothing is put off.
+- No deadline is set in this measurement, so nothing is put off.
 - The store-and-count test service uses about 17,000 gas an event: three
   database calls and two other host calls.
 
@@ -1544,8 +1826,8 @@ Gas an event is now mostly what the host takes.
 
 Release build, `measure_the_join`, 500 transactions a block. Load average
 7.5 / 8.9 / 9.6 at the start and 8.6 / 9.0 / 9.6 at the end: not a quiet
-machine. One run. The tables further down were taken before gas was
-counted; their rows "stopped at 1 ms" measure a stop that no longer exists.
+machine. One run. (Tables taken before gas was counted are in
+[Earlier designs](#earlier-designs).)
 
 | Load | Transactions a second, chain thread | Join, us a block | Index work, us an event | Gas an event |
 |---|---|---|---|---|
@@ -1568,7 +1850,309 @@ counted; their rows "stopped at 1 ms" measure a stop that no longer exists.
 - The index thread was behind by at most 14 to 18 transactions where
   nothing failed.
 
-### On a nearly quiet machine (2026-12-08, about 16:00)
+### The engine alone (2026-12-08)
+
+Load average 12.1 to 12.6.
+
+`measure_a_trap` and `measure_a_new_instance` (engine crate, ignored by default):
+
+| | |
+|---|---|
+| A call that returns | 0.09 us |
+| `unreachable`, a division by zero, as a Mach exception (the node's setting on macOS) | 11.8 us, 13.8 us |
+| The same as a Unix signal (`macos_use_mach_ports(false)`) | 3.5 us, 3.6 us |
+| A new instance from the pool, after a module that touched a few bytes | 1.6 us |
+| A new instance from the pool, after a module that touched 1 MiB | 44.7 us (copying 1 MiB: 14.6 us) |
+
+- A failure through `abortMessage` is a host function that returns an
+  error, no trap: about 2 to 3 us up to the failure. That is how services
+  fail in practice (a Rust service's panic ends in `abortMessage`).
+- On macOS the engine takes a trap as a Mach exception: a round trip
+  between two threads. The coordinator is putting
+  `macos_use_mach_ports(false)` on head; it is not on this branch. No
+  Linux number was taken.
+
+### Live nodes
+
+**A live node.** `../psinode/live/index_threads_live.py`. The transfer load
+could **not** be run: the services of the only C++ build I was allowed to
+use (6 December) have a token service without the `transfer` action that
+`psibase-load` and `tps_bench.py` of this branch call ("tokens does not
+have an action called transfer"). So there is **no number for transfers a
+second with and without index threads**. What was run is `--boot-only`: a
+fresh producer boots the 71 packages of the dev chain in each of `off`,
+`inline`, `threads`; in all three the history index holds the same rows
+(`history.nft.ownerChange`: 24), the node logs no index failure, and the
+boot takes the same 21 to 23 s. This is the only live run of `x-index` on
+thread 0.
+
+**A live node with index requests** (2026-12-09, standard database
+and root; load average 8.3 / 9.3 / 8.3 at the start, 7.2 / 8.7 / 8.2 at
+the end: **not clean**, so the times below are upper figures).
+`../psinode/live/index_requests_live.py`; release build; the services of
+the 6 December C++ build. Every check of the script held.
+
+- **No index service is privileged.** `idxa`, `idxb`, `idxfail`,
+  `idxslow` and `idxlib` have no flag. `idxtree` has the cannot-fail flag
+  only. Each makes the standard call for its database.
+- `idxlib` is `rust/test_indexer`, built with the Rust service library.
+  40 events, none failed, 41 rows under its account in database 19.
+- **The root.** `idxtree` is named root service by `idxconf`, a
+  **test-only** privileged service that writes the row `IndexConfigRow`.
+  From the next block the node called `endBlock` in every block (24 calls
+  to the head; 2.7 ms for the first 23, 116 us a call at this load).
+  `idxtree` reports its count of events and of blocks ended as its root.
+  The header of the head block (block 68) has exactly that root, 40 and
+  24, on the producer and on the node that follows. Both have the same
+  head id.
+- 40 transactions that each ask `idxa`, `idxb`, `idxfail`, `idxtree`,
+  `idxlib`: all applied, in one block. `idxfail` failed 40 times; nothing
+  else failed. 40 rows in the table of failed events, under account 0 in
+  database 19, each with the time of block 48.
+- 8 requests to thread 1 in one transaction: refused ("transaction exceeds
+  maxCannotFailEventsPerTransaction (7)").
+- 6 slow transactions: all applied, 1 in block 61, 3 in block 62, 2 in
+  block 63; put off 6 times.
+- **Gas against the trial run is not exactly 1 for every service:**
+  `idxa` and `idxb` 0.94, `idxlib` 1.007, `idxfail` and `idxslow` 1.000.
+  A trial runs each event alone, on the database as the parent block left
+  it. In the block the service's instance is kept and earlier events of
+  the same block have written. So a service that opens its database once
+  for the block uses less than its trials, and one whose rows grew in the
+  block reads more bytes than its trials saw. Both are small here. It is
+  the producer's estimate only, not consensus.
+- The three `events` databases hold the same rows on both nodes (2, 42
+  and 122).
+
+**Memory of the tests** (2026-12-08). The full run of
+`tests/index_threads.rs` once ended with "Cannot allocate memory". It was
+the tests, not a leak in the node.
+
+- Every open store keeps about 145 MB resident whatever size it is asked
+  for (a test with two nodes: 290 MB; all tests at once: 3.9 GB; one at a
+  time: 0.7 GB).
+- The process's own memory stays under 30 MB through a run.
+- The test file lets 4 tests hold stores at a time (`Turn`). The peak
+  is 1.2 GB.
+
+## Where the page could not be built as written, was silent, or I chose
+
+1. **PB-S-O11, a service's put to `writeOnly` on the chain thread: not
+   changed.** It is still made by the chain thread and put on top of the
+   tree thread 0 built, at the join (storage.md's own "Commit flow" still
+   says this). So `events0` has two writers and the one-writer rule holds
+   for `events1` to `events3` only. Why: turning the put into an event
+   applied by thread 0 changes `x-index`, IPFS uploads and every service
+   that writes history tables, which are services, not the node; and
+   because no transaction can read `events0`, the second writer cannot
+   reach consensus. To finish it: `writeOnly` puts on the chain thread
+   become index requests to thread 0, and `events0` becomes readable one
+   block late like the others.
+2. **Thread 0 takes no index requests.** `x-index::run` is one call that
+   lasts the whole block and waits inside `eventsWait`, so thread 0 cannot
+   also run per-event calls in order with it. Index requests go to threads
+   1 to 3. To finish it: the history index becomes an index service that
+   receives history events as index requests.
+3. **Thread 0 reads `main`.** The pages say an index thread never reads
+   `main`. `x-index` reads the parent block's `main` (event schemas), as it
+   does on both nodes today. Index services on threads 1 to 3 cannot open
+   `main` at all, as the pages say. The node itself reads `main` of the
+   parent block to load an index service's code.
+4. **Gas is the engine's count of operators** (wasmtime's fuel), counted
+   on every node. This contradicts gas.md
+   (PB-G1, PB-G4 to PB-G6: gas is never counted on replay). See
+   [Limits](#limits-gas-budget-postponement-owner-2026-12-08). The engine
+   looks at the gas left only at loop heads, at function entries and
+   when the memory grows, so a call can end a few operators over its
+   limit, or need one gas more than it uses; to the engine a host call is
+   one gas, and the node charges the rest
+   ([Host calls](#host-calls-what-an-index-service-may-call-and-what-it-costs)).
+5. **Any failure marks the event,** not only running out of gas
+   ([the closed list](#how-an-event-fails-the-closed-list)).
+   The page speaks only of gas. A set bit then always means "not
+   indexed", for every cause.
+6. **Every node runs every event with its stated gas, and refuses the
+   block when the event's outcome and its bit differ, either way.**
+   PB-E-O12 proposes that a difference is "logged loudly and nothing
+   more". The owner confirmed the refusal on 2026-12-08, and that a
+   producer cannot fail an event by its own word. The page's PB-E-O12 is
+   what is to change.
+7. **The record is in the first transaction's subjective data**
+   (exactly: the last entry of `block.transactions[0].subjectiveData`,
+   after the entries that transaction itself recorded; one byte for the
+   meaning of a bit, two bytes of count, little-endian, then the bits as
+   64-bit words packed as Cap'n Proto packs zeros, in the one canonical
+   form; absent when no event failed)
+   (PB-E-O7 is open; it recommends a field of the block folded into the
+   transaction chain). Chosen because it adds no field, the header already
+   commits to it, and a block without index requests keeps its bytes. The
+   first transaction is the block's own `startBlock` on a live chain.
+8. **Only index requests have event numbers** (PB-E7 says every event).
+   `emitEvent(kind, event)` events are not numbered and not in the record.
+9. **An instance is put back at the start of a block and after a failed
+   event,** not kept for the life of the node. The owner asked for a long
+   lived instance; the coordinator chose the block start as the shared
+   boundary; the failed event is mine, and without it a producer and a
+   follower would differ ([Instances](#instances)). One consequence for
+   a merkle service: it can hold the edge of its tree in memory within a
+   block and store it once, in `endBlock`
+   ([The end-of-block call](#the-end-of-block-call-built)).
+10. **A cannot-fail service that fails anyway** (a trap): its writes are
+    undone, its instance is dropped, the bit stays clear, there is no row
+    in the table of failed events, an error is logged, and every node does
+    the same, since a trap does not depend on the node. The page does not
+    say.
+11. **The name `indexEvent`.** The page's `emitEvent(gas, thread, service,
+    key, value)` has the name of the existing `emitEvent(kind, event)`.
+    The new call has a name of its own, and a `flags` argument for the
+    tombstone.
+12. **The handler's name and arguments** (`index`, sender 0, with the block
+    number added) are mine. The page lists the inputs and not the call.
+13. **Key length 64**, as the owner settled for a merkle event's key
+    (PB-E-O28). One constant, `MAX_INDEX_KEY`. Tested at 64 and 65.
+14. **The 65,536th event** (PB-E-O8, open): as recommended, the producer
+    leaves the transaction for a later block; on a node that follows such a
+    block is invalid.
+15. **The root:** "the last value the root service set in the block; zero
+    when it set none", "what a failed event or a failed `endBlock`
+    reported is taken back" and "what another service on thread 1 reports
+    is not kept, and the call does not fail" are mine. The count of leaves is not in it
+    (PB-E-O30 is a matter for the service).
+16. **Each index thread compiles its own copy of a service** (it has a
+    module cache of its own, sharing the node's directory of compiled
+    code). The pages do not speak of it.
+17. **Not built:** charging the user and the block bill (PB-E2, PB-I4 to
+    PB-I8, PB-I11, PB-I12; the node's side of it is `indexGasStated`),
+    the capacity of a thread and "block full" (PB-I6), expiry of the rows
+    an index service itself stores (PB-I13, PB-E16; the node's table of
+    failed events does expire), the merkle service itself (PB-E8, PB-E18,
+    PB-E20), the UI event thread, state deltas of the `events` databases.
+18. **Who may read an `events` database from outside** is, in the node,
+    a privileged service only. The owner wants the read rule of `service`
+    for ordinary services; that is a change to `Db::open` in `packages/`,
+    asked of psibase-ea, not built. Nothing was added that lets one
+    account read another's rows beyond what `service` already allows
+    (accounts that share 7 bytes).
+19. **An index service cannot call another service** (owner, 2026-12-08),
+    but for the one standard open the node answers itself (point 26).
+    The pages allowed it. `packages/user/Merkle` calls
+    `events.merkleLeaf` today; that path has to go (see the event root
+    proposal).
+20. **The failed-events row has `blockTime`**, which the owner's and the
+    coordinator's lists of its members do not name. It is what the hour is
+    counted from.
+
+21. (Withdrawn: see point 26 and [Earlier designs](#earlier-designs).)
+22. **A transaction that never fits** has no rule of its own (coordinator,
+    2026-12-08). Its expiration removes it. Until then the producer runs
+    it once in every block.
+23. **`indexGasStated`** is the name and form I chose for step E's
+    hand-over. The pages do not name it.
+24. **The member `indexThreads` of `/native/admin/perf`** is not in the
+    C++ node's answer. Its members are mine.
+25. **Each thread that tries transactions has its own contexts for trial
+    runs**, and so its own compiled copy of each index service. With many
+    such threads and many index services that is memory and compile time
+    the pages do not count.
+
+26. **The standard database of an index service: BUILT** (owner,
+    2026-12-09; see
+    [the section](#the-standard-database-of-an-index-service-built)).
+    What is mine or the coordinator's in it, not the owner's words:
+    - The node answers `db::open` itself on an index thread (way (a),
+      chosen by the coordinator). So `Db.cpp`'s prefix rule is written
+      twice. A list of cases holds the two together.
+    - `kvOpen` is refused for everyone on an index thread (coordinator).
+    - The table of failed events is under account 0 (coordinator). No
+      ordinary service reads it.
+    - `db = 16 + thread` is final (coordinator).
+    - Outside reads by an ordinary service wait for `Db::open` in
+      `packages/`. The test reads through a stand-in.
+27. **The handle of the standard database is kept for the block.** The
+    pages do not say how long a handle lives on an index thread. A service
+    may open once and keep it until the block ends or an event of it
+    fails.
+28. **A sha256 host call is not built**
+    ([what it would take](#a-sha256-host-call-for-index-threads-not-built)).
+    A merkle service hashes in wasm today.
+29. **`events` databases are in snapshots and in the signed state
+    checksum** (owner, 2026-12-09;
+    [Snapshots](#snapshots-and-the-signed-state-checksum-built)). Mine in
+    it: the member's form, "absent when all three are empty", and that a
+    database without a row sends no part. They are in no state delta:
+    that is the other branch.
+30. **No package can name a root service.** The live run uses a test-only
+    privileged service to write `eventRootService`.
+32. **`rust/psibase/tests/psio_twins.rs` fails on this branch, at `DbId`
+    and at `StateChecksum`.** Rust declares `events1` to `events3` (17,
+    18, 19) in `DbId` and the member `eventsRoots` in `StateChecksum`; the
+    C++ declarations have neither, so the schemas differ. The test has no
+    list of expected differences, and I did not weaken it. It stops at the
+    first difference (`StateChecksum`; `DbId` is the next). It passes when
+    the C++ twin has both and `rust-twins.json` is written again.
+    `IndexConfigRow` and `EventsRoots` are not in the C++ fixture, so the
+    test does not see them until C++ declares them.
+31. **The tester (`psitest-rs`) indexes** (built 2026-12-09; see
+    [The tester](#the-tester-psitest-rs-built)). It works at the join, on
+    one thread, as a node with `PSINODE_INDEX_THREADS=inline`. A test
+    cannot see index work happen during a block, only after
+    `finishBlock`.
+
+33. **The removal of erased rows of the table of failed events** is a
+    rule of the block (coordinator and the C++ agent, 2026-12-09). Mine
+    in it: the removals come after the thread's last event and after
+    `endBlock`; the test for "erased" is the read's (strictly more than
+    an hour); two more removals for each row the block added (the
+    coordinator proposed 64 alone; why I kept it is rule 7 of
+    [the removal rule](#the-table-of-failed-events)); and that the chain
+    thread looks at the table's first row to give an idle thread the
+    block.
+34. **A storage error that is not "no room" is taken for the event's
+    failure.** `is_node_failure` knows `StorageFull` only. An I/O error
+    or a damaged file under a database call comes back as an ordinary
+    error, so the event is marked failed on that node. The effect is
+    bounded: a producer with a broken store makes a block the others
+    refuse; a follower with one refuses a good block and stops there,
+    which is what a node's own failure does too. It should be in the
+    node's list. Not changed in this round.
+35. **The least gas an event ends with is not the gas it uses,** by a
+    few operators either way. That is the engine's. A second
+    implementation must run the same engine revision, or match the
+    vectors exactly.
+36. **Who pays for `start`** (the event that needs the instance) and
+    **that data segments cost no gas** are what the code did; the pages
+    do not say. Stated and pinned in [Instances](#instances).
+37. **`indexSetRoot` is charged and then refused on threads 2 and 3.**
+    The order (charge first) only matters to an event with less than 500
+    gas left, which fails either way.
+
+### Settled for now: two events that count gas differently (PB-E13)
+
+Gas is counted, and there is one way of counting it (the engine's
+fuel). No event can choose another. If a second way is ever added (a count
+made by rewriting the module), the choice must be per service and by a
+consensus flag, never per event.
+
+## Earlier designs
+
+For the record only. Nothing in this section is how the node works now.
+
+| What was built | When | What replaced it |
+|---|---|---|
+| Gas was time: an index thread stopped an event by the wall clock (`ns_per_gas`, a watchdog on threads 1 to 3), and a node that followed skipped a marked event without running it | Until 2026-12-08 | Counted gas; every node runs every event ([Limits](#limits-gas-budget-postponement-owner-2026-12-08)) |
+| The chain thread waited inside the block until a thread had finished the transaction before (commit 4b8d0168b, `lag_wait_ns`). A misreading of the owner's "at most 1 trx behind" | A few hours on 2026-12-08 | The chain thread waits at the join only |
+| One instance of a service for each event (commit 628a17ac3) | Until 2026-12-08 | One instance a block ([Instances](#instances)) |
+| The record in a block was always there: a count and the bits | Until 2026-12-08 | No record when nothing failed; one byte for the meaning ([The record's form](#the-records-form)) |
+| An index service could call other services | Until 2026-12-08 | It cannot (rule 4) |
+| An index service opened its database with `kvOpen`, so on a live chain it had to be privileged (seen in the first live run; it was point 21 of the list) | Until 2026-12-09 | The standard database |
+| The table of failed events began with three zero bytes | Until 2026-12-09 | Under account 0: 11 zero bytes |
+| A root for each thread and a combined root in the header | Until 2026-12-09 | One root service |
+| The limits of thread 1 and the root service were members at the end of `ConfigRow` | Until 2026-12-09 | `IndexConfigRow` |
+| Each node dropped erased rows of the table of failed events from its own store when it liked (64 a block and two for each failed event), and the state checksum and snapshots left erased rows out and refused a snapshot that held one (commit 828b6e663) | One commit on 2026-12-09 | Removal is a rule of the block ([the removal rule](#the-table-of-failed-events)) |
+
+### Measurements of earlier designs
+
+#### On a nearly quiet machine (2026-12-08, about 16:00), before gas was counted
 
 Load average 11 to 13 over one minute and 8.5 to 9 over five, read with
 `uptime` before each run (part of it is the test's own threads). Not
@@ -1611,16 +2195,6 @@ idle, but these are the numbers to use. Two runs of
 | The row of the table of failed events | 1.4 / 1.4 us | 0.9 / 1.3 us | 0.7 / 0.8 us | 0.6 / 0.8 us | 1.8 / 2.6 us |
 | A new execution context | 0.3 / 0.6 us | 0.2 / 0.5 us | 0.2 / 0.7 us | 0.2 / 0.7 us | 0.7 / 0.8 us |
 
-*The engine alone* (`measure_a_trap`, load 12.6 and 12.1; `measure_a_new_instance`, load 12.1):
-
-| | |
-|---|---|
-| A call that returns | 0.09 us |
-| `unreachable`, a division by zero, as a Mach exception (the node's setting on macOS) | 11.8 us, 13.8 us |
-| The same as a Unix signal (`macos_use_mach_ports(false)`) | 3.5 us, 3.6 us |
-| A new instance from the pool, after a module that touched a few bytes | 1.6 us |
-| A new instance from the pool, after a module that touched 1 MiB | 44.7 us (copying 1 MiB: 14.6 us) |
-
 What they say:
 
 - With one request a transaction, index threads cost the chain thread 13
@@ -1643,7 +2217,8 @@ What they say:
   trap load) the thread is behind by the whole block and the join is the
   rest of the block's index work, 16 to 18 ms here.
 
-### Earlier, on a loaded machine
+
+#### On a loaded machine
 
 Everything from here to "A live node" was measured with a load average
 of 60 to 770 and is kept for the record. Use the numbers above.
@@ -1754,54 +2329,23 @@ every transaction. That is why it is gone.
   lives for the block, and that event fails. It opens once and keeps the
   handle in a global; the test services do.
 
-**A live node.** `../psinode/live/index_threads_live.py`. The transfer load
-could **not** be run: the services of the only C++ build I was allowed to
-use (6 December) have a token service without the `transfer` action that
-`psibase-load` and `tps_bench.py` of this branch call ("tokens does not
-have an action called transfer"). So there is **no number for transfers a
-second with and without index threads**. What was run is `--boot-only`: a
-fresh producer boots the 71 packages of the dev chain in each of `off`,
-`inline`, `threads`; in all three the history index holds the same rows
-(`history.nft.ownerChange`: 24), the node logs no index failure, and the
-boot takes the same 21 to 23 s. Run again at 4b8d0168b (with the bound that is now removed):
-the same. This is the only live run of `x-index` on thread 0.
 
-**A live node with index requests, again** (2026-12-09, standard database
-and root; load average 8.3 / 9.3 / 8.3 at the start, 7.2 / 8.7 / 8.2 at
-the end: **not clean**, so the times below are upper figures).
-`../psinode/live/index_requests_live.py`; release build; the services of
-the 6 December C++ build. Every check of the script held.
+**What the reset cost on a loaded machine** (`cargo test -r -p psizam --features
+engine --test engine measure_a_new_instance -- --ignored --nocapture`;
+two runs with the machine's load average at 265 and 772, so **not clean
+numbers**):
 
-- **No index service is privileged.** `idxa`, `idxb`, `idxfail`,
-  `idxslow` and `idxlib` have no flag. `idxtree` has the cannot-fail flag
-  only. Each makes the standard call for its database.
-- `idxlib` is `rust/test_indexer`, built with the Rust service library.
-  40 events, none failed, 41 rows under its account in database 19.
-- **The root.** `idxtree` is named root service by `idxconf`, a
-  **test-only** privileged service that writes the row `IndexConfigRow`.
-  From the next block the node called `endBlock` in every block (24 calls
-  to the head; 2.7 ms for the first 23, 116 us a call at this load).
-  `idxtree` reports its count of events and of blocks ended as its root.
-  The header of the head block (block 68) has exactly that root, 40 and
-  24, on the producer and on the node that follows. Both have the same
-  head id.
-- 40 transactions that each ask `idxa`, `idxb`, `idxfail`, `idxtree`,
-  `idxlib`: all applied, in one block. `idxfail` failed 40 times; nothing
-  else failed. 40 rows in the table of failed events, under account 0 in
-  database 19, each with the time of block 48.
-- 8 requests to thread 1 in one transaction: refused, as before.
-- 6 slow transactions: all applied, 1 in block 61, 3 in block 62, 2 in
-  block 63; put off 6 times.
-- **Gas against the trial run is no longer exactly 1 for every service:**
-  `idxa` and `idxb` 0.94, `idxlib` 1.007, `idxfail` and `idxslow` 1.000.
-  A trial runs each event alone, on the database as the parent block left
-  it. In the block the service's instance is kept and earlier events of
-  the same block have written. So a service that opens its database once
-  for the block uses less than its trials, and one whose rows grew in the
-  block reads more bytes than its trials saw. Both are small here. It is
-  the producer's estimate only, not consensus.
-- The three `events` databases hold the same rows on both nodes (2, 42
-  and 122).
+| | A new instance from the pool, after the old one was used | Copying as much memory as was touched |
+|---|---|---|
+| A module that touched a few bytes | 2.8 to 3.9 us | nothing |
+| A module that touched 1 MiB | 126 to 143 us (it writes the 1 MiB again into pages the pool gave back) | 18 to 27 us |
+
+So for a small indexer the pool's reset is about 3 us, and the 65 us of a
+failed event is mostly not the new instance (the failure itself, its
+report, a new execution context). For an indexer with a megabyte of live
+memory a reset that puts a saved copy back would be about five times
+cheaper than the pool's.
+
 
 **The first live node with index requests** (2026-12-09, before the
 standard database; load average 5.7 / 5.1 /
@@ -1855,184 +2399,3 @@ the 6 December C++ build.
   the load get their resources by such a transfer. A cmake build of this
   branch's `packages/` (a build tree of my own) is all it needs. I did
   not make one in this round.
-
-**Memory of the tests** (2026-12-08). The full run of
-`tests/index_threads.rs` once ended with "Cannot allocate memory". It was
-the tests, not a leak in the node.
-
-- Every open store keeps about 145 MB resident whatever size it is asked
-  for (a test with two nodes: 290 MB; all tests at once: 3.9 GB; one at a
-  time: 0.7 GB).
-- The process's own memory stays under 30 MB through a run.
-- The test file now lets 4 tests hold stores at a time (`Turn`). The peak
-  is 1.2 GB.
-
-## Where the page could not be built as written, was silent, or I chose
-
-1. **PB-S-O11, a service's put to `writeOnly` on the chain thread: not
-   changed.** It is still made by the chain thread and put on top of the
-   tree thread 0 built, at the join (storage.md's own "Commit flow" still
-   says this). So `events0` has two writers and the one-writer rule holds
-   for `events1` to `events3` only. Why: turning the put into an event
-   applied by thread 0 changes `x-index`, IPFS uploads and every service
-   that writes history tables, which are services, not the node; and
-   because no transaction can read `events0`, the second writer cannot
-   reach consensus. To finish it: `writeOnly` puts on the chain thread
-   become index requests to thread 0, and `events0` becomes readable one
-   block late like the others.
-2. **Thread 0 takes no index requests.** `x-index::run` is one call that
-   lasts the whole block and waits inside `eventsWait`, so thread 0 cannot
-   also run per-event calls in order with it. Index requests go to threads
-   1 to 3. To finish it: the history index becomes an index service that
-   receives history events as index requests.
-3. **Thread 0 reads `main`.** The pages say an index thread never reads
-   `main`. `x-index` reads the parent block's `main` (event schemas), as it
-   does on both nodes today. Index services on threads 1 to 3 cannot open
-   `main` at all, as the pages say. The node itself reads `main` of the
-   parent block to load an index service's code.
-4. **Gas is the engine's count of operators** (wasmtime's fuel), counted
-   on every node. It was time until 2026-12-08. This contradicts gas.md
-   (PB-G1, PB-G4 to PB-G6: gas is never counted on replay). See
-   [Limits](#limits-gas-budget-postponement-owner-2026-12-08). The engine
-   looks at the gas left only at loop heads and function entries, so a
-   call can end a few operators over its limit; a host call costs one gas
-   whatever it does.
-5. **Any failure marks the event,** not only running out of gas: a trap,
-   an abort, a call to another service, a service that does not exist.
-   The page speaks only of gas. A set bit then always means "not
-   indexed", for every cause.
-6. **Every node runs every event with its stated gas, and refuses the
-   block when the event's outcome and its bit differ, either way.**
-   PB-E-O12 proposes that a difference is "logged loudly and nothing
-   more". The owner confirmed the refusal on 2026-12-08, and that a
-   producer cannot fail an event by its own word. The page's PB-E-O12 is
-   what is to change.
-7. **The record is in the first transaction's subjective data**
-   (exactly: the last entry of `block.transactions[0].subjectiveData`,
-   after the entries that transaction itself recorded; one byte for the
-   meaning of a bit, two bytes of count, little-endian, then the bits as
-   64-bit words packed as Cap'n Proto packs zeros, in the one canonical
-   form; absent when no event failed)
-   (PB-E-O7 is open; it recommends a field of the block folded into the
-   transaction chain). Chosen because it adds no field, the header already
-   commits to it, and a block without index requests keeps its bytes. The
-   first transaction is the block's own `startBlock` on a live chain.
-8. **Only index requests have event numbers** (PB-E7 says every event).
-   `emitEvent(kind, event)` events are not numbered and not in the record.
-9. **An instance is put back at the start of a block and after a failed
-   event,** not kept for the life of the node. The owner asked for a long
-   lived instance; the coordinator chose the block start as the shared
-   boundary; the failed event is mine, and without it a producer and a
-   follower would differ ([Instances](#instances)). One consequence for
-   a merkle service: it can hold the edge of its tree in memory within a
-   block, but a service is not told which event is its last of a block,
-   so it must store the edge with every event (or the node must tell it
-   when the block ends: not built).
-10. **A cannot-fail service that fails anyway** (a trap): its writes are
-    undone, its instance is dropped, the bit stays clear, there is no row
-    in the table of failed events, an error is logged, and every node does
-    the same, since a trap does not depend on the node. The page does not
-    say.
-11. **The name `indexEvent`.** The page's `emitEvent(gas, thread, service,
-    key, value)` has the name of the existing `emitEvent(kind, event)`.
-    The new call has a name of its own, and a `flags` argument for the
-    tombstone.
-12. **The handler's name and arguments** (`index`, sender 0, with the block
-    number added) are mine. The page lists the inputs and not the call.
-13. **Key length 64**, as the owner settled for a merkle event's key
-    (PB-E-O28). One constant, `MAX_INDEX_KEY`. Tested at 64 and 65.
-14. **The 65,536th event** (PB-E-O8, open): as recommended, the producer
-    leaves the transaction for a later block; on a node that follows such a
-    block is invalid.
-15. **The root:** "the last value the root service set in the block; zero
-    when it set none" and "what another service reports is not kept, and
-    the call does not fail" are mine. The count of leaves is not in it
-    (PB-E-O30 is a matter for the service).
-16. **Each index thread compiles its own copy of a service** (it has a
-    module cache of its own, sharing the node's directory of compiled
-    code). The pages do not speak of it.
-17. **Not built:** charging and the block bill (PB-E2, PB-I4 to PB-I8,
-    PB-I11, PB-I12), the capacity of a thread and "block full" (PB-I6),
-    expiry of indexed rows (PB-I13, PB-E16), the merkle service itself (PB-E8, PB-E18, PB-E20), the UI
-    event thread, state deltas of the `events` databases.
-18. **Who may read an `events` database from outside** is, in the node,
-    a privileged service only. The owner wants the read rule of `service`
-    for ordinary services; that is a change to `Db::open` in `packages/`,
-    asked of psibase-ea, not built. Nothing was added that lets one
-    account read another's rows beyond what `service` already allows
-    (accounts that share 7 bytes).
-19. **An index service cannot call another service** (owner, 2026-12-08),
-    but for the one standard open the node answers itself (point 26).
-    The pages allowed it. `packages/user/Merkle` calls
-    `events.merkleLeaf` today; that path has to go (see the event root
-    proposal).
-20. **The failed-events row has `blockTime`**, which the owner's and the
-    coordinator's lists of its members do not name. It is what the hour is
-    counted from.
-
-21. **Superseded by point 26.** (It said that an index service on a live
-    chain must be privileged, because only a privileged service may call
-    `kvOpen`. Seen in the first live run.)
-22. **A transaction that never fits** has no rule of its own (coordinator,
-    2026-12-08). Its expiration removes it. Until then the producer runs
-    it once in every block.
-23. **`indexGasStated`** is the name and form I chose for step E's
-    hand-over. The pages do not name it.
-24. **The member `indexThreads` of `/native/admin/perf`** is not in the
-    C++ node's answer. Its members are mine.
-25. **Each thread that tries transactions has its own contexts for trial
-    runs**, and so its own compiled copy of each index service. With many
-    such threads and many index services that is memory and compile time
-    the pages do not count.
-
-26. **The standard database of an index service: BUILT** (owner,
-    2026-12-09; see
-    [the section](#the-standard-database-of-an-index-service-built)).
-    What is mine or the coordinator's in it, not the owner's words:
-    - The node answers `db::open` itself on an index thread (way (a),
-      chosen by the coordinator). So `Db.cpp`'s prefix rule is written
-      twice. A list of cases holds the two together.
-    - `kvOpen` is refused for everyone on an index thread (coordinator).
-    - The table of failed events moved under account 0 (coordinator). No
-      ordinary service reads it any more.
-    - `db = 16 + thread` is final (coordinator).
-    - Outside reads by an ordinary service wait for `Db::open` in
-      `packages/`. The test reads through a stand-in.
-27. **The handle of the standard database is kept for the block.** The
-    pages do not say how long a handle lives on an index thread. A service
-    may open once and keep it until the block ends or an event of it
-    fails.
-28. **A sha256 host call is not built**
-    ([what it would take](#a-sha256-host-call-for-index-threads-not-built)).
-    A merkle service hashes in wasm today.
-29. **`events` databases are in snapshots and in the signed state
-    checksum** (owner, 2026-12-09;
-    [Snapshots](#snapshots-and-the-signed-state-checksum-built)). Mine in
-    it: the member's form, "absent when all three are empty", that a
-    database without a row sends no part, and that a snapshot holding an
-    erased failed row is refused. They are in no state delta: that is the
-    other branch.
-30. **No package can name a root service.** The live run uses a test-only
-    privileged service to write `eventRootService`.
-32. **`rust/psibase/tests/psio_twins.rs` fails on this branch, at `DbId`
-    and at `StateChecksum`.** Rust declares `events1` to `events3` (17,
-    18, 19) in `DbId` and the member `eventsRoots` in `StateChecksum`; the
-    C++ declarations have neither, so the schemas differ. The test has no
-    list of expected differences, and I did not weaken it. It stops at the
-    first difference (`StateChecksum`, since 2026-12-09; before that
-    `DbId`, which is the next). It passes when
-    the C++ twin has both and `rust-twins.json` is written again.
-    `IndexConfigRow` and `EventsRoots` are not in the C++ fixture, so the
-    test does not see them until C++ declares them.
-31. **The tester (`psitest-rs`) indexes** (built 2026-12-09; see
-    [The tester](#the-tester-psitest-rs-built)). It works at the join, on
-    one thread, as a node with `PSINODE_INDEX_THREADS=inline`. A test
-    cannot see index work happen during a block, only after
-    `finishBlock`.
-
-### Settled for now: two events that count gas differently (PB-E13)
-
-Gas is now counted, and there is one way of counting it (the engine's
-fuel). No event can choose another. If a second way is ever added (a count
-made by rewriting the module), the choice must be per service and by a
-consensus flag, never per event.
