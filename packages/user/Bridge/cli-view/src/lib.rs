@@ -120,13 +120,13 @@ fn plugin() -> api::api::Proxy<Remote> {
     api::api::Proxy(Remote::to(host::service()).timeout(0))
 }
 
-const MENU_HINT: &str = "w received and waiting   s send   o on its way   h wrapped and locked   Esc leave";
+const MENU_HINT: &str = "w arrived and waiting   s send   o sent   h other networks' tokens   Esc leave";
 const SEND_HINT: &str = "Tab the next field   Enter send   Esc back";
 const SENT_HINT: &str = "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
-const WAITING_HINT: &str = "Enter take or receive   l open a link   p provider   v void   f forget   r read again   Esc back";
-const PROVIDER_HINT: &str = "type the root host of a network that runs that chain (example.org:8443)   Enter keep   Esc cancel";
+const WAITING_HINT: &str = "Enter take or receive   l open a link   p address   v cancel   f forget   r read again   Esc back";
+const PROVIDER_HINT: &str = "type that network's address (example.org:8443)   Enter keep   Esc cancel";
 const LINK_HINT: &str = "paste the link the sender gave you   Enter open   Esc cancel";
-const HOLDINGS_HINT: &str = "↑↓ a wrapped token   b send it back   r read again   Esc back";
+const HOLDINGS_HINT: &str = "↑↓ a token   b send it back   r read again   Esc back";
 
 fn hint_of(mode: &Mode) -> &'static str {
     match mode {
@@ -220,10 +220,10 @@ fn waiting_state(row: &api::Waiting) -> String {
         state::READY => "Ready: Enter receives it.".to_string(),
         state::WAITING => "Sent only a moment ago: it can be received shortly.".to_string(),
         state::EXPIRED => "Expired, not received. v voids it; its sender then takes it back.".to_string(),
-        state::VOIDED => "Voided: it was not received in time. Its sender takes it back.".to_string(),
+        state::VOIDED => "Cancelled: it was not received in time. Its sender takes it back.".to_string(),
         state::LOST => "Expired, and the time to void it has passed.".to_string(),
-        state::NOT_SENT => "That chain knows no such transfer.".to_string(),
-        state::NOT_RECEIVED => "Not received here yet. p enters where that chain is reached, to see more and to receive it.".to_string(),
+        state::NOT_SENT => "That network knows no such transfer.".to_string(),
+        state::NOT_RECEIVED => "Not received here yet. p enters that network's address, to see more and to receive it.".to_string(),
         _ => format!("Not known: {}", row.problem),
     }
 }
@@ -238,7 +238,7 @@ fn waiting_what(row: &api::Waiting) -> Option<String> {
 fn waiting_about(row: &api::Waiting) -> Option<&'static str> {
     match (row.has_body, row.receiver.is_empty()) {
         (false, _) => Some("This link is incomplete: it does not say what the transfer is, so it cannot be received from here."),
-        (true, true) => Some("Not a transfer: that chain's word that a transfer sent from here was not received in time."),
+        (true, true) => Some("Not a transfer: that network's word that a transfer sent from here did not arrive in time."),
         (true, false) => None,
     }
 }
@@ -288,7 +288,7 @@ fn redraw() {
             match &ui.mode {
                 Mode::Menu => {
                     lines.push(Line::styled("Bridge", head));
-                    note(&mut lines, "A token is locked on the chain it comes from, and the receiver gets it wrapped on the other.", dim);
+                    note(&mut lines, "Send tokens to someone on another network.", dim);
                     lines.push(Line::from(""));
                     let count = |n: usize, one: &str, many: &str| match (ui.loaded, n) {
                         (false, _) | (_, 0) => String::new(),
@@ -302,11 +302,11 @@ fn redraw() {
                     };
                     lines.push(Line::styled(format!("  w   Received, not yet in your balance{}{given}", count(ui.deposits.len(), "to take", "to take")), bold));
                     hits.push((lines.len(), "s".to_string()));
-                    lines.push(Line::styled("  s   Send to another chain", bold));
+                    lines.push(Line::styled("  s   Send to another network", bold));
                     hits.push((lines.len(), "o".to_string()));
                     lines.push(Line::styled(format!("  o   On its way{}", count(ui.sent.len(), "transfer you sent", "transfers you sent")), bold));
                     hits.push((lines.len(), "h".to_string()));
-                    lines.push(Line::styled(format!("  h   Wrapped tokens here, and what is locked here{}", count(ui.holdings.wrapped.len(), "wrapped token", "wrapped tokens")), bold));
+                    lines.push(Line::styled(format!("  h   Tokens from other networks, and what is held here{}", count(ui.holdings.wrapped.len(), "token", "tokens")), bold));
                     if ui.loaded && !ui.signed_in {
                         lines.push(Line::from(""));
                         lines.push(Line::styled("  Sign in to send, and to receive what waits for you.", dim));
@@ -346,25 +346,26 @@ fn redraw() {
                         lines.push(Line::from(""));
                         lines.push(Line::styled(format!("{} {} to {}", row.amount, row.token_name, row.receiver), head));
                         note(&mut lines, &format!("To: {}", chain_of_ui(ui, &row.to_chain)), dim);
-                        let first = if row.locked { "Locked here" } else { "Wrapped token on its way home from here" };
+                        let first = if row.locked { "Held here" } else { "On its way home from here" };
                         let sent = matches!(row.state.as_str(), state::SENT | state::CAN_TAKE_BACK | state::TAKEN_BACK);
                         lines.push(Line::from(format!("  (1) {first:<44}{:>22}", if sent { "done" } else { "not known" })));
                         let there = match row.state.as_str() {
                             state::CAN_TAKE_BACK | state::TAKEN_BACK => "not received in time",
-                            _ => "this chain is not told",
+                            _ => "not known here",
                         };
-                        lines.push(Line::from(format!("  (2) {:<44}{:>22}", "Received on that chain".to_string(), there)));
+                        lines.push(Line::from(format!("  (2) {:<44}{:>22}", "Arrived on the other network".to_string(), there)));
                         match row.state.as_str() {
-                            state::SENT => note(&mut lines, "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.", Style::new()),
-                            state::CAN_TAKE_BACK if row.has_body => note(&mut lines, "It was not received in time and was voided there. t takes it back into your balance.", warn),
-                            state::CAN_TAKE_BACK => note(&mut lines, "It was not received in time and was voided there. To take it back this device needs the transfer's link, which it does not have: the device it was sent from has it.", warn),
-                            state::TAKEN_BACK => note(&mut lines, "It was not received in time, and you took it back.", Style::new()),
-                            state::NOT_SENT => note(&mut lines, "This chain does not show this transfer as sent yet. r reads again.", dim),
+                            state::SENT if row.arrived => note(&mut lines, "Arrived on the other network, as its page reported.", Style::new()),
+                            state::SENT => note(&mut lines, "On its way. It arrives when it is opened on the other network.", Style::new()),
+                            state::CAN_TAKE_BACK if row.has_body => note(&mut lines, "It did not arrive in time and was cancelled there. t takes it back.", warn),
+                            state::CAN_TAKE_BACK => note(&mut lines, "It did not arrive in time and was cancelled there. To take it back you need the device it was sent from.", warn),
+                            state::TAKEN_BACK => note(&mut lines, "It did not arrive in time, and you took it back.", Style::new()),
+                            state::NOT_SENT => note(&mut lines, "Not shown as sent yet. r reads again.", dim),
                             _ => note(&mut lines, &format!("Whether it was sent could not be read: {}", row.problem), warn),
                         }
                         if row.state == state::SENT {
                             lines.push(Line::from(""));
-                            note(&mut lines, "Anyone can receive it on that chain with this link, until it expires. Without the link it can be neither received nor taken back: keep it.", dim);
+                            note(&mut lines, "Anyone can receive it on the other network with this link, until then. Keep the link: without it the transfer can be neither received nor taken back.", dim);
                             let letters: Vec<char> = row.link.chars().collect();
                             for part in letters.chunks((area.width as usize).max(1)) {
                                 lines.push(Line::from(part.iter().collect::<String>()));
@@ -419,17 +420,17 @@ fn redraw() {
                     }
                     if let Mode::Provider { chain, root, .. } = &ui.mode {
                         lines.push(Line::from(""));
-                        lines.push(Line::styled("Where that chain is reached", head));
+                        lines.push(Line::styled("Where that network is", head));
                         note(&mut lines, &format!("Chain: {}", chain_of_ui(ui, chain)), dim);
-                        note(&mut lines, "To receive a transfer, this chain is shown that the other chain really sent it. That is fetched from a network that runs the other chain: type its address, as in example.org:8443. Before it is first used, two of its hosts (relay. and merkle. before that address) must be on your list of outside hosts for the bridge.", dim);
+                        note(&mut lines, "Where each other network is found. It is filled in when you send to one by its address; p changes it.", dim);
                         lines.push(Line::from(format!("  Root host   {root}")));
                         cursor = Some((14 + root.chars().count() as u16, (lines.len() - 1) as u16));
                     }
                 }
                 Mode::Holdings(selected) => {
-                    lines.push(Line::styled("Wrapped tokens here", head));
+                    lines.push(Line::styled("Tokens from other networks", head));
                     if ui.holdings.wrapped.is_empty() {
-                        lines.push(Line::styled(if ui.loaded { "  None: no token of another chain has arrived here." } else { "  …" }, dim));
+                        lines.push(Line::styled(if ui.loaded { "  None: no token of another network has arrived here." } else { "  …" }, dim));
                     }
                     for (i, token) in ui.holdings.wrapped.iter().enumerate() {
                         hits.push((lines.len(), format!("row:{i}")));
@@ -442,9 +443,9 @@ fn redraw() {
                         }
                     }
                     lines.push(Line::from(""));
-                    lines.push(Line::styled("Locked here for other chains", head));
+                    lines.push(Line::styled("Held here for other networks", head));
                     if ui.holdings.locked.is_empty() {
-                        lines.push(Line::styled("  Nothing you sent from this device is locked here.", dim));
+                        lines.push(Line::styled("  Nothing you sent is held here.", dim));
                     }
                     for locked in &ui.holdings.locked {
                         lines.push(Line::from(format!("  {:<20} {}", locked.token_name, locked.amount)));
@@ -748,10 +749,10 @@ impl ViewHandler for View {
                     }
                     "v" => {
                         if let Some(row) = link {
-                            say(Ok("Voiding it: the relay app's transaction…".to_string()));
+                            say(Ok("Cancelling it…".to_string()));
                             let voided = plugin().void(row.from_chain.clone(), row.seq).await;
                             reload().await;
-                            say(voided.map(|_| "Voided. The chain it came from is sent word of it, and the sender takes the transfer back there once that word is received.".to_string()));
+                            say(voided.map(|_| "Cancelled. The network it came from is told, and its sender can then take it back there.".to_string()));
                         }
                     }
                     "Enter" => {
@@ -782,7 +783,7 @@ impl ViewHandler for View {
                 "Esc" => enter(Mode::Waiting(0)),
                 "Enter" => {
                     let Some((chain, seq, body)) = link_parts(&text) else {
-                        say(Err(pcp::Error::new("that is not a transfer's link: it has the sending chain (from=), the number (n=) and the body (body=)")));
+                        say(Err(pcp::Error::new("that is not a transfer's link: paste the whole link the sender gave you")));
                         return Ok(());
                     };
                     // Kept for the signed-in account; shown to anybody.
@@ -822,8 +823,8 @@ impl ViewHandler for View {
                         reload().await;
                     }
                     say(kept.map(|_| match root.trim().is_empty() {
-                        true => "No provider is kept for that chain now.".to_string(),
-                        false => format!("Kept: that chain is reached through {}.", root.trim()),
+                        true => "No address is kept for that network now.".to_string(),
+                        false => format!("Kept: that network is at {}.", root.trim()),
                     }));
                 }
                 _ => {
