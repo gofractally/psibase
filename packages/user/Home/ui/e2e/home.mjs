@@ -112,7 +112,27 @@ const open = async (app, up) => {
 await step(p, `${A} signs up, and the dock opens as ${A}: a header with the account, the installed apps in the dock by name, no frame yet`, async () => {
     await signUpAtWww(p, A);
     await page.goto(`${HOME}/`);
-    await carryOn(p, A, atHome(A), 60000);
+    // Where the browser shares a frame's storage the dock is entered by itself. Where it keeps it apart for each
+    // top-level page, the dock cannot see that this browser is signed in: the person presses Sign in, once.
+    let pressed = false;
+    const entered = atHome(A);
+    await carryOn(
+        p,
+        A,
+        async () => {
+            if (await entered()) return true;
+            const signIn = page.locator('#welcome:not([hidden]) [data-do="sign-in"]');
+            if (!pressed && new URL(page.url()).host === `home.${root}` && (await signIn.isVisible().catch(() => false))) {
+                await page.waitForTimeout(3500);
+                if (!(await entered()) && (await signIn.isVisible().catch(() => false))) {
+                    pressed = true;
+                    await signIn.click();
+                }
+            }
+            return false;
+        },
+        120000,
+    );
     await page.waitForSelector('#dock [data-open="tokens"]', { timeout: T });
     const names = await page.locator("#dock .item .label").allInnerTexts();
     check(names[0] === "Home" && names.includes("Wallet"), `the dock lists ${names.join(", ")}`);
@@ -120,7 +140,7 @@ await step(p, `${A} signs up, and the dock opens as ${A}: a header with the acco
     check((await page.locator("#stage iframe").count()) === 0, "an app's frame is there before any app was opened");
     check(await page.evaluate(() => window.__home.oneSupervisor === true), "the dock holds no supervisor");
     await shot("1-home");
-    return `the dock: ${names.join(", ")}`;
+    return `the dock: ${names.join(", ")}${pressed ? "; the dock's Sign in was pressed once (this browser keeps frames' storage apart)" : "; entered with nothing asked"}`;
 });
 
 await step(p, "the wallet, opened from the dock: its page runs in a frame beside it, and 100 PSI is claimed from inside it (one signed transaction)", async () => {
