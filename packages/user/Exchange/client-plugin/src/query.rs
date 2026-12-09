@@ -227,7 +227,16 @@ pub fn token_of(v: &Value) -> Token {
     let symbol = v["symbol"].as_str().unwrap_or("");
     let issuer = v["issuer"].as_str().unwrap_or("").to_string();
     let (settings, proxies, may_proxy) = (n64(&v["settings"]) as u8, n64(&v["proxies"]) as u8, n64(&v["mayProxy"]) as u8);
-    let shown = if symbol.is_empty() { format!("#{id}") } else { symbol.to_ascii_uppercase() };
+    // THE WALLET'S ONE RULE for how a token is called: the symbol this
+    // chain registered for it, or else its issuer's name of it, which is
+    // "issuer.#id" while its issuer has named it nothing (the wallet's
+    // `TokenInfo::label`). A bare number only for a token nothing is
+    // known of, as the wallet says it.
+    let shown = match (symbol.is_empty(), issuer.is_empty()) {
+        (false, _) => symbol.to_ascii_uppercase(),
+        (true, false) => format!("{issuer}.#{id}"),
+        (true, true) => format!("#{id}"),
+    };
     Token {
         id,
         precision: n64(&v["precision"]).min(18) as u8,

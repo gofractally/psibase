@@ -783,7 +783,7 @@ fn a_token_says_what_its_issuer_has_a_say_over_and_where_its_terms_are() {
     // A page says its own address: the links are whole, on the issuer's site.
     assert!(ask(2, "at", psio::to_pssz(&("https://exchange.psibase.example:8443".to_string(),))).iter().any(|e| e.in_reply_to == Some(2) && e.method == OK));
     let firm = read(3, 6, token_json(6, "", "genesis", 7, 0, 0));
-    assert_eq!(firm.say, "#6: its issuer genesis has given up taking, freezing and cancelling");
+    assert_eq!(firm.say, "genesis.#6: its issuer genesis has given up taking, freezing and cancelling");
     assert_eq!(firm.terms_url, "https://genesis.psibase.example:8443/token/6/terms", "a token with no symbol is named by its number");
     let run = read(4, 7, token_json(7, "own", "mint", 16, 1, 15));
     assert_eq!(

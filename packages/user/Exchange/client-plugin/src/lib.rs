@@ -1043,7 +1043,7 @@ impl ApiHandler for Exchange {
     }
     async fn token_typed(&self, id: String) -> Result<Token> {
         let id = logic::typed_number(&id, "token", u32::MAX as u64).map_err(Error::new)? as u32;
-        token_of(id).await?.ok_or_else(|| Error::new(format!("There is no token #{id}.")))
+        token_of(id).await?.ok_or_else(|| Error::new(format!("There is no token with the number {id}.")))
     }
     async fn settle_all(&self, cursor: String) -> Result<Settled> {
         act::settle_all(cursor).await
@@ -1071,7 +1071,7 @@ impl ApiHandler for Exchange {
     }
     async fn offer(&self, token: u32) -> Result<Receipt> {
         let mut receipt = act::one("offer", psio::to_pssz(&(token,))).await?;
-        let symbol = token_of(token).await.ok().flatten().map_or(format!("#{token}"), |t| t.symbol);
+        let symbol = token_of(token).await.ok().flatten().map_or("this token".to_string(), |t| t.symbol);
         receipt.text = logic::receipt_text(&format!("Have the exchange hold {symbol}"), receipt.block);
         act::sent(&receipt.text, &receipt.id).await;
         Ok(receipt)
