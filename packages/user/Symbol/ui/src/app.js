@@ -3,14 +3,16 @@
 // makes no request of its own, and never builds another app's address or
 // action: a payment is the wallet's, asked for by the plugin, and where the
 // person must decide, the wallet asks in its own page.
-import { account, needsUser, plugin, proceed } from './host.js';
-import { BACK, accountName, asked, failureText, keepDraft, needHtml, offerHtml, purchaseHtml, takeDraft, tokenNumber, yoursHtml } from './view.js';
+import { account, needsUser, plugin, proceed, walletToken } from './host.js';
+import { ANOTHER, BACK, accountName, asked, failureText, keepDraft, needHtml, offerHtml, purchaseHtml, takeDraft, tokenNumber, yoursHtml } from './view.js';
 
 const $ = id => document.getElementById(id);
 const PAGE = 20;
 const state = {
   user: null, offer: null, name: '', where: 'token', tokenText: '', choice: null, busy: false, need: null,
   rows: [], more: null, failed: '', putting: null,
+  // The person's own tokens (the wallet's list, through the plugin), and what the picker holds.
+  mine: null, picked: '',
 };
 let asking = 0, looking = 0;
 
@@ -22,7 +24,7 @@ function draw() {
   $('offer').innerHTML = offerHtml(state.offer); $('offer').className = `offer ${state.offer?.state ?? ''}`;
   const focused = document.activeElement?.id === 'token', at = focused ? document.activeElement.selectionStart : 0;
   $('purchase').hidden = !state.offer || state.offer.state !== 'for-sale';
-  $('purchase').innerHTML = state.need ? needHtml(state.need) : purchaseHtml(state.offer, { ...state, signedIn: !!state.user });
+  $('purchase').innerHTML = state.need ? needHtml(state.need) : purchaseHtml(state.offer, { ...state, signedIn: !!state.user, walletToken });
   if (focused && $('token')) { $('token').focus(); $('token').setSelectionRange(at, at); }
   $('yours').innerHTML = yoursHtml({ signedIn: !!state.user, rows: state.rows, more: !!state.more, failed: state.failed, putting: state.putting });
 }
@@ -59,6 +61,24 @@ async function readYours(after = null) {
   draw();
 }
 
+// The person's own tokens to choose from. `ask` false: a look, and nobody is
+// asked anything (without the person's grant the plugin answers "ask", and
+// the page offers a button). `ask` true: the person pressed; the wallet
+// asks them (in the dock, in its own frame on top; on a host of its own the
+// wallet's sentence and one button are shown, as for a payment).
+async function readMine(ask = false) {
+  if (!state.user) { state.mine = null; return; }
+  try { state.mine = await plugin.call('my_tokens', { ask }); state.need = null; }
+  catch (error) {
+    const need = ask ? needsUser(error) : null;
+    if (need) state.need = need; else if (ask) say(failureText(error), 'bad');
+    if (!state.mine) state.mine = { state: 'ask', tokens: [], more: false };
+  }
+  // A token that came with the address, or was typed, that is in the list: chosen there.
+  if (state.mine?.state === 'shown' && state.tokenText && !state.picked) state.picked = state.mine.tokens.some(t => String(t.token.id) === state.tokenText.trim()) ? state.tokenText.trim() : ANOTHER;
+  draw();
+}
+
 // ---- commands
 // One purchase is one call: the plugin asks the wallet for the payment and
 // adds its own action to the same transaction. In the dock the call is
@@ -72,8 +92,8 @@ async function buy(draft) {
   try {
     const done = await plugin.call('buy', { token: draft.where === 'later' ? 0 : tokenNumber(draft.token), name: draft.name, max_price: String(draft.most), back: BACK });
     say(done.text, 'ok');
-    state.offer = null; state.choice = null; state.tokenText = ''; $('name').value = '';
-    readYours();
+    state.offer = null; state.choice = null; state.tokenText = ''; state.picked = ''; $('name').value = '';
+    readYours(); readMine(false);
   } catch (error) {
     const need = needsUser(error);
     if (need) { keepDraft(sessionStorage, draft); state.need = need; }
@@ -85,7 +105,8 @@ const draftNow = () => ({ user: state.user, name: state.name, most: state.offer.
 async function putOn(name, tokenText) {
   const token = tokenNumber(tokenText);
   if (token === null) return say('Type the number of one of your tokens.', 'bad');
-  try { const done = await plugin.call('put_on', { token, name }); say(done.text, 'ok'); state.putting = null; readYours(); }
+  // (The token has a symbol now: the list of the person's tokens is read again, so that it says so.)
+  try { const done = await plugin.call('put_on', { token, name }); say(done.text, 'ok'); state.putting = null; state.choice = null; state.picked = ''; state.tokenText = ''; readYours(); readMine(false); }
   catch (error) { say(failureText(error), 'bad'); }
 }
 
@@ -94,6 +115,13 @@ $('find').addEventListener('submit', event => { event.preventDefault(); check($(
 $('name').addEventListener('input', () => { if (state.offer) { state.offer = null; state.need = null; draw(); } });
 $('purchase').addEventListener('change', event => {
   if (event.target.name === 'where') { state.where = event.target.value; draw(); }
+  // The picker: one of the person's tokens (what the plugin said of it is at hand), or "another": its number is typed.
+  if (event.target.id === 'pick') {
+    state.picked = event.target.value;
+    if (state.picked === ANOTHER) { state.tokenText = ''; state.choice = null; }
+    else { state.tokenText = state.picked; state.choice = state.mine.tokens.find(t => String(t.token.id) === state.picked) ?? null; }
+    draw();
+  }
 });
 $('purchase').addEventListener('input', event => {
   if (event.target.id === 'token') { state.tokenText = event.target.value; lookUpToken(); }
@@ -104,6 +132,7 @@ document.addEventListener('click', event => {
   if (act.act === 'buy') buy(draftNow());
   else if (act.act === 'proceed' && state.need) proceed(state.need);
   else if (act.act === 'sign-in') account.signIn();
+  else if (act.act === 'see-tokens') readMine(true);
   else if (act.act === 'put') { state.putting = act.name; draw(); }
   else if (act.act === 'cancel-put') { state.putting = null; draw(); }
   else if (act.act === 'more' && state.more) readYours(state.more);
@@ -120,8 +149,8 @@ $('sign-out').addEventListener('click', () => account.signOut());
 const came = asked(location.search);
 if (came.resume || came.token || came.name) history.replaceState(null, '', location.pathname);
 async function entered(user) {
-  state.user = user ?? null;
-  draw(); readYours();
+  state.user = user ?? null; state.mine = null; state.picked = '';
+  draw(); readYours(); readMine(false);
 }
 account.on('change', user => { if ((user ?? null) !== state.user) { state.offer = null; state.need = null; state.choice = null; entered(user); } });
 const user = await account.ready;

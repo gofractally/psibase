@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { BACK, accountName, asked, failureText, keepDraft, needHtml, offerHtml, purchaseHtml, takeDraft, tokenName, tokenNumber, yoursHtml } from '../src/view.js';
+import { ANOTHER, BACK, pickerHtml, unnamedHtml, accountName, asked, failureText, keepDraft, needHtml, offerHtml, purchaseHtml, takeDraft, tokenName, tokenNumber, yoursHtml } from '../src/view.js';
 
 const gold = { symbol: 'GOLD', state: 'for-sale', says: 'GOLD is available for 12.5 PSI.', price: '12.5', price_units: '1250', paid_in: { id: 1, label: 'PSI', note: 'symbol.#1' } };
 const hers = { token: { id: 7, label: 'alice.#7', note: '' }, yours: true, symbol: '', problem: '' };
@@ -109,7 +109,52 @@ test('the page: host-only, its modules preloaded, the dock\'s chrome marked, no 
   }
   const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
   // The hand-over is the library's: host.js builds no address and goes nowhere itself.
-  assert.doesNotMatch(host, /location\.|approve\.html|needs-user/);
+  // (It reads where the page is, for one plain link to the wallet's page of a token; it sends the page nowhere.)
+  assert.doesNotMatch(host, /location\.(assign|replace)|location\.href\s*=|approve\.html|needs-user/);
   assert.match(host, /lib\.needsUser\(error\)/);
   assert.match(host, /plugin\.proceed\(need\)/);
+});
+
+const mine = { state: 'shown', more: false, tokens: [
+  { token: { id: 7, label: 'alice.GOLD', note: '' }, yours: true, symbol: '', problem: '', unnamed: false },
+  { token: { id: 9, label: 'OAK', note: 'alice.TREE' }, yours: true, symbol: 'OAK', problem: 'It is called OAK already. Take that off to give it another.', unnamed: false },
+  { token: { id: 12, label: 'alice.#12', note: '' }, yours: true, symbol: '', problem: '', unnamed: true },
+] };
+
+test('the picker: the person\'s own tokens by what the wallet calls them, one that has a symbol not to be chosen, and "another token" for a number', () => {
+  const html = pickerHtml(mine, '7');
+  assert.match(html, /<select id="pick"/);
+  assert.match(html, /<option value="7" selected>alice\.GOLD<\/option>/);
+  assert.match(html, /<option value="9" disabled>OAK \(has a symbol\)<\/option>/);
+  assert.match(html, /<option value="12">alice\.#12<\/option>/);
+  assert.match(html, new RegExp(`<option value="${ANOTHER}">Another token…</option>`));
+  // The number is typed only for "another token".
+  const chosen = purchaseHtml(gold, { where: 'token', tokenText: '7', choice: mine.tokens[0], busy: false, signedIn: true, mine, picked: '7' });
+  assert.match(chosen, /<input id="token"[^>]* hidden>/);
+  assert.doesNotMatch(chosen, /data-act="buy" disabled/);
+  const other = purchaseHtml(gold, { where: 'token', tokenText: '', choice: null, busy: false, signedIn: true, mine, picked: ANOTHER });
+  assert.doesNotMatch(other, /<input id="token"[^>]* hidden>/);
+  assert.match(other, /data-act="buy" disabled/);
+});
+
+test('without the person\'s leave the page offers to ask, with an (i); a refusal, or nothing read yet, leaves the number; no tokens is said', () => {
+  const ask = pickerHtml({ state: 'ask', tokens: [], more: false }, '');
+  assert.match(ask, /data-act="see-tokens">Choose from my tokens<\/button>/);
+  assert.match(ask, /data-tip="Your wallet will ask whether Symbols may see the tokens you created/);
+  assert.equal(pickerHtml({ state: 'refused', tokens: [], more: false }, ''), '');
+  assert.equal(pickerHtml(null, ''), '');
+  assert.match(pickerHtml({ state: 'shown', tokens: [], more: false }, ''), /You have not created a token yet/);
+  for (const state of ['ask', 'refused']) assert.doesNotMatch(purchaseHtml(gold, { where: 'token', tokenText: '', choice: null, busy: false, signedIn: true, mine: { state, tokens: [], more: false }, picked: '' }), /<input id="token"[^>]* hidden>/);
+});
+
+test('a chosen token without a name of its own: one plain line, with the wallet\'s page where it is named; none where it has one', () => {
+  const where = id => `https://tokens.open.localhost:8861/token/${id}`;
+  const line = unnamedHtml(mine.tokens[2], where);
+  assert.match(line, /This token has no name of its own yet\. <a href="https:\/\/tokens\.open\.localhost:8861\/token\/12" target="_blank" rel="noopener">Name it in your wallet<\/a>/);
+  assert.match(line, /it cannot be changed later/);
+  assert.equal(unnamedHtml(mine.tokens[0], where), '');
+  assert.equal(unnamedHtml(null, where), '');
+  const html = purchaseHtml(gold, { where: 'token', tokenText: '12', choice: mine.tokens[2], busy: false, signedIn: true, mine, picked: '12', walletToken: where });
+  assert.match(html, /data-unnamed="12"/);
+  assert.doesNotMatch(purchaseHtml(gold, { where: 'later', tokenText: '12', choice: mine.tokens[2], busy: false, signedIn: true, mine, picked: '12', walletToken: where }), /data-unnamed/);
 });

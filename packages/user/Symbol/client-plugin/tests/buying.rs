@@ -63,6 +63,13 @@ struct Host {
     next: u64,
     open: std::collections::BTreeMap<u64, Vec<(String, String)>>,
     asked: Vec<Asked>,
+    /// The person's read grant to this app, as the wallet has it: "none",
+    /// "granted", "refused"; `on_ask`: what `request_read` answers ("" :
+    /// the person has not decided: needs-user).
+    grant: &'static str,
+    on_ask: &'static str,
+    /// Every read and request the wallet's plugin was sent about the grant.
+    reads: Vec<String>,
     /// Every transaction that was submitted: (service, method) of each action.
     submitted: Vec<Vec<(String, String)>>,
     dropped: u32,
@@ -75,7 +82,7 @@ impl Host {
     fn new(user: &str, wallet: Wallet) -> Host {
         broker::reset();
         broker::login(plugin, user, "symbol", "c0ffee");
-        Host { wallet, taken: false, price: 1250, free: None, refuse: None, next: 100, open: Default::default(), asked: Vec::new(), submitted: Vec::new(), dropped: 0, to_nft: Vec::new() }
+        Host { wallet, taken: false, price: 1250, free: None, refuse: None, next: 100, open: Default::default(), asked: Vec::new(), grant: "none", on_ask: "", reads: Vec::new(), submitted: Vec::new(), dropped: 0, to_nft: Vec::new() }
     }
 
     fn node(&self, query: &str) -> String {
@@ -176,6 +183,28 @@ impl Host {
                     ("tokens", "token") => {
                         let (id,): (u32,) = psio::from_pssz(&envelope.body).unwrap();
                         (OK, psio::to_pssz(&Some(wallets(id))))
+                    }
+                    ("tokens", "issued_by_user") => {
+                        self.reads.push("issued_by_user".to_string());
+                        if self.grant != "granted" {
+                            (ERROR, psio::to_pssz(&"not-granted: you have not let symbol read your balances and accepted tokens: it asks with request_read".to_string()))
+                        } else {
+                            // What alice created: 7 (no symbol, named), 9 (OAK), 12 (no symbol, no name yet).
+                            let named = |id: u32, name: &str| TokenInfo { name: name.to_string(), ..wallets(id) };
+                            let rows = vec![named(7, "GOLD"), named(9, "TREE"), named(12, "")];
+                            let edges = rows.into_iter().map(|node| psibase_client_plugin::Edge { cursor: node.id.to_string(), node }).collect();
+                            (OK, psio::to_pssz(&psibase_client_plugin::Connection { edges, page_info: Default::default(), block: 0 }))
+                        }
+                    }
+                    ("tokens", "request_read") => {
+                        self.reads.push("request_read".to_string());
+                        match self.on_ask {
+                            "" => (ERROR, psio::to_pssz(&NEEDS.to_string())),
+                            answer => {
+                                self.grant = answer;
+                                (OK, psio::to_pssz(&answer.to_string()))
+                            }
+                        }
                     }
                     ("tokens", other) => panic!("the wallet's plugin was asked for {other}: a payment is asked with request_payment"),
                     ("nft", method) => {
@@ -375,4 +404,38 @@ fn a_token_is_called_what_the_wallet_calls_it_whatever_that_is() {
     // Nothing in this plugin composes an issuer's name of a token.
     assert!(!source.contains(r#"{issuer}.#"#) && !source.contains(r#"{issuer}.{name}"#), "the plugin works a token's name out itself");
     assert!(source.contains("info.label()"));
+}
+
+#[test]
+fn the_persons_own_tokens_are_the_wallets_list_under_their_grant_and_nobody_is_asked_unasked() {
+    use symbol_client_plugin::api::{mine, MyTokens};
+    let mine_of = |host: &mut Host, ask: bool| -> Result<MyTokens, String> { host.view("my_tokens", psio::to_pssz(&(ask,))).map(|body| psio::from_pssz(&body).unwrap()) };
+    // No grant, and the page only looked: the wallet's refusal is the state "ask"; the person was asked nothing.
+    let mut host = Host::new("alice", Wallet::Pays);
+    let quiet = mine_of(&mut host, false).unwrap();
+    assert_eq!((quiet.state.as_str(), quiet.tokens.len()), (mine::ASK, 0));
+    assert_eq!(host.reads, ["issued_by_user"], "request_read was sent without the person pressing for it");
+    // She presses: the wallet is asked, and until she decided its needs-user goes up as it is.
+    assert_eq!(mine_of(&mut host, true), Err(NEEDS.to_string()));
+    // She allowed it: the wallet's list, each token as the WALLET calls it.
+    host.on_ask = "granted";
+    let shown = mine_of(&mut host, true).unwrap();
+    assert_eq!(shown.state, mine::SHOWN);
+    assert_eq!(shown.tokens.iter().map(|t| (t.token.id, t.token.label.clone())).collect::<Vec<_>>(), [(7, called(7)), (9, called(9)), (12, called(12))]);
+    assert!(shown.tokens.iter().all(|t| t.yours));
+    // One with a symbol cannot take another, said in words; one its issuer has not named is marked.
+    assert_eq!((shown.tokens[0].problem.as_str(), shown.tokens[0].unnamed), ("", false));
+    assert_eq!((shown.tokens[1].problem.as_str(), shown.tokens[1].symbol.as_str()), ("It is called OAK already. Take that off to give it another.", "OAK"));
+    assert!(shown.tokens[2].unnamed && shown.tokens[2].problem.is_empty());
+    // From then on a look shows them with nothing asked.
+    host.reads.clear();
+    assert_eq!(mine_of(&mut host, false).unwrap().state, mine::SHOWN);
+    assert_eq!(host.reads, ["issued_by_user"]);
+    // She said no: the state says so, and the number stays the way.
+    let mut host = Host::new("alice", Wallet::Pays);
+    host.on_ask = "refused";
+    assert_eq!(mine_of(&mut host, true).unwrap().state, mine::REFUSED);
+    // Another app's plugin, and nobody signed in, are not answered.
+    assert!(host.call("shop", "shop", "my_tokens", psio::to_pssz(&(false,))).unwrap_err().contains("the symbol app's own view"));
+    assert!(mine_of(&mut Host::new("", Wallet::Pays), false).is_err());
 }

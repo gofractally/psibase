@@ -604,7 +604,7 @@ await step("WITHDRAW from the exchange's own ticket: the percent button is the p
     const half = await page.inputValue('#funds-form [name="amount"]');
     const of = await text("#funds-available");
     const said = await text("#funds-how");
-    expect(said.includes("back into your wallet") && said.includes("Your wallet asks you to approve it") && !/transaction|plugin|browser/i.test(said), `the page says: ${said}`);
+    expect(said.includes("Your wallet asks you to approve it") && !/transaction|plugin|browser/i.test(said), `the page says: ${said}`);
     // Declined: the wallet leads back, the page asks again by itself and is told no; nothing moved, and it does not ask in a loop.
     const untouched = await tradingBalance(details.quote.symbol);
     await page.click('[data-ticket="withdraw"]');

@@ -738,6 +738,12 @@ interface! {
         /// under the read grant (`grant`). Nobody is asked here: without
         /// the grant it fails, the text beginning `not-granted: `.
         fn wallet_balance(token: u32) -> WalletBalance;
+        /// The tokens the user's WALLET holds something of, each with its
+        /// details: what a view offers to deposit where the user has not
+        /// traded yet (no market's tokens to go by). Under the read grant
+        /// (`grant`), used on the device; nobody is asked here, and
+        /// without the grant the list is empty. At most 16.
+        fn wallet_tokens() -> Vec<Token>;
 
         // ---- commands: one transaction each, for the signed-in user ----
         /// Moves `amount` of the user's wallet balance into what the
