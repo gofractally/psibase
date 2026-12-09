@@ -250,7 +250,7 @@ const Details = ({
             <div>
                 <div className="text-sm font-semibold">About {name}</div>
                 <p className="text-muted-foreground mb-1 text-xs">
-                    Token #{tokenId}. Anyone can see these details.
+                    Anyone can see these details.
                 </p>
                 <TokenFacts token={token} />
             </div>

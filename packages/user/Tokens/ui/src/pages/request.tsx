@@ -143,8 +143,8 @@ export const Request = () => {
                                 data-testid="request-token-found"
                             >
                                 {tokenName(found.data.id)}
-                                {found.data.symbol
-                                    ? `, token #${found.data.id}`
+                                {found.data.symbol && found.data.issuerName
+                                    ? `, which its issuer calls ${found.data.issuerName}`
                                     : ""}
                             </p>
                         )}
