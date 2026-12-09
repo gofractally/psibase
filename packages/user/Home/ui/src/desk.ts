@@ -105,5 +105,21 @@ export const said = (title: unknown): string =>
               .slice(0, MAX_TITLE)
         : "";
 
+/**
+ * WHY AN APP'S PAGE IS NOT SHOWING in its frame, when its document loaded and said nothing:
+ *
+ * - "not-opened": the app's host has no session for this account yet. It answered the frame by sending it to the
+ *   sign-in page, which no frame shows. One press opens the app as the account, at the top, and comes back.
+ * - "no-referer": the app's host REFUSED the dock, because the browser does not say which page asks for a frame's
+ *   document (a setting, an extension, a proxy), and the node lets only the dock ask. Opening the app as the
+ *   account does not help; the app opens in a tab of its own.
+ *
+ * Two signs of the second, either is enough: the browser did not say who asked for the dock's own small frame
+ * (`saidWhoAsked` false: opener.ts), or the person already went through the round for this app in this tab and the
+ * page still does not show (`entered`).
+ */
+export const whyNotShown = (signs: { saidWhoAsked: boolean | undefined; entered: boolean }): "not-opened" | "no-referer" =>
+    signs.saidWhoAsked === false || signs.entered ? "no-referer" : "not-opened";
+
 /** The width classes of the dock: narrow (a bottom bar and a drawer), medium (icons), wide (icons with names). */
 export const widthClass = (width: number): "narrow" | "medium" | "wide" => (width <= 700 ? "narrow" : width >= 1400 ? "wide" : "medium");
