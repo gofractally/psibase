@@ -39,8 +39,9 @@ pub const INTERVALS: [u32; 5] = [5, 15, 60, 3600, 86400];
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Token {
     pub id: u32,
-    /// How it is called, by the wallet's one rule: its symbol in capitals,
-    /// or its issuer's name of it (`alice.#7`) where it has none.
+    /// How it is called: the wallet's plugin's label of it (its one rule
+    /// for every view), asked of the wallet; where the wallet cannot be
+    /// asked, its symbol in capitals or `#<id>`.
     pub symbol: String,
     pub precision: u8,
     /// The account that issues it; its site has the token's terms.

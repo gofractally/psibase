@@ -33,6 +33,7 @@ mod others {
     }
     interface! {
         pub trait Wallet = "tokens" {
+            fn token(id: u32) -> Option<tokens_client_api::TokenInfo>;
             fn request_payment(tx: u64, token: u32, amount: String, from: tokens_client_api::Address, to: tokens_client_api::Address, memo: String, standing: Option<tokens_client_api::Limits>, back: String) -> bool;
         }
     }
@@ -115,18 +116,11 @@ fn own_view() -> Result<()> {
 pub mod words {
     use super::api::{offer, Offer, Quote, TokenLabel};
 
-    /// THE WALLET'S ONE RULE for how a token is called (its
-    /// `TokenInfo::label`): the registered symbol, or else the issuer's
-    /// name of it. `name` is what the issuer named it; while this chain's
-    /// token service keeps no such name it is empty and the issuer's name
-    /// of the token is "issuer.#id", as the wallet says it.
-    pub fn label(id: u32, issuer: &str, name: &str, symbol: &str) -> TokenLabel {
-        let issuers = if name.is_empty() { format!("{issuer}.#{id}") } else { format!("{issuer}.{name}") };
-        if symbol.is_empty() {
-            TokenLabel { id, label: issuers, note: String::new() }
-        } else {
-            TokenLabel { id, label: symbol.to_ascii_uppercase(), note: issuers }
-        }
+    /// A token as the wallet calls it: `label` is the wallet's plugin's
+    /// own (`TokenInfo::label`, its one rule for every view), `note` what
+    /// stands beside it on request. Nothing of it is worked out here.
+    pub fn label(id: u32, label: String, note: String) -> TokenLabel {
+        TokenLabel { id, label, note }
     }
 
     /// Units as a decimal: "12.5", "3", "0.001".
@@ -178,24 +172,21 @@ pub mod words {
         }
     }
 
+    /// `on`: the token it went on, as the wallet called it BEFORE.
     pub fn bought(symbol: &str, on: Option<&TokenLabel>) -> String {
         match on {
-            Some(token) => format!("{} is yours. {} is now called {}.", symbol.to_ascii_uppercase(), token_before(token), symbol.to_ascii_uppercase()),
+            Some(token) => format!("{} is yours. {} is now called {}.", symbol.to_ascii_uppercase(), token.label, symbol.to_ascii_uppercase()),
             None => format!("{} is yours. Put it on one of your tokens whenever you like.", symbol.to_ascii_uppercase()),
         }
     }
 
-    /// How a token was called before it got a symbol: its issuer's name.
-    fn token_before(token: &TokenLabel) -> &str {
-        if token.note.is_empty() { &token.label } else { &token.note }
-    }
-
+    /// `token`: as the wallet called it BEFORE the symbol went on.
     pub fn put_on(symbol: &str, token: &TokenLabel) -> String {
-        format!("{} is now called {}.", token_before(token), symbol.to_ascii_uppercase())
+        format!("{} is now called {}.", token.label, symbol.to_ascii_uppercase())
     }
 
-    pub fn taken_off(symbol: &str, issuers_name: &str) -> String {
-        format!("{} is off {issuers_name}. It is still yours, to put on a token again.", symbol.to_ascii_uppercase())
+    pub fn taken_off(symbol: &str) -> String {
+        format!("{} is off its token. It is still yours, to put on a token again.", symbol.to_ascii_uppercase())
     }
 
     pub const DECLINED: &str = "You declined the payment in your wallet. Nothing was bought.";
@@ -366,16 +357,30 @@ async fn assigned_of(token: u32) -> Result<Option<HeldSymbol>> {
     Ok(ask::<Data>(format!(r#"query {{ assigned(tokenId: {token}) {{ symbol nft offered }} }}"#)).await?.assigned)
 }
 
-/// What is public of a token: (precision, issuer, symbol on it).
+/// What is public of a token (precision, issuer, symbol on it), and HOW
+/// IT IS CALLED, which is the wallet's word.
 struct Facts {
     precision: u8,
     issuer: String,
     symbol: String,
+    /// The wallet's plugin's label of the token.
+    called: String,
 }
 
 impl Facts {
     fn label(&self, id: u32) -> TokenLabel {
-        words::label(id, &self.issuer, "", &self.symbol)
+        words::label(id, self.called.clone(), String::new())
+    }
+}
+
+/// How the wallet calls a token: its plugin's own label (the one rule for
+/// every view). Where the wallet cannot be asked, as this service names
+/// the token: its symbol, or its number.
+async fn called(id: u32, symbol: &str) -> String {
+    match others::wallet::Proxy(Remote::new(WALLET)).token(id).await {
+        Ok(Some(info)) => info.label(),
+        _ if symbol.is_empty() => format!("#{id}"),
+        _ => symbol.to_ascii_uppercase(),
     }
 }
 
@@ -390,7 +395,11 @@ async fn facts_of(token: u32) -> Result<Option<Facts>> {
     struct Data {
         token: Option<Raw>,
     }
-    Ok(ask::<Data>(format!("query {{ token(id: {token}) {{ precision issuer symbol }} }}")).await?.token.map(|raw| Facts { precision: raw.precision, issuer: raw.issuer, symbol: raw.symbol }))
+    let Some(raw) = ask::<Data>(format!("query {{ token(id: {token}) {{ precision issuer symbol }} }}")).await?.token else {
+        return Ok(None);
+    };
+    let called = called(token, &raw.symbol).await;
+    Ok(Some(Facts { precision: raw.precision, issuer: raw.issuer, symbol: raw.symbol, called }))
 }
 
 /// Where a buyer's payment goes: what this service holds for them.
@@ -657,7 +666,7 @@ impl ApiHandler for Symbol {
         let mut tx = host::transaction();
         tx.add(action.method.to_string(), action.rawData.to_vec());
         let applied = tx.submit().await.map_err(plain)?;
-        Ok(done(words::taken_off(&facts.symbol, &words::label(token, &facts.issuer, "", "").label), applied))
+        Ok(done(words::taken_off(&facts.symbol), applied))
     }
 }
 

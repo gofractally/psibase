@@ -528,7 +528,20 @@ fn open_and_follow(request: u64) -> (u64, Vec<Envelope>) {
     let data = format!(r#"{{"market":{MARKET},"bids":{},"asks":{}}}"#, side(&[(64_990, 194_970)], false), side(&[(65_010, 30_000)], false));
     let stamped = Stamped { body: format!(r#"{{"data":{data}}}"#).into_bytes(), block: Some(Stamp { number: 40, id: "id40".to_string() }) };
     broker::reply(plugin, read, OK, psio::to_pssz(&stamped));
-    all.extend(broker::sent());
+    // (The plugin asks the wallet how the answer's tokens are called before it goes on: the stand-in answers.)
+    loop {
+        let more = broker::sent();
+        if more.is_empty() {
+            break;
+        }
+        for e in more {
+            if e.to == "tokens" && e.in_reply_to.is_none() {
+                wallet_answers(&e);
+            } else {
+                all.push(e);
+            }
+        }
+    }
     let sub = all.iter().find(|e| e.to == HOST && e.method == "subscribe").expect("a subscription").request;
     (sub, all)
 }
@@ -783,7 +796,7 @@ fn a_token_says_what_its_issuer_has_a_say_over_and_where_its_terms_are() {
     // A page says its own address: the links are whole, on the issuer's site.
     assert!(ask(2, "at", psio::to_pssz(&("https://exchange.psibase.example:8443".to_string(),))).iter().any(|e| e.in_reply_to == Some(2) && e.method == OK));
     let firm = read(3, 6, token_json(6, "", "genesis", 7, 0, 0));
-    assert_eq!(firm.say, "genesis.#6: its issuer genesis has given up taking, freezing and cancelling");
+    assert_eq!(firm.say, "#6: its issuer genesis has given up taking, freezing and cancelling");
     assert_eq!(firm.terms_url, "https://genesis.psibase.example:8443/token/6/terms", "a token with no symbol is named by its number");
     let run = read(4, 7, token_json(7, "own", "mint", 16, 1, 15));
     assert_eq!(
@@ -1122,4 +1135,53 @@ fn collecting_takes_what_a_book_owes_once_it_can_be_paid() {
     // Its arguments: the market and the token.
     let packed = psio::to_pssz(&(7u64, 2u32));
     assert!(submit.body.windows(packed.len()).any(|w| w == packed.as_slice()), "{:?}", submit.body);
+}
+
+#[test]
+fn a_token_is_called_what_the_wallets_plugin_calls_it_and_the_wallet_is_asked_once_a_token() {
+    use tokens_client_api::TokenInfo;
+    start("alice");
+    exchange_client_plugin::names::forget();
+    // Token 6 has no symbol; the wallet's record of it is asked of the wallet's plugin, and ITS label is shown.
+    let wallets = TokenInfo { id: 6, ..TokenInfo::default() };
+    let read_token = |request: u64| -> (api::Token, usize) {
+        broker::request(plugin, VIEW, request, "token", psio::to_pssz(&(6u32,)));
+        let out = broker::sent();
+        // (Held from the first time: answered with nothing asked of anybody.)
+        if out.iter().any(|e| e.in_reply_to == Some(request)) {
+            return (reply_to::<Option<api::Token>>(&out, request).unwrap().unwrap(), 0);
+        }
+        let (asked, _) = the_read(&out);
+        let stamped = Stamped { body: format!(r#"{{"data":{{"token":{}}}}}"#, token_json(6, "", "genesis", 7, 0, 0)).into_bytes(), block: Some(Stamp { number: 40, id: "id40".to_string() }) };
+        broker::reply(plugin, asked, OK, psio::to_pssz(&stamped));
+        let mut asked_of_wallet = 0;
+        let mut all = Vec::new();
+        loop {
+            let more = broker::sent();
+            if more.is_empty() {
+                break;
+            }
+            for e in more {
+                if e.to == "tokens" && e.method == "token" && e.in_reply_to.is_none() {
+                    assert_eq!(psio::from_pssz::<(u32,)>(&e.body).unwrap().0, 6);
+                    asked_of_wallet += 1;
+                    broker::reply(plugin, e.request, OK, psio::to_pssz(&Some(wallets.clone())));
+                } else {
+                    all.push(e);
+                }
+            }
+        }
+        (reply_to::<Option<api::Token>>(&all, request).unwrap().unwrap(), asked_of_wallet)
+    };
+    let (token, asked) = read_token(1);
+    assert_eq!((token.symbol.clone(), asked), (wallets.label(), 1), "shown as the wallet's label, whatever its rule is");
+    assert!(token.say.starts_with(&wallets.label()), "{}", token.say);
+    // Met again: the wallet is not asked again.
+    let (again, asked) = read_token(2);
+    assert_eq!((again.symbol, asked), (wallets.label(), 0));
+    // Nothing in this plugin composes an issuer's name of a token.
+    for source in [include_str!("../src/query.rs"), include_str!("../src/names.rs"), include_str!("../src/logic.rs")] {
+        assert!(!source.contains("{issuer}.#"), "the plugin works a token's name out itself");
+    }
+    exchange_client_plugin::names::forget();
 }

@@ -158,7 +158,7 @@ fn gold() -> api::Offer {
         says: "GOLD is available for 12.5 PSI.".to_string(),
         price: "12.5".to_string(),
         price_units: "1250".to_string(),
-        paid_in: api::TokenLabel { id: 1, label: "PSI".to_string(), note: "symbol.#1".to_string() },
+        paid_in: api::TokenLabel { id: 1, label: "PSI".to_string(), note: String::new() },
     }
 }
 
@@ -188,9 +188,9 @@ fn a_purchase_asks_the_plugin_once_and_shows_its_sentence() {
     let sent_args = psio::from_pssz::<args::buy>(&asked[0].body).unwrap();
     // The most to pay is the price the person saw; no address to return to.
     assert_eq!((sent_args.token, sent_args.name.as_str(), sent_args.max_price.as_str(), sent_args.back.as_str()), (7, "gold", "1250", ""));
-    client::reply(view, asked[0].request, OK, psio::to_pssz(&api::Done { text: "GOLD is yours. alice.#7 is now called GOLD.".to_string(), block: 12 }));
+    client::reply(view, asked[0].request, OK, psio::to_pssz(&api::Done { text: "GOLD is yours. Your token is now called GOLD.".to_string(), block: 12 }));
     let (frame, asked) = sent();
-    assert!(flat(&frame.unwrap()).contains("GOLD is yours. alice.#7 is now called GOLD."));
+    assert!(flat(&frame.unwrap()).contains("GOLD is yours. Your token is now called GOLD."));
     // Her symbols are read again.
     assert_eq!(asked.iter().map(|e| e.method.as_str()).collect::<Vec<_>>(), ["free_symbols"]);
 }

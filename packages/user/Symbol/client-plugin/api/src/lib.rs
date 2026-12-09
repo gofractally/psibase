@@ -60,11 +60,10 @@ pub struct FreeSymbol {
     pub offered: bool,
 }
 
-/// A token as a person reads it. THE WALLET'S ONE RULE: the symbol this
-/// chain registered for it ("PSI"), or else its issuer's name of it
-/// ("alice.GOLD"; "alice.#7" while its issuer has not named it). Where
-/// the label is a symbol, `note` is the issuer's name of it, for the (i)
-/// beside it; empty otherwise.
+/// A token as a person reads it: `label` is THE WALLET'S PLUGIN'S label of
+/// it (its one rule for every view), asked of the wallet and never worked
+/// out here. `note`: what the wallet says stands beside the label on
+/// request (its (i)); empty where the wallet gives none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct TokenLabel {
     pub id: u32,

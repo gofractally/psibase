@@ -10,7 +10,25 @@ use psibase_client_plugin::rt::{self, testing as broker};
 use symbol_client_plugin::__dispatcher as plugin;
 use symbol_client_plugin::api::{offer, Done, Offer, TokenChoice};
 use symbol_client_plugin::words;
-use tokens_client_api::{Address, Limits};
+use tokens_client_api::{Address, Limits, TokenInfo};
+
+/// The wallet's record of a token, as its plugin answers `token(id)` here:
+/// token 1 is PSI, token 9 has the symbol OAK, the others have none.
+fn wallets(id: u32) -> TokenInfo {
+    let symbol = match id {
+        1 => "psi",
+        9 => "oak",
+        _ => "",
+    };
+    TokenInfo { id, symbol: symbol.to_string(), ..TokenInfo::default() }
+}
+
+/// HOW A TOKEN IS CALLED in what this plugin says: the wallet's own label
+/// of it, whatever the wallet's rule is on this tree. Every expected
+/// sentence below is made with it, never with a name written here.
+fn called(id: u32) -> String {
+    wallets(id).label()
+}
 
 /// What the wallet answers a `request_payment`.
 #[derive(Clone)]
@@ -154,6 +172,10 @@ impl Host {
                             Wallet::NeedsUser => (ERROR, psio::to_pssz(&NEEDS.to_string())),
                         }
                     }
+                    ("tokens", "token") => {
+                        let (id,): (u32,) = psio::from_pssz(&envelope.body).unwrap();
+                        (OK, psio::to_pssz(&Some(wallets(id))))
+                    }
                     ("tokens", other) => panic!("the wallet's plugin was asked for {other}: a payment is asked with request_payment"),
                     ("nft", method) => {
                         self.to_nft.push(method.to_string());
@@ -196,7 +218,7 @@ fn a_purchase_is_one_transaction_of_the_wallets_transfer_and_this_services_actio
     assert_eq!(asked.back, "/?name=gold");
     // ONE transaction: the wallet's transfer first, then this plugin's own action.
     assert_eq!(host.submitted, [vec![pair("tokens", "transfer"), pair("symbol", "buyfor")]]);
-    assert_eq!(done.text, "GOLD is yours. alice.#7 is now called GOLD.");
+    assert_eq!(done.text, format!("GOLD is yours. {} is now called GOLD.", called(7)));
 }
 
 #[test]
@@ -240,9 +262,10 @@ fn what_cannot_be_bought_is_said_before_the_wallet_is_asked() {
         (7, true, "1250", "GOLD is taken. Try another name."),
         (7, false, "1249", "The price went up to 12.5 PSI while you were deciding. Look at it again."),
     ] {
+        let says = says.replace("PSI", &called(1));
         let mut host = Host::new("alice", Wallet::Pays);
         host.taken = taken;
-        assert_eq!(host.buy(token, "gold", most), Err(says.to_string()));
+        assert_eq!(host.buy(token, "gold", most), Err(says.clone()));
         assert!(host.asked.is_empty() && host.submitted.is_empty(), "{says}: the wallet was asked");
     }
     // Signed out.
@@ -275,7 +298,7 @@ fn a_symbol_still_on_offer_from_the_service_goes_on_a_token_by_this_services_act
     let done: Done = psio::from_pssz(&host.view("put_on", psio::to_pssz(&(7u32, "GOLD".to_string()))).unwrap()).unwrap();
     assert_eq!(host.submitted, [vec![pair("symbol", "assign")]]);
     assert!(host.to_nft.is_empty() && host.asked.is_empty());
-    assert_eq!(done.text, "alice.#7 is now called GOLD.");
+    assert_eq!(done.text, format!("{} is now called GOLD.", called(7)));
 }
 
 #[test]
@@ -301,7 +324,7 @@ fn taking_a_symbol_off_is_this_services_action_alone() {
     let done: Done = psio::from_pssz(&host.view("take_off", psio::to_pssz(&(9u32,))).unwrap()).unwrap();
     assert_eq!(host.submitted, [vec![pair("symbol", "unassign")]]);
     assert!(host.to_nft.is_empty());
-    assert_eq!(done.text, "OAK is off alice.#9. It is still yours, to put on a token again.");
+    assert_eq!(done.text, "OAK is off its token. It is still yours, to put on a token again.");
     assert_eq!(host.view("take_off", psio::to_pssz(&(7u32,))).unwrap_err(), "That token has no symbol.");
     assert_eq!(host.view("take_off", psio::to_pssz(&(8u32,))).unwrap_err(), words::NOT_YOURS);
 }
@@ -311,10 +334,10 @@ fn what_a_view_shows_of_a_name_and_of_a_token() {
     let mut host = Host::new("alice", Wallet::Pays);
     let shown = |host: &mut Host, name: &str| -> Offer { psio::from_pssz(&host.view("offer", psio::to_pssz(&(name.to_string(),))).unwrap()).unwrap() };
     let gold = shown(&mut host, " Gold ");
-    assert_eq!((gold.symbol.as_str(), gold.state.as_str(), gold.says.as_str()), ("GOLD", offer::FOR_SALE, "GOLD is available for 12.5 PSI."));
+    assert_eq!((gold.symbol.as_str(), gold.state.as_str(), gold.says), ("GOLD", offer::FOR_SALE, format!("GOLD is available for 12.5 {}.", called(1))));
     assert_eq!((gold.price.as_str(), gold.price_units.as_str()), ("12.5", "1250"));
-    // The token it is paid in, by the wallet's rule: its symbol, and its issuer's name of it for the (i).
-    assert_eq!((gold.paid_in.label.as_str(), gold.paid_in.note.as_str()), ("PSI", "symbol.#1"));
+    // The token it is paid in is called as the WALLET calls it: its plugin's label, asked of the wallet.
+    assert_eq!(gold.paid_in.label, called(1));
     host.taken = true;
     assert_eq!(shown(&mut host, "gold").state, offer::TAKEN);
     // Not a name: said without asking the node (which would panic here on a query it does not know).
@@ -324,20 +347,29 @@ fn what_a_view_shows_of_a_name_and_of_a_token() {
     }
     let token = |host: &mut Host, id: u32| -> TokenChoice { psio::from_pssz(&host.view("token", psio::to_pssz(&(id,))).unwrap()).unwrap() };
     let hers = token(&mut host, 7);
-    // Never a bare number: a token without a symbol is its issuer's name of it.
-    assert_eq!((hers.token.label.as_str(), hers.yours, hers.problem.as_str()), ("alice.#7", true, ""));
+    assert_eq!((hers.token.label, hers.yours, hers.problem.as_str()), (called(7), true, ""));
     assert_eq!(token(&mut host, 8).problem, words::NOT_YOURS);
     let named = token(&mut host, 9);
-    assert_eq!((named.token.label.as_str(), named.token.note.as_str(), named.symbol.as_str()), ("OAK", "alice.#9", "OAK"));
+    assert_eq!((named.token.label, named.symbol.as_str()), (called(9), "OAK"));
     assert!(named.problem.contains("called OAK already"));
 }
 
 #[test]
-fn amounts_and_names_in_words() {
+fn amounts_in_words() {
     assert_eq!(words::decimal(1250, 2), "12.5");
     assert_eq!(words::decimal(5, 4), "0.0005");
     assert_eq!(words::decimal(300, 2), "3");
     assert_eq!(words::decimal(7, 0), "7");
-    assert_eq!(words::label(7, "alice", "GOLD", "").label, "alice.GOLD");
-    assert_eq!(words::label(7, "alice", "GOLD", "au"), symbol_client_plugin::api::TokenLabel { id: 7, label: "AU".to_string(), note: "alice.GOLD".to_string() });
+}
+
+#[test]
+fn a_token_is_called_what_the_wallet_calls_it_whatever_that_is() {
+    // The wallet's plugin is asked for each token shown, and what it answers is shown as it is.
+    let mut host = Host::new("alice", Wallet::Pays);
+    let hers: TokenChoice = psio::from_pssz(&host.view("token", psio::to_pssz(&(7u32,))).unwrap()).unwrap();
+    assert_eq!(hers.token.label, wallets(7).label());
+    let source = include_str!("../src/lib.rs");
+    // Nothing in this plugin composes an issuer's name of a token.
+    assert!(!source.contains(r#"{issuer}.#"#) && !source.contains(r#"{issuer}.{name}"#), "the plugin works a token's name out itself");
+    assert!(source.contains("info.label()"));
 }

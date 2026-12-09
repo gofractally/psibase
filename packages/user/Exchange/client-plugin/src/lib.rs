@@ -25,6 +25,7 @@ pub mod act;
 pub mod grant;
 pub mod live;
 pub mod logic;
+pub mod names;
 pub mod own;
 pub mod query;
 pub mod ticket;
@@ -195,7 +196,11 @@ pub(crate) async fn read(text: String) -> Result<(Value, Option<stamp::Stamp>)> 
         heard(block.number, false);
     }
     let body = String::from_utf8(answer.body).map_err(|_| Error::new("the exchange's answer is not text"))?;
-    Ok((query::data(&body).map_err(failed)?, answer.block))
+    let data = query::data(&body).map_err(failed)?;
+    // How each token in the answer is called is the wallet's word: asked
+    // here, once a token, before anything is made of the answer.
+    names::learn(names::tokens_in(&data)).await;
+    Ok((data, answer.block))
 }
 
 pub(crate) fn number(block: &Option<stamp::Stamp>) -> u32 {

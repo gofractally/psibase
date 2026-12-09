@@ -187,6 +187,7 @@ const buyThroughWallet = async (approve) => {
 };
 
 let token = 0;
+let tokenBefore = "";
 let price = "";
 
 await step("SIGN IN: the symbol app's page, entered with an account made in the browser with a passkey; it says what a symbol is", async () => {
@@ -212,7 +213,7 @@ await step("THE PAGE: one frame (the host's), no request of its own to its servi
     return `frames ${JSON.stringify(frames)}; ${tips.length} (i) explainers`;
 });
 
-await step("THE PRICE: a name that is free is said to be available, for an amount of the network's token called by its symbol with an (i) for its issuer's name; what is no name, and a taken one, are said in words and offer nothing to buy", async () => {
+await step("THE PRICE: a name that is free is said to be available, for an amount of the network's token as the wallet calls it; what is no name, and a taken one, are said in words and offer nothing to buy", async () => {
     const no = await check("ab");
     expect(no.state === "not-a-name" && no.says === "A symbol is 3 to 7 letters." && !(await page.locator('[data-act="buy"]').count()), `"ab": ${JSON.stringify(no)}`);
     const digits = await check("go1d");
@@ -267,7 +268,7 @@ await step("BUY, kept for later: one press; the page shows the WALLET'S sentence
     return `[${went.label}] -> the page: "${went.need}" [Continue in your wallet] -> the wallet: "${went.asks}" -> back, by itself: "${went.result}"`;
 });
 
-await step("THE TOKEN: typed by its number, it is called by the wallet's rule (its creator's name of it, never a bare number); somebody else's token cannot take a symbol, and the page says so before anything is paid", async () => {
+await step("THE TOKEN: typed by its number, it is called as the WALLET calls it (its plugin's label); somebody else's token cannot take a symbol, and the page says so before anything is paid", async () => {
     await check(SECOND);
     await page.check('input[name="where"][value="token"]');
     await page.fill("#token", "1");
@@ -276,7 +277,9 @@ await step("THE TOKEN: typed by its number, it is called by the wallet's rule (i
     await page.fill("#token", String(token));
     await page.waitForFunction(() => document.querySelector("#token-said .token-name"), null, { timeout: 30000 });
     const called = await text("#token-said .token-name");
-    expect(called === `${A}.#${token}` && !(await page.locator('[data-act="buy"]').isDisabled()), `the token is called "${called}"`);
+    // As the WALLET calls it (its plugin's label, whatever its rule is on this chain): the page shows that and nothing of its own.
+    tokenBefore = (await plugin("token", { token })).token.label;
+    expect(called === tokenBefore && called.length > 0 && !(await page.locator('[data-act="buy"]').isDisabled()), `the token is called "${called}"; the wallet's label is "${tokenBefore}"`);
     return `token ${token} is shown as "${called}"; the network's token: "${await text("#token-said")}" was refused in words`;
 });
 
@@ -286,12 +289,12 @@ await step("PUT ON A TOKEN: a symbol kept for later goes on the person's token f
     await page.click(`#yours form[data-put="${FIRST}"] button[type="submit"]`);
     await until("#result", "is now called");
     const said = await text("#result");
-    expect(said === `${A}.#${token} is now called ${FIRST.toUpperCase()}.`, `the page says "${said}"`);
+    expect(said === `${tokenBefore} is now called ${FIRST.toUpperCase()}.`, `the page says "${said}"`);
     await page.waitForFunction((s) => !document.querySelector(`#yours li[data-symbol="${s}"]`), FIRST, { timeout: 30000 });
     expect(new URL(page.url()).href === home, `the page went to ${page.url()}`);
     // The token is now called by its symbol, with an (i) that shows its creator's name of it.
     const seen = await plugin("token", { token });
-    expect(seen.token.label === FIRST.toUpperCase() && seen.token.note === `${A}.#${token}` && seen.symbol === FIRST.toUpperCase(), `the token reads ${JSON.stringify(seen)}`);
+    expect(seen.token.label === FIRST.toUpperCase() && seen.symbol === FIRST.toUpperCase(), `the token reads ${JSON.stringify(seen)}`);
     await check(SECOND);
     await page.check('input[name="where"][value="token"]');
     await page.fill("#token", String(token));
@@ -312,7 +315,7 @@ await step("DECLINED in the wallet: back here the page says so, nothing was boug
 
 await step("TAKEN OFF (the plugin's command, which the terminal and the wallet use): the symbol is back under Your symbols, and goes on again with one press", async () => {
     const off = await plugin("take_off", { token });
-    expect(off.text === `${FIRST.toUpperCase()} is off ${A}.#${token}. It is still yours, to put on a token again.`, `taking it off says "${off.text}"`);
+    expect(off.text === `${FIRST.toUpperCase()} is off its token. It is still yours, to put on a token again.`, `taking it off says "${off.text}"`);
     await page.reload();
     await ready();
     await page.waitForSelector(`#yours li[data-symbol="${FIRST}"]`, { timeout: 30000 });
