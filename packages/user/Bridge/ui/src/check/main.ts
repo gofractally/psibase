@@ -7,7 +7,7 @@
 // (pure, tested); this file draws and calls this chain's own plugin.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
-import { type Answer, type Ask, type Heard, type Post, type Posted, type Want, providerOfSite, readMessage } from "@/lib/talk";
+import { type Answer, type Ask, type Fresh, type Heard, type Here, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage } from "@/lib/talk";
 
 import {
     ALREADY,
@@ -15,6 +15,7 @@ import {
     NOTHING_ASKED,
     NO_OPENER,
     POSTING,
+    byItself,
     askView,
     askWhat,
     fromWords,
@@ -25,6 +26,7 @@ import {
     postWhat,
     postView,
     posted,
+    tooManyByItself,
 } from "./words";
 
 type Methods = {
@@ -52,7 +54,7 @@ const KEY = "bridge:check";
 const kept = (): Held => {
     try {
         const held = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as Held | null;
-        if (held && (held.site === null || providerOfSite(held.site))) {
+        if (held && (held.site === null || askerOfSite(held.site))) {
             return { site: held.site, ask: held.ask ? (readMessage(held.ask) as Ask | null) : null, post: held.post ? (readMessage(held.post) as Post | null) : null, answered: held.answered ?? null };
         }
     } catch {
@@ -60,6 +62,9 @@ const kept = (): Held => {
     }
     return { site: null, ask: null, post: null, answered: null };
 };
+const window_id = newId();
+/** This window held nothing from before: it is a new one, not an earlier one brought forward. Said to its opener once. */
+let isNew = sessionStorage.getItem(KEY) === null;
 const held = kept();
 const keep = () => sessionStorage.setItem(KEY, JSON.stringify(held));
 
@@ -71,16 +76,29 @@ let busy = false;
 let failed = "";
 /** The receipt's line holds what is waited for, not what a press said. */
 let waitNote = false;
+/** The transfer this window tried to receive by itself (its message's id): once each. */
+let tried = "";
 /** Why this chain could not say where it is, for the proof to start from. */
 let wantFailed = "";
 const opener = (): Window | null => (window.opener && window.opener !== window ? (window.opener as Window) : null);
 
 /** A message to the page that opened this window: to the origin that asked, and no other. */
-const tell = (message: Heard | Answer | Want | Posted) => {
+const tell = (message: Heard | Answer | Want | Posted | Here | Fresh) => {
     if (held.site) opener()?.postMessage(message, held.site);
 };
 
-const siteName = () => (held.site ?? "").replace(/^https:\/\//, "");
+/**
+ * WHO ASKS, as it is shown: the other network's bridge. Where its home
+ * page opened this window and passes the bridge's messages on (the
+ * bridge under the dock), that is said beside it.
+ */
+const siteName = () => {
+    const asker = held.site ? askerOfSite(held.site) : null;
+    if (!asker) return (held.site ?? "").replace(/^https:\/\//, "");
+    return asker.through === "home" ? `bridge.${asker.network} (through home.${asker.network})` : `bridge.${asker.network}`;
+};
+/** Under the dock: the app the other network's home page said the messages are from. Only its bridge is heard. */
+let dockApp = "";
 
 const draw = () => {
     $("who").textContent = state.status === "starting" ? "Connecting" : state.user ? `@${state.user}` : "Not signed in";
@@ -138,6 +156,7 @@ const read = async () => {
     }
     draw();
     if (held.post && !held.post.proof) void wantProof(held.post);
+    maybeByItself();
     // A site answered before is answered without a press; a new one waits for the press.
     if (held.ask && !held.post && held.answered === null && known && state.user) void answer();
 };
@@ -186,6 +205,32 @@ const wantProof = async (post: Post) => {
     }
 };
 
+/** How many transfers this window received today for a site without being pressed: kept on this device. */
+const dayKey = (site: string) => `bridge:by-itself:${site}:${new Date().toISOString().slice(0, 10)}`;
+const countToday = (site: string) => Number(localStorage.getItem(dayKey(site)) ?? "0") || 0;
+
+/**
+ * WITH ITS PROOF IN HAND: the transfer is received without a further
+ * press where the rule allows (`byItself`), once for a transfer. Where it
+ * does not, or that fails, the button is there.
+ */
+const maybeByItself = () => {
+    const post = held.post;
+    if (!post?.proof || !held.site || !seen || busy || tried === post.id) return;
+    const answeredThis = held.answered === true && held.ask?.body === post.body;
+    const may = byItself({ signedIn: state.user ?? "", known, asked: seen, answeredThis, today: countToday(held.site) });
+    if (may === "no") return;
+    tried = post.id;
+    if (may === "limit") {
+        waitNote = false;
+        $("post-said").className = "note";
+        $("post-said").textContent = tooManyByItself(siteName());
+        return;
+    }
+    localStorage.setItem(dayKey(held.site), String(countToday(held.site) + 1));
+    void postReceipt();
+};
+
 const postReceipt = async () => {
     const post = held.post;
     if (!post || !post.proof || !held.site || busy || !state.user) return;
@@ -218,11 +263,28 @@ const postReceipt = async () => {
 window.addEventListener("message", (event: MessageEvent) => {
     // Only the window that opened this one, and only another chain's bridge.
     if (!opener() || event.source !== opener()) return;
-    if (!providerOfSite(event.origin) || event.origin === window.location.origin) return;
+    // EXACTLY TWO ORIGINS of another network may ask: its bridge page, and its home page (the dock), which
+    // first says which of its apps the messages are from.
+    const asker = askerOfSite(event.origin);
+    if (!asker || event.origin === window.location.origin) return;
     // One site for the life of this window: the first that asked.
     if (held.site && held.site !== event.origin) return;
+    if (asker.through === "home") {
+        const from = dockFrom(event.data);
+        if (from !== null) {
+            dockApp = from;
+            return;
+        }
+        if (dockApp !== "bridge") return;
+    }
     const message = readMessage(event.data);
     if (!message) return;
+    if (isNew && (message.type === "ask" || message.type === "post")) {
+        // (To the site that asks, once it is known: a page that had a window of this network open before says so.)
+        isNew = false;
+        held.site = event.origin;
+        tell({ bridge: 1, type: "fresh", id: window_id });
+    }
     if (message.type === "ask") {
         const fresh = !held.ask || held.ask.id !== message.id;
         held.site = event.origin;
@@ -248,6 +310,7 @@ window.addEventListener("message", (event: MessageEvent) => {
             // (The same transfer again, now with its proof.)
             held.post = { ...held.post, proof: message.proof };
         }
+        maybeByItself();
         keep();
         tell({ bridge: 1, type: "heard", id: message.id });
         if (fresh) void read();
@@ -263,6 +326,10 @@ $("ask-signin").addEventListener("click", () => void account.signIn());
 $("ask-without").addEventListener("click", () => void answer());
 $("post-signin").addEventListener("click", () => void account.signIn());
 $("post-go").addEventListener("click", () => void postReceipt());
+
+// "HERE", to the page that opened this window, while it is open: a sending page that came back from the
+// wallet is a new document and gets this window back from the message's source.
+window.setInterval(() => tell({ bridge: 1, type: "here", id: window_id }), 1000);
 
 plugin.onState((next) => {
     const user = state.user;

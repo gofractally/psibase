@@ -417,7 +417,7 @@ impl Net {
 }
 
 fn lock_of(home: usize, token: u32, amount: u64, receiver: AccountNumber, sender: Option<AccountNumber>) -> Lock {
-    Lock { token: TokenRef { home: id(home), token }, precision: 2, maxIssued: MAX_ISSUED, amount, receiver: receiver.value, sender: sender.map(|s| s.value) }
+    Lock { token: TokenRef { home: id(home), token }, precision: 2, maxIssued: MAX_ISSUED, amount, receiver: receiver.value, name: bridge_core::payload::NO_NAME, issuer: issuer().value, sender: sender.map(|s| s.value) }
 }
 
 /// A LOCK'S BODY FROM WHAT ITS SENDER KNOWS: the home chain, the token,

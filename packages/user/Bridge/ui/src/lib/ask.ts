@@ -65,6 +65,20 @@ export const backToTake = (where: { pathname: string; search: string }): number 
     return where.pathname === "/" && found ? Number(found[1]) : null;
 };
 
+/**
+ * WHAT ANOTHER APP'S LINK HANDS THE FORM (the wallet's "send it with the
+ * bridge"): `/?to=<name@network>&token=<number or symbol>&amount=<amount>`.
+ * It only fills the form; nothing is sent without the person's press.
+ * Null: the address carries none of it.
+ */
+export const handedOver = (where: { pathname: string; search: string }): { to: string; token: string; amount: string } | null => {
+    const asked = new URLSearchParams(where.search);
+    if (where.pathname !== "/" || asked.has("back")) return null;
+    const short = (name: string, most: number) => (asked.get(name) ?? "").trim().slice(0, most);
+    const [to, token, amount] = [short("to", 300), short("token", 32), short("amount", 40)];
+    return to || token || amount ? { to, token, amount } : null;
+};
+
 // ---- framed: the host shows the other app ----
 
 /** The trusted page that frames apps (the home page with its dock). */
@@ -91,7 +105,7 @@ export const askHost = (need: Need, user: string, where: Where, post: (message: 
 // ---- the draft: what the person had entered, kept across the visit ----
 
 /** What was being sent (`provider`: where its chain was checked). `again`: it was already tried by itself once after a return. */
-export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: { trustee: string; kind: number; tag: string }; again?: boolean };
+export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: { trustee: string; kind: number; tag: string }; /** The token as it was shown ("PSI"), for what is said after the send. */ label: string; again?: boolean };
 
 const draftKey = (user: string) => `bridge:send-draft:${user}`;
 type Kept = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -116,7 +130,7 @@ export const takeDraft = (user: string, kept: Kept = window.sessionStorage): Dra
         // (Where it is paid from: what is not such a place is the person's own balance.)
         const place = (typeof read.from === "object" && read.from !== null ? read.from : {}) as Record<string, unknown>;
         const from = { trustee: typeof place.trustee === "string" ? place.trustee : "", kind: typeof place.kind === "number" ? place.kind : 0, tag: typeof place.tag === "string" ? place.tag : "" };
-        return { token: of("token"), amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, again: read.again === true };
+        return { token: of("token"), amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, label: of("label"), again: read.again === true };
     } catch {
         return null;
     }

@@ -14,9 +14,9 @@ export type Asked = {
     here: string;
 };
 
-export const NOTHING_ASKED = "This window is opened by the bridge of another chain, to check a transfer before it is sent and to receive it after. Nothing has asked yet.";
-export const NO_OPENER = "This window was not opened by another chain's bridge. There is nothing to do here: close it.";
-export const SIGN_IN_FIRST = "Sign in here to answer: the answer is given as you, on this chain.";
+export const NOTHING_ASKED = "This window is opened by the bridge of another network, to check a transfer before it is sent and to receive it after. Nothing has asked yet.";
+export const NO_OPENER = "This window was not opened by another network's bridge. There is nothing to do here: close it.";
+export const SIGN_IN_FIRST = "Sign in here to answer: the answer is given as you, on this network.";
 export const FIRST_TIME = "You have not answered this site before. It learns from the answer whether that account can receive this here.";
 
 /** "Can alice send 10.00 CFE to bob here?" */
@@ -27,7 +27,7 @@ export const askWhat = (asked: Asked): string =>
 export const fromWords = (from: ChainSeen): string => {
     const name = chainNameWords(from.name, from.name_time);
     const provider = providerWords(from.provider);
-    return from.same_name ? `From: ${provider} · id ${shortId(from.chain)} · ${name} (another chain here uses the same name)` : `From: ${name} · ${provider}`;
+    return from.same_name ? `From: ${provider} · id ${shortId(from.chain)} · ${name} (another network here uses the same name)` : `From: ${name} · ${provider}`;
 };
 
 /** What the window says after answering. The reason stays in this window. */
@@ -37,8 +37,8 @@ export const answerWords = (asked: Asked, site: string, signedIn = true): string
         : `No: ${asked.why}. ${site} was told no, and not why.`;
 
 export const NO_ACCOUNT = "No account here? It can still be answered, and the tokens can still be sent.";
-export const WAITS_FOR_AN_ACCOUNT = "Once sent, it is not received until someone with an account here posts the receipt.";
-export const POST_SIGN_IN = "Sign in to post the receipt: it is posted as you, on this chain. Anyone with an account here can post it. Until someone does, it is not received.";
+export const WAITS_FOR_AN_ACCOUNT = "Once sent, it arrives when someone with an account here opens it.";
+export const POST_SIGN_IN = "Sign in to receive it here: it is received as you, on this network. Anyone with an account here can do it. Until someone does, it has not arrived.";
 
 /**
  * WHAT THE QUESTION'S PART OF THE WINDOW SHOWS, from what is known.
@@ -60,8 +60,28 @@ export const askView = (now: { starting: boolean; signedIn: boolean; known: bool
 /** "10.00 CFE for bob" */
 export const postWhat = (asked: Asked): string => `${asked.amount} ${asked.token_name} for ${asked.receiver}`;
 export const postFrom = (asked: Asked, seq: string): string => `Sent as number ${seq}. ${fromWords(asked.from)}`;
-export const POSTING = "Posting…";
-export const waitingProof = (site: string) => `Waiting for ${site} to show that it was sent: about 2 seconds after a send.`;
+export const POSTING = "Receiving…";
+export const RECEIVE_HERE = "Receive it here";
+
+/** How many receipts this window posts by itself for one site in a day. */
+export const BY_ITSELF_A_DAY = 20;
+export const tooManyByItself = (site: string) => `This window has received ${BY_ITSELF_A_DAY} transfers for ${site} today without being pressed. Press “${RECEIVE_HERE}” for this one.`;
+/**
+ * WHETHER A TRANSFER HANDED OVER IS RECEIVED WITHOUT A PRESS HERE. Only
+ * for a site this person has answered before on this network; and only
+ * a transfer that is the person's own (they are its receiver, or its
+ * sender by name) or the very one this window was asked about in this
+ * session; and not more than `BY_ITSELF_A_DAY` for a site in a day. So
+ * that a site cannot have a person pay to receive strangers' transfers
+ * all day. "no": the button is there; "limit": the button and the sentence.
+ */
+export const byItself = (now: { signedIn: string; known: boolean; asked: Asked | null; answeredThis: boolean; today: number }): "yes" | "no" | "limit" => {
+    if (!now.signedIn || !now.known || !now.asked) return "no";
+    const own = now.asked.receiver === now.signedIn || now.asked.sender === now.signedIn;
+    if (!own && !now.answeredThis) return "no";
+    return now.today >= BY_ITSELF_A_DAY ? "limit" : "yes";
+};
+export const waitingProof = (site: string) => `Waiting for ${site}: a few seconds after it is sent.`;
 
 /**
  * WHAT THE RECEIPT'S PART OF THE WINDOW SHOWS before a press. The button
@@ -75,7 +95,7 @@ export const postView = (now: { starting: boolean; signedIn: boolean; proof: boo
     if (!now.proof) return { go: false, signIn: false, note: waitingProof(now.site) };
     return { go: true, signIn: false, note: "" };
 };
-export const posted = (asked: Asked): string => `Posted. ${asked.receiver}'s wallet here shows it as held for them by the bridge.`;
+export const posted = (asked: Asked): string => `Arrived. ${asked.receiver} can take it into their balance here.`;
 export const ALREADY = "It was received here already.";
 
 /**

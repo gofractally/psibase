@@ -371,7 +371,7 @@ impl Net {
     /// A LOCK'S BODY FROM WHAT ITS SENDER KNOWS: the home chain, the
     /// token, its precision and maximum, the amount, the receiver, the sender.
     fn lock_body(&self, home: usize, token: u32, amount: u64, receiver: AccountNumber, sender: AccountNumber) -> Vec<u8> {
-        payload::pack(&BridgePayload::Lock(Lock { token: TokenRef { home: self.id(home), token }, precision: 2, maxIssued: MAX_ISSUED, amount, receiver: receiver.value, sender: Some(sender.value) })).unwrap()
+        payload::pack(&BridgePayload::Lock(Lock { token: TokenRef { home: self.id(home), token }, precision: 2, maxIssued: MAX_ISSUED, amount, receiver: receiver.value, name: bridge_core::payload::NO_NAME, issuer: issuer().value, sender: Some(sender.value) })).unwrap()
     }
 
     /// A RETURN'S: the home chain, the home token, the amount, the receiver, the sender.
