@@ -1824,6 +1824,78 @@ if (process.env.DOCK !== "0") {
         return `chain B's window, signed out: “${asks}”, “${from}”; after “Sign in” there: “${as}” “${differs.slice(0, 60)}…” “${answer.slice(0, 50)}”${pressedAnswer ? " (on “Answer it”)" : ""}; then “${told}”; ${await windowShot(c, "first-use")}`;
     });
 
+    /** The wallet's page comes up on top in the dock of `p`; Decline is pressed ON IT; it comes down. What the dock's bar and the page said. */
+    const declineInDock = async (p) => {
+        const page = p.page;
+        await until(p, "the wallet's page did not come up on top inside the dock", async () => (await page.locator("#ask:not([hidden])").count()) > 0 && (await dockApproval(p)?.getByTestId("approve-no").isVisible().catch(() => false)), 120000);
+        const approval = dockApproval(p);
+        const question = await flat(approval.locator("#decide"));
+        await page.waitForTimeout(1500);
+        await approval.getByTestId("approve-no").click();
+        await page.waitForSelector("#ask", { state: "hidden", timeout: 30000 });
+        return question;
+    };
+
+    await step("D8", `DECLINED ON THE WALLET'S PAGE, IN THE DOCK, AND ASKED AGAIN: (a) a payment: ${NEW.A} sends 1 more to ${NEW.B}@${rootB} and declines the wallet's question: nothing is sent and the page says so; Send again brings the wallet's page up AGAIN (a payment is asked anew each time), approved, delivered; (b) holding a token: on chain B's dock ${NEW.B} presses “Take into balance” for the token never held, declines: nothing is taken and the page says so; pressed again the wallet asks AGAIN, approved, and it is in the balance`, c, async (page) => {
+        // (a) THE PAYMENT, on chain A's dock; chain B's window from the step before is still open and known.
+        if (!(await inDock(ca))) await enterDock(ca);
+        await openInDock(ca, "bridge", bridgeUp);
+        const f = dockFrame(ca, "bridge");
+        const send = f.locator('main [data-testid="send"]');
+        const choice = send.locator(`[data-testid="token-choice"][data-token="${PSI_A}"] input`);
+        await choice.waitFor({ timeout: 60000 });
+        const fill = async () => {
+            await choice.check();
+            await send.locator('[data-testid="send-amount"]').fill("1");
+            await send.locator('[data-testid="send-to"]').fill(`${NEW.B}@${rootB}`);
+            await send.locator('[data-testid="send-button"]').click();
+            // (Should the window have been closed, the dock asks again and it is opened.)
+            const bar = page.locator('#bar:not([hidden]) [data-do="outside-open"]');
+            if (await bar.isVisible({ timeout: 4000 }).catch(() => false)) {
+                const [tab] = await Promise.all([c.context.waitForEvent("page", { timeout: 30000 }), bar.click()]);
+                await equip(c, tab);
+                c.check = tab;
+            }
+        };
+        const sentBefore = await f.locator('main [data-testid="sent-row"]').count();
+        await fill();
+        const askedPayment = await declineInDock(ca);
+        let declined = null;
+        await until(ca, "after Decline the bridge's page says nothing", async () => ((declined = await said(send, 1000).catch(() => null)), !!declined && !/Waiting for|Press “Open”/.test(declined.text)), 60000);
+        if (/needs-user/.test(declined.text) || (await f.locator('main [data-testid="needs-you"]').count())) throw new Error(`after Decline the page says: ${declined.text}`);
+        if (await f.locator('main [data-testid="send-receipt"]').count()) throw new Error("declined, and something was sent");
+        await page.waitForTimeout(1500);
+        if ((await f.locator('main [data-testid="sent-row"]').count()) !== sentBefore) throw new Error("declined, and a transfer is listed under Sent");
+        // AGAIN: the wallet's page comes up again, and approved it goes.
+        await fill();
+        const again = await approvingInDock(ca, "asked again, the send did not finish", async () => (await f.locator('main [data-testid="send-receipt"]').count()) > 0);
+        if (again.length !== 1 || again[0].app !== "tokens") throw new Error(`asked again, the dock showed ${again.length} approval page(s)`);
+        await until(ca, "the second send was not delivered", async () => (await send.locator('[data-testid="note"] p[role]').allInnerTexts().catch(() => [])).some((t) => t.replace(/\s+/g, " ").trim() === `Delivered on ${rootB} by ${NEW.B}.`), WAIT);
+
+        // (b) HOLDING A TOKEN, on chain B's dock: what arrived for the account that never held it.
+        const fb = await firstOpen(cb, "bridge", bridgeUp);
+        const received = fb.locator('main [data-testid="received"]');
+        const take = fb.locator('main [data-testid="take"]').first();
+        await until(cb, `nothing arrived for ${NEW.B}`, async () => (await fb.locator('main [data-testid="deposit"]').count()) > 0, 120000);
+        const row = await flat(fb.locator('main [data-testid="deposit"]').first().locator("p").first());
+        await take.click();
+        const askedHold = await declineInDock(cb);
+        if (!/hold/i.test(askedHold)) throw new Error(`the wallet's first question for a token never held is: ${askedHold}`);
+        let notTaken = null;
+        await until(cb, "after Decline the bridge's page says nothing", async () => ((notTaken = await said(received, 1000).catch(() => null)), !!notTaken), 60000);
+        if (/needs-user/.test(notTaken.text) || /is in your balance/.test(notTaken.text)) throw new Error(`after Decline the page says: ${notTaken.text}`);
+        if (!(await fb.locator('main [data-testid="deposit"]').count())) throw new Error("declined, and what arrived is no longer listed");
+        // AGAIN: asked anew (to hold it, then to move it), approved, taken.
+        await take.click();
+        let note = null;
+        const asks = await approvingInDock(cb, "asked again, the take was not answered", async () => {
+            note = await said(received, 1000).catch(() => null);
+            return !!note && /is in your balance\.$/.test(note.text) && !(await page.locator("#ask:not([hidden])").count());
+        });
+        if (asks.length < 1) throw new Error("asked again after a declined acceptance, the wallet's page did not come up");
+        return `(a) the wallet asked “${askedPayment.slice(0, 110)}”; declined: the page says “${declined.text}”, nothing sent; again: asked again, approved, delivered. (b) arrived “${row}”; the wallet asked “${askedHold.slice(0, 110)}”; declined: “${notTaken.text}”; again: ${asks.length} page(s) on top, then “${note.text}”; ${await snap(c, "dock-declined-then-approved")}`;
+    });
+
 }
 
 console.log("\n== Problems seen on the pages (console errors, page errors, HTTP >= 400) ==");

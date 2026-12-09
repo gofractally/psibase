@@ -201,6 +201,8 @@ struct Host {
     wrapped: Vec<(String, u32, u32)>,
     /// A wrapped token → the bridge's other token that has the name it would have.
     same_name: BTreeMap<u32, u32>,
+    /// The memo of each take the wallet was asked for.
+    take_memos: Vec<String>,
     opened: Vec<u32>,
     endorsed: Vec<String>,
     deposits: BTreeMap<u32, u64>,
@@ -296,6 +298,7 @@ impl Host {
             read_asked: 0,
             wrapped: Vec::new(),
             same_name: BTreeMap::new(),
+            take_memos: Vec::new(),
             opened: Vec::new(),
             endorsed: vec![there(), third()],
             deposits: BTreeMap::new(),
@@ -553,7 +556,9 @@ impl Host {
                 if a.from.trustee == "bridge" {
                     assert_eq!(a.from, tokens_client_api::Address { trustee: "bridge".to_string(), beneficiary: self.user.clone(), kind: 16, tag: String::new(), name: String::new() }, "from: what the bridge holds for the user");
                     assert_eq!(a.to, tokens_client_api::Address { trustee: self.user.clone(), beneficiary: self.user.clone(), kind: 0, tag: String::new(), name: String::new() }, "to: the user's own balance, and nowhere else");
-                    assert_eq!(a.memo, logic::memo::RECEIVED);
+                    // (Named by the network it came from where that has a confirmed name here: `the_take_names_the_network`.)
+                    assert!(a.memo == logic::memo::RECEIVED || a.memo.starts_with("received from "), "the take's memo: {}", a.memo);
+                    self.take_memos.push(a.memo.clone());
                     assert_eq!(a.standing, None, "no standing permission is asked for this direction");
                     assert_eq!(a.back, bridge_client_plugin::api::back_to_take(a.token));
                     self.takes_asked.push((a.token, a.amount.clone(), a.tx));
@@ -1678,7 +1683,10 @@ fn a_transfer_received_already_is_said_so_and_nothing_is_signed() {
     assert_eq!(host.events.iter().filter(|e| *e == "transfers_changed").count(), 2, "the link kept, and the link forgotten");
     // What arrived is where the sentence says: in the deposit, and `take` takes it.
     assert_eq!(host.deposits(), vec![Deposit { token: 12, token_name: "#12".to_string(), amount: "10.00".to_string(), units: 1000 }]);
+    // (Its network has a confirmed name here: the take's memo names it, as the arrival's did.)
+    host.names.insert(there(), ("ChainB".to_string(), 1_797_000_000, Vec::new()));
     assert_eq!(host.take(12).unwrap().text, "10.00 #12 is in your balance.");
+    assert_eq!(host.take_memos.last().map(String::as_str), Some("received from ChainB"));
     // With no link at all, and whoever it was for: the same answer.
     assert!(host.receive(&there(), 0, "").unwrap().text.starts_with("It was received here already."));
     assert_eq!(host.applied.len(), 1, "only the take");
@@ -2840,4 +2848,14 @@ fn a_site_answered_before_is_known_and_others_are_not() {
     for bad in ["http://bridge.chaina.example", "bridge.chaina.example", "https://bridge.chaina.example/x"] {
         assert_eq!(host.know_site(bad), Err("a site is https:// and a host's name".into()), "{bad}");
     }
+}
+
+#[test]
+fn the_take_names_the_network_as_the_arrival_does_and_cuts_a_long_name_never_its_words() {
+    assert_eq!(logic::take_memo("open-net"), "received from open-net");
+    assert_eq!(logic::take_memo(""), "received from another network");
+    let long = "n".repeat(200);
+    assert_eq!(logic::take_memo(&long).len(), 80);
+    assert!(logic::take_memo(&long).starts_with("received from n"));
+    assert!(logic::take_memo(&"é".repeat(60)).len() <= 80);
 }

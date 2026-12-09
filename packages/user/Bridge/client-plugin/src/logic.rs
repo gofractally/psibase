@@ -266,3 +266,17 @@ pub fn is_account_name(text: &str) -> bool {
     let bytes = text.as_bytes();
     (1..=18).contains(&bytes.len()) && bytes[0].is_ascii_lowercase() && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
+
+/// "received from <network>", within the ledger's 80 bytes: the name is
+/// cut, never the words. No name: [`memo::RECEIVED`].
+pub fn take_memo(network: &str) -> String {
+    if network.is_empty() {
+        return memo::RECEIVED.to_string();
+    }
+    const BEFORE: &str = "received from ";
+    let mut room = (80 - BEFORE.len()).min(network.len());
+    while !network.is_char_boundary(room) {
+        room -= 1;
+    }
+    format!("{BEFORE}{}", &network[..room])
+}

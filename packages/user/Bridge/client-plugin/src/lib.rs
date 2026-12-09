@@ -333,6 +333,19 @@ fn first_name(body: &[u8]) -> String {
     }
 }
 
+/// THE MEMO OF A TAKE, as the wallet's history shows it: for a token that
+/// stands for another network's, "received from <that network's
+/// confirmed name>", as its arrival said "from <name>"; "received from
+/// another network" where no name is confirmed, and for a token of this
+/// network that came back (it may have been on several).
+async fn take_memo(token: u32) -> String {
+    let name = match query::home(token).await {
+        Ok(Some(home)) => chain_seen(&logic::hex(&home.chain)).await.map(|seen| seen.name).unwrap_or_default(),
+        _ => String::new(),
+    };
+    logic::take_memo(&name)
+}
+
 /// The body a caller gave as text. Empty text: none given.
 /// RECEIVE, however the proof is had. `proof` None: the relay app's
 /// plugin fetches it from the sending chain's provider. Some: the bytes
@@ -610,7 +623,7 @@ async fn into_balance(token: u32, units: u64, user: AccountNumber) -> Result<Opt
             return Err(error);
         }
     };
-    match the_wallet().request_payment(tx.handle(), token, amount, from, to, logic::memo::RECEIVED.to_string(), None, back).await {
+    match the_wallet().request_payment(tx.handle(), token, amount, from, to, take_memo(token).await, None, back).await {
         Ok(true) => Ok(Some(tx.submit().await.map_err(plain)?)),
         Ok(false) => {
             tx.drop().await?;
