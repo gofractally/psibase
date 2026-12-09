@@ -15,12 +15,11 @@ import "@xterm/xterm/css/xterm.css";
 
 import { Files, type FromChooser } from "./files";
 import { cellAt, keyOf, keysOfText } from "./keys";
+import { CANDIDATES } from "./apps";
 import { type Channel, connect, rootHost, waitsForDock } from "./link";
 import { startModule, toHex } from "./module";
 import { type Cmd, type Input, startShell } from "./shell";
 
-/** The apps whose sites are asked for a terminal view (clpsi's own list, rust/clpsi/src/apps.rs `candidates`, and the two apps since). */
-const CANDIDATES = ["www", "tokens", "profiles", "symbol", "vserver", "nft", "sites", "exchange", "contacts", "ipfs"];
 /** Numbers for the host's questions about files, apart from the shell's own. */
 const HOST_ASK = 1 << 30;
 
