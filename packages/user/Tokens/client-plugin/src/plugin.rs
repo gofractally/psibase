@@ -3457,43 +3457,6 @@ impl ApiHandler for Tokens {
         Ok(units.to_string())
     }
 
-    async fn deposit_into(&self, tx: u64, token: u32, kind: u8, amount_units: String, memo_text: String) -> Result<()> {
-        // An app asks for a deposit into what IT holds for the user and
-        // nowhere else: the custodian is the caller, by the broker's word.
-        let app = calling_app()?;
-        let me = signed_in()?;
-        let units: u64 = amount_units.trim().parse().map_err(|_| Error::new("an amount in the smallest unit is digits"))?;
-        if units == 0 {
-            return Err(crate::errors::ErrorType::AmountIsZero.into());
-        }
-        if kind < tokens_core::kind::FIRST_FREE {
-            return Err(Error::new("an app's escrow has a type of its own (16 or more)"));
-        }
-        known_token(token).await?;
-        let to = Address { trustee: logic::account(&app)?, beneficiary: me, kind, tag: String::new() };
-        let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo(&memo_text)?, vec![], 0, 0);
-        add(&host::join_transaction(tx), action).await
-    }
-
-    async fn withdraw_from(&self, tx: u64, token: u32, kind: u8, amount_units: String, memo_text: String) -> Result<()> {
-        // The mirror of `deposit_into`: out of what the CALLER holds for
-        // the user and nobody else's, to the user's own balance. Nothing
-        // of the caller's choosing says where from or where to.
-        let app = calling_app()?;
-        let me = signed_in()?;
-        let units: u64 = amount_units.trim().parse().map_err(|_| Error::new("an amount in the smallest unit is digits"))?;
-        if units == 0 {
-            return Err(crate::errors::ErrorType::AmountIsZero.into());
-        }
-        if kind < tokens_core::kind::FIRST_FREE {
-            return Err(Error::new("an app's escrow has a type of its own (16 or more)"));
-        }
-        known_token(token).await?;
-        let from = Address { trustee: logic::account(&app)?, beneficiary: me, kind, tag: String::new() };
-        let action = Service::pack().transfer(token, from, Address::own(me), Quantity::new(units), memo(&memo_text)?, vec![], 0, 0);
-        add(&host::join_transaction(tx), action).await
-    }
-
     async fn accept_into(&self, tx: u64, token: u32, back: String) -> Result<String> {
         // Who asks is the broker's word, as for a payment. The acceptance
         // is the signed-in account's own: there is no argument for whose.

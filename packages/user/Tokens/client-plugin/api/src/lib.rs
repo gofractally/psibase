@@ -2086,24 +2086,6 @@ interface! {
         fn request_payment(tx: u64, token: u32, amount: String, from: Address, to: Address, memo: String, standing: Option<Limits>, back: String) -> bool;
         fn to_units(token: u32, amount: String) -> u64;
         fn to_decimal(token: u32, units: u64) -> String;
-        /// Adds, to a transaction the calling app's plugin opened, a
-        /// deposit of the user's into what THAT app holds for them
-        /// (`<caller>.<user>`, type `kind`): the payment half of a
-        /// purchase. `amount_units` is digits, the smallest unit. It
-        /// submits nothing; the user sees the transaction before it is
-        /// signed, because it crosses apps.
-        fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
-        /// The mirror of `deposit_into`: adds, to a transaction the
-        /// calling app's plugin opened, a withdrawal of the user's from
-        /// what THAT app holds for them (`<caller>.<user>`, type `kind`,
-        /// no tag) to the user's own balance. The custodian is the caller
-        /// and nothing else: it is not an argument. It asks the user
-        /// nothing of its own (it only moves the user's funds toward the
-        /// user); the transaction is shown and signed as any that crosses
-        /// apps. The service's rules stand: an escrow that is whole-only
-        /// is not withdrawn from in part. `amount_units` is digits, the
-        /// smallest unit. It submits nothing.
-        fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
         /// THE WALLET IS ASKED to add the user's `tokens.accept(token)` to
         /// the transaction `tx` the caller opened: what lets an arrived
         /// token into the balance of an account that never held it. It

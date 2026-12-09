@@ -41,12 +41,6 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
 const ADDS_WITHOUT_THE_WORD: &[(&str, &str)] = &[
     // The wallet. `refuel`: the resource app only; the host pins the shape of what it signs as fuel.
     ("packages/user/Tokens/client-plugin/src/plugin.rs", "refuel"),
-    // CONSULT NOTHING: any app's plugin may call them. `deposit_into` moves the user's tokens into the CALLER's
-    // custody (to be removed: callers ask `request_payment`); `withdraw_from` moves what the caller holds for
-    // the user to the user's own balance (to be removed likewise: the owner decided that it is asked about, and
-    // the bridge already asks `request_payment` for it; the Exchange's plugin still calls this).
-    ("packages/user/Tokens/client-plugin/src/plugin.rs", "deposit_into"),
-    ("packages/user/Tokens/client-plugin/src/plugin.rs", "withdraw_from"),
     // nft. `accept`: consults nothing. `offer`: asks with `host::ask` (a question the CLIENT draws, which the
     // pattern rules out: to be brought to it) unless the caller issued the NFT.
     ("packages/user/Nft/client-plugin/src/lib.rs", "accept"),

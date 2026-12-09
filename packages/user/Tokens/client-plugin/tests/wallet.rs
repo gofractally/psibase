@@ -689,48 +689,6 @@ fn own() -> tokens::Address {
     tokens::Address::own(psibase::AccountNumber::new(account("alice")))
 }
 
-#[test]
-fn an_app_withdraws_into_its_transaction_only_from_what_it_holds_for_the_user_itself() {
-    let subscription = start();
-    answer(subscription, 40);
-    // The deposit, and its mirror: the custodian is the CALLER both times.
-    broker::request(plugin, "shop", 31, "deposit_into", psio::to_pssz(&(77u64, 1u32, 16u8, "250".to_string(), String::new())));
-    assert_eq!(added_transfer(sent(), 77), transfer(own(), held_by("shop", 16), 250, ""));
-
-    broker::request(plugin, "shop", 32, "withdraw_from", psio::to_pssz(&(78u64, 1u32, 16u8, "250".to_string(), "back".to_string())));
-    let out = sent();
-    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "nothing is sent and nobody is asked: {out:?}");
-    assert_eq!(
-        added_transfer(out, 78),
-        transfer(held_by("shop", 16), own(), 250, "back"),
-        "out of what the caller holds for the user, to the user's own balance"
-    );
-    let out = sent();
-    let reply = out.iter().find(|e| e.in_reply_to == Some(32)).unwrap();
-    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
-    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "{out:?}");
-
-    // Another caller: another custodian. There is no argument that names one.
-    broker::request(plugin, "bank", 33, "withdraw_from", psio::to_pssz(&(79u64, 1u32, 17u8, "1".to_string(), String::new())));
-    assert_eq!(added_transfer(sent(), 79), transfer(held_by("bank", 17), own(), 1, ""));
-
-    // Refused before anything is added: nothing, a kind that is not an
-    // app's own, an amount that is not units, and the wallet's own view
-    // (which is no app).
-    for (sender, request, kind, amount) in [("shop", 34u64, 16u8, "0"), ("shop", 35, 2, "5"), ("shop", 36, 16, "1.5"), (VIEW, 37, 16, "5")] {
-        broker::request(plugin, sender, request, "withdraw_from", psio::to_pssz(&(80u64, 1u32, kind, amount.to_string(), String::new())));
-        let out = sent();
-        assert!(out.iter().all(|e| e.method != "tx_add"), "{sender} {kind} {amount}: {out:?}");
-        assert_eq!(out.iter().find(|e| e.in_reply_to == Some(request)).unwrap().method, ERROR);
-    }
-}
-
-// ---------------------------------------------------------------------
-// Other apps' requests that the user decides: the request table's rules.
-
-/// The host's storage for persistent tables, as one device keeps it. (It
-/// is NOT kept apart by account here, as a host need not: the plugin's
-/// own check is what the tests of "another account" show.)
 type Store = std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>;
 
 /// Answers what the plugin asks of the host's storage and of its
