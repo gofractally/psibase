@@ -93,6 +93,26 @@ number (`bridge.#5`) until it has one. If two tokens of one network have
 the same name, the second to arrive keeps its number, and the bridge's
 page about it says so.
 
+### A symbol of your own, and the exchange
+
+Both are apps in the home page's list. Whatever needs your tokens brings
+the wallet's own page up on top, as the bridge does.
+
+- **Symbols.** Under **Get a symbol** type a name (say `GOLD`) and press
+  **Check**: the page says whether it is free and what it costs. Choose
+  **Keep it for later** (or **Put it on one of my tokens** and type the
+  token's number), then press **Buy GOLD for … PSI**. The wallet's page
+  comes up on top: **Approve**. A symbol you kept is under **Your
+  symbols**, with **Put on a token**.
+- **A token to put it on.** In the **Wallet**, **Create a token**. Until
+  it has a symbol it is shown by your name for it or by its number.
+- **Exchange.** On the right, **Place an order** has four tabs: **Spot**,
+  **Margin**, **Deposit**, **Withdraw**. **Deposit** moves tokens from
+  your wallet to your trading balance at the exchange (the wallet's page
+  comes up on top to approve it); **Spot** then places an order against
+  the market shown; **Withdraw** brings a balance back. **Your account**
+  at the top lists your trading balances and what you did.
+
 ### What to know
 
 - The same pages work without the home page, each at its own address
@@ -197,6 +217,13 @@ On the home page (the dock):
 - An app in the list cannot be closed.
 - A text screen in the Terminal that needs the wallet's approval is told
   so and is not shown the approval there.
+
+Waiting on the wallet's next version (the demo is started again once more
+when it is in):
+
+- The Wallet's own page inside the home page in Firefox (see below).
+- The wording of the wallet's history and of its question ("Wallet needs
+  your OK: …" in place of "… asks to …: that is yours to decide").
 
 In the bridge:
 

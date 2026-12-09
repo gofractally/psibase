@@ -1615,7 +1615,8 @@ if (process.env.DOCK !== "0") {
         await page.waitForSelector("#ask", { state: "hidden", timeout: 30000 });
         let declined = null;
         await until(p, "after Decline the bridge's page says nothing", async () => ((declined = await said(send, 1000).catch(() => null)), !!declined), 60000);
-        if (!declined.bad || /needs-user/.test(declined.text)) throw new Error(`after Decline the bridge's page says: ${declined.text}`);
+        // (A plain sentence, and what the person can do instead: not a failure in red.)
+        if (declined.text !== "You did not let the bridge see your balances: name the token by its symbol or its number.") throw new Error(`after Decline the bridge's page says: ${declined.text}`);
         if (await f.locator('main [data-testid="needs-you"]').count()) throw new Error("in the dock the bridge's page offers a button to the wallet's page");
         if (!(await let_.count())) throw new Error("declined, the button to ask again is gone");
         // ASKED AGAIN, and approved: the bridge sees the balances, and says nothing about a refusal.
