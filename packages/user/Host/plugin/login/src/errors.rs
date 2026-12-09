@@ -6,4 +6,6 @@ plugin_error! {
     NotConnected(user: String) => "User {user} is not connected to this app",
     AccountNotFound(account: String) => "Account not found: {account}",
     SessionExpired(user: &'a str) => "No valid cached session for {user}; reconnect with connect-account",
+    BadResponse(msg: String) => "Bad response: {msg}",
+    InvalidAccountName(account: &'a str) => "Invalid account name: {account}",
 }

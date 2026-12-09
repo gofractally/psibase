@@ -3,6 +3,7 @@ mod bindings;
 
 mod errors;
 mod helpers;
+mod query_token;
 mod session;
 
 use errors::ErrorType::NotConnected;

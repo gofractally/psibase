@@ -6,6 +6,8 @@ use crate::bindings::auth_sig::plugin::session as AuthSig;
 use crate::bindings::exports::host::login_prompt::api::Credential;
 use crate::bindings::host::types::types::{Error, Pem};
 use crate::errors::ErrorType::{AccountNotFound, UnsupportedAuthService};
+use psibase::services::{auth_any, auth_none, auth_recover, auth_sig};
+use psibase::AccountNumber;
 
 /// Auth services whose plugin can add accounts to this device and log them in.
 enum AuthService {
@@ -21,12 +23,12 @@ impl AuthService {
             return Err(AccountNotFound(account.to_string()).into());
         };
 
-        match details.auth_service.as_str() {
-            "auth-sig" => Ok(Self::AuthSig),
-            "auth-any" => Ok(Self::AuthAny),
-            "auth-none" => Ok(Self::AuthNone),
-            "auth-rcovr" => Ok(Self::AuthRecover),
-            service => Err(UnsupportedAuthService(service.to_string()).into()),
+        match AccountNumber::from_exact(&details.auth_service) {
+            Ok(auth_sig::SERVICE) => Ok(Self::AuthSig),
+            Ok(auth_any::SERVICE) => Ok(Self::AuthAny),
+            Ok(auth_none::SERVICE) => Ok(Self::AuthNone),
+            Ok(auth_recover::SERVICE) => Ok(Self::AuthRecover),
+            _ => Err(UnsupportedAuthService(details.auth_service).into()),
         }
     }
 

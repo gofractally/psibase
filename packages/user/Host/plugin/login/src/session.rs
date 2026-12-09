@@ -1,8 +1,8 @@
 use crate::bindings::host::accounts::admin as HostAccounts;
 use crate::bindings::host::auth::api as HostAuth;
 use crate::bindings::host::types::types::{Claim, Error};
-use crate::bindings::transact::query_auth::api as QueryAuth;
 use crate::errors::ErrorType::SessionExpired;
+use crate::query_token;
 
 fn start_session(user: &str, app: &str, token: &str) {
     HostAuth::set_session(user, app, token);
@@ -19,7 +19,7 @@ pub(crate) fn resume(user: &str, app: &str) -> Result<(), Error> {
 
 pub(crate) fn login(user: &str, app: &str, claim: Option<&Claim>) -> Result<(), Error> {
     let token = HostAuth::get_active_query_token(app, user)
-        .map_or_else(|| QueryAuth::get_query_token(app, user, claim), Ok)?;
+        .map_or_else(|| query_token::mint(app, user, claim), Ok)?;
     start_session(user, app, &token);
     HostAccounts::connect(user, app);
     Ok(())
