@@ -209,8 +209,8 @@ interface! {
         /// `relay_core::ClaimProof`, its claim a `RelayClaim::Descent`):
         /// that the producers now in office descend from this chain's
         /// id, which is what registering this chain elsewhere carries.
-        /// Read only. Asked of the provider the user entered for this
-        /// chain itself, as `export_proof`.
+        /// Read only. This chain's own word, through relay's own
+        /// queries: no provider, nobody outside.
         fn own_claim() -> Vec<u8>;
         /// THE CHANNEL HERE FOR `chain` WHOSE PRODUCERS NOW HELD ARE
         /// `consensus` (hex: the consensus a descent claim names, or a
@@ -223,9 +223,9 @@ interface! {
         /// the message's own block while its checkpoint is not final, by
         /// its checkpoint after. `changes_known`: the changes of this
         /// chain's producers the receiving chain's channel has followed
-        /// (its `chains { changes }`); the proof starts from there. The
-        /// proofs are asked of the provider the user entered FOR THIS
-        /// CHAIN ITSELF (its own root host). `not-ready`: not sent, or
+        /// (its `chains { changes }`); the proof starts from there. THIS
+        /// CHAIN'S OWN WORD, through relay's own queries: no provider is
+        /// read and nobody outside is asked. `not-ready`: not sent, or
         /// its block is not proven final yet.
         fn export_proof(to_chain: String, seq: u64, changes_known: u32) -> Vec<u8>;
         /// As `prove_into`, FROM BYTES handed over instead of fetched:

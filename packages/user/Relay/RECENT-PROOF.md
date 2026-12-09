@@ -65,7 +65,7 @@ to the root's proof; the largest set run here is one.
 |---|---|
 | `relay-core`, `verify-rly` | Two claim kinds. `RelayClaim::Block(CheckpointClaim)`: the block's number as `checkpoint`, its own event root as `rangeRoot`; proven by a `BlockProof` (a `CheckpointProof` less the range-root leaf's place); checked by `check_block`, which shares the producers and finality steps with a checkpoint (`check_final`). `RelayClaim::BlockEvents(EventsClaim)`: proven by an `EventsProof` with no path in a range (`check_block_events`) |
 | `relay` | `BlockRootTable` (channel, block) → event root, beside the checkpoints, kept ONE DAY (`BLOCK_ROOT_LIFE`). `accept`, `void`, `setName`, `checkpoint` and every receiving service's action are UNCHANGED in signature: which root a claim is of is read from the kind the transaction carries it as |
-| `relay+1` | `hasBlockRoot(chain, number, channel)` |
+| `relay+1` | `hasBlockRoot(chain, number, channel)`; `exportProof(toChain, seq, changesKnown) { proof by number }` and `ownClaim`, which ask this chain's `merkle+1` on chain |
 | `merkle+1` | `blockProofs(relay, keys, changesKnown, blocksHeld)`: the shape of `proofs`, with a block where that has a checkpoint |
 | The carrier | By the checkpoint once it is final on the sending chain, by the message's own block until then. `--wait-checkpoint`: by the checkpoint only. It says which ("proven by its own block N") |
 | relay's client plugin | `prove_into`, `void`: the same rule, with no change in what they answer. So a caller of `prove_into` (the bridge's plugin) gets the block proof with no change on its side: the four arguments are the same, `checkpoint` holding the block's claim. New: `export_proof(to_chain, seq, changes_known)` on the sending chain and `prove_from(tx, proof, channel)` on the receiving chain, for a proof handed from one page to the other (below) |
@@ -101,24 +101,29 @@ Two more calls for the same pages:
 
 | Call | |
 |---|---|
-| `own_claim() -> bytes` | This chain's claim of descent with its proof (the pssz of `relay_core::ClaimProof`): what registering this chain on another carries. Read only; asked of the provider entered for this chain itself, as `export_proof`. Type-checked; NOT RUN |
+| `own_claim() -> bytes` | This chain's claim of descent with its proof (the pssz of `relay_core::ClaimProof`): what registering this chain on another carries. Read only; this chain's own word, as `export_proof` |
 | `channel_with(chain, consensus) -> channel?` | The channel here for `chain` whose producers now held are `consensus` (the consensus a descent claim names). This chain's own word; nobody outside is asked. Tested in the played host |
 
 - Nothing in the bytes is trusted: B's `verify-rly` checks every proof and
   `relay` every claim against what it holds.
-- **`export_proof` asks chain A's own `merkle+1` through a provider entered
-  for chain A itself** (A's own root host, on the user's list of outside
-  hosts for relay): the plugin's host gives a plugin its OWN service's
-  queries only, and the proofs are another service's. A host call for a
-  public query of another service on the same chain would remove that
-  step. Not asked for here, only named.
-- `prove_from` is tested in the played host (14 plugin tests pass) and
-  has NOT run against a chain.
-- `export_proof` ran on the live pair from the terminal client, as
-  relay's own seat on chain A: for a message just sent it answered 61 ms
-  after the send's push returned, 1,193 bytes (by block, one producer,
-  changes known 2); twelve seconds later the same call answered the
-  proof by checkpoint. It has no test in the played host.
+- **`export_proof` and `own_claim` are the chain's own word.** The
+  plugin asks relay's OWN query service (`exportProof`, `ownClaim` on
+  `relay+1`), which asks this chain's `merkle+1` on chain. No provider is
+  read and no outside host is needed, so a page in a browser can call
+  them on the first press. (As first built they went through a provider
+  entered for the chain itself and two entries of the outside-host list,
+  which a page cannot add; that is gone.)
+- `prove_from`, `export_proof`, `own_claim` and `channel_with` are tested
+  in the played host (16 plugin tests pass). relay+1's `exportProof` is
+  tested on a tester chain as far as such a chain goes: the question
+  reaches the merkle service and the answer comes back (found, its
+  block named, not proven final: a tester keeps no commits).
+- **Live, from the terminal client on chain A with NO provider entered
+  and an EMPTY outside-host list:** `export_proof` for a message just
+  sent answered 96 ms after the send's push returned, 1,193 bytes, by
+  block; twelve seconds later relay+1 answered the same message by its
+  checkpoint; `own_claim` answered 2,645 bytes; a message not sent
+  answered `not-ready`.
 
 ## Whether every header carries the event root
 
@@ -130,8 +135,8 @@ reports in the block: still one root a block, and nothing here changes.
 ## What is not done
 
 - A chain of several producers: not run, live or for cost.
-- `prove_from` against a chain, and the two calls end to end from one
-  page to another.
+- `prove_from` has not run against a chain from here (the bridge's
+  builder ran it in a browser).
 - The block's root is kept a day; whether to keep it at all is a choice
   (without it every message proven by block carries the block claim).
 - RL-O34 on a block.

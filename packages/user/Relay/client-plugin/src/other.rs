@@ -196,21 +196,6 @@ pub async fn proven(root: &str, chain: &str, here: &str, seq: u64, changes: u32)
     Ok(out)
 }
 
-/// THAT `chain`'S PRODUCERS DESCEND FROM ITS CHAIN ID, as its merkle
-/// service gives it: the claim, and the claim with its proof as bytes.
-pub async fn descent(root: &str, chain: &str) -> Result<(relay_core::DescentClaim, Vec<u8>)> {
-    let at = merkle_host(root);
-    let of = unhex32(chain).ok_or_else(|| Error::new("a chain id is 64 hex digits"))?;
-    let data = ask(&at, chain, "identity { chain } descent { claim proof }").await?;
-    if data["identity"]["chain"].as_str().map(str::to_lowercase).as_deref() != Some(chain) {
-        return Err(other_chain(root, chain));
-    }
-    match claim_of(&data["descent"], &of, &at)? {
-        (RelayClaim::Descent(read), evidence) => Ok((read, evidence.proof)),
-        _ => Err(left_out(&at, "a claim of descent")),
-    }
-}
-
 /// A message proven by its own block (`RECENT-PROOF.md`).
 #[derive(Debug, Clone)]
 pub struct ByBlock {

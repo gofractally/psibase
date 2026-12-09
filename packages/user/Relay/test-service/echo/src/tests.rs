@@ -1681,3 +1681,27 @@ fn a_block_is_proven_while_a_change_of_producers_is_pending(_chain: psibase::Cha
     assert_eq!(received(&b).len(), 2);
     Ok(())
 }
+
+// A MESSAGE'S WHOLE PROOF IS ASKED OF THIS CHAIN'S OWN RELAY, which asks
+// this chain's merkle service ON CHAIN: a page of the sending chain needs
+// no provider and no outside host for it. (A tester chain keeps none of a
+// node's records of commits, so what is shown here is that the question
+// reaches the merkle service and its answer comes back: the message is
+// found, its block is named, and it is not proven final. A node's answer
+// with the proof is shown on a live pair.)
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn relays_own_query_answers_a_messages_proof_from_the_merkle_service(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    heard(&b, &a);
+    let seq = send(&a, &b.id, b"to be handed over");
+    let block = block_of(&a, &b.id, seq);
+    let ask = |seq: u64| -> String {
+        let reply: serde_json::Value = a.chain.graphql(relay::SERVICE, &format!("query {{ exportProof(toChain: \"{}\", seq: \"{seq}\", changesKnown: 0) {{ proof by number }} }}", relay_core::hex(&b.id))).unwrap();
+        reply["errors"][0]["message"].as_str().map(str::to_string).unwrap_or_else(|| reply["data"].to_string())
+    };
+    assert_eq!(ask(seq + 1), "not-ready: that message has not been sent");
+    let said = ask(seq);
+    assert!(said.starts_with(&format!("not-ready: that message's block {block} is not proven final yet: ")), "{said}");
+    assert!(said.contains("this node holds no proof yet that the block is irreversible"), "{said}");
+    Ok(())
+}
