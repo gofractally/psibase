@@ -37,6 +37,37 @@ pub mod tables {
         }
     }
 
+    /// WHAT A WRAPPED TOKEN'S HOME CHAIN SAYS OF IT, as the last `Lock`
+    /// of it carried: its name there (empty: none) and its issuer there.
+    /// The home bridge reads both itself; no sender says them.
+    #[table(name = "HeardTable", index = 4)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct HeardRow {
+        /// The local (wrapped) token.
+        #[primary_key]
+        pub token: u32,
+        pub homeName: String,
+        pub homeIssuer: psibase::AccountNumber,
+    }
+
+    /// THE GROUP OF A NETWORK'S TOKENS HERE: the middle part of their
+    /// names in the token ledger ("open" in bridge.open.PSI). Given once
+    /// to a chain, from the name it has proven here; no two chains have
+    /// one group.
+    #[table(name = "GroupTable", index = 5)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct GroupRow {
+        #[primary_key]
+        pub chain: Checksum256,
+        pub group: String,
+    }
+    impl GroupRow {
+        #[secondary_key(1)]
+        fn by_group(&self) -> String {
+            self.group.clone()
+        }
+    }
+
     /// A TOKEN OF THIS CHAIN OPENED TO DEPOSITS at the bridge (`open`).
     /// Written once for a token, never for a transfer. With the wrapped
     /// tokens it is every token the bridge can hold something of for an
@@ -187,6 +218,16 @@ pub mod service {
     #[action]
     fn listen(chain: ChainId) -> ChannelId {
         done(bridge_core::listen(&mut OnChain::new(), &chain))
+    }
+
+    /// NAMES A WRAPPED TOKEN in the token ledger where that could not be
+    /// done when it first arrived (the source network's name was not
+    /// proven here yet). ANYONE may call: it only copies what is proven
+    /// (the network's name) and what the home chain's bridge said (the
+    /// token's name there). False: it still has no name.
+    #[action]
+    fn name(token: u32) -> bool {
+        done(bridge_core::name(&mut OnChain::new(), token))
     }
 
     /// A transfer left for `toChain`: `locked` says whether a token of

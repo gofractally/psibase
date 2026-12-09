@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+
+import { address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
+
+describe("the dock's addresses", () => {
+    it("reads /@app/rest with its query and fragment", () => {
+        expect(parse("/@tokens/send", "?to=bob", "#memo")).toEqual({ app: "tokens", path: "/send?to=bob#memo" });
+        expect(parse("/@tokens")).toEqual({ app: "tokens", path: "/" });
+        expect(parse("/@ipfs/")).toEqual({ app: "ipfs", path: "/" });
+    });
+    it("has the desktop at / and refuses what is not an app's name", () => {
+        expect(parse("/")).toBeUndefined();
+        expect(parse("/@Tokens/")).toBeUndefined();
+        expect(parse("/@a.b/")).toBeUndefined();
+        expect(parse("/@tokens-/")).toBeUndefined();
+        expect(parse("/tokens/")).toBeUndefined();
+    });
+    it("writes what it reads", () => {
+        expect(address("tokens", "/send?to=bob#memo")).toBe("/@tokens/send?to=bob#memo");
+        expect(address("tokens")).toBe("/@tokens/");
+        expect(parse(address("ipfs", "/f/a b"))).toEqual({ app: "ipfs", path: "/f/a b" });
+    });
+    it("makes an app's origin from its own host, port and all", () => {
+        expect(originOf("tokens", { protocol: "https:", host: "home.net.example:8815" })).toBe("https://tokens.net.example:8815");
+    });
+});
+
+describe("a route a frame reports", () => {
+    it("is the app's own path only", () => {
+        expect(isRoute("/")).toBe(true);
+        expect(isRoute("/a?b#c")).toBe(true);
+        expect(isRoute("//evil.example/")).toBe(false);
+        expect(isRoute("https://evil.example/")).toBe(false);
+        expect(isRoute("/\\evil")).toBe(false);
+        expect(isRoute("/a\nb")).toBe(false);
+        expect(isRoute(`/${"a".repeat(2000)}`)).toBe(false);
+        expect(isRoute(7)).toBe(false);
+        expect(address("tokens", "//evil.example/")).toBe("/@tokens/");
+    });
+    it("has its title shown cut short, on one line", () => {
+        expect(said("  Send\ntokens ")).toBe("Send tokens");
+        expect(said("x".repeat(200))).toHaveLength(60);
+        expect(said({})).toBe("");
+    });
+});
+
+describe("what is kept", () => {
+    it("is one desk per account", () => {
+        const stored = read(null);
+        opened(deskOf(stored, "alice"), "tokens", "/send");
+        opened(deskOf(stored, "alice"), "ipfs");
+        opened(deskOf(stored, "bob"), "contacts");
+        const again = read(JSON.stringify(stored));
+        expect(again.desks.alice.open).toEqual(["tokens", "ipfs"]);
+        expect(again.desks.alice.routes).toEqual({ tokens: "/send" });
+        expect(again.desks.bob.open).toEqual(["contacts"]);
+        closed(deskOf(again, "alice"), "tokens");
+        expect(again.desks.alice).toEqual({ open: ["ipfs"], routes: {}, side: "left" });
+        expect(again.desks.bob.open).toEqual(["contacts"]);
+    });
+    it("leaves out what it did not write", () => {
+        const stored = read(JSON.stringify({ v: 1, desks: { alice: { open: ["tokens", "tokens", "BAD", 3], routes: { tokens: "//x", ipfs: "/ok" }, side: "middle" }, "NOT AN ACCOUNT": { open: [] } } }));
+        expect(stored.desks).toEqual({ alice: { open: ["tokens"], routes: { ipfs: "/ok" }, side: "left" } });
+        expect(read("{").desks).toEqual({});
+        expect(read(JSON.stringify({ v: 2, desks: { alice: {} } })).desks).toEqual({});
+    });
+});
+
+describe("the dock's widths", () => {
+    it("are narrow, medium and wide", () => {
+        expect(widthClass(390)).toBe("narrow");
+        expect(widthClass(700)).toBe("narrow");
+        expect(widthClass(1024)).toBe("medium");
+        expect(widthClass(1400)).toBe("wide");
+    });
+});

@@ -49,11 +49,11 @@ describe("what the bridge says of a token", () => {
         await show(plugin, "12");
         expect(plugin.made("about")).toEqual([{ token: "12" }]);
         expect(words("about-title")).toBe("#12 is a bridge token");
-        expect(words("about-stands-for")).toBe("It stands for token #7 of this chain:calls itself alphanet, as of 2026-12-11·chain-b.exampledetails");
+        expect(words("about-stands-for")).toBe("It stands for token #7 of this network:calls itself alphanet, as of 2026-12-11·chain-b.exampledetails");
         expect(words("about-symbol-there")).toBe("Its symbol there: not known here.");
         expect(words("about-issuer-there")).toBe("Its issuer there: not known here.");
-        expect(words("about-here")).toBe("On this chain it is issued by @bridge. #12 is given out here only for the same amount of the original locked on that chain.");
-        expect(words("about-back")).toBe("You can send #12 back through the bridge and get the original token on that chain, if you have an account there or name somebody who has.");
+        expect(words("about-here")).toBe("On this network it is issued by @bridge. #12 is given out here only for the same amount of the original held on that network.");
+        expect(words("about-back")).toBe("You can send #12 back through the bridge and get the original token on that network, if you have an account there or name somebody who has.");
         expect(words("about-powers")).toBe("Its issuer here can neither take it back from you nor freeze what you hold.");
         // The chain is never shown by its id.
         expect(document.body.textContent).not.toContain(THERE.slice(0, 8));
@@ -65,22 +65,22 @@ describe("what the bridge says of a token", () => {
         const plugin = new FakePlugin("alice");
         plugin.aboutMore = { home_symbol: "psi", home_issuer: "symbol", unfreezable: false };
         await show(plugin, "12");
-        expect(words("about-stands-for")).toBe("It stands for PSI (token #7) of this chain:name not proven yet·no provider entereddetails");
+        expect(words("about-stands-for")).toBe("It stands for PSI (token #7) of this network:name not confirmed yet·address not knowndetails");
         expect(words("about-symbol-there")).toBe("Its symbol there: PSI.");
         expect(words("about-issuer-there")).toBe("Its issuer there: @symbol.");
-        expect(words("about-back")).toContain("and get PSI on that chain");
+        expect(words("about-back")).toContain("and get PSI on that network");
         expect(words("about-powers")).toBe("Its issuer here can freeze what you hold.");
     });
     it("a token of this chain is said not to be one, and a name that is no token is said so", async () => {
         const plugin = new FakePlugin("");
         await show(plugin, "cfe");
         expect(words("about-title")).toBe("CFE is not a bridge token");
-        expect(words("about-not-bridged")).toBe("The bridge did not issue CFE: it is a token of this chain. What the bridge holds of it is locked here for what was sent to other chains.");
+        expect(words("about-not-bridged")).toBe("The bridge did not issue CFE: it is a token of this network. What the bridge holds of it is held here for what was sent to other networks.");
         expect(there("about-stands-for")).toBe(false);
         await act(async () => root?.unmount());
         document.body.innerHTML = "";
         await show(plugin, "nosuch");
-        expect(words("about-none")).toBe("There is no such token on this chain.");
+        expect(words("about-none")).toBe("There is no such token on this network.");
         expect(there("about-title")).toBe(false);
     });
     it("where the plugin cannot be asked, says so and invents nothing", async () => {
