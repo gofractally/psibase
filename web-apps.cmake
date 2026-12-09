@@ -110,5 +110,16 @@ ExternalProject_Add(Exchange_js
     INSTALL_COMMAND ""
     BUILD_ALWAYS 1
 )
+
+# The symbol app's page: plain files copied by Node alone, as the
+# Exchange's.
+ExternalProject_Add(Symbol_js
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui
+    CONFIGURE_COMMAND ""
+    BUILD_COMMAND node ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui/build.mjs
+    BUILD_BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui/dist/index.html
+    INSTALL_COMMAND ""
+    BUILD_ALWAYS 1
+)
 set(Exchange_js_DEP Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html)
 

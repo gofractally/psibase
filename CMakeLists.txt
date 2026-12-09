@@ -579,10 +579,6 @@ ExternalProject_Add(ExchangeClientPlugin
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${EXCHANGE_DIR}/client-plugin/dist
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${EXCHANGE_MODULES_TARGET}/wasm32-unknown-unknown/release/exchange_client_plugin.wasm ${EXCHANGE_CLIENT_PLUGIN_FILE}
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${EXCHANGE_MODULES_TARGET}/wasm32-unknown-unknown/release/exchange_cli_view.wasm ${EXCHANGE_CLI_VIEW_FILE}
-    # The page: plain modules, no dependencies, a copy into ui/dist
-    # (which the package serves). Nothing else built it: a fresh tree
-    # packed an Exchange without its page.
-    COMMAND             ${PSIBASE_NODE} ${EXCHANGE_DIR}/ui/build.mjs
     BUILD_BYPRODUCTS    ${EXCHANGE_CLIENT_PLUGIN_FILE} ${EXCHANGE_CLI_VIEW_FILE}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
@@ -828,21 +824,15 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
-# The symbol app's page (packages/user/Symbol/ui): plain modules, no
-# dependencies, a copy into ui/dist, which the package serves beside the
-# client plugin.
-add_custom_target(SymbolPage
-    COMMAND ${PSIBASE_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui/build.mjs
-    VERBATIM
-)
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Symbol.psi
     PATH packages/user/Symbol
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ClientPlugins
 )
-# (cargo_psibase_package takes ONE value after DEPENDS.)
-add_dependencies(Symbol_ext SymbolPage)
+# cargo_psibase_package takes ONE value after DEPENDS: the package also
+# serves the symbol app's page (packages/user/Symbol/ui, web-apps.cmake).
+add_dependencies(Symbol_ext Symbol_js)
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Credentials.psi
