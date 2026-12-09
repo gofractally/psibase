@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { bridgeOrigin, checkAddress, newId, providerOf, providerOfSite, readMessage, receiverAt } from "./talk";
+import { askerOfSite, bridgeOrigin, checkAddress, dockFrom, newId, providerOf, providerOfSite, readMessage, receiverAt } from "./talk";
 
 const chain = "ab".repeat(32);
 const id = "0123456789abcdef01234567";
@@ -76,5 +76,15 @@ describe("a receiver at a provider", () => {
         for (const other of ["http://bridge.chaina.example", "https://tokens.chaina.example", "https://chaina.example", "https://bridge.chaina.example/path", "https://evil.example/https://bridge.chaina.example"]) {
             expect(providerOfSite(other), other).toBeNull();
         }
+    });
+
+    it("lets exactly two origins of another network ask the check window: its bridge page and its home page", () => {
+        expect(askerOfSite("https://bridge.open.localhost:8841")).toEqual({ network: "open.localhost:8841", through: "bridge" });
+        expect(askerOfSite("https://home.open.localhost:8841")).toEqual({ network: "open.localhost:8841", through: "home" });
+        for (const other of ["https://tokens.open.localhost", "http://bridge.open.localhost", "https://bridge.", "https://homes.open.localhost", "https://open.localhost", "null", ""]) expect(askerOfSite(other), other).toBeNull();
+    });
+    it("reads the dock's own first message, which names the app that asks, and nothing shaped otherwise", () => {
+        expect(dockFrom({ dock: 1, type: "from", app: "bridge" })).toBe("bridge");
+        for (const other of [{ dock: 1, type: "from" }, { dock: 1, type: "from", app: "Bridge" }, { dock: 1, type: "from", app: "bridge", more: 1 }, { dock: 2, type: "from", app: "bridge" }, { bridge: 1, type: "from", app: "bridge" }, "from", null]) expect(dockFrom(other)).toBeNull();
     });
 });

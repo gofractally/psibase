@@ -77,7 +77,7 @@ fn given(from: &str, seq: u64) -> Vec<u8> {
 }
 
 fn lock(home: u8, home_token: u32, amount: u64, receiver: &str, sender: &str) -> Vec<u8> {
-    let lock = Lock { token: TokenRef { home: [home; 32], token: home_token }, precision: 2, maxIssued: 1_000_000_000, amount, receiver: account(receiver).value, sender: Some(account(sender).value) };
+    let lock = Lock { token: TokenRef { home: [home; 32], token: home_token }, precision: 2, maxIssued: 1_000_000_000, amount, receiver: account(receiver).value, name: bridge_core::payload::NO_NAME, issuer: 0, sender: Some(account(sender).value) };
     payload::pack(&BridgePayload::Lock(lock)).unwrap()
 }
 
@@ -444,6 +444,10 @@ impl Host {
         if query.contains("channel(chain: \"") {
             let chain = quoted(query, "channel(chain: \"");
             fields.push(format!(r#""channel":{}"#, if self.endorsed.contains(&chain) { format!("\"{}\"", channel_of(&chain)) } else { "null".to_string() }));
+        }
+        // What this chain's bridge would say of one of its own tokens in a transfer: here, no name and no issuer read.
+        if query.contains("named(token: ") {
+            fields.push(r#""named":{"name":"","issuer":""}"#.to_string());
         }
         if query.contains("follows(chain: \"") {
             let chain = quoted(query, "follows(chain: \"");

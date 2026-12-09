@@ -10,6 +10,8 @@
 # others), each one psinode-rs with one producer `prod` that SIGNS (a new
 # secp256k1 block key, given to the node and named at boot), booted as
 # DevDefault with Merkle, Relay and Bridge from the build's own packages,
+# (PACKAGES names others), named NAME_A / NAME_B where those are set
+# (what the network calls itself, which the other chain then proves),
 # moved to BFT with its one producer (a chain is proven only under BFT),
 # its range length set to RANGE blocks (default 8) so that a transfer's
 # checkpoint comes within seconds.
@@ -32,6 +34,8 @@ set -euo pipefail
 BUILD=${1:?usage: two-chains.sh <build-dir> <work-dir>}
 WORK=${2:?usage: two-chains.sh <build-dir> <work-dir>}
 RANGE=${RANGE:-8}
+# The packages a chain is booted with (the bridge needs Merkle, Relay and Bridge beside the defaults).
+PACKAGES=${PACKAGES:-DevDefault Merkle Relay Bridge}
 CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca-lvh}
 BUILD=$(cd "$BUILD" && pwd -P)
 NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinode-rs}
@@ -88,7 +92,7 @@ boot() { # name host port
 
     P() { (cd "$BUILD" && "$PSIBASE" "$@" --proxy "unix:$dir/socket"); }
     local api="-a http://$host/" src="--package-source share/psibase/packages"
-    P boot $api -p prod --block-key "$dir/block.key" $src DevDefault Merkle Relay Bridge > "$dir/boot.log" 2>&1 ||
+    P boot $api -p prod --block-key "$dir/block.key" $src $PACKAGES > "$dir/boot.log" 2>&1 ||
         { echo "boot of chain $name failed; see $dir/boot.log" >&2; kill $pid; exit 1; }
     sleep 5
     # The key as the chain has it: the producer's claim.
@@ -138,6 +142,13 @@ def walk(x):
         for v in x: walk(v)
 walk(json.load(sys.stdin))' > "$dir/psi-token" || true
     "$FUEL" "$BUILD" "$dir" "$host" carrier || echo "fuel for carrier on chain $name failed" >&2
+    # WHAT THE NETWORK CALLS ITSELF (NAME_A, NAME_B), set before the other
+    # chain registers this one, so that the registration proves the name too.
+    local called; called=$([ "$name" = a ] && echo "${NAME_A:-}" || echo "${NAME_B:-}")
+    if [ -n "$called" ]; then
+        echo "[$first,{\"sender\":\"branding\",\"service\":\"branding\",\"method\":\"setNetworkName\",\"data\":{\"name\":\"$called\"}}]" |
+            P push $api --sign "$dir/block.key" - > "$dir/name.log" 2>&1 || echo "naming chain $name “$called” failed; see $dir/name.log" >&2
+    fi
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
 }
 

@@ -230,6 +230,11 @@ endorse "$A" A "$ID_B"
 endorse "$B" B "$ID_A"
 settled "$A" A
 settled "$B" B
+# ONLY_ENDORSE=1: the checks and the two endorsements, and no transfer (a pair set up for people to use).
+if [ "${ONLY_ENDORSE:-}" = 1 ]; then
+    say "each chain's producers endorse the other's channel: nothing was sent"
+    exit 0
+fi
 CH_AB=$(endorsed "$A" "$ID_B")   # on A, for messages from B
 CH_BA=$(endorsed "$B" "$ID_A")   # on B, for messages from A
 say "chain A accepts chain B's messages on channel $CH_AB"

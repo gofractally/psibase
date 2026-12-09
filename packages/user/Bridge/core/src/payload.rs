@@ -24,10 +24,49 @@ pub struct Lock {
     pub amount: u64,
     /// An account's number (`AccountNumber` on the wire).
     pub receiver: u64,
+    /// WHAT THE TOKEN IS CALLED ON ITS HOME CHAIN, as the sending bridge
+    /// service itself read it there (never the sender's word): its
+    /// registered symbol in capitals, else its issuer's name for it; 1 to
+    /// 6 bytes (`A`-`Z`, `0`-`9`, first a letter), padded with zero bytes.
+    /// All zero: it has no such name. See [`name_bytes`], [`name_text`].
+    pub name: [u8; 6],
+    /// The token's issuer on its home chain (an account's number), read
+    /// the same way. It travels every time, as the name does.
+    pub issuer: u64,
     /// WHO SENT IT, on the chain it came from: who is given the amount
     /// back if the message is not received in time and voided. Set on
     /// every message.
     pub sender: Option<u64>,
+}
+
+/// No name: a `Lock` of a token that has none.
+pub const NO_NAME: [u8; 6] = [0; 6];
+
+/// Whether a text is a token's name: 1 to 6 bytes, `A`-`Z` and `0`-`9`,
+/// first a letter (the token ledger's rule for an issuer's name).
+pub fn is_name(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (1..=6).contains(&bytes.len()) && bytes[0].is_ascii_uppercase() && bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+/// A name as a `Lock` carries it; [`NO_NAME`] for what is no name.
+pub fn name_bytes(text: &str) -> [u8; 6] {
+    let mut bytes = NO_NAME;
+    if is_name(text) {
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+    }
+    bytes
+}
+
+/// The name a `Lock` carries, if it carries one: what is not a name
+/// (bytes after a zero, anything outside the rule) is none.
+pub fn name_text(bytes: &[u8; 6]) -> Option<String> {
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(6);
+    if bytes[end..].iter().any(|b| *b != 0) {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes[..end]).ok()?;
+    is_name(text).then(|| text.to_string())
 }
 
 /// A wrapped token is on its way home.

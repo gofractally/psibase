@@ -350,6 +350,7 @@ fn progress(seq: u64, state: &str) -> api::Progress {
         has_body: true,
         expires: 0,
         expired: false,
+        arrived: false,
     }
 }
 

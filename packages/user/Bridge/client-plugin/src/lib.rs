@@ -1017,7 +1017,11 @@ impl ApiHandler for Bridge {
                     return Err(Error::new(bridge_core::Error::Cancellable.message()));
                 }
                 let most = tokens_core::decimal::parse(&info.max_issued, info.precision).ok_or_else(|| Error::new("the token's maximum could not be read"))?;
-                bridge_core::BridgePayload::Lock(bridge_core::Lock { token: bridge_core::TokenRef { home: here()?, token: info.id }, precision: info.precision, maxIssued: most, amount: units, receiver: to.value, sender: Some(user.value) })
+                {
+                    // (As the service fills them: the token's name here and its issuer, read by the bridge itself.)
+                    let (name, issuer) = query::named(info.id).await?;
+                    bridge_core::BridgePayload::Lock(bridge_core::Lock { token: bridge_core::TokenRef { home: here()?, token: info.id }, precision: info.precision, maxIssued: most, amount: units, receiver: to.value, name: bridge_core::payload::name_bytes(&name), issuer, sender: Some(user.value) })
+                }
             }
         };
         let body = bridge_core::payload::pack(&payload).ok_or_else(|| Error::new(bridge_core::Error::PayloadTooLong.message()))?;
@@ -1193,6 +1197,8 @@ impl ApiHandler for Bridge {
             about.bridged = true;
             about.home = chain_seen(&logic::hex(&home.chain)).await?;
             about.home_token = home.home_token;
+            about.home_symbol = home.home_name.clone();
+            about.home_issuer = home.home_issuer.clone();
         }
         Ok(about)
     }

@@ -115,3 +115,26 @@ export const providerOfSite = (origin: string): string | null => {
     const found = /^https:\/\/bridge\.(.+)$/.exec(origin);
     return found ? providerOf(found[1]) : null;
 };
+
+/**
+ * WHO MAY ASK THE CHECK WINDOW, by the origin the browser names: another
+ * network's bridge page (`https://bridge.<network>`, on its own host), or
+ * that network's home page (`https://home.<network>`), which opens the
+ * window and passes the bridge's messages on when the bridge runs under
+ * the dock. Exactly those two; null for any other origin.
+ */
+export const askerOfSite = (origin: string): { network: string; through: "bridge" | "home" } | null => {
+    const found = /^https:\/\/(bridge|home)\.(.+)$/.exec(origin);
+    const network = found ? providerOf(found[2]) : null;
+    return found && network ? { network, through: found[1] as "bridge" | "home" } : null;
+};
+
+/**
+ * THE DOCK'S OWN FIRST MESSAGE to a window it opened for an app: which
+ * app of its network asks. The app's name, or null for anything else.
+ */
+export const dockFrom = (data: unknown): string | null => {
+    if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
+    const m = data as Record<string, unknown>;
+    return m.dock === 1 && m.type === "from" && typeof m.app === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(m.app) && Object.keys(m).length === 3 ? m.app : null;
+};

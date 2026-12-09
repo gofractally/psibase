@@ -7,7 +7,7 @@
 // (pure, tested); this file draws and calls this chain's own plugin.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
-import { type Answer, type Ask, type Heard, type Here, type Post, type Posted, type Want, newId, providerOfSite, readMessage } from "@/lib/talk";
+import { type Answer, type Ask, type Heard, type Here, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage } from "@/lib/talk";
 
 import {
     ALREADY,
@@ -54,7 +54,7 @@ const KEY = "bridge:check";
 const kept = (): Held => {
     try {
         const held = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as Held | null;
-        if (held && (held.site === null || providerOfSite(held.site))) {
+        if (held && (held.site === null || askerOfSite(held.site))) {
             return { site: held.site, ask: held.ask ? (readMessage(held.ask) as Ask | null) : null, post: held.post ? (readMessage(held.post) as Post | null) : null, answered: held.answered ?? null };
         }
     } catch {
@@ -84,7 +84,18 @@ const tell = (message: Heard | Answer | Want | Posted | Here) => {
     if (held.site) opener()?.postMessage(message, held.site);
 };
 
-const siteName = () => (held.site ?? "").replace(/^https:\/\//, "");
+/**
+ * WHO ASKS, as it is shown: the other network's bridge. Where its home
+ * page opened this window and passes the bridge's messages on (the
+ * bridge under the dock), that is said beside it.
+ */
+const siteName = () => {
+    const asker = held.site ? askerOfSite(held.site) : null;
+    if (!asker) return (held.site ?? "").replace(/^https:\/\//, "");
+    return asker.through === "home" ? `bridge.${asker.network} (through home.${asker.network})` : `bridge.${asker.network}`;
+};
+/** Under the dock: the app the other network's home page said the messages are from. Only its bridge is heard. */
+let dockApp = "";
 
 const draw = () => {
     $("who").textContent = state.status === "starting" ? "Connecting" : state.user ? `@${state.user}` : "Not signed in";
@@ -249,9 +260,20 @@ const postReceipt = async () => {
 window.addEventListener("message", (event: MessageEvent) => {
     // Only the window that opened this one, and only another chain's bridge.
     if (!opener() || event.source !== opener()) return;
-    if (!providerOfSite(event.origin) || event.origin === window.location.origin) return;
+    // EXACTLY TWO ORIGINS of another network may ask: its bridge page, and its home page (the dock), which
+    // first says which of its apps the messages are from.
+    const asker = askerOfSite(event.origin);
+    if (!asker || event.origin === window.location.origin) return;
     // One site for the life of this window: the first that asked.
     if (held.site && held.site !== event.origin) return;
+    if (asker.through === "home") {
+        const from = dockFrom(event.data);
+        if (from !== null) {
+            dockApp = from;
+            return;
+        }
+        if (dockApp !== "bridge") return;
+    }
     const message = readMessage(event.data);
     if (!message) return;
     if (message.type === "ask") {
