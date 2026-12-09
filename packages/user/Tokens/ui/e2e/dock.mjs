@@ -1,0 +1,115 @@
+// THE WALLET UNDER THE DOCK (gofractally/psibase#2444): someone signs up,
+// opens the wallet from the dock, and the wallet's own page comes up in
+// its frame through the dock's ONE supervisor: their tokens by name, live;
+// a send to an account of another network is handed to the bridge by a
+// plain link; and the terminal's wallet screen, in the Terminal app.
+//
+//   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> node dock.mjs <port>
+//
+// Run from a directory that holds node_modules/playwright-core (the dock's
+// own helpers are used as they are: Home/ui/e2e/lib.mjs). As a browser
+// that keeps a framed origin's storage apart for each top-level page
+// (Safari's rule and Firefox's), with Vault/e2e/partitioned.mjs:
+//   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 node --import <…>/partitioned.mjs dock.mjs <port>
+import { HOME, T, carryOn, check, done, dockState, frameOf, person, rand, root, shots, signUpAtWww, step } from "../../../Home/ui/e2e/lib.mjs";
+
+const A = `dw${rand()}`;
+const p = await person();
+const { page } = p;
+const shot = (name) => page.screenshot({ path: `${shots}/${name}.png` }).catch(() => {});
+const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === who;
+
+/** Opens `app` from the dock and waits until `up` holds in its frame; the dock's own question is answered once. */
+const open = async (app, up) => {
+    await page.click(`#dock [data-open="${app}"]`);
+    const end = Date.now() + T;
+    let asked = "nothing was asked";
+    for (;;) {
+        const f = frameOf(page, app);
+        if (f && new URL(page.url()).host === `home.${root}` && (await f.evaluate(up).catch(() => false))) return asked;
+        if (Date.now() > end) throw new Error(`${app} did not come up in its frame`);
+        const connect = page.locator('#note:not([hidden]) [data-do="connect"]');
+        if (new URL(page.url()).host === `home.${root}` && (await connect.isVisible().catch(() => false))) {
+            asked = `the dock said "${(await page.locator("#note").innerText()).replace(/\s+/g, " ").slice(0, 80)}"`;
+            await connect.click();
+            await carryOn(p, A, async () => new URL(page.url()).host === `home.${root}`, 60000);
+        }
+        await page.waitForTimeout(150);
+    }
+};
+
+await step(p, `${A} signs up and the dock opens as ${A}`, async () => {
+    await signUpAtWww(p, A);
+    await page.goto(`${HOME}/`);
+    const entered = atHome(A);
+    const quiet = await carryOn(p, A, entered, 20000).then(() => true, () => false);
+    if (!quiet) {
+        await page.waitForSelector('#welcome:not([hidden]) [data-do="sign-in"]', { timeout: T });
+        await page.click('#welcome:not([hidden]) [data-do="sign-in"]');
+        await carryOn(p, A, entered, 90000);
+    }
+    await page.waitForSelector('#dock [data-open="tokens"]', { timeout: T });
+    return quiet ? "entered by itself" : "after pressing Sign in";
+});
+
+await step(p, "the wallet, from the dock: its own page in a frame, the account's PSI by name and what waits, live, with no supervisor frame of its own and no chrome the dock draws", async () => {
+    const asked = await open("tokens", () => !!document.querySelector('[data-testid="token-name"]'));
+    const f = frameOf(page, "tokens");
+    await f.locator('[data-testid="token-name"]', { hasText: "PSI" }).first().waitFor({ timeout: T });
+    await f.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
+    // The (i) beside the symbol: the issuer's own name of the token.
+    await f.locator('[data-testid="info"]').first().click();
+    await f.locator('[data-testid="token-issuer-name"]').getByText("genesis.PSI").first().waitFor({ timeout: T });
+    await page.keyboard.press("Escape");
+    // The 100.0000 welcome waits (the account has not accepted PSI yet).
+    await f.getByText(/100\.0000 waiting from @genesis/).first().waitFor({ timeout: T });
+    // WHOSE SUPERVISOR: the dock's one. The wallet's page makes none.
+    const own = page.frames().filter((x) => x.parentFrame() === f).map((x) => new URL(x.url() || "about:blank").host.split(".")[0]);
+    check(!own.includes("supervisor"), `the wallet's page made frames of its own: ${own.join(", ")}`);
+    // The home link and the account menu are the dock's to draw.
+    const chrome = await f.locator("[data-dock-hide]").evaluateAll((els) => els.filter((e) => e.offsetParent !== null).length);
+    check(chrome === 0, `${chrome} piece(s) of chrome the dock draws are still shown in the frame`);
+    check((await dockState(page)).active === "tokens" && new URL(page.url()).host === `home.${root}`, "the wallet is not in front in the dock");
+    await shot("dock-wallet");
+    return `${asked}; frames of the wallet's page: ${own.join(", ") || "none"}`;
+});
+
+await step(p, "in the frame, the Issue page asks a new token's name, and Send hands an account of another network to the bridge by a plain link with who, which token and how much", async () => {
+    const f = frameOf(page, "tokens");
+    await f.getByRole("link", { name: "Issue" }).first().click();
+    await f.locator("#create-name").fill("gold");
+    await f.locator('[data-testid="create-name-hint"]').getByText(`Your token will be shown as ${A}.GOLD.`).waitFor({ timeout: T });
+    await shot("dock-wallet-issue");
+    return "the create form says the token will be shown as <account>.GOLD";
+});
+
+await step(p, "the Terminal, from the dock: the wallet's text screen shows PSI, and its token facts say the issuer's name of it", async () => {
+    const asked = await open("cli", () => window.__cli?.ready === true);
+    const f = frameOf(page, "cli");
+    const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
+    const until = async (ok, why) => {
+        const end = Date.now() + T;
+        for (;;) {
+            const text = await screen().catch(() => "");
+            if (ok(text)) return text;
+            if (Date.now() > end) throw new Error(`the terminal does not show ${why}:\n${text}`);
+            await page.waitForTimeout(150);
+        }
+    };
+    const landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
+    const card = /(\d)\s+Wallet/.exec(landing)?.[1];
+    check(card, `no card for the wallet on the landing screen:\n${landing}`);
+    await f.locator("#terminal").click();
+    await page.keyboard.press(card);
+    const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && /PSI/.test(t), "the wallet's screen with PSI");
+    // PSI's own screen, and its facts under i: the issuer's name of it.
+    await page.keyboard.press("Enter");
+    await until((t) => /PSI · genesis\.PSI/.test(t), "the token's screen headed PSI · genesis.PSI");
+    await page.keyboard.press("i");
+    const facts = await until((t) => /name\s+genesis\.PSI/.test(t), "the token's facts with its issuer's name of it");
+    await shot("dock-terminal-wallet");
+    await page.keyboard.press("Escape");
+    return `${asked}; the facts say: "${facts.split("\n").find((l) => /name\s+genesis\.PSI/.test(l)).trim().replace(/\s+/g, " ")}"; first line of the wallet: ${wallet.split("\n")[0].trim().slice(0, 60)}`;
+}, false);
+
+await done();

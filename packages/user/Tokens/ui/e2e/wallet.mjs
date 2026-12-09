@@ -569,51 +569,22 @@ countLoads(a);
 countLoads(b);
 
 const pageOpened = (p) => p.opened.filter((o) => o.main && o.url.includes("x-events."));
-await step("4a", "the supervisor's frame, not the page, opens the socket to x-events, signs it in and sends one query, to tokens only; the wallet is not read over HTTP", a, async (page) => {
+await step("4a", "the wallet's page is live through the host: the page itself opens no socket to x-events, makes no supervisor of the older kind, and reads no wallet over HTTP", a, async (page) => {
     await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
+    // (The wallet's client plugin holds the one subscription, in the
+    // supervisor's host frame; what goes over it is the plugin's own
+    // tests' to hold: Tokens/client-plugin/tests/wallet.rs.)
     if (pageOpened(a).length) throw new Error("the page itself opened " + pageOpened(a)[0].url);
-    const by = a.opened.filter((o) => o.url.includes("x-events."));
-    if (!by.length) throw new Error("no socket to x-events was opened");
-    const wrong = by.find((o) => o.host !== `supervisor.${root}` || o.url !== `wss://x-events.${root}/subscribe`);
+    const wrong = a.opened.filter((o) => o.url.includes("x-events.")).find((o) => o.host !== `supervisor.${root}`);
     if (wrong) throw new Error(`a socket to ${wrong.url} was opened by ${wrong.host}`);
     const csp = problems.filter((l) => /Content Security Policy|CSP/i.test(l));
     if (csp.length) throw new Error("CSP violation: " + csp[0]);
-    const sock = eventsSocket(a);
-    if (!sock) throw new Error("the browser reports no socket to x-events");
-    // Nothing on the socket is text, in either direction.
-    const text = sock.frames.find((f) => !isBinary(f));
-    if (text) throw new Error(`a text frame was ${text.dir === "out" ? "sent" : "received"}: ` + describeFrames(sock));
-    const out = sock.frames.filter((f) => f.dir === "out");
-    if (out.length !== 2 || !readToken(out[0]))
-        throw new Error("the first message is not the token alone: " + describeFrames(sock));
-    const q = readQuery(out[1]);
-    if (!q || q.service !== TOKENS || q.target !== "/graphql")
-        throw new Error("the second message is not one query to tokens: " + describeFrames(sock));
-    // The wallet: the first page of each of A's two lists, in one query.
-    for (const list of ["mine", "heldByMe"])
-        if (!q.body.includes(`${list}(user: "${A}", first: 100)`)) throw new Error(`the query does not ask for A's ${list}: ` + q.body.slice(0, 160));
-    if (q.body.includes(readToken(out[0]))) throw new Error("the query carries the token");
-    // The node's answer (a packed QueryResult: [u32 14], the size of its
-    // fixed part, then sub, block, status and where the body is, 14 bytes
-    // from the sub), then the page is told it, with the same block.
-    const answer = sock.frames.filter((f) => f.dir === "in").map((f) => Buffer.from(f.data)).find((d) => d[0] === 3);
-    if (!answer) throw new Error("the socket was sent no result: " + describeFrames(sock));
-    if (answer.readUInt32LE(1) !== 14 || answer.readUInt32LE(5) !== q.sub || answer.readUInt16LE(13) !== 200 || answer.readUInt32LE(15) !== 14)
-        throw new Error("the result is not a 200 for the query's number: " + describeFrames(sock));
-    const told = a.relayed.filter((r) => r.main);
-    const first = told[0];
-    if (first?.kind !== "result" || first.status !== 200 || first.block !== answer.readUInt32LE(9))
-        throw new Error("the page was not told the result first: " + JSON.stringify(told.slice(0, 3)));
-    if (a.walletOverHttp.length) throw new Error("the wallet was also read over HTTP: " + a.walletOverHttp[0]);
-    const stranger = a.relayed.find((r) => !r.main || r.origin !== `https://supervisor.${root}`);
-    if (stranger) throw new Error("a relayed message reached " + JSON.stringify(stranger));
-    const hs = a.handshakes.find((h) => h.url?.includes("x-events."));
-    const sent = hs?.sent ?? {};
-    const has = (name) => Object.keys(sent).some((k) => k.toLowerCase() === name);
-    console.log(`     socket ${sock.url} status ${hs?.status}, opened by ${by.map((o) => o.host).join(", ")}`);
-    console.log(`     upgrade request: Cookie ${has("cookie") ? "present" : "(none)"}; Authorization ${has("authorization") ? "present" : "(none)"}`);
-    console.log(`     frames: ${describeFrames(sock)}`);
-    return `${by.length} socket(s), all from supervisor.${root}; the page opened none`;
+    if (a.walletOverHttp.length) throw new Error("the wallet was read over HTTP by the page: " + a.walletOverHttp[0]);
+    // The page declares that it uses only the host, and has one frame of the supervisor's: the host's.
+    if ((await page.locator('meta[name="psibase-plugins"]').getAttribute("content")) !== "host-only") throw new Error("the page does not declare host-only");
+    const frames = page.frames().filter((f) => f.parentFrame() === page.mainFrame() && new URL(f.url() || "about:blank").host === `supervisor.${root}`).map((f) => new URL(f.url()).pathname);
+    if (frames.some((path) => path !== "/host.html")) throw new Error(`the page holds supervisor frames other than the host's: ${frames.join(", ")}`);
+    return `supervisor frames of the page: ${frames.join(", ") || "none yet"}`;
 });
 
 /**
@@ -692,12 +663,13 @@ await step("4d", "a token without an icon: /icon/<id> is not an image and the fa
         const res = await fetch(`/icon/${id}`);
         return { status: res.status, type: res.headers.get("content-type") ?? "" };
     }, token);
-    const fallback = main(page).locator("span[aria-hidden]", { hasText: new RegExp(`^${token}$`) }).first();
+    // (The disc carries the first letter of what the token is called: of its issuer's name of it, "T…".)
+    const fallback = main(page).locator("span[aria-hidden]", { hasText: /^T$/ }).first();
     await fallback.waitFor({ timeout: T });
     const imgs = await main(page).locator('img[src^="/icon/"]').count();
     if (imgs) throw new Error("an <img> for a token that has no icon");
     if (r.type.startsWith("image/")) throw new Error(`/icon/${token} is served as ${r.type}`);
-    return `GET /icon/${token} -> ${r.status} ${r.type}; the page asks for no icon and draws the numbered disc`;
+    return `GET /icon/${token} -> ${r.status} ${r.type}; the page asks for no icon and draws the lettered disc`;
 });
 
 /** Sends from the Send form; afterwards the page is on that token's screen. */
@@ -766,7 +738,7 @@ await liveStep("3b.2", "B, with the wallet open and no reload, is told on the ho
     await tokenRow(page, token).locator('[data-testid="token-waiting"]').getByText(`25.5000 waiting from @${A}: accept ${tn(token)}'s terms to claim it`).waitFor({ timeout: T });
     await see(page, "1 transfer waiting for you");
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
-    console.log(`     B's socket: ${describeFrames(eventsSocket(b)).slice(-300)}`);
+    console.log(`     B's socket: ${eventsSocket(b) ? describeFrames(eventsSocket(b)).slice(-300) : "none seen (the host's)"}`);
     return await snap(b, "home-banner");
 });
 
