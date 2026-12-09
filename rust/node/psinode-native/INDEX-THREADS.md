@@ -812,9 +812,26 @@ just before; one run; a small database in memory):
   engine's fixed rules (one gas an operator, one gas a byte).
 - **What bounds an event's time is the dear end:** about 0.3 ns a gas on
   this machine. An event of 1,000,000 gas takes at most about 0.3 ms.
-- **Not covered:** a large database on disk. These numbers are from a
-  small one in memory. A database call that has to read from disk will
-  cost more time for the same gas.
+- **Taken again at a lower load** (5.1 / 8.1 / 18.7, one run): the same
+  within a few per cent. Host calls 0.011 to 0.081 ns a gas (a factor of
+  7.4); the loop turn 0.090.
+- **Not covered: a read that misses the cache.** These numbers are from a
+  small database in memory. I could not make a cold read in this test
+  harness (the database is a few rows in a memory-mapped file that was
+  just written). A database call that has to fetch a page from disk costs
+  tens of microseconds to milliseconds for the same 5,000 gas, so the
+  constants do **not** hold for it. Gas cannot see whether a read was
+  cold: that differs from node to node, and gas must not. Two ways:
+  1. A dearer `DATABASE_CALL`, set from a cold read measured on the
+     slowest storage a producer may have. Simple. It overcharges every
+     warm read by the same factor (a cold read of 100 us at 0.3 ns a gas
+     would be about 330,000 gas a call, 66 times today's).
+  2. Keep `DATABASE_CALL` for the warm case and let the producer's budget
+     carry the rest: it already works in measured time, so a service whose
+     reads are cold has a slower record and fewer of its requests are
+     admitted. Gas then bounds time only for warm reads.
+  Recommendation: 2 now, with the number in 1 measured on real storage
+  before the constants are final. The owner decides.
 
 ### The record's form
 
@@ -986,6 +1003,33 @@ The proposal as first written:
 ## Measurements
 
 One machine (Apple arm64), release build.
+
+### With host charges, the cannot-fail thread and the budget (2026-12-08, 18:08)
+
+Release build, `measure_the_join`, 500 transactions a block. Load average
+4.9 / 8.0 / 18.6 at the start and 5.4 / 8.0 / 18.6 at the end. One run.
+Gas an event is now mostly what the host takes.
+
+| Load | Transactions a second, chain thread | Join, us a block | Gas an event | Behind by at most |
+|---|---|---|---|---|
+| No index threads, 1 request | 170,700 | | | |
+| Chain thread, 1 request | 125,300 | 1,016 | 16,820 | |
+| Index threads, 1 request | 146,500 | 269 | 16,820 | 12 events |
+| No index threads, 3 requests | 172,200 | | | |
+| Chain thread, 3 requests, none fails | 80,700 | 3,140 | 11,214 | |
+| Index threads, 3 requests, none fails | 118,500 | 518 | 11,214 | 13 events |
+| Index threads, 4 requests, none fails | 119,100 | 494 | 9,771 | 36 events |
+| Index threads, 4 requests, one traps | 45,600 | 6,826 | 9,789 | 790 events |
+| Index threads, 4 requests, one aborts | 86,900 | 1,701 | 9,790 | 496 events |
+| Index threads, 1 request, out of 1,000,000 gas | 3,300 | 73,709 | 1,000,000 | 490 events |
+| Index threads, 1 request that traps, value of 5 bytes | 56,000 | 5,427 | 5,514 | |
+| Index threads, 1 request that traps, value of 2,591 bytes | 54,200 | 5,587 | 5,514 | |
+
+- Against the table below (before host charges, the per-event sample and
+  the budget's bookkeeping): the same within the spread between runs. No
+  deadline is set in this measurement, so nothing is put off.
+- The store-and-count test service uses about 17,000 gas an event: three
+  database calls and two other host calls.
 
 ### With counted gas (2026-12-08, 16:20)
 
