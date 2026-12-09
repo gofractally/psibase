@@ -686,6 +686,63 @@ tester's host functions:
 The test services are shared with the node's tests
 (`psinode-native/tests/common/index_services.rs`).
 
+## Snapshots (NOT BUILT: waits for a decision)
+
+A snapshot must carry `events1` to `events3`. The root service's rows are
+there (merkle's tree), and they feed every later root: a node joined by
+snapshot without them computes another root and refuses the next block.
+Today no snapshot carries them. What I found, and why I did not just add
+them:
+
+- **Two paths carry state.** The file (`psinode/src/create_snapshot.rs`,
+  `load_snapshot.rs`) and the transfer between nodes
+  (`psinode-native/src/fork_db_snapshot.rs`, `SnapshotSender`,
+  `SnapshotLoader`). Both name exactly two databases, `service` and
+  `native`, and refuse any other number ("Unexpected database id",
+  "Wrong database in snapshot").
+- **What makes a snapshot trusted is a signed checksum.**
+  `StateChecksum { serviceRoot, nativeRoot }`: the `KvMerkle` root of every
+  row of each database (`build_state_checksum` in `fork_db.rs`). Producers
+  sign it at a checkpoint. A node that loads a snapshot computes the two
+  roots from the rows it was given and refuses the snapshot if they
+  differ.
+- **So the `events` rows have nothing that covers them.** Three ways:
+  1. **The checksum gains the `events` databases.** One more member at the
+     end of `StateChecksum` (it is an extensible record), absent when all
+     three databases are empty, so a chain without index requests signs
+     the bytes it signs today. This changes what producers sign: a C++
+     twin, and the same care as `ConfigRow` needed (a reader with the old
+     form must refuse, not drop). `psio_twins` fails on `StateChecksum`
+     until C++ has it.
+  2. **Carry them unchecked.** A node given wrong `events` rows does not
+     accept a wrong chain: with a root service it computes another root
+     and stops; an index event that fails differently makes it refuse a
+     valid block. But it can serve wrong query answers from rows nobody
+     checked, and it can be made to stop. Not safe to ship.
+  3. **Wait for state deltas.** The header-v2 branch gives databases 0 to
+     5 roots of their own. Snapshots would then check the `events`
+     databases against those.
+  I recommend 1 now if snapshots are needed before the branches meet,
+  else 3. I built none: 1 is a change to what producers sign.
+- **Whatever is chosen, two rules:**
+  - A row of the table of failed events older than an hour is erased by
+    rule but dropped from a node's store only later, and when is local.
+    A snapshot and its checksum must leave such rows out, or two honest
+    nodes sign different roots.
+  - A service's instance (its memory, its handles) is not state: it is
+    made again at the start of each block. Nothing of it goes in a
+    snapshot.
+- **Order in the file.** Databases are in rising number: `service` 0,
+  `native` 2, block log 3, block proofs 4, then 17, 18, 19 would come,
+  then the node's own rows (65) and the footer.
+- **Loading** also has to empty the three databases first, as it empties
+  `service`, `native` and `writeOnly`.
+- **The test asked for** (join by snapshot, then follow a chain with a
+  root service) needs a chain whose producers sign a checkpoint. The
+  existing snapshot tests take that from a recorded C++ run
+  (`PSINODE_DIFFTEST_CORPUS`), which has no index requests. A live run
+  with two Rust nodes is the way; not written.
+
 ## The service library: the native layer (BUILT)
 
 In `rust/psibase` (`src/index_event.rs`, `src/native_raw.rs`,
@@ -1914,7 +1971,8 @@ the tests, not a leak in the node.
     A merkle service hashes in wasm today.
 29. **`events` databases are in no state delta and no snapshot.** A node
     joined by snapshot does not have the root service's rows and cannot
-    compute the same root. Snapshots are a later step on this branch.
+    compute the same root. Snapshots wait for a decision on the signed
+    checksum ([Snapshots](#snapshots-not-built-waits-for-a-decision)).
     State deltas are on another branch: when the two meet, `events1` to
     `events3` enter a delta as numbers 3 to 5 (`2 + thread`).
 30. **No package can name a root service.** The live run uses a test-only
