@@ -1,4 +1,4 @@
-# Relay as channels, updateAuth and post: design note (revision 3)
+# Relay as channels, updateAuth and post: design note (revision 4)
 
 gofractally/psibase#2448. A NOTE ONLY: nothing here is built. Branch
 `claude/relay-channel-design`, from head `5c351c479a`. Written against the
@@ -39,6 +39,111 @@ section it changes; **[R2]** marks every changed place below.
 | I | `setName` cannot work on a late-start channel; a caller-given label | ACCEPTED | No caller-given label is stored. A name needs a Branding event emitted after the channel's start |
 | J | The order, who pays, the browser's two-app rule, the bytes of a post, a lookup | PARTLY DISPUTED: with [post, receive] as two actions of two apps the host's rule as landed does NOT admit it without a false word. The note gives the form that needs no host change | Below, "In a browser" |
 
+## Revision 4: a channel starts from a CURRENT set, and the index
+
+Two rules of the owner's since revision 3. **[R4]** marks what they
+change; where a later line of this note disagrees with this section,
+this section is right.
+
+1. "if we keep the hash of every producer set change; then any attempt to
+   create a new channel with a producer set will see that it already
+   exists" (the index: written out under Revision 3, point 9).
+2. "if the producer set change has a timestamp in it somewhere, we only
+   allow people to register valid current sets".
+
+### `createChannel(chain id, starting set, proof)` [R4]
+
+This replaces "createChannel needs no proof".
+
+| | |
+|---|---|
+| The proof | ONE RECENT BLOCK of the other chain committed by the starting set: its header and the commits of that set for it (or for a later block, with the headers between): the block proof built on `claude/relay-recent-proof` (`check_final`), with no event root asked of it |
+| The time | The header's time must be within R of this chain's block time: not older than R, and not ahead by more than the clock margin for blocks (PROPOSED: R = 10 minutes back, 1 minute ahead) |
+| What is stored besides | The channel's EXACT STARTING BLOCK (its number, id and time). The channel proves nothing before it |
+| With the index | If (chain id, this set) is on record, the existing channel is answered and nothing is created, as before |
+
+**From the code.**
+
+| Question | Answer |
+|---|---|
+| Is the header's time covered by what the commits sign? | YES. A commit signs `sha256(39 ‖ CommitMessage{block_id, producer, signer})` (`commit_signing_hash`), and the block id is the SHA-256 of the header's bytes as carried, with the block number over the first four (`read_header`: "whatever else the bytes hold is hashed with the rest"). `time` is a fixed member of those bytes, between the block number and the producer. `read_header` does not read it today (it reads `previous`, the number, `producer`, `commitNum`, `consensusState`, the event root); reading it is one more fixed offset. The same field gives the window its clock (Revision 3, point 3: the time of the block that ended a change) |
+| A crash-tolerant set's proof | There are no commits. The proof is the block's own signature by its producer, over `block_signing_hash(id)`, as head checks for a change out of such a set (`check_change`). ALLOWED AND MARKED, by the owner's decision: the channel carries the one-producer mark from creation. Its time is covered the same way: the signature is over the id |
+| A set with a change PENDING | The block's `consensusState` is then the hash of {current: C0, next: {C1, the block the change began}}, and its confirm carries the commits of BOTH sets (`check_confirm`). It may be registered, AS C0: the set in office. C1 is not in office until the change ends, and a pending change can still be replaced (RL-O34). The channel then follows the change with `updateAuth` like any other. PROPOSED |
+| The hash | Revision 3 pinned ONE hash, of the `Consensus` bytes. A header names `consensusState`, the hash of the `JointConsensus` (with its pending half). So the proof carries the `JointConsensus` bytes, `verify-rly` checks they hash to the header's `consensusState`, and the claim names the hash of `current` alone. That is what `check_final` does today with `settled()`, with the hash form changed |
+
+**The recency number, PROPOSED: 10 minutes.** What it has to cover is a
+person's whole press: the proof is fetched on the other chain's page,
+handed over, perhaps approved, and included in a block here, with the two
+chains' clocks a little apart. Measured on a one-producer pair, a block's
+proof is to be had about two seconds after the block and a transaction is
+applied a second or two after it is pushed (`RECENT-PROOF.md`); a person
+adds tens of seconds. Ten minutes leaves room for a slow hand and a slow
+node and is 1/144 of the day-long margin that message expiry uses. It
+must NOT be that day: the point of the rule is that a set which left
+office cannot be registered, and a set that left office up to R ago
+still can. Shorter is safer and fails more first tries; the number is the
+owner's (decision 17).
+
+**What the rule buys.**
+
+- No channel can be started from an OLD true set unless its retired
+  producers sign a fresh block. An honest retired set does not.
+- With the index, duplicates of a true line come down to the
+  one-step-ahead race (Revision 3, point 9): a set that left office more
+  than R ago cannot be used to make a second channel of the line.
+- **It removes the one way the index led to a loss** (Revision 3, the
+  channel W created at an old set and left resting): W can no longer be
+  created without that old set signing now.
+- The channel has an exact starting block.
+
+**What it does not buy.**
+
+- A false chain stamps any time with its own keys. Such a channel is its
+  own line under whatever id it claims, as before.
+- LEAKED retired keys forge a current timestamp as easily as anything
+  else. The rule turns "a set that has retired" into "a set whose keys
+  are still safe"; it does nothing once they are not.
+- It leans on the two chains' clocks being within R of each other. A
+  chain whose clock is far off cannot be registered until it is not.
+
+**The mark for a channel that has rested (Revision 3) stays**, for a
+channel that was created in time and then left: created at set k while k
+was current, never advanced, k's keys leaked a year later. The recency
+rule does not see that; the mark at its next `updateAuth` does.
+
+### Review point 10, revised [R4]
+
+Revision 3 said a missing `toChannel` "can be created later by anybody".
+With the recency rule that is true ONLY WHILE ITS STARTING SET IS STILL
+CURRENT on the sending chain (or left office less than R ago).
+
+- **A message addressed to a channel id that can no longer be created**
+  (its starting set k has been replaced and no channel was made at k)
+  can be neither posted nor voided, and what was locked for it is locked
+  for good. Creating a channel at the current set does not help: that is
+  another id.
+- What bounds it: channels are kept for good, so a `toChannel` that
+  EXISTED when the page read it from the receiving chain always exists.
+  Only a `toChannel` that was invented, or read from a liar, is at risk.
+  The sending relay already refuses one whose starting set is not in
+  this chain's own table; it cannot know whether the other chain made
+  the channel.
+- **PROPOSED escape, which costs the rule nothing:** `createChannel` may
+  be given an OLDER starting set k together with the changes from k to
+  a set that signed a recent block (the `Auth` proof and the recent
+  block proof in one). The retired set signs nothing new: each change
+  was signed by the set before it when it happened, and the recency is
+  shown by the set now in office. The channel is `hash(chain id, k)`,
+  is created already advanced to the current set, and never rests on k.
+  Leaked keys of k gain nothing they did not have: they could already
+  forge a recent block. With this a missing `toChannel` can be created
+  for as long as the sending chain's nodes serve its producer changes
+  (kept for good), and the stranded message is postable or voidable
+  inside its own window.
+- The stronger bound (decision 15) gains weight: the sending service
+  shown, by a proof, that the channel exists on the receiving chain
+  before the first send on a lane.
+
 ## Revision 3: the design book's second review, of `22e0434296`
 
 Eleven points and a request. **[R3]** marks what they changed; where a
@@ -56,7 +161,7 @@ right.
 | 7 | `setName` has fault D | ACCEPTED | Branding's `NameEvent` gains the chain id; `setName` requires the channel's |
 | 8 | The same message can be posted and taken on a SIBLING receiving chain | ACCEPTED | The envelope carries the receiving chain's id (`toChain`), and `post` requires this chain's |
 | 9 | Several true channels holding the same set: which does a page choose | THE OWNER'S RULE: an index of every set any channel has held; creating from a set on record answers the existing channel | Below: the index, the one case it cannot close, and a channel marked as having rested |
-| 10 | A `toChannel` that does not exist on the receiving chain | PARTLY DISPUTED from the code: it can be created and advanced later, within the same time any message has | Below |
+| 10 | A `toChannel` that does not exist on the receiving chain | REVISED [R4]: with the recency rule it can be created later only while its starting set is current; else the message is locked for good unless the escape of Revision 4 is taken | Revision 4, "Review point 10, revised" |
 | 11 | Within W, leaked retired keys can post a false leaf under a sequence before the true one | ACCEPTED | Named in the stated bound: on that channel a true message in flight can be made unreceivable AND unrefundable |
 
 **DECIDED BY THE OWNER since revision 2 [R3]:**
@@ -217,13 +322,13 @@ the channel.
 
 ## The calls
 
-### `createChannel(chainId, initialProducers)`
+### `createChannel(chainId, initialProducers, proof)` [R4]
 
 | | |
 |---|---|
 | Arguments | The chain id the line calls itself by, and the starting set (the sending chain's `Consensus`, as bytes). **[R2]** the channel is `hash(chainId, hash(initialProducers))`: head's `channel_id`. No name or label is given or stored |
-| Checks | The set is well formed; its keys name verify services this chain has (`require_verifiers` on head). NO PROOF: nothing can be checked about a set, or an id, that one is simply told |
-| Stores | The channel: its chain id, its starting set's hash, the set now held, the sets lately held (below). For good |
+| Checks | The set is well formed; its keys name verify services this chain has (`require_verifiers` on head). **[R4]** AND A PROOF: one recent block committed by that set, its time within R of this chain's clock (Revision 4). The chain id is still only stated |
+| Stores | The channel: its chain id, its starting set's hash, the set now held, the sets lately held (below). For good. **[R4]** and its starting block |
 | The chain id | **[R2]** A label that is also part of the id. A false set may claim any chain id: it then has a channel of its own that touches no other (as on head, where two sets under one id are two channels). What the id buys: two TRUE chains with the same producers (a test network and the main one; a chain started again) get different channels, and a message of one cannot be posted as the other's, because the sending relay stamps its own chain id in the envelope and `post` requires it to be the channel's |
 | With a descent proof | PROPOSED, optional: `DescentClaim` as on head; the channel is marked `descentProven` and its chain id is then proven, not stated |
 | Finding one | **[R2]** A query "the channel of chain id X that holds the set H now, or has lately" (on `claude/relay-recent-proof`: `channel_with`), so that a page ADVANCES an existing channel with `updateAuth` instead of creating a second one from a later set |
@@ -475,6 +580,9 @@ counter (F).
 | 14 | **[R3]** DECIDED: the index of every set held, and `createChannel` answering the existing channel. Still the owner's: on a collision the row points at the older channel (proposed); a channel that rested past the window is marked for good and never picked (proposed) | Head: the declared channel, else the endorsed one |
 | 15 | **[R3]** Whether `send` may require a proof that the receiving channel exists (proposed: not in the first build) | - |
 | 16 | **[R3]** Whether a model is built before the services (last section) | - |
+| 17 | **[R4]** R: how recent the block that starts a channel must be (proposed: 10 minutes back, 1 minute ahead) | None (new) |
+| 18 | **[R4]** Whether a set with a change pending may start a channel, as the set in office (proposed: yes) | - |
+| 19 | **[R4]** Whether a channel may be created at an older set when the changes from it to a set that signed a recent block are given (proposed: yes; it rescues a message addressed to a channel nobody made in time) | - |
 | 12 | **[R2]** In a browser: the receiving service calls `post` inside its own action (no host change), or the host gains a third `Allowed` | Evidence only |
 | 13 | A late-start channel waits up to seven days for a name | - |
 
