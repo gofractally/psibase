@@ -31,6 +31,22 @@ It prints each chain's directory and PID. The PIDs are also in
 `$WORK/a/psinode.pid` and `$WORK/b/psinode.pid`; each node's log is
 `$WORK/<a|b>/node.log`.
 
+## What each channel is called
+
+```sh
+packages/user/Relay/live/names.sh $BUILD $WORK <clpsi>
+```
+
+Run INSTEAD of `run.sh`, on a pair not yet registered (it runs `run.sh`
+itself). It names each network (`alphanet`, `betanetwk`), waits until each
+name can be proven, has the carrier register and name each chain in one
+transaction, shows `chains` on both, shows `publishName` refused, renames
+chain A, and has the relay app's plugin prove the new name on chain B
+from the terminal client (`described`, `set_name`). It ran on a fresh
+pair on 2026-12-08: the channels read `alphanet` and `betanetwk` at serial
+2 (serial 1 is the `network` Www's postinstall sets at boot), and after
+the rename and `set_name` chain B's channel read `gammanet1` at serial 3.
+
 ## A message each way
 
 ```sh
@@ -43,7 +59,7 @@ which it answers to anyone (`relayBody`). The script:
 
 | Step | |
 |---|---|
-| Registers each chain on the other | The carrier's `--register`, with the proof that the chain's producers descend from its chain id |
+| Registers each chain on the other | The carrier's `--register`, with the proof that the chain's producers descend from its chain id; and in the same transaction proves what the chain calls itself (its Branding service's name event), if that can be proven yet. Otherwise the channel is registered unnamed, and the carrier says so |
 | Has `rly-echo` declare its channel | `rly-echo.listen(fromChain, channel)`: a message counts only on the channel its service declared |
 | Sends a message each way | `rly-echo.send(toChain, toService, body, days)`; relay emits a record of 129 bytes with the body's hash |
 | Has each received | The carrier posts `rly-echo.receive(channel, checkpoint, events, record, body)`, with the body from `relayBody` and the proof beside the transaction. rly-echo checks the body against the record's hash |
@@ -66,7 +82,7 @@ $BUILD/carrier-target/aarch64-apple-darwin/release/carry \
 | `<sending chain> <receiving chain>` | One direction a process. Run a second, the other way round, for both |
 | `--as <account>` | The account that posts and pays on the receiving chain (and, with `--void`, on the sending chain for the notices) |
 | `--sign <key>` | A private key the account signs with. Without it nothing is signed, which an account that accepts any sender allows |
-| `--register <name>` | Registers the sending chain first if the receiving chain has no channel for it. This is a decision to trust that chain's producers |
+| `--register` | Registers the sending chain first if the receiving chain has no channel for it, and proves its name with it. This is a decision to trust that chain's producers. A channel is not named by whoever registers it |
 | `--channel <hex>` | The channel on the receiving chain to prove messages for. Without it: the one each message's service has declared, else the one that chain endorsed |
 | `--void` | Voids each message that has expired unaccepted by the receiving chain's clock, and carries the notice home |
 | `--from-seq <n>` | The first message number to look at; 0 unless given |

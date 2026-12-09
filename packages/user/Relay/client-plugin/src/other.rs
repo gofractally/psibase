@@ -9,7 +9,7 @@
 
 use psibase_client_plugin::host::{self, OutsideRequest};
 use psibase_client_plugin::{kind, Error, Result};
-use relay_core::{hex, message_key, unhex, unhex32, ChainId, CheckpointClaim, ClaimProof, EventsClaim, Record, RelayClaim, RelayProof};
+use relay_core::{hex, message_key, unhex, unhex32, ChainId, CheckpointClaim, ClaimProof, EventsClaim, NameEvent, Record, RelayClaim, RelayProof};
 use serde_json::Value;
 
 /// A provider's root host as it is kept: a DNS name, optionally `:port`,
@@ -207,4 +207,45 @@ pub async fn checkpoint(root: &str, chain: &str, number: u32, changes: u32) -> R
         (RelayClaim::Checkpoint(read), evidence) if read.checkpoint == number => Ok((read, evidence)),
         _ => Err(left_out(&at, "the checkpoint asked for")),
     }
+}
+
+/// WHAT `chain` CALLS ITSELF, as its merkle service has it: the latest
+/// name event of its Branding service, the checkpoint it is proven
+/// under, its events claim and what goes beside a transaction for it,
+/// and the chain's last irreversible block. `None`: the chain has
+/// emitted no name, or none that is proven to a checkpoint yet.
+pub async fn name(root: &str, chain: &str, changes: u32) -> Result<Option<(NameEvent, EventsClaim, Evidence, u32)>> {
+    let at = merkle_host(root);
+    let from = unhex32(chain).ok_or_else(|| Error::new("a chain id is 64 hex digits"))?;
+    let key = hex(relay_core::NAME_KEY);
+    let data = ask(
+        &at,
+        chain,
+        &format!(r#"identity {{ chain irreversible }} proofs(relay: "branding", keys: ["{key}"], changesKnown: {changes}, checkpointsHeld: []) {{ found {{ key value }} proven {{ checkpoint keys claim proof }} }}"#),
+    )
+    .await?;
+    if data["identity"]["chain"].as_str().map(str::to_lowercase).as_deref() != Some(chain) {
+        return Err(other_chain(root, chain));
+    }
+    let irreversible = data["identity"]["irreversible"].as_u64().unwrap_or(0) as u32;
+    let proofs = &data["proofs"];
+    let is_key = |value: &Value| value.as_str().map(str::to_lowercase).as_deref() == Some(key.as_str());
+    let Some(found) = proofs["found"].as_array().and_then(|found| found.iter().find(|event| is_key(&event["key"]))) else {
+        return Ok(None);
+    };
+    let event = psio::from_pssz::<NameEvent>(&bytes_of(&found["value"], &at, "the name event")?).map_err(|_| left_out(&at, "a name event that can be read"))?;
+    if event.name.len() > relay_core::MAX_NAME || event.serial == 0 {
+        return Err(Error::new(format!("{at} gave something that is not a name event")));
+    }
+    let Some(proven) = proofs["proven"].as_array().and_then(|proven| proven.iter().find(|proven| proven["keys"].as_array().is_some_and(|keys| keys.iter().any(is_key)))) else {
+        return Ok(None);
+    };
+    let (RelayClaim::Events(claim), evidence) = claim_of(proven, &from, &at)? else {
+        return Err(left_out(&at, "an events claim"));
+    };
+    // The leaf relay will compute must be one the claim proves.
+    if !claim.leaves.contains(&relay_core::name_leaf(&event)) {
+        return Err(Error::new(format!("{at} gave a proof that is not of the name it gave")));
+    }
+    Ok(Some((event, claim, evidence, irreversible)))
 }

@@ -133,8 +133,48 @@ pub struct Proven {
     pub record: Vec<u8>,
 }
 
+/// A CHANNEL AS A PAGE SHOWS IT ([`Api::described`]): the two things
+/// known of it, what its chain calls itself and where the user reaches
+/// that chain.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Described {
+    /// The channel, hex.
+    pub channel: String,
+    /// The chain it follows: its id, hex.
+    pub chain: String,
+    /// WHAT THE CHAIN CALLS ITSELF, as last proven on this channel;
+    /// empty: nothing proven. Its own producers' word, attested and not
+    /// unique: a page says "calls itself …", never the name as a fact.
+    pub name: String,
+    /// When the other chain emitted that name: seconds since 1970 by its
+    /// own clock; 0 with no name. For "as of".
+    pub name_time: i64,
+    /// The other channels on this chain that hold the same name (hex).
+    /// NOT EMPTY: the name alone tells nothing apart, and a page shows
+    /// `provider` and a short `chain` with it, not the name alone.
+    pub same_name: Vec<String>,
+    /// The provider the user entered for that chain, for the app whose
+    /// page asks: its DNS name (`example.org`, `example.org:8443`).
+    /// Empty: none entered.
+    pub provider: String,
+}
+
 interface! {
     pub trait Api = "relay.carrier" {
+        /// THE CHANNEL the calling app's messages from `from_chain` count
+        /// on (`channel` if given, else the one its service declared,
+        /// else the endorsed one), as a page shows it: what its chain
+        /// calls itself with the time of that, the channels that share
+        /// the name, and the provider's DNS name. This chain's word and
+        /// the user's own entry: nobody outside is asked.
+        fn described(from_chain: String, channel: Option<String>) -> Described;
+        /// PROVES WHAT `from_chain` CALLS ITSELF on that channel: fetches
+        /// the name event of its Branding service and its proof from the
+        /// provider, and submits relay's own `setName`. Nothing is sent
+        /// when the channel already holds that name event or a later
+        /// one. `not-ready`: no name of that chain can be proven on the
+        /// channel yet.
+        fn set_name(from_chain: String, channel: Option<String>);
         /// Message number `seq` from `from_chain` to `to_chain` (chain ids
         /// in hex; one of the two is the chain the caller is on), FOR THE
         /// CALLING APP'S SERVICE. On the receiving chain: `received` or

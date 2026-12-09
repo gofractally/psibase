@@ -54,7 +54,16 @@ pub mod tables {
         pub chain: ChainId,
         /// The consensusState the channel was registered with.
         pub start: Checksum256,
+        /// WHAT THE CHAIN CALLS ITSELF, as last proven on this channel
+        /// (`setName`): its Branding service's name event. Empty: none
+        /// has been proven. It is that line of producers' own word:
+        /// attested, not unique, and as old as `nameTime` says.
         pub name: String,
+        /// The serial of the name event it is from; 0: none.
+        pub nameSerial: u32,
+        /// That event's time, seconds since 1970, by the other chain's
+        /// clock: shown, never used to decide anything.
+        pub nameTime: i64,
         /// The consensusState now in force: what a checkpoint's claim must
         /// start from.
         pub consensus: Checksum256,
@@ -256,8 +265,9 @@ pub mod service {
     /// REGISTERS A CHAIN: adds a channel on which this chain accepts
     /// messages proven from it. Anyone may (relay.md RL-O1).
     ///
-    /// `chainId`: the id of the other chain's first block. `name`: a
-    /// label. `claim`: that the chain `claim.chain`, which must be
+    /// `chainId`: the id of the other chain's first block. A channel
+    /// begins with no name: what the chain calls itself is proven
+    /// afterwards (`setName`), never given by whoever registers. `claim`: that the chain `claim.chain`, which must be
     /// `chainId`, has the consensus `claim.consensus` in force after
     /// `claim.changes` changes of producers since that block.
     /// `relay` keeps no address of the other chain: where its nodes are
@@ -274,15 +284,12 @@ pub mod service {
     /// long retired. A channel for a crash-tolerant consensus is marked
     /// `anyOneProducer`.
     #[action]
-    fn register(chainId: ChainId, name: String, claim: DescentClaim) -> ChannelId {
+    fn register(chainId: ChainId, claim: DescentClaim) -> ChannelId {
         if chainId == own_chain() {
             abort_message("a chain does not register itself");
         }
         if claim.chain != chainId {
             abort_message("the claim is of another chain than the one to register");
-        }
-        if name.len() > 64 {
-            abort_message("a name is at most 64 bytes");
         }
         let proven = claim.clone();
         if !carried(&RelayClaim::Descent(claim)) {
@@ -299,7 +306,9 @@ pub mod service {
                 channel,
                 chain: proven.chain,
                 start: proven.consensus,
-                name,
+                name: String::new(),
+                nameSerial: 0,
+                nameTime: 0,
                 consensus: proven.consensus,
                 changes: proven.changes,
                 endorsed: false,
@@ -488,6 +497,72 @@ pub mod service {
         held.put(&Checkpoint { channel, checkpoint: claim.checkpoint, rangeRoot: claim.rangeRoot, drop: now + CHECKPOINT_LIFE }).unwrap();
     }
 
+    /// THE LEAVES AN EVENTS CLAIM PROVES ON A CHANNEL: the checkpoint
+    /// claim, if given, is taken; the events claim is of the channel's
+    /// chain, names the range root held for its checkpoint, and its
+    /// digest is a claim of the transaction.
+    fn leaves_proven(row: &Channel, checkpoint: Option<CheckpointClaim>, events: EventsClaim, now: i64) -> Vec<Checksum256> {
+        let channel = row.channel;
+        if let Some(claim) = checkpoint {
+            take_checkpoint(channel, claim, now);
+        }
+        if events.chain != row.chain {
+            abort_message("the events claim is of another chain than the channel's");
+        }
+        let Some(saved) = CheckpointTable::read().get_index_pk().get(&(channel, events.checkpoint)) else {
+            abort_message("that checkpoint is not held on the channel: give its claim");
+        };
+        if events.rangeRoot != saved.rangeRoot {
+            abort_message("the events claim names another range root than the one held for that checkpoint");
+        }
+        let leaves = events.leaves.clone();
+        if !carried(&RelayClaim::Events(events)) {
+            abort_message("the transaction carries no events claim that is the one given");
+        }
+        leaves
+    }
+
+    /// SETS WHAT A CHANNEL'S CHAIN CALLS ITSELF, on a proof. Anyone may
+    /// call. `serial`, `time`, `name`: the value of the name event the
+    /// other chain's Branding service emitted. relay computes that
+    /// event's leaf itself (emitter `branding`, the key `name`, the pssz
+    /// of the three) and requires it among the leaves `events` proves
+    /// under a checkpoint of THIS channel, as `accept` requires a
+    /// record's. A name is at most an account name long.
+    ///
+    /// A HIGHER SERIAL REPLACES the name held. The same or a lower one
+    /// does nothing, and is not a failure: two carriers do not fail each
+    /// other, and an old proof takes nothing back.
+    ///
+    /// WHAT IT SAYS: that this line of producers calls its chain so. Not
+    /// that the name is its alone (another channel may prove the same
+    /// one), and not that it still is (nothing removes a name the chain
+    /// has since changed: `nameTime` says how old it is).
+    #[action]
+    fn setName(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, serial: u32, time: i64, name: String) {
+        if name.len() > relay_core::MAX_NAME || serial == 0 {
+            abort_message("that is not a name event: a name is an account name, and its serial is at least 1");
+        }
+        let table = ChainTable::read_write();
+        let Some(row) = table.get_index_pk().get(&channel) else {
+            abort_message("there is no such channel");
+        };
+        let leaves = leaves_proven(&row, checkpoint, events, now());
+        let event = relay_core::NameEvent { serial, time, name };
+        if !leaves.contains(&relay_core::name_leaf(&event)) {
+            abort_message("that name is not among the leaves proven: only what the chain's branding service emitted names it");
+        }
+        // (The row again: the checkpoint may have moved its consensus.)
+        let mut row = table.get_index_pk().get(&channel).unwrap();
+        if serial <= row.nameSerial {
+            return;
+        }
+        row.name = event.name;
+        row.nameSerial = serial;
+        row.nameTime = time;
+        table.put(&row).unwrap();
+    }
+
     /// THE ONE CHECK OF A RECORD AGAINST ITS PROOF, the same for
     /// `accept` and for `void`: the channel is the one the service the
     /// message is for listens on for the message's chain; the checkpoint
@@ -506,22 +581,7 @@ pub mod service {
             Some(_) => abort_message("the service the message is for listens to that chain on another channel"),
             None => abort_message("the service the message is for has declared no channel for that chain"),
         }
-        if let Some(claim) = checkpoint {
-            take_checkpoint(channel, claim, now);
-        }
-        if events.chain != row.chain {
-            abort_message("the events claim is of another chain than the channel's");
-        }
-        let Some(saved) = CheckpointTable::read().get_index_pk().get(&(channel, events.checkpoint)) else {
-            abort_message("that checkpoint is not held on the channel: give its claim");
-        };
-        if events.rangeRoot != saved.rangeRoot {
-            abort_message("the events claim names another range root than the one held for that checkpoint");
-        }
-        let leaves = events.leaves.clone();
-        if !carried(&RelayClaim::Events(events)) {
-            abort_message("the transaction carries no events claim that is the one given");
-        }
+        let leaves = leaves_proven(&row, checkpoint, events, now);
         if message.fromChain != row.chain {
             abort_message("a message is not from the channel's chain");
         }

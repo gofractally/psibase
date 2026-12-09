@@ -23,3 +23,6 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 branding-pkg = { path = "..", version = "0.29.0" }
+# The name is emitted as a merkle event.
+merkle-pkg = { path = "../../Merkle", version = "0.29.0" }
+serde_json.workspace = true
