@@ -53,7 +53,8 @@ async function readYours(after = null) {
     const page = await plugin.call('free_symbols', { page: { first: PAGE, after, last: null, before: null } });
     const rows = page.edges.map(edge => edge.node);
     state.rows = after ? [...state.rows, ...rows] : rows;
-    state.more = page.page_info.has_next_page ? page.page_info.end_cursor : null; state.failed = '';
+    // (A connection reaches a page as the library writes one: `pageInfo`, `hasNextPage`, `endCursor`.)
+    state.more = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null; state.failed = '';
   } catch (error) { state.failed = failureText(error); state.rows = []; state.more = null; }
   draw();
 }
