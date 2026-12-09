@@ -49,6 +49,10 @@ in `~/agents/app/two-chain-frames/out`.
 > -> tokens.otherchain emits a UI event for receiver because bridge
 >    (trustee) has funds for (receiver) which receiver can claim.
 
+Added by the owner the same day: "sender must select a 'from: ' [drop
+down with their sub accounts / beneficiary accounts they can claim
+from]". It is arrow 3a below.
+
 Also ruled the same day: under the home dock no app page navigates and
 home does all message passing and networking for framed apps; on a
 page of its own a page navigates only because the supervisor told it
@@ -90,6 +94,19 @@ dock.
 | Exists | The balance is on the token's row; the plugin refuses more than is held (the wallet's and the service's words) |
 | Missing | "max" beside the field, filling it |
 | Path | bridge |
+
+### 3a. From: the balance, one of the sender's sub-accounts, or a holding they can claim from
+
+| | |
+|---|---|
+| Exists, for the wallet's own view only | `sub_accounts(page)` / `sub_accounts_of(token, page)`: the user's own named accounts (`SubAccount { token_id, token, name, tag, amount, … }`); `held_for_me(page)`: what others hold for the user (`Held { token_id, custodian, amount, kind, tag, withdrawable, whole_only, frozen }`). Both refuse another app's plugin (`own_view_only`) |
+| Exists, for another app | Under the read grant only the user's OWN main balances (`balances_of_user`), not sub-accounts and not holdings (`APP-READ-GRANT.md`: "not what others hold for you") |
+| Missing | The grant and its reads covering sources: a read for another app, under the grant, of "where this token can be paid from": the main balance, each sub-account of the token, and each holding of it where the user is beneficiary and `withdrawable` is true, with the amount and the wallet's own label for each. The approval screen must say that these are disclosed too, and (arrow 1) let the user choose which |
+| Step a with such a source | The same call: the wallet's `request_payment` already takes `from`, and its one rule is that `from.beneficiary` is the user (`Tokens/client-plugin/src/plugin.rs:3059-3062`). A sub-account is `{user, user, kind, tag}`; a holding is `{trustee, user, kind, tag}`. The page hands back the address the wallet listed; it does not build one |
+| Whose action is a claim from a trustee's holding | THE WALLET'S, and it stays ONE transaction, where the holding's terms let the beneficiary withdraw (`withdrawable`): it is a tokens transfer the user signs, added by the wallet's plugin to the bridge's open transaction, straight from the holding to where step a's destination is. Where only the trustee may move it, it is the TRUSTEE'S action: the bridge would have to ask that app's plugin (its own request flow), which nothing does today, so such a holding is listed as not available here, with why |
+| Standing permission | Today refused for any source but the main balance (`plugin.rs:2989-2990`, `3137`). So a payment from a sub-account or a holding is approved once each time until the wallet's permissions gain a source (the same change as the homeward permission of `APP-REQUESTS.md` section 2) |
+| Path | wallet (the read and the grant's scope; the permission's source); bridge (the choice on the page; `send` passes the chosen source) |
+| Depends on | The wallet's build; nothing in the host beyond what step a needs anyway |
 
 ### 4. To: `receiver@provider.otherchain`
 
@@ -173,8 +190,9 @@ dock.
 | | |
 |---|---|
 | Exists | The plugin reads the transfer's number and body from the bridge's `sent` event after the transaction; relay's plugin says `waiting` with `ready_at_block`, then `ready` |
-| The real wait today | A message is provable only from **the checkpoint after its block** (the first multiple of the range length above it), and only once the sending chain's **irreversible** block has reached that checkpoint (`Relay/client-plugin/src/other.rs:127`, `Merkle/core/src/range.rs:37`). Block time 1 s. Range 128 (the default): 1 to 128 s until the checkpoint block exists, about 64 s typical, plus the time for it to become irreversible. Range 8 (the demo pairs): 1 to 8 s, about 4 s typical, plus the same. The irreversibility lag for one producer under BFT was not measured; on the demo pair the carrier needed two passes about 2 s apart |
-| So | "about 2 seconds" holds only with a range of 2, or with a proof of the block itself instead of the range checkpoint. **A question for the relay's builder and the owner:** which |
+| The owner's design | A RECENT message is proven by its own block's finality commits, within about two seconds. The 128-block range checkpoint is only for OLD proofs |
+| Built today | Only the checkpoint proof: a message is provable from the first multiple of the range length above its block, once the sending chain's irreversible block has reached it (`Relay/client-plugin/src/other.rs:127`, `Merkle/core/src/range.rs:37`). Block time 1 s. Range 128 (the default): 1 to 128 s, about 64 s typical, plus finality. Range 8 (the demo pairs): 1 to 8 s, about 4 s typical, plus finality. The finality lag for one producer under BFT was not measured |
+| Missing | The recent proof. The relay's builder is working it out (`packages/user/Relay/RECENT-PROOF.md`, to come). **The page's wait depends on it**: until it lands the page says how long from `ready_at_block`, not "about two seconds" |
 | Path | relay, merkle |
 
 ### 13. Ask the frame of `relay.provider.otherchain` to post the message with its proof and notify the bridge, in one transaction
@@ -220,9 +238,13 @@ Nothing here starts before its line's dependency has landed.
    `withdraw_from` removed, the bridge, the exchange and the symbol
    market moved over; the standing permission with the user's limits,
    an end date and the Settings card. With it: the balances grant by
-   token.
-4. **Relay:** `resolve(provider)` and `known()`; the answer on the
-   proof's wait (12).
+   token, and the "From" sources (3a): the read under the grant, and a
+   permission that can name a source. The bridge's page gains the
+   "From" choice in the same step; until then it sends from the main
+   balance only.
+4. **Relay:** `resolve(provider)` and `known()`; the recent proof
+   (12, `Relay/RECENT-PROOF.md`), on which the page's two seconds
+   depend.
 5. **The relay beneficiary change** (to be specified): the record
    names the receiving account; the sender cross-posts; relay
    notifies; the receiver claims through the bridge. The bridge's
@@ -241,5 +263,3 @@ Nothing here starts before its line's dependency has landed.
 - The destination of step a: the sender's plain holding at the bridge
   as today, or a holding earmarked for the other chain (9).
 - Whether the bridge holds for a name that is not yet an account (8).
-- "About 2 seconds": a smaller range, or a proof that does not wait
-  for the range's checkpoint (12).
