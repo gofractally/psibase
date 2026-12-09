@@ -5,17 +5,31 @@ package host:login;
 interface api {
     use host:types/types.{error};
 
-    /// Directly log in a user by their account name.
-    /// The user must have already been connected to the app.
+    /// Logs in a user who is already connected to the app, reusing their
+    /// cached query token and avoiding a login prompt.
+    ///
+    /// If there is no valid cached token, returns a session-expired error.
+    ///
+    /// On error, call `connect-account` to log in through the login prompt.
     login: func(user: string) -> result<_, error>;
 
-    /// Logs out the currently logged-in user.
+    /// Logs out the current user.
+    ///
+    /// Until the user's query token expires, `login` can still be used to log back
+    /// in without a prompt.
     logout: func() -> result<_, error>;
 
-    /// Disconnects a previously connected account from the active app
+    /// Disconnects an account from the active app, logging it out if it is the
+    /// current user.
+    ///
+    /// Afterward, `login` fails for that account until it is reconnected with
+    /// `connect-account`.
     disconnect: func(account: string) -> result<_, error>;
 
-    /// Prompts the user to connect an account to the active app
+    /// Prompts the user to connect an account to the active app and logs them
+    /// in with it.
+    ///
+    /// If the current user's session has expired, they are logged out first.
     connect-account: func() -> result<_, error>;
 }
 
@@ -49,23 +63,24 @@ interface admin {
     /// Host-only; the caller is responsible for any connection policy.
     login-to-app: func(user: string, app: string) -> result<_, error>;
 
-    /// Logs out the user logged into the specified app
+    /// Logs out the current user of the specified app.
+    ///
+    /// Until the user's query token expires, the app can still use `login` to
+    /// log them back in without a prompt.
     logout: func(app: string);
 
     /// Connects the account to the specified app
     connect: func(account: string, app: string);
 
-    /// Disconnects the account from the specified app, logging it out if logged in
+    /// Disconnects the account from the specified app, logging it out if it is
+    /// the current user.
+    ///
+    /// Afterward, `login` fails for that account in that app until it is
+    /// reconnected.
     disconnect: func(account: string, app: string);
 
     /// Gets the accounts connected to the specified app
     get-connected-accounts: func(app: string) -> list<string>;
-
-    /// Adds the specified app to the user's connected apps
-    add-connected-app: func(user: string, app: string);
-
-    /// Removes the specified app from the user's connected apps
-    remove-connected-app: func(user: string, app: string);
 
     /// Gets the names of all apps to which the user has connected
     get-connected-apps: func(user: string) -> list<string>;

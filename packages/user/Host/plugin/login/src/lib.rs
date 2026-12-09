@@ -28,7 +28,7 @@ impl Api for HostLogin {
             return Err(NotConnected(user).into());
         }
 
-        session::login(&user, &app)
+        session::resume(&user, &app)
     }
 
     fn logout() -> Result<(), Error> {
@@ -46,7 +46,8 @@ impl Api for HostLogin {
     }
 
     fn connect_account() -> Result<(), Error> {
-        get_assert_top_level_app("connect_account", &[])?;
+        let app = get_assert_top_level_app("connect_account", &[])?;
+        session::clear_expired(&app);
         Prompt::prompt("connect", None);
         Ok(())
     }
@@ -84,16 +85,6 @@ impl Admin for HostLogin {
             "get-connected-accounts@host:login/admin",
         );
         HostAccounts::get_connected_accounts(&app)
-    }
-
-    fn add_connected_app(user: String, app: String) {
-        check_caller(&[HOST_APP], "add-connected-app@host:login/admin");
-        HostAccounts::add_connected_app(&user, &app);
-    }
-
-    fn remove_connected_app(user: String, app: String) {
-        check_caller(&[HOST_APP], "remove-connected-app@host:login/admin");
-        HostAccounts::remove_connected_app(&user, &app);
     }
 
     fn get_connected_apps(user: String) -> Vec<String> {

@@ -174,7 +174,8 @@ export class Supervisor implements AppInterface {
                 }
             }
 
-            setQueryToken(this.getActiveQueryToken());
+            const session = this.getSession();
+            setQueryToken(session.token);
 
             // Phase 1: Compile app plugins (NO instantiation yet — Memory deferred).
             // The sync call to getAuthServices below only touches Phase 0 plugins.
@@ -184,15 +185,20 @@ export class Supervisor implements AppInterface {
 
             // Phase 2: Load the auth services for all connected accounts.
             // This sync call uses accounts:plugin (Phase 0, already instantiated).
-            const auth_services: string[] = this.supervisorCall(
-                getCallArgs(
-                    "accounts",
-                    "plugin",
-                    "admin",
-                    "get-auth-services",
-                    [],
-                ),
-            );
+            // Skipped when the session has expired: host:http refuses the lookup,
+            //  and nothing can be signed until the user reconnects.
+            const sessionExpired = !!session.user && !session.token;
+            const auth_services: string[] = sessionExpired
+                ? []
+                : this.supervisorCall(
+                      getCallArgs(
+                          "accounts",
+                          "plugin",
+                          "admin",
+                          "get-auth-services",
+                          [],
+                      ),
+                  );
 
             const addtl_plugins: QualifiedPluginId[] = [];
             for (const service of auth_services) {
@@ -267,7 +273,7 @@ export class Supervisor implements AppInterface {
         return ret;
     }
 
-    private getActiveQueryToken(): string | undefined {
+    private getSession(): { user?: string; token?: string } {
         assertTruthy(this.parentOrigination, "Parent origination corrupted");
         assertTruthy(this.parentOrigination.app, "Root app unrecognized");
 
@@ -276,7 +282,7 @@ export class Supervisor implements AppInterface {
         );
 
         if (!user) {
-            return undefined;
+            return {};
         }
 
         const token = this.supervisorCall(
@@ -285,7 +291,7 @@ export class Supervisor implements AppInterface {
                 user,
             ]),
         );
-        return token;
+        return { user, token };
     }
 
     // Cleanly tear down the supervisor, free any resources, etc.

@@ -50,34 +50,25 @@ impl Admin for HostAccounts {
         AppsTable::new(&app).clear_logged_in_user()
     }
 
-    fn revoke_login(user: String, app: String) -> bool {
-        check_caller(&[HOST_APP], "revoke-login@host:accounts/admin");
-        AppsTable::new(&app).revoke_login(&user)
-    }
-
     fn connect(account: String, app: String) {
         check_caller(&[HOST_APP], "connect@host:accounts/admin");
         AppsTable::new(&app).connect(&account);
+        if app != HOST_APP {
+            UserTable::new(&account).add_connected_app(&app);
+        }
     }
 
     fn disconnect(account: String, app: String) {
         check_caller(&[HOST_APP], "disconnect@host:accounts/admin");
-        AppsTable::new(&app).disconnect(&account);
+        let apps_table = AppsTable::new(&app);
+        apps_table.revoke_login(&account);
+        apps_table.disconnect(&account);
+        UserTable::new(&account).remove_connected_app(&app);
     }
 
     fn get_connected_accounts(app: String) -> Vec<String> {
         check_caller(&[HOST_APP], "get-connected-accounts@host:accounts/admin");
         AppsTable::new(&app).get_connected_accounts()
-    }
-
-    fn add_connected_app(user: String, app: String) {
-        check_caller(&[HOST_APP], "add-connected-app@host:accounts/admin");
-        UserTable::new(&user).add_connected_app(&app);
-    }
-
-    fn remove_connected_app(user: String, app: String) {
-        check_caller(&[HOST_APP], "remove-connected-app@host:accounts/admin");
-        UserTable::new(&user).remove_connected_app(&app);
     }
 
     fn get_connected_apps(user: String) -> Vec<String> {

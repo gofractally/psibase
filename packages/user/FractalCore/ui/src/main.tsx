@@ -8,6 +8,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider } from "react-router-dom";
 
+import { SessionExpiryLogout } from "@shared/components/session-expiry-logout";
 import { ThemeProvider } from "@shared/components/theme-provider";
 import { queryClient } from "@shared/lib/query-client";
 import { Toaster } from "@shared/shadcn/ui/sonner";
@@ -28,6 +29,7 @@ createRoot(document.getElementById("root")!).render(
             <QueryClientProvider client={queryClient}>
                 <RouterProvider router={router} />
                 <Toaster />
+                <SessionExpiryLogout />
             </QueryClientProvider>
         </ThemeProvider>
     </StrictMode>,

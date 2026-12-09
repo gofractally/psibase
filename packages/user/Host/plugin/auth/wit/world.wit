@@ -2,14 +2,24 @@ package host:auth;
 
 interface api {
     /// Persist the token and plant the auth cookie for `user` on `app`.
-    /// Host-only. The caller obtains the token (cache hit or mint).
+    /// The caller obtains the token (cache hit or mint).
+    ///
+    /// Host-only.
     set-session: func(user: string, app: string, token: string);
 
-    /// Clear credentials for `user` on `app`.
+    /// Delete the cached query token for `user` on `app`.
+    ///
     /// Host-only.
-    clear-session: func(user: string, app: string);
+    forget-token: func(user: string, app: string);
+
+    /// Remove `__Host-SESSION` for `app`.
+    ///
+    /// Host-only.
+    clear-cookie: func(app: string);
 
     /// Privileged callers can get the query token to make calls on the user's behalf.
+    /// Returns `none` when missing or expired.
+    ///
     /// Host + supervisor.
     get-active-query-token: func(app: string, user: string) -> option<string>;
 }
