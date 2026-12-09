@@ -72,6 +72,11 @@ struct Host {
     /// channel -> (name, its time, its serial): what this chain holds of
     /// what a channel's chain calls itself.
     names: BTreeMap<String, (String, i64, u32)>,
+    /// What this chain's relay answers `exportProof` for a message it
+    /// sent: number -> the proof's bytes, or its refusal.
+    exports: BTreeMap<u64, Result<Vec<u8>, String>>,
+    /// What it answers `ownClaim`: the bytes.
+    own_claim: Vec<u8>,
     /// (channel, seq) -> voided: what is processed here.
     processed: BTreeMap<(String, u64), bool>,
     checkpoints: Vec<(String, u32)>,
@@ -124,6 +129,8 @@ impl Host {
             listens: BTreeMap::from([(("bridge".to_string(), there()), (channel(), 3))]),
             channels: Vec::new(),
             names: BTreeMap::new(),
+            exports: BTreeMap::new(),
+            own_claim: Vec::new(),
             processed: BTreeMap::new(),
             checkpoints: Vec::new(),
             block_roots: Vec::new(),
@@ -178,8 +185,8 @@ impl Host {
                     false => format!(r#""name":"{name}","nameTime":"{time}","nameSerial":{serial},"sameName":[{}]"#, same.join(",")),
                 }
             };
-            let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","changes":{changes},{}}}"#, named(channel))).collect();
-            rows.extend(self.channels.iter().map(|(channel, changes, _)| format!(r#"{{"channel":"{channel}","chain":"{}","changes":{changes},{}}}"#, there(), named(channel))));
+            let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","consensus":"{}","changes":{changes},{}}}"#, hex(&id(0x55)), named(channel))).collect();
+            rows.extend(self.channels.iter().map(|(channel, changes, _)| format!(r#"{{"channel":"{channel}","chain":"{}","consensus":"{}","changes":{changes},{}}}"#, there(), hex(&id(0x56)), named(channel))));
             fields.push(format!(r#""chains":[{}]"#, rows.join(",")));
         }
         if query.contains("endorsed(chain: \"") {
@@ -210,6 +217,18 @@ impl Host {
         if query.contains("sent(toChain: \"") {
             let to = quoted(query, "sent(toChain: \"");
             fields.push(format!(r#""sent":"{}""#, self.sent.iter().find(|(chain, _)| *chain == to).map_or(0, |(_, count)| *count)));
+        }
+        if query.contains("exportProof(") {
+            assert!(query.contains(&format!("toChain: \"{}\"", there())) && query.contains("changesKnown: 3"));
+            let seq: u64 = quoted(query, "seq: \"").parse().unwrap();
+            match self.exports.get(&seq) {
+                Some(Ok(bytes)) => fields.push(format!(r#""exportProof":{{"proof":"{}"}}"#, hex(bytes))),
+                Some(Err(why)) => return format!(r#"{{"errors":[{{"message":"{why}"}}],"data":null}}"#),
+                None => return r#"{"errors":[{"message":"not-ready: that message has not been sent"}],"data":null}"#.to_string(),
+            }
+        }
+        if query.contains("ownClaim") {
+            fields.push(format!(r#""ownClaim":"{}""#, hex(&self.own_claim)));
         }
         assert!(!fields.is_empty(), "a query the played service does not know: {query}");
         format!("{{\"data\":{{{}}}}}", fields.join(","))
@@ -403,6 +422,15 @@ impl Host {
     }
     fn prove_from(&mut self, app: &str, proof: &[u8]) -> Result<Proven, String> {
         self.call(app, "prove_from", psio::to_pssz(&(Self::TX, proof.to_vec(), None::<String>))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn channel_with(&mut self, app: &str, chain: &str, consensus: &str) -> Result<Option<String>, String> {
+        self.call(app, "channel_with", psio::to_pssz(&(chain.to_string(), consensus.to_string()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn export_proof(&mut self, app: &str, to: &str, seq: u64) -> Result<Vec<u8>, String> {
+        self.call(app, "export_proof", psio::to_pssz(&(to.to_string(), seq, 3u32))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn own_claim(&mut self, app: &str) -> Result<Vec<u8>, String> {
+        self.call(app, "own_claim", psio::to_pssz(&())).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
     fn void(&mut self, app: &str, from: &str, seq: u64) -> Result<(), String> {
         self.call(app, "void", psio::to_pssz(&(from.to_string(), seq))).map(|_| ())
@@ -747,6 +775,54 @@ fn prove_into_uses_the_messages_own_block_until_its_checkpoint_is_final() {
     let checkpoint: CheckpointClaim = psio::from_pssz(&proven.checkpoint.unwrap()).unwrap();
     assert_eq!(checkpoint.checkpoint, 128);
     assert!(!host.asked.iter().any(|(_, _, path)| path.contains("blockProofs(")));
+}
+
+/// THE CHANNEL HERE FOR A CHAIN WHOSE PRODUCERS NOW HELD ARE THESE: this
+/// chain's own word, by the consensus a descent claim names. Nobody
+/// outside is asked.
+#[test]
+fn the_channel_of_a_chain_is_found_by_the_producers_it_now_holds() {
+    let mut host = Host::start("alice");
+    assert_eq!(host.channel_with("bridge", &there(), &hex(&id(0x55))), Ok(Some(channel())));
+    // Upper case is the same hash.
+    assert_eq!(host.channel_with("bridge", &there().to_uppercase(), &hex(&id(0x55)).to_uppercase()), Ok(Some(channel())));
+    // Other producers; another chain.
+    assert_eq!(host.channel_with("bridge", &there(), &hex(&id(0x57))), Ok(None));
+    assert_eq!(host.channel_with("bridge", &third(), &hex(&id(0x55))), Ok(None));
+    // A channel no service has declared is found as well.
+    host.channels.push((chain(0x12), 0, false));
+    assert_eq!(host.channel_with("bridge", &there(), &hex(&id(0x56))), Ok(Some(chain(0x12))));
+    assert!(host.channel_with("bridge", &there(), "55").unwrap_err().contains("64 hex digits"));
+    assert_eq!((host.asked.len(), host.attached.len(), host.submitted.len()), (0, 0, 0));
+}
+
+/// ON THE SENDING CHAIN, A MESSAGE'S PROOF AND THE CHAIN'S OWN CLAIM ARE
+/// THIS CHAIN'S OWN WORD: `export_proof` and `own_claim` ask relay's own
+/// queries and nothing else. NO PROVIDER IS ENTERED AND NO OUTSIDE HOST
+/// IS ON THE LIST, and none is needed: a page in a browser can call them
+/// on the first press.
+#[test]
+fn export_proof_and_own_claim_ask_only_this_chains_relay() {
+    // (`Host::start` enters no provider and allows no host.)
+    let mut host = Host::start("alice");
+    let proof = psio::to_pssz(&handed(&message(0, "bridge", b"x"), id(0x55)));
+    host.exports.insert(0, Ok(proof.clone()));
+    host.exports.insert(1, Err("not-ready: that message's block 101 is not proven final yet: this node holds no proof yet that the block is irreversible".into()));
+    assert_eq!(host.export_proof("bridge", &there(), 0), Ok(proof));
+    // Not ready, as that kind, with the service's words.
+    assert_eq!(host.export_proof("bridge", &there(), 1).unwrap_err(), "not-ready: that message's block 101 is not proven final yet: this node holds no proof yet that the block is irreversible");
+    assert_eq!(host.export_proof("bridge", &there(), 2).unwrap_err(), "not-ready: that message has not been sent");
+    assert!(host.export_proof("bridge", &here(), 0).unwrap_err().contains("from one chain to another"));
+
+    host.own_claim = b"the claim of descent with its proof".to_vec();
+    assert_eq!(host.own_claim("bridge"), Ok(b"the claim of descent with its proof".to_vec()));
+
+    // Nobody outside was asked, nothing attached, nothing submitted; and
+    // a provider entered for this chain itself changes nothing.
+    assert_eq!((host.asked.len(), host.attached.len(), host.submitted.len()), (0, 0, 0));
+    host.set_provider("bridge", &here(), ROOT).unwrap();
+    assert!(host.export_proof("bridge", &there(), 0).is_ok() && host.own_claim("bridge").is_ok());
+    assert_eq!(host.asked.len(), 0);
 }
 
 /// A message with its whole proof as the sending chain's page hands it

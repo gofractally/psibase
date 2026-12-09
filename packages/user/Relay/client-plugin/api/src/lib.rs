@@ -204,15 +204,28 @@ interface! {
         /// caller's one transaction. The chain refuses an accept on any
         /// channel but the service's declared one.
         fn prove_into(tx: u64, from_chain: String, seq: u64, channel: Option<String>) -> Proven;
+        /// THIS CHAIN'S OWN CLAIM OF DESCENT WITH ITS PROOF, as bytes a
+        /// page may pass to a page of another chain (the pssz of
+        /// `relay_core::ClaimProof`, its claim a `RelayClaim::Descent`):
+        /// that the producers now in office descend from this chain's
+        /// id, which is what registering this chain elsewhere carries.
+        /// Read only. This chain's own word, through relay's own
+        /// queries: no provider, nobody outside.
+        fn own_claim() -> Vec<u8>;
+        /// THE CHANNEL HERE FOR `chain` WHOSE PRODUCERS NOW HELD ARE
+        /// `consensus` (hex: the consensus a descent claim names, or a
+        /// channel's `consensus`): its id in hex, or none. This chain's
+        /// word; nobody outside is asked.
+        fn channel_with(chain: String, consensus: String) -> Option<String>;
         /// ON THE SENDING CHAIN: message `seq` to `to_chain` WITH ITS
         /// WHOLE PROOF, as bytes a page may pass to a page of the
         /// receiving chain (the pssz of `relay_core::MessageProof`): by
         /// the message's own block while its checkpoint is not final, by
         /// its checkpoint after. `changes_known`: the changes of this
         /// chain's producers the receiving chain's channel has followed
-        /// (its `chains { changes }`); the proof starts from there. The
-        /// proofs are asked of the provider the user entered FOR THIS
-        /// CHAIN ITSELF (its own root host). `not-ready`: not sent, or
+        /// (its `chains { changes }`); the proof starts from there. THIS
+        /// CHAIN'S OWN WORD, through relay's own queries: no provider is
+        /// read and nobody outside is asked. `not-ready`: not sent, or
         /// its block is not proven final yet.
         fn export_proof(to_chain: String, seq: u64, changes_known: u32) -> Vec<u8>;
         /// As `prove_into`, FROM BYTES handed over instead of fetched:

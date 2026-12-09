@@ -313,37 +313,30 @@ impl ApiHandler for Relay {
         })
     }
 
+    async fn own_claim(&self) -> Result<Vec<u8>> {
+        // This chain's own word, through relay's own queries: no
+        // provider, nobody outside.
+        query::own_claim().await
+    }
+
+    async fn channel_with(&self, chain: String, consensus: String) -> Result<Option<String>> {
+        let chain = chain_of(&chain)?;
+        let consensus = consensus.to_lowercase();
+        if relay_core::unhex32(&consensus).is_none() {
+            return Err(Error::new("a consensus is 64 hex digits"));
+        }
+        query::channel_with(&chain, &consensus).await
+    }
+
     async fn export_proof(&self, to_chain: String, seq: u64, changes_known: u32) -> Result<Vec<u8>> {
-        use relay_core::{ClaimProof, MessageProof};
         let to = chain_of(&to_chain)?;
-        let here = query::chain_id().await?;
-        if to == here {
+        if to == query::chain_id().await? {
             return Err(Error::new("a message goes from one chain to another"));
         }
-        if seq >= query::sent(&to).await? {
-            return Err(Error::of(failure::NOT_READY, "that message has not been sent"));
-        }
-        // This chain's own proofs are its merkle service's to give, which
-        // this plugin reaches as it reaches any chain's: by a provider.
-        let root = provider_of(&here).await?.ok_or_else(|| no_provider(&here))?;
-        let unpack = |piece: &other::Evidence| psio::from_pssz::<ClaimProof>(&piece.proof).map_err(|_| Error::new("a proof that cannot be read"));
-        let known = other::proven(&root, &here, &to, seq, changes_known).await?;
-        let proof = match (known.message.clone(), known.events.clone(), known.ready()) {
-            (Some(record), Some((_, events)), true) => {
-                let (_, of_checkpoint) = other::checkpoint(&root, &here, known.checkpoint, changes_known).await?;
-                MessageProof { record, root: unpack(&of_checkpoint)?, events: unpack(&events)? }
-            }
-            _ => {
-                let Some(by) = other::by_block(&root, &here, &to, seq, changes_known).await? else {
-                    return Err(Error::of(failure::NOT_READY, "that message cannot be proven yet"));
-                };
-                let Some((_, of_block)) = &by.of_block else {
-                    return Err(Error::of(failure::NOT_READY, format!("that message's block {} is not proven final yet: {}", by.block, by.why)));
-                };
-                MessageProof { record: by.message.clone(), root: unpack(of_block)?, events: unpack(&by.events.1)? }
-            }
-        };
-        Ok(psio::to_pssz(&proof))
+        // This chain's own proofs, through relay's own queries (which ask
+        // this chain's merkle service on chain): no provider, nobody
+        // outside.
+        query::export_proof(&to, seq, changes_known).await
     }
 
     async fn prove_from(&self, tx: u64, proof: Vec<u8>, channel: Option<String>) -> Result<Proven> {
