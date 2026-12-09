@@ -21,6 +21,8 @@ import { Layout } from "@/components/layout";
  * file). An address written without ".html" reaches this page instead, and
  * is sent on with what it asked for; nothing of the request is read here.
  */
+// (A replace on mount, to a document of this same origin: no other app's
+// address, and nothing a press decided.)
 const ToApproval = () => {
     useEffect(() => {
         window.location.replace(`/approve.html${window.location.search}`);

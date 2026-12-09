@@ -111,6 +111,19 @@ pub struct Node {
     pub l: MemLedger,
     pub wrapped: BTreeMap<(ChainId, Tid), Tid>,
     pub homes: BTreeMap<Tid, Wrapped>,
+    /// What each wrapped token's home chain last said of it; the group
+    /// given to each chain's tokens; the names the model's token ledger
+    /// holds for the bridge (token -> (group, name)); what each chain
+    /// calls itself as proven here (by its id); and what the tokens of
+    /// THIS chain are called here (their symbols).
+    pub heard: BTreeMap<Tid, crate::Heard>,
+    pub groups: BTreeMap<ChainId, String>,
+    pub names: BTreeMap<Tid, (String, String)>,
+    pub network_names: BTreeMap<ChainId, String>,
+    /// THE MODEL'S RECORD of every transfer the bridge made, in order, as a
+    /// person's history would list them: token, from, to, amount, memo.
+    pub moved: Vec<(Tid, Addr, Addr, Amount, String)>,
+    pub symbols: BTreeMap<Tid, String>,
     pub vaults: BTreeMap<u128, ChainId>,
     pub events: Vec<Event>,
     // The relay.
@@ -163,6 +176,42 @@ impl Chain for Node {
     fn put_wrapped(&mut self, w: &Wrapped) {
         assert!(self.wrapped.insert((w.home_chain, w.home_token), w.local).is_none(), "one wrapped form per chain");
         assert!(self.homes.insert(w.local, *w).is_none());
+    }
+    fn heard(&self, local: Tid) -> Option<crate::Heard> {
+        self.heard.get(&local).copied()
+    }
+    fn put_heard(&mut self, local: Tid, heard: &crate::Heard) {
+        self.heard.insert(local, *heard);
+    }
+    fn group_of(&self, chain: &ChainId) -> Option<String> {
+        self.groups.get(chain).cloned()
+    }
+    fn chain_of_group(&self, group: &str) -> Option<ChainId> {
+        self.groups.iter().find(|(_, given)| given.as_str() == group).map(|(chain, _)| *chain)
+    }
+    fn put_group(&mut self, chain: &ChainId, group: &str) {
+        assert!(self.chain_of_group(group).is_none() && self.groups.insert(*chain, group.to_string()).is_none(), "a group is given once, to one chain");
+    }
+    fn network_name(&mut self, channel: &ChannelId) -> String {
+        self.channels.get(channel).and_then(|(chain, _)| self.network_names.get(chain)).cloned().unwrap_or_default()
+    }
+    fn home_name(&mut self, token: Tid) -> Option<String> {
+        self.symbols.get(&token).cloned()
+    }
+    fn is_named(&mut self, token: Tid) -> bool {
+        self.names.contains_key(&token)
+    }
+    fn name_taken(&mut self, group: &str, name: &str) -> bool {
+        self.names.values().any(|(g, n)| g == group && n == name)
+    }
+    fn set_name(&mut self, token: Tid, group: &str, name: &str) -> Result<()> {
+        // The token ledger's rule: once for a token, unique for the issuer, a name and a group as it takes them.
+        assert!(crate::payload::is_name(name), "not a token name: {name}");
+        assert!(group.len() <= 12 && group.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) && group.chars().next().map_or(true, |c| c.is_ascii_lowercase()), "not a group: {group}");
+        assert!(!self.names.contains_key(&token), "the token is named already");
+        assert!(!self.name_taken(group, name), "the issuer has a token of this name");
+        self.names.insert(token, (group.to_string(), name.to_string()));
+        Ok(())
     }
     fn vault_chain(&self, tag: u128) -> Option<ChainId> {
         self.vaults.get(&tag).copied()
@@ -253,6 +302,7 @@ impl Chain for Node {
     fn token(&mut self, token: Tid) -> Option<TokenInfo> {
         use tokens_core::ledger::Ledger;
         self.l.token(token).map(|t| TokenInfo {
+            issuer: t.issuer,
             precision: t.precision,
             flags: t.flags,
             max_issued: t.max_issued,
@@ -278,7 +328,9 @@ impl Chain for Node {
     }
     fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, terms: u8) -> Result<()> {
         let action = T::Transfer { token, from: *from, to: *to, amount, memo: memo.into(), data: vec![], flags: 0, terms };
-        token_err(self.l.push(BRIDGE, &action)).map(drop)
+        token_err(self.l.push(BRIDGE, &action))?;
+        self.moved.push((token, *from, *to, amount, memo.into()));
+        Ok(())
     }
 }
 
@@ -293,6 +345,12 @@ impl Node {
             l,
             wrapped: BTreeMap::new(),
             homes: BTreeMap::new(),
+            heard: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            names: BTreeMap::new(),
+            network_names: BTreeMap::new(),
+            moved: Vec::new(),
+            symbols: BTreeMap::new(),
             vaults: BTreeMap::new(),
             events: Vec::new(),
             channels: BTreeMap::new(),

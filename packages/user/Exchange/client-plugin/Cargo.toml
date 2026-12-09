@@ -13,6 +13,9 @@ doctest = false
 psio = { path = "../../../../external/psio/rust/psio" }
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 exchange-client-api = { path = "api" }
+# The wallet's record of a token, for HOW A TOKEN IS CALLED (`TokenInfo::label`):
+# the wallet's one rule, never worked out here.
+tokens-client-api = { path = "../../Tokens/client-plugin/api" }
 # The events' records and the claim arithmetic, shared with the service.
 exchange-core = { path = "../core" }
 serde_json = "1"

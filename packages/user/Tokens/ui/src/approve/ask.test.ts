@@ -4,6 +4,7 @@ import {
     type Asking,
     type Words,
     approveLabel,
+    headingWords,
     askWords,
     asker,
     backAddress,
@@ -280,6 +281,41 @@ describe("what is asked, in words", () => {
             "the account @exchange holds for @bob",
         );
         expect(said(meaningWords, held, "alice")).toBe("@bob will own it.");
+    });
+
+    it("asks to hold a token by saying who asks, what holding it means, and what the wallet itself read of the token", () => {
+        const hold = deposit({ asker: "bridge", sender: "bridge", what: "accept", token: 12, label: "#12", amount: "", units: "" });
+        const none = { trustee: "", beneficiary: "", kind: 0, tag: "", name: "" };
+        const ask = { ...hold, from: none, to: none, facts: { issuer: "bridge", unrecallable: true, unfreezable: false } };
+        expect(screenFor(ask, "alice", 0)).toEqual({ kind: "decide", ask });
+        expect(screenFor({ ...ask, state: "approved" }, "alice", 0)).toEqual({ kind: "over", ask: { ...ask, state: "approved" }, how: "approved" });
+        expect(said(askWords, ask, "alice")).toBe("Hold #12 in your balance? @bridge asks, so that it can give you what it has for you.");
+        expect(said(meaningWords, ask, "alice")).toBe(
+            "You do not hold it yet. Nothing is moved by this. Once you hold it, anyone can send it to you. It is issued by @bridge: a name alone proves nothing. Its issuer can freeze what you hold.",
+        );
+        expect(said(meaningWords, { ...ask, facts: { issuer: "carol", unrecallable: false, unfreezable: false } }, "alice")).toContain("Its issuer can take it back from you and freeze what you hold.");
+        expect(said(meaningWords, { ...ask, facts: { issuer: "carol", unrecallable: true, unfreezable: true } }, "alice")).toContain("Its issuer can neither take it back from you nor freeze what you hold.");
+        expect(said(meaningWords, { ...ask, facts: undefined }, "alice")).toContain("The wallet could not read who issued it: a name alone proves nothing.");
+        expect(approveLabel(ask)).toBe("Hold #12, asked by @bridge");
+        // The line over the app's name says what kind of thing is asked: nothing is moved here.
+        expect(headingWords(ask)).toBe("This app asks you to hold a token");
+        expect(headingWords(deposit())).toBe("This app asks to move your tokens");
+        expect(headingWords(deposit({ what: "balances" }))).toBe("This app asks to read your balances");
+        // A kind the page does not know is still never shown.
+        expect(screenFor({ ...ask, what: "something" }, "alice", 0)).toEqual({ kind: "unsupported", app: "bridge" });
+    });
+
+    it("says a movement home as taking it out of what the app holds, into the balance", () => {
+        const home = deposit({
+            from: { trustee: "bridge", beneficiary: "alice", kind: 16, tag: "", name: "" },
+            to: { trustee: "alice", beneficiary: "alice", kind: 0, tag: "", name: "" },
+        });
+        expect(said(askWords, home, "alice")).toBe(
+            "Take 5.0000 PSI out of your account at @bridge into your balance.",
+        );
+        expect(said(meaningWords, home, "alice")).toBe(
+            "It is yours already: @bridge holds it for you. After this it is in your own balance.",
+        );
     });
 
     it("names an account by the name the plugin read from its tag", () => {
@@ -594,5 +630,23 @@ describe("an app asks to read the user's balances and accepted tokens", () => {
         expect(plain(readDecidedWords(read(), false))).toContain(
             "@exchange reads nothing of yours.",
         );
+    });
+});
+
+describe("what the approval page calls a token", () => {
+    it("is what the wallet's plugin worked out: an unnamed token of another issuer is <issuer>.#<number>, never the number alone", () => {
+        // (The owner's case: the Exchange's page showed `maker.#3`, and
+        // the wallet's approval page must say the same.)
+        expect(labelOf({ label: "maker.#3", symbol: "" }, 3)).toBe("maker.#3");
+        expect(labelOf({ label: "bridge.open.PSI", symbol: "" }, 4)).toBe("bridge.open.PSI");
+        // A symbol registered on this network is the label.
+        expect(labelOf({ label: "PSI", symbol: "psi" }, 1)).toBe("PSI");
+        // Only a token the plugin could not read is called by its number.
+        expect(labelOf(null, 9)).toBe("#9");
+        expect(labelOf(undefined, 9)).toBe("#9");
+    });
+    it("is in the question itself", () => {
+        const words = `${"1.5000"} ${labelOf({ label: "maker.#3", symbol: "" }, 3)}`;
+        expect(words).toBe("1.5000 maker.#3");
     });
 });

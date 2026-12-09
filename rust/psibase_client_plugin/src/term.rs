@@ -176,8 +176,32 @@ pub mod screen {
             /// signed in, or empty. On success the session ends and
             /// another begins, as with `switch_to`.
             fn sign_in(then: String);
+            /// A TRANSFER SENT TO ANOTHER NETWORK IS FINISHED THERE, by the
+            /// client itself (gofractally/psibase#2449): the bridge's view
+            /// asks after its plugin's `send_to` succeeded. `network`: the
+            /// other network's address, as the person typed it after the
+            /// `@` (`closed.localhost:8843`); `seq` and `body`: the
+            /// transfer's number and its body (base64url, as its link
+            /// carries it). The client receives it on that network AS THE
+            /// PERSON'S ACCOUNT THERE, where this client is signed in
+            /// there and the person has said yes to it (the client's own
+            /// question, once for a network); a view gains no call on
+            /// another network by this. The answer is what happened, in
+            /// words for the person. Only the app `bridge`'s view is
+            /// answered. It may take a minute.
+            fn carry(network: String, seq: u64, body: String) -> Carried;
         }
     }
+}
+
+/// What became of [`screen::Api::carry`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Carried {
+    /// It was received on the other network.
+    pub arrived: bool,
+    /// What happened, for the person: "Arrived on closed.localhost:8843.",
+    /// or why not and what finishes it.
+    pub text: String,
 }
 
 /// An app the client can open.

@@ -102,6 +102,50 @@ pub async fn has_checkpoint(chain: &str, channel: &str, number: u32) -> Result<b
     data(format!(r#"query {{ hasCheckpoint(chain: "{chain}", number: {number}, channel: "{channel}") }}"#)).await?["hasCheckpoint"].as_bool().ok_or_else(|| left_out("whether the checkpoint is held"))
 }
 
+/// The service's refusal that a thing is not ready yet, as that kind.
+fn not_ready(why: Error) -> Error {
+    match why.text().strip_prefix("not-ready: ") {
+        Some(rest) => Error::of(crate::failure::NOT_READY, rest),
+        None => why,
+    }
+}
+
+/// Message `seq` from this chain to `to` with its whole proof (the pssz
+/// of `relay_core::MessageProof`), as this chain's relay gives it.
+pub async fn export_proof(to: &str, seq: u64, changes: u32) -> Result<Vec<u8>> {
+    let data = data(format!(r#"query {{ exportProof(toChain: "{to}", seq: "{seq}", changesKnown: {changes}) {{ proof }} }}"#)).await.map_err(not_ready)?;
+    data["exportProof"]["proof"].as_str().and_then(relay_core::unhex).ok_or_else(|| left_out("the message's proof"))
+}
+
+/// This chain's claim of descent with its proof (the pssz of
+/// `relay_core::ClaimProof`), as this chain's relay gives it.
+pub async fn own_claim() -> Result<Vec<u8>> {
+    let data = data("query { ownClaim }".to_string()).await?;
+    data["ownClaim"].as_str().and_then(relay_core::unhex).ok_or_else(|| left_out("this chain's claim of descent"))
+}
+
+/// The channel of `chain` whose consensus now held is `consensus` (hex).
+pub async fn channel_with(chain: &str, consensus: &str) -> Result<Option<String>> {
+    let data = data("query { chains { channel chain consensus } }".to_string()).await?;
+    let rows = data["chains"].as_array().ok_or_else(|| left_out("the channels"))?;
+    Ok(rows
+        .iter()
+        .find(|row| row["chain"].as_str().map(str::to_lowercase).as_deref() == Some(chain) && row["consensus"].as_str().map(str::to_lowercase).as_deref() == Some(consensus))
+        .and_then(|row| row["channel"].as_str().map(str::to_lowercase)))
+}
+
+/// The consensus held on a channel (hex), and the changes followed.
+pub async fn known_set(chain: &str, channel: &str) -> Result<(String, u32)> {
+    let data = data(format!(r#"query {{ knownSet(chain: "{chain}", channel: "{channel}") {{ consensus changes }} }}"#)).await?;
+    let set = &data["knownSet"];
+    Ok((set["consensus"].as_str().ok_or_else(|| left_out("the consensus held"))?.to_lowercase(), set["changes"].as_u64().unwrap_or(0) as u32))
+}
+
+/// Whether the channel holds that block's own event root.
+pub async fn has_block_root(chain: &str, channel: &str, number: u32) -> Result<bool> {
+    data(format!(r#"query {{ hasBlockRoot(chain: "{chain}", number: {number}, channel: "{channel}") }}"#)).await?["hasBlockRoot"].as_bool().ok_or_else(|| left_out("whether a block's event root is held"))
+}
+
 /// This chain's block time, and how long after its expiry a message can
 /// be voided: seconds.
 pub async fn times() -> Result<(i64, i64)> {

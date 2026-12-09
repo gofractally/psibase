@@ -10,6 +10,8 @@
 # others), each one psinode-rs with one producer `prod` that SIGNS (a new
 # secp256k1 block key, given to the node and named at boot), booted as
 # DevDefault with Merkle, Relay and Bridge from the build's own packages,
+# (PACKAGES names others), named NAME_A / NAME_B where those are set
+# (what the network calls itself, which the other chain then proves),
 # moved to BFT with its one producer (a chain is proven only under BFT),
 # its range length set to RANGE blocks (default 8) so that a transfer's
 # checkpoint comes within seconds.
@@ -32,6 +34,8 @@ set -euo pipefail
 BUILD=${1:?usage: two-chains.sh <build-dir> <work-dir>}
 WORK=${2:?usage: two-chains.sh <build-dir> <work-dir>}
 RANGE=${RANGE:-8}
+# The packages a chain is booted with (the bridge needs Merkle, Relay and Bridge beside the defaults).
+PACKAGES=${PACKAGES:-DevDefault Merkle Relay Bridge}
 CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca-lvh}
 BUILD=$(cd "$BUILD" && pwd -P)
 NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinode-rs}
@@ -88,7 +92,7 @@ boot() { # name host port
 
     P() { (cd "$BUILD" && "$PSIBASE" "$@" --proxy "unix:$dir/socket"); }
     local api="-a http://$host/" src="--package-source share/psibase/packages"
-    P boot $api -p prod --block-key "$dir/block.key" $src DevDefault Merkle Relay Bridge > "$dir/boot.log" 2>&1 ||
+    P boot $api -p prod --block-key "$dir/block.key" $src $PACKAGES > "$dir/boot.log" 2>&1 ||
         { echo "boot of chain $name failed; see $dir/boot.log" >&2; kill $pid; exit 1; }
     sleep 5
     # The key as the chain has it: the producer's claim.
@@ -138,6 +142,13 @@ def walk(x):
         for v in x: walk(v)
 walk(json.load(sys.stdin))' > "$dir/psi-token" || true
     "$FUEL" "$BUILD" "$dir" "$host" carrier || echo "fuel for carrier on chain $name failed" >&2
+    # WHAT THE NETWORK CALLS ITSELF (NAME_A, NAME_B), set before the other
+    # chain registers this one, so that the registration proves the name too.
+    local called; called=$([ "$name" = a ] && echo "${NAME_A:-}" || echo "${NAME_B:-}")
+    if [ -n "$called" ]; then
+        echo "[$first,{\"sender\":\"branding\",\"service\":\"branding\",\"method\":\"setNetworkName\",\"data\":{\"name\":\"$called\"}}]" |
+            P push $api --sign "$dir/block.key" - > "$dir/name.log" 2>&1 || echo "naming chain ${name} as ${called} failed; see $dir/name.log" >&2
+    fi
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
 }
 
@@ -158,11 +169,30 @@ if [ "$CHAINS" = "a b" ]; then
         local host=${1#https://}; host=${host%/}
         curl -sS --cacert "$CA/ca.pem" "https://relay.$host/graphql" -H 'Content-Type: application/graphql' -d 'query { chains { channel } }' | python3 -c "import json,sys;print(len(json.load(sys.stdin)['data']['chains']))" 2>/dev/null || echo 0
     }
+    # A NAMED CHAIN IS REGISTERED ONLY ONCE ITS NAME CAN BE PROVEN (its
+    # name's checkpoint is irreversible): the registration then proves the
+    # name in the same transaction, and the channel is not left unnamed.
+    name_provable() { # host:port
+        local at=$1
+        for _ in $(seq 1 90); do
+            if curl -sS --cacert "$CA/ca.pem" "https://merkle.$at/graphql" -H 'Content-Type: application/graphql' \
+                -d 'query { identity { irreversible range } events(emitter: "branding", key: "6e616d65") { block } }' | python3 -c "
+import json,sys
+d=json.load(sys.stdin)['data']
+blocks=[e['block'] for e in d['events']]
+r=d['identity']['range']
+sys.exit(0 if blocks and d['identity']['irreversible'] >= (max(blocks)//r + 1)*r + 1 else 1)" 2>/dev/null; then return 0; fi
+            sleep 2
+        done
+        echo "the name of $at did not become provable: it is registered unnamed" >&2
+    }
+    [ -z "${NAME_A:-}" ] || name_provable "$HOST_A:$PORT_A"
+    [ -z "${NAME_B:-}" ] || name_provable "$HOST_B:$PORT_B"
     # (A chain is proven from a checkpoint: the carrier is asked until the
     # other chain holds the channel.)
     for _ in $(seq 1 40); do
-        [ "$(holds "$B")" -gt 0 ] || "$CARRY" "$A" "$B" --as carrier --register chaina --once > "$WORK/register-a-on-b.log" 2>&1 || true
-        [ "$(holds "$A")" -gt 0 ] || "$CARRY" "$B" "$A" --as carrier --register chainb --once > "$WORK/register-b-on-a.log" 2>&1 || true
+        [ "$(holds "$B")" -gt 0 ] || "$CARRY" "$A" "$B" --as carrier --register --once > "$WORK/register-a-on-b.log" 2>&1 || true
+        [ "$(holds "$A")" -gt 0 ] || "$CARRY" "$B" "$A" --as carrier --register --once > "$WORK/register-b-on-a.log" 2>&1 || true
         [ "$(holds "$A")" -gt 0 ] && [ "$(holds "$B")" -gt 0 ] && break
         sleep 3
     done

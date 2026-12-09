@@ -600,6 +600,7 @@ function App() {
                     </div>
                     <button
                         className="account"
+                        data-dock-hide=""
                         disabled={busy}
                         onClick={() =>
                             user
@@ -630,7 +631,7 @@ function App() {
                     </span>
                     <div className="topbar-actions">
                         {home && (
-                            <a className="private-label" href={home} data-home-link>
+                            <a className="private-label" href={home} data-home-link data-dock-hide="">
                                 Network home
                             </a>
                         )}

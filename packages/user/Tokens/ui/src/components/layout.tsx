@@ -282,6 +282,8 @@ export const Layout = () => {
                         <Link
                             to={siblingUrl()}
                             aria-label="Home"
+                            // (Chrome the dock draws itself: hidden there.)
+                            data-dock-hide=""
                             className="flex items-center opacity-80 hover:opacity-100"
                         >
                             <NetworkLogo />

@@ -2,7 +2,7 @@
 // whom, and whose messages it takes.
 import { describe, expect, it } from "vitest";
 
-import { type State, connect, rootHost, siblingUrl } from "./link";
+import { type State, connect, rootHost, siblingUrl, waitsForDock } from "./link";
 
 const HERE = { protocol: "https:", host: "cli.net.example:8443" };
 const SUPERVISOR = "https://supervisor.net.example:8443";
@@ -104,5 +104,60 @@ describe("the supervisor's frame", () => {
         expect(await asked).toMatchObject({ apps: ["www"] });
         channel.answer(5, true, "[]");
         expect(p.posted.at(-1)!.message).toMatchObject({ action: "host-answer", id: 5, ok: true, json: "[]" });
+    });
+});
+
+describe("in the dock (gofractally/psibase#2444): the same requests, to the dock, and no frame of this page's own", () => {
+    const DOCK = "https://home.net.example:8443";
+    const docked = async () => {
+        type Posted = Record<string, unknown> & { channel: string; id: number };
+        const posted: { message: Posted; target: string }[] = [];
+        const parent = { postMessage: (message: Posted, target: string) => void posted.push({ message, target }) };
+        let made = 0;
+        type Heard = { data: unknown; origin: string; source: unknown };
+        const listeners: ((event: Heard) => void)[] = [];
+        const doc = { createElement: () => (made++, {}), body: { appendChild: () => made++ } } as unknown as Document;
+        const win = { parent, addEventListener: (_: string, fn: (event: Heard) => void) => void listeners.push(fn) } as unknown as Window;
+        const hear = (data: unknown, origin = DOCK, source: unknown = parent) => listeners.forEach((fn) => fn({ data, origin, source }));
+        const link = await connect(doc, win, HERE, true);
+        return { link, posted, hear, made: () => made, parent };
+    };
+    it("makes no frame, waits for nothing, and posts to its parent at the dock's origin only", async () => {
+        const d = await docked();
+        expect(d.made()).toBe(0);
+        const channel = d.link.open("tokens", {});
+        channel.call(3, "figures", "{}");
+        expect(d.posted.map((p) => p.target)).toEqual([DOCK, DOCK]);
+        expect(d.posted[0].message).toMatchObject({ type: "CLIENT_PLUGIN_REQUEST", action: "open", view: "tokens" });
+        expect(d.posted[1].message).toMatchObject({ type: "CLIENT_PLUGIN_REQUEST", action: "call", id: 3, method: "figures", channel: d.posted[0].message.channel });
+    });
+    it("takes what comes back only from its parent's window at the dock's origin", async () => {
+        const d = await docked();
+        const states: State[] = [];
+        d.link.open("tokens", { state: (s) => states.push(s) });
+        const channel = d.posted[0].message.channel;
+        const message = { type: "CLIENT_PLUGIN_MESSAGE", channel, payload: { kind: "state", state: { status: "live", reason: "", user: "alice", service: "tokens", session: 1 } } };
+        d.hear(message, "https://evil.example");
+        d.hear(message, SUPERVISOR);
+        d.hear(message, DOCK, { postMessage: () => undefined });
+        expect(states).toEqual([]);
+        d.hear(message);
+        expect(states.map((s) => s.user)).toEqual(["alice"]);
+    });
+});
+
+describe("in the dock, a terminal that is not entered as the dock's account", () => {
+    it("waits (the dock has the press for it) when its own host says nobody, somebody else, or nothing", () => {
+        expect(waitsForDock({ account: "alice" }, null)).toBe(true);
+        expect(waitsForDock({ account: "alice" }, "bob")).toBe(true);
+        expect(waitsForDock({ account: "alice" }, undefined)).toBe(true);
+    });
+    it("starts when its own host says the dock's account", () => {
+        expect(waitsForDock({ account: "alice" }, "alice")).toBe(false);
+    });
+    it("starts as ever on a page of its own, and in a dock that names no account", () => {
+        expect(waitsForDock(null, null)).toBe(false);
+        expect(waitsForDock(null, "alice")).toBe(false);
+        expect(waitsForDock({ account: null }, null)).toBe(false);
     });
 });

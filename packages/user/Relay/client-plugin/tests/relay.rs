@@ -56,6 +56,10 @@ struct Other {
     /// What its Branding service last emitted, and the checkpoint it is
     /// proven under; nothing: it has emitted no name.
     name: Option<(NameEvent, u32)>,
+    /// What it answers of a message BY ITS OWN BLOCK: number -> (the
+    /// message's block, whether its node can prove that block final).
+    /// No entry: it keeps nothing of the message's block.
+    by_block: BTreeMap<u64, (u32, bool)>,
 }
 
 struct Host {
@@ -68,9 +72,16 @@ struct Host {
     /// channel -> (name, its time, its serial): what this chain holds of
     /// what a channel's chain calls itself.
     names: BTreeMap<String, (String, i64, u32)>,
+    /// What this chain's relay answers `exportProof` for a message it
+    /// sent: number -> the proof's bytes, or its refusal.
+    exports: BTreeMap<u64, Result<Vec<u8>, String>>,
+    /// What it answers `ownClaim`: the bytes.
+    own_claim: Vec<u8>,
     /// (channel, seq) -> voided: what is processed here.
     processed: BTreeMap<(String, u64), bool>,
     checkpoints: Vec<(String, u32)>,
+    /// (channel, block): the blocks whose own event root is held here.
+    block_roots: Vec<(String, u32)>,
     /// Messages this chain has sent, by chain.
     sent: Vec<(String, u64)>,
     /// This chain's block time.
@@ -118,12 +129,15 @@ impl Host {
             listens: BTreeMap::from([(("bridge".to_string(), there()), (channel(), 3))]),
             channels: Vec::new(),
             names: BTreeMap::new(),
+            exports: BTreeMap::new(),
+            own_claim: Vec::new(),
             processed: BTreeMap::new(),
             checkpoints: Vec::new(),
+            block_roots: Vec::new(),
             sent: Vec::new(),
             now: NOW,
             allowed: Vec::new(),
-            other: Other { id: there(), messages: BTreeMap::new(), irreversible: 100, claims_about: id(0xbb), name: None },
+            other: Other { id: there(), messages: BTreeMap::new(), irreversible: 100, claims_about: id(0xbb), name: None, by_block: BTreeMap::new() },
             tables: Store::default(),
             queries: Vec::new(),
             asked: Vec::new(),
@@ -171,8 +185,8 @@ impl Host {
                     false => format!(r#""name":"{name}","nameTime":"{time}","nameSerial":{serial},"sameName":[{}]"#, same.join(",")),
                 }
             };
-            let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","changes":{changes},{}}}"#, named(channel))).collect();
-            rows.extend(self.channels.iter().map(|(channel, changes, _)| format!(r#"{{"channel":"{channel}","chain":"{}","changes":{changes},{}}}"#, there(), named(channel))));
+            let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","consensus":"{}","changes":{changes},{}}}"#, hex(&id(0x55)), named(channel))).collect();
+            rows.extend(self.channels.iter().map(|(channel, changes, _)| format!(r#"{{"channel":"{channel}","chain":"{}","consensus":"{}","changes":{changes},{}}}"#, there(), hex(&id(0x56)), named(channel))));
             fields.push(format!(r#""chains":[{}]"#, rows.join(",")));
         }
         if query.contains("endorsed(chain: \"") {
@@ -190,12 +204,31 @@ impl Host {
             let key = (quoted(query, "channel: \""), number(query, "number: ") as u32);
             fields.push(format!(r#""hasCheckpoint":{}"#, self.checkpoints.contains(&key)));
         }
+        if query.contains("knownSet(") {
+            fields.push(format!(r#""knownSet":{{"consensus":"{}","changes":3}}"#, hex(&id(0x55))));
+        }
+        if query.contains("hasBlockRoot(") {
+            let key = (quoted(query, "channel: \""), number(query, "number: ") as u32);
+            fields.push(format!(r#""hasBlockRoot":{}"#, self.block_roots.contains(&key)));
+        }
         if query.contains("times {") {
             fields.push(format!(r#""times":{{"now":"{}","voidWindow":{}}}"#, self.now, 7 * DAY));
         }
         if query.contains("sent(toChain: \"") {
             let to = quoted(query, "sent(toChain: \"");
             fields.push(format!(r#""sent":"{}""#, self.sent.iter().find(|(chain, _)| *chain == to).map_or(0, |(_, count)| *count)));
+        }
+        if query.contains("exportProof(") {
+            assert!(query.contains(&format!("toChain: \"{}\"", there())) && query.contains("changesKnown: 3"));
+            let seq: u64 = quoted(query, "seq: \"").parse().unwrap();
+            match self.exports.get(&seq) {
+                Some(Ok(bytes)) => fields.push(format!(r#""exportProof":{{"proof":"{}"}}"#, hex(bytes))),
+                Some(Err(why)) => return format!(r#"{{"errors":[{{"message":"{why}"}}],"data":null}}"#),
+                None => return r#"{"errors":[{"message":"not-ready: that message has not been sent"}],"data":null}"#.to_string(),
+            }
+        }
+        if query.contains("ownClaim") {
+            fields.push(format!(r#""ownClaim":"{}""#, hex(&self.own_claim)));
         }
         assert!(!fields.is_empty(), "a query the played service does not know: {query}");
         format!("{{\"data\":{{{}}}}}", fields.join(","))
@@ -229,6 +262,27 @@ impl Host {
                             r#""proofs":{{"found":[{{"key":"{key}","value":"{}"}}],"proven":[{{"checkpoint":{checkpoint},"keys":["{key}"],"claim":"{}","proof":"{}"}}]}}"#,
                             hex(&psio::to_pssz(event)),
                             hex(&psio::to_pssz(&claim)),
+                            hex(&psio::to_pssz(&RelayProof::Events(EventsProof::default())))
+                        )
+                    }
+                });
+            } else if query.contains("blockProofs(") {
+                assert!(query.contains(r#"relay: "relay""#) && query.contains("blocksHeld: []"));
+                let key = quoted(query, "keys: [\"");
+                let found = other.messages.iter().find(|(seq, _)| hex(&message_key(&id(0xaa), **seq)) == key).and_then(|(seq, (message, _, _))| other.by_block.get(seq).map(|by| (message, by)));
+                fields.push(match found {
+                    None => r#""blockProofs":{"found":[],"proven":[],"checkpoints":[],"checkpointsWaiting":[]}"#.to_string(),
+                    Some((message, (block, is_final))) => {
+                        let events = RelayClaim::BlockEvents(EventsClaim { chain: other.claims_about, checkpoint: *block, rangeRoot: id(0x66), leaves: vec![id(0x44)] });
+                        let of_block = RelayClaim::Block(CheckpointClaim { chain: other.claims_about, fromConsensus: id(0x55), toConsensus: id(0x55), changes: 0, checkpoint: *block, rangeRoot: id(0x66) });
+                        let checkpoints = match is_final {
+                            true => format!(r#""checkpoints":[{{"number":{block},"claim":"{}","proof":"{}"}}],"checkpointsWaiting":[]"#, hex(&psio::to_pssz(&of_block)), hex(&psio::to_pssz(&RelayProof::Block(Default::default())))),
+                            false => r#""checkpoints":[],"checkpointsWaiting":[{"why":"this node holds no proof yet that the block is irreversible"}]"#.to_string(),
+                        };
+                        format!(
+                            r#""blockProofs":{{"found":[{{"key":"{key}","value":"{}"}}],"proven":[{{"block":{block},"claim":"{}","proof":"{}"}}],{checkpoints}}}"#,
+                            hex(&psio::to_pssz(message)),
+                            hex(&psio::to_pssz(&events)),
                             hex(&psio::to_pssz(&RelayProof::Events(EventsProof::default())))
                         )
                     }
@@ -365,6 +419,18 @@ impl Host {
     }
     fn prove_on(&mut self, app: &str, from: &str, seq: u64, channel: Option<&str>) -> Result<Proven, String> {
         self.call(app, "prove_into", psio::to_pssz(&(Self::TX, from.to_string(), seq, channel.map(str::to_string)))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn prove_from(&mut self, app: &str, proof: &[u8]) -> Result<Proven, String> {
+        self.call(app, "prove_from", psio::to_pssz(&(Self::TX, proof.to_vec(), None::<String>))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn channel_with(&mut self, app: &str, chain: &str, consensus: &str) -> Result<Option<String>, String> {
+        self.call(app, "channel_with", psio::to_pssz(&(chain.to_string(), consensus.to_string()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn export_proof(&mut self, app: &str, to: &str, seq: u64) -> Result<Vec<u8>, String> {
+        self.call(app, "export_proof", psio::to_pssz(&(to.to_string(), seq, 3u32))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn own_claim(&mut self, app: &str) -> Result<Vec<u8>, String> {
+        self.call(app, "own_claim", psio::to_pssz(&())).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
     fn void(&mut self, app: &str, from: &str, seq: u64) -> Result<(), String> {
         self.call(app, "void", psio::to_pssz(&(from.to_string(), seq))).map(|_| ())
@@ -663,6 +729,184 @@ fn prove_into_says_why_it_cannot() {
     assert!(host.prove_into("bridge", &here(), 0).unwrap_err().contains("from one chain to another"));
     assert_eq!(host.attached.len(), 2, "evidence was attached for the one message that was proven: its two claims");
     assert_eq!((host.submitted.len(), host.unplayed.clone()), (0, vec![]));
+}
+
+/// A MESSAGE WHOSE CHECKPOINT IS NOT FINAL IS PROVEN BY ITS OWN BLOCK
+/// (RECENT-PROOF.md): the block claim and the claim of the block's
+/// events are attached, and the arguments answered are the same four.
+/// Once the checkpoint is final it is used instead.
+#[test]
+fn prove_into_uses_the_messages_own_block_until_its_checkpoint_is_final() {
+    let mut host = Host::start("alice").with_provider();
+    let sent = message(0, "bridge", b"at once");
+    host.other.messages.insert(0, (sent.clone(), 128, false));
+    // The provider's node keeps the block and cannot prove it final yet.
+    host.other.by_block.insert(0, (101, false));
+    let why = host.prove_into("bridge", &there(), 0).unwrap_err();
+    assert_eq!(why, "not-ready: that message's block 101 is not proven final yet: this node holds no proof yet that the block is irreversible");
+    assert_eq!(host.attached.len(), 0);
+
+    host.other.by_block.insert(0, (101, true));
+    let proven = host.prove_into("bridge", &there(), 0).unwrap();
+    let of_block: CheckpointClaim = psio::from_pssz(&proven.checkpoint.clone().expect("the block's root is not held here: its claim is given")).unwrap();
+    let events: EventsClaim = psio::from_pssz(&proven.events).unwrap();
+    assert_eq!((of_block.checkpoint, events.checkpoint, of_block.rangeRoot, psio::from_pssz::<Record>(&proven.record).unwrap()), (101, 101, events.rangeRoot, sent.clone()));
+    let evidence: Vec<Evidence> = host.attached.iter().flat_map(|(_, pieces)| pieces.clone()).collect();
+    let claims = [RelayClaim::Block(of_block), RelayClaim::BlockEvents(events.clone())];
+    assert_eq!(evidence.len(), 2);
+    for (piece, claim) in evidence.iter().zip(&claims) {
+        assert_eq!(piece.claim, claim.digest().to_vec());
+        assert_eq!(&psio::from_pssz::<ClaimProof>(&piece.proof).unwrap().claim, claim);
+    }
+
+    // THE BLOCK'S ROOT HELD HERE: no block claim, one piece.
+    host.attached.clear();
+    host.block_roots.push((channel(), 101));
+    let proven = host.prove_into("bridge", &there(), 0).unwrap();
+    assert!(proven.checkpoint.is_none());
+    assert_eq!(host.attached.len(), 1);
+
+    // THE CHECKPOINT FINAL: it is what is used, and the block is not asked for.
+    host.attached.clear();
+    host.asked.clear();
+    host.other.messages.get_mut(&0).unwrap().2 = true;
+    host.other.irreversible = 128;
+    let proven = host.prove_into("bridge", &there(), 0).unwrap();
+    let checkpoint: CheckpointClaim = psio::from_pssz(&proven.checkpoint.unwrap()).unwrap();
+    assert_eq!(checkpoint.checkpoint, 128);
+    assert!(!host.asked.iter().any(|(_, _, path)| path.contains("blockProofs(")));
+}
+
+/// THE CHANNEL HERE FOR A CHAIN WHOSE PRODUCERS NOW HELD ARE THESE: this
+/// chain's own word, by the consensus a descent claim names. Nobody
+/// outside is asked.
+#[test]
+fn the_channel_of_a_chain_is_found_by_the_producers_it_now_holds() {
+    let mut host = Host::start("alice");
+    assert_eq!(host.channel_with("bridge", &there(), &hex(&id(0x55))), Ok(Some(channel())));
+    // Upper case is the same hash.
+    assert_eq!(host.channel_with("bridge", &there().to_uppercase(), &hex(&id(0x55)).to_uppercase()), Ok(Some(channel())));
+    // Other producers; another chain.
+    assert_eq!(host.channel_with("bridge", &there(), &hex(&id(0x57))), Ok(None));
+    assert_eq!(host.channel_with("bridge", &third(), &hex(&id(0x55))), Ok(None));
+    // A channel no service has declared is found as well.
+    host.channels.push((chain(0x12), 0, false));
+    assert_eq!(host.channel_with("bridge", &there(), &hex(&id(0x56))), Ok(Some(chain(0x12))));
+    assert!(host.channel_with("bridge", &there(), "55").unwrap_err().contains("64 hex digits"));
+    assert_eq!((host.asked.len(), host.attached.len(), host.submitted.len()), (0, 0, 0));
+}
+
+/// ON THE SENDING CHAIN, A MESSAGE'S PROOF AND THE CHAIN'S OWN CLAIM ARE
+/// THIS CHAIN'S OWN WORD: `export_proof` and `own_claim` ask relay's own
+/// queries and nothing else. NO PROVIDER IS ENTERED AND NO OUTSIDE HOST
+/// IS ON THE LIST, and none is needed: a page in a browser can call them
+/// on the first press.
+#[test]
+fn export_proof_and_own_claim_ask_only_this_chains_relay() {
+    // (`Host::start` enters no provider and allows no host.)
+    let mut host = Host::start("alice");
+    let proof = psio::to_pssz(&handed(&message(0, "bridge", b"x"), id(0x55)));
+    host.exports.insert(0, Ok(proof.clone()));
+    host.exports.insert(1, Err("not-ready: that message's block 101 is not proven final yet: this node holds no proof yet that the block is irreversible".into()));
+    assert_eq!(host.export_proof("bridge", &there(), 0), Ok(proof));
+    // Not ready, as that kind, with the service's words.
+    assert_eq!(host.export_proof("bridge", &there(), 1).unwrap_err(), "not-ready: that message's block 101 is not proven final yet: this node holds no proof yet that the block is irreversible");
+    assert_eq!(host.export_proof("bridge", &there(), 2).unwrap_err(), "not-ready: that message has not been sent");
+    assert!(host.export_proof("bridge", &here(), 0).unwrap_err().contains("from one chain to another"));
+
+    host.own_claim = b"the claim of descent with its proof".to_vec();
+    assert_eq!(host.own_claim("bridge"), Ok(b"the claim of descent with its proof".to_vec()));
+
+    // Nobody outside was asked, nothing attached, nothing submitted; and
+    // a provider entered for this chain itself changes nothing.
+    assert_eq!((host.asked.len(), host.attached.len(), host.submitted.len()), (0, 0, 0));
+    host.set_provider("bridge", &here(), ROOT).unwrap();
+    assert!(host.export_proof("bridge", &there(), 0).is_ok() && host.own_claim("bridge").is_ok());
+    assert_eq!(host.asked.len(), 0);
+}
+
+/// A message with its whole proof as the sending chain's page hands it
+/// over: by its own block, from the consensus `from`.
+fn handed(record: &Record, from: [u8; 32]) -> relay_core::MessageProof {
+    let leaf = relay_core::message_leaf(&record.toChain, record.seq, &psio::to_pssz(record));
+    let events = EventsClaim { chain: record.fromChain, checkpoint: 101, rangeRoot: id(0x66), leaves: vec![leaf] };
+    let of_block = CheckpointClaim { chain: record.fromChain, fromConsensus: from, toConsensus: from, changes: 0, checkpoint: 101, rangeRoot: id(0x66) };
+    relay_core::MessageProof {
+        record: record.clone(),
+        root: ClaimProof { claim: RelayClaim::Block(of_block), proof: RelayProof::Block(Default::default()) },
+        events: ClaimProof { claim: RelayClaim::BlockEvents(events), proof: RelayProof::Events(EventsProof::default()) },
+    }
+}
+
+/// THE PROOF HANDED OVER AS BYTES (the bridge's flow: fetched on the
+/// sending chain, passed to this chain's page): `prove_from` attaches it
+/// and answers the same four arguments, and ASKS NOBODY OUTSIDE. What the
+/// bytes say is read first: another chain's claims, another message, a
+/// message for another service or another chain, too many bytes, a proof
+/// from another consensus: each refused in words, nothing attached.
+#[test]
+fn prove_from_takes_the_proof_as_bytes_and_asks_nobody_outside() {
+    // No provider entered and no host allowed: none is needed.
+    let mut host = Host::start("alice");
+    let sent = message(0, "bridge", b"at once");
+    let good = handed(&sent, id(0x55));
+    let proven = host.prove_from("bridge", &psio::to_pssz(&good)).unwrap();
+    assert_eq!((proven.state.as_str(), hex(&proven.channel)), (state::READY, channel()));
+    let of_block: CheckpointClaim = psio::from_pssz(&proven.checkpoint.clone().unwrap()).unwrap();
+    let events: EventsClaim = psio::from_pssz(&proven.events).unwrap();
+    assert_eq!((of_block.checkpoint, events.checkpoint, psio::from_pssz::<Record>(&proven.record).unwrap()), (101, 101, sent.clone()));
+    let evidence: Vec<Evidence> = host.attached.iter().flat_map(|(_, pieces)| pieces.clone()).collect();
+    assert_eq!(evidence.len(), 2);
+    assert_eq!((evidence[0].claim.clone(), evidence[1].claim.clone()), (good.root.claim.digest().to_vec(), good.events.claim.digest().to_vec()));
+    assert!(host.attached.iter().all(|(tx, _)| *tx == Host::TX));
+    assert_eq!(host.asked.len(), 0, "nobody outside was asked");
+
+    // The block's root held here: one piece, no root claim.
+    host.attached.clear();
+    host.block_roots.push((channel(), 101));
+    assert!(host.prove_from("bridge", &psio::to_pssz(&good)).unwrap().checkpoint.is_none());
+    assert_eq!(host.attached.len(), 1);
+    host.block_roots.clear();
+    host.attached.clear();
+
+    // REFUSED, each in words:
+    let refused = |host: &mut Host, app: &str, bytes: Vec<u8>, why: &str| {
+        let said = host.prove_from(app, &bytes).unwrap_err();
+        assert!(said.contains(why), "{said}\nexpected: {why}");
+    };
+    refused(&mut host, "bridge", vec![0u8; 32 * 1024 + 1], "at most 32 KiB");
+    refused(&mut host, "bridge", b"not a proof".to_vec(), "not a message with its proof");
+    refused(&mut host, "wallet", psio::to_pssz(&good), "that message is not for wallet");
+    // For another chain than this one.
+    let mut elsewhere = sent.clone();
+    elsewhere.toChain = id(0xcc);
+    refused(&mut host, "bridge", psio::to_pssz(&handed(&elsewhere, id(0x55))), "that message is not for this chain");
+    // Claims about another chain than the message's.
+    let mut lying = good.clone();
+    if let RelayClaim::Block(claim) = &mut lying.root.claim {
+        claim.chain = id(0xcc);
+    }
+    refused(&mut host, "bridge", psio::to_pssz(&lying), "about another chain than the message's");
+    // Another message's leaf.
+    let mut other = handed(&message(1, "bridge", b"another"), id(0x55));
+    other.record = sent.clone();
+    refused(&mut host, "bridge", psio::to_pssz(&other), "the proof is not of that message");
+    // A root that is not the one its events are under.
+    let mut mixed = good.clone();
+    if let RelayClaim::Block(claim) = &mut mixed.root.claim {
+        claim.rangeRoot = id(0x67);
+    }
+    refused(&mut host, "bridge", psio::to_pssz(&mixed), "the proof is not of that message");
+    // A checkpoint claim beside a claim of one block's events.
+    let mut kinds = good.clone();
+    if let RelayClaim::Block(claim) = kinds.root.claim.clone() {
+        kinds.root.claim = RelayClaim::Checkpoint(claim);
+    }
+    refused(&mut host, "bridge", psio::to_pssz(&kinds), "not of the root its events are under");
+    // From another consensus than this chain holds for the channel.
+    let said = host.prove_from("bridge", &psio::to_pssz(&handed(&sent, id(0x56)))).unwrap_err();
+    assert_eq!(said, "not-ready: the proof starts from another consensus than this chain holds for the channel: ask for it again with 3 changes known");
+    assert_eq!((host.attached.len(), host.asked.len(), host.submitted.len()), (0, 0, 0));
 }
 
 /// A PROVIDER'S ANSWERS ARE NOT TRUSTED: one that is another chain, that

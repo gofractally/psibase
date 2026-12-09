@@ -22,7 +22,7 @@ import {
 
 /** A token as a permission names it: it carries the symbol itself. */
 const nameOf = (p: StandingPermission) =>
-    p.symbol ? p.symbol.toUpperCase() : tokenName(p.tokenId);
+    p.token || tokenName(p.tokenId);
 
 /**
  * The apps the user lets take payments without being asked each time

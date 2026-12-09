@@ -161,13 +161,21 @@ impl TestChain {
     /// after it is ANOTHER CHANNEL than one made before it; a channel
     /// held from before follows the change with its next checkpoint.
     pub fn change_producers(&self, seed: u8) {
-        self.settle();
-        self.later.borrow_mut().push(seed);
-        let bft = ConsensusData::BftConsensus(BftConsensus { producers: vec![Producer { name: PRODUCER, auth: Key::new(seed).claim(), finality: None }] });
-        self.as_producers(vec![producers::Wrapper::pack().setConsensus(bft)]).ok().unwrap();
+        self.begin_change(seed);
+        self.chain.start_block();
         self.settle();
         let consensus = self.status().consensus;
         assert!(consensus.next.is_none() && consensus.current.data.producers()[0].auth == Key::new(seed).claim(), "the change of producers did not end");
+    }
+
+    /// BEGINS a change of the producer's key and leaves it pending, with
+    /// the block of the change still open: what is pushed next is in a
+    /// block that two sets of producers must commit. `settle` ends it.
+    pub fn begin_change(&self, seed: u8) {
+        self.settle();
+        self.later.borrow_mut().push(seed);
+        let bft = ConsensusData::BftConsensus(BftConsensus { producers: vec![Producer { name: PRODUCER, auth: Key::new(seed).claim(), finality: None }] });
+        self.as_producers_in_block(vec![producers::Wrapper::pack().setConsensus(bft)]).ok().unwrap();
     }
 
     /// A producer's signature over a hash, with the key its claim names.
@@ -240,8 +248,13 @@ impl TestChain {
                 continue;
             };
             let mut ended = number;
-            while self.header(ended).commitNum < number {
+            while ended <= head && self.header(ended).commitNum < number {
                 ended += 1;
+            }
+            if ended > head {
+                // Still pending at the head: it has no end yet.
+                changes.push(Change { started: number, ended: u32::MAX, from: current, to });
+                break;
             }
             changes.push(Change { started: number, ended, from: current, to: to.clone() });
             current = to;
@@ -319,6 +332,50 @@ impl TestChain {
         (claim, proof)
     }
 
+    /// The changes after the consensus `held`, up to the one in office at
+    /// block `at` (whose settled consensus is `to`), and the consensus
+    /// they start from.
+    fn following<'a>(all: &'a [Change], held: &Checksum256, to: &Checksum256, at: u32) -> (Vec<&'a Change>, Option<Vec<u8>>) {
+        let mut following: Vec<&Change> = Vec::new();
+        let mut from = None;
+        if held != to {
+            let mut seen = false;
+            for change in all {
+                if settled(&change.from) == *held {
+                    seen = true;
+                    from = Some(psio::to_pssz(&JointConsensus { current: change.from.clone(), next: None }));
+                }
+                if seen && change.ended < at {
+                    following.push(change);
+                }
+            }
+            assert!(seen, "the consensus held is not one this chain had");
+        }
+        (following, from)
+    }
+
+    /// THE CLAIM AND PROOF THAT ONE BLOCK IS FINAL AND WHAT EVENT ROOT IT
+    /// CARRIES (`RECENT-PROOF.md`), for a chain that holds the consensus
+    /// `held` for this one. `confirmed`: the block whose commits are
+    /// given, `number` itself or a later one; the headers between are in
+    /// the proof.
+    pub fn block(&self, number: u32, confirmed: u32, held: &Checksum256) -> (CheckpointClaim, relay_core::BlockProof) {
+        assert!(confirmed >= number);
+        let joint = self.consensus_at(confirmed);
+        let to = settled(&joint.current);
+        let all = self.changes();
+        let (following, from) = Self::following(&all, held, &to, confirmed);
+        let claim = CheckpointClaim { chain: self.id, fromConsensus: *held, toConsensus: to, changes: following.len() as u32, checkpoint: number, rangeRoot: self.header(number).eventMerkleRoot };
+        let proof = relay_core::BlockProof {
+            changes: following.iter().map(|change| self.change_proof(change)).collect(),
+            consensus: psio::to_pssz(&joint),
+            headers: (number..=confirmed).map(|block| psio::to_pssz(&self.header(block))).collect(),
+            confirm: self.confirm(confirmed),
+            from: if following.is_empty() { None } else { from },
+        };
+        (claim, proof)
+    }
+
     /// THE CLAIM AND PROOF OF A CHECKPOINT, for a chain that holds the
     /// consensus `held` for this one: the changes of producers since, the
     /// checkpoint block's header and its commits, and the range-root
@@ -327,23 +384,7 @@ impl TestChain {
         let joint = self.consensus_at(number);
         let to = settled(&joint.current);
         let all = self.changes();
-        // The changes after the consensus held, up to the one in office
-        // at the checkpoint.
-        let mut following: Vec<&Change> = Vec::new();
-        let mut from = None;
-        if *held != to {
-            let mut seen = false;
-            for change in &all {
-                if settled(&change.from) == *held {
-                    seen = true;
-                    from = Some(psio::to_pssz(&JointConsensus { current: change.from.clone(), next: None }));
-                }
-                if seen && change.ended < number {
-                    following.push(change);
-                }
-            }
-            assert!(seen, "the consensus held is not one this chain had");
-        }
+        let (following, from) = Self::following(&all, held, &to, number);
         // The range-root leaf: the first leaf of the checkpoint block.
         let key = relay_core::hex(&merkle_core::range::range_root_key(number));
         let reply = self.query(merkle::SERVICE, &format!("proofAt(emitter: \"merkle\", key: \"{key}\", block: {number}, event: 0)"));
@@ -401,6 +442,47 @@ impl TestChain {
             .iter()
             .map(|proven| {
                 let RelayClaim::Events(claim) = psio::from_pssz::<RelayClaim>(&unhex(&proven["claim"])).unwrap() else { panic!("not an events claim") };
+                let RelayProof::Events(proof) = psio::from_pssz::<RelayProof>(&unhex(&proven["proof"])).unwrap() else { panic!("not an events proof") };
+                let messages = proven["keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|key| psio::from_pssz::<Record>(&unhex(&found.iter().find(|event| event["key"] == *key).unwrap()["value"])).unwrap())
+                    .collect();
+                Proven { block: proven["block"].as_u64().unwrap() as u32, checkpoint: proven["checkpoint"].as_u64().unwrap() as u32, claim, proof, messages }
+            })
+            .collect()
+    }
+
+    /// The messages numbered `seqs` from this chain to `to`, each proven
+    /// to ITS OWN BLOCK's event root: what `merkle+1`'s `blockProofs`
+    /// gives a carrier. `checkpoint` of each is its block.
+    pub fn block_messages(&self, to: &ChainId, seqs: std::ops::Range<u64>) -> Vec<Proven> {
+        let keys: Vec<String> = seqs.map(|seq| format!("\"{}\"", relay_core::hex(&message_key(to, seq)))).collect();
+        // As `messages`: every block is named as held, and this crate
+        // makes the blocks' proofs.
+        let mut held: Vec<String> = Vec::new();
+        for key in &keys {
+            let names = self.query(merkle::SERVICE, &format!("events(emitter: \"relay\", key: {key}) {{ block }}"));
+            if let Some(block) = names["events"].as_array().and_then(|names| names.last()).and_then(|name| name["block"].as_u64()) {
+                held.push(block.to_string());
+            }
+        }
+        let reply = self.query(
+            merkle::SERVICE,
+            &format!(
+                "blockProofs(relay: \"relay\", keys: [{}], changesKnown: 0, blocksHeld: [{}]) {{ found {{ key value }} proven {{ block checkpoint keys claim proof }} waiting {{ key why checkpoint }} }}",
+                keys.join(", "),
+                held.join(", ")
+            ),
+        );
+        let found = reply["blockProofs"]["found"].as_array().unwrap().clone();
+        reply["blockProofs"]["proven"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|proven| {
+                let RelayClaim::BlockEvents(claim) = psio::from_pssz::<RelayClaim>(&unhex(&proven["claim"])).unwrap() else { panic!("not a claim of one block's events") };
                 let RelayProof::Events(proof) = psio::from_pssz::<RelayProof>(&unhex(&proven["proof"])).unwrap() else { panic!("not an events proof") };
                 let messages = proven["keys"]
                     .as_array()
@@ -557,6 +639,28 @@ pub fn receivable(from: &TestChain, to: &TestChain, channel: ChannelId, seq: u64
         proofs.push((RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)));
     }
     proofs.push((RelayClaim::Events(proven.claim.clone()), RelayProof::Events(proven.proof)));
+    Some(Receivable { proofs, checkpoint, events: proven.claim, record })
+}
+
+/// MESSAGE `seq` FROM `from` TO `to`, PROVEN BY ITS OWN BLOCK for `to`'s
+/// `channel` (`RECENT-PROOF.md`): no checkpoint is waited for. The
+/// commits given are of the block `after` blocks later (0: its own).
+/// `None`: `from` has not sent it, or has not produced that block.
+pub fn receivable_by_block(from: &TestChain, to: &TestChain, channel: ChannelId, seq: u64, after: u32) -> Option<Receivable> {
+    let proven = from.block_messages(&to.id, seq..seq + 1).pop()?;
+    let record = proven.messages.iter().find(|record| record.seq == seq)?.clone();
+    if from.head() < proven.block + after {
+        return None;
+    }
+    let has = to.query(relay::SERVICE, &format!("hasBlockRoot(chain: \"{}\", number: {}, channel: \"{}\")", relay_core::hex(&from.id), proven.block, relay_core::hex(&channel)))["hasBlockRoot"].as_bool().unwrap();
+    let mut proofs = Vec::new();
+    let mut checkpoint = None;
+    if !has {
+        let (claim, proof) = from.block(proven.block, proven.block + after, &to.consensus_held(&channel));
+        checkpoint = Some(claim.clone());
+        proofs.push((RelayClaim::Block(claim), RelayProof::Block(proof)));
+    }
+    proofs.push((RelayClaim::BlockEvents(proven.claim.clone()), RelayProof::Events(proven.proof)));
     Some(Receivable { proofs, checkpoint, events: proven.claim, record })
 }
 

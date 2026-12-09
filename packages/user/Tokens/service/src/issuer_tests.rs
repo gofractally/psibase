@@ -1113,7 +1113,8 @@ fn example_issuers_serve_their_tokens_terms_at_the_one_address(chain: psibase::C
     // held, said so, with the issuer's own text from its site.
     let (status, text, reply) = page(fee_issuer, fee)?;
     assert_eq!((status, reply.contentType.as_str()), (200, "text/html"), "{text}");
-    assert!(text.contains(&format!("<h1 data-testid=\"terms-title\">Token #{fee}</h1>")));
+    // (Called by its issuer's name of it: not named, so issuer.#number.)
+    assert!(text.contains(&format!("<h1 data-testid=\"terms-title\">fee-issuer.#{fee}</h1>")), "{text}");
     assert!(text.contains(&format!("Token #{fee}, issued by <b>fee-issuer</b>")));
     for key in ["proxies", "take", "freeze", "cancel", "sees"] {
         right(&text, key, true);
@@ -1155,7 +1156,7 @@ fn example_issuers_serve_their_tokens_terms_at_the_one_address(chain: psibase::C
     // the token's terms on that issuer's host. No buttons there.
     let (status, text, _) = page(fee_issuer, own_books)?;
     assert_eq!(status, 404);
-    assert!(text.contains(&format!("Token #{own_books} (token #{own_books}) is issued by <b>bk-issuer</b>, not by <b>fee-issuer</b>.")), "{text}");
+    assert!(text.contains(&format!("bk-issuer.#{own_books} (token #{own_books}) is issued by <b>bk-issuer</b>, not by <b>fee-issuer</b>.")), "{text}");
     assert!(text.contains(&format!("<a data-testid=\"terms-right-issuer\" href=\"//bk-issuer.psibase.io/token/{own_books}/terms\">")), "{text}");
     assert!(!text.contains("<button") && !text.contains("<script"));
     // No such token; and a symbol that is on no token (this chain has no

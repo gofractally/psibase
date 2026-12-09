@@ -37,7 +37,7 @@ import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
 import { browserDoors, endSession, signOutOf } from "./host/sign-out";
 import { noteLeft } from "./left-list";
-import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
+import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart } from "./signed-mark";
 
@@ -126,7 +126,9 @@ const embedded = (() => {
     }
 })();
 const accepted = (event: MessageEvent) => {
-    if (event.source !== window.parent || !(window.parent === window.top || embedded)) return false;
+    // (Or the dock's page is the top window and this frame's page is the app it shows: host/origin.ts `underDock`,
+    // which says why the rule is there and why that is admitted.)
+    if (event.source !== window.parent || !(window.parent === window.top || embedded || underDock())) return false;
     // This network's root or an app of it, in this frame's own scheme and port (origin.ts).
     return ofThisNetwork(event.origin);
 };

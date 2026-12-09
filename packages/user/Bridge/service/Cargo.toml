@@ -12,13 +12,23 @@ server = "r-bridge"
 # sign in here (bridge.md "The user interface"). They say only which local
 # token stands for which token of another chain, and what is locked for a
 # chain: nothing of any account.
-# The site: the client plugin (`/client-plugin.wasm`) and the terminal
-# view (`/cli.view.wasm`), which the build puts in ../client-plugin/dist.
+# The site: the page (a view of the client plugin, ../ui), and the client
+# plugin (`/client-plugin.wasm`) and the terminal view (`/cli.view.wasm`),
+# which the build puts in ../client-plugin/dist.
 data = [
+    { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
 ]
 postinstall = [
     { sender = "bridge", service = "http", method = "setPublic", data = { isPublic = true } },
+    # The page is one document for every address under it: a transfer's
+    # link opens `/receive?from=…&n=…`, which is no file of the site.
+    { sender = "bridge", service = "sites", method = "enablespa", data = { enable = true } },
+    # The Files page's policy (Ipfs/service/Cargo.toml): the default policy
+    # (Sites) with the key vault's frame (`frame-src`), which a round of
+    # signing in begun from the account menu needs, and the account menu's
+    # avatar. A policy is set whole.
+    { sender = "bridge", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 
 [dependencies]
@@ -46,3 +56,6 @@ relay-testing = { path = "../../Relay/testing", version = "0.29.0" }
 relay-core = { path = "../../Relay/core", version = "0.29.0" }
 relay-pkg = { path = "../../Relay", version = "0.29.0" }
 merkle-pkg = { path = "../../Merkle", version = "0.29.0" }
+# A chain that says what it is called has the Branding service: a
+# wrapped token is named after the network it is from.
+branding-pkg = { path = "../../Branding", version = "0.29.0" }

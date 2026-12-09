@@ -19,6 +19,7 @@ dependencies = [
  "psibase_client_plugin",
  "psio",
  "serde_json",
+ "tokens-client-api",
 ]
 
 [[package]]
@@ -161,6 +162,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tokens-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
 ]
 
 [[package]]

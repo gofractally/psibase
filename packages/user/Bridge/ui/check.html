@@ -1,0 +1,90 @@
+<!doctype html>
+<!--
+    The bridge's check window: https://bridge.<network>/check.html
+
+    A page of ANOTHER chain's bridge opens this in a window and talks to it
+    by window messages (src/lib/talk.ts; LANDING-FLOW.md; the design book's
+    flow D). It is made for that exchange and holds nothing else: it shows
+    which site asks and what, answers yes or no, and later shows one button,
+    "Post receipt?". It keeps its tie to the window that opened it, which is
+    why it is a document of its own: the bridge's other pages do not.
+
+    Nothing is read from the address. Who asks is the origin the browser
+    puts on a message, never a word of the message. What it submits, the
+    person presses for here.
+-->
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Bridge</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 11c2-6 12-6 14 0' fill='none' stroke='%23444' stroke-width='2'/%3E%3C/svg%3E" />
+        <style>
+            :root { color-scheme: light dark; font: 16px/1.45 system-ui, sans-serif; }
+            body { margin: 0; padding: 16px; overflow-wrap: anywhere; }
+            main { max-width: 30rem; margin: 0 auto; }
+            header { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 16px; font-size: 0.9rem; }
+            h1 { font-size: 1.05rem; margin: 0 0 8px; }
+            p { margin: 6px 0; }
+            .site { font-weight: 700; }
+            .big { font-size: 1.25rem; font-weight: 700; }
+            .note { opacity: 0.75; font-size: 0.9rem; }
+            .bad { color: #b00020; }
+            .good { color: #0a7a2f; }
+            .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+            button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
+            button.primary { background: #1a56db; border-color: #1a56db; color: #fff; }
+            button:disabled { opacity: 0.5; cursor: default; }
+            .account-name { font-weight: 600; white-space: nowrap; }
+            section { margin-bottom: 18px; }
+            button.info { padding: 0 6px; border-radius: 999px; font-size: 0.75rem; line-height: 1.4; }
+        </style>
+    </head>
+    <body>
+        <main>
+            <header>
+                <span data-testid="check-title">Bridge</span>
+                <span id="who" data-testid="check-who"></span>
+            </header>
+
+            <!-- Who delivers here: the account signed in on this network. -->
+            <section id="as" hidden>
+                <p id="as-you" data-testid="check-as"></p>
+                <p class="note" id="as-differs" data-testid="check-differs" hidden></p>
+            </section>
+
+            <!-- Nothing has asked yet, or nothing can. -->
+            <section id="idle" data-testid="check-idle">
+                <p id="idle-text"></p>
+            </section>
+
+            <!-- The question of the page that opened this window. -->
+            <section id="ask" hidden>
+                <p><span class="site" id="ask-site" data-testid="check-site"></span> asks:</p>
+                <p class="big" id="ask-what" data-testid="check-what"></p>
+                <p class="note"><span id="ask-from" data-testid="check-from"></span> <button class="info" id="ask-from-info" data-testid="check-from-info" type="button" aria-label="About this network's name" hidden>i</button></p>
+                <p class="note" id="ask-from-note" data-testid="check-from-note" role="status" hidden></p>
+                <p class="note" id="ask-first" data-testid="check-first" hidden></p>
+                <p id="ask-answer" data-testid="check-answer" role="status" aria-live="polite" hidden></p>
+                <div class="actions">
+                    <button class="primary" id="ask-yes" data-testid="check-answer-it" hidden>Answer it</button>
+                    <button id="ask-signin" data-testid="check-sign-in" hidden>Sign in</button>
+                    <button id="ask-without" data-testid="check-without" hidden>Answer without an account</button>
+                </div>
+            </section>
+
+            <!-- A transfer that was sent, to be received here. -->
+            <section id="post" hidden>
+                <p class="big" id="post-what" data-testid="post-what"></p>
+                <p class="note" id="post-from" data-testid="post-from"></p>
+                <div class="actions">
+                    <button class="primary" id="post-go" data-testid="post-receipt">Receive it here</button>
+                    <button id="post-signin" data-testid="post-sign-in" hidden>Sign in</button>
+                </div>
+                <p id="post-said" data-testid="post-said" role="status" aria-live="polite"></p>
+                <p class="note" id="post-do" data-testid="post-do" hidden></p>
+            </section>
+        </main>
+        <script type="module" src="/src/check/main.ts"></script>
+    </body>
+</html>

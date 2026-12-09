@@ -143,7 +143,16 @@ struct HostCallOut {
     notification: bool,
     confirm: bool,
     under: Option<String>,
+    /// `submit` only: the services whose plugins said the user allowed their actions (`HostCall::joined`).
+    joined: Vec<JoinedOut>,
     fuel: u32,
+}
+
+#[derive(Default, JsonText)]
+#[psio(rename_all = "camelCase")]
+struct JoinedOut {
+    service: String,
+    how: String,
 }
 
 #[derive(Default, JsonText)]
@@ -222,6 +231,7 @@ impl State {
             notification: call.notification,
             confirm: call.confirm,
             under: call.under,
+            joined: call.joined.into_iter().map(|j| JoinedOut { service: j.service, how: j.how }).collect(),
             fuel: call.fuel,
         }
     }
@@ -231,6 +241,7 @@ impl State {
         let (method, json) = match message.in_reply_to {
             Some(id) => {
                 let asked = self.calls.remove(&id);
+                self.broker.forget_shown(id);
                 if message.method == ERROR {
                     let why = psio::from_pssz::<String>(&message.body).unwrap_or_else(|_| "failed".to_string());
                     (ERROR.to_string(), quoted(&why))
@@ -436,7 +447,40 @@ pub unsafe extern "C" fn call(
     json_len: usize,
     now: u64,
 ) -> u64 {
-    let (app, method, json) = (text(app, app_len), text(method, method_len), text(json, json_len));
+    request(text(app, app_len), text(method, method_len), text(json, json_len), now, false)
+}
+
+/// `call`, for a request made through a page that can show ANOTHER app's
+/// view over the one that asked (the home dock): a `present` on its chain
+/// is a presentation, and the caller is held for the decision
+/// (`Broker::show_others_for`).
+#[no_mangle]
+pub unsafe extern "C" fn call_shown(
+    app: *const u8,
+    app_len: usize,
+    method: *const u8,
+    method_len: usize,
+    json: *const u8,
+    json_len: usize,
+    now: u64,
+) -> u64 {
+    request(text(app, app_len), text(method, method_len), text(json, json_len), now, true)
+}
+
+/// A presentation that was shown ended with nothing decided (the person
+/// closed the owning app's view): what waited for it is answered with the
+/// refusal it was held with, and nothing is delivered again.
+#[no_mangle]
+pub unsafe extern "C" fn presentation_undecided(app: *const u8, app_len: usize, request: *const u8, request_len: usize, now: u64) -> u64 {
+    let (app, request) = (text(app, app_len), text(request, request_len));
+    with(|state| {
+        state.broker.set_now(now);
+        state.broker.presentation_undecided(&app, &request);
+        state.settle(now, Outcome::default())
+    })
+}
+
+fn request(app: String, method: String, json: String, now: u64, shown: bool) -> u64 {
     if !crate::broker::valid_app(&app) {
         return give(&Outcome { error: Some(format!("{app:?} is not an account's name")), ..Outcome::default() });
     }
@@ -451,6 +495,9 @@ pub unsafe extern "C" fn call(
                 state.broker.set_now(now);
                 // As the app's own view: it reaches its own app's plugin only.
                 let request = state.broker.request_as(&view_address(&app), &app, &method, body);
+                if shown {
+                    state.broker.show_others_for(request);
+                }
                 state.calls.insert(request, (app, method));
                 state.settle(now, Outcome { request, ..Outcome::default() })
             }

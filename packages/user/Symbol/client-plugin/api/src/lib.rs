@@ -20,8 +20,10 @@
 //!   `buy_for` and `unassign` are any plugin's to call (they read nothing
 //!   of the user's). `assign` is the wallet's plugin's only: whether it
 //!   goes on says whether the user holds or was offered the name.
-//! - `buy`: for this app's own view: the whole purchase as one transaction
-//!   that this plugin opens, with the payment added by the wallet's plugin.
+//! - `offer`, `token`, `buy`, `put_on`, `take_off`: for this app's own
+//!   views (the page and the terminal). A purchase is one transaction
+//!   this plugin opens; the payment is asked of the wallet's plugin
+//!   (`request_payment`), which decides and adds its own transfer.
 
 use psibase_client_plugin::{interface, Connection, Page};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -56,6 +58,93 @@ pub struct FreeSymbol {
     pub nft: u32,
     /// Offered and not yet accepted: assigning it accepts it.
     pub offered: bool,
+}
+
+/// A token as a person reads it: `label` is THE WALLET'S PLUGIN'S label of
+/// it (its one rule for every view), asked of the wallet and never worked
+/// out here. `note`: what the wallet says stands beside the label on
+/// request (its (i)); empty where the wallet gives none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TokenLabel {
+    pub id: u32,
+    pub label: String,
+    pub note: String,
+}
+
+/// The states of an [`Offer`].
+pub mod offer {
+    /// It can be bought now, for `price`.
+    pub const FOR_SALE: &str = "for-sale";
+    /// Somebody has it.
+    pub const TAKEN: &str = "taken";
+    /// Names of this length are not sold, or nothing is sold now.
+    pub const NOT_SOLD: &str = "not-sold";
+    /// Not a name a symbol can be.
+    pub const NOT_A_NAME: &str = "not-a-name";
+}
+
+/// What a view shows of a name somebody typed: everything display-ready,
+/// so that the page and the terminal say the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Offer {
+    /// The name in capitals, as it will read on a token.
+    pub symbol: String,
+    /// One of [`offer`].
+    pub state: String,
+    /// The one sentence about it ("GOLD is available.").
+    pub says: String,
+    /// The price as a decimal of the token it is paid in ("12.5"); empty
+    /// unless for sale.
+    pub price: String,
+    /// The same in the smallest unit, digits: what `buy` is given back
+    /// as the most to pay.
+    pub price_units: String,
+    /// The token the price is in.
+    pub paid_in: TokenLabel,
+}
+
+/// A token the user may want to give a symbol.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TokenChoice {
+    pub token: TokenLabel,
+    /// The signed-in user issued it: only they give it a symbol.
+    pub yours: bool,
+    /// The symbol on it now, capitals; empty for none.
+    pub symbol: String,
+    /// Why a symbol cannot be put on it, as a sentence; empty when it can.
+    pub problem: String,
+    /// Its issuer has not named it yet (the wallet's record of it has no
+    /// name): a view says so, with where it is named.
+    pub unnamed: bool,
+}
+
+/// The states of [`MyTokens`].
+pub mod mine {
+    /// The wallet answered: `tokens` are the ones the person created.
+    pub const SHOWN: &str = "shown";
+    /// The person has not let this app see them: a view offers to ask.
+    pub const ASK: &str = "ask";
+    /// The person said no in the wallet: a view offers the number only.
+    pub const REFUSED: &str = "refused";
+}
+
+/// The tokens the person created, to choose one from: the WALLET's list
+/// (its `issued_by_user`, under the person's read grant to this app).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MyTokens {
+    /// One of [`mine`].
+    pub state: String,
+    pub tokens: Vec<TokenChoice>,
+    /// There are more than these (the first hundred): the rest by number.
+    pub more: bool,
+}
+
+/// What a command answered: a sentence to show.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Done {
+    pub text: String,
+    /// The block it was applied in; 0 where the host did not say.
+    pub block: u32,
 }
 
 interface! {
@@ -106,9 +195,36 @@ interface! {
         fn unassign(tx: u64, token: u32);
 
         // ---- for this app's own view ----
-        /// The whole purchase: pays in at most `max_price` (through the
-        /// wallet's plugin) and buys `name` for `token`, one transaction.
-        /// The transaction's id.
-        fn buy(token: u32, name: String, max_price: String) -> String;
+        /// What a view shows of `name`: whether it can be bought, and its
+        /// price in words a person reads. Public facts only.
+        fn offer(name: String) -> Offer;
+        /// The token `token`, as a place for a symbol: how it is called,
+        /// whether the signed-in user issued it, and what is on it.
+        fn token(token: u32) -> TokenChoice;
+        /// The tokens the signed-in person created, each as the wallet
+        /// calls it: for a view that offers a choice instead of a number
+        /// to type. The wallet's list, under the person's read grant to
+        /// this app. `ask` false: nothing is asked of the person; without
+        /// the grant the answer's state is `ask`. `ask` true (the person
+        /// pressed for it): the wallet is asked for the grant, and asks
+        /// the person in its own view where it must: until they decided
+        /// this fails `needs-user`, as the wallet said it.
+        fn my_tokens(ask: bool) -> MyTokens;
+        /// The whole purchase as ONE transaction this plugin opens: the
+        /// wallet is asked for the payment (its `request_payment`: the
+        /// wallet decides, asks the person where it must, and adds its
+        /// own transfer), and this plugin adds its own action. `token`
+        /// 0: the symbol is kept for later, on no token. `max_price`:
+        /// digits, the smallest unit (an [`Offer`]'s `price_units`).
+        /// `back`: the path of the view that asks, on this app's origin,
+        /// where a person returns from the wallet; empty in a terminal.
+        /// Fails with `needs-user` (the wallet's, as it said it) while
+        /// the person has not decided: ask again, the same, afterwards.
+        fn buy(token: u32, name: String, max_price: String, back: String) -> Done;
+        /// Puts a symbol the user holds on a token they issued.
+        fn put_on(token: u32, name: String) -> Done;
+        /// Takes the symbol off a token the user issued. It stays theirs,
+        /// on no token.
+        fn take_off(token: u32) -> Done;
     }
 }

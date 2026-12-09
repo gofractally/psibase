@@ -1,3 +1,4 @@
+import { leaveTo, rootHost } from "@/lib/host";
 import type { Custody } from "@/lib/schemas";
 
 import { useState } from "react";
@@ -35,7 +36,6 @@ import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 
 /** The network's host, which this app's host is a subdomain of. */
-const rootHost = () => window.location.host.split(".").slice(1).join(".");
 
 type Way = "deposit" | "withdraw";
 
@@ -536,7 +536,7 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                                 className="rounded-xl"
                                 disabled={pending}
                                 onClick={() =>
-                                    window.location.assign(back("cancelled"))
+                                    leaveTo(back("cancelled"))
                                 }
                             >
                                 Cancel

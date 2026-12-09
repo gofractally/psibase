@@ -122,7 +122,17 @@ const chainSays = (sender, service, method, data) => {
 };
 const curl = (...args) => execFileSync("curl", ["-sS", "--cacert", path.join(process.env.PSIBASE_CA ?? path.join(os.homedir(), ".psibase-dev-ca"), "ca.pem"), "--resolve", `x-http.${root}:127.0.0.1`, "--resolve", `exchange.${root}:127.0.0.1`, ...args], { stdio: ["pipe", "pipe", "pipe"] }).toString();
 /** Whether the NODE refuses every request with no session (its identity gate): a setting of the node, not of any app. */
-const gateRequired = () => JSON.parse(curl(`https://x-http.${root}/identity_gate`)).required === true;
+// (A node that does not let this script read or set its gate answers "Not authorized": the gate is then taken to be
+// on, as tools/page-load/boot-chain.sh leaves it, and the step that turns it off is not run.)
+let gateIsOurs = true;
+const gateRequired = () => {
+    try {
+        return JSON.parse(curl(`https://x-http.${root}/identity_gate`)).required === true;
+    } catch {
+        gateIsOurs = false;
+        return true;
+    }
+};
 const gateAtStart = gateRequired();
 const plugin = (method, args) => page.evaluate(async ([m, a]) => (await import("/common/common-lib.js")).clientPlugin().call(m, a), [method, args ?? {}]);
 const exchange = (sender, method, data) => ({ sender, service: "exchange", method, data });
@@ -155,44 +165,13 @@ let lastReceipt = null;
 const estimateHas = (selector, label) => page.waitForFunction(([s, l]) => [...document.querySelectorAll(`${s} .estimate-line span`)].some((e) => e.textContent === l), [selector, label], { timeout: 20000 });
 const estimateOf = (selector) => page.evaluate((s) => [...document.querySelectorAll(`${s} .estimate-line`)].map((e) => `${e.children[0].textContent}: ${e.children[1].textContent}`).join("; "), selector);
 
-/** Answers whatever the sign-in page asks until the browser is on `host`. (As Supervisor/ui/e2e/live-apps.mjs does.) */
-const answerSignIn = async (name, host) => {
-    const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
-    const end = Date.now() + 120000;
-    const did = new Set();
-    const once = async (what, run) => {
-        if (did.has(what)) return false;
-        did.add(what);
-        await run();
-        return true;
-    };
-    for (;;) {
-        if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${[...did].join(", ")}; at ${page.url()}`);
-        const at = new URL(page.url());
-        if (at.host === host && !(await visible("#signin"))) {
-            await page.waitForTimeout(500);
-            if (new URL(page.url()).host === host) return;
-        }
-        if (await visible(`#acct-list button:has-text("${name}")`)) {
-            await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
-        } else if ((await visible("#view-welcome:not([hidden]) #start-name")) && !did.has("start")) {
-            await once("start", async () => {
-                await page.fill("#start-name", name);
-                await page.click("#btn-create");
-            });
-        } else if (await visible("#acct-providers button")) {
-            await once("provider", () => page.click("#acct-providers button >> nth=0"));
-        } else if (await visible("#login")) {
-            await once("login", async () => {
-                await page.fill("#login", name);
-                await page.click("#approve");
-            });
-        } else if (await visible("#acct-create:not([disabled])")) {
-            await once("create", () => page.click("#acct-create"));
-        }
-        await page.waitForTimeout(300);
-    }
-};
+/**
+ * Answers whatever the network's sign-in pages ask until the browser is on `host`: the dock's test library's
+ * `carryOn` (packages/user/Home/ui/e2e/lib.mjs, beside this file or named by DOCK_LIB), which follows the
+ * sign-in pages as they are. One place knows those pages.
+ */
+const { carryOn } = await import(process.env.DOCK_LIB ?? new URL("./lib.mjs", import.meta.url).href);
+const answerSignIn = (name, host) => carryOn({ page }, name, async () => new URL(page.url()).host === host, 120000);
 const ready = async () => {
     await page.waitForFunction(() => /\d/.test(document.querySelector("#ticker-price")?.textContent ?? ""), null, { timeout: 60000 });
     await until("#account-name", "@" + A);
@@ -235,7 +214,10 @@ await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bu
     const legacy = requests.filter((u) => /\/assets\/(main|supervisor|legacy-start)-/.test(u) || (/\/plugin\.wasm/.test(u) && !/client-plugin/.test(u)));
     expect(legacy.length === 0, `the legacy supervisor or a legacy plugin was loaded: ${legacy.slice(0, 3).join(" ")}`);
     const own = requests.filter((u) => new URL(u).host === `exchange.${root}`).map((u) => new URL(u).pathname);
-    const files = ["/", "/style.css", "/common/common-lib.js", "/src/app.js", "/src/draw.js", "/src/charts.js", "/src/links.js"];
+    // (`/common/whoami` is the LIBRARY's question, of the page's own host: who its session is for. The page takes the
+    // account from common-lib's `account`, as every page that runs in the dock does; it is not a request of the
+    // exchange's service.)
+    const files = ["/", "/style.css", "/common/common-lib.js", "/src/app.js", "/src/draw.js", "/src/charts.js", "/src/links.js", "/common/whoami"];
     const asked = own.filter((p) => !files.includes(p));
     expect(asked.length === 0, `the page itself asked its service for ${asked.join(" ")}`);
     expect((await page.evaluate(() => document.querySelector('meta[name="psibase-plugins"]')?.content)) === "host-only", "index.html does not say host-only");
@@ -267,72 +249,84 @@ const amountText = (units, precision) => {
 };
 
 /**
- * One visit to the wallet by the ticket's link and back by the wallet's own:
- * the Deposit or Withdraw ticket of the exchange's page, its link, the
- * wallet's /deposit or /withdraw page, the wallet's button, "Back to
- * exchange". `accept`: what was sent to this account waits to be accepted;
- * the wallet's page says so and links to the token's screen, and the user
- * follows that and comes back, as the page tells them to.
+ * What was sent to this account waits until the account accepts the token:
+ * that is done in the WALLET, on the token's own screen, by the person.
+ * (Nothing is accepted for an account by anybody else: gofractally/psibase#2404.)
+ * Then back to the exchange's page.
  */
-const throughWallet = async (way, token, amount, { accept = false } = {}) => {
-    const wallet = (name) => page.locator(`[data-testid="custody-${name}"]`);
+const acceptInWallet = async (token) => {
+    await page.goto(`https://tokens.${root}/token/${token}`);
+    // The wallet is another app: the first visit passes the sign-in page, which brings the visitor back.
+    await answerSignIn(A, `tokens.${root}`);
+    const waitingRow = page.locator('main [data-testid="group"][data-group="held-for-you"] [data-testid="address-row"][data-what="waiting"]').first();
+    await waitingRow.getByRole("button", { name: /^(Claim|Accept .+'s terms to claim)$/ }).click({ timeout: 60000 });
+    const claim = page.getByRole("dialog").locator('[data-testid="form-submit"]');
+    await claim.waitFor({ timeout: 30000 });
+    await claim.click();
+    await page.locator("[data-sonner-toast]").filter({ hasText: "It is in your balance" }).first().waitFor({ timeout: 60000 });
+    await page.goto(home + `?market=${market}`);
+    await ready();
+};
+/**
+ * The wallet's approval page, where the exchange's page sent the person on
+ * their press: it shows its record of the request and the person approves
+ * (or declines). The wallet then leads back to the path the exchange's
+ * plugin named. What the wallet's page said it was asked.
+ */
+const decideInWallet = async (approve = true) => {
+    await page.waitForFunction((h) => location.host === h && location.pathname === "/approve.html", `tokens.${root}`, { timeout: 45000 });
+    const at = new URL(page.url());
+    // The address carries the request's id and the account, and nothing of what is moved.
+    expect([...at.searchParams.keys()].sort().join(",") === "request,user" && at.searchParams.get("user") === A, `the wallet's approval page was entered at ${page.url()}`);
+    const button = page.getByTestId(approve ? "approve-yes" : "approve-no");
+    const end = Date.now() + 120000;
+    for (;;) {
+        if ((await button.isVisible().catch(() => false)) && !(await button.isDisabled().catch(() => true))) break;
+        // (The wallet not entered as this account in this browser yet: it offers to, on the person's press.)
+        if (await page.locator("#other-act").isVisible().catch(() => false)) {
+            await page.click("#other-act");
+            await answerSignIn(A, `tokens.${root}`);
+        }
+        if (Date.now() > end) throw new Error(`the wallet's approval page never offered to decide: ${(await page.locator("main, body").first().innerText()).replace(/\s+/g, " ").slice(0, 300)}`);
+        await page.waitForTimeout(300);
+    }
+    const asker = (await page.getByTestId("approve-asker").innerText()).trim();
+    const asks = (await page.getByTestId("approve-asks").innerText()).replace(/\s+/g, " ").trim();
+    expect(asker === "@exchange", `the wallet says ${asker} asks`);
+    await button.click();
+    await page.waitForFunction((h) => location.host === h, `exchange.${root}`, { timeout: 45000 });
+    return asks;
+};
+/**
+ * A deposit or a withdrawal from the exchange's own ticket, on a host of
+ * its own: the ticket is sent like any other; the wallet must ask, so the
+ * page shows THE WALLET'S SENTENCE and ONE button; the press goes to the
+ * wallet's approval page; approved there, the wallet leads back and the
+ * page asks again BY ITSELF: one transaction, its receipt on the page.
+ */
+const throughWallet = async (way, token, amount) => {
     await page.click(`[data-ticket="${way}"]`);
     await page.selectOption("#funds-form-token", String(token));
     await page.fill('#funds-form [name="amount"]', amount);
-    const back = `${home}?market=${market}`;
-    const want = `https://tokens.${root}/${way}?custodian=exchange&kind=16&token=${token}&amount=${amount}&return=${encodeURIComponent(back)}`;
-    await page.waitForFunction((w) => document.querySelector("#funds-link")?.href === w, want, { timeout: 20000 }).catch(() => {});
-    const link = await page.evaluate(() => document.querySelector("#funds-link").href);
-    expect(link === want, `the ${way} link is ${link}, wanted ${want}`);
-    expect(!link.includes("/send"), "a link to /send");
-    await page.click("#funds-link");
-    // The wallet is another app: the first visit passes the sign-in page, which brings the visitor back to the address asked for.
-    await answerSignIn(A, `tokens.${root}`);
-    const at = new URL(page.url());
-    expect(at.pathname === `/${way}` && at.search === new URL(want).search, `the wallet was entered at ${page.url()}, not at the address of the link`);
-    // What the wallet's page read from the address: who holds it, how much was suggested, where it will lead back to.
-    await wallet("custodian").getByText("exchange", { exact: true }).waitFor({ timeout: 60000 });
-    await wallet("return").getByText(`exchange.${root}`).waitFor({ timeout: 30000 });
-    let accepted = "";
-    if (accept) {
-        const waits = wallet("waiting");
-        await waits.waitFor({ timeout: 30000 });
-        const said = (await waits.innerText()).replace(/\s+/g, " ");
-        expect((await page.locator('button[type="submit"]').filter({ hasText: /^Deposit/ }).count()) === 0, "a deposit is offered while the balance is empty");
-        await waits.getByRole("link").click();
-        // (A token the account has not accepted: the wallet accepts it and claims the payment in one transaction,
-        // "Accept token and claim". Nothing is accepted for an account by anybody else, a sign-up included:
-        // gofractally/psibase#2404. This walk never spends the person's PSI, so their welcome payment is left waiting.)
-        // (The wallet's token screen shows what waits as a row under HELD FOR YOU; its button is "Claim", or, for a
-        // token not accepted, "Accept <token>'s terms to claim"; either opens the wallet's form, whose button does it.)
-        const waitingRow = page.locator('main [data-testid="group"][data-group="held-for-you"] [data-testid="address-row"][data-what="waiting"]').first();
-        await waitingRow.getByRole("button", { name: /^(Claim|Accept .+'s terms to claim)$/ }).click();
-        const claim = page.getByRole("dialog").locator('[data-testid="form-submit"]');
-        await claim.waitFor({ timeout: 30000 });
-        await claim.click();
-        await page.locator("[data-sonner-toast]").filter({ hasText: "It is in your balance" }).first().waitFor({ timeout: 60000 });
-        await page.goBack();
-        await waits.waitFor({ state: "detached", timeout: 30000 });
-        accepted = `the wallet said "${said.slice(0, 90)}…", accepted on the token's screen; `;
-    }
-    const field = page.locator("#custody-amount");
-    await field.waitFor({ timeout: 30000 });
-    expect((await field.inputValue()) === amount, `the wallet's amount field holds "${await field.inputValue()}", the link said ${amount}`);
-    const button = page.locator('button[type="submit"]:not([disabled])').filter({ hasText: way === "deposit" ? /^Deposit .* with exchange$/ : /^Withdraw .* from exchange$/ });
-    await button.waitFor({ timeout: 30000 });
-    const label = (await button.innerText()).replace(/\s+/g, " ").trim();
-    await button.click();
-    await wallet("done").waitFor({ timeout: 60000 });
-    const done = (await wallet("done").locator("p").first().innerText()).replace(/\s+/g, " ").trim();
-    const href = await wallet("back").getAttribute("href");
-    expect(href === `${back}&status=${way === "deposit" ? "deposited" : "withdrawn"}`, `the wallet's way back is ${href}`);
-    await wallet("back").click();
-    await page.waitForFunction((h) => location.host === h, `exchange.${root}`, { timeout: 30000 });
+    await estimateHas("#funds-form", "Approved in");
+    // Nothing on the page is an address of the wallet's that carries an amount, and nothing goes to /deposit, /withdraw or /send.
+    const links = await page.evaluate(() => [...document.querySelectorAll("a[href]")].map((a) => a.href).filter((h) => /\/(deposit|withdraw|send)(\?|$)|[?&]amount=/.test(h)));
+    expect(links.length === 0, `the page links to ${links.join(", ")}`);
+    await page.waitForFunction(() => { const b = document.querySelector('#funds-form button[type="submit"]'); return b && !b.disabled; }, null, { timeout: 20000 });
+    const label = (await text('#funds-form button[type="submit"]')).trim();
+    await page.click('#funds-form button[type="submit"]');
+    await page.waitForSelector("#funds-need .need-user [data-proceed]", { timeout: 60000 });
+    const need = await page.evaluate(() => ({ sentence: document.querySelector("#funds-need .need-user p").textContent.trim(), buttons: [...document.querySelectorAll("#funds-need button")].map((b) => b.textContent.trim()), all: document.querySelector("#funds-need").textContent }));
+    expect(need.sentence.length > 10 && need.buttons.length === 1 && need.buttons[0] === "Continue in your wallet", `the page shows "${need.sentence}" and the buttons ${JSON.stringify(need.buttons)}`);
+    // The request's id is the wallet's business: the person is not shown it.
+    expect(!/[0-9a-f]{32}/.test(need.all) && !need.all.includes("needs-user"), `the page shows the request's id or the failure's kind: ${need.all}`);
+    await page.click("#funds-need [data-proceed]");
+    const asks = await decideInWallet(true);
+    // Back: the address named nothing but that the person is back; it is taken out, and the same ticket is sent again with no press.
+    const said = await applied(way === "deposit" ? "Deposit" : "Withdraw");
     await ready();
-    // The status in the address proves nothing: the page takes it out of the address and reads the trading balance again.
-    await until("#toast", "Back from your wallet");
-    expect(!new URL(page.url()).searchParams.has("status"), `the address still says ${page.url()}`);
-    return `${accepted}"${label}" -> "${done}"`;
+    expect(!new URL(page.url()).searchParams.has("funds") && !new URL(page.url()).searchParams.has("status"), `the address still says ${page.url()}`);
+    return `"${label}" -> the page: "${need.sentence}" [${need.buttons[0]}] -> the wallet: "${asks}" -> back, by itself: "${said}"`;
 };
 /** A token's trading balance, as the account dialog of the exchange's page shows it (digits only). */
 const tradingBalance = async (symbol, changedFrom) => {
@@ -343,10 +337,10 @@ const tradingBalance = async (symbol, changedFrom) => {
     return shown;
 };
 
-await step("FUNDING, as a user does it: paid by another account, which WAITS in the wallet until accepted; then the Deposit ticket's link to the wallet's own /deposit page, where the wallet says what waits and where to accept it, the user accepts, comes back, deposits with the wallet's button and returns by the wallet's link; the trading balance is then read again, for both tokens", async () => {
+await step("FUNDING, as a user does it: paid by another account, which WAITS in the wallet until the person accepts the token there; then the Deposit ticket is SENT from the exchange's page, the page shows the wallet's sentence and one button, the person approves on the wallet's approval page, and back on the exchange the same deposit goes through by itself as ONE transaction; for both tokens", async () => {
     await page.click("#account-button");
     await until("#balances", details.quote.symbol);
-    // (A balance of nothing is said, "0 #3": the figure is what stands before the token.)
+    // (A balance of nothing is said, "0 <token>": the figure is what stands before the token.)
     const before = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => r.children[2].textContent.trim().split(" ")[0]).join(" "));
     expect(!/[1-9]/.test(before), `a new account already has a trading balance: ${before}`);
     const link = await page.evaluate(() => document.querySelector("#balances a")?.href ?? "");
@@ -355,8 +349,10 @@ await step("FUNDING, as a user does it: paid by another account, which WAITS in 
     expect((await plugin("offered", { token: base() })) === true && (await plugin("offered", { token: quote() })) === true, "the exchange has not offered the market's tokens");
     // Paid by another account, outside the browser. A new account lets what it is sent wait.
     push([transfer("maker", base(), own("maker"), own(A), 2 * 10 ** 8), transfer("maker", quote(), own("maker"), own(A), 3 * 10 ** 9)]);
-    const first = await throughWallet("deposit", base(), amountText(2 * 10 ** 8, details.base.precision), { accept: true });
-    const second = await throughWallet("deposit", quote(), amountText(3 * 10 ** 9, details.quote.precision), { accept: true });
+    await acceptInWallet(base());
+    await acceptInWallet(quote());
+    const first = await throughWallet("deposit", base(), amountText(2 * 10 ** 8, details.base.precision));
+    const second = await throughWallet("deposit", quote(), amountText(3 * 10 ** 9, details.quote.precision));
     await page.click("#account-button");
     await page.waitForFunction((s) => [...document.querySelectorAll("#balances tr")].some((r) => r.children[0].textContent.includes(s) && /[1-9]/.test(r.children[2].textContent)), details.quote.symbol, { timeout: 30000 });
     const rows = await page.evaluate(() => [...document.querySelectorAll("#balances tr")].map((r) => [...r.children].slice(0, 4).map((c) => c.textContent.trim()).join(" | ")));
@@ -600,25 +596,39 @@ await step("THE CHART: price candles drawn from the plugin's bars (and again at 
     return `${candles} candles at 5 s; depth drawn with ${paths} paths`;
 });
 
-await step("WITHDRAW through the wallet's own /withdraw page: the ticket's percent button is the plugin's (of the trading balance) and its link has the wallet's shape; then 12.5 is taken back with the wallet's button, the wallet leads back, and the trading balance is lower by what the chain says", async () => {
+await step("WITHDRAW from the exchange's own ticket: the percent button is the plugin's (of the trading balance); DECLINED on the wallet's page, the exchange says so and nothing moves; then 12.5 is taken back with the wallet's approval, the same way as a deposit, and the trading balance is lower by what the chain says", async () => {
     await page.click('[data-ticket="withdraw"]');
     await page.selectOption("#funds-form-token", String(quote()));
     await page.click('#funds-form [data-percent="50"]');
     await page.waitForFunction(() => /\d/.test(document.querySelector('#funds-form [name="amount"]')?.value ?? ""), null, { timeout: 20000 });
     const half = await page.inputValue('#funds-form [name="amount"]');
-    const wantOut = `https://tokens.${root}/withdraw?custodian=exchange&kind=16&token=${quote()}&amount=${half}&return=${encodeURIComponent(`${home}?market=${market}`)}`;
-    await page.waitForFunction((w) => document.querySelector("#funds-link")?.href === w, wantOut, { timeout: 20000 }).catch(() => {});
-    const withdraw = await page.evaluate(() => document.querySelector("#funds-link").href);
-    expect(withdraw === wantOut, `the withdraw link is ${withdraw}, wanted ${wantOut}`);
     const of = await text("#funds-available");
     const said = await text("#funds-how");
-    expect(said.includes("made in your wallet") && said.includes("your wallet’s withdraw page") && !said.includes("does not have that page"), `the page says: ${said}`);
+    expect(said.includes("Your wallet asks you to approve it") && !/transaction|plugin|browser/i.test(said), `the page says: ${said}`);
+    // Declined: the wallet leads back, the page asks again by itself and is told no; nothing moved, and it does not ask in a loop.
+    const untouched = await tradingBalance(details.quote.symbol);
+    await page.click('[data-ticket="withdraw"]');
+    await page.selectOption("#funds-form-token", String(quote()));
+    await page.fill('#funds-form [name="amount"]', "1");
+    await page.waitForFunction(() => { const b = document.querySelector('#funds-form button[type="submit"]'); return b && !b.disabled; }, null, { timeout: 20000 });
+    await page.click('#funds-form button[type="submit"]');
+    await page.waitForSelector("#funds-need .need-user [data-proceed]", { timeout: 60000 });
+    await page.click("#funds-need [data-proceed]");
+    await decideInWallet(false);
+    await page.waitForFunction(() => { const t = document.querySelector("#toast"); return t && !t.hidden && t.className === "error"; }, null, { timeout: 60000 });
+    const no = await text("#toast");
+    expect(no === "You declined it in your wallet. Nothing was moved.", `after a decline the page says "${no}"`);
+    await ready();
+    expect(!(await page.locator("#funds-need .need-user").isVisible().catch(() => false)), "after a decline the page asks again");
+    const still = await tradingBalance(details.quote.symbol);
+    expect(still === untouched, `a declined withdrawal moved the trading balance from ${untouched} to ${still}`);
     const was = await tradingBalance(details.quote.symbol);
     const visit = await throughWallet("withdraw", quote(), "12.5");
     const now = await tradingBalance(details.quote.symbol, was);
-    const number = (shown) => Number(shown.replace(/[^\d.]/g, ""));
+    // (The figure is what stands before the token; a token's name may itself hold digits and points: "maker.#3".)
+    const number = (shown) => Number(shown.trim().split(" ")[0].replace(/,/g, ""));
     expect(Math.abs(number(was) - number(now) - 12.5) < 1e-9, `the trading balance went from ${was} to ${now}`);
-    return `50% of ${of} = ${half} in the link; ${visit}; trading balance ${was} -> ${now}`;
+    return `50% of ${of} = ${half}; declined: "${no}", balance unchanged; ${visit}; trading balance ${was} -> ${now}`;
 });
 
 await step("MARKETS: the list is the plugin's connection; a new market is made from its ticket and opened; a deep link opens a market by its number", async () => {
@@ -776,7 +786,8 @@ await step("STALLED: with the test chain's node paused the line says so within s
 // The node's identity gate, off and back to what it was: the test chain's own setting (on since the chain's boot: tools/page-load/boot-chain.sh).
 const gate = (required) => curl("-X", "PUT", `https://x-http.${root}/identity_gate`, "-H", "Content-Type: application/json", "-d", JSON.stringify({ required }), "-o", "/dev/null");
 
-await step("WITHOUT the node's gate, a signed-out visitor on a new device: the page loads, says Sign in (top bar and ticket), shows no account's data, and one click goes to the sign-in page", async () => {
+if (!gateIsOurs) console.log("NOTE the step WITHOUT the node's gate was not run: this node does not let the script set its identity gate");
+else await step("WITHOUT the node's gate, a signed-out visitor on a new device: the page loads, says Sign in (top bar and ticket), shows no account's data, and one click goes to the sign-in page", async () => {
     gate(false);
     const fresh = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     try {

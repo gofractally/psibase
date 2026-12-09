@@ -9,12 +9,26 @@
 // without asking; device.ts ENTERED_AS_CURRENT_USER), so no other app can
 // learn even that. On a yes the front page sends the browser through the
 // sign-in page, which enters it with no prompt.
+//
+// THE DOCK (`home`, gofractally/psibase#2444, an experiment) is answered
+// too, and for the same reason the front page is: it is the network's own
+// page, public, and entered as whoever is signed in without asking
+// (device.ts ENTERED_AS_CURRENT_USER, which says why that is safe). Why the
+// answer goes to named origins only: "this browser is signed in to the
+// network" is something an app must not learn of a visitor who has not
+// chosen an account for it. That still holds: the answer is posted twice,
+// each time to ONE exact origin, and the browser hands a message to a
+// window only if its origin is the one named.
 import { loadGuestSession, rootHost } from "../guest-session";
+import { DOCK_APP } from "../host/origin";
 import { signedButApart } from "../signed-mark";
 
 const FRONT_PAGE = "www"; // live/home-page.ts HOME_PAGE_APP
 
-const signedIn = (): boolean => {
+/** The pages that are answered: the front page and the dock. */
+const ASKERS = [FRONT_PAGE, DOCK_APP];
+
+const signedIn = (asker: string): boolean => {
     // Framed here in a browser that keeps this page's storage apart under the
     // front page (Safari, gofractally/psibase#2376), none of what is read
     // below can be seen. The sign-in pages' mark can (signed-mark.ts): it
@@ -31,8 +45,8 @@ const signedIn = (): boolean => {
             accounts?: { name?: string; held?: boolean }[];
             apps?: Record<string, string>;
         };
-        // Someone who logged out of the front page is not brought back in.
-        if (device.apps?.[FRONT_PAGE] === "") return false;
+        // Someone who logged out of the front page (or the dock) is not brought back in to it.
+        if (device.apps?.[asker] === "") return false;
         return (
             typeof device.current === "string" &&
             !!device.accounts?.some((a) => a.name === device.current && a.held !== false)
@@ -43,8 +57,9 @@ const signedIn = (): boolean => {
 };
 
 if (window.parent !== window) {
-    window.parent.postMessage(
-        { type: "PSIBASE_SIGNED_IN", signedIn: signedIn() },
-        `${window.location.protocol}//${FRONT_PAGE}.${rootHost()}`,
-    );
+    for (const asker of ASKERS)
+        window.parent.postMessage(
+            { type: "PSIBASE_SIGNED_IN", signedIn: signedIn(asker) },
+            `${window.location.protocol}//${asker}.${rootHost()}`,
+        );
 }

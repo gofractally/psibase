@@ -14,6 +14,7 @@
 
 use crate::actions::{self, Action, SweepItem};
 use crate::events::{Audience, Event};
+use crate::name::TokenName;
 use crate::ledger::{Addr, Ask, Config, IconType, Ledger, Reply, Row, Token, Totals};
 use crate::model::fuzz::{handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS, TRADING};
 use crate::model::{Handler, MemLedger, SERVICE, SYMBOLS};
@@ -1615,6 +1616,8 @@ enum Key {
     Token(Tid),
     Totals(Tid),
     Icon(Tid),
+    Name(Tid),
+    Named(Account, TokenName),
     Row(Tid, Addr),
     Offer(Account, Tid, u8),
     Holder(Tid, Account),
@@ -1690,6 +1693,18 @@ impl Ledger for Counting<'_> {
     fn set_icon(&mut self, token: Tid, hash: Option<Hash>) {
         self.writes.push(Key::Icon(token));
         self.l.set_icon(token, hash)
+    }
+    fn name(&self, token: Tid) -> Option<TokenName> {
+        self.read(Key::Name(token));
+        self.l.name(token)
+    }
+    fn named(&self, issuer: Account, name: &TokenName) -> Option<Tid> {
+        self.read(Key::Named(issuer, *name));
+        self.l.named(issuer, name)
+    }
+    fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>) {
+        self.writes.push(Key::Name(token));
+        self.l.set_name(token, issuer, name)
     }
     fn row(&self, token: Tid, addr: &Addr) -> Option<Row> {
         self.read(Key::Row(token, *addr));
@@ -1933,7 +1948,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
         assert_eq!(counts(&mut l, one), (3, 2, 0), "sweep: one row with funds");
         let rest: Vec<SweepItem> = rows[1..].iter().map(|addr| SweepItem::Row(*addr)).chain([SweepItem::Record]).collect();
         let n = rows.len() - 1;
-        assert_eq!(counts(&mut l, Action::Sweep { token: p, items: rest }), (2 + n + 1, n + 2, 0), "sweep: the rest and the record");
+        assert_eq!(counts(&mut l, Action::Sweep { token: p, items: rest }), (2 + n + 2, n + 2, 0), "sweep: the rest and the record (its icon and its name are looked for)");
     }
     // The issuer records something for an account: the token row, the
     // record; the account must exist.

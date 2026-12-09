@@ -24,9 +24,10 @@ trades, a stop), and checks, through `clpsi call` and the headless terminal:
       (spot, limit/cancel/settle, stops, margin, lending, liquidity,
       liquidate/process/renew, create_market, settle_all) one that succeeds
       and one the service refuses in its own words
-  X7  funds: a deposit and a withdrawal, each ONE transaction made of the
-      wallet's plugin's transfer (deposit_into / withdraw_from) and shown to
-      the user because it crosses apps; the trading balance before and
+  X7  funds: a deposit and a withdrawal, each ASKED of the wallet's plugin
+      (request_payment): refused `needs-user` with the wallet's request
+      until the user approved it in the wallet, then ONE transaction of the
+      wallet's transfer; a decline sends nothing; the trading balance before and
       after; the user's wallet balance asked of the wallet's plugin, which
       the user allows for one account and refuses for another
 
@@ -111,6 +112,21 @@ class Trader(wt.User):
         return super().headless(keys, size=size, app='exchange', **kw)
 
 
+_NAMES = {}
+
+
+def tn(token):
+    """HOW A TOKEN IS CALLED: the wallet's plugin's own label of it, asked of
+    the wallet (never a name written in this test), so that what the
+    exchange shows is held to whatever the wallet's rule is on this chain.
+    A wallet whose record has no issuer's name yet says `#<number>`."""
+    if token not in _NAMES:
+        info = wt.USERS[0].call('tokens', 'token', {'id': token})
+        # (The wallet's `TokenInfo::label`: the registered symbol, else the issuer's name of the token.)
+        _NAMES[token] = info['symbol'].upper() if info['symbol'] else (info.get('issuer_name') or '#%d' % token)
+    return _NAMES[token]
+
+
 def package_source():
     """A package repository of one: the Exchange package and its index."""
     if os.path.exists(SOURCE):
@@ -188,7 +204,7 @@ def seed():
     push([tokens('maker', 'mint', {'token_id': base, 'amount': q(10 ** 12), 'memo': 'test'}),
           tokens('maker', 'mint', {'token_id': quote, 'amount': q(10 ** 13), 'memo': 'test'})])
     read = alice.call('exchange', 'token', {'id': base})
-    check((read['id'], read['symbol'], read['precision'], read['issuer'], read['firm'], read['refused']) == (base, '#%d' % base, 8, 'maker', False, ''),
+    check((read['id'], read['symbol'], read['precision'], read['issuer'], read['firm'], read['refused']) == (base, '%s' % tn(base), 8, 'maker', False, ''),
           'a token is read by its number: its precision, its number where it has no symbol, its issuer, and that it is not firm yet')
     # FIRM tokens (so that the market takes margin): the issuer gives up
     # taking from any address (0), freezing (1) and cancelling (2), each for
@@ -236,7 +252,7 @@ def x1_reads(alice, base, quote):
     push([exchange('maker', 'limit', {'market': market, 'bid': True, 'price': p, 'amount': p * TICK * 20}) for p in bids])
     push([exchange('maker', 'limit', {'market': market, 'bid': False, 'price': p, 'amount': LOT * 30}) for p in asks])
     opened = alice.call('exchange', 'open', {'market': market})
-    check(opened['pair'] == '#%d/#%d' % (base, quote) and opened['price'] == '65,000' and opened['min_size'] == '0.0001'
+    check(opened['pair'] == '%s/%s' % (tn(base), tn(quote)) and opened['price'] == '65,000' and opened['min_size'] == '0.0001'
           and opened['price_step'] == '1' and opened['mode'] == 'Margin enabled' and not opened['funding_paused'],
           'a market opened: its pair, the relay\'s price 65,000, its lot and step, margin enabled (%s)' % opened['pair'])
     check(opened['spread'] == '200' and opened['spread_percent'] == '0.3076%',
@@ -371,7 +387,7 @@ def x3_own(alice, bob, market, base, quote):
     try:
         orders = session.call('orders', {'market': 0, 'page': {'first': 10}})
         rows = [(e['node']['bid'], e['node']['price'], e['node']['remaining'], e['node']['status']) for e in orders['edges']]
-        check(rows == [(False, '66,000', '0.0007 #%d' % base, 'open'), (True, '64,000', '0.0005 #%d' % base, 'open')] and orders['block'] > 0,
+        check(rows == [(False, '66,000', '0.0007 %s' % tn(base), 'open'), (True, '64,000', '0.0005 %s' % tn(base), 'open')] and orders['block'] > 0,
               'alice\'s two orders, each with what is still offered: %s' % rows)
         one = session.call('orders', {'market': market, 'page': {'first': 1}})
         check(len(one['edges']) == 1 and one['pageInfo']['hasNextPage'], 'a page of one, with more')
@@ -379,7 +395,7 @@ def x3_own(alice, bob, market, base, quote):
         check(len(rest['edges']) == 1 and not rest['pageInfo']['hasNextPage'] and rest['edges'][0]['node']['bid'] is True, 'the page after its cursor')
         stops = session.call('stops', {'page': {'first': 10}})
         check(len(stops['edges']) == 1 and stops['edges'][0]['node']['status'] == 'armed' and stops['edges'][0]['node']['trigger'] == '60,000'
-              and stops['edges'][0]['node']['remaining'] == '0.0003 #%d' % base and stops['edges'][0]['node']['sell'] is True,
+              and stops['edges'][0]['node']['remaining'] == '0.0003 %s' % tn(base) and stops['edges'][0]['node']['sell'] is True,
               'her stop: armed at 60,000 with what is set aside')
         shares = session.call('liquidity', {'market': market, 'page': {'first': 10}})
         check(len(shares['edges']) == 1 and int(shares['edges'][0]['node']['shares']) == 1000 and ' + ' in shares['edges'][0]['node']['worth'],
@@ -466,7 +482,7 @@ def x5_no_session(market):
 
 def x4_view(alice, market, base, quote):
     print('X4  the terminal view')
-    pair = '#%d/#%d' % (base, quote)
+    pair = '%s/%s' % (tn(base), tn(quote))
     screen = alice.headless('until:%s wait:300 dump' % pair)
     show('the markets', screen)
     check(' 1 Markets ' in screen and '▸ %d' % market in screen and pair in screen and 'Margin enabled' in screen,
@@ -482,7 +498,7 @@ def x4_view(alice, market, base, quote):
     screen = alice.headless('until:%s clickon:%s until:spread clickon:3_Chart until:bars wait:800 dump' % (pair, pair))
     show('the chart', screen)
     check('█' in screen or '▒' in screen, 'bars as characters: bodies')
-    check(' 1m ' in screen and '60 bars' in screen and 'vol #%d' % base in screen and 'close 6' in screen,
+    check(' 1m ' in screen and '60 bars' in screen and 'vol %s' % tn(base) in screen and 'close 6' in screen,
           'the chart\'s controls, its volume row and the last bar\'s figures')
     screen = alice.headless('until:%s Enter until:spread 3 until:bars clickon:5s wait:800 until:trades dump' % pair)
     check(screen.count('█') + screen.count('▒') >= 2 and 'this bar is still open' not in screen.split('trades')[0][-1:],
@@ -491,8 +507,46 @@ def x4_view(alice, market, base, quote):
     show('what is alice\'s', screen)
     frames = screen.split('----')
     check('64,000' in frames[0] and '66,000' in frames[0] and 'Open' in frames[0], 'what is alice\'s: her orders')
-    check('Sell #%d' % base in frames[1] and '60,000' in frames[1] and '· Armed' in frames[1], 'her stop, by pointing at the kind')
+    check('Sell %s' % tn(base) in frames[1] and '60,000' in frames[1] and '· Armed' in frames[1], 'her stop, by pointing at the kind')
     check('▸ %d' % market in frames[2], 'Esc goes back to the markets')
+
+
+NEEDS_USER = re.compile(r'needs-user: tokens ([0-9a-f]{32}): ')
+
+
+def asked_of_the_wallet(user, method, args):
+    """A deposit or a withdrawal as `clpsi call` makes it, where the wallet
+    has to ask first: the call fails `needs-user` with the id of the
+    wallet's request, and nothing is sent. The id, and what was said."""
+    asked = user.clpsi('call', 'exchange', method, json.dumps(args), ok=False)
+    found = NEEDS_USER.search(asked.stderr)
+    return (found.group(1) if asked.returncode != 0 and found else None), asked.stderr.strip()
+
+
+def decide(user, request, allow):
+    """The user's decision, in the wallet (its own plugin, its own session)."""
+    wallet = user.session('tokens')
+    wallet.call('decide', {'id': request, 'allow': allow})
+    wallet.close()
+
+
+def moved(user, method, args):
+    """Asked, approved in the wallet, asked again the same: the result and
+    the block of the ONE transaction."""
+    request, said = asked_of_the_wallet(user, method, args)
+    if request is None:
+        raise AssertionError('exchange %s: the wallet was to ask first: %s' % (method, said))
+    decide(user, request, True)
+    return user.call_applied('exchange', method, args)
+
+
+def refused_after_approval(user, method, args, words, what):
+    """A movement the user approved and the chain then refuses, in its words."""
+    request, said = asked_of_the_wallet(user, method, args)
+    if request is not None:
+        decide(user, request, True)
+        said = user.clpsi('call', 'exchange', method, json.dumps(args), ok=False).stderr
+    check(words in said, '%s: refused in words ("%s")' % (what, words))
 
 
 def refused(user, method, args, words, what, yes=False):
@@ -605,7 +659,7 @@ def x6_figures(alice, market, base, quote):
     _, block = alice.call_applied('exchange', 'place', draft('limit', market=small, price='.5', amount='.001'))
     orders = alice.call('exchange', 'orders', {'market': small, 'page': {'first': 10}}, at_least=block)
     rows = [(e['node']['bid'], e['node']['price'], e['node']['remaining'], e['node']['status']) for e in orders['edges']]
-    check(block > 0 and rows == [(False, '0.5', '0.001 #%d' % base, 'open')], 'placed with those figures, applied in block %d: her order is %s' % (block, rows))
+    check(block > 0 and rows == [(False, '0.5', '0.001 %s' % tn(base), 'open')], 'placed with those figures, applied in block %d: her order is %s' % (block, rows))
     # A point last: 1. is 1 (a thousand lots would be more than she offers
     # here; the estimate alone is asked).
     whole = alice.call('exchange', 'estimate', draft('limit', market=small, price='1.', amount='.002'))
@@ -620,7 +674,7 @@ def x6_figures(alice, market, base, quote):
     result = alice.clpsi('call', 'exchange', 'place', json.dumps(draft('limit', market=small, price='.5', amount='.')), ok=False)
     check(result.returncode != 0 and 'Size must be a positive decimal number.' in result.stderr, 'and `place` with a size of "." sends nothing and says the same')
     said = alice.call('exchange', 'estimate', draft('limit', market=small, price='.55', amount='.001'))
-    check('price step (0.1 #%d)' % quote in said['problem'], 'a price of ".55" is read as 0.55 and refused for the step, not rounded: %s' % said['problem'])
+    check('price step (0.1 %s)' % tn(quote) in said['problem'], 'a price of ".55" is read as 0.55 and refused for the step, not rounded: %s' % said['problem'])
     # Cancelled, and read at that block: what the order held is back in her
     # trading balance before anything after this reads it.
     _, block = alice.call_applied('exchange', 'cancel', {'market': small, 'bid': False, 'price': 5})
@@ -632,17 +686,26 @@ def x7_funds(alice, bob, base, quote):
     print('X7  deposit, withdraw, and the wallet\'s balance')
     held = lambda at=0: alice.call('exchange', 'funds', {'tokens': [base]}, at_least=at)[0]['held']  # noqa: E731
     before = held()
-    # A deposit crosses apps (the wallet's plugin adds the transfer): the
-    # user is shown the transaction. Without their yes it is not sent.
-    asked = alice.clpsi('call', 'exchange', 'deposit', json.dumps({'token': base, 'amount': 12_345, 'memo': 'to trade'}), ok=False)
-    check(asked.returncode != 0 and held() == before, 'a deposit is not sent without the user\'s approval: %s' % asked.stderr.strip()[-70:])
-    receipt, block = alice.call_applied('exchange', 'deposit', {'token': base, 'amount': 12_345, 'memo': 'to trade'}, yes=True)
-    check(held(block) == before + 12_345 and receipt['block'] == block,
-          'deposit: ONE transaction (the wallet\'s deposit_into), applied in block %d; her trading balance is 12,345 units more' % block)
-    receipt, block = alice.call_applied('exchange', 'withdraw', {'token': base, 'amount': 2_345, 'memo': 'back'}, yes=True)
-    check(held(block) == before + 10_000, 'withdraw: ONE transaction (the wallet\'s withdraw_from); her trading balance is 2,345 units less')
-    refused(alice, 'withdraw', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a withdrawal of more than is held (the token service\'s words)', yes=True)
-    refused(alice, 'deposit', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a deposit of more than her wallet has', yes=True)
+    # A deposit is the wallet's transfer, and the wallet decides: asked
+    # with nothing approved, the call fails needs-user with the wallet's
+    # request and nothing is sent; `--yes` to the client changes nothing
+    # (the client is not who is asked).
+    deposit = {'token': base, 'amount': 12_345, 'memo': 'to trade'}
+    request, said = asked_of_the_wallet(alice, 'deposit', deposit)
+    check(request is not None and held() == before, 'a deposit is not sent before the user approved it in the wallet: %s' % said[-70:])
+    yes = alice.clpsi('call', 'exchange', 'deposit', json.dumps(deposit), '--yes', ok=False)
+    check(yes.returncode != 0 and request in yes.stderr and held() == before, 'saying yes to the client approves nothing: the same request waits')
+    decide(alice, request, False)
+    declined = alice.clpsi('call', 'exchange', 'deposit', json.dumps(deposit), ok=False)
+    check(declined.returncode != 0 and 'You declined it in your wallet. Nothing was moved.' in declined.stderr and held() == before,
+          'declined in the wallet: the exchange says so and sends nothing')
+    receipt, block = moved(alice, 'deposit', deposit)
+    check(held(block) == before + 12_345,
+          'deposit: approved in the wallet, then ONE transaction (the wallet\'s transfer, added by the wallet), applied in block %d; her trading balance is 12,345 units more' % block)
+    receipt, block = moved(alice, 'withdraw', {'token': base, 'amount': 2_345, 'memo': 'back'})
+    check(held(block) == before + 10_000, 'withdraw: asked of the wallet the same way (out of what the exchange holds for her, into her balance); her trading balance is 2,345 units less')
+    refused_after_approval(alice, 'withdraw', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a withdrawal of more than is held')
+    refused_after_approval(alice, 'deposit', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a deposit of more than her wallet has')
     refused(alice, 'deposit', {'token': 9999, 'amount': 5, 'memo': ''}, 'there is no token 9999', 'a deposit of a token that does not exist', yes=True)
     # The wallet balance is the wallet's to tell, under the read grant the
     # user gives the exchange in the wallet (Tokens/APP-READ-GRANT.md). A
@@ -691,7 +754,7 @@ def under(keys):
 def x8_tickets(alice, market, base, quote):
     """Every family of command from the HEADLESS VIEW: keys and clicks."""
     print('X8  the terminal view\'s tickets: keys and clicks')
-    pair = '#%d/#%d' % (base, quote)
+    pair = '%s/%s' % (tn(base), tn(quote))
     book = 'until:%s Enter until:spread ' % pair
     held = lambda at=0: {f['token']['id']: f['held'] for f in alice.call('exchange', 'funds', {'tokens': [base, quote]}, at_least=at)}  # noqa: E731
     relay = int(alice.call('exchange', 'open', {'market': market})['price_ticks'])
@@ -704,7 +767,7 @@ def x8_tickets(alice, market, base, quote):
     check('Estimated receive' in frames[0] and 'Minimum receive' in frames[0] and 'Slippage limit' in frames[0] and '[ 1.00' in frames[0]
           and 'Available in your trading balance' in frames[0] and 'nothing is done until the chain applies it' in frames[0],
           'spot ticket (key s): the estimate, the minimum received at 1% slippage and what is available, before anything is sent')
-    block = applied_block(frames[1], 'Sell #%d' % base)
+    block = applied_block(frames[1], 'Sell %s' % tn(base))
     check(block > 0 and 'Amount to sell' not in frames[1] and 'spread' in frames[1], 'sent with Enter: the receipt says "applied in block %d" and the ticket closed on the book' % block)
     after = held(block)
     check(after[base] == before[base] - 50_000 and after[quote] > before[quote], 'the sale left her trading balance and its proceeds are in it (read at that block)')
@@ -719,7 +782,7 @@ def x8_tickets(alice, market, base, quote):
     far = relay + 4000
     screen = alice.headless(book + 's until:Amount_to_sell t until:Limit_price text:%d Tab text:0.0004 until:Order_value dump Enter until:applied_in_block wait:500 dump' % far)
     frames = screen.split('----')
-    block = applied_block(frames[1], 'Sell #%d' % base)
+    block = applied_block(frames[1], 'Sell %s' % tn(base))
     check('Order value' in frames[0] and block > 0, 'limit ticket (s, then t for the kind): its order value shown, then applied in block %d' % block)
     check(comma(far) in frames[1], 'her offer at %s is in the book on the screen, put there by the event (nothing was read again)' % comma(far))
     screen = alice.headless(book + 'clickon:%s until:Limit_price wait:500 dump Esc' % comma(far))
@@ -758,7 +821,7 @@ def x8_tickets(alice, market, base, quote):
     screen = alice.headless(book + '5 until:trading_balances wait:500 dump l until:Amount_to_lend text:1000 until:You_lend Enter until:Supply_to_lending_vault:_applied dump')
     frames = screen.split('----')
     show('her funds', frames[0])
-    check('what @exchange holds for @alice' in frames[0] and '#%d' % base in frames[0] and 'not in your wallet' in frames[0] and 'Lending vaults' in frames[0],
+    check('what @exchange holds for @alice' in frames[0] and '%s' % tn(base) in frames[0] and 'not in your wallet' in frames[0] and 'Lending vaults' in frames[0],
           'Funds: her two trading balances, said to be what the exchange holds (not her wallet), and the market\'s vaults')
     check(applied_block(frames[1], 'Supply to lending vault') > 0, 'lend ticket (l): 1,000 of the quote token to its vault, applied in block %d' % applied_block(frames[1], 'Supply to lending vault'))
     loan_at = relay - 3000
@@ -769,8 +832,8 @@ def x8_tickets(alice, market, base, quote):
     show('a margin ticket the service refused', frames[0])
     check('loan trigger must be beyond current price' in frames[0] and 'Liquidation price' in frames[0],
           'margin ticket (x): what the SERVICE refuses is said in its own words, and the ticket stays open')
-    check('Collateral locked' in frames[1] and 'You receive' in frames[1] and 'Amount owed' in frames[1] and applied_block(frames[2], 'Borrow #%d' % quote) > 0,
-          'a loan liquidated at %s: collateral, advance and debt shown first, then applied in block %d' % (comma(loan_at), applied_block(frames[2], 'Borrow #%d' % quote)))
+    check('Collateral locked' in frames[1] and 'You receive' in frames[1] and 'Amount owed' in frames[1] and applied_block(frames[2], 'Borrow %s' % tn(quote)) > 0,
+          'a loan liquidated at %s: collateral, advance and debt shown first, then applied in block %d' % (comma(loan_at), applied_block(frames[2], 'Borrow %s' % tn(quote))))
     # A second loan to repay from its row (the first is kept for the cascade).
     repaid = relay - 9000
     alice.headless(book + 'x until:Liquidation_price text:%d Tab text:0.0002 until:Amount_owed Enter until:applied_in_block' % repaid)
@@ -802,19 +865,19 @@ def x8_tickets(alice, market, base, quote):
     check('Opening price' in frames[0] and '65,000' in frames[0] and block > 0, 'create-market ticket (n): the opening price of its reserves shown, then applied in block %d' % block)
     check(len(alice.call('exchange', 'markets', {'page': {'first': 20}}, at_least=block)['edges']) == listed + 1, 'and there is one market more')
 
-    # ---- deposit and withdraw: through the wallet's plugin; the client asks ----
+    # ---- deposit and withdraw: asked of the wallet, which asks the user in ITS view ----
     before = held()
-    screen = alice.headless(book + '5 until:trading_balances d until:Token_number text:1.5 until:You_deposit dump Enter wait:4000 dump')
+    screen = alice.headless(book + '5 until:trading_balances d until:Token_number text:1.5 until:You_deposit dump Enter until:asks_the_wallet_to_move_your_tokens dump')
     frames = screen.split('----')
-    show('a deposit nobody approved', frames[1])
-    check('the transfer is the wallet\'s' in frames[0] and 'applied' not in frames[1] and 'Token number' in frames[1] and held() == before,
-          'deposit ticket (d): it says the transfer is the wallet\'s; without the user\'s yes to the client nothing is sent and the ticket stays')
-    screen = alice.headless(book + '5 until:trading_balances d until:Token_number text:1.5 until:You_deposit Enter until:Deposit:_applied wait:1500 dump', yes=True)
+    show('a deposit: the wallet\'s approval screen has come to the front', frames[1])
+    check('Approved in' in frames[0] and 'your wallet' in frames[0] and 'asks the wallet to move your tokens' in frames[1] and '@exchange' in frames[1] and held() == before,
+          'deposit ticket (d): it says the wallet approves it; sent, the WALLET\'s screen asks (naming @exchange) and nothing has moved')
+    screen = alice.headless(book + '5 until:trading_balances d until:Token_number text:1.5 until:You_deposit Enter until:asks_the_wallet_to_move_your_tokens a until:Deposit:_applied wait:1500 dump')
     block = applied_block(screen, 'Deposit')
     after = held(block)
-    check(block > 0 and after[quote] == before[quote] + 15_000, 'approved: ONE transaction, applied in block %d; her trading balance is 1.5 more' % block)
+    check(block > 0 and after[quote] == before[quote] + 15_000, 'approved with one key in the wallet\'s screen: back in the exchange, ONE transaction, applied in block %d; her trading balance is 1.5 more' % block)
     check('{:,}'.format(after[quote] // 10_000) in screen.split('----')[0], 'and the Funds screen shows the new balance with no key pressed (read at that block by the plugin)')
-    screen = alice.headless(book + '5 until:trading_balances w until:Token_number text:0.5 until:You_withdraw Enter until:Withdraw:_applied', yes=True)
+    screen = alice.headless(book + '5 until:trading_balances w until:Token_number text:0.5 until:You_withdraw Enter until:asks_the_wallet_to_move_your_tokens a until:Withdraw:_applied')
     block = applied_block(screen, 'Withdraw')
     check(block > 0 and held(block)[quote] == after[quote] - 5_000, 'withdraw ticket (w): applied in block %d; her trading balance is 0.5 less' % block)
 
@@ -823,7 +886,7 @@ def x8_tickets(alice, market, base, quote):
 def x8_live(alice, market, base, quote):
     """Another account trades while she only looks: nothing is pressed."""
     print('X8  live: the screen moves while another account trades')
-    pair = '#%d/#%d' % (base, quote)
+    pair = '%s/%s' % (tn(base), tn(quote))
     book = 'until:%s Enter until:spread ' % pair
     relay = int(alice.call('exchange', 'open', {'market': market})['price_ticks'])
     bid = relay - 100
@@ -861,7 +924,7 @@ def x9_cascade(alice, market, base, quote):
     """A fall of the price that triggers her stop and liquidates her loan:
     process, claim and collect, from the view."""
     print('X9  a triggered stop, a liquidated loan, and collecting everything')
-    pair = '#%d/#%d' % (base, quote)
+    pair = '%s/%s' % (tn(base), tn(quote))
     book = 'until:%s Enter until:spread ' % pair
     opened = alice.call('exchange', 'open', {'market': market})
     loans = alice.session('exchange')
@@ -886,7 +949,7 @@ def x9_cascade(alice, market, base, quote):
     frames = screen.split('----')
     show('her stops after the fall', frames[0])
     # (A stop's row; the line under the list says the chosen one again, with its kind.)
-    rows = lambda frame: [line for line in frame.split('\n') if ('Sell #%d' % base in line or 'Buy #%d' % base in line) and 'Stop market' not in line]  # noqa: E731
+    rows = lambda frame: [line for line in frame.split('\n') if ('Sell %s' % tn(base) in line or 'Buy %s' % tn(base) in line) and 'Stop market' not in line]  # noqa: E731
     check('· Armed' not in frames[0] and ' s Return to balance' in frames[0] and len(rows(frames[0])) == len(stops), 'her stop(s) triggered: each row says what a claim pays')
     check(applied_block(frames[1], 'Return stop funds') > 0 and len(rows(frames[1])) == len(stops) - 1,
           's claims the chosen one (applied in block %d) and its row left by its event' % applied_block(frames[1], 'Return stop funds'))
@@ -923,8 +986,8 @@ def x10_history(alice, bob, market, base, quote):
     _, block = do('cancel', {'market': market, 'bid': False, 'price': 69_000})
     found = alice.call('exchange', 'history', {'market': 0, 'page': {'first': 3}}, at_least=block)
     got = rows(found)
-    check([r[0] for r in got] == ['Limit sell cancelled', 'Limit sell placed', 'Sold'] and got[2][1] == 'taker' and got[2][2] == '0.0002 #%d' % base
-          and got[2][3].endswith('#%d' % quote) and got[1][2] == '0.0003 #%d' % base and got[0][3] == '0.0003 #%d' % base,
+    check([r[0] for r in got] == ['Limit sell cancelled', 'Limit sell placed', 'Sold'] and got[2][1] == 'taker' and got[2][2] == '0.0002 %s' % tn(base)
+          and got[2][3].endswith('%s' % tn(quote)) and got[1][2] == '0.0003 %s' % tn(base) and got[0][3] == '0.0003 %s' % tn(base),
           'after a trade, a limit order and its cancel: the three on top, with what was paid and received: %s' % got)
     trade = found['edges'][2]['node']
     check(trade['trade'] is True and trade['price'] and trade['market'] == market and found['pageInfo']['hasNextPage'],
@@ -935,8 +998,8 @@ def x10_history(alice, bob, market, base, quote):
     # A deposit and a withdrawal are her own transfers in the token ledger:
     # the exchange is not told of them, and they are in the WALLET's history.
     top = page(alice, 1)['edges'][0]['cursor']
-    do('deposit', {'token': base, 'amount': 1_111, 'memo': 'history'}, yes=True)
-    _, block = do('withdraw', {'token': base, 'amount': 1_111, 'memo': 'history'}, yes=True)
+    moved(alice, 'deposit', {'token': base, 'amount': 1_111, 'memo': 'history'})
+    _, block = moved(alice, 'withdraw', {'token': base, 'amount': 1_111, 'memo': 'history'})
     check(alice.call('exchange', 'history', {'market': 0, 'page': {'first': 1}}, at_least=block)['edges'][0]['cursor'] == top,
           'a deposit and a withdrawal add no row here: they are the wallet\'s record (the exchange is not told of them)')
     wallet = alice.call('tokens', 'history', {'token': base, 'page': {'first': 4}}, at_least=block)
@@ -951,7 +1014,7 @@ def x10_history(alice, bob, market, base, quote):
     kinds = bob.call('exchange', 'account_kinds', {})
     check([(k['kind'], k['name'], k['users']) for k in kinds] == [(16, 'Trading balance', True), (17, "A book's funds", False)], 'the exchange names its two escrow types: %s' % [(k['kind'], k['name']) for k in kinds])
     # The terminal: Funds, h.
-    pair = '#%d/#%d' % (base, quote)
+    pair = '%s/%s' % (tn(base), tn(quote))
     screen = alice.headless('until:%s Enter until:spread 5 until:trading wait:300 h until:newest until:Head_block wait:300 dump' % pair)
     show('the history screen', screen)
     check('what @alice did at @exchange' in screen and 'Limit sell cancelled' in screen and 'Sold (taker)' in screen, 'the terminal\'s history screen (Funds, h): her rows, the names with their mark')

@@ -111,8 +111,8 @@ describe("one token's balances in three groups, as the plugin answers them", () 
         expect(text).toContain("vserver Fuel 122.4500 only @vserver moves it");
         expect(text).toContain("bob Payment · waiting 25.0000 Take back");
         // The headings of the columns are the plugin's.
-        expect(text).toContain("Trustee Name Amount");
-        expect(text).toContain("Beneficiary Name Amount");
+        expect(text).toContain("Kept by Name Amount");
+        expect(text).toContain("Belongs to Name Amount");
         // Every action of every row is a button that carries its draft's kind.
         const buttons = markup.split('data-testid="row-action"').length - 1;
         expect(buttons).toBe(rowsOf(groups).reduce((n, row) => n + row.actions.length, 0));

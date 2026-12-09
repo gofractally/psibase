@@ -94,13 +94,35 @@ fn formats_sums_and_recognises_zero() {
 }
 
 #[test]
-fn names_a_token_by_its_symbol_or_its_number_and_knows_what_may_be_typed_for_one() {
-    assert_eq!(show::token_name(1, "cfe"), "CFE");
-    assert_eq!(show::token_name(2, ""), "Token #2");
-    for ok in ["3", "#3", "cfe", "CFE", "abcdefg"] {
+fn names_a_token_by_its_symbol_or_its_issuers_name_and_knows_what_may_be_typed_for_one() {
+    // THE ONE RULE (`api::TokenInfo::label`): the symbol this chain
+    // registered for the token, or else its issuer's name of it; and
+    // beside a symbol, on request, the issuer's name.
+    let token = |symbol: &str, issuer_name: &str| api::TokenInfo {
+        id: 4,
+        symbol: symbol.into(),
+        issuer_name: issuer_name.into(),
+        ..Default::default()
+    };
+    let wrapped = token("", "bridge.open.PSI");
+    assert_eq!((show::name_of(&wrapped).as_str(), wrapped.label_note()), ("bridge.open.PSI", ""));
+    let registered = token("psi", "bridge.open.PSI");
+    assert_eq!((show::name_of(&registered).as_str(), registered.label_note()), ("PSI", "bridge.open.PSI"));
+    let unnamed = token("", "alice.#4");
+    assert_eq!(show::name_of(&unnamed), "alice.#4");
+    // A token nothing is known of: its number.
+    assert_eq!(show::name_of(&token("", "")), "Token #4");
+    assert_eq!(show::unknown_token(2), "Token #2");
+    // What an issuer may call its token: put in capitals.
+    assert_eq!(show::issuer_token_name(" gold "), Some("GOLD".to_string()));
+    assert_eq!(show::issuer_token_name("a1"), Some("A1".to_string()));
+    for bad in ["", "toolong", "1a", "a.b", "a b"] {
+        assert_eq!(show::issuer_token_name(bad), None, "{bad}");
+    }
+    for ok in ["3", "#3", "cfe", "CFE", "abcdefg", "alice.GOLD", "alice.gold", "bridge.open.PSI", "alice.#7"] {
         assert!(show::is_token_name(ok), "{ok}");
     }
-    for bad in ["", "0", "ab", "abcdefgh", "cf3", "#cfe", "3 "] {
+    for bad in ["", "0", "ab", "abcdefgh", "cf3", "#cfe", "3 ", "alice.", ".GOLD", "alice.TOOLONG", "alice.#0"] {
         assert!(!show::is_token_name(bad), "{bad}");
     }
     assert!(show::is_account("alice") && show::is_account("a-1") && !show::is_account("Alice") && !show::is_account("") && !show::is_account("-a"));
@@ -491,4 +513,14 @@ fn a_send_that_names_no_token_is_of_the_one_held_or_of_none() {
     for kind_ in ticket::KINDS.iter().filter(|k| **k != kind::SEND) {
         assert_eq!(ticket::token_chosen(&Draft::of(kind_), &one), "", "{kind_}");
     }
+}
+
+#[test]
+fn a_receiver_on_another_network_is_known_for_what_it_is() {
+    assert_eq!(show::elsewhere("bob@closed.localhost"), Some(("bob".to_string(), "closed.localhost".to_string())));
+    assert_eq!(show::elsewhere(" Bob@Closed.Localhost:8852 "), Some(("bob".to_string(), "closed.localhost:8852".to_string())));
+    for not in ["bob", "", "@closed", "bob@", "bob@@closed", "bob@closed/x", "bob@-x", "bob@a b", "bob@closed:", "bob@closed:port"] {
+        assert_eq!(show::elsewhere(not), None, "{not}");
+    }
+    assert_eq!(show::on_another_network("bob", "closed.localhost"), "bob is on another network, closed.localhost. Send it with the Bridge app (Enter opens it).");
 }

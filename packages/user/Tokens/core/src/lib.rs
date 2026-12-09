@@ -21,6 +21,7 @@ pub mod actions;
 pub mod decimal;
 pub mod events;
 pub mod ledger;
+pub mod name;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
 pub mod view;
@@ -323,6 +324,9 @@ pub enum Error {
     NoAckHere,
     BadSettings,
     BadState,
+    BadName,
+    NameTaken,
+    Named,
 }
 
 impl Error {
@@ -380,6 +384,9 @@ impl Error {
             Error::NoAckHere => "an escrow cannot acknowledge a transfer",
             Error::BadSettings => "no such escrow terms",
             Error::BadState => "no such state",
+            Error::BadName => "not a token name",
+            Error::NameTaken => "the issuer has a token of this name",
+            Error::Named => "the token is named already",
         }
     }
 }

@@ -68,6 +68,20 @@ pub struct TokenInfo {
     pub precision: u8,
     /// Its symbol, lower case; empty for none.
     pub symbol: String,
+    /// The name its issuer gave it ("PSI") and the group ("open"), each
+    /// empty for none.
+    pub name: String,
+    pub group: String,
+    /// THE ISSUER'S NAME OF THE TOKEN, whole: "bridge.open.PSI",
+    /// "alice.GOLD", or "alice.#7" while its issuer has not named it.
+    /// Shown as the token's name where it has no symbol, and beside the
+    /// symbol on request where it has one.
+    pub issuer_name: String,
+    /// WHAT THE TOKEN IS CALLED, as the plugin worked it out by the one
+    /// rule ([`TokenInfo::label`]): a view shows this and decides
+    /// nothing. Where it is a symbol, `issuer_name` stands beside it on
+    /// request.
+    pub label: String,
     /// The issuer gave up its right to transfer from any address.
     pub unrecallable: bool,
     pub issued: String,
@@ -104,12 +118,27 @@ pub struct TokenInfo {
 }
 
 impl TokenInfo {
-    /// How the token is called: "PSI", or "#7" for one without a symbol.
+    /// HOW THE TOKEN IS CALLED, the one rule for every view: the symbol
+    /// this chain registered for it ("PSI"), or else its issuer's name
+    /// of it ("bridge.open.PSI"). ("#7": a token nothing is known of.)
     pub fn label(&self) -> String {
-        if self.symbol.is_empty() {
-            format!("#{}", self.id)
-        } else {
+        if !self.symbol.is_empty() {
             self.symbol.to_ascii_uppercase()
+        } else if !self.issuer_name.is_empty() {
+            self.issuer_name.clone()
+        } else {
+            format!("#{}", self.id)
+        }
+    }
+
+    /// What stands beside the label on request (the (i)): the issuer's
+    /// name of the token where the label is a symbol; nothing where the
+    /// label already is that name.
+    pub fn label_note(&self) -> &str {
+        if self.symbol.is_empty() {
+            ""
+        } else {
+            &self.issuer_name
         }
     }
 }
@@ -133,6 +162,9 @@ pub struct BalanceLine {
     /// The token's issuer has frozen the user's balance: nothing arrives
     /// and nothing leaves until it is unfrozen.
     pub frozen: bool,
+    /// The user has accepted the token: this is a balance, and not only
+    /// a line for something that waits or is held for them.
+    pub accepted: bool,
 }
 
 /// A transfer that waits to be accepted.
@@ -632,6 +664,16 @@ pub mod what {
     /// One movement of the user's tokens to an address, into a transaction
     /// the asking app is building (`request_payment`).
     pub const PAYMENT: &str = "payment";
+    /// The user's acceptance of a token they do not hold yet, into a
+    /// transaction the asking app is building (`accept_into`).
+    pub const ACCEPT: &str = "accept";
+}
+
+/// What `accept_into` answers.
+pub mod accepting {
+    pub const HELD: &str = "held";
+    pub const ADDED: &str = "added";
+    pub const DECLINED: &str = "declined";
 }
 
 pub mod decision {
@@ -700,11 +742,68 @@ pub struct UserBalance {
     pub balance: String,
 }
 
+/// What a [`Source`] is.
+pub mod source {
+    /// The user's own balance.
+    pub const BALANCE: &str = "balance";
+    /// A sub-account of the user's own (`name`: its name).
+    pub const SUB_ACCOUNT: &str = "sub-account";
+    /// What another account holds for the user, which the user may
+    /// withdraw from (`from.trustee`: that account).
+    pub const HOLDING: &str = "holding";
+}
+
+/// ONE PLACE A TOKEN OF THE USER'S CAN BE PAID FROM, as another app is
+/// told it: `from` is what the app names in `request_payment`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Source {
+    /// [`source`]'s words.
+    pub what: String,
+    /// All empty for the user's own balance.
+    pub from: Address,
+    /// A sub-account's name (or its tag's digits where it is no name).
+    pub name: String,
+    /// What is there, with the token's precision; and in its smallest unit.
+    pub amount: String,
+    pub units: u64,
+    /// It is taken out whole or not at all.
+    pub whole_only: bool,
+}
+
 /// One balance of the user's, as another app is told it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct OneBalance {
     pub units: u64,
     pub text: String,
+}
+
+// ---- the reads of the wallet's own pages ----
+
+/// What is at an address of a token now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AddressState {
+    /// What is there, as the token writes amounts.
+    pub amount: String,
+    /// There is a row there (it may hold nothing).
+    pub exists: bool,
+    /// The token's issuer has frozen it.
+    pub frozen: bool,
+}
+
+/// One account that accepted a token, as its issuer reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct HolderRow {
+    pub account: String,
+    pub amount: String,
+    pub frozen: bool,
+}
+
+/// A page of them; `next` is the `after` of the page that follows, empty
+/// at the end.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct HolderPage {
+    pub holders: Vec<HolderRow>,
+    pub next: String,
 }
 
 /// What the wallet says before the user deposits with a custodian or takes
@@ -1257,9 +1356,9 @@ pub struct Group {
     pub id: String,
     /// "YOURS", "HELD FOR YOU", "HELD BY YOU FOR OTHERS".
     pub heading: String,
-    /// "(you are the beneficiary)"; empty for the user's own.
+    /// "(yours, kept by someone else)"; empty for the user's own.
     pub role: String,
-    /// The headings of a row's three columns: "Trustee" or "Beneficiary"
+    /// The headings of a row's three columns: "Kept by" or "Belongs to"
     /// (empty for the user's own), "Name", "Amount".
     pub party_heading: String,
     pub name_heading: String,
@@ -1647,6 +1746,24 @@ interface! {
         /// `fuel_use`: with what the user's own fuel was used for, which
         /// is left out otherwise.
         fn activity(token: u32, address: Option<Address>, fuel_use: bool, page: Page) -> Connection<ActivityRow>;
+        // ---- reads the wallet's own pages make (its own view only) ----
+        /// A token's WHOLE history, newest first, for its issuer where the
+        /// token lets its issuer see all; the service refuses anyone else.
+        fn token_history(token: u32, page: Page) -> Connection<Activity>;
+        /// The movements in and out of ONE address of a token, for one of
+        /// its two accounts.
+        fn address_history(token: u32, address: Address, page: Page) -> Connection<Activity>;
+        /// What is at an address now: for its two accounts, and the issuer
+        /// of a token that lets its issuer see all (or whose balances its
+        /// issuer keeps: the issuer's contract answers).
+        fn address_at(token: u32, address: Address) -> AddressState;
+        /// A page of the accounts that accepted a token, with what each
+        /// holds, for its issuer where the token lets its issuer see all.
+        /// `after`: the `next` of the page before; empty for the first.
+        fn holders(token: u32, first: u32, after: String) -> HolderPage;
+        /// What a token's issuer recorded for an account in advance:
+        /// `standing::*`. Public.
+        fn holder(token: u32, account: String) -> String;
         /// What a command asks, and what is wrong with the draft as it is.
         fn form(draft: Draft) -> Form;
         /// Does it. Refused with the form's problem where it has one.
@@ -1698,6 +1815,18 @@ interface! {
         /// `create`, saying whether the issuer may read every balance and
         /// transfer of the token: given here or never, and never taken off.
         fn create_with(precision: u8, max_issued: String, issuer_sees_all: bool) -> Receipt;
+        /// A NEW TOKEN WITH ITS NAME: `name` is what the user, its issuer,
+        /// calls it (1 to 6 letters and digits, a letter first; written
+        /// in capitals, and unlike the name of every other token the
+        /// user issues). The token is then called `<user>.<name>`
+        /// wherever no symbol of this chain is on it. Given here it is
+        /// there from the start; it is never changed. `may_proxy` as
+        /// `create_proxied` (0: the token is never run by its issuer's
+        /// contract).
+        fn create_named(name: String, precision: u8, max_issued: String, issuer_sees_all: bool, may_proxy: u8) -> Receipt;
+        /// The user, a token's issuer, names a token it created without
+        /// one: once, never changed (`create_named` for what a name is).
+        fn set_issuer_name(token: u32, name: String) -> Receipt;
         /// `create`, for a token its issuer's own service may come to
         /// run: `may_proxy` (`proxy::*` bits, not 0) are the groups of
         /// its actions the issuer may route there, given here or never.
@@ -1894,10 +2023,29 @@ interface! {
         /// number; what others hold for the user is not in them (each
         /// trustee knows its own). Under the read grant.
         fn balances_of_user(page: Page) -> Connection<UserBalance>;
+        /// The tokens the user CREATED (its issuer is the user, for
+        /// good), with what each is called: for a page that offers a
+        /// choice among them instead of a number to type. Under the read
+        /// grant. (That an account created a token is public on the
+        /// chain; which account a page is looking at is what the grant
+        /// is for.)
+        fn issued_by_user(page: Page) -> Connection<TokenInfo>;
         /// One of the user's balances, by its token, under the read
         /// grant. `units` is the amount in the smallest unit,
         /// `text` the same with the token's precision.
         fn balance_of_user(token: u32) -> OneBalance;
+        /// WHERE `token` CAN BE PAID FROM, under the read grant: the
+        /// user's own balance first (also when it is 0), then their
+        /// sub-accounts of it, then what others hold for them of it that
+        /// THEY may take out (not frozen, not empty) and the calling app
+        /// may ask about: what the calling app itself holds for them, and
+        /// what an account holds for them outside an app's escrow. What
+        /// ANOTHER app holds for them is not listed (`request_payment`
+        /// refuses it to this app). From the wallet's
+        /// tables, so as far as the user's first hundred lines go
+        /// (`summary().more_balances`). What an app then asks for with
+        /// `request_payment` is still the user's to decide.
+        fn sources_of_user(token: u32) -> Vec<Source>;
         /// A payment to the calling app's own account under the standing
         /// permission the user gave it. Nobody is asked: the permission is
         /// the check. `expected_user` is who the app believes is signed in.
@@ -1938,33 +2086,22 @@ interface! {
         fn request_payment(tx: u64, token: u32, amount: String, from: Address, to: Address, memo: String, standing: Option<Limits>, back: String) -> bool;
         fn to_units(token: u32, amount: String) -> u64;
         fn to_decimal(token: u32, units: u64) -> String;
-        /// Adds, to a transaction the calling app's plugin opened, a
-        /// deposit of the user's into what THAT app holds for them
-        /// (`<caller>.<user>`, type `kind`): the payment half of a
-        /// purchase. `amount_units` is digits, the smallest unit. It
-        /// submits nothing; the user sees the transaction before it is
-        /// signed, because it crosses apps.
-        fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
-        /// The mirror of `deposit_into`: adds, to a transaction the
-        /// calling app's plugin opened, a withdrawal of the user's from
-        /// what THAT app holds for them (`<caller>.<user>`, type `kind`,
-        /// no tag) to the user's own balance. The custodian is the caller
-        /// and nothing else: it is not an argument. It asks the user
-        /// nothing of its own (it only moves the user's funds toward the
-        /// user); the transaction is shown and signed as any that crosses
-        /// apps. The service's rules stand: an escrow that is whole-only
-        /// is not withdrawn from in part. `amount_units` is digits, the
-        /// smallest unit. It submits nothing.
-        fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
-        /// Adds, to a transaction the calling app's plugin opened, the
-        /// user's own acceptance of `token` (the service's `accept`): the
-        /// user holds a balance of it from then on, which is what lets a
-        /// `withdraw_from` after it in the same transaction land in a
-        /// balance that never held the token. Accepting a token already
-        /// accepted changes nothing. It moves nothing and asks the user
-        /// nothing of its own; the transaction is shown and signed as any
-        /// that crosses apps. It submits nothing.
-        fn accept_into(tx: u64, token: u32);
+        /// THE WALLET IS ASKED to add the user's `tokens.accept(token)` to
+        /// the transaction `tx` the caller opened: what lets an arrived
+        /// token into the balance of an account that never held it. It
+        /// makes the user a holder of that token, so THE USER DECIDES,
+        /// once per token (the acceptance itself is what is kept, on
+        /// chain).
+        ///
+        /// `accepting::HELD`: the user holds the token already; nothing is
+        /// added. `ADDED`: the user approved exactly this request, and the
+        /// wallet added its own action to `tx` (the caller submits it).
+        /// `DECLINED`: the user declined, for this request only. A token the
+        /// user REJECTED is refused in words: it is the user's to undo in
+        /// the wallet, not an app's to ask about again. Otherwise the
+        /// request is recorded and the answer is the failure `needs-user`
+        /// with its id, as `request_payment`'s. `back`: as there.
+        fn accept_into(tx: u64, token: u32, back: String) -> String;
         /// For the network's resource app (`vserver`) only: adds, to the
         /// transaction `tx`, a deposit of the user's into their FUEL (what
         /// the resource service holds for them, under its own kind): at most

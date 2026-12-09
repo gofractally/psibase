@@ -76,6 +76,12 @@ struct Args {
     /// itself in the same transaction. This is a decision to trust that chain's producers
     #[arg(long)]
     register: bool,
+    /// Prove each message by its checkpoint only, and wait for it: one proof of signatures
+    /// serves every message of the range. Without it a message whose checkpoint is not
+    /// final yet is proven by its own block, as soon as the producers have committed it
+    #[arg(long)]
+    wait_checkpoint: bool,
+
     /// Carry what can be carried now and stop, instead of waiting for more
     #[arg(long)]
     once: bool,
@@ -335,11 +341,14 @@ impl Carrier<'_> {
         }
         // Their keys: computed, not looked for.
         let keys: Vec<String> = pending.iter().map(|seq| format!("\"{}\"", hex(&message_key(&to_chain, *seq)))).collect();
-        let proofs = self.from.query("merkle", &format!("proofs(relay: \"relay\", keys: [{}], changesKnown: 0, checkpointsHeld: []) {{ found {{ key value }} proven {{ block checkpoint keys claim proof }} waiting {{ key why checkpoint }} }}", keys.join(", "))).await?;
+        let proofs = self.from.query("merkle", &format!("proofs(relay: \"relay\", keys: [{}], changesKnown: 0, checkpointsHeld: []) {{ found {{ key value }} proven {{ block checkpoint keys claim proof }} waiting {{ key why checkpoint }} }} recent: blockProofs(relay: \"relay\", keys: [{0}], changesKnown: 0, blocksHeld: []) {{ found {{ key value }} }}", keys.join(", "))).await?;
+        // (A message is among `proofs`' only once its checkpoint block is
+        // made; before that it is found by its own block.)
+        let recent = &proofs["recent"];
         let proofs = &proofs["proofs"];
         for seq in pending {
             let key = hex(&message_key(&to_chain, seq));
-            let Some(found) = proofs["found"].as_array().and_then(|found| found.iter().find(|event| event["key"] == key)) else { continue };
+            let Some(found) = [proofs, recent].into_iter().find_map(|answer| answer["found"].as_array().and_then(|found| found.iter().find(|event| event["key"] == key))) else { continue };
             let Ok(record) = psio::from_pssz::<Record>(&bytes(&found["value"], "value")?) else {
                 println!("message {seq}: the sending chain's node gave bytes that are not a record");
                 continue;
@@ -407,43 +416,82 @@ impl Carrier<'_> {
                 println!("message {seq} for {service}: it expired unaccepted; --void voids it and carries the notice to its sender");
                 continue;
             }
-            // Proven, and its checkpoint final on the sending chain.
-            let Some(proven) = proofs["proven"].as_array().and_then(|proven| proven.iter().find(|proven| proven["keys"].as_array().is_some_and(|keys| keys.iter().any(|of| *of == key)))) else {
-                println!("message {seq} for {service}: its checkpoint block is not made yet");
-                round.more = true;
-                continue;
-            };
-            let checkpoint = proven["checkpoint"].as_u64().unwrap_or(0) as u32;
-            if irreversible < checkpoint {
-                println!("message {seq} for {service}: its checkpoint {checkpoint} is not irreversible yet (the sending chain's irreversible block is {irreversible})");
-                round.more = true;
-                continue;
-            }
-            let (claim, proof) = claim_and_proof(proven)?;
-            let RelayClaim::Events(events) = claim.clone() else {
-                bail!("the sending chain's node gave something that is not an events claim");
-            };
+            // BY ITS CHECKPOINT, once that is final on the sending chain:
+            // one proof of signatures for the whole range. UNTIL THEN BY
+            // ITS OWN BLOCK, as soon as the producers have committed it
+            // (RECENT-PROOF.md), unless told to wait.
+            let changes = of_chain(&channels).iter().find(|row| row["channel"] == hex(&channel)).and_then(|row| row["changes"].as_u64()).unwrap_or(0);
+            let ready = proofs["proven"]
+                .as_array()
+                .and_then(|proven| proven.iter().find(|proven| proven["keys"].as_array().is_some_and(|keys| keys.iter().any(|of| *of == key))))
+                .filter(|proven| irreversible >= proven["checkpoint"].as_u64().unwrap_or(u64::MAX) as u32);
             let mut carried = Vec::new();
             let mut checkpoint_claim = None;
-            let has = self.to.query("relay", &format!("hasCheckpoint(chain: \"{}\", number: {checkpoint}, channel: \"{}\")", hex(&from_chain), hex(&channel))).await?;
-            if has["hasCheckpoint"] != true {
-                let changes = of_chain(&channels).iter().find(|row| row["channel"] == hex(&channel)).and_then(|row| row["changes"].as_u64()).unwrap_or(0);
-                let fetched = match self.from.query("merkle", &format!("checkpoint(number: {checkpoint}, changesKnown: {changes}) {{ claim proof }}")).await {
-                    Ok(fetched) => fetched,
-                    Err(why) => {
-                        println!("message {seq} for {service}: checkpoint {checkpoint}: {why:#}");
+            let events;
+            if let Some(proven) = ready {
+                let checkpoint = proven["checkpoint"].as_u64().unwrap_or(0) as u32;
+                let (claim, proof) = claim_and_proof(proven)?;
+                let RelayClaim::Events(of) = claim.clone() else {
+                    bail!("the sending chain's node gave something that is not an events claim");
+                };
+                events = of;
+                let has = self.to.query("relay", &format!("hasCheckpoint(chain: \"{}\", number: {checkpoint}, channel: \"{}\")", hex(&from_chain), hex(&channel))).await?;
+                if has["hasCheckpoint"] != true {
+                    let fetched = match self.from.query("merkle", &format!("checkpoint(number: {checkpoint}, changesKnown: {changes}) {{ claim proof }}")).await {
+                        Ok(fetched) => fetched,
+                        Err(why) => {
+                            println!("message {seq} for {service}: checkpoint {checkpoint}: {why:#}");
+                            round.more = true;
+                            continue;
+                        }
+                    };
+                    let (claim, proof) = claim_and_proof(&fetched["checkpoint"])?;
+                    let RelayClaim::Checkpoint(of) = claim.clone() else {
+                        bail!("the sending chain's node gave something that is not a checkpoint claim");
+                    };
+                    checkpoint_claim = Some(of);
+                    carried.push((claim, proof));
+                }
+                carried.push((claim, proof));
+            } else if args.wait_checkpoint {
+                println!("message {seq} for {service}: its checkpoint is not final yet (waiting for it: --wait-checkpoint)");
+                round.more = true;
+                continue;
+            } else {
+                // The message's own block.
+                let fetched = self
+                    .from
+                    .query("merkle", &format!("blockProofs(relay: \"relay\", keys: [\"{key_hex}\"], changesKnown: {changes}, blocksHeld: []) {{ proven {{ block claim proof }} waiting {{ why }} checkpoints {{ claim proof }} checkpointsWaiting {{ why }} }}", key_hex = key))
+                    .await?;
+                let by = &fetched["blockProofs"];
+                let Some(proven) = by["proven"].get(0) else {
+                    println!("message {seq} for {service}: not provable by its block: {}", by["waiting"][0]["why"].as_str().unwrap_or("the sending chain's node does not say why"));
+                    round.more = true;
+                    continue;
+                };
+                let block = proven["block"].as_u64().unwrap_or(0) as u32;
+                let (claim, proof) = claim_and_proof(proven)?;
+                let RelayClaim::BlockEvents(of) = claim.clone() else {
+                    bail!("the sending chain's node gave something that is not a claim of one block's events");
+                };
+                events = of;
+                let has = self.to.query("relay", &format!("hasBlockRoot(chain: \"{}\", number: {block}, channel: \"{}\")", hex(&from_chain), hex(&channel))).await?;
+                if has["hasBlockRoot"] != true {
+                    let Some(of_block) = by["checkpoints"].get(0) else {
+                        println!("message {seq} for {service}: its block {block}: {}", by["checkpointsWaiting"][0]["why"].as_str().unwrap_or("the sending chain's node does not say why"));
                         round.more = true;
                         continue;
-                    }
-                };
-                let (claim, proof) = claim_and_proof(&fetched["checkpoint"])?;
-                let RelayClaim::Checkpoint(of) = claim.clone() else {
-                    bail!("the sending chain's node gave something that is not a checkpoint claim");
-                };
-                checkpoint_claim = Some(of);
+                    };
+                    let (claim, proof) = claim_and_proof(of_block)?;
+                    let RelayClaim::Block(of) = claim.clone() else {
+                        bail!("the sending chain's node gave something that is not a block claim");
+                    };
+                    checkpoint_claim = Some(of);
+                    carried.push((claim, proof));
+                }
                 carried.push((claim, proof));
+                println!("message {seq} for {service}: proven by its own block {block} (its checkpoint is not final yet)");
             }
-            carried.push((claim, proof));
 
             if expired {
                 // A VOID: relay's own action; no body.

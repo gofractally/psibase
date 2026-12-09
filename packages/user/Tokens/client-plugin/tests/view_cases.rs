@@ -271,7 +271,13 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
     ("held", own("carol"), ("alice", "bob"), "neither", "alice", "@carol added 5.0000 to what you hold for @bob"),
     ("held", own("alice"), ("alice", "alice"), "outgoing", "alice", "You set aside 5.0000 for yourself"),
     // Where what left an escrow went, and not who moved it.
-    ("released", ("exchange", "alice"), own("alice"), "incoming", "alice", "From what @exchange held for you"),
+    ("released", ("exchange", "alice"), own("alice"), "incoming", "alice", "Taken into your balance from @exchange"),
+    // WHAT A PERSON SAW AFTER 7 ARRIVED THROUGH THE BRIDGE (the owner, 9
+    // December): the bridge moved some of its own holding into what it
+    // holds for them. Never "that @bridge held for @bridge".
+    ("moved", ("bridge", "bridge"), ("bridge", "alice"), "neither", "alice", "@bridge now holds 5.0000 for you"),
+    ("held", own("bridge"), ("bridge", "alice"), "neither", "alice", "@bridge now holds 5.0000 for you"),
+    ("released", ("bridge", "alice"), own("alice"), "incoming", "alice", "Taken into your balance from @bridge"),
     ("released", ("exchange", "alice"), own("exchange"), "neither", "alice", "5.0000 that @exchange held for you went to @exchange's own balance"),
     ("released", ("exchange", "alice"), own("carol"), "neither", "alice", "5.0000 that @exchange held for you went to @carol"),
     ("released", ("exchange", "bob"), own("alice"), "incoming", "alice", "Received from what @exchange held for @bob"),

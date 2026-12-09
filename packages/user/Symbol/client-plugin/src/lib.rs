@@ -3,16 +3,19 @@
 //! It keeps nothing: a price and who holds a symbol are asked of the node
 //! when they are wanted. What it adds to a transaction are actions of the
 //! symbol service only (the broker writes the service), and where a step
-//! is another service's (accepting or offering the symbol's NFT, paying
-//! in) it hands the transaction on to that service's plugin.
+//! is another service's (accepting or offering the symbol's NFT) it hands
+//! the transaction on to that service's plugin. A PAYMENT is asked of the
+//! wallet's plugin (`request_payment`): the wallet decides whether the
+//! person must be asked, asks in its own view, and adds its own transfer;
+//! this plugin never builds or describes it.
 
 pub use symbol_client_api as api;
 
-use api::{ApiHandler, FreeSymbol, Quote};
+use api::{ApiHandler, Done, FreeSymbol, MyTokens, Offer, Quote, TokenChoice, TokenLabel};
 use psibase::services::symbol::Wrapper as Service;
 use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, ServiceWrapper};
-use psibase_client_plugin::{envelope, host, Connection, Edge, Error, Page, PageInfo, Remote, Result};
+use psibase_client_plugin::{envelope, host, kind, Connection, Edge, Error, Page, PageInfo, Remote, Result};
 use serde::Deserialize;
 
 struct Symbol;
@@ -30,7 +33,10 @@ mod others {
     }
     interface! {
         pub trait Wallet = "tokens" {
-            fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
+            fn token(id: u32) -> Option<tokens_client_api::TokenInfo>;
+            fn issued_by_user(page: psibase_client_plugin::Page) -> psibase_client_plugin::Connection<tokens_client_api::TokenInfo>;
+            fn request_read() -> String;
+            fn request_payment(tx: u64, token: u32, amount: String, from: tokens_client_api::Address, to: tokens_client_api::Address, memo: String, standing: Option<tokens_client_api::Limits>, back: String) -> bool;
         }
     }
 }
@@ -96,6 +102,107 @@ fn from_a_plugin() -> Result<String> {
         return Err(Error::new("this adds to a transaction another plugin opened: it is called by a plugin"));
     }
     Ok(sender)
+}
+
+/// This app's own view, and nobody else: the commands and what is shown
+/// of the signed-in user.
+fn own_view() -> Result<()> {
+    if host::origin() == host::service() && envelope::is_view(&host::sender()) {
+        return Ok(());
+    }
+    Err(Error::new("this is for the symbol app's own view; another app's plugin uses buy_for, assign and unassign"))
+}
+
+/// The words every view shows: worked out here, once, so that the page
+/// and the terminal cannot differ.
+pub mod words {
+    use super::api::{offer, Offer, Quote, TokenLabel};
+
+    /// A token as the wallet calls it: `label` is the wallet's plugin's
+    /// own (`TokenInfo::label`, its one rule for every view), `note` what
+    /// stands beside it on request. Nothing of it is worked out here.
+    pub fn label(id: u32, label: String, note: String) -> TokenLabel {
+        TokenLabel { id, label, note }
+    }
+
+    /// Units as a decimal: "12.5", "3", "0.001".
+    pub fn decimal(units: u64, precision: u8) -> String {
+        let digits = format!("{units:0>width$}", width = precision as usize + 1);
+        let (whole, part) = digits.split_at(digits.len() - precision as usize);
+        let part = part.trim_end_matches('0');
+        if part.is_empty() { whole.to_string() } else { format!("{whole}.{part}") }
+    }
+
+    /// Why `text` cannot be a symbol; `None` when it can.
+    pub fn not_a_name(text: &str) -> Option<&'static str> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Some("A symbol is a short name for a token: 3 to 7 letters.");
+        }
+        if !text.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Some("A symbol has letters only: no digits, spaces or signs.");
+        }
+        if text.len() < 3 || text.len() > 7 {
+            return Some("A symbol is 3 to 7 letters.");
+        }
+        None
+    }
+
+    /// What is shown of a name, from the service's quote of it and the
+    /// token it is paid in.
+    pub fn offer_of(quote: &Quote, paid_in: Option<(TokenLabel, u8)>) -> Offer {
+        let symbol = quote.symbol.to_ascii_uppercase();
+        let plain = |state: &str, says: String| Offer { symbol: symbol.clone(), state: state.to_string(), says, ..Offer::default() };
+        if quote.taken {
+            return plain(offer::TAKEN, format!("{symbol} is taken. Try another name."));
+        }
+        if !quote.on_sale {
+            return plain(offer::NOT_SOLD, format!("Names of {} letters are not sold on this network.", quote.symbol.len()));
+        }
+        let Some((paid_in, precision)) = paid_in.filter(|_| quote.open && quote.token_id != 0) else {
+            return plain(offer::NOT_SOLD, "Symbols are not sold on this network yet.".to_string());
+        };
+        let units: u64 = quote.price.parse().unwrap_or(0);
+        let price = decimal(units, precision);
+        Offer {
+            says: format!("{symbol} is available for {price} {}.", paid_in.label),
+            symbol,
+            state: offer::FOR_SALE.to_string(),
+            price,
+            price_units: units.to_string(),
+            paid_in,
+        }
+    }
+
+    /// `on`: the token it went on, as the wallet called it BEFORE.
+    pub fn bought(symbol: &str, on: Option<&TokenLabel>) -> String {
+        match on {
+            Some(token) => format!("{} is yours. {} is now called {}.", symbol.to_ascii_uppercase(), token.label, symbol.to_ascii_uppercase()),
+            None => format!("{} is yours. Put it on one of your tokens whenever you like.", symbol.to_ascii_uppercase()),
+        }
+    }
+
+    /// `token`: as the wallet called it BEFORE the symbol went on.
+    pub fn put_on(symbol: &str, token: &TokenLabel) -> String {
+        format!("{} is now called {}.", token.label, symbol.to_ascii_uppercase())
+    }
+
+    pub fn taken_off(symbol: &str) -> String {
+        format!("{} is off its token. It is still yours, to put on a token again.", symbol.to_ascii_uppercase())
+    }
+
+    /// Why a token that has a symbol cannot take another.
+    pub fn has_one(symbol: &str) -> String {
+        format!("It is called {symbol} already. Take that off to give it another.")
+    }
+
+    pub const DECLINED: &str = "You declined the payment in your wallet. Nothing was bought.";
+    pub const NOT_YOURS: &str = "Only the account that created a token gives it a symbol.";
+    pub const SIGN_IN: &str = "Sign in to buy a symbol.";
+    /// A symbol whose NFT the user took, or that somebody else offered
+    /// them: putting it on a token needs a step of the NFT app's, which a
+    /// browser does not sign for another app yet.
+    pub const HELD_ELSEWHERE: &str = "This symbol is kept with your collectibles. Putting it on a token from this page is not possible yet; it can be done from the terminal.";
 }
 
 /// The wallet's app. Its plugin is the one other reader of what the user
@@ -257,6 +364,94 @@ async fn assigned_of(token: u32) -> Result<Option<HeldSymbol>> {
     Ok(ask::<Data>(format!(r#"query {{ assigned(tokenId: {token}) {{ symbol nft offered }} }}"#)).await?.assigned)
 }
 
+/// What is public of a token (precision, issuer, symbol on it), and HOW
+/// IT IS CALLED, which is the wallet's word.
+struct Facts {
+    precision: u8,
+    issuer: String,
+    symbol: String,
+    /// The wallet's plugin's label of the token, and what the wallet
+    /// says stands beside it on request (its (i)).
+    called: String,
+    note: String,
+    /// The wallet's record of it has no name of its issuer's.
+    unnamed: bool,
+}
+
+impl Facts {
+    fn label(&self, id: u32) -> TokenLabel {
+        words::label(id, self.called.clone(), self.note.clone())
+    }
+}
+
+/// How the wallet calls a token: its plugin's own label (the one rule for
+/// every view), the note that stands beside it on request, and whether
+/// its issuer has named it. Where the wallet cannot be asked, as this
+/// service names the token: its symbol, or its number; no note, and
+/// nothing said of a name.
+async fn called(id: u32, symbol: &str) -> (String, String, bool) {
+    match others::wallet::Proxy(Remote::new(WALLET)).token(id).await {
+        Ok(Some(info)) => (info.label(), info.label_note().to_string(), info.name.is_empty()),
+        _ if symbol.is_empty() => (format!("#{id}"), String::new(), false),
+        _ => (symbol.to_ascii_uppercase(), String::new(), false),
+    }
+}
+
+/// A token of the person's own, from the wallet's record of it.
+fn choice_of(info: &tokens_client_api::TokenInfo) -> TokenChoice {
+    let symbol = info.symbol.to_ascii_uppercase();
+    TokenChoice {
+        token: words::label(info.id, info.label(), info.label_note().to_string()),
+        yours: true,
+        problem: if symbol.is_empty() { String::new() } else { words::has_one(&symbol) },
+        symbol,
+        unnamed: info.name.is_empty(),
+    }
+}
+
+async fn facts_of(token: u32) -> Result<Option<Facts>> {
+    #[derive(Deserialize)]
+    struct Raw {
+        precision: u8,
+        issuer: String,
+        symbol: String,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        token: Option<Raw>,
+    }
+    let Some(raw) = ask::<Data>(format!("query {{ token(id: {token}) {{ precision issuer symbol }} }}")).await?.token else {
+        return Ok(None);
+    };
+    let (called, note, unnamed) = called(token, &raw.symbol).await;
+    Ok(Some(Facts { precision: raw.precision, issuer: raw.issuer, symbol: raw.symbol, called, note, unnamed }))
+}
+
+/// Where a buyer's payment goes: what this service holds for them.
+fn paid_into(user: &str) -> tokens_client_api::Address {
+    tokens_client_api::Address::held(host::service(), user, api::PAYMENT)
+}
+
+fn done(text: String, applied: host::Applied) -> Done {
+    Done { text, block: applied.block.as_ref().map_or(0, |b| b.number) }
+}
+
+/// A refusal of the chain's, as a person reads it.
+fn plain(error: Error) -> Error {
+    let text = error.text();
+    for (has, says) in [
+        ("only the token's owner", words::NOT_YOURS),
+        ("token already has a symbol", "That token has a symbol already. Take it off first."),
+        ("Symbol already exists", "Somebody took that name a moment ago. Try another."),
+        ("symbol is already in use", "That symbol is on another token."),
+    ] {
+        if text.contains(has) {
+            return Error::of(error.kind(), says);
+        }
+    }
+    error
+}
+
 async fn quote_of(text: &str) -> Result<Quote> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -350,33 +545,179 @@ impl ApiHandler for Symbol {
         nft().accept(tx, held.nft, String::new()).await
     }
 
-    async fn buy(&self, token: u32, name_text: String, max_price: String) -> Result<String> {
-        // This app's own view only: it starts a payment.
-        if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
-            return Err(Error::new("only the symbol app's own view buys here; another app's plugin uses buy_for"));
+    async fn offer(&self, name_text: String) -> Result<Offer> {
+        if let Some(why) = words::not_a_name(&name_text) {
+            return Ok(Offer { symbol: name_text.trim().to_ascii_uppercase(), state: api::offer::NOT_A_NAME.to_string(), says: why.to_string(), ..Offer::default() });
         }
+        let quote = quote_of(&name_text).await?;
+        let paid_in = match quote.token_id {
+            0 => None,
+            id => facts_of(id).await?.map(|facts| (facts.label(id), facts.precision)),
+        };
+        Ok(words::offer_of(&quote, paid_in))
+    }
+
+    async fn token(&self, token: u32) -> Result<TokenChoice> {
+        own_view()?;
+        let Some(facts) = facts_of(token).await? else {
+            return Err(Error::new("There is no such token."));
+        };
+        let yours = !host::user().is_empty() && facts.issuer == host::user();
+        let problem = match (yours, facts.symbol.is_empty()) {
+            (false, _) => words::NOT_YOURS.to_string(),
+            (true, false) => words::has_one(&facts.symbol.to_ascii_uppercase()),
+            (true, true) => String::new(),
+        };
+        Ok(TokenChoice { token: facts.label(token), yours, symbol: facts.symbol.to_ascii_uppercase(), problem, unnamed: yours && facts.unnamed })
+    }
+
+    async fn my_tokens(&self, ask: bool) -> Result<MyTokens> {
+        own_view()?;
         signed_in()?;
+        let wallet = || others::wallet::Proxy(Remote::new(WALLET).timeout(0));
+        let state = |state: &str| MyTokens { state: state.to_string(), ..MyTokens::default() };
+        // The wallet's list, under the person's grant. Without the grant
+        // the wallet refuses in its own word, and asks nobody.
+        let listed = match wallet().issued_by_user(Page::first(psibase_client_plugin::page::MAX_PAGE)).await {
+            Ok(listed) => listed,
+            // (`not-granted: …`, whether the person was never asked or said no.)
+            Err(refused) if refused.to_string().starts_with(&format!("{}: ", tokens_client_api::read::NOT_GRANTED)) => {
+                if !ask {
+                    return Ok(state(api::mine::ASK));
+                }
+                // The person pressed for it: the wallet is asked, and asks
+                // them in its own view. `needs-user` goes up as it is.
+                if wallet().request_read().await? != tokens_client_api::read::GRANTED {
+                    return Ok(state(api::mine::REFUSED));
+                }
+                wallet().issued_by_user(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?
+            }
+            Err(other) => return Err(other),
+        };
+        Ok(MyTokens { state: api::mine::SHOWN.to_string(), tokens: listed.edges.iter().map(|edge| choice_of(&edge.node)).collect(), more: listed.page_info.has_next_page })
+    }
+
+    async fn buy(&self, token: u32, name_text: String, max_price: String, back: String) -> Result<Done> {
+        own_view()?;
+        let user = signed_in()?;
         let (lower, symbol) = name(&name_text)?;
         let max = units(&max_price)?;
         let quote = quote_of(&lower).await?;
-        if quote.taken {
-            return Err(Error::new(format!("{lower} is taken")));
-        }
-        if !quote.on_sale || !quote.open {
-            return Err(Error::new(format!("symbols of {} letters are not for sale now", lower.len())));
-        }
+        let paid_in = match quote.token_id {
+            0 => None,
+            id => facts_of(id).await?.map(|facts| (facts.label(id), facts.precision)),
+        };
+        let offer = words::offer_of(&quote, paid_in.clone());
+        let Some((_, precision)) = paid_in.filter(|_| offer.state == api::offer::FOR_SALE) else {
+            return Err(Error::new(offer.says));
+        };
         if units(&quote.price)? > max {
-            return Err(Error::new(format!("{lower} costs {} now, more than the {max} you allowed", quote.price)));
+            return Err(Error::new(format!("The price went up to {} {} while you were deciding. Look at it again.", offer.price, offer.paid_in.label)));
         }
+        // The token it goes on, if any: said before anything is asked of
+        // the wallet, so that nobody approves a payment that cannot buy.
+        let on = match token {
+            0 => None,
+            id => {
+                let facts = facts_of(id).await?.ok_or_else(|| Error::new("There is no such token."))?;
+                if facts.issuer != user {
+                    return Err(Error::new(words::NOT_YOURS));
+                }
+                if !facts.symbol.is_empty() {
+                    return Err(Error::new("That token has a symbol already. Take it off first."));
+                }
+                Some(facts.label(id))
+            }
+        };
         let tx = host::open_transaction().await?;
-        // The payment is the wallet's to add: a deposit from the user's
-        // balance into what this service holds for them.
-        others::wallet::Proxy(Remote::new("tokens"))
-            .deposit_into(tx.handle(), quote.token_id, api::PAYMENT, max.to_string(), format!("symbol {lower}"))
-            .await?;
-        let action = Service::pack().buyFor(token, symbol, Quantity::new(max));
+        // THE PAYMENT IS THE WALLET'S: asked for, never built here. The
+        // wallet adds its own transfer when the person allowed it; until
+        // then it refuses with `needs-user`, which goes up as it is.
+        let asked = others::wallet::Proxy(Remote::new(WALLET).timeout(0))
+            .request_payment(tx.handle(), quote.token_id, words::decimal(max, precision), tokens_client_api::Address::default(), paid_into(&user), format!("symbol {lower}"), None, back)
+            .await;
+        match asked {
+            Ok(true) => {}
+            Ok(false) => {
+                tx.drop().await?;
+                return Err(Error::of(kind::DECLINED, words::DECLINED));
+            }
+            Err(error) => {
+                tx.drop().await?;
+                return Err(error);
+            }
+        }
+        let action = match token {
+            0 => Service::pack().create(symbol),
+            id => Service::pack().buyFor(id, symbol, Quantity::new(max)),
+        };
         tx.add(action.method.to_string(), action.rawData.to_vec()).await?;
-        Ok(tx.submit().await?.id)
+        let applied = tx.submit().await.map_err(plain)?;
+        Ok(done(words::bought(&lower, on.as_ref()), applied))
+    }
+
+    async fn put_on(&self, token: u32, name_text: String) -> Result<Done> {
+        own_view()?;
+        let user = signed_in()?;
+        let (lower, symbol) = name(&name_text)?;
+        let facts = facts_of(token).await?.ok_or_else(|| Error::new("There is no such token."))?;
+        if facts.issuer != user {
+            return Err(Error::new(words::NOT_YOURS));
+        }
+        let held = free_symbol_of(&user, &lower)
+            .await?
+            .ok_or_else(|| Error::new(format!("{} is not one of your symbols, or it is on a token already.", lower.to_ascii_uppercase())))?;
+        let says = words::put_on(&lower, &facts.label(token));
+        let assign = Service::pack().assign(token, symbol);
+        // A symbol the service still has on offer to the user (bought and
+        // kept, or taken off a token) goes on by this service's action
+        // alone: a transaction of this app's own.
+        if held.offered {
+            let mut tx = host::transaction();
+            tx.add(assign.method.to_string(), assign.rawData.to_vec());
+            match tx.submit().await {
+                Ok(applied) => return Ok(done(says, applied)),
+                // Offered by somebody else: the steps below.
+                Err(refused) if refused.text().contains("not on offer from the token's owner") => {}
+                Err(refused) => return Err(plain(refused)),
+            }
+        }
+        // The user took its NFT, or somebody else offers it: taking and
+        // offering it are the NFT app's actions, which its plugin adds.
+        // A terminal asks about such a transaction; a browser does not
+        // sign it, and the person is told so in words.
+        let tx = host::open_transaction().await?;
+        if held.offered {
+            nft().accept(tx.handle(), held.nft, String::new()).await?;
+        }
+        nft().offer(tx.handle(), held.nft, host::service(), "symbol for a token".to_string()).await?;
+        tx.add(assign.method.to_string(), assign.rawData.to_vec()).await?;
+        match tx.submit().await {
+            Ok(applied) => Ok(done(says, applied)),
+            // (The host's own refusal: it signs no transaction with another
+            // app's action that nobody said the person allowed.)
+            Err(refused) if refused.kind() == kind::HOST => Err(Error::of(kind::HOST, words::HELD_ELSEWHERE)),
+            Err(refused) => Err(plain(refused)),
+        }
+    }
+
+    async fn take_off(&self, token: u32) -> Result<Done> {
+        own_view()?;
+        let user = signed_in()?;
+        let facts = facts_of(token).await?.ok_or_else(|| Error::new("There is no such token."))?;
+        if facts.issuer != user {
+            return Err(Error::new(words::NOT_YOURS));
+        }
+        if facts.symbol.is_empty() {
+            return Err(Error::new("That token has no symbol."));
+        }
+        // This service's action alone: the symbol stays on offer to the
+        // user, who can put it on a token again without another step.
+        let action = Service::pack().unassign(token);
+        let mut tx = host::transaction();
+        tx.add(action.method.to_string(), action.rawData.to_vec());
+        let applied = tx.submit().await.map_err(plain)?;
+        Ok(done(words::taken_off(&facts.symbol), applied))
     }
 }
 

@@ -40,24 +40,39 @@ export const rootHost = (host: string = window.location.host) => host.split(".")
 /** An app's address on this network. */
 export const siblingUrl = (app: string, path = "/", here: { protocol: string; host: string } = window.location) => `${here.protocol}//${app}.${rootHost(here.host)}${path}`;
 
-/** The supervisor's host-only frame, once it has said it is ready. */
-export const connect = (doc: Document = document, win: Window = window, here: { protocol: string; host: string } = win.location): Promise<Link> =>
+/**
+ * IN THE DOCK, whether this page is to wait instead of starting: the dock runs every app as ITS account (the
+ * supervisor there is the dock's one), and this page's own host says the terminal is entered as somebody else, as
+ * nobody, or could not say. The dock says so over this page, with the one press that enters the terminal as that
+ * account, and the page is loaded again when that is done. Started all the same, this page would run as one
+ * account while every screen's plugin answered as another: it would load itself again and then say that the
+ * session is over, under the dock's note.
+ */
+export const waitsForDock = (hello: { account?: string | null } | null | undefined, who: string | null | undefined): boolean => !!hello && typeof hello.account === "string" && hello.account !== "" && who !== hello.account;
+
+/**
+ * The supervisor's host-only frame, once it has said it is ready.
+ *
+ * IN THE DOCK (`viaDock`: the dock said it holds the one supervisor for every app; common-lib dock.ts decides
+ * whether this page is in the dock, by the browser's word) this page makes NO frame: the same requests go to its
+ * parent, the dock, at the dock's origin, and the dock carries them to its one frame of the supervisor's host,
+ * marked as the terminal page's (packages/user/Home/ui/src/carry.ts). What comes back is taken only from the
+ * parent's window at the dock's origin.
+ */
+export const connect = (doc: Document = document, win: Window = window, here: { protocol: string; host: string } = win.location, viaDock = false): Promise<Link> =>
     new Promise((resolve, reject) => {
-        const origin = new URL(siblingUrl("supervisor", "/", here)).origin;
-        const element = doc.createElement("iframe");
-        element.src = `${origin}/host.html`;
-        element.style.display = "none";
+        const origin = new URL(siblingUrl(viaDock ? "home" : "supervisor", "/", here)).origin;
+        const element = viaDock ? undefined : doc.createElement("iframe");
+        if (element) {
+            element.src = `${origin}/host.html`;
+            element.style.display = "none";
+        }
+        const target = () => (element ? element.contentWindow : win.parent);
         const channels = new Map<string, { handlers: Handlers; asked: Map<number, (payload: Record<string, unknown>) => void> }>();
-        const post = (channel: string, request: Record<string, unknown>) => element.contentWindow?.postMessage({ type: REQUEST, channel, ...request }, origin);
+        const post = (channel: string, request: Record<string, unknown>) => target()?.postMessage({ type: REQUEST, channel, ...request }, origin);
         let lastAsk = 1 << 30;
         const timer = setTimeout(() => reject(new Error("the network's supervisor did not answer")), 20000);
-        win.addEventListener("message", (event: MessageEvent) => {
-            if (event.source !== element.contentWindow || event.origin !== origin || !event.data) return;
-            const data = event.data;
-            if (data.type === READY) {
-                clearTimeout(timer);
-                if (data.protocol !== PROTOCOL) return reject(new Error("the network's supervisor speaks another protocol than this page"));
-                return resolve({
+        const link = (): Link => ({
                     open(view, handlers) {
                         const channel = crypto.randomUUID();
                         const asked = new Map<number, (payload: Record<string, unknown>) => void>();
@@ -76,6 +91,19 @@ export const connect = (doc: Document = document, win: Window = window, here: { 
                         };
                     },
                 });
+        // (In the dock nothing is awaited: the dock's frame of the supervisor is up, or the dock keeps what is sent until it is.)
+        if (viaDock) {
+            clearTimeout(timer);
+            resolve(link());
+        }
+        win.addEventListener("message", (event: MessageEvent) => {
+            if (event.source !== target() || event.origin !== origin || !event.data) return;
+            const data = event.data;
+            if (data.type === READY) {
+                if (viaDock) return;
+                clearTimeout(timer);
+                if (data.protocol !== PROTOCOL) return reject(new Error("the network's supervisor speaks another protocol than this page"));
+                return resolve(link());
             }
             if (data.type !== MESSAGE || typeof data.channel !== "string" || !data.payload) return;
             const channel = channels.get(data.channel);
@@ -92,5 +120,5 @@ export const connect = (doc: Document = document, win: Window = window, here: { 
                 answered?.(p);
             }
         });
-        doc.body.appendChild(element);
+        if (element) doc.body.appendChild(element);
     });

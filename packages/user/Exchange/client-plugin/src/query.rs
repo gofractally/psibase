@@ -227,7 +227,10 @@ pub fn token_of(v: &Value) -> Token {
     let symbol = v["symbol"].as_str().unwrap_or("");
     let issuer = v["issuer"].as_str().unwrap_or("").to_string();
     let (settings, proxies, may_proxy) = (n64(&v["settings"]) as u8, n64(&v["proxies"]) as u8, n64(&v["mayProxy"]) as u8);
-    let shown = if symbol.is_empty() { format!("#{id}") } else { symbol.to_ascii_uppercase() };
+    // HOW A TOKEN IS CALLED IS THE WALLET'S WORD (`names`): its plugin's
+    // label where it was learned. Until then, and where the wallet cannot
+    // be asked, as this service names it: its symbol, or its number.
+    let shown = crate::names::known(id).unwrap_or_else(|| if symbol.is_empty() { format!("#{id}") } else { symbol.to_ascii_uppercase() });
     Token {
         id,
         precision: n64(&v["precision"]).min(18) as u8,
@@ -238,6 +241,7 @@ pub fn token_of(v: &Value) -> Token {
         proxied: may_proxy & 1 != 0,
         symbol: shown,
         issuer,
+        note: crate::names::note(id),
     }
 }
 

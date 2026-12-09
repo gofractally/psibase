@@ -165,8 +165,10 @@ the stream ended and is being asked for again.
   it changed arrives by events. Nothing the plugin holds is changed from a
   reply.
 - **Funds.** `deposit` and `withdraw` are one transaction each, whose
-  transfer the WALLET's plugin adds (`deposit_into` / `withdraw_from`): it
-  crosses apps, so the user is asked by their client. A first deposit of a
+  transfer is ASKED of the WALLET's plugin (`request_payment`): the wallet
+  decides whether the user must be asked, asks in its own view, and adds
+  its own transfer; until the user decided the call fails `needs-user`, as
+  the wallet said it, and is asked again afterwards. A first deposit of a
   token also carries the exchange's `offer` (the exchange accepts the token
   and offers trading balances in it); a cancelled token is refused before
   the wallet is asked. A withdrawal the ledger refuses because the user has

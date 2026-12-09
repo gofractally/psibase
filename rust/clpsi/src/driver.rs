@@ -161,6 +161,8 @@ pub enum Msg {
     /// The verify services an app's plugin may name in evidence, as the
     /// chain says (or why that could not be read).
     Verifiers { app: String, list: Result<Vec<String>> },
+    /// A transfer being finished on another network ([`crate::across`]).
+    Across(crate::across::Event),
 }
 
 /// An installed package, as the chain's `packages` service records it
@@ -492,6 +494,9 @@ pub enum QuestionKind {
     /// `host.outside` for a host that is not on the user's list: clpsi's
     /// own question. Yes is remembered and the request is made.
     Outside { call: u64, app: String, via: String, host: String, request: host::OutsideRequest },
+    /// clpsi's own question before it finishes transfers on another
+    /// network as the person's account there ([`crate::across`]).
+    Across { id: u64 },
 }
 
 impl Question {
@@ -500,6 +505,7 @@ impl Question {
             QuestionKind::Ask { choices, .. } => choices.clone(),
             QuestionKind::Sign { .. } => vec!["Sign and send".to_string(), "Cancel".to_string()],
             QuestionKind::Outside { .. } => vec!["Allow, and remember".to_string(), "Not now".to_string()],
+            QuestionKind::Across { .. } => vec!["Yes, from now on".to_string(), "Not now".to_string()],
             QuestionKind::Passphrase { .. } | QuestionKind::Pick { .. } | QuestionKind::Save { .. } => vec![],
         }
     }
@@ -512,6 +518,7 @@ impl Question {
     pub fn call(&self) -> u64 {
         match &self.kind {
             QuestionKind::Ask { call, .. } | QuestionKind::Sign { call } | QuestionKind::Passphrase { call } | QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. } | QuestionKind::Outside { call, .. } => *call,
+            QuestionKind::Across { id } => *id,
         }
     }
     pub fn is_secret(&self) -> bool {
@@ -673,6 +680,10 @@ pub struct Terminal {
     /// terminal's request answers, once. `given_save`: likewise `-o
     /// <file>` for the next `host.save_file`.
     pub given_files: Option<Vec<PathBuf>>,
+    /// What an unattended run says of its own workings on the error
+    /// stream goes to the developer's log only ([`crate::across`]: the
+    /// person reads clpsi's own lines there).
+    pub quiet: bool,
     pub given_save: Option<PathBuf>,
     /// Where this terminal's chooser of files opens: the directory the
     /// terminal's process was started in (none: this process's), and
@@ -691,9 +702,11 @@ pub struct Driver {
     home: Home,
     pub user: String,
     pub chain: String,
-    key: Option<String>,
+    pub(crate) key: Option<String>,
     vault: VaultClient,
-    tx: mpsc::UnboundedSender<Msg>,
+    pub(crate) tx: mpsc::UnboundedSender<Msg>,
+    /// The questions of transfers being finished on another network ([`crate::across`]).
+    pub(crate) across: crate::across::Open,
     rx: mpsc::UnboundedReceiver<Msg>,
     socket: Option<mpsc::UnboundedSender<events::Command>>,
     subs: HashMap<u32, Sub>,
@@ -956,6 +969,7 @@ impl Driver {
             chain: chain.to_string(),
             key,
             tx,
+            across: Default::default(),
             rx,
             socket: None,
             subs: HashMap::new(),
@@ -1054,6 +1068,14 @@ impl Driver {
         }
     }
 
+    /// Answers a request about the screen that a view run outside the
+    /// broker made earlier ([`crate::across`]).
+    pub(crate) fn answer_view(&mut self, seat: SeatId, app: &str, local: u64, result: std::result::Result<Vec<u8>, String>) {
+        if let Some(views) = self.views.as_mut() {
+            views.answer(seat, app, local, result);
+        }
+    }
+
     /// Carries between the broker and the views this process runs outside
     /// it: replies and events out of the broker to the views, the views'
     /// requests into the broker, their calls about the screen answered
@@ -1068,7 +1090,13 @@ impl Driver {
             }
         }
         let (calls, routed) = views.route(&mut self.broker);
+        let mut carries = Vec::new();
         for (call, local) in calls {
+            if call.method == "carry" && local != 0 {
+                // (Answered later: `views` is put back first.)
+                carries.push((call, local));
+                continue;
+            }
             // The screen of the terminal that view is on, and no other.
             let from = psibase_client_plugin::envelope::view_address(&call.app);
             let result = self.screen(call.seat, &call.app, &from, &call.method, &call.body);
@@ -1080,6 +1108,10 @@ impl Driver {
             crate::dev_log(&line);
         }
         self.views = Some(views);
+        for (call, local) in carries {
+            let reply = crate::across::Reply::Outside { seat: call.seat, app: call.app.clone(), local };
+            crate::across::asked(self, call.seat, &call.app, reply, &call.body);
+        }
         delivered || routed
     }
 
@@ -1256,6 +1288,7 @@ impl Driver {
                 }
             },
             Msg::AppliedAt(applied) => self.last_applied = Some(applied),
+            Msg::Across(event) => crate::across::event(self, event),
             Msg::KeyChecked(still_this_accounts) => {
                 if !still_this_accounts {
                     self.key_replaced();
@@ -1438,6 +1471,9 @@ impl Driver {
     /// A view's only calls to the host: what it shows. (A view that is a
     /// member of the broker; one run outside it never asks the broker.)
     fn screen_call(&mut self, call: HostCall) {
+        if call.method == "carry" && !call.notification {
+            return crate::across::asked(self, 0, &call.app, crate::across::Reply::Member(call.id), &call.body);
+        }
         let result = self.screen(0, &call.app, &call.from, &call.method, &call.body);
         if !call.notification {
             match result {
@@ -2010,7 +2046,7 @@ impl Driver {
     /// Asks the person at `seat`. Nobody's, or a terminal that has left:
     /// the question is refused as the host's own ([`no_terminal`]; nobody
     /// said no), and no other terminal is asked in its place.
-    fn ask(&mut self, seat: Option<SeatId>, question: Question) {
+    pub(crate) fn ask(&mut self, seat: Option<SeatId>, question: Question) {
         let open = self.questions_open();
         match seat.and_then(|seat| self.terminals.get_mut(&seat)) {
             Some(terminal) => {
@@ -2043,6 +2079,7 @@ impl Driver {
 
     fn decide(&mut self, seat: Option<SeatId>, question: Question, answer: Answer) {
         match (question.kind, answer) {
+            (QuestionKind::Across { id }, answer) => crate::across::answered(self, id, matches!(answer, Answer::Choice(0))),
             // Yes: on the list from now on, and the request is made.
             (QuestionKind::Outside { call, app, via, host, request }, Answer::Choice(0)) => {
                 match crate::outside::List::of(&self.home, &self.chain, &self.user).set(&app, &via, &host, true, self.now()) {
@@ -2158,7 +2195,8 @@ impl Driver {
                     .join(", ")
             );
             crate::dev_log(&said);
-            if self.unattended_of(self.whose(call.root)).is_some() {
+            let seat = self.whose(call.root);
+            if self.unattended_of(seat).is_some() && !seat.is_some_and(|seat| self.term(seat).quiet) {
                 eprintln!("clpsi: {said}");
             }
         }
@@ -2177,7 +2215,14 @@ impl Driver {
             "transaction for {} (origin {}{}): {}",
             call.app,
             call.origin,
-            if call.confirm { ", the user is asked" } else { "" },
+            if call.confirm {
+                ", the user is asked".to_string()
+            } else if !call.joined.is_empty() {
+                // (gofractally/psibase#2463: each of these apps' own plugins said the user allowed its actions.)
+                format!(", allowed by {}", call.joined.iter().map(|j| format!("{} ({})", j.service, j.how)).collect::<Vec<_>>().join(", "))
+            } else {
+                String::new()
+            },
             packed.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>().join(" + ")
         ));
         // Whose transaction it is: the terminal whose view's request led
@@ -3153,6 +3198,43 @@ pub(crate) mod tests {
         asks_host(&mut driver, &mall, "mall", Some(at_mall), 61, "tx_submit", &(handle,));
         // (Not refused: it waits to be shown to the user, who is asked.)
         assert!(mall.replies(61).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_shared_transaction_is_signed_unasked_when_each_other_apps_plugin_said_the_user_allowed_its_action_and_asked_about_otherwise() {
+        // gofractally/psibase#2463. Mall's view asked mall's plugin, which opens its own transaction with its own
+        // action and asks shop's plugin; shop's plugin adds an action of shop's.
+        let (mut driver, shop, _one, _two, _home) = two_terminals("tx-allowed");
+        let mall = a_mall(&mut driver);
+        let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
+        let at_mall = mall.got().iter().rev().find(|e| e.method == "checkout").unwrap().request;
+        let pay = || vec![host::Action { method: "pay".to_string(), data: vec![] }];
+        let open = |driver: &mut Driver, number: u64| -> u64 {
+            asks_host(driver, &mall, "mall", Some(at_mall), number, "tx_open", &());
+            let handle: u64 = answer_of(&mall, number);
+            asks_host(driver, &mall, "mall", Some(at_mall), number + 1, "tx_add", &(handle, vec![host::Action { method: "receive".to_string(), data: vec![] }]));
+            handle
+        };
+        // WITH shop's plugin's word (the user approved it in shop's own view, or shop holds a permission): the
+        // terminal asks nothing and goes to sign. (This driver has no key: that is where it stops, and what
+        // says it got there.)
+        for (number, how) in [(10u64, host::Allowed::Once), (20, host::Allowed::Standing)] {
+            let handle = open(&mut driver, number);
+            asks_host(&mut driver, &shop, "shop", Some(at_shop), number + 2, "tx_add_allowed", &(handle, pay(), how as u8));
+            assert!(shop.replies(number + 2).iter().all(|reply| reply.0 != ERROR), "shop's word is taken");
+            asks_host(&mut driver, &mall, "mall", Some(at_mall), number + 3, "tx_submit", &(handle,));
+            assert!(driver.question(1).is_none() && driver.question(2).is_none(), "nobody is asked: the owning plugin's word is the consent");
+            assert!(refusal(&mall, number + 3).contains("no key for this account"), "{}", refusal(&mall, number + 3));
+        }
+        // The mall's plugin cannot say it for shop: the word is refused from the opener, and what it adds is the mall's own.
+        let handle = open(&mut driver, 30);
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 32, "tx_add_allowed", &(handle, pay(), 1u8));
+        assert!(refusal(&mall, 32).contains("adds its own actions plainly"), "{}", refusal(&mall, 32));
+        // WITHOUT the word the same transaction is one the user is asked about, as ever.
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 33, "tx_add", &(handle, pay()));
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 34, "tx_submit", &(handle,));
+        // (Not refused and not signed: it waits to be shown to the user, who is asked.)
+        assert!(mall.replies(34).is_empty());
     }
 
     #[tokio::test]

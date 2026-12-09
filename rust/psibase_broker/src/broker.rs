@@ -51,7 +51,13 @@
 //!   service only: being signed in is the approval. For everything that
 //!   crosses apps the driver is told to ask ([`HostCall::confirm`]), unless
 //!   the plugin whose service's actions they all are says the user allowed
-//!   it beforehand (`submit_under`: a standing permission that plugin keeps).
+//!   it beforehand (`submit_under`: a standing permission that plugin keeps),
+//!   or it is a shared transaction, started by the opener's own app's view,
+//!   in which EVERY action that is not the opener's own was added by its
+//!   own service's plugin WITH ITS WORD that the user allowed it
+//!   (`tx_add_allowed`: gofractally/psibase#2463). The word is said per
+//!   action, by the plugin that built it, and by nobody for it: an action
+//!   added without it is asked about as before.
 //! - **What the host is told of a transaction, for its own check.** The
 //!   broker decides whether the user is asked; a host that reaches a key
 //!   checks once more, from what it is about to sign, and for that it is
@@ -69,7 +75,7 @@
 use anyhow::Result;
 use psibase_client_plugin::envelope::{self, Envelope, ERROR, HELD, HOST, LOGIN, NEXT, OK, VAULT, VIEWS};
 use psibase_client_plugin::host::api::args;
-use psibase_client_plugin::host::Evidence;
+use psibase_client_plugin::host::{Allowed, Evidence};
 use psibase_client_plugin::{failure, kind};
 use psio::{JsonText, PsszPack, PsszUnpack};
 use std::collections::{HashMap, VecDeque};
@@ -100,6 +106,16 @@ pub struct TxAction {
     pub service: String,
     pub method: String,
     pub data: Vec<u8>,
+}
+
+/// A service whose plugin added actions to another app's transaction and
+/// said the user allowed them ([`HostCall::joined`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Joined {
+    pub service: String,
+    /// `once` or `standing` (`psibase_client_plugin::host::Allowed::word`);
+    /// `standing` if any of the service's actions was allowed that way.
+    pub how: String,
 }
 
 /// One transaction for the driver to sign and push, as the signed-in user.
@@ -228,6 +244,9 @@ struct Tx {
     /// transaction ends with it. None: opened by a task of the plugin's own.
     request: Option<u64>,
     actions: Vec<TxAction>,
+    /// For each action, how its plugin said the user allowed it
+    /// (`tx_add_allowed`); None: it did not say. As long as `actions`.
+    allowed: Vec<Option<Allowed>>,
     /// What was attached with `tx_prove`: the app whose plugin attached it, and the piece.
     evidence: Vec<(String, Evidence)>,
 }
@@ -338,6 +357,14 @@ pub struct HostCall {
     /// `confirm`. It is the broker's word: the plugin's own app, not
     /// anything the plugin passed.
     pub under: Option<String>,
+    /// For [`SUBMIT`]: the services, other than the submitting plugin's
+    /// own, whose plugins added actions to this shared transaction with
+    /// their word that the user allowed them (`tx_add_allowed`), when THAT
+    /// is why the user is not asked. Empty for every other transaction.
+    /// Never set together with `confirm` or `under`. It is the broker's
+    /// word: each service is the app of the plugin that added the action
+    /// and said so; no plugin can say it for another.
+    pub joined: Vec<Joined>,
     /// For [`SUBMIT`]: how many LEADING actions of the transaction are
     /// what the broker itself obtained from the fuel app's plugin
     /// ([`Broker::set_fuel_app`]): added to a transaction the broker
@@ -409,6 +436,8 @@ pub struct Broker {
     /// The host shows an app's view only for a chain that app's own view
     /// started ([`Broker::set_presents_own_only`]).
     presents_own_only: bool,
+    /// The views' requests for which another app's view IS shown ([`Broker::show_others_for`]).
+    shown_roots: std::collections::HashSet<u64>,
     /// For an app, the verify services its plugin may name in evidence:
     /// the HOST's word ([`Broker::set_allowed_verifiers`]). No entry: none.
     allowed_verifiers: HashMap<String, Vec<String>>,
@@ -452,6 +481,7 @@ impl Broker {
             load_parked: Vec::new(),
             vouching: false,
             presents_own_only: false,
+            shown_roots: std::collections::HashSet::new(),
             allowed_verifiers: HashMap::new(),
             host_lists_verifiers: false,
             verifier_parked: Vec::new(),
@@ -574,6 +604,7 @@ impl Broker {
                 notification: true,
                 confirm: false,
                 under: None,
+                joined: Vec::new(),
                 fuel: 0,
             });
         }
@@ -622,6 +653,25 @@ impl Broker {
     /// terminal): every `present` is the host's to show.
     pub fn set_presents_own_only(&mut self, own_only: bool) {
         self.presents_own_only = own_only;
+    }
+
+    /// THE ONE EXCEPTION to [`Broker::set_presents_own_only`]: the request
+    /// `root` (a view's, as [`Broker::request_as`] returned it) was made
+    /// through a page of the network's own that CAN show another app's
+    /// view over the one that asked, without anybody navigating (the home
+    /// dock: gofractally/psibase#2444). A `present` on the chain of such a
+    /// request is a presentation as in a terminal: the host is asked to
+    /// show the owning app's view, the caller is held, and the plugin's
+    /// `dismiss` has the call delivered once more. Said by the host for
+    /// each request, before the request is carried; forgotten with
+    /// [`Broker::forget_shown`].
+    pub fn show_others_for(&mut self, root: u64) {
+        self.shown_roots.insert(root);
+    }
+
+    /// The request `root` is over: nothing more is presented for it.
+    pub fn forget_shown(&mut self, root: u64) {
+        self.shown_roots.remove(&root);
     }
 
     /// Which verify services `app`'s plugin may name in the evidence of
@@ -1000,6 +1050,7 @@ impl Broker {
                     notification: true,
                     confirm: false,
                     under: None,
+                joined: Vec::new(),
                     fuel: 0,
                 });
             }
@@ -1041,10 +1092,11 @@ impl Broker {
                 notification,
                 confirm: false,
                 under: None,
+                joined: Vec::new(),
                 fuel: 0,
             };
             // Transactions are the broker's own: who may add what is policy.
-            if kind == Kind::Plugin && matches!(call.method.as_str(), "submit" | "submit_with" | "submit_under" | "tx_open" | "tx_add" | "tx_prove" | "tx_submit" | "tx_drop") {
+            if kind == Kind::Plugin && matches!(call.method.as_str(), "submit" | "submit_with" | "submit_under" | "tx_open" | "tx_add" | "tx_add_allowed" | "tx_prove" | "tx_submit" | "tx_drop") {
                 return self.transaction(call, instance, serving);
             }
             // A plugin's runtime says its state changed: the landing
@@ -1254,7 +1306,7 @@ impl Broker {
             };
             call.method = PRESENT.to_string();
             call.body = psio::to_pssz(&presentation);
-            if self.presents_own_only && call.origin != call.app {
+            if self.presents_own_only && call.origin != call.app && !self.shown_roots.contains(&call.root) {
                 // Another app's view started this, and this host shows a
                 // view only to the user who is in its app: NOT a
                 // presentation. Nothing is recorded, so nothing is ever
@@ -1488,6 +1540,7 @@ impl Broker {
                                     notification: true,
                                     confirm: false,
                                     under: None,
+                joined: Vec::new(),
                                     fuel: 0,
                                 });
                             }
@@ -1529,7 +1582,7 @@ impl Broker {
                 let handle = self.next_id;
                 self.txs.insert(
                     handle,
-                    Tx { opener: call.from.clone(), opener_instance: instance, request: serving, actions: Vec::new(), evidence: Vec::new() },
+                    Tx { opener: call.from.clone(), opener_instance: instance, request: serving, actions: Vec::new(), allowed: Vec::new(), evidence: Vec::new() },
                 );
                 Ok(Some(psio::to_pssz(&handle)))
             }
@@ -1550,6 +1603,56 @@ impl Broker {
                 if tx.actions.len() + a.actions.len() > MAX_ACTIONS {
                     return Err(format!("a transaction has at most {MAX_ACTIONS} actions"));
                 }
+                tx.allowed.extend(a.actions.iter().map(|_| None));
+                tx.actions.extend(stamp(&call.app, a.actions));
+                Ok(Some(Vec::new()))
+            }
+            // AN ACTION WITH ITS PLUGIN'S WORD THAT THE USER ALLOWED IT
+            // (`SharedTransaction::add_allowed`, gofractally/psibase#2463).
+            //   - WHO: a plugin that JOINED: serving a request that descends
+            //     from the opener's request for this transaction. Never the
+            //     opener (its own actions need no word), never on the
+            //     broker's own transaction (fuel).
+            //   - WHOSE: the action is stamped with the caller's own app, as
+            //     every action is, so the word is about the caller's own
+            //     service's action and no other. No plugin says it for
+            //     another's.
+            //   - WHAT IT DOES: nothing here. Where the transaction leaves
+            //     (`tx_submit`), it is not asked about if every action that
+            //     is not the opener's carries the word.
+            "tx_add_allowed" => {
+                let a: args::tx_add_allowed = psio::from_pssz(&call.body).map_err(bad)?;
+                let Some(how) = Allowed::from_wire(a.how) else {
+                    self.counters.refused += 1;
+                    return Err(format!("{} is not a way the user allows an action that this client knows", a.how));
+                };
+                let joined = match self.txs.get(&a.handle) {
+                    None => return Err(GONE.to_string()),
+                    Some(tx) if tx.opener == HOST => {
+                        self.counters.refused += 1;
+                        return Err("the client's own transaction takes no word that the user allowed an action".to_string());
+                    }
+                    Some(tx) if tx.opener == call.from => {
+                        self.counters.refused += 1;
+                        return Err("the plugin that opened a transaction adds its own actions plainly: the word that the user allowed an action is a joining plugin's".to_string());
+                    }
+                    Some(tx) => tx.request.map_or(false, |root| serving.is_some() && self.descends(serving, root)),
+                };
+                if !joined {
+                    self.counters.refused += 1;
+                    return Err("this transaction is not yours to add to: its opener did not ask you".to_string());
+                }
+                let tx = self.txs.get_mut(&a.handle).unwrap();
+                if tx.actions.len() + a.actions.len() > MAX_ACTIONS {
+                    return Err(format!("a transaction has at most {MAX_ACTIONS} actions"));
+                }
+                self.log.push(format!(
+                    "{}: says the user allowed ({}) {}",
+                    call.app,
+                    how.word(),
+                    a.actions.iter().map(|action| action.method.as_str()).collect::<Vec<_>>().join(" + ")
+                ));
+                tx.allowed.extend(a.actions.iter().map(|_| Some(how)));
                 tx.actions.extend(stamp(&call.app, a.actions));
                 Ok(Some(Vec::new()))
             }
@@ -1615,6 +1718,7 @@ impl Broker {
                                 notification: true,
                                 confirm: false,
                                 under: None,
+                joined: Vec::new(),
                                 fuel: 0,
                             });
                         }
@@ -1654,6 +1758,22 @@ impl Broker {
                 if !evidence.is_empty() {
                     self.evidence_by.insert(id, by);
                 }
+                // WHOSE WORD EACH OTHER APP'S ACTION HAS. Only if EVERY action
+                // that is not the opener's own carries its plugin's word is
+                // anything said to the host; one without it, and the whole
+                // transaction is asked about as before.
+                let mut call = call;
+                let others: Vec<(&TxAction, &Option<Allowed>)> = tx.actions.iter().zip(&tx.allowed).filter(|(action, _)| action.service != call.app).collect();
+                if tx.allowed.len() == tx.actions.len() && others.iter().all(|(_, how)| how.is_some()) {
+                    for (action, how) in others {
+                        let how = how.unwrap();
+                        match call.joined.iter_mut().find(|j| j.service == action.service) {
+                            Some(j) if how == Allowed::Standing => j.how = how.word().to_string(),
+                            Some(_) => {}
+                            None => call.joined.push(Joined { service: action.service.clone(), how: how.word().to_string() }),
+                        }
+                    }
+                }
                 let handed = self.hand_to_driver(call, tx.actions, false, evidence);
                 if handed.is_err() {
                     self.evidence_by.remove(&id);
@@ -1687,12 +1807,24 @@ impl Broker {
         // Whether the user is asked is decided by what was asked for,
         // before anything is added for fuel.
         let crosses = must_confirm(&call.origin, &call.app, &actions);
-        let confirm = !approved_before && crosses;
+        // A SHARED TRANSACTION WHOSE OTHER APPS' ACTIONS ARE ALL ALLOWED BY
+        // THEIR OWN PLUGINS (`call.joined`, set by `tx_submit` and by nothing
+        // else): not asked about, but only when the view that started it is
+        // the submitting plugin's own app's. Started by another app's view,
+        // it is asked about whatever was said.
+        let allowed_by_owners = !call.joined.is_empty() && call.origin == call.app && !approved_before;
+        if !allowed_by_owners {
+            call.joined.clear();
+        }
+        let confirm = !approved_before && crosses && !allowed_by_owners;
         if !evidence.is_empty() && (confirm || approved_before) {
             // A shared transaction with attached evidence (`tx_prove`)
-            // that ALSO holds another app's action, or that another app's
-            // view started, comes here: it would have to be confirmed, so
-            // it is refused. (`submit_with` cannot get here: it stamps
+            // that ALSO holds another app's action WITHOUT that app's
+            // plugin's word that the user allowed it, or that another
+            // app's view started, comes here: it would have to be
+            // confirmed, so it is refused. (One whose other apps' actions
+            // all carry the word is not asked about, and carries its
+            // evidence. `submit_with` cannot get here: it stamps
             // every action with the plugin's own app and is refused on
             // another app's request.)
             self.counters.refused += 1;
@@ -1744,6 +1876,7 @@ impl Broker {
                     notification: true,
                     confirm: false,
                     under: None,
+                joined: Vec::new(),
                     fuel: 0,
                 });
             }
@@ -1772,7 +1905,7 @@ impl Broker {
         let (handle, id) = (self.next_id - 1, self.next_id);
         // The broker's own transaction, open while the plugin is asked:
         // whoever serves that request, or one made for it, may add.
-        self.txs.insert(handle, Tx { opener: HOST.to_string(), opener_instance: 0, request: Some(id), actions: Vec::new(), evidence: Vec::new() });
+        self.txs.insert(handle, Tx { opener: HOST.to_string(), opener_instance: 0, request: Some(id), actions: Vec::new(), allowed: Vec::new(), evidence: Vec::new() });
         self.pending.insert(
             id,
             Pending {
@@ -2979,6 +3112,242 @@ mod tests {
         // The driver's answer reaches the opener.
         p.broker.host_reply(calls[0].id, "ok", vec![9]);
         assert_eq!(answer_to(&p.symbol, 9).body, [9]);
+    }
+
+    // ---- an action with its own plugin's word that the user allowed it (gofractally/psibase#2463) ----
+
+    fn allowed(handle: u64, method: &str, how: u8) -> Vec<u8> {
+        psio::to_pssz(&(handle, action(method), how))
+    }
+
+    fn handed_on(p: &mut Purchase, local: u64) -> HostCall {
+        p.symbol.send_next(host_request("tx_submit", local, psio::to_pssz(&(p.handle,)), p.at_symbol));
+        poke(&mut p.broker, "symbol").into_iter().find(|call| call.method == SUBMIT).expect("handed to the driver")
+    }
+
+    #[test]
+    fn a_shared_transaction_whose_other_action_its_own_plugin_allowed_is_not_asked_about() {
+        let mut p = purchase();
+        p.tokens.send_next(host_request("tx_add_allowed", 5, allowed(p.handle, "credit", 1), p.at_tokens));
+        poke(&mut p.broker, "tokens");
+        assert_eq!(answer_to(&p.tokens, 5).method, "ok");
+        let call = handed_on(&mut p, 9);
+        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        let named: Vec<(&str, &str)> = submit.actions.iter().map(|a| (a.service.as_str(), a.method.as_str())).collect();
+        assert_eq!(named, [("symbol", "create"), ("tokens", "credit")]);
+        assert!(!call.confirm, "the wallet's plugin said the user allowed its action");
+        assert_eq!(call.joined, [Joined { service: "tokens".into(), how: "once".into() }]);
+        assert_eq!(call.under, None, "no standing permission of the SUBMITTING plugin is why");
+    }
+
+    #[test]
+    fn an_action_added_without_the_word_is_asked_about_as_before_and_one_is_enough() {
+        // Without the word: today's transaction, and nothing said to the host.
+        let mut p = purchase();
+        p.tokens.send_next(host_request("tx_add", 5, psio::to_pssz(&(p.handle, action("credit"))), p.at_tokens));
+        poke(&mut p.broker, "tokens");
+        let call = handed_on(&mut p, 9);
+        assert!(call.confirm && call.joined.is_empty());
+        // One with the word and one without: asked, and nothing said.
+        let mut p = purchase();
+        p.tokens.send_next(host_request("tx_add_allowed", 5, allowed(p.handle, "credit", 1), p.at_tokens));
+        p.tokens.send_next(host_request("tx_add", 6, psio::to_pssz(&(p.handle, action("accept"))), p.at_tokens));
+        poke(&mut p.broker, "tokens");
+        assert_eq!((answer_to(&p.tokens, 5).method, answer_to(&p.tokens, 6).method), ("ok".to_string(), "ok".to_string()));
+        let call = handed_on(&mut p, 9);
+        assert!(call.confirm, "one action of tokens has nobody's word");
+        assert!(call.joined.is_empty(), "nothing is said of a transaction that is asked about");
+    }
+
+    #[test]
+    fn the_word_is_about_the_callers_own_service_and_nobody_says_it_for_another() {
+        // A third plugin that symbol also asked says the word, naming the wallet's method: what it added is
+        // ITS OWN service's action, and the wallet's (added without the word) is still asked about.
+        let mut p = purchase();
+        let shop = Fake::default();
+        p.broker.add_plugin("shop", Box::new(shop.clone()));
+        p.symbol.send_next(Envelope { on_behalf_of: Some(p.at_symbol), ..request("shop", "help", 4) });
+        poke(&mut p.broker, "symbol");
+        let at_shop = shop.last().request;
+        shop.send_next(host_request("tx_add_allowed", 5, allowed(p.handle, "credit", 1), at_shop));
+        poke(&mut p.broker, "shop");
+        assert_eq!(answer_to(&shop, 5).method, "ok");
+        p.tokens.send_next(host_request("tx_add", 6, psio::to_pssz(&(p.handle, action("credit"))), p.at_tokens));
+        poke(&mut p.broker, "tokens");
+        let call = handed_on(&mut p, 9);
+        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        let named: Vec<(&str, &str)> = submit.actions.iter().map(|a| (a.service.as_str(), a.method.as_str())).collect();
+        assert_eq!(named, [("symbol", "create"), ("shop", "credit"), ("tokens", "credit")], "shop's action is shop's, whatever it is called");
+        assert!(call.confirm && call.joined.is_empty(), "the wallet's action has no word of the wallet's");
+        // With the wallet's own word too, each service is named once, by its own plugin's word.
+        let mut p = purchase();
+        let shop = Fake::default();
+        p.broker.add_plugin("shop", Box::new(shop.clone()));
+        p.symbol.send_next(Envelope { on_behalf_of: Some(p.at_symbol), ..request("shop", "help", 4) });
+        poke(&mut p.broker, "symbol");
+        let at_shop = shop.last().request;
+        shop.send_next(host_request("tx_add_allowed", 5, allowed(p.handle, "ship", 1), at_shop));
+        poke(&mut p.broker, "shop");
+        p.tokens.send_next(host_request("tx_add_allowed", 6, allowed(p.handle, "credit", 1), p.at_tokens));
+        p.tokens.send_next(host_request("tx_add_allowed", 7, allowed(p.handle, "credit", 2), p.at_tokens));
+        poke(&mut p.broker, "tokens");
+        let call = handed_on(&mut p, 9);
+        assert!(!call.confirm);
+        assert_eq!(
+            call.joined,
+            [Joined { service: "shop".into(), how: "once".into() }, Joined { service: "tokens".into(), how: "standing".into() }],
+            "a service allowed both ways is said to be standing: the stricter check"
+        );
+    }
+
+    #[test]
+    fn the_word_is_refused_from_the_opener_from_a_plugin_not_asked_and_in_a_form_not_known() {
+        let mut p = purchase();
+        // The opener: its own actions need no word.
+        p.symbol.send_next(host_request("tx_add_allowed", 4, allowed(p.handle, "create", 1), p.at_symbol));
+        poke(&mut p.broker, "symbol");
+        assert!(psio::from_pssz::<String>(&answer_to(&p.symbol, 4).body).unwrap().contains("adds its own actions plainly"));
+        // A way this client does not know (a later value): refused, not taken for one it knows.
+        p.tokens.send_next(host_request("tx_add_allowed", 5, allowed(p.handle, "credit", 3), p.at_tokens));
+        p.tokens.send_next(host_request("tx_add_allowed", 6, allowed(p.handle, "credit", 0), p.at_tokens));
+        poke(&mut p.broker, "tokens");
+        for local in [5, 6] {
+            assert!(psio::from_pssz::<String>(&answer_to(&p.tokens, local).body).unwrap().contains("is not a way the user allows"));
+        }
+        // A plugin that guessed the handle, serving nothing of the opener's.
+        let (evil, evil_view) = (Fake::default(), Fake::default());
+        p.broker.add_plugin("evil", Box::new(evil.clone()));
+        evil_view.send_next(request("evil", "go", 1));
+        p.broker.add_view("evil", Box::new(evil_view.clone()));
+        p.broker.pump();
+        let serving = evil.last().request;
+        evil.send_next(host_request("tx_add_allowed", 4, allowed(p.handle, "drain", 1), serving));
+        evil.send_next(host_request("tx_add_allowed", 5, allowed(p.handle, "drain", 1), p.at_tokens));
+        poke(&mut p.broker, "evil");
+        for local in [4, 5] {
+            assert!(psio::from_pssz::<String>(&answer_to(&evil, local).body).unwrap().contains("not yours to add to"));
+        }
+        // Nothing of all that is in the transaction.
+        let call = handed_on(&mut p, 9);
+        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        assert_eq!(submit.actions.len(), 1);
+        assert!(!call.confirm && call.joined.is_empty());
+    }
+
+    #[test]
+    fn a_shared_transaction_another_apps_view_started_is_asked_about_whatever_was_said() {
+        // shop's view asks shop's plugin, which asks symbol; symbol opens the transaction; tokens adds with the word.
+        let mut broker = Broker::new("alice", "c");
+        let (view, symbol, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("symbol", Box::new(symbol.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        let shop = Fake::default();
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(view.clone()));
+        broker.pump();
+        let at_shop = shop.last().request;
+        shop.send_next(Envelope { on_behalf_of: Some(at_shop), ..request("symbol", "buy", 2) });
+        poke(&mut broker, "shop");
+        let at_symbol = symbol.last().request;
+        symbol.send_next(host_request("tx_open", 1, vec![], at_symbol));
+        poke(&mut broker, "symbol");
+        let handle: u64 = psio::from_pssz(&answer_to(&symbol, 1).body).unwrap();
+        symbol.send_next(host_request("tx_add", 2, psio::to_pssz(&(handle, action("create"))), at_symbol));
+        symbol.send_next(Envelope { on_behalf_of: Some(at_symbol), ..request("tokens", "pay_into", 3) });
+        poke(&mut broker, "symbol");
+        let at_tokens = tokens.last().request;
+        tokens.send_next(host_request("tx_add_allowed", 5, allowed(handle, "credit", 1), at_tokens));
+        poke(&mut broker, "tokens");
+        symbol.send_next(host_request("tx_submit", 9, psio::to_pssz(&(handle,)), at_symbol));
+        let calls = poke(&mut broker, "symbol");
+        let call = calls.iter().find(|call| call.method == SUBMIT).unwrap();
+        assert_eq!((call.app.as_str(), call.origin.as_str()), ("symbol", "shop"));
+        assert!(call.confirm && call.joined.is_empty());
+    }
+
+    #[test]
+    fn attached_evidence_and_another_apps_allowed_action_share_a_transaction() {
+        // The bridge's receive: relay's proof for relay's own verifier, and an action relay's plugin allowed.
+        let mut broker = Broker::new("alice", "c");
+        let c = a_carry(&mut broker);
+        c.relay.send_next(host_request("tx_prove", 5, prove(c.handle, vec![piece("verify-rly", 32, 10)]), c.at_relay));
+        c.relay.send_next(host_request("tx_add_allowed", 6, allowed(c.handle, "deliver", 1), c.at_relay));
+        poke(&mut broker, "relay");
+        assert_eq!((said(&c.relay, 5).0, said(&c.relay, 6).0), (OK.to_string(), OK.to_string()));
+        c.bridge.send_next(host_request("tx_submit", 7, psio::to_pssz(&(c.handle,)), c.at_bridge));
+        let calls = poke(&mut broker, "bridge");
+        let call = calls.iter().find(|call| call.method == SUBMIT).expect("handed to the driver");
+        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        assert!(!call.confirm);
+        assert_eq!(call.joined, [Joined { service: "relay".into(), how: "once".into() }]);
+        assert_eq!(submit.evidence.map(|e| e.len()), Some(1));
+        assert_eq!(submit.evidence_by, Some(vec!["relay".to_string()]), "whose the piece is is still said, and still checked against relay's list");
+    }
+
+    #[test]
+    fn fuel_leads_a_transaction_of_allowed_actions_and_is_not_among_them() {
+        let mut p = purchase();
+        let vserver = Fake::default();
+        p.broker.add_plugin("vserver", Box::new(vserver.clone()));
+        p.broker.set_fuel_app("vserver");
+        p.tokens.send_next(host_request("tx_add_allowed", 5, allowed(p.handle, "credit", 1), p.at_tokens));
+        poke(&mut p.broker, "tokens");
+        p.symbol.send_next(host_request("tx_submit", 9, psio::to_pssz(&(p.handle,)), p.at_symbol));
+        assert!(poke(&mut p.broker, "symbol").iter().all(|call| call.method != SUBMIT), "the fuel app's plugin is asked first");
+        let top_up = vserver.seen().into_iter().find(|e| e.method == TOP_UP).expect("asked to top up");
+        let (fuel_tx,): (u64,) = psio::from_pssz(&top_up.body).unwrap();
+        // The broker's own transaction takes no word.
+        vserver.send_next(host_request("tx_add_allowed", 3, allowed(fuel_tx, "refresh_res", 1), top_up.request));
+        vserver.send_next(host_request("tx_add", 4, psio::to_pssz(&(fuel_tx, action("refresh_res"))), top_up.request));
+        vserver.send_next(Envelope { in_reply_to: Some(top_up.request), method: "ok".into(), ..Envelope::default() });
+        let calls = poke(&mut p.broker, "vserver");
+        assert!(psio::from_pssz::<String>(&answer_to(&vserver, 3).body).unwrap().contains("the client's own transaction takes no word"));
+        let call = calls.iter().find(|call| call.method == SUBMIT).expect("handed to the driver with its fuel");
+        assert_eq!(call.fuel, 1);
+        assert!(!call.confirm);
+        assert_eq!(call.joined, [Joined { service: "tokens".into(), how: "once".into() }], "the fuel app is not a joined service");
+    }
+
+    #[test]
+    fn a_request_made_through_the_dock_is_presented_and_held_where_any_other_is_answered_at_once() {
+        // The browser's rule: another app's view is not shown while the user is in the app that asked.
+        let mut p = purchase();
+        p.broker.set_presents_own_only(true);
+        let present = |request: &str| psio::to_pssz(&("request".to_string(), request.to_string()));
+        p.tokens.send_next(host_request("present", 5, present("r1"), p.at_tokens));
+        let calls = poke(&mut p.broker, "tokens");
+        assert!(calls.iter().all(|call| call.method != PRESENT || call.notification), "told as a hint, with nothing to answer");
+        assert_eq!(answer_to(&p.tokens, 5).method, "error", "the plugin hears at once that its view is not shown");
+
+        // The same request made through the dock (`show_others_for`, said by the host before the request is
+        // carried): a presentation the host answers, as in a terminal.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_presents_own_only(true);
+        let (view, symbol, tokens) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("symbol", Box::new(symbol.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_view("symbol", Box::new(Fake::default()));
+        let root = broker.request_as("symbol/view", "symbol", "buy", vec![]);
+        broker.show_others_for(root);
+        broker.pump();
+        let _ = view;
+        let at_symbol = symbol.last().request;
+        symbol.send_next(Envelope { on_behalf_of: Some(at_symbol), ..request("tokens", "pay_into", 3) });
+        poke(&mut broker, "symbol");
+        let at_tokens = tokens.last().request;
+        tokens.send_next(host_request("present", 5, present("r1"), at_tokens));
+        let calls = poke(&mut broker, "tokens");
+        let shown = calls.iter().find(|call| call.method == PRESENT).expect("the host is asked to show the wallet's view");
+        assert!(!shown.notification, "and answers whether it could");
+        assert_eq!((shown.app.as_str(), shown.origin.as_str(), shown.root), ("tokens", "symbol", root));
+        let presentation: Presentation = psio::from_pssz(&shown.body).unwrap();
+        assert_eq!((presentation.app.as_str(), presentation.request.as_str(), presentation.asker.as_str()), ("tokens", "r1", "symbol"));
+        // Once the request is over, nothing more is presented for it.
+        broker.forget_shown(root);
+        tokens.send_next(host_request("present", 6, present("r2"), at_tokens));
+        let calls = poke(&mut broker, "tokens");
+        assert!(calls.iter().all(|call| call.method != PRESENT || call.notification));
     }
 
     #[test]

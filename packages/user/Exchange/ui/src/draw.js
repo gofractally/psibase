@@ -76,7 +76,8 @@ export function formHtml(id, form, { ids = {}, kept = {}, tokens = null, known =
   const fields = form.fields.map(f => {
     const value = f.name in kept ? kept[f.name] : f.value;
     if (f.name === 'token' && tokens) {
-      return `<label>${esc(f.label)}<select name="token" id="${esc(id)}-token" data-default="${esc(f.value)}">${tokens.map(t => `<option value="${esc(t.id)}" ${String(t.id) === String(value) ? 'selected' : ''}>${esc(t.symbol)} · #${esc(t.id)}</option>`).join('')}</select></label>`;
+      // (Chosen from a list, a token is not a number to type: the label says "Token".)
+      return `<label>Token<select name="token" id="${esc(id)}-token" data-default="${esc(f.value)}">${tokens.map(t => `<option value="${esc(t.id)}" ${String(t.id) === String(value) ? 'selected' : ''}>${esc(t.symbol)}</option>`).join('')}</select></label>`;
     }
     return `<label>${esc(f.label)}<div class="input-wrap"><input name="${esc(f.name)}" inputmode="${f.name === 'token' || f.name === 'other' ? `numeric" list="${esc(id)}-known` : 'decimal'}" value="${esc(value)}" data-default="${esc(f.value)}" placeholder="${esc(f.placeholder)}"><span>${esc(f.unit)}</span></div></label>`;
   }).join('');

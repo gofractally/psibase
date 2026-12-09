@@ -20,9 +20,28 @@
 import * as lib from '/common/common-lib.js';
 import { accessHtml, issuersHtml, empty, estimateParts, fieldValues, formDraft, formHtml, historyHtml, livenessLine, loansHtml, marketRowHtml, ordersHtml, positionHtml, sentHtml, shareHtml, typed, typedValues, u64, safeText as esc } from './draw.js';
 import { bars, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
-import { account, accountRoute, accountText, approvalPage, initialMarket, marketUrl, moveFunds, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
+import { account, accountRoute, accountText, cameBackFromWallet, failureText, initialMarket, marketUrl, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
 
+// ---- THE HOST: the one place this page touches common-lib
+// (packages/user/Supervisor/DOCK-APPS.md). The same page runs in a frame of
+// the dock and on a host of its own; the library knows which.
+/** This app's client plugin: the page reaches its own plugin and no other. */
 const exchange = lib.clientPlugin();
+/** Who is signed in, and the rounds that change it (the dock's, in the dock). */
+const who = lib.account;
+/**
+ * A call that failed because the person must decide in ANOTHER app's own
+ * page (a deposit: the wallet's): `{ app, sentence, hop }`, else null. The
+ * library's: the page reads no request's id and builds no address. In the
+ * dock it is never non-null: the dock shows that app's page on top and the
+ * call is answered afterwards.
+ */
+const needsUser = error => lib.needsUser(error);
+/** On the person's press: what they had entered is kept, the library is told where to go, and goes. */
+function proceed(need, resume) {
+  rememberDraft(resume);
+  exchange.proceed(need);
+}
 const $ = selector => document.querySelector(selector);
 const first = (n, after = null) => ({ first: n, after, last: null, before: null });
 const last = (n, before = null) => ({ first: null, after: null, last: n, before });
@@ -40,6 +59,17 @@ const state = {
 };
 let toastTimer, previousDepth = new Map(), previousChartSignature = '', previousTapeSignature = '';
 const key = v => String(v ?? '');
+// What an exchange with no market yet says, wherever a market would be shown.
+const FIRST_MARKET = {
+  heading: 'No market yet',
+  chart: 'No market yet. A price chart appears here once there is one.',
+  steps: 'To start one: deposit the two tokens you want traded against each other, then choose Markets and create the market.',
+  ticket: 'Deposit a token first (the Deposit tab), then create a market under Markets.',
+  list: 'No market yet. Deposit two tokens, then create the first market here.',
+};
+// THE (i) BESIDE A SYMBOL: where a token is shown by its registered symbol, the wallet says what stands beside it
+// on request (the issuer's name of the token: `Token.note`, the wallet's word). Nothing where the wallet gives none.
+const tokenNote = t => t?.note ? ` <button type="button" class="info" aria-label="About this token" data-tip="${esc(t.note)}: the name its issuer gave it.">i</button>` : '';
 const live = () => state.m && key(state.m.id) === key(state.market) ? state.m : null;
 const coin = t => `<span class="coin ${t.symbol === 'BTC' ? 'coin-btc' : t.symbol === 'USD' ? 'coin-usd' : 'coin-other'}">${t.symbol === 'BTC' ? '₿' : t.symbol === 'USD' ? '$' : esc(t.symbol.replace('#', '').slice(0, 1))}</span>`;
 // Every draft the plugin is asked about or sent is made here: its four texts
@@ -47,7 +77,17 @@ const coin = t => `<span class="coin ${t.symbol === 'BTC' ? 'coin-btc' : t.symbo
 const draft = (kind, fields = {}) => { const d = { kind, market: u64(state.market || 0), side: false, price: '', ticks: 0, amount: '', second: '', owned: 0, token: 0, other: 0, lot: '', token_text: '', other_text: '', ...fields }; for (const text of ['price', 'amount', 'second', 'lot']) d[text] = typed(d[text]); return d; };
 const rememberTokens = m => { for (const t of [m.base, m.quote]) state.tokens.set(key(t.id), t); };
 const knownTokens = () => [...state.tokens.values()].sort((a, b) => a.id - b.id);
-const token = id => state.tokens.get(key(id)) || { id: Number(id), symbol: `#${id}`, precision: 0 };
+// The tokens the person's WALLET holds something of (the plugin's `wallet_tokens`, under their read grant, used on
+// this device): what there is to deposit before any market's tokens are known. Nobody is asked by reading it.
+async function readWalletTokens() {
+  if (!state.user) return;
+  const got = await exchange.attempt('wallet_tokens', {});
+  if (!got.ok) return;
+  let fresh = false;
+  for (const t of got.value) { if (!state.tokens.has(key(t.id))) fresh = true; state.tokens.set(key(t.id), t); }
+  if (fresh && ['deposit', 'withdraw'].includes(state.ticket)) await renderTicket({ keep: true });
+}
+const token = id => state.tokens.get(key(id)) || { id: Number(id), symbol: 'Unknown token', precision: 0 };
 const catalogMarkets = () => { const rows = new Map(state.catalog.map(m => [key(m.id), m])); if (state.m) rows.set(key(state.m.id), state.m); return [...rows.values()].sort((a, b) => Number(BigInt(a.id) - BigInt(b.id))); };
 
 function toast(text, type = '') {
@@ -63,19 +103,18 @@ function setPending(pending) {
   document.querySelectorAll('#market-select,[data-select-market],[data-open="create"]').forEach(control => { control.disabled = pending; });
 }
 
-// ---- who is signed in: the supervisor's frame says; signing in, switching,
-// connecting and logging out are VISITS to the sign-in page (`signInUrls`).
+// ---- who is signed in: the library says (`account`); signing in,
+// switching and signing out are its rounds. In the dock they are the dock's
+// and this page stays; on a host of its own they are visits, and what was
+// entered is kept across them.
 async function readSession() {
-  const answer = await exchange.session();
-  if (answer.unavailable) {
-    // The frame cannot say (always so on WebKit): who the host runs as.
-    const user = exchange.state().user || null;
-    state.user = user; state.accounts = user ? [user] : [];
-  } else { state.user = answer.user; state.accounts = answer.accounts; }
+  await who.ready;
+  state.user = who.current || null;
+  const listed = who.accounts;
+  state.accounts = state.user && !listed.includes(state.user) ? [state.user, ...listed] : listed;
   renderAccount();
 }
-function leaveFor(url) { rememberDraft(); location.href = url; }
-function signIn() { leaveFor(lib.signInUrls.connect()); }
+function signIn() { rememberDraft(); who.signIn(); }
 function renderAccount() {
   $('#account-name').innerHTML = state.user ? account(state.user) : 'Sign in';
   $('#account-identity').innerHTML = state.user ? account(state.user) : 'Your Psibase account';
@@ -120,12 +159,11 @@ function takeMarkets(found, more = false) {
   renderMarketSelect(); renderMarketList();
 }
 // A read the node refused because nobody is signed in: the exchange's host
-// is not public, so a visitor is sent to sign in (once; then it is said).
+// is not public, so a visitor is told to sign in (the page goes nowhere by itself).
 function refused(error) {
   if (state.user) { toast(error.message, 'error'); return; }
   $('#connection-banner').innerHTML = 'Sign in to use the exchange: its markets are shown to signed-in accounts. <button class="button small subtle" data-connect>Sign in</button>';
   $('#connection-banner').hidden = false;
-  if (!sessionStorage.getItem('relay-sent-to-sign-in')) { try { sessionStorage.setItem('relay-sent-to-sign-in', '1'); } catch {} signIn(); }
 }
 async function openMarket(id) {
   const epoch = ++state.epoch;
@@ -236,9 +274,14 @@ function render() {
   if (['deposit', 'withdraw'].includes(state.ticket) && !$('#ticket-content').dataset.ready) renderTicket();
   const m = live();
   if (!m) {
-    $('#depth-chart').innerHTML = '<div class="chart-empty">Supply liquidity to create the first market.</div>';
-    $('#orders-content').innerHTML = empty('Your next market starts here', 'Create a market with two native tokens and initial liquidity.');
-    if (!$('#ticket-content').innerHTML) $('#ticket-content').innerHTML = empty('No active market', 'Create and fund a market to start trading.');
+    // NOBODY HAS MADE A MARKET YET: a finished page that says what to do first, in the order it is done.
+    // (Nothing of a market that is not there: no pair's names, no coin, no figures.)
+    document.querySelectorAll('.base-symbol,.quote-symbol').forEach(el => { el.textContent = ''; });
+    const coinMark = $('.pair-select>.coin'); if (coinMark) coinMark.hidden = true;
+    if ($('#pair-subtitle')) $('#pair-subtitle').textContent = 'Nobody has made a market here yet';
+    $('#depth-chart').innerHTML = `<div class="chart-empty" data-first-time>${FIRST_MARKET.chart}</div>`;
+    $('#orders-content').innerHTML = empty(FIRST_MARKET.heading, FIRST_MARKET.steps);
+    if (!$('#ticket-content').innerHTML) $('#ticket-content').innerHTML = empty(FIRST_MARKET.heading, FIRST_MARKET.ticket);
     return;
   }
   const b = m.base, q = m.quote;
@@ -276,28 +319,38 @@ function renderMarketSelect() {
 // plugin on this device), each with the plugin's mark.
 const listedMarkets = () => state.catalog.map(m => state.m && key(state.m.id) === key(m.id) ? { ...state.m, yours: m.yours, mark: m.mark } : m);
 function renderAccess() { const el = $('#access-line'); el.innerHTML = accessHtml(state.access); el.hidden = !state.access?.text; }
-async function readAccess() { const got = await exchange.attempt('access', {}); state.access = got.ok ? got.value : null; renderAccess(); }
+async function readAccess() { const got = await exchange.attempt('access', {}); state.access = got.ok ? got.value : null; renderAccess(); await readWalletTokens(); if (['deposit', 'withdraw'].includes(state.ticket) && !knownTokens().length) renderTicket({ keep: true }); }
 // The user pressed the button: the wallet asks them; then the list and
-// the ticket are the plugin's to answer again. In a browser the wallet
-// asks on its own approval page (the plugin's answer is `needs-user` with
-// the request's id): it is opened beside this page, and the button asks
-// again when the user is back.
-async function grantAccess() {
+// the ticket are the plugin's to answer again. In the dock the wallet asks
+// in its own frame and this call is answered afterwards. On a host of its
+// own the wallet asks on its approval page: its sentence and one button
+// are shown in the line, and on the way back the page asks again by itself.
+async function grantAccess(from = null) {
   const got = await exchange.attempt('grant', {});
   if (!got.ok) {
-    const decide = approvalPage(got.error.message, state.user);
-    if (!decide) { toast(got.error.message, 'error'); return; }
-    window.open(decide, '_blank', 'noopener');
-    toast('Decide in your wallet (opened in another tab), then press the button again.');
+    const need = needsUser(got.error);
+    if (!need) { toast(failureText(got.error), 'error'); return; }
+    // (Shown where the person pressed: in the ticket, or in the line under the market's name.)
+    showNeed(from?.closest('[data-no-tokens]')?.querySelector('#funds-need') ?? $('#access-line'), need, { grant: true });
     return;
   }
   state.access = got.value; renderAccess();
+  await readWalletTokens();
   const list = await exchange.attempt('markets', { page: first(100) }); if (list.ok) takeMarkets(list.value);
   await renderTicket({ keep: true });
 }
+// Where the person must decide in another app's page: that app's own
+// sentence, as it said it, and ONE button. `resume`: what the page asks
+// again when the person is back.
+let waiting = null;
+function showNeed(place, need, resume) {
+  waiting = { need, resume };
+  place.hidden = false;
+  place.innerHTML = `<div class="need-user" data-need="${esc(need.app)}"><p>${esc(need.sentence)}</p><button type="button" class="button primary" data-proceed>Continue in ${need.app === 'tokens' ? 'your wallet' : esc(accountText(need.app))}</button></div>`;
+}
 function renderMarketList() {
   $('#market-list').innerHTML = listedMarkets().map(m => marketRowHtml(m, coin(m.base))).join('')
-    || `<tr><td colspan="6" style="text-align:center;padding:35px;color:var(--muted)">${state.catalogRead ? 'Supply liquidity to create the first market.' : 'Reading the markets…'}</td></tr>`;
+    || `<tr><td colspan="6" style="text-align:center;padding:35px;color:var(--muted)">${state.catalogRead ? FIRST_MARKET.list : 'Reading the markets…'}</td></tr>`;
   $('#more-markets').hidden = !state.catalogMore;
   $('#market-discovery-note').textContent = `${state.catalog.length} markets read${state.catalogMore ? ' · more available' : ''}. A market's figures here are as of when it was read; the open market is live. Open any market by its number.`;
 }
@@ -464,7 +517,6 @@ async function refreshForm(el) {
   el.querySelector('[data-available]').textContent = parts.available;
   const submit = el.querySelector('button[type=submit]');
   if (submit) { if (parts.action) submit.textContent = parts.action; submit.dataset.locked = String(Boolean(parts.problem)); submit.disabled = state.pending || !state.user || Boolean(parts.problem); }
-  if (el.id === 'funds-form') updateFundsLink(el, got);
   return got;
 }
 const formDraftOf = el => formDraft(forms.get(el.id), fieldValues(el.elements), typedValues(el.elements));
@@ -476,6 +528,7 @@ async function renderTicket({ level = null, keep = true } = {}) {
   const funds = ['deposit', 'withdraw'].includes(state.ticket), m = live(), buy = state.side === 'buy';
   if (!funds && !m) return;
   const tokens = knownTokens();
+  if (funds && !tokens.length) { await renderNoTokens(); return; }
   if (funds && !tokens.some(t => key(t.id) === key(state.fundsToken))) state.fundsToken = key(m?.quote.id ?? tokens[0]?.id ?? '');
   const asked = funds ? draft(state.ticket, { token: Number(state.fundsToken) || 0 })
     : level ? draft('level', { side: level.bid, ticks: u64(level.ticks) })
@@ -490,8 +543,8 @@ async function renderTicket({ level = null, keep = true } = {}) {
   if (funds) {
     const deposit = state.ticket === 'deposit';
     await putForm(place, 'funds-form', form, { keep, tokens, ids: { estimate: 'funds-estimate', available: deposit ? '' : 'funds-available' },
-      submit: `<a id="funds-link" class="button primary">${deposit ? 'Deposit in your wallet ↗' : 'Withdraw in your wallet ↗'}</a>`,
-      more: `${deposit ? '<div class="available-row"><span>Wallet balance</span><strong id="wallet-balance">—</strong></div>' : ''}<p class="help-inline" id="funds-how">${deposit ? 'Deposits are made in your wallet, not on this page: a browser cannot yet ask you about one transaction of two apps. The link takes you to your wallet’s deposit page with the token and amount filled in, to confirm there, and the wallet leads you back here. Tokens that were sent to you and still wait to be accepted are not in your wallet balance yet: the wallet’s page says so and where to accept them. Where the exchange has not taken this token before, it is first asked to (one transaction of the exchange’s own).' : 'Withdrawals are made in your wallet, not on this page: the link takes you to your wallet’s withdraw page with the token and amount filled in, to confirm there, and the wallet leads you back here.'}</p>` });
+      submit: `<button class="button primary" type="submit" id="funds-send">${deposit ? 'Deposit' : 'Withdraw'}</button>`,
+      more: `${deposit ? '<div class="available-row"><span>Wallet balance</span><strong id="wallet-balance">—</strong></div>' : ''}<div id="funds-need" hidden></div><p class="help-inline" id="funds-how">Your wallet asks you to approve it.</p>` });
     if (deposit) showWalletBalance(Number(state.fundsToken));
   } else if (state.ticket === 'margin') {
     await putForm(place, 'margin-form', form, { keep, ids: { estimate: 'order-estimate', available: 'ticket-available' },
@@ -499,6 +552,22 @@ async function renderTicket({ level = null, keep = true } = {}) {
         : '<button class="button ghost" type="button" data-action="liquidate" style="margin-top:15px">Process liquidations</button><button class="button ghost" type="button" data-action="process" title="Execute stop orders whose trigger was reached" style="margin-top:8px">Process stop orders</button><button class="button ghost" type="button" data-action="renew" style="margin-top:8px">Renew lending term</button>' });
     lockRenew();
   } else await putForm(place, 'spot-form', form, { keep, ids: { estimate: 'order-estimate', available: 'ticket-available' } });
+}
+// THE FUNDS TICKET WITH NO TOKEN TO CHOOSE FROM (a first visit: no market's tokens are known, and the exchange has not
+// been let see what the wallet holds): said plainly, with the one thing to do. Never a ticket for "token 0".
+async function renderNoTokens() {
+  const deposit = state.ticket === 'deposit', place = $('#ticket-content');
+  $('#ticket-heading').textContent = deposit ? 'Deposit' : 'Withdraw';
+  if (!state.user) { place.innerHTML = empty('Sign in first', 'Your tokens are shown once you are signed in.') + '<button type="button" class="button primary" data-connect>Sign in</button>'; return; }
+  if (!deposit) { place.innerHTML = `<div data-no-tokens="withdraw">${empty('Nothing to withdraw', 'You have no trading balance here yet. What you deposit, and what your trades pay you, is withdrawn here.')}</div>`; return; }
+  const access = state.access?.state;
+  const asks = access === 'none' || access === undefined || access === 'off';
+  place.innerHTML = `<div data-no-tokens="deposit">${access === 'granted'
+    ? empty('Nothing to deposit yet', 'Your wallet holds no tokens. Once it does, they are listed here.')
+    : access === 'refused'
+      ? empty('Which token?', 'The exchange cannot see what your wallet holds. Open a market to deposit its tokens, or allow it in your wallet’s settings.')
+      : empty('Which token?', 'The exchange lists the tokens your wallet holds once you let it see them. They are used on this device only.')}
+    ${asks ? '<button type="button" class="button primary" data-grant data-grant-here>Show the tokens in my wallet</button>' : ''}<div id="funds-need" hidden></div></div>`;
 }
 // Whether a new lending term can start is the plugin's to say (its estimate of `renew`).
 async function lockRenew() {
@@ -513,35 +582,28 @@ function updateEstimates() {
   if ($('#modal').open) refreshForm($('#modal form'));
   if ($('[data-action=renew]')) lockRenew();
 }
-// Deposit and withdraw: the estimate is the plugin's; the transfer is made
-// in the wallet (see links.js).
-function updateFundsLink(el, got) {
-  const fine = got.ok && !got.value.problem, link = $('#funds-link'); if (!link) return;
-  link.href = moveFunds(el.dataset.kind, Number(state.fundsToken), fine ? got.value.amount : '', comeBack()).url; link.classList.toggle('subtle', !fine);
-}
 async function showWalletBalance(id) {
   const known = walletBalances.has(key(id)) ? walletBalances.get(key(id)) : await walletBalance(id);
   if ($('#wallet-balance') && Number(state.fundsToken) === id) $('#wallet-balance').innerHTML = known ? esc(known) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`;
 }
 const updateFundsTicket = () => refreshForm($('#funds-form'));
 
-// Where the wallet brings the user back to: this page, at the open market.
-const comeBack = () => { const url = new URL(location.origin + location.pathname); if (state.market) url.searchParams.set('market', state.market); return url.href; };
-// Leaving for the wallet. For a deposit the exchange must have offered the
-// token (the wallet's page refuses otherwise): asked of the plugin, and made
-// first where it has not (the exchange's own action; anybody may ask it).
-async function goMoveFunds() {
-  const form = $('#funds-form'); if (!form || state.pending) return;
-  const kind = form.dataset.kind, id = Number(state.fundsToken), d = formDraftOf(form);
-  const got = d.amount ? await exchange.attempt('estimate', { draft: d }) : null;
-  if (got && (!got.ok || got.value.problem)) { toast(got.ok ? got.value.problem : got.error.message, 'error'); return; }
-  const move = moveFunds(kind, id, got ? got.value.amount : '', comeBack());
-  if (move.needsOffer) {
-    const offered = await exchange.attempt('offered', { token: id });
-    if (!offered.ok) { toast(offered.error.message, 'error'); return; }
-    if (!offered.value && !await run(() => exchange.call('offer', { token: id }))) return;
-  }
-  leaveFor(move.url);
+// A deposit or a withdrawal: ONE call of the plugin, which asks the wallet
+// for the transfer and sends one transaction. In the dock the call is
+// answered after the person decided in the wallet's frame. On a host of its
+// own the wallet's refusal names where they decide: its sentence and one
+// button are shown, and on the way back the page asks again, the same.
+async function moveFundsNow(d) {
+  if (state.pending) return;
+  if ($('#funds-need')) $('#funds-need').hidden = true;
+  setPending(true); toast('Sending…', 'pending');
+  const got = await exchange.attempt('place', { draft: d });
+  setPending(false);
+  if (got.ok) { toast(got.value.text); renderRecentActions(); return; }
+  const need = needsUser(got.error);
+  if (!need || !$('#funds-need')) { toast(failureText(got.error), 'error'); return; }
+  $('#toast').hidden = true;
+  showNeed($('#funds-need'), need, { funds: d });
 }
 
 // ---- the user's orders and positions of the open market
@@ -614,7 +676,7 @@ function renderBalances() {
   const ids = assetTokens();
   $('#balances').innerHTML = ids.map(id => {
     const t = token(id), held = state.funds.get(key(id)), reserved = state.reserved.get(key(id)), wallet = walletBalances.get(key(id));
-    return `<tr><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}</strong><small>Token #${esc(id)}</small></div></div></td><td>${wallet ? esc(wallet) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`}</td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
+    return `<tr><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}${tokenNote(t)}</strong><small>${t.issuer ? `from ${account(t.issuer)}` : ''}</small></div></div></td><td>${wallet ? esc(wallet) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`}</td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
   }).join('') || '<tr><td colspan="5">No assets yet: open a market, or find a token by its number.</td></tr>';
   $('#asset-page-note').textContent = `${ids.length} assets shown: the tokens of the markets this page has read, and those you looked up. Reserved is of the open market${live() ? ` (${live().pair})` : ''}.`;
   for (const id of ids) if (!walletBalances.has(key(id))) walletBalance(id).then(text => { if (text && $('#account-dialog').open) renderBalances(); });
@@ -666,7 +728,7 @@ function renderAccountView() {
   const ids = assetTokens();
   $('#account-balances').innerHTML = !state.user ? '<tr><td colspan="5">Sign in to see what the exchange holds for you.</td></tr>' : ids.map(id => {
     const t = token(id), held = state.funds.get(key(id)), reserved = state.reserved.get(key(id));
-    return `<tr data-account-token="${esc(id)}"${asked === key(id) ? ' class="asked-for"' : ''}><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}</strong><small>Token #${esc(id)}</small></div></div></td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><a data-wallet-account href="${esc(walletAccount(id))}">this account in your wallet ↗</a></td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
+    return `<tr data-account-token="${esc(id)}"${asked === key(id) ? ' class="asked-for"' : ''}><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}${tokenNote(t)}</strong><small>${t.issuer ? `from ${account(t.issuer)}` : ''}</small></div></div></td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><a data-wallet-account href="${esc(walletAccount(id))}">this account in your wallet ↗</a></td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
   }).join('') || '<tr><td colspan="5">No trading balance yet: open a market, then deposit.</td></tr>';
   $('#account-balances-note').innerHTML = `${account(thisApp(), { app: true })} holds these for you in the token ledger ${account('tokens', { app: true })}, which is your wallet. Reserved is of the open market${live() ? ` (${esc(live().pair)})` : ''}.`;
   renderHistory();
@@ -768,12 +830,13 @@ function viewDraft() {
   const fields = {}; if (form) for (const input of form.elements) if (input.name && input.type !== 'file') fields[input.name] = input.value;
   return { account: state.user, market: key(state.market || ''), ticket: state.ticket, type: state.type, side: state.side, fundsToken: state.fundsToken, fields, accountTab: state.accountTab, positionKind: $('#position-kind').value, positionMarket: $('#position-market').value, accountOpen: $('#account-dialog').open, chart: state.chart, interval: state.interval };
 }
-function rememberDraft() { try { sessionStorage.setItem('relay-draft', JSON.stringify(viewDraft())); } catch {} }
+// `resume`: what the page asks again by itself when the person is back from another app's page.
+function rememberDraft(resume = null) { try { sessionStorage.setItem('relay-draft', JSON.stringify({ ...viewDraft(), resume })); } catch {} }
 function storedDraft() { try { return JSON.parse(sessionStorage.getItem('relay-draft') || 'null'); } catch { return null; } }
 async function restoreDraft() {
   const kept = storedDraft(); sessionStorage.removeItem('relay-draft');
   // Somebody else's draft is not shown: a draft made signed out is anybody's.
-  if (!kept || (kept.account && kept.account !== state.user)) return;
+  if (!kept || (kept.account && kept.account !== state.user)) return null;
   state.ticket = ['spot', 'margin', 'deposit', 'withdraw'].includes(kept.ticket) ? kept.ticket : 'spot';
   state.type = ['market', 'limit', 'stop'].includes(kept.type) ? kept.type : 'market';
   state.side = kept.side === 'sell' ? 'sell' : 'buy'; state.fundsToken = kept.fundsToken;
@@ -787,7 +850,8 @@ async function restoreDraft() {
   if (['orders', 'stops', 'loans', 'lenders', 'liquidity'].includes(kept.positionKind)) $('#position-kind').value = kept.positionKind;
   if (typeof kept.positionMarket === 'string') $('#position-market').value = kept.positionMarket;
   if (kept.accountOpen && state.user) { $('#account-dialog').showModal(); selectAccountTab(kept.accountTab || 'assets'); }
-  if (kept.account || Object.values(kept.fields || {}).some(Boolean)) toast('Your draft is as you left it. Review it before sending.');
+  if (!kept.resume && (kept.account || Object.values(kept.fields || {}).some(Boolean))) toast('Your draft is as you left it. Review it before sending.');
+  return kept;
 }
 
 // ---- what the host says about itself
@@ -819,12 +883,19 @@ async function readEverything() {
   }
   if (!state.market) render();
   $('#ticket-content').dataset.ready = ''; await renderTicket({ keep: false });
-  await restoreDraft();
+  const kept = await restoreDraft();
+  // Back from the wallet's page: what was asked is asked again, once, the
+  // same. The outcome is the plugin's answer now; the address proves nothing.
+  if (backFromWallet && kept?.resume && kept.account === state.user) {
+    backFromWallet = false;
+    if (kept.resume.funds) moveFundsNow(kept.resume.funds); else if (kept.resume.grant) grantAccess();
+  }
   Object.assign(state.history, { rows: [], more: null, read: false, scope: null });
   if (accountRoute(location.pathname, location.search)) setView('account', { address: false });
   readLiveness();
   readAccess();
 }
+let backFromWallet = false;
 async function initialize() {
   // Subscribe first, then read: events are not replayed.
   exchange.on('market_changed', ({ market }) => { if (key(market) === state.market) readMarket(); });
@@ -845,32 +916,32 @@ async function initialize() {
   window.addEventListener('popstate', () => setView(accountRoute(location.pathname, location.search) ? 'account' : 'trade', { address: false }));
   exchange.onState(drawHostState);
   exchange.onSession(() => { readEverything(); });
-  exchange.onSessionChanged(() => { readSession(); });
+  who.on('change', () => { readSession(); });
   exchange.networkName().then(({ name }) => { if (name) $('#network-name').textContent = name.toUpperCase(); }).catch(() => {});
   $('#network-link').href = `${location.protocol}//${location.host.split('.').slice(1).join('.')}/`;
-  // Back from the wallet: its `status` proves nothing and is not shown as
-  // a result; the trading balances are read again and say what the chain says.
-  const came = new URL(location.href), status = came.searchParams.get('status');
-  if (status) { came.searchParams.delete('status'); history.replaceState(null, '', came.href); }
+  // Back from the wallet's page (the path the plugin named): taken out of
+  // the address; what it asked for is asked again below.
+  const came = new URL(location.href);
+  backFromWallet = cameBackFromWallet(came.search);
+  if (backFromWallet) { came.searchParams.delete('funds'); history.replaceState(null, '', came.href); }
   // The page says where it is, so that the links the plugin answers (a
   // token's terms on its issuer's site) are whole addresses.
   await exchange.attempt('at', { origin: location.origin });
   await readEverything();
-  if (status) toast('Back from your wallet. Your trading balance was read again: it shows what the chain says.');
 }
 
 $('#account-button').addEventListener('click', () => { if (!state.user) { signIn(); return; } renderAccount(); $('#account-dialog').showModal(); selectAccountTab(state.accountTab); });
 $('#connect-account').addEventListener('click', () => signIn());
-$('#logout').addEventListener('click', () => { location.href = lib.signInUrls.logOut(); });
-$('#account').addEventListener('change', () => { const chosen = $('#account').value; if (chosen && chosen !== state.user) leaveFor(lib.signInUrls.switchTo(chosen)); });
+$('#logout').addEventListener('click', () => { who.signOut(); });
+$('#account').addEventListener('change', () => { const chosen = $('#account').value; if (chosen && chosen !== state.user) { rememberDraft(); who.switchTo(chosen); } });
 // Coming back to the tab (from the wallet, or the sign-in page in another
 // tab) is the user's act, not a timer: who is signed in and the trading
 // balances are asked again, since a transfer made elsewhere is told to nobody.
-window.addEventListener('focus', () => { if (!state.pending) readSession().then(() => readFunds()); });
+window.addEventListener('focus', () => { if (!state.pending) who.refresh().then(() => readSession()).then(() => readFunds()); });
 
 document.addEventListener('click', async event => {
-  if (event.target.closest?.('[data-grant]')) { event.preventDefault(); await grantAccess(); return; }
-  if (event.target.closest('#funds-link')) { event.preventDefault(); await goMoveFunds(); return; }
+  if (event.target.closest?.('[data-grant]')) { event.preventDefault(); await grantAccess(event.target.closest('[data-grant]')); return; }
+  if (event.target.closest('[data-proceed]') && waiting) { proceed(waiting.need, waiting.resume); return; }
   const button = event.target.closest('button,[data-price]'); if (!button) return;
   const d = button.dataset;
   if (state.pending && (d.ticket || d.type || d.side || d.price || d.selectMarket || d.funds || d.open === 'create' || 'connect' in d || d.rowAction || d.reviewPositions)) return;
@@ -918,7 +989,7 @@ document.addEventListener('submit', async event => {
   try {
     if (form.id === 'market-search-form') { await selectMarket(String(f.get('market'))); return; }
     if (form.id === 'asset-search-form') { await findAsset(String(f.get('token'))); return; }
-    if (form.id === 'funds-form') { await goMoveFunds(); return; }
+    if (form.id === 'funds-form') { await moveFundsNow(formDraftOf(form)); return; }
     if (forms.has(form.id)) {
       const d = formDraftOf(form), created = form.id === 'create-form', before = new Set(state.catalog.map(row => key(row.id)));
       const receipt = await place(d);

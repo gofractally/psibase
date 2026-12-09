@@ -515,6 +515,133 @@ pub fn checkpoint_proven(number: u32, changes_known: u32) -> Result<CheckpointPr
     Ok(CheckpointProven { number, claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::Checkpoint(claim))), proof: merkle_core::hex(&psio::to_pssz(&RelayProof::Checkpoint(proof))) })
 }
 
+/// THE CLAIM AND PROOF THAT ONE BLOCK IS FINAL AND WHAT EVENT ROOT ITS
+/// HEADER CARRIES (`packages/user/Relay/RECENT-PROOF.md`), for a chain
+/// that has followed `changes_known` changes of this chain's producers:
+/// the changes since, the headers from the block to the first block at
+/// or after it that this node holds the producers' commits for, and
+/// those commits. A block with no merkle event has nothing to prove.
+pub fn block_proven(number: u32, changes_known: u32) -> Result<CheckpointProven, String> {
+    use relay_core::{BlockProof, CheckpointClaim, RelayClaim, RelayProof};
+    let status = status()?;
+    let count = count_in(number);
+    let hashes = block_hashes(number, count).filter(|hashes| !hashes.is_empty()).ok_or("that block's events are not kept on this node")?;
+    let root = merkle_core::partition_root(count as u64, merkle_core::root(&hashes));
+
+    // The first block at or after it with a confirm.
+    let confirm_bytes = record_from(DbId::BlockConfirm, number).ok_or("this node holds no proof yet that the block is irreversible")?;
+    let confirm: relay_core::BlockConfirm = psio::from_pssz(&confirm_bytes).map_err(|_| "the confirm kept does not unpack")?;
+    if confirm.blockNum < number || confirm.blockNum - number >= 255 {
+        return Err("this node holds no proof yet that the block is irreversible".into());
+    }
+    let mut headers = Vec::new();
+    for block in number..=confirm.blockNum {
+        headers.push(packed_header(block).ok_or("this node does not have the headers from the block to its finality point")?);
+    }
+    if relay_core::read_header(&headers[0]).map(|header| header.eventMerkleRoot) != Some(root) {
+        return Err("the block's header does not carry the root of the events kept for it".into());
+    }
+    let line = Line::read()?;
+    let (joint, ended) = line.at(confirm.blockNum);
+    let consensus = psio::to_pssz(&joint);
+    if relay_core::read_header(headers.last().unwrap()).map(|header| header.consensusState) != Some(psibase::sha256(&consensus)) {
+        return Err("this node's records of the producers' changes do not give the consensus that block names".into());
+    }
+    let known = changes_known as usize;
+    if known > ended {
+        return Err("that block is before a change of producers the asker has already followed".into());
+    }
+    let from = line.after(known).ok_or("this chain has not had that many changes of producers")?;
+    let changes: Vec<relay_core::ProducerChange> = line.changes[known..ended].iter().map(|(record, _)| Line::proof(record)).collect::<Result<_, _>>()?;
+    let claim = CheckpointClaim {
+        chain: status.chainId,
+        fromConsensus: relay_core::settled(from),
+        toConsensus: relay_core::settled(&joint.current),
+        changes: changes.len() as u32,
+        checkpoint: number,
+        rangeRoot: root,
+    };
+    let proof = BlockProof {
+        from: if changes.is_empty() { None } else { Some(psio::to_pssz(&psibase::JointConsensus { current: from.clone(), next: None })) },
+        changes,
+        consensus,
+        headers,
+        confirm,
+    };
+    Ok(CheckpointProven { number, claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::Block(claim))), proof: merkle_core::hex(&psio::to_pssz(&RelayProof::Block(proof))) })
+}
+
+/// THE EVENTS UNDER THESE KEYS OF ONE EMITTER, PROVEN TO THEIR OWN
+/// BLOCKS' EVENT ROOTS. For each block that holds some: an events claim
+/// whose `checkpoint` is the block and whose `rangeRoot` is the block's
+/// event root, and its proof: each leaf's path, and no path in a range.
+/// Chain state only: whether the block is final is not said here.
+pub fn block_events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAnswer {
+    use relay_core::{EventPath, EventsClaim, EventsProof, RelayClaim, RelayProof};
+    let mut answer = EventsAnswer::default();
+    let Ok(status) = status() else { return answer };
+    let mut by_block: std::collections::BTreeMap<u32, Vec<(Vec<u8>, EventRow)>> = Default::default();
+    for key in keys.iter().take(MAX_LIST) {
+        let waiting = |why: &str| EventWaiting { key: merkle_core::hex(key), why: why.into(), checkpoint: 0 };
+        let Some(name) = events_under(emitter, key).pop() else {
+            answer.waiting.push(waiting("there is no event under this emitter and key yet"));
+            continue;
+        };
+        let Some(row) = events().get_index_pk().get(&(name.block, name.event)) else {
+            answer.waiting.push(waiting("the event is not kept on this node"));
+            continue;
+        };
+        by_block.entry(name.block).or_default().push((key.clone(), row));
+    }
+    for (block, rows) in by_block {
+        let count = count_in(block);
+        let Some(hashes) = block_hashes(block, count).filter(|hashes| !hashes.is_empty()) else {
+            for (key, _) in &rows {
+                answer.waiting.push(EventWaiting { key: merkle_core::hex(key), why: "the block's events are not kept on this node".into(), checkpoint: block });
+            }
+            continue;
+        };
+        let root = merkle_core::partition_root(count as u64, merkle_core::root(&hashes));
+        let mut claim = EventsClaim { chain: status.chainId, checkpoint: block, rangeRoot: root, leaves: Vec::new() };
+        let mut proof = EventsProof { block, siblings: Vec::new(), partitionRoots: vec![root], paths: Vec::new() };
+        let mut keys_proven = Vec::new();
+        for (key, row) in &rows {
+            let Some(siblings) = merkle_core::path(&hashes, row.event as usize) else { continue };
+            claim.leaves.push(leaf_hash(&as_leaf(row)));
+            proof.paths.push(EventPath { event: row.event as u16, partition: 0, count, siblings });
+            keys_proven.push(merkle_core::hex(key));
+            answer.found.push(EventFound { key: merkle_core::hex(key), block, event: row.event, value: merkle_core::hex(&row.value), checkpoint: block });
+        }
+        answer.proven.push(EventsProven {
+            block,
+            checkpoint: block,
+            keys: keys_proven,
+            claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::BlockEvents(claim))),
+            proof: merkle_core::hex(&psio::to_pssz(&RelayProof::Events(proof))),
+        });
+    }
+    answer
+}
+
+/// `proofs`, by each event's own block instead of its checkpoint: what a
+/// carrier posts for a message whose checkpoint is not final yet. The
+/// answer has the same members, with a block where `proofs` has a
+/// checkpoint.
+pub fn block_proofs(emitter: AccountNumber, keys: &[Vec<u8>], changes_known: u32, blocks_held: &[u32]) -> ProofsAnswer {
+    let events = block_events_proven(emitter, keys);
+    let mut answer = ProofsAnswer { found: events.found, proven: events.proven, waiting: events.waiting, ..Default::default() };
+    let mut needed: Vec<u32> = answer.proven.iter().map(|proven| proven.block).filter(|number| !blocks_held.contains(number)).collect();
+    needed.sort();
+    needed.dedup();
+    for number in needed {
+        match block_proven(number, changes_known) {
+            Ok(proven) => answer.checkpoints.push(proven),
+            Err(why) => answer.checkpoints_waiting.push(CheckpointWaiting { number, why }),
+        }
+    }
+    answer
+}
+
 pub fn proofs(emitter: AccountNumber, keys: &[Vec<u8>], changes_known: u32, checkpoints_held: &[u32]) -> ProofsAnswer {
     let events = events_proven(emitter, keys);
     let mut answer = ProofsAnswer { found: events.found, proven: events.proven, waiting: events.waiting, ..Default::default() };
@@ -676,6 +803,19 @@ mod service {
         async fn proofs(&self, relay: AccountNumber, keys: Vec<String>, changes_known: u32, checkpoints_held: Vec<u32>) -> async_graphql::Result<ProofsAnswer> {
             let keys: Vec<Vec<u8>> = keys.iter().map(|key| key_of(key)).collect::<async_graphql::Result<_>>()?;
             Ok(proofs(relay, &keys, changes_known, &checkpoints_held))
+        }
+
+        /// As `proofs`, BY EACH EVENT'S OWN BLOCK
+        /// (`packages/user/Relay/RECENT-PROOF.md`): each block's events
+        /// as a claim of that block's event root, and for each such
+        /// block not among `blocksHeld` the claim and proof that the
+        /// block is final. It can be posted as soon as this node holds
+        /// the producers' commits for the block or a later one, without
+        /// waiting for the checkpoint; this node keeps those commits a
+        /// limited time. `checkpoint` in the answer is the block.
+        async fn block_proofs(&self, relay: AccountNumber, keys: Vec<String>, changes_known: u32, blocks_held: Vec<u32>) -> async_graphql::Result<ProofsAnswer> {
+            let keys: Vec<Vec<u8>> = keys.iter().map(|key| key_of(key)).collect::<async_graphql::Result<_>>()?;
+            Ok(block_proofs(relay, &keys, changes_known, &blocks_held))
         }
 
         /// The claim and proof of one checkpoint (relay.md): that the

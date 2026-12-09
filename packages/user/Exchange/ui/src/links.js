@@ -1,5 +1,5 @@
 // The addresses the page reads and writes: its own (`?market=<number>`,
-// `/account[?token=<id>]`), the wallet's pages, where funds are moved, and
+// `/account[?token=<id>]`), the wallet's pages, what a request names, and
 // every app's site by its account name.
 //
 // ---- this page's own address
@@ -18,73 +18,30 @@ export function marketUrl(current,id){
   const url=new URL(current);url.searchParams.set('market',normalized);return url.href;
 }
 
-// ---- the wallet's pages
+// ---- the wallet
 // Moving funds between the user's wallet and what the exchange holds for
-// them (the trading balance) is the WALLET's transfer. In a browser a
-// transaction that crosses apps cannot be approved yet, so today this is a
-// LINK to the wallet's own page, carrying what was asked. (The wallet's
-// plugin itself IS reached from here: the browser host starts a plugin that
-// another plugin addresses, whether or not a page of its app is open;
-// e2e/grant.mjs holds that.)
-//
-//   https://tokens.<root>/deposit?custodian=exchange&kind=16&token=<id>&amount=<decimal>&return=<address>
-//   https://tokens.<root>/withdraw?...      (the same parts; amount and return optional)
-//
-// (the wallet's pages of head: Tokens ui/src/pages/custody.tsx; what they
-// read of the address is ui/src/lib/request-link.ts `parseCustody`: these
-// five parts and nothing else. `amount` must be plain decimal digits, no
-// separators, or the wallet drops it; `return` must be https on this app's
-// own host, or the wallet does not follow it.)
-//
-// The wallet shows it filled in and the user confirms THERE. It follows
-// `return` only to a page of the custodian's own site, and appends
-// status=deposited / withdrawn / cancelled, which proves nothing: back here
-// the page reads the trading balance again through the plugin.
-//
-// THE ONE PLACE that decides it. When the browser can ask the user about a
-// transaction of two apps, `moveFunds` becomes
-//   exchange.call('place', { draft: { kind, token, amount, ... } })
-// (the plugin's `deposit` / `withdraw`, one transaction, the offer made in
-// it) and nothing else in the page changes.
-//
-// Never a link to the wallet's /send: a plain transfer to the account
-// `exchange` is not a deposit.
+// them (the trading balance) is the WALLET's transfer. The page never
+// builds it and never links to it with the amounts: it calls its own
+// plugin (`place` of a deposit or a withdrawal), the plugin asks the
+// wallet's plugin, and the wallet decides whether the person must be asked.
+// In the dock the wallet asks in its own frame and the call is answered
+// afterwards. On a host of its own the call fails with `needs-user`, which
+// names the wallet's request: the page shows the wallet's sentence and ONE
+// button, and on the way back asks again by itself (app.js, "THE HOST":
+// the library's `needsUser` and `proceed`; no request's id is read here).
 const walletOrigin = (location) => `${location.protocol}//tokens.${location.host.split('.').slice(1).join('.')}`;
 /** The kind of a trading balance in the token ledger (`{exchange, user, 16}`). */
 export const KIND_FUNDS = 16;
-/**
- * `kind`: "deposit" or "withdraw"; `amount`: plain decimal text ("" for
- * none); `back`: the address of this page to come back to ("" for none).
- * `needsOffer`: before a deposit the exchange must hold the token (it has
- * accepted it and offers trading balances in it; the wallet's page refuses
- * otherwise): the caller asks the plugin's `offered(token)` and has
- * `offer(token)` made first. A token the exchange does not hold at all
- * (cancelled, or run by its issuer's contract) is refused by `offer` in
- * words, and the user is not sent to the wallet.
- */
-export function moveFunds(kind, token, amount, back = '', location = globalThis.location) {
-  if (kind !== 'deposit' && kind !== 'withdraw') throw new Error('deposit or withdraw');
-  const params = new URLSearchParams({ custodian: location.hostname.split('.')[0], kind: String(KIND_FUNDS), token: String(token) });
-  if (amount) params.set('amount', amount);
-  if (back) params.set('return', back);
-  return { how: 'link', needsOffer: kind === 'deposit', url: `${walletOrigin(location)}/${kind}?${params}` };
-}
 /** The wallet's own pages: a token's, its history, its settings (standing permissions). */
 export const walletPage = (path = '/', location = globalThis.location) => walletOrigin(location) + path;
-/**
- * Where the user decides a request the wallet has on record, from the
- * failure a plugin's call ended with: `needs-user: tokens <id>: ...` (the
- * wallet's words, passed on by this app's plugin: asking to read the
- * user's balances is such a request). In a browser the wallet's view is
- * not shown over another app's page: this page sends the user to
- *   https://tokens.<root>/approve.html?request=<id>&user=<account>
- * Null for any other failure, and for a request that is not the wallet's.
- */
-export function approvalPage(message, user, location = globalThis.location) {
-  const found = /^needs-user: tokens ([A-Za-z0-9_-]{1,64}): /.exec(String(message ?? ''));
-  if (!found || !user) return null;
-  return `${walletOrigin(location)}/approve.html?${new URLSearchParams({ request: found[1], user })}`;
+/** A failure as a person reads it: the sentence, without the kind in front. */
+export function failureText(error) {
+  const message = String(error?.message ?? error ?? '');
+  const cut = /^(declined|chain|plugin|host|not-signed-in|unknown-outcome): ([\s\S]+)$/.exec(message);
+  return cut ? cut[2] : message;
 }
+/** The path the wallet brings the person back to (the plugin's `BACK`), and whether the address is it. */
+export const cameBackFromWallet = search => new URLSearchParams(search).get('funds') === 'back';
 
 // ---- "your account at this app": the route every trustee app answers
 //   https://<trustee>.<root>/account[?token=<id>]

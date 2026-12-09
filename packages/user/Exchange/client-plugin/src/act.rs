@@ -3,9 +3,12 @@
 //! An action of the exchange's own is added by this plugin and signed with
 //! no question (the user's own view asked for it). A deposit and a
 //! withdrawal move funds between the user's wallet and what the exchange
-//! holds for them: that transfer is the token service's action, so the
-//! WALLET's plugin adds it to a transaction this plugin opened, and the
-//! user is shown the transaction before it is signed.
+//! holds for them: that transfer is the token service's action, so it is
+//! ASKED of the WALLET's plugin (`request_payment`), which decides
+//! whether the person must be asked, asks in its own view, and adds its
+//! own transfer to the transaction this plugin opened. This plugin never
+//! builds or describes that transfer. While the person has not decided,
+//! the wallet's `needs-user` goes up to the view as the wallet said it.
 //!
 //! Nothing is changed in the plugin's tables from a transaction's reply:
 //! what it changed arrives as the service's events, and a read made after
@@ -30,13 +33,71 @@ pub struct OneBalance {
     pub text: String,
 }
 
+/// An address of the token ledger, as the wallet's plugin takes one
+/// (tokens-client-api's `Address`, field for field: this crate is a
+/// workspace of its own and has only the shape). All empty: the user's
+/// own balance, where a source is asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct WalletAddress {
+    pub trustee: String,
+    pub beneficiary: String,
+    pub kind: u8,
+    pub tag: String,
+    pub name: String,
+}
+
+impl WalletAddress {
+    /// The user's own balance.
+    pub fn own(user: &str) -> WalletAddress {
+        WalletAddress { trustee: user.to_string(), beneficiary: user.to_string(), ..WalletAddress::default() }
+    }
+    /// The user's trading balance: what `exchange` holds for them.
+    pub fn trading(exchange: &str, user: &str) -> WalletAddress {
+        WalletAddress { trustee: exchange.to_string(), beneficiary: user.to_string(), kind: KIND_FUNDS, ..WalletAddress::default() }
+    }
+}
+
+/// The wallet's `Limits` (a standing permission's proposal). The exchange
+/// proposes none: every deposit and withdrawal is the person's to allow.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct WalletLimits {
+    pub each: String,
+    pub total: String,
+    pub days: u32,
+}
+
 // The wallet's plugin's methods this one calls, declared here so that
 // this crate needs only their shapes (tokens-client-api has them).
 interface! {
     pub trait Wallet = "tokens" {
-        fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
-        fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
+        fn request_payment(tx: u64, token: u32, amount: String, from: WalletAddress, to: WalletAddress, memo: String, standing: Option<WalletLimits>, back: String) -> bool;
         fn balance_of_user(token: u32) -> OneBalance;
+    }
+}
+
+/// Where the person returns from the wallet's page, on a host that does
+/// not return by itself: this app's own page, which keeps the ticket and
+/// asks again. A path on this app's origin, never an address.
+pub const BACK: &str = "/?funds=back";
+
+/// What the views say when the person said no in the wallet.
+pub const DECLINED: &str = "You declined it in your wallet. Nothing was moved.";
+
+/// Asks the wallet for one movement in the transaction `tx`: true when
+/// the wallet added its transfer. Anything else ends the transaction
+/// here: a decline in the person's words, the wallet's `needs-user` (or
+/// any other failure of its own) as the wallet said it.
+async fn asked_of_the_wallet(tx: host::SharedTransaction, token: u32, amount: String, from: WalletAddress, to: WalletAddress, memo: String) -> Result<host::SharedTransaction> {
+    match wallet().request_payment(tx.handle(), token, amount, from, to, memo, None, BACK.to_string()).await {
+        Ok(true) => Ok(tx),
+        Ok(false) => {
+            tx.drop().await?;
+            Err(Error::of(psibase_client_plugin::kind::DECLINED, DECLINED))
+        }
+        Err(error) => {
+            tx.drop().await?;
+            Err(error)
+        }
     }
 }
 
@@ -130,7 +191,7 @@ pub async fn one(method: &str, args: Vec<u8>) -> Result<Receipt> {
 }
 
 pub async fn deposit(token: u32, amount: u64, memo: String) -> Result<Receipt> {
-    own_view()?;
+    let user = own_view()?;
     if amount == 0 {
         return Err(Error::new("an amount to deposit"));
     }
@@ -152,19 +213,24 @@ pub async fn deposit(token: u32, amount: u64, memo: String) -> Result<Receipt> {
     if data["tokenOffered"] != true {
         tx.add("offer", psio::to_pssz(&(token,))).await?;
     }
-    wallet().deposit_into(tx.handle(), token, KIND_FUNDS, amount.to_string(), memo).await?;
+    let asked = crate::ticket::plain(amount as u128, details.precision);
+    let tx = asked_of_the_wallet(tx, token, asked, WalletAddress::default(), WalletAddress::trading(&host::service(), &user), memo).await?;
     let receipt = receipt(tx.submit().await?);
     moved(token).await;
     Ok(receipt)
 }
 
 pub async fn withdraw(token: u32, amount: u64, memo: String) -> Result<Receipt> {
-    own_view()?;
+    let user = own_view()?;
     if amount == 0 {
         return Err(Error::new("an amount to withdraw"));
     }
+    let details = crate::token_of(token).await?.ok_or_else(|| Error::new("There is no such token."))?;
     let tx = host::open_transaction().await?;
-    wallet().withdraw_from(tx.handle(), token, KIND_FUNDS, amount.to_string(), memo).await?;
+    // Out of what the exchange holds for the user, into the user's own
+    // balance: the one movement an app may ask for out of its holding.
+    let asked = crate::ticket::plain(amount as u128, details.precision);
+    let tx = asked_of_the_wallet(tx, token, asked, WalletAddress::trading(&host::service(), &user), WalletAddress::own(&user), memo).await?;
     // The token ledger pays an account's own balance only a token whose
     // terms the account accepted: where it refuses for that, the user is
     // told where the terms are. Nothing was moved.

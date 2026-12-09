@@ -92,6 +92,16 @@ impl From<psibase::services::tokens::Escrow> for Escrow {
     }
 }
 
+/// A TOKEN'S NAME as `getName` answers it: its issuer, and the group and
+/// the name the issuer gave it. Shown as `issuer.group.name`, or
+/// `issuer.name` where the group is empty.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct TokenName {
+    pub issuer: AccountNumber,
+    pub group: String,
+    pub name: String,
+}
+
 /// The key of an offer, for `sweep`.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct OfferKey {
@@ -237,6 +247,24 @@ pub mod service {
     fn createWith(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8) -> u32 {
         run(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: settings, may_proxy })
             .unwrap()
+    }
+
+    /// `createWith` and `setName` as one action: a token that has its
+    /// issuer's name of it from the start (`setName` for what a name
+    /// is). Refused whole where the sender has a token of that name.
+    #[action]
+    fn createNamed(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8, group: String, name: String) -> u32 {
+        let Some(name) = tokens_core::name::TokenName::parse(&group, &name) else {
+            abort_message(Error::BadName.message());
+        };
+        run(Action::CreateNamed {
+            precision: precision.value(),
+            max_issued: max_issued.value,
+            flags: settings,
+            may_proxy,
+            name,
+        })
+        .unwrap()
     }
 
     /// ALIAS of `transfer`: from `{sender, sender, unissued}` to the
@@ -545,6 +573,45 @@ pub mod service {
     #[action]
     fn setSymbol(token_id: u32, symbol: Option<AccountNumber>) {
         run(Action::SetSymbol { token: token_id, symbol: symbol.map_or(0, |s| s.value) });
+    }
+
+    /// THE ISSUER NAMES ITS TOKEN. `name`: 1 to 6 characters, `A-Z` and
+    /// `0-9`, a letter first ("PSI"). `group`: empty, or 1 to 12
+    /// characters, `a-z` and `0-9`, a letter first: a qualifier of the
+    /// issuer's own choosing (a bridge puts the network a token came
+    /// from there). The pair is unique for the issuer. Issuer only, at
+    /// any time after the token is created, ONCE: a name is never
+    /// changed. Never proxied.
+    ///
+    /// The token is then called `issuer.group.name` (`issuer.name` with
+    /// no group) wherever no symbol of this chain is on it; until its
+    /// issuer names it, `issuer.#number`.
+    #[action]
+    fn setName(token_id: u32, group: String, name: String) {
+        let Some(name) = tokens_core::name::TokenName::parse(&group, &name) else {
+            abort_message(Error::BadName.message());
+        };
+        run(Action::SetName { token: token_id, name });
+    }
+
+    /// The name a token's issuer gave it, or nothing. Public.
+    #[action]
+    fn getName(token_id: u32) -> Option<crate::TokenName> {
+        let chain = reading();
+        let name = chain.name(token_id)?;
+        let issuer = chain.token(token_id)?.issuer;
+        Some(crate::TokenName {
+            issuer: AccountNumber::new(issuer),
+            group: name.group().to_string(),
+            name: name.name().to_string(),
+        })
+    }
+
+    /// The token an issuer gave this name to, or nothing. Public.
+    #[action]
+    fn getNamed(issuer: AccountNumber, group: String, name: String) -> Option<u32> {
+        let name = tokens_core::name::TokenName::parse(&group, &name)?;
+        reading().named(issuer.value, &name)
     }
 
     // What other services read. These open the tables for reading only:

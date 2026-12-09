@@ -59,23 +59,48 @@ impl Names {
 // ---------------------------------------------------------------------
 // Tokens and amounts
 
-/// How a token is called: its symbol in capitals, or "Token #3" for one
-/// without (a symbol is never all digits, so the two never look alike).
-pub fn token_name(id: u32, symbol: &str) -> String {
-    if symbol.is_empty() {
-        format!("Token #{id}")
+/// A token nothing is known of (it is gone, or its details were not
+/// read): its number. A token that IS known is called by the one rule,
+/// [`name_of`].
+pub fn unknown_token(id: u32) -> String {
+    format!("Token #{id}")
+}
+
+/// HOW A TOKEN IS CALLED: `api::TokenInfo::label`, the one rule (its
+/// symbol on this chain, or else its issuer's name of it).
+pub fn name_of(token: &api::TokenInfo) -> String {
+    if token.symbol.is_empty() && token.issuer_name.is_empty() {
+        return unknown_token(token.id);
+    }
+    token.label()
+}
+
+/// The same for a token as the wallet's tables hold it.
+pub fn name_of_details(token: &crate::logic::TokenDetails) -> String {
+    if token.symbol.is_empty() {
+        token.issuer_name.clone()
     } else {
-        symbol.to_ascii_uppercase()
+        token.symbol.to_ascii_uppercase()
     }
 }
 
-pub fn name_of(token: &api::TokenInfo) -> String {
-    token_name(token.id, &token.symbol)
+/// What an issuer may call its token, as a person typed it: put in
+/// capitals; `None` where it is not 1 to 6 letters and digits with a
+/// letter first.
+pub fn issuer_token_name(typed: &str) -> Option<String> {
+    let name = typed.trim().to_ascii_uppercase();
+    tokens_core::name::TokenName::parse("", &name).map(|_| name)
 }
 
-/// What a person may type for a token: its symbol (3 to 7 letters) or its
-/// number ("3", "#3").
+pub const NOT_A_TOKEN_NAME: &str = "A token's name is 1 to 6 letters and digits, starting with a letter.";
+
+/// What a person may type for a token: its symbol (3 to 7 letters), its
+/// number ("3", "#3"), or its issuer's name of it ("alice.GOLD",
+/// "bridge.open.PSI").
 pub fn is_token_name(text: &str) -> bool {
+    if text.contains('.') {
+        return crate::logic::token_name(text).is_ok();
+    }
     let digits = text.strip_prefix('#').unwrap_or(text);
     let number = !digits.is_empty() && digits.len() <= 10 && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0');
     let symbol = (3..=7).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphabetic());
@@ -89,6 +114,34 @@ pub fn is_account(text: &str) -> bool {
         && bytes.len() <= 18
         && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
         && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+/// A receiver on ANOTHER network, as a person writes one
+/// ("bob@closed.localhost"): the account's name and the network's host.
+/// `None` for anything else. (The same form as the page's,
+/// `ui/src/lib/host.ts`.)
+pub fn elsewhere(text: &str) -> Option<(String, String)> {
+    let text = text.trim().to_ascii_lowercase();
+    let (name, network) = text.split_once('@')?;
+    let (host, port) = network.split_once(':').unwrap_or((network, "0"));
+    let label = |l: &str| {
+        !l.is_empty()
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let ok = is_account(name)
+        && host.split('.').all(label)
+        && !port.is_empty()
+        && port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit());
+    ok.then(|| (name.to_string(), network.to_string()))
+}
+
+/// What the wallet says of a receiver on another network, until its
+/// send hands over to the bridge's own form there.
+pub fn on_another_network(name: &str, network: &str) -> String {
+    format!("{name} is on another network, {network}. Send it with the Bridge app (Enter opens it).")
 }
 
 /// A decimal with its whole part in groups of three: "1,234,567.8900".
@@ -457,7 +510,7 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
                         format!("{amount} you held for {} came back to your balance", n(fo))
                     }
                 } else if fo == me {
-                    format!("From what {} held for you", n(fh))
+                    format!("Taken into your balance from {}", n(fh))
                 } else {
                     format!("Received from what {} held for {}", n(fh), n(fo))
                 }
@@ -474,6 +527,12 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
             }
         }
         // Between two escrows, of one holder or of two.
+        // An app moving what it holds FOR ITSELF into what it holds for
+        // the user is, to the user, the app now holding that much for
+        // them: where it lay before is the app's business.
+        "moved" if fh == fo && th == fh && to_ == me && fh != me => {
+            format!("{} now holds {amount} for you", n(th))
+        }
         "moved" => {
             let what = if fh == me {
                 format!("{amount} you held for {}", if fo == me { "yourself".to_string() } else { n(fo) })
@@ -1954,15 +2013,16 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         notes.push(format!("Note: {}.", api::RUN_BY_ISSUER));
     }
     api::Groups {
-        title: if token.symbol.is_empty() { token_name.clone() } else { format!("{token_name} · Token #{}", token.id) },
+        // (Beside a symbol, the issuer's name of the token.)
+        title: if token.symbol.is_empty() || token.issuer_name.is_empty() { token_name.clone() } else { format!("{token_name} · {}", token.issuer_name) },
         token: token.clone(),
         token_name,
         accepted: f.accepted,
         refused: f.refused,
         balance,
         yours,
-        held_for_you: group(api::group::HELD_FOR_YOU, HELD_FOR_YOU, "(you are the beneficiary)", "Trustee", NOTHING_FOR_YOU, f.more_mine, for_you),
-        held_by_you: group(api::group::HELD_BY_YOU, HELD_BY_YOU, "(you are the trustee)", "Beneficiary", NOTHING_BY_YOU, f.more_held, by_you),
+        held_for_you: group(api::group::HELD_FOR_YOU, HELD_FOR_YOU, "(yours, kept by someone else)", "Kept by", NOTHING_FOR_YOU, f.more_mine, for_you),
+        held_by_you: group(api::group::HELD_BY_YOU, HELD_BY_YOU, "(theirs, kept by you)", "Belongs to", NOTHING_BY_YOU, f.more_held, by_you),
         to_claim,
         notes,
         more: if f.more_mine || f.more_held { MORE_THAN_READ.to_string() } else { String::new() },

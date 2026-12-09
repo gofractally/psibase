@@ -17,8 +17,8 @@ pub const TOKENS: &str = "tokens";
 
 /// The memos of the user's own transfers into and out of the deposit.
 pub mod memo {
-    pub const TO_SEND: &str = "to send to another chain";
-    pub const RECEIVED: &str = "received from another chain";
+    pub const TO_SEND: &str = "to send to another network";
+    pub const RECEIVED: &str = "received from another network";
 }
 
 /// An action of a transaction: the sender is the signed-in account.
@@ -117,14 +117,6 @@ pub fn refund(channel: &[u8; 32], seq: u64, body: &[u8]) -> Act {
     of_bridge("refund", psio::to_pssz(&(channel, seq, body.to_vec())))
 }
 
-/// TAKE BACK: one transaction. The bridge's `refund`, then out of the
-/// sender's deposit into its balance.
-pub fn take_back_actions(channel: &[u8; 32], seq: u64, body: &[u8], user: AccountNumber, token: u32, units: u64) -> Vec<Act> {
-    let mut actions = vec![refund(channel, seq, body)];
-    actions.extend(take_actions(user, token, units));
-    actions
-}
-
 /// The body of the notice that says transfer `seq`, whose body is
 /// `body`, was voided: what anybody rebuilds.
 pub fn notice_body(seq: u64, body: &[u8]) -> Vec<u8> {
@@ -147,8 +139,18 @@ pub fn body_text(body: &[u8]) -> String {
 
 /// And back. None: it is not that, or is longer than a body can be.
 pub fn body_of(text: &str) -> Option<Vec<u8>> {
+    bytes_of(text, 2800)
+}
+
+/// A transfer's proof as one page hands it to another: the same letters.
+/// None: not that, or more than relay's 32 KiB.
+pub fn proof_of(text: &str) -> Option<Vec<u8>> {
+    bytes_of(text, 32 * 1024 * 4 / 3 + 4).filter(|bytes| !bytes.is_empty() && bytes.len() <= 32 * 1024)
+}
+
+fn bytes_of(text: &str, most: usize) -> Option<Vec<u8>> {
     let text = text.trim();
-    if text.len() > 2800 || text.len() % 4 == 1 {
+    if text.len() > most || text.len() % 4 == 1 {
         return None;
     }
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
@@ -256,4 +258,25 @@ pub fn chain_id(text: &str) -> Option<[u8; 32]> {
         *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+/// Whether a text reads as an account's name: a letter, then letters,
+/// digits and hyphens, 18 at most.
+pub fn is_account_name(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (1..=18).contains(&bytes.len()) && bytes[0].is_ascii_lowercase() && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+/// "received from <network>", within the ledger's 80 bytes: the name is
+/// cut, never the words. No name: [`memo::RECEIVED`].
+pub fn take_memo(network: &str) -> String {
+    if network.is_empty() {
+        return memo::RECEIVED.to_string();
+    }
+    const BEFORE: &str = "received from ";
+    let mut room = (80 - BEFORE.len()).min(network.len());
+    while !network.is_char_boundary(room) {
+        room -= 1;
+    }
+    format!("{BEFORE}{}", &network[..room])
 }

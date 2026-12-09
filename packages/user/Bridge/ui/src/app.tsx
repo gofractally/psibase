@@ -1,0 +1,1090 @@
+// The bridge's page: one screen, the sections of ../MOCK.md in the order a
+// person needs them. It has NO LOGIC OF ITS OWN: every button is one
+// method of the client plugin, every refusal is shown in the plugin's (or
+// the service's) own words, and everything listed is read again when the
+// plugin says something changed.
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+
+import { ChainName } from "@/components/chain-name";
+
+import { type Bridge, useBridge } from "@/hooks/use-bridge";
+import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
+
+import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, takeDraft } from "@/lib/ask";
+import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
+import { type BridgePlugin, OWN_BALANCE, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
+import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
+import {
+    CANNOT_ASK_YET,
+    APPROVED_NOT_SIGNED,
+    CANNOT_SEE_BALANCES,
+    DECIDE_IN_WALLET,
+    DEFAULT_DAYS,
+    CANCEL_TRANSFER,
+    DETAILS,
+    FORGOTTEN,
+    FROM,
+    HOW_IT_COMES_BACK,
+    INTRO,
+    KEEP_THE_LINK,
+    LET_IT_SEE,
+    type LinkParts,
+    NOTHING_LOCKED,
+    NOTHING_SENT,
+    NOTHING_TO_SEND,
+    NOTHING_WAITING,
+    NOT_A_LINK,
+    NAME_PROVEN,
+    NOT_LET,
+    ASK_AGAIN,
+    OPEN_WALLET_SETTINGS,
+    SAID_NO,
+    WALLET_SETTINGS_PATH,
+    NOT_SIGNED,
+    NO_OTHER_CHAINS,
+    NO_WRAPPED,
+    OPEN_IT_THERE,
+    PROVE_ITS_NAME,
+    PRESS_SEND_AGAIN,
+    PROVIDER_WHY,
+    SEND_HINTS,
+    SHOWN_NOT_KEPT,
+    SIGN_IN,
+    TRYING_AGAIN,
+    VOIDED,
+    allowCommand,
+    asReported,
+    hostCannotConfirm,
+    hostsToAllow,
+    linkParts,
+    notAllowed,
+    openedBy,
+    providerKept,
+    sentState,
+    steps,
+    takeBackAfter,
+    untilWhen,
+    waitingAbout,
+    waitingNote,
+    waitingWhat,
+    why,
+    youHave,
+    NO_PROVIDER_KEPT,
+    SEND,
+    NO_WINDOW,
+    OTHER_NETWORK,
+    NOT_READABLE,
+    SEND_TO_IT,
+    WINDOW_GONE_SECONDS,
+    SHOWING,
+    TITLES,
+    TO_FORM,
+    VALID_DAYS,
+    VALIDATE,
+    WHERE_TITLE,
+    cannotShowYet,
+    earlierWindow,
+    finishOn,
+    firstTime,
+    handedOver,
+    namedChain,
+    needAccount,
+    noAccount,
+    notItsHome,
+    otherChainNow,
+    postedSaid,
+    openInBar,
+    windowGone,
+    saysNo,
+    sentTo,
+    sourceWords,
+    waitingAnswer,
+    whatOpens,
+    windowClosed,
+    youComeBack,
+} from "@/lib/words";
+
+import { AccountMenu } from "@shared/components/account-menu";
+import { useConnectAccount } from "@shared/hooks/use-connect-account";
+import { Button } from "@shared/shadcn/ui/button";
+import { Input } from "@shared/shadcn/ui/input";
+import { Label } from "@shared/shadcn/ui/label";
+
+/** What is said under a row or a form after a press. */
+type Said = {
+    text: string;
+    bad: boolean;
+    /** The call failed because a host is not on the person's list: of this chain's provider. */
+    allow?: string;
+    /** The call ended because another app (the wallet) needs the person to decide: its request. */
+    need?: NeedsUser;
+};
+
+const samePlace = (a: PaidFrom, b: PaidFrom) => a.trustee === b.trustee && a.kind === b.kind && a.tag === b.tag;
+/** A proof is asked for again this often, and for this long, while this chain cannot give it yet. */
+const RETRY_SECONDS = 2;
+const MAX_WAIT_SECONDS = 60;
+const DAYS_REFUSED = "a transfer is given 1 to 22 days to be received";
+
+/** A sentence after a press: green, or the refusal in red; and what to do where a host is not allowed. */
+const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider?: string; decide?: (need: NeedsUser) => void; /** The person typed what is asked about (a send's form). */ typed?: boolean }) => {
+    if (!said || !said.text) return null;
+    return (
+        <div className="space-y-2 text-sm" data-testid="note" data-bad={said.bad ? "true" : "false"}>
+            {/* (Another app's sentence may hold a word as long as a chain's id: it breaks where it must, never widening the page.) */}
+            <p role={said.bad ? "alert" : "status"} className={`[overflow-wrap:anywhere] ${said.bad ? "text-destructive" : said.need ? "" : "text-emerald-700 dark:text-emerald-400"}`}>
+                {said.text}
+            </p>
+            {/* ANOTHER APP NEEDS THE PERSON (lib/ask.ts): its own sentence above, and the one way there. */}
+            {said.need && decide && (
+                <div className="bg-muted/50 space-y-2 rounded-md border p-3" data-testid="needs-you" data-app={said.need.app}>
+                    <p>{youComeBack(typed)}</p>
+                    <Button type="button" size="sm" data-testid="decide-in-wallet" onClick={() => decide(said.need as NeedsUser)}>
+                        {DECIDE_IN_WALLET}
+                    </Button>
+                </div>
+            )}
+            {said.allow !== undefined && (
+                <div className="bg-muted/50 space-y-1 rounded-md border p-3" data-testid="allow-help">
+                    <p>{CANNOT_ASK_YET}</p>
+                    {hostsToAllow(provider ?? "").map((host) => (
+                        <code key={host} className="block break-all font-mono text-xs" data-testid="allow-command">
+                            {allowCommand(host)}
+                        </code>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+};
+
+const Section = ({ id, title, children }: { id: string; title: string; children: ReactNode }) => (
+    <section aria-labelledby={`${id}-title`} data-testid={id} className="bg-card space-y-3 rounded-xl border p-4 sm:p-5">
+        <h2 id={`${id}-title`} className="text-base font-semibold">
+            {title}
+        </h2>
+        {children}
+    </section>
+);
+
+const Quiet = ({ children }: { children: ReactNode }) => <p className="text-muted-foreground text-sm">{children}</p>;
+
+/** A row: what it is on the left, its buttons on the right; on a narrow screen the buttons go below. */
+const Row = ({ testid, data, children, buttons }: { testid: string; data?: Record<string, string>; children: ReactNode; buttons?: ReactNode }) => (
+    <li className="space-y-2 border-t pt-3 first:border-t-0 first:pt-0" data-testid={testid} {...data}>
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+            <div className="min-w-0 flex-1 basis-64 space-y-1 text-sm">{children}</div>
+            {buttons && <div className="flex flex-wrap gap-2">{buttons}</div>}
+        </div>
+    </li>
+);
+
+/**
+ * A link, whole, on as many lines as it needs: nothing of it is cut. It
+ * is shown, and copied, AS THE PLUGIN GIVES IT: no host is put before it.
+ */
+const Link = ({ link, onCopy }: { link: string; onCopy: () => void }) => (
+    <div className="space-y-1">
+        <div className="flex flex-wrap items-start gap-2">
+            <code className="bg-muted min-w-0 flex-1 basis-64 break-all rounded-md p-2 font-mono text-xs" data-testid="link">
+                {link}
+            </code>
+            <Button size="sm" variant="outline" onClick={onCopy} data-testid="copy-link">
+                Copy link
+            </Button>
+        </div>
+        <p className="text-muted-foreground text-sm" data-testid="open-it-there">{OPEN_IT_THERE}</p>
+    </div>
+);
+
+/** UNDER THE DOCK a frame opens no window: the dock asks the person, opens it, and passes the messages. (One for the page: not made anew on each drawing.) */
+const underTheDock = dockWindows((address) => dock.window(address));
+
+export const App = ({
+    plugin,
+    framed = window.top !== window,
+    windows = framed ? underTheDock : browserWindows,
+    openApp = (app: string, path: string) => dock.open(app, path),
+    pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms)),
+}: {
+    /** Waiting between two tries (a test does not wait). */
+    pause?: (ms: number) => Promise<void>;
+    /** How the other chain's window is opened and heard (`lib/other.ts`): the browser's, or a test's. */
+    windows?: Windows;
+    plugin: BridgePlugin;
+    /** The page is not the top window: it runs as a frame of the home page (the dock). */
+    framed?: boolean;
+    /** Framed: asks the dock to show another app at a path of its own (the library's `dock.open`). */
+    openApp?: (app: string, path: string) => void;
+}) => {
+    const bridge: Bridge = useBridge(plugin);
+    const { user, deposits, waiting, shown, sent, holdings, chains, providers, seen, tokens } = bridge;
+    const { mutate: signIn } = useConnectAccount();
+
+    const [said, setSaid] = useState<Record<string, Said>>({});
+    const [busy, setBusy] = useState<Record<string, boolean>>({});
+    const say = useCallback((key: string, note: Said | null) => {
+        setSaid((was) => {
+            const next = { ...was };
+            if (note) next[key] = note;
+            else delete next[key];
+            return next;
+        });
+    }, []);
+
+    /** The wallet answered no to the bridge reading the balances: it will not ask the person again by itself. */
+    const [saidNo, setSaidNo] = useState(false);
+    /** The wallet's own Settings, on its own host (in the dock the dock is asked instead). */
+    const walletSettings = `${window.location.protocol}//tokens.${window.location.host.split(".").slice(1).join(".")}${WALLET_SETTINGS_PATH}`;
+    /** The presses that ended with another app needing the person (read by who pressed, after the press). */
+    const asked = useRef<Record<string, boolean>>({});
+
+    /**
+     * THE ONE WAY TO THE APP THAT NEEDS THE PERSON, on a page of its own
+     * host: the library is handed the need and goes (it brings the person
+     * back). In the dock no call ends this way: the dock shows that app's
+     * page on top and the call waits.
+     */
+    const decide = useCallback((need: NeedsUser) => plugin.proceed(need), [plugin]);
+
+    /**
+     * A press: one call of the plugin. What it answers is said in green
+     * under what was pressed; a refusal in red, in its own words. Then
+     * everything is read again.
+     */
+    const press = useCallback(
+        async (key: string, chain: string | null, run: () => Promise<string>, doneAt: string = key) => {
+            say(key, null);
+            asked.current[key] = false;
+            if (doneAt !== key) say(doneAt, null);
+            setBusy((was) => ({ ...was, [key]: true }));
+            let done = false;
+            try {
+                // (`doneAt`: where it is said that it was done, when what was pressed is gone by then.)
+                say(doneAt, { text: await run(), bad: false });
+                done = true;
+            } catch (error) {
+                const need = needsUser(error);
+                // ANOTHER APP NEEDS THE PERSON: not a refusal. Its own sentence, and the button (`Note`).
+                if (need) say(key, { text: need.sentence, bad: false, need });
+                // THE BROWSER HOST cannot sign a transaction two apps add to yet: said plainly.
+                else if (hostCannotConfirm(error)) say(key, { text: key === "send" ? APPROVED_NOT_SIGNED : NOT_SIGNED, bad: true });
+                else say(key, { text: why(error), bad: true, allow: notAllowed(error) && chain !== null ? chain : undefined });
+                if (need) asked.current[key] = true;
+            } finally {
+                setBusy((was) => ({ ...was, [key]: false }));
+            }
+            await bridge.read();
+            return done;
+        },
+        [say, bridge],
+    );
+
+    // ---- a transfer opened by its link ----
+
+    const [pasted, setPasted] = useState("");
+    const [linkChain, setLinkChain] = useState("");
+    const open = useCallback(
+        async (parts: LinkParts | null) => {
+            if (!parts) {
+                say("link", { text: NOT_A_LINK, bad: true });
+                return false;
+            }
+            const args = { from_chain: parts.from, seq: parts.seq, body: parts.body };
+            setLinkChain(parts.from.toLowerCase());
+            // Kept for the signed-in account; shown to anybody.
+            if (plugin.state().user) return press("link", parts.from, async () => ((await plugin.call("add_link", args)), ""));
+            return press("link", parts.from, async () => {
+                bridge.setShown(await plugin.call("transfer", args));
+                return SHOWN_NOT_KEPT;
+            });
+        },
+        [plugin, press, say, bridge],
+    );
+
+    // THE PAGE IS ALSO OPENED BY A LINK: /receive?from=…&n=…
+    const opened = useRef(false);
+    useEffect(() => {
+        if (user === undefined || opened.current) return;
+        opened.current = true;
+        const parts = openedBy(window.location);
+        if (!parts) return;
+        void open(parts).then((kept) => {
+            // Kept: the address is the page's own again (a reload does not ask twice).
+            if (kept && plugin.state().user) window.history.replaceState(null, "", "/");
+        });
+    }, [user, open, plugin]);
+
+    // ---- the send form ----
+
+    const [form, setForm] = useState({ token: "", amount: "", to: "", days: String(DEFAULT_DAYS), from: OWN_BALANCE });
+    const [receipt, setReceipt] = useState<{ link: string; chain: string; said: string } | null>(null);
+    const amountField = useRef<HTMLInputElement>(null);
+    // THE TOKEN IS A CHOICE where the plugin lists the person's tokens; a
+    // wrapped one goes only home.
+    // (By its number, as a press on the list writes it; or by its name, as another app's link or a person names it.)
+    const typedToken = form.token.trim();
+    const chosen = tokens?.find((token) => (String(token.token) === typedToken || (typedToken !== "" && token.token_name.toLowerCase() === typedToken.toLowerCase())) && token.can_send);
+
+    // ---- where it goes: the other chain's window ----
+
+    /** The providers this device has sent to, each with its chain. */
+    const [used, setUsed] = useState<UsedProvider[]>([]);
+    const readUsed = useCallback(async () => {
+        if (!user) return setUsed([]);
+        try {
+            setUsed(await plugin.call("used_providers", {}));
+        } catch {
+            setUsed([]);
+        }
+    }, [plugin, user]);
+    useEffect(() => void readUsed(), [readUsed]);
+    /** The provider this device reaches a chain through: one it sent to, or one entered under "Other chains". */
+    const providerOfChain = (chain: string) => used.find((row) => row.chain === chain)?.provider ?? providers[chain] ?? "";
+
+    const other = useRef<Other | null>(null);
+    useEffect(() => {
+        const made = otherWindow(windows);
+        other.current = made;
+        return () => made.stop();
+    }, [windows]);
+
+    /**
+     * A SEND ON ITS WAY THROUGH THE STEPS: shown where it goes (`confirm`);
+     * the other chain's window asked (`asking`); it said yes and named a
+     * chain this device has not sent to before, which the person reads
+     * (`named`).
+     */
+    type Going = { receiver: string; provider: string; token: string; label: string; amount: string; days: string; from: PaidFrom; body: string; stage: "confirm" | "asking" | "named"; chain: string; home: string };
+    const [going, setGoing] = useState<Going | null>(null);
+    // "More" opens by itself when there is a transfer to open there (the page was opened by a transfer's link).
+    const more = useRef<HTMLDetailsElement>(null);
+    const toOpen = waiting.length + (shown ? 1 : 0);
+    useEffect(() => {
+        if (toOpen > 0 && more.current) more.current.open = true;
+    }, [toOpen]);
+
+    /** Hands a sent transfer to the other chain's window, which then offers "Post receipt?". */
+    const handOver = async (key: string, provider: string, chain: string, link: string) => {
+        const parts = linkParts(link);
+        const window_ = other.current;
+        if (!parts || !window_) return;
+        if (!window_.isOpen(provider) && !window_.open(provider)) return say(key, { text: NO_WINDOW, bad: true });
+        let here: string;
+        try {
+            here = await plugin.call("this_chain", {});
+        } catch (error) {
+            return say(key, { text: why(error), bad: true });
+        }
+        const handed: Post = { bridge: 1, type: "post", id: newId(), fromChain: here, seq: String(parts.seq), body: parts.body, proof: null };
+        if (!readMessage(handed)) return say(key, { text: NOT_READABLE, bad: true });
+        say(key, { text: SHOWING, bad: false });
+        const posted = (answer: Posted) => {
+            say(key, { text: postedSaid(answer.ok, provider, answer.by), bad: !answer.ok });
+            // ITS WORD IS KEPT on this device: the transfer's row says "Arrived" from now on.
+            const noted = answer.ok ? plugin.call("arrived", { to_chain: chain, seq: parts.seq, by: answer.by }).catch(() => null) : Promise.resolve(null);
+            void noted.then(() => bridge.read());
+        };
+        let exporting = false;
+        window_.post(handed, posted, async (want) => {
+            // THE WINDOW SAYS WHERE ITS CHAIN IS: the proof is exported from there and handed over.
+            if (exporting) return;
+            exporting = true;
+            for (let waited = 0; ; waited += RETRY_SECONDS) {
+                try {
+                    const proof = await plugin.call("export", { to_chain: chain, seq: parts.seq, changes: want.changes });
+                    const withProof: Post = { ...handed, proof };
+                    if (!readMessage(withProof)) return say(key, { text: NOT_READABLE, bad: true });
+                    if (!window_.isOpen(provider)) return say(key, { text: NO_WINDOW, bad: true });
+                    say(key, { text: handedOver(provider), bad: false });
+                    return window_.post(withProof, posted);
+                } catch (error) {
+                    // (Not provable yet: a few seconds after the send.)
+                    if (!String((error as Error)?.message ?? error).startsWith("not-ready:")) return say(key, { text: why(error), bad: true, allow: notAllowed(error) ? here : undefined });
+                    if (waited >= MAX_WAIT_SECONDS) return say(key, { text: cannotShowYet(provider), bad: true });
+                    await pause(RETRY_SECONDS * 1000);
+                }
+            }
+        });
+    };
+
+    /** One send: the plugin's `send`, with what the form holds (or what was kept of it). */
+    const sendNow = async (draft: { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom; label: string }, again: boolean) => {
+        let sentLink = "";
+        const days = draft.days.trim() === "" ? String(DEFAULT_DAYS) : draft.days.trim();
+        // (What is not a number is not sent as one: the plugin's own sentence for it.)
+        if (!/^[0-9]{1,5}$/.test(days)) {
+            say("send", { text: DAYS_REFUSED, bad: true });
+            return;
+        }
+        await press("send", draft.chain, async () => {
+            const sentNow = await plugin.call("send", { token: draft.token, amount: draft.amount, to_chain: draft.chain, receiver: draft.receiver, days: Number(days), from: draft.from });
+            if (sentNow.link) setReceipt({ link: sentNow.link, chain: draft.chain.toLowerCase(), said: sentNow.text });
+            bridge.name(draft.chain.toLowerCase());
+            sentLink = sentNow.link;
+            // (The plugin's own account of it is under "Details".)
+            return sentTo(`${draft.amount} ${draft.label}`.trim(), draft.receiver, draft.provider);
+        });
+        // THE OTHER NETWORK'S WINDOW takes it from here: handed the transfer, it receives it there. Still open:
+        // at once. This page came back from the wallet (a new document): the window is taken back when it
+        // says "here", with no press; if it was closed, the transfer's row has the button.
+        const provider = draft.provider;
+        const chain = draft.chain.toLowerCase();
+        if (sentLink && provider) {
+            const link = sentLink;
+            if (other.current?.isOpen(provider)) await handOver("send-post", provider, chain, link);
+            else {
+                let found = false;
+                other.current?.expect(provider, () => {
+                    found = true;
+                    void handOver("send-post", provider, chain, link);
+                });
+                void pause(WINDOW_GONE_SECONDS * 1000).then(() => !found && say("send-post", { text: windowClosed(provider), bad: false }));
+            }
+        }
+        // THE WALLET NEEDS THE PERSON: what was entered is kept for when they are back.
+        if (asked.current.send && user) keepDraft(user, { ...draft, again });
+    };
+
+    // BACK FROM THE WALLET (`/?back=send`, the path the wallet has on
+    // record): the form is as it was left, the address is the page's own
+    // again, and the send is ASKED AGAIN, the same, ONCE by itself. What
+    // the wallet's address says of the outcome is not read: the plugin's
+    // answer is. A send that the wallet still asks about after that is the
+    // person's to press.
+    const cameBack = useRef(false);
+    useEffect(() => {
+        if (!user || cameBack.current) return;
+        cameBack.current = true;
+        // BACK FROM THE WALLET AFTER A TAKE'S QUESTION: the take is asked again, the same, once by itself.
+        // (The wallet asks twice for a token not held yet: to hold it, then to bring it home.)
+        const taking = backToTake(window.location);
+        if (taking !== null) {
+            window.history.replaceState(null, "", "/");
+            void press("received", null, async () => (await plugin.call("take", { token: taking })).text);
+            return;
+        }
+        // ANOTHER APP'S LINK (the wallet's "send it with the bridge"): the form is filled, and nothing more.
+        const handed = handedOverForm(window.location);
+        if (handed) {
+            window.history.replaceState(null, "", "/");
+            setForm((was) => ({ ...was, to: handed.to || was.to, token: handed.token || was.token, amount: handed.amount || was.amount }));
+            return;
+        }
+        if (!backToSend(window.location)) return;
+        window.history.replaceState(null, "", "/");
+        const draft = takeDraft(user);
+        if (!draft) return;
+        setForm({ token: draft.token, amount: draft.amount, to: `${draft.receiver}@${draft.provider}`, days: draft.days || String(DEFAULT_DAYS), from: draft.from });
+        if (draft.again) {
+            say("send", { text: PRESS_SEND_AGAIN, bad: false });
+            return;
+        }
+        say("send", { text: TRYING_AGAIN, bad: false });
+        void sendNow(draft, true);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [user]);
+
+    /** Send, pressed: nothing is sent yet. What would be sent is read, and where it goes is shown. */
+    const send = async (event: FormEvent) => {
+        event.preventDefault();
+        setReceipt(null);
+        setGoing(null);
+        say("send-post", null);
+        const to = receiverAt(form.to);
+        if (!to) return say("send", { text: TO_FORM, bad: true });
+        const days = form.days.trim() === "" ? String(DEFAULT_DAYS) : form.days.trim();
+        if (!/^[0-9]{1,5}$/.test(days)) return say("send", { text: DAYS_REFUSED, bad: true });
+        say("send", null);
+        setBusy((was) => ({ ...was, send: true }));
+        try {
+            const body = await plugin.call("preview", { token: form.token, amount: form.amount, receiver: to.receiver });
+            const kept = used.find((row) => row.provider === to.provider)?.chain ?? "";
+            if (kept) bridge.name(kept);
+            const next: Going = { ...to, token: form.token, label: chosen?.token_name ?? (/^[0-9]+$/.test(form.token.trim()) ? `#${form.token.trim()}` : form.token.trim().toUpperCase()), amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" };
+            setGoing(next);
+            // A NETWORK SENT TO BEFORE: its window is opened by this very press, and asked.
+            if (kept) await check(next);
+        } catch (error) {
+            say("send", { text: why(error), bad: true });
+        } finally {
+            setBusy((was) => ({ ...was, send: false }));
+        }
+    };
+
+    /** The other network's window opens (on a press: Send for a network sent to before, else Continue), and is asked. */
+    const check = async (going: Going | null) => {
+        const window_ = other.current;
+        if (!going || !window_) return;
+        // (A window of this network was opened from this tab before: if the browser now opens a new one
+        // instead of bringing that one forward, the new one says so, and the person is told of the old.)
+        const flag = `bridge:window:${going.provider}`;
+        const before = window.sessionStorage.getItem(flag) !== null;
+        const provider = going.provider;
+        say("send-window", null);
+        const gone = () => {
+            // (Under the dock: the person said "Not now" in its bar, or the browser opened nothing.)
+            setGoing(going);
+            say("send", { text: windowGone(provider), bad: true });
+        };
+        if (!window_.open(provider, () => before && say("send-window", { text: earlierWindow(provider), bad: false }), gone)) return say("send", { text: NO_WINDOW, bad: true });
+        window.sessionStorage.setItem(flag, "1");
+        let here: string;
+        try {
+            here = await plugin.call("this_chain", {});
+        } catch (error) {
+            return say("send", { text: why(error), bad: true });
+        }
+        const asking = { ...going, stage: "asking" as const };
+        const question: Ask = { bridge: 1, type: "ask", id: newId(), fromChain: here, body: going.body };
+        // (What the window would not read is not sent: the person would wait for nothing.)
+        if (!readMessage(question)) return say("send", { text: NOT_READABLE, bad: true });
+        setGoing(asking);
+        say("send", { text: framed ? `${openInBar(going.provider)} ${waitingAnswer(going.provider)}` : waitingAnswer(going.provider), bad: false });
+        window_.ask(question, (answer) => {
+            // ADVICE, from the origin this page opened and no other.
+            if (!answer.ok) {
+                setGoing(null);
+                return say("send", { text: saysNo(asking.provider), bad: true });
+            }
+            // A provider used before names the chain it was used for, or nothing is sent.
+            if (asking.chain && asking.chain !== answer.chain) {
+                setGoing(null);
+                return say("send", { text: otherChainNow(asking.provider), bad: true });
+            }
+            // A token of another chain goes only home.
+            if (asking.home && asking.home !== answer.chain) {
+                setGoing(null);
+                return say("send", { text: notItsHome(asking.provider), bad: true });
+            }
+            if (asking.chain) return void goOn({ ...asking, chain: answer.chain });
+            // NOT USED BEFORE: the chain it names is shown, and sending takes one more press.
+            bridge.name(answer.chain);
+            say("send", null);
+            setGoing({ ...asking, stage: "named", chain: answer.chain });
+        });
+    };
+
+    /** The send itself: the provider is kept for its chain, then the one transaction. */
+    const goOn = async (ready: Going) => {
+        setGoing(null);
+        try {
+            await plugin.call("use_provider", { provider: ready.provider, chain: ready.chain });
+            await readUsed();
+        } catch (error) {
+            return say("send", { text: why(error), bad: true });
+        }
+        await sendNow({ token: ready.token, amount: ready.amount, chain: ready.chain, provider: ready.provider, receiver: ready.receiver, days: ready.days, from: ready.from, label: ready.label }, false);
+    };
+
+    const copy = (key: string, link: string) => {
+        void navigator.clipboard.writeText(link).then(
+            () => say(key, { text: "Copied.", bad: false }),
+            () => say(key, { text: "The link could not be copied: select it and copy it.", bad: true }),
+        );
+    };
+
+    // ---- other chains ----
+
+    const [roots, setRoots] = useState<Record<string, string>>({});
+    const rootOf = (chain: string) => roots[chain] ?? providers[chain] ?? "";
+
+    const chainName = (chain: string) => <ChainName chain={chain} seen={seen[chain]} />;
+    const waitingRows: Waiting[] = [...waiting, ...(shown ? [shown] : [])];
+    const keyOf = (row: Waiting) => `waiting:${row.from_chain}:${row.seq}`;
+    const sentKey = (row: Progress) => `sent:${row.to_chain}:${row.seq}`;
+    const canReceive = (row: Waiting) =>
+        row.state === STATE.ready || row.state === STATE.notReceived || row.state === STATE.waiting || row.state === STATE.unknown;
+
+    return (
+        <div className="bg-background text-foreground min-h-dvh">
+            <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
+                <h1 className="text-base font-semibold">Bridge</h1>
+                <span className="ml-auto" />
+                {/* (The dock draws the account itself: what is marked is hidden there, DOCK-APPS.md section 3.) */}
+                {user ? (
+                    <span className="flex items-center gap-3" data-dock-hide>
+                        <span className="text-muted-foreground text-sm" data-testid="whoami">{user}</span>
+                        {/* NOT MOUNTED IN THE DOCK, not merely hidden: the shared account menu watches whether this app's
+                            own host agrees on who is signed in and, where it does not, SENDS THE PAGE to the network's
+                            sign-in page by itself. A framed page never navigates itself: in the dock the account is the
+                            dock's, and the dock asks ("Open Bridge as …"). */}
+                        {!framed && <AccountMenu />}
+                    </span>
+                ) : user === "" ? (
+                    <Button size="sm" variant="outline" onClick={() => signIn()} data-testid="header-sign-in" data-dock-hide>
+                        Sign in
+                    </Button>
+                ) : null}
+            </header>
+
+            {/* EVERY SENTENCE BREAKS WHERE IT MUST: another app's words may hold a chain's 64 digits as one word, anywhere on the page. */}
+            <main className="mx-auto w-full max-w-3xl space-y-4 p-3 [overflow-wrap:anywhere] sm:p-6" data-testid="bridge" data-loaded={bridge.loaded ? "true" : "false"}>
+                <Quiet>{INTRO}</Quiet>
+                {user === "" && (
+                    <p className="flex flex-wrap items-center gap-3 text-sm" data-testid="signed-out">
+                        <Button onClick={() => signIn()} data-testid="sign-in">Sign in</Button>
+                        {SIGN_IN}
+                    </p>
+                )}
+                {bridge.failure && <p role="alert" className="text-destructive text-sm" data-testid="failure">{bridge.failure}</p>}
+
+                {/* 3. Send. */}
+                {user && (
+                    <Section id="send" title={TITLES.send}>
+                        <form className="space-y-3" onSubmit={send}>
+                            {bridge.tokensNotGranted && (
+                                <div className="flex flex-wrap items-center gap-3 text-sm" data-testid="balances-not-seen">
+                                    <span>{CANNOT_SEE_BALANCES}</span>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={busy.balances}
+                                        data-testid="ask-balances"
+                                        onClick={() =>
+                                            // (Where the wallet has to ask the person, the press ends with its need: the same button as for a send.)
+                                            void press("balances", null, async () => {
+                                                const answer = await plugin.call("ask_balances", {});
+                                                setSaidNo(answer !== "granted");
+                                                return answer === "granted" ? "" : NOT_LET;
+                                            })
+                                        }
+                                    >
+                                        {saidNo ? ASK_AGAIN : LET_IT_SEE}
+                                    </Button>
+                                    {/* AFTER A NO the wallet does not ask again until it is told to forget it: where that is done, and the way there. */}
+                                    {saidNo && (
+                                        <p className="basis-full" data-testid="said-no">
+                                            {SAID_NO}{" "}
+                                            <a
+                                                className="underline underline-offset-2"
+                                                data-testid="wallet-settings"
+                                                href={walletSettings}
+                                                onClick={(event) => {
+                                                    // (In the dock nothing navigates: the dock is asked for the wallet's screen.)
+                                                    if (!framed) return;
+                                                    event.preventDefault();
+                                                    openApp("tokens", WALLET_SETTINGS_PATH);
+                                                }}
+                                            >
+                                                {OPEN_WALLET_SETTINGS}
+                                            </a>
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+                            <Note said={said.balances} decide={decide} />
+                            {tokens && tokens.length > 0 && (
+                                <fieldset className="space-y-2">
+                                    <legend className="text-sm font-medium">Token</legend>
+                                    {tokens.map((token) => (
+                                        <div key={token.token} data-testid="token-choice" data-token={String(token.token)} data-can-send={token.can_send ? "true" : "false"}>
+                                            <label className={`flex flex-wrap items-baseline gap-2 text-sm ${token.can_send ? "" : "text-muted-foreground"}`}>
+                                                <input
+                                                    type="radio"
+                                                    name="send-token"
+                                                    disabled={!token.can_send}
+                                                    checked={chosen?.token === token.token}
+                                                    onChange={() => setForm({ ...form, token: String(token.token), from: OWN_BALANCE })}
+                                                />
+                                                <span className="whitespace-pre-wrap">{youHave(token.token_name, token.balance)}</span>
+                                            </label>
+                                            {!token.can_send && <p className="text-muted-foreground pl-6 text-sm" data-testid="token-why">{token.why}</p>}
+                                        </div>
+                                    ))}
+                                </fieldset>
+                            )}
+                            {/* WHERE IT IS PAID FROM: offered where the wallet says there is more than the balance. */}
+                            {chosen && chosen.sources.length > 1 && (
+                                <fieldset className="space-y-2" data-testid="send-from">
+                                    <legend className="text-sm font-medium">{FROM}</legend>
+                                    {chosen.sources.map((source) => (
+                                        <label key={`${source.from.trustee}/${source.from.kind}/${source.from.tag}`} className="flex flex-wrap items-baseline gap-2 text-sm" data-testid="from-choice" data-what={source.what}>
+                                            <input type="radio" name="send-from" checked={samePlace(form.from, source.from)} onChange={() => setForm({ ...form, from: source.from })} />
+                                            <span>{sourceWords(source)}</span>
+                                        </label>
+                                    ))}
+                                </fieldset>
+                            )}
+                            {tokens && tokens.length === 0 && <Quiet>{NOTHING_TO_SEND}</Quiet>}
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                {/* The token as text: where the plugin lists none (the wallet has not let the bridge see the balances, or the list could not be read). */}
+                                {!(tokens && tokens.length > 0) && (
+                                    <div className="space-y-1">
+                                        <Label htmlFor="send-token">Token</Label>
+                                        <Input id="send-token" data-testid="send-token" value={form.token} onChange={(event) => setForm({ ...form, token: event.target.value })} placeholder="its symbol or its number" autoComplete="off" />
+                                    </div>
+                                )}
+                                <div className="space-y-1">
+                                    <Label htmlFor="send-amount">Amount</Label>
+                                    <Input id="send-amount" ref={amountField} data-testid="send-amount" value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} inputMode="decimal" autoComplete="off" />
+                                </div>
+                            </div>
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                <div className="space-y-1">
+                                    <Label htmlFor="send-to">To</Label>
+                                    <Input id="send-to" data-testid="send-to" value={form.to} onChange={(event) => setForm({ ...form, to: event.target.value })} placeholder="account@provider" autoComplete="off" />
+                                    {/* Providers used before: chosen in place of typing one. */}
+                                    {used.length > 0 && (
+                                        <div className="flex flex-wrap gap-2">
+                                            {used.map((row) => (
+                                                <Button key={row.provider} type="button" size="sm" variant="outline" data-testid="used-provider" data-provider={row.provider} onClick={() => setForm({ ...form, to: `${form.to.split("@")[0].trim()}@${row.provider}` })}>
+                                                    {row.provider}
+                                                </Button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="space-y-1">
+                                    <Label htmlFor="send-days">{VALID_DAYS}</Label>
+                                    <Input id="send-days" data-testid="send-days" value={form.days} onChange={(event) => setForm({ ...form, days: event.target.value })} inputMode="numeric" autoComplete="off" />
+                                </div>
+                            </div>
+                            <p className="text-sm" data-testid="take-back-after">{takeBackAfter(form.days)}</p>
+                            {SEND_HINTS.map((hint) => (
+                                <Quiet key={hint}>{hint}</Quiet>
+                            ))}
+                            <Button type="submit" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">{SEND}</Button>
+                        </form>
+                        {/* WHERE THIS GOES: shown before anything is opened or sent. */}
+                        {going && (
+                            <div className="space-y-2 rounded-md border p-3" data-testid="where" data-stage={going.stage}>
+                                <p className="text-muted-foreground text-sm">{WHERE_TITLE}</p>
+                                <p className="break-all text-2xl font-semibold" data-testid="where-provider">{going.provider}</p>
+                                {going.chain ? (
+                                    <p className="flex flex-wrap items-baseline gap-x-2 text-sm" data-testid="where-chain">
+                                        {going.stage === "named" && <span className="basis-full">{namedChain(going.provider)}</span>}
+                                        {/* (Reached at the provider above: the one this is being sent through.) */}
+                                        <ChainName chain={going.chain} seen={{ ...(seen[going.chain] ?? { chain: going.chain, name: "", name_time: 0, same_name: false, problem: "" }), provider: going.provider }} />
+                                    </p>
+                                ) : (
+                                    <p className="text-sm font-medium" data-testid="where-first">{firstTime(going.provider)}</p>
+                                )}
+                                {going.stage === "confirm" && (
+                                    <>
+                                        <p className="text-sm" data-testid="need-account">{needAccount(going.provider)}</p>
+                                        <Quiet>{whatOpens(going.provider, going.receiver)}</Quiet>
+                                        <Button type="button" data-testid="check-button" onClick={() => void check(going)}>{VALIDATE}</Button>
+                                        <p className="text-muted-foreground text-sm" data-testid="no-account">{noAccount(going.provider)}</p>
+                                    </>
+                                )}
+                                {going.stage === "named" && (
+                                    <Button type="button" data-testid="send-to-it" onClick={() => void goOn(going)}>{SEND_TO_IT}</Button>
+                                )}
+                            </div>
+                        )}
+                        <Note said={said.send} provider={going?.provider} decide={decide} typed />
+                        <Note said={said["send-post"]} />
+                        <Note said={said["send-window"]} />
+                        {receipt && (
+                            <details className="text-sm" data-testid="send-receipt">
+                                <summary className="text-muted-foreground cursor-pointer">{DETAILS}</summary>
+                                <div className="space-y-2 pt-2">
+                                    <Quiet>{receipt.said}</Quiet>
+                                    <Link link={receipt.link} onCopy={() => copy("send-copy", receipt.link)} />
+                                    <Note said={said["send-copy"]} />
+                                </div>
+                            </details>
+                        )}
+                    </Section>
+                )}
+
+                {/* 1. What arrived: it is here, and one press takes it. */}
+                {user && (
+                    <Section id="received" title={TITLES.received}>
+                        {deposits.length === 0 ? (
+                            <Quiet>{bridge.loaded ? "Nothing." : "…"}</Quiet>
+                        ) : (
+                            <ul className="space-y-3">
+                                {deposits.map((deposit) => {
+                                    return (
+                                        <Row
+                                            key={deposit.token}
+                                            testid="deposit"
+                                            data={{ "data-token": String(deposit.token) }}
+                                            buttons={
+                                                <Button size="sm" disabled={busy.received} data-testid="take" onClick={() => void press("received", null, async () => (await plugin.call("take", { token: deposit.token })).text)}>
+                                                    Take into balance
+                                                </Button>
+                                            }
+                                        >
+                                            <p className="font-medium">{deposit.amount} {deposit.token_name}</p>
+                                        </Row>
+                                    );
+                                })}
+                            </ul>
+                        )}
+                        <Note said={said.received} decide={decide} />
+                    </Section>
+                )}
+
+                {/* 4. What the person sent from this device. */}
+                {user && (
+                    <Section id="sent" title={TITLES.sent}>
+                        <Quiet>{HOW_IT_COMES_BACK}</Quiet>
+                        {sent.length === 0 ? (
+                            <Quiet>{bridge.loaded ? NOTHING_SENT : "…"}</Quiet>
+                        ) : (
+                            <ul className="space-y-3">
+                                {sent.map((row) => {
+                                    const key = sentKey(row);
+                                    return (
+                                        <Row
+                                            key={key}
+                                            testid="sent-row"
+                                            data={{ "data-chain": row.to_chain, "data-seq": String(row.seq), "data-state": row.state }}
+                                            buttons={
+                                                row.state === STATE.sent && !row.expired && row.has_body && !row.arrived ? (
+                                                    <Button size="sm" variant="outline" disabled={busy[key]} data-testid="post-receipt" onClick={() => (providerOfChain(row.to_chain) ? void handOver(key, providerOfChain(row.to_chain), row.to_chain, row.link) : say(key, { text: NO_PROVIDER_KEPT, bad: true }))}>
+                                                        {finishOn(providerOfChain(row.to_chain) || OTHER_NETWORK)}
+                                                    </Button>
+                                                ) : row.state === STATE.canTakeBack && row.has_body ? (
+                                                    <Button size="sm" disabled={busy[key]} data-testid="take-back" onClick={() => void press(key, row.to_chain, async () => (await plugin.call("take_back", { to_chain: row.to_chain, seq: Number(row.seq) })).text)}>
+                                                        Take back
+                                                    </Button>
+                                                ) : undefined
+                                            }
+                                        >
+                                            <p className="font-medium" data-testid="sent-what">
+                                                {row.amount} {row.token_name} to {row.receiver}
+                                                {providerOfChain(row.to_chain) ? `@${providerOfChain(row.to_chain)}` : ""}
+                                            </p>
+                                            <p data-testid="sent-note">{sentState(row, providerOfChain(row.to_chain))}</p>
+                                            <details className="text-muted-foreground" data-testid="sent-details">
+                                                <summary className="cursor-pointer">{DETAILS}</summary>
+                                                <div className="space-y-1 pt-1">
+                                                    <p className="flex flex-wrap items-baseline gap-x-2">
+                                                        <span>number {String(row.seq)}, to</span>
+                                                        {chainName(row.to_chain)}
+                                                    </p>
+                                                    <ol className="space-y-0.5">
+                                                        {steps(row).map(([what, how], at) => (
+                                                            <li key={what} className="flex flex-wrap justify-between gap-x-4" data-testid="step">
+                                                                <span>({at + 1}) {what}</span>
+                                                                <span>{how}</span>
+                                                            </li>
+                                                        ))}
+                                                    </ol>
+                                                    {row.arrived && row.state === STATE.sent && <p data-testid="as-reported">{asReported(providerOfChain(row.to_chain), row.arrived_by)}</p>}
+                                                    {untilWhen(row) && <p data-testid="until-when">{untilWhen(row)}</p>}
+                                                    {row.state === STATE.sent && (
+                                                        <>
+                                                            <p>{KEEP_THE_LINK}</p>
+                                                            <Link link={row.link} onCopy={() => copy(key, row.link)} />
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </details>
+                                            <Note said={said[key]} provider={providers[row.to_chain]} />
+                                        </Row>
+                                    );
+                                })}
+                            </ul>
+                        )}
+                    </Section>
+                )}
+
+                {/* LESS OFTEN NEEDED, and with more detail: a transfer opened by its link, the other networks, what is held. */}
+                <details className="space-y-4" data-testid="more" ref={more}>
+                    <summary className="text-muted-foreground cursor-pointer text-sm">{TITLES.more}</summary>
+                    <div className="space-y-4 pt-4">
+                {/* 2. The transfers the person holds a link for. */}
+                <Section id="waiting" title={TITLES.waiting}>
+                    {waitingRows.length === 0 ? (
+                        <Quiet>{NOTHING_WAITING}</Quiet>
+                    ) : (
+                        <ul className="space-y-3">
+                            {waitingRows.map((row) => {
+                                const key = keyOf(row);
+                                const seq = Number(row.seq);
+                                const what = waitingWhat(row);
+                                const about = waitingAbout(row);
+                                return (
+                                    <Row
+                                        key={key}
+                                        testid="waiting-row"
+                                        data={{ "data-chain": row.from_chain, "data-seq": String(row.seq), "data-state": row.state }}
+                                        buttons={
+                                            <>
+                                                {canReceive(row) && (
+                                                    <Button size="sm" disabled={busy[key]} data-testid="receive" onClick={() =>
+                                                        void press(key, row.from_chain, async () => (await plugin.call("receive", { from_chain: row.from_chain, seq, body: "" })).text, "link")
+                                                    }>
+                                                        Receive
+                                                    </Button>
+                                                )}
+                                                {row.state === STATE.expired && (
+                                                    <Button size="sm" disabled={busy[key]} data-testid="void" onClick={() => void press(key, row.from_chain, async () => ((await plugin.call("void", { from_chain: row.from_chain, seq })), VOIDED))}>
+                                                        {CANCEL_TRANSFER}
+                                                    </Button>
+                                                )}
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    disabled={busy[key]}
+                                                    data-testid="forget"
+                                                    onClick={() => {
+                                                        // One only shown (nobody signed in) was never kept: nothing to ask.
+                                                        if (row === shown) {
+                                                            bridge.setShown(null);
+                                                            say("link", null);
+                                                            return;
+                                                        }
+                                                        void press("link", null, async () => ((await plugin.call("forget_link", { from_chain: row.from_chain, seq })), FORGOTTEN));
+                                                    }}
+                                                >
+                                                    Forget
+                                                </Button>
+                                            </>
+                                        }
+                                    >
+                                        {what && <p className="font-medium">{what}</p>}
+                                        <p className="flex flex-wrap items-baseline gap-x-2">
+                                            <span>number {String(row.seq)}, from</span>
+                                            {chainName(row.from_chain)}
+                                        </p>
+                                        {about && <p>{about}</p>}
+                                        <p className="text-muted-foreground" data-testid="waiting-note">{waitingNote(row)}</p>
+                                        <Note said={said[key]} provider={providers[row.from_chain]} />
+                                    </Row>
+                                );
+                            })}
+                        </ul>
+                    )}
+                    <form
+                        className="flex flex-wrap items-end gap-2 border-t pt-3"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            void open(linkParts(pasted)).then((ok) => ok && setPasted(""));
+                        }}
+                    >
+                        <div className="min-w-0 flex-1 basis-64 space-y-1">
+                            <Label htmlFor="open-link">Open a link</Label>
+                            <Input id="open-link" data-testid="link-field" value={pasted} onChange={(event) => setPasted(event.target.value)} placeholder="Paste the link the sender gave you" autoComplete="off" />
+                        </div>
+                        <Button type="submit" variant="outline" disabled={busy.link} data-testid="open-link">Open</Button>
+                    </form>
+                    <Note said={said.link} provider={providers[linkChain]} />
+                </Section>
+
+                {/* 5. Where each other chain is reached. */}
+                <Section id="chains" title={TITLES.chains}>
+                    <Quiet>{PROVIDER_WHY}</Quiet>
+                    {chains.length === 0 ? (
+                        <Quiet>{NO_OTHER_CHAINS}</Quiet>
+                    ) : (
+                        <ul className="space-y-3">
+                            {chains.map((chain) => {
+                                const key = `chain:${chain}`;
+                                return (
+                                    <Row key={key} testid="chain-row" data={{ "data-chain": chain }}>
+                                        <p className="flex flex-wrap items-baseline gap-x-2">
+                                                                                        {chainName(chain)}
+                                        </p>
+                                        <form
+                                            className="flex flex-wrap items-end gap-2"
+                                            onSubmit={(event) => {
+                                                event.preventDefault();
+                                                const root = rootOf(chain);
+                                                void press(key, chain, async () => {
+                                                    await plugin.call("set_provider", { chain, root });
+                                                    return providerKept(root);
+                                                }).then(() => bridge.readChains());
+                                            }}
+                                        >
+                                            <div className="min-w-0 flex-1 basis-56 space-y-1">
+                                                <Label htmlFor={`root-${chain}`}>Where it is reached</Label>
+                                                <Input id={`root-${chain}`} data-testid="provider-field" value={rootOf(chain)} onChange={(event) => setRoots({ ...roots, [chain]: event.target.value })} placeholder="example.org:8443" autoComplete="off" />
+                                            </div>
+                                            <Button type="submit" size="sm" variant="outline" disabled={busy[key]} data-testid="keep-provider">Keep</Button>
+                                            {!seen[chain]?.name && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    disabled={busy[key]}
+                                                    data-testid="prove-name"
+                                                    onClick={() =>
+                                                        void press(key, chain, async () => {
+                                                            await plugin.call("prove_name", { chain });
+                                                            return NAME_PROVEN;
+                                                        }).then(() => bridge.readChains())
+                                                    }
+                                                >
+                                                    {PROVE_ITS_NAME}
+                                                </Button>
+                                            )}
+                                        </form>
+                                        <Note said={said[key]} provider={rootOf(chain)} />
+                                    </Row>
+                                );
+                            })}
+                        </ul>
+                    )}
+                </Section>
+
+                {/* Everywhere: the tokens of other chains here, and what is locked here. */}
+                <Section id="wrapped" title={TITLES.wrapped}>
+                    {holdings.wrapped.length === 0 ? (
+                        <Quiet>{bridge.loaded ? NO_WRAPPED : "…"}</Quiet>
+                    ) : (
+                        <ul className="space-y-3">
+                            {holdings.wrapped.map((wrapped) => (
+                                <Row
+                                    key={wrapped.token}
+                                    testid="wrapped-row"
+                                    data={{ "data-token": String(wrapped.token) }}
+                                    buttons={
+                                        user ? (
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                data-testid="send-back"
+                                                onClick={() => {
+                                                    // A wrapped token goes only home: the form says where.
+                                                    setForm({ ...form, token: String(wrapped.token), from: OWN_BALANCE, to: providerOfChain(wrapped.home_chain) ? `@${providerOfChain(wrapped.home_chain)}` : form.to, amount: "" });
+                                                    setReceipt(null);
+                                                    say("send", null);
+                                                    amountField.current?.focus();
+                                                }}
+                                            >
+                                                Send back
+                                            </Button>
+                                        ) : undefined
+                                    }
+                                >
+                                    <p className="font-medium">{wrapped.token_name}</p>
+                                    <p className="flex flex-wrap items-baseline gap-x-2">
+                                        <span>token {wrapped.home_token} at home. Home:</span>
+                                        {chainName(wrapped.home_chain)}
+                                    </p>
+                                </Row>
+                            ))}
+                        </ul>
+                    )}
+                </Section>
+
+                <Section id="locked" title={TITLES.locked}>
+                    {holdings.locked.length === 0 ? (
+                        <Quiet>{NOTHING_LOCKED}</Quiet>
+                    ) : (
+                        <ul className="space-y-3">
+                            {holdings.locked.map((locked) => (
+                                <Row key={`${locked.token}:${locked.chain}`} testid="locked-row">
+                                    <p className="font-medium">{locked.amount} {locked.token_name}</p>
+                                    <p className="flex flex-wrap items-baseline gap-x-2">
+                                        <span>For</span>
+                                        {chainName(locked.chain)}
+                                    </p>
+                                </Row>
+                            ))}
+                        </ul>
+                    )}
+                </Section>
+                    </div>
+                </details>
+            </main>
+        </div>
+    );
+};

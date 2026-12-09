@@ -52,11 +52,13 @@ set(UI_PROJECTS
     user/Tokens/ui:Tokens_js
     user/Escrow/ui:Escrow_js
     user/Ipfs/ui:Ipfs_js
+    user/Bridge/ui:Bridge_js
     user/Contacts/ui:Contacts_js
     system/VirtualServer/ui:VServer_js
     user/Profiles/ui:Profiles_js
     user/Www/ui:Www_js
     user/Cli/ui:Cli_js
+    user/Home/ui:Home_js
     user/Vault/ui:Vault_js
     user/BtcWallet/ui:BtcWallet_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js
@@ -106,6 +108,17 @@ ExternalProject_Add(Exchange_js
     CONFIGURE_COMMAND ""
     BUILD_COMMAND node ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/build.mjs
     BUILD_BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html
+    INSTALL_COMMAND ""
+    BUILD_ALWAYS 1
+)
+
+# The symbol app's page: plain files copied by Node alone, as the
+# Exchange's.
+ExternalProject_Add(Symbol_js
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui
+    CONFIGURE_COMMAND ""
+    BUILD_COMMAND node ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui/build.mjs
+    BUILD_BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Symbol/ui/dist/index.html
     INSTALL_COMMAND ""
     BUILD_ALWAYS 1
 )

@@ -23,11 +23,28 @@
 //                vouch[chain][u][s][p] exists (./vouches.ts: written by the
 //                host when s's plugin said, on a call from a page of s,
 //                that the user gave p a standing permission).
-//     CONFIRMED  `confirm` true: REFUSED. (The consent page is not built.
-//                When it is: a one-use grant for exactly these bytes; and
-//                it can never approve an action of a DENYLIST service.)
+//     JOINED     `confirm` false, no `under`, `joined` = a list of
+//                (service s, how) that is not empty (gofractally/
+//                psibase#2463): a transaction SEVERAL APPS' PLUGINS BUILT.
+//                Every non-fuel action's service is `p` or one of the
+//                listed s; every listed s has an action, is an app, is not
+//                `p`, is named once, and is not on the DENYLIST; the key
+//                store has every listed s entered as `u` too (the user
+//                decided on s's own page as `u`); and where `how` is
+//                `standing`, the host's own record vouch[chain][u][s][p]
+//                exists, as for STANDING. A `how` this code does not know
+//                is refused. WHAT IS NOT CHECKED HERE, because nothing here
+//                could check it: that s's plugin really consulted the user's
+//                approval before it said so. `joined` is the broker's word
+//                that s's OWN plugin added each of s's actions and said, in
+//                the same call, that the user allowed it; for `once` that
+//                word is the whole reason the action is signed unasked.
+//     CONFIRMED  `confirm` true: REFUSED. Nobody but the owning app asks
+//                about its actions: there is no host-drawn question, and an
+//                action another app's plugin added WITHOUT its word that
+//                the user allowed it is not signed here.
 //   The branches are exclusive on the broker's fields: `under` with
-//   `confirm` true is refused, not resolved.
+//   `confirm` true, and `joined` with either, is refused, not resolved.
 //
 // THE NETWORK'S TERMINAL PAGE (`shell`; ./shell.ts says why it alone may).
 // For a page of the account `cli`, and of no other origin, `p` is the app
@@ -40,10 +57,23 @@
 // service's actions stay with its own app's page). A `shell` that is any
 // other name is refused.
 //
+// THE DOCK (`shell` = `home`; ./shell.ts, gofractally/psibase#2444). For a
+// page of the dock, `p` is the app whose page the dock runs in a frame and
+// names by the window it made for it; the session is the dock's own, which
+// is the ONE session for every app there. Unlike the terminal page, all
+// four branches hold as for the app's own page (the app's page is what
+// runs there): OWN, STANDING, JOINED and evidence, with every "entered as
+// `u`" read of the dock's session. An account-control service's action is
+// still not sent from it.
+//
 // EVIDENCE (a claim a verify service of the chain checks against a proof
 // before any action runs; the plugin's `submit_with`) is carried by an OWN
-// transaction and by no other: with `under`, or with `confirm` true, a
-// transaction that has evidence is refused, not asked about. Then, for
+// transaction and by a JOINED one, and by no other: with `under`, or with
+// `confirm` true, a transaction that has evidence is refused, not asked
+// about. (Beside a joined action nothing changes for a piece: it adds no
+// action, it is its attacher's, and it is held to its attacher's own list;
+// and the joined action is signed for its own plugin's word, which a piece
+// neither gives nor takes.) Then, for
 // every piece: it is within the contract's bounds (EVIDENCE BOUNDS below:
 // the broker checked them, and they are checked here again from the bytes
 // that will be signed); and its verify service is on THE HOST'S list for
@@ -54,9 +84,9 @@
 // attached to the page's app's shared transaction (`tx_prove`) it is that
 // plugin's app: it brings only what its own package's verify service
 // checks, into a transaction whose ACTIONS are still all the page's own app's
-// (OWN, judged as ever). A piece adds no action, so it changes nothing about
-// whether the user is asked; a transaction that also holds another app's
-// action is not OWN, and with evidence it is refused. No list (it could not be read, or this place
+// (OWN, judged as ever), or the page's and joined services' (JOINED). A
+// piece adds no action, so it changes nothing about whether the user is
+// asked. No list (it could not be read, or this place
 // has none): every evidence is refused. The claim and the proof are the
 // plugin's bytes: nothing here reads them. THE PIECES ARE COPIED FIRST,
 // before anything is awaited, and every test and every later use is of the
@@ -100,7 +130,8 @@
 //
 // DENYLIST (policy, by service): the account-control services. Their
 // actions are sent only from their own apps' pages (OWN): never under a
-// standing permission, and never by confirmation. (No vouch is recorded
+// standing permission, never as a joined service's, and never by
+// confirmation. (No vouch is recorded
 // for one either: host.ts, `vouch`.) WHEN CONFIRMED IS BUILT it must ask
 // `denied` of EVERY action's service, not of one name: a confirmed
 // transaction may hold actions of several services.
@@ -111,6 +142,7 @@
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
 import { failure } from "./failure";
+import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
 import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, signedOf, transferOf } from "./transaction";
 
@@ -192,6 +224,15 @@ export const evidenceOutOfBounds = (evidence: Evidence[]): string | undefined =>
     return undefined;
 };
 
+/**
+ * A service whose own plugin added actions to another app's transaction and said the user allowed them
+ * (the broker's `HostCall::joined`; psibase_client_plugin::host::Allowed). `how` is `once` (a one-time approval
+ * the plugin used up) or `standing` (a standing permission it counted against).
+ */
+export type Joined = { service: string; how: string };
+/** The ways this host knows. Another is refused: a later way is not taken for one of these. */
+export const ALLOWED_HOW = ["once", "standing"] as const;
+
 /** What the caller knows of the transaction beside its bytes. Each is somebody's word; whose is said. */
 export type Claims = {
     /** The network (its chain id, hex). */
@@ -208,6 +249,11 @@ export type Claims = {
     fuel: number;
     /** The broker's `confirm`: the user is to be asked. */
     confirm: boolean;
+    /**
+     * The broker's `joined`: the services, other than the submitting plugin's own, whose plugins added actions
+     * to this shared transaction and said the user allowed them. Absent or empty: none.
+     */
+    joined?: Joined[];
     /** The broker's `evidence`: what the plugin's `submit_with` carries, in its order. Absent: none. */
     evidence?: Evidence[];
     /**
@@ -216,6 +262,12 @@ export type Claims = {
      * page's origin's app is `page`, as for every other page.
      */
     shell?: string;
+    /**
+     * Set only with `shell` = the dock: the page is THE NETWORK'S TERMINAL PAGE, run by the dock in a frame, and
+     * `page` is the app whose terminal view it carries. The session is the dock's; what is signed is what the
+     * terminal page has signed at its own address (the named app's own actions, the pinned fuel prefix, nothing else).
+     */
+    terminal?: boolean;
 };
 
 /** The user's own auto-fill setting on the chain (the resource service's `userResources` and `getBillingConfig`). */
@@ -241,7 +293,7 @@ export type ConsentStores = {
 };
 
 export type Checked = {
-    branch: "own" | "standing";
+    branch: "own" | "standing" | "joined";
     /** Exactly what may be signed, in order. */
     actions: PackedAction[];
     /**
@@ -348,6 +400,18 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         const session = shell ?? page;
         if (typeof confirm !== "boolean") return no("whether the user is asked is not said");
         if (under !== undefined && !isApp(under)) return no("what vouches is not an app");
+        // JOINED, copied before the first await as the evidence is: what is tested is what was handed in.
+        const said: unknown = claims.joined ?? [];
+        if (!Array.isArray(said)) return no("the joined services are not a list");
+        const joined: Joined[] = [];
+        for (const one of said) {
+            const service: unknown = one?.service;
+            const how: unknown = one?.how;
+            if (typeof service !== "string" || !isApp(service)) return no("a joined service is not an app");
+            if (typeof how !== "string" || !(ALLOWED_HOW as readonly string[]).includes(how)) return no(`how the user allowed ${service}'s actions is not a way this host knows`);
+            if (joined.some((j) => j.service === service)) return no(`${service} is named twice among the joined services`);
+            joined.push({ service, how });
+        }
 
         let actions: PackedAction[];
         try {
@@ -370,30 +434,44 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
 
         // The branches, exclusive on the broker's fields.
         if (confirm && under !== undefined) return no("a transaction is under a standing permission or to be confirmed, not both");
+        if (joined.length > 0 && (confirm || under !== undefined))
+            return no("a transaction is allowed by the plugins that built it, or to be confirmed, or under a standing permission: one of them");
         // (Before the next line, and for good: when the consent page is built, evidence is still not asked about.)
         if (confirm && evidence.length > 0) return no("evidence: a transaction with evidence is the app's own, started in its own page: it is not asked about");
+        // (The words are a contract with pages and tests. What they mean since gofractally/psibase#2463: an action
+        // of another app is in it WITHOUT that app's plugin's word that the user allowed it. Nobody asks here.)
         if (confirm) return no("declined: this needs your confirmation, which this client cannot ask for yet");
         if ((await stores.enteredAs(session)) !== user) return no(`not-signed-in: ${session} is not entered as ${user} in this browser`);
         // The terminal page: the named app's OWN actions only, and never an account-control service's.
+        // THE DOCK (`home`) is where an app's page RUNS: what an app's own page may have signed, its page in
+        // the dock may (a standing permission, a transaction several apps' plugins built, evidence), under the
+        // dock's one session for every app. The terminal page stays narrower. Neither sends an account-control
+        // service's action.
+        // (THE TERMINAL PAGE RUNNING IN THE DOCK, `terminal`: the dock's session, and the terminal page's narrower rule.)
+        if (claims.terminal !== undefined && (claims.terminal !== true || shell !== DOCK_APP)) return no("only the dock says that a page it runs is the terminal page");
+        const dock = shell === DOCK_APP && claims.terminal !== true;
         if (shell !== undefined) {
-            if (under !== undefined) return no("a standing permission is not used from the terminal page");
-            if (evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
-            if (denied(page)) return no(`an action of ${page} is sent from its own page only, not from the terminal page`);
+            if (!dock && under !== undefined) return no("a standing permission is not used from the terminal page");
+            if (!dock && joined.length > 0) return no("a transaction that several apps' plugins built is sent from the app's own page, not from the terminal page");
+            if (!dock && evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
+            if (denied(page)) return no(`an action of ${page} is sent from its own page only, not from ${dock ? "the dock" : "the terminal page"}`);
         }
+        /** Whose session says that `app` is the user's here: the app's own; in the dock, the dock's one session. */
+        const sessionOf = (app: string) => (dock ? session : app);
 
-        if (under === undefined) {
-            if (rest.some((a) => a.service !== number(page))) return no(`an action of another service is not signed for a page of ${page} unasked`);
-            if (evidence.length === 0) return { ok: true, checked: { branch: "own", actions, evidence: [] } };
-            // EVIDENCE: the bounds again, then whose word each verify service is.
+        // EVIDENCE, for the two branches that carry it: the bounds again, then whose word each verify service is.
+        // Answers the checked pieces, or the words of the refusal.
+        const checkedEvidence = async (): Promise<Checked["evidence"] | string> => {
+            if (evidence.length === 0) return [];
             const out = evidenceOutOfBounds(evidence);
-            if (out) return no(`evidence: ${out}`);
+            if (out) return `evidence: ${out}`;
             const services = evidence.map((piece) => accountNumber(piece.verifyService));
-            if (services.some((s) => s === undefined)) return no("evidence: a verify service is not an account");
-            if (evidence.some((piece) => keyVerifier(piece.verifyService))) return no("evidence: a key verifier checks signatures, not evidence");
+            if (services.some((s) => s === undefined)) return "evidence: a verify service is not an account";
+            if (evidence.some((piece) => keyVerifier(piece.verifyService))) return "evidence: a key verifier checks signatures, not evidence";
             // WHOSE LIST: the app whose plugin ATTACHED the piece (`by`), which is the page's own app for
             // `submit_with` and may be another's for a piece attached to a shared transaction (`tx_prove`:
             // bridge's page, bridge's action, relay's plugin attaching relay's own package's verifier). The
-            // ACTIONS were judged above against the page, as always. Each list is read once.
+            // ACTIONS are judged apart, by the branch. Each list is read once.
             const lists = new Map<string, string[] | undefined>();
             for (const piece of evidence) {
                 if (!lists.has(piece.by)) {
@@ -401,22 +479,42 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
                     lists.set(piece.by, Array.isArray(list) ? list : undefined);
                 }
                 const allowed = lists.get(piece.by);
-                if (!allowed) return no(`evidence: the network could not be asked which verify services are ${piece.by}'s`);
-                if (!allowed.includes(piece.verifyService)) return no(`evidence: ${piece.verifyService} is not a verify service of ${piece.by}'s`);
+                if (!allowed) return `evidence: the network could not be asked which verify services are ${piece.by}'s`;
+                if (!allowed.includes(piece.verifyService)) return `evidence: ${piece.verifyService} is not a verify service of ${piece.by}'s`;
             }
-            return {
-                ok: true,
-                checked: {
-                    branch: "own",
-                    actions,
-                    // (The copies made at the top: what was checked, not what the caller can still change.)
-                    evidence: evidence.map((piece, i) => ({
-                        verifyService: piece.verifyService,
-                        claim: { service: services[i]!, data: piece.claim },
-                        proof: piece.proof,
-                    })),
-                },
-            };
+            // (The copies made at the top: what was checked, not what the caller can still change.)
+            return evidence.map((piece, i) => ({
+                verifyService: piece.verifyService,
+                claim: { service: services[i]!, data: piece.claim },
+                proof: piece.proof,
+            }));
+        };
+
+        // JOINED: several apps' plugins built it, and each other app's plugin said the user allowed its actions.
+        if (joined.length > 0) {
+            if (joined.some((j) => j.service === page)) return no(`${page}'s own actions are its own page's: it is not a joined service there`);
+            const named = new Set([number(page), ...joined.map((j) => number(j.service))]);
+            const stray = rest.find((a) => !named.has(a.service));
+            if (stray) return no(`an action of a service that is neither ${page} nor one whose plugin said the user allowed it is not signed for a page of ${page}`);
+            for (const j of joined) {
+                if (!rest.some((a) => a.service === number(j.service))) return no(`${j.service} is said to have joined, and no action is its`);
+                if (denied(j.service)) return no(`an action of ${j.service} is sent from its own page only, never from another app's`);
+            }
+            for (const j of joined) {
+                if ((await stores.enteredAs(sessionOf(j.service))) !== user) return no(`not-signed-in: ${j.service}, whose plugin allowed its action, is not entered as ${user} in this browser`);
+                if (j.how === "standing" && !(await stores.vouched(claims.chain, user, j.service, page)))
+                    return no(`${j.service} holds no standing permission the host saw ${user} give ${page}`);
+            }
+            const pieces = await checkedEvidence();
+            if (typeof pieces === "string") return no(pieces);
+            return { ok: true, checked: { branch: "joined", actions, evidence: pieces } };
+        }
+
+        if (under === undefined) {
+            if (rest.some((a) => a.service !== number(page))) return no(`an action of another service is not signed for a page of ${page} unasked`);
+            const pieces = await checkedEvidence();
+            if (typeof pieces === "string") return no(pieces);
+            return { ok: true, checked: { branch: "own", actions, evidence: pieces } };
         }
 
         // No evidence under a standing permission: it is the app's own transaction's alone.
@@ -425,7 +523,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (under === page) return no("a standing permission is another app's");
         if (rest.some((a) => a.service !== number(under))) return no(`an action of another service is not signed under a standing permission of ${under}`);
         if (denied(under)) return no(`an action of ${under} is never signed under a standing permission`);
-        if ((await stores.enteredAs(under)) !== user) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
+        if ((await stores.enteredAs(sessionOf(under))) !== user) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
         if (!(await stores.vouched(claims.chain, user, under, page)))
             return no(`${under} holds no standing permission the host saw ${user} give ${page}`);
         return { ok: true, checked: { branch: "standing", actions, evidence: [] } };
@@ -624,6 +722,10 @@ export type HostTransaction = {
     confirm: boolean;
     under: string | undefined;
     fuel: number;
+    /** The broker's `joined`: see `Claims`. Absent: none. */
+    joined?: Joined[];
+    /** See `Claims.terminal`: said by the frame that made the channel for the dock. */
+    terminal?: boolean;
     /** The plugin that submitted. */
     opener: string;
     /** The broker's `evidence` (the plugin's `submit_with`). Absent: none. */
@@ -652,8 +754,10 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             under: request.under,
             fuel: request.fuel,
             confirm: request.confirm,
+            ...(request.joined?.length ? { joined: request.joined } : {}),
             evidence: request.evidence,
             ...(shell !== undefined ? { shell } : {}),
+            ...(request.terminal === true ? { terminal: true } : {}),
         },
         stores,
     );

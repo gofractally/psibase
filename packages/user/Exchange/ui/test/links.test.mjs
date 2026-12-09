@@ -1,20 +1,30 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {moveFunds,walletPage,KIND_FUNDS} from '../src/links.js';
+import {walletPage,KIND_FUNDS,failureText,cameBackFromWallet} from '../src/links.js';
 import {initialMarket,marketUrl} from '../src/links.js';
 const at={protocol:'https:',host:'exchange.psibase.localhost:8753',hostname:'exchange.psibase.localhost'};
-test('a deposit and a withdrawal are links to the wallet\'s own pages, in the shape the wallet fixed',()=>{
-  const d=moveFunds('deposit',3,'12.5','https://exchange.psibase.localhost:8753/?market=1',at);
-  assert.equal(d.url,'https://tokens.psibase.localhost:8753/deposit?custodian=exchange&kind=16&token=3&amount=12.5&return=https%3A%2F%2Fexchange.psibase.localhost%3A8753%2F%3Fmarket%3D1');
-  assert.equal(d.how,'link');assert.equal(d.needsOffer,true);assert.equal(KIND_FUNDS,16);
-  const w=moveFunds('withdraw',2,'','',at);
-  assert.equal(w.url,'https://tokens.psibase.localhost:8753/withdraw?custodian=exchange&kind=16&token=2');
-  assert.equal(w.needsOffer,false);
-});
-test('never a plain send, and nothing but deposit or withdraw',()=>{
-  assert.throws(()=>moveFunds('send',2,'1','',at));
-  for(const kind of ['deposit','withdraw'])assert.ok(!moveFunds(kind,2,'1','',at).url.includes('/send'));
+test('a deposit and a withdrawal are the plugin\'s to make: the page builds no wallet address that carries an amount',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const links=await import('../src/links.js');
+  assert.equal(links.moveFunds,undefined);assert.equal(links.approvalPage,undefined);assert.equal(KIND_FUNDS,16);
+  const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');
+  // No link to the wallet's deposit, withdraw or send pages, and no amount in any address.
+  assert.deepEqual(app.match(/\/deposit\?|\/withdraw\?|\/send\b|amount=/g),null);
+  // A funds ticket is sent as any ticket: the plugin's `place`.
+  assert.ok(app.includes("exchange.attempt('place', { draft: d })"));
   assert.equal(walletPage('/history',at),'https://tokens.psibase.localhost:8753/history');
+});
+test('the page goes to another app only on the person\'s press, in ONE place, and signs nobody in by itself',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');
+  // The hop is the library's (`exchange.proceed`): the page itself goes nowhere and reads no request's id.
+  assert.deepEqual(app.match(/location\.assign\(|location\.href\s*=|location\.replace\(|signInUrls|\.session\(\)|approve\.html|needs-user: /g),null);
+  assert.ok(app.includes('lib.needsUser(error)')&&app.includes('exchange.proceed(need)'));
+  assert.deepEqual(app.match(/window\.open\(/g),null);
+  // The account is the library's: its rounds, not addresses built here.
+  for(const round of ['who.signIn()','who.signOut()','who.switchTo(chosen)'])assert.ok(app.includes(round),round);
+  // No token is called by a bare number.
+  assert.deepEqual(app.match(/Token #|symbol: `#/g),null);
 });
 test('a deep link names a market by its number; a kept draft\'s market comes first',()=>{
   assert.equal(initialMarket('?market=101',null),'101');
@@ -92,14 +102,41 @@ test('/account is the account view, of one token where the address says; the wal
   assert.equal(walletAccount(3,'sub',at),'https://tokens.psibase.localhost:8753/token/3/exchange/16/sub');
 });
 
-import {approvalPage} from '../src/links.js';
-test('a request the wallet has on record is decided on the wallet\'s approval page: its address, from the failure',()=>{
-  const said='needs-user: tokens tokens-17: exchange asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens';
-  assert.equal(approvalPage(said,'alice',at),'https://tokens.psibase.localhost:8753/approve.html?request=tokens-17&user=alice');
-  // Not a request of the wallet's, not such a failure, nobody signed in: no address.
-  assert.equal(approvalPage('needs-user: profiles r7: decide in Profiles','alice',at),null);
-  assert.equal(approvalPage('not-granted: you have not let exchange read your balances','alice',at),null);
-  assert.equal(approvalPage('needs-user: tokens a/../b?x=1: decide','alice',at),null);
-  assert.equal(approvalPage(said,'',at),null);
-  assert.equal(approvalPage(undefined,'alice',at),null);
+test('a failure is shown without its kind; the path the wallet leads back to is known',()=>{
+  assert.equal(failureText(new Error('declined: You declined it in your wallet. Nothing was moved.')),'You declined it in your wallet. Nothing was moved.');
+  assert.equal(failureText(new Error('This amount is too small to withdraw.')),'This amount is too small to withdraw.');
+  assert.equal(cameBackFromWallet('?funds=back&market=3'),true);
+  assert.equal(cameBackFromWallet('?status=deposited'),false);
+});
+
+test('the page carries its own icon, for the dock: an SVG in the document itself',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
+  assert.match(html,/<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,%3Csvg/);
+});
+
+test('the (i) beside a symbol shows what the wallet says stands beside it, and nothing where the wallet gives none',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');
+  const made=/const tokenNote = (t => [^\n]+);/.exec(app);
+  assert.ok(made,'tokenNote is one function');
+  const esc=text=>String(text).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+  const tokenNote=new Function('esc',`return ${made[1]}`)(esc);
+  assert.equal(tokenNote({symbol:'PSI',note:''}),'');
+  assert.equal(tokenNote(undefined),'');
+  assert.match(tokenNote({symbol:'PSI',note:'genesis.PSI'}),/class="info"[^>]*data-tip="genesis\.PSI: the name its issuer gave it\.">i<\/button>/);
+  assert.doesNotMatch(tokenNote({symbol:'X',note:'<b>'}),/<b>/);
+  // Used where the account's tokens are listed.
+  assert.ok((app.match(/\$\{tokenNote\(t\)\}/g)||[]).length>=2);
+});
+
+test('a first visit: the funds ticket never asks about "token 0", and an exchange with no market says what to do first',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');
+  // With no token to choose from the ticket is not laid out at all: the page says why, with the one thing to do.
+  assert.ok(app.includes("if (funds && !tokens.length) { await renderNoTokens(); return; }"));
+  assert.ok(app.includes('Show the tokens in my wallet')&&app.includes("exchange.attempt('wallet_tokens', {})"));
+  // The old words are gone; the new ones are in one place.
+  assert.deepEqual(app.match(/Supply liquidity to create the first market|native tokens|No active market/g),null);
+  for(const said of ['No market yet','deposit the two tokens you want traded against each other'])assert.ok(app.includes(said),said);
 });

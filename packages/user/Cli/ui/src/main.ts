@@ -8,19 +8,18 @@
 // Everything a person sees is composed by `cli-host.wasm`, which is
 // clpsi's own screen code; every app's screen is drawn by that app's own
 // `/cli.view.wasm`, the file clpsi runs.
-import { account } from "@psibase/common-lib/account";
+import { account, dock } from "@psibase/common-lib/account";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 
 import { Files, type FromChooser } from "./files";
 import { cellAt, keyOf, keysOfText } from "./keys";
-import { type Channel, connect, rootHost } from "./link";
+import { CANDIDATES } from "./apps";
+import { type Channel, connect, rootHost, waitsForDock } from "./link";
 import { startModule, toHex } from "./module";
 import { type Cmd, type Input, startShell } from "./shell";
 
-/** The apps whose sites are asked for a terminal view (clpsi's own list, rust/clpsi/src/apps.rs `candidates`, and the two apps since). */
-const CANDIDATES = ["www", "tokens", "profiles", "symbol", "vserver", "nft", "sites", "exchange", "contacts", "ipfs"];
 /** Numbers for the host's questions about files, apart from the shell's own. */
 const HOST_ASK = 1 << 30;
 
@@ -69,11 +68,20 @@ const start = async () => {
     const hooks = { text: shown, cols: () => term.cols, ready: false, views: {} as Record<string, string>, flushed: Promise.resolve() };
     (window as unknown as { __cli: typeof hooks }).__cli = hooks;
 
+    // IN THE DOCK the supervisor is the dock's one frame, and this page reaches it through the dock (link.ts).
+    // Whether this page is in the dock, and whether the dock carries, is the page library's to say (dock.ts).
+    const hello = await dock.ready;
     const [who, link, wasm] = await Promise.all([
         account.ready,
-        connect().catch((e) => e as Error),
+        connect(document, window, window.location, hello?.supervisor === true).catch((e) => e as Error),
         fetch("/cli-host.wasm").then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`cli-host.wasm: ${r.status}`)))),
     ]);
+    // IN THE DOCK and not entered as the dock's account: the dock says so over this page and has the press for it
+    // (link.ts `waitsForDock`). Nothing is started as nobody.
+    if (waitsForDock(hello, who)) {
+        term.write(`\x1b[2J\x1b[2;3HThe terminal is not open as ${hello?.account} yet.`);
+        return;
+    }
     // Nobody is signed in to this app, and the browser is signed in to the network: entered with no question (the page loads again).
     if (who === null) account.enterQuietly();
     if (link instanceof Error) {

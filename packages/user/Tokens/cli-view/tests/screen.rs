@@ -602,17 +602,17 @@ fn the_approved_layout_is_three_groups_in_the_tokens_screen() {
         key("Up");
     }
     let line = |needle: &str| screen.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("no line with {needle:?}:\n{screen}")).to_string();
-    assert!(screen.contains("PSI · Token #1"), "{screen}");
+    assert!(screen.contains("PSI · genesis.PSI"), "{screen}");
     assert!(line("YOURS").trim_end().ends_with("0.0000"), "{screen}");
-    assert!(line("HELD FOR YOU").contains("(you are the beneficiary)") && line("HELD FOR YOU").contains("222.4500"), "{screen}");
-    let headings = line("Trustee");
+    assert!(line("HELD FOR YOU").contains("(yours, kept by someone else)") && line("HELD FOR YOU").contains("222.4500"), "{screen}");
+    let headings = line("Kept by");
     assert!(headings.contains("Name") && headings.contains("Amount"), "{screen}");
     let welcome = line("Welcome · waiting");
     assert!(welcome.contains("@genesis") && welcome.contains("100.0000") && welcome.contains("Accept PSI's terms to claim"), "{screen}");
     let fuel = line("Fuel ");
     assert!(fuel.contains("@vserver") && fuel.contains("122.4500") && fuel.contains("only @vserver moves it"), "{screen}");
-    assert!(line("HELD BY YOU FOR OTHERS").contains("(you are the trustee)") && line("HELD BY YOU FOR OTHERS").contains("25.0000"), "{screen}");
-    assert!(line("Beneficiary").contains("Name"), "{screen}");
+    assert!(line("HELD BY YOU FOR OTHERS").contains("(theirs, kept by you)") && line("HELD BY YOU FOR OTHERS").contains("25.0000"), "{screen}");
+    assert!(line("Belongs to").contains("Name"), "{screen}");
     let sent = line("Payment · waiting");
     assert!(sent.contains("@bob") && sent.contains("25.0000") && sent.contains("Take back"), "{screen}");
     // The three groups in their order, each group's rows under its heading.

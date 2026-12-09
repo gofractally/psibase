@@ -279,10 +279,19 @@ const amountAnd = async (page, value, button, memo) => {
 // `mayProxy`: the groups (1 transfers, 2 who may hold it, 4 set-up, 8
 // balances) the issuer's contract may come to run; any of them turns
 // "see all" on, which the form then holds on.
+// WHAT A TOKEN IS CALLED: its issuer's name of it (`<issuer>.<name>`), as
+// given when this script created it; a token it did not create and knows
+// nothing of is "Token #n".
+const called = new Map();
+const tn = (id) => called.get(Number(id)) ?? `Token #${id}`;
 const createToken = async (page, precision, max, { seesAll = false, mayProxy = [] } = {}) => {
     await nav(page, "Issue");
     await see(page, "Create a token");
     const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
+    // What its issuer calls it: the token is then shown as "<issuer>.<name>".
+    const name = `T${String.fromCharCode(65 + called.size)}`;
+    await page.fill("#create-name", name.toLowerCase());
+    await main(page).locator('[data-testid="create-name-hint"]').getByText(`Your token will be shown as ${A}.${name}.`).waitFor({ timeout: T });
     await page.fill("#create-precision", precision);
     await page.fill("#create-max", max);
     const sees = page.locator("#create-sees-all");
@@ -306,6 +315,7 @@ const createToken = async (page, precision, max, { seesAll = false, mayProxy = [
         if (!id) await page.waitForTimeout(250);
     }
     // Whoever creates a token is its issuer at once: nothing to accept.
+    called.set(id, `${A}.${name}`);
     if (await main(page).getByRole("button", { name: "Accept ownership" }).count()) throw new Error("the page offers to accept an ownership");
     await main(page).locator(`[data-testid="owned-token"][data-token="${id}"]`).getByRole("button", { name: "Mint" }).waitFor({ timeout: T });
     return id;
@@ -324,9 +334,9 @@ const right = async (panel, key, held, text) => {
 const send = async (page, to, value, memo, id = token) => {
     await nav(page, "Send");
     await see(page, "They may need to accept it");
-    if (!(await page.locator("#send-token").innerText()).includes(`Token #${id}`)) {
+    if (!(await page.locator("#send-token").innerText()).includes(`${tn(id)}`)) {
         await page.locator("#send-token").click();
-        await page.getByRole("option", { name: new RegExp(`Token #${id}\\b`) }).click();
+        await page.getByRole("option", { name: new RegExp(`${tn(id)}`) }).click();
     }
     await page.fill("#send-to", to);
     await page.fill("#send-amount", value);
@@ -406,7 +416,7 @@ await step("0d", "A creates a token with 4 decimal places, is its issuer at once
     // Nothing is held either way yet.
     await main(page).locator('[data-testid="none-held-for-me"]').waitFor({ timeout: T });
     await main(page).locator('[data-testid="none-held-for-others"]').waitFor({ timeout: T });
-    return `Token #${token}; ${await snap(a, "addresses-empty")}`;
+    return `${tn(token)}; ${await snap(a, "addresses-empty")}`;
 });
 
 // ---- 1: held under the sender ------------------------------------------
@@ -439,8 +449,8 @@ await step("1.2", "B sees it under A's name: it is not in B's balance, and it is
     await rowFigureIs(row, "25.5000");
     await row.locator('[data-testid="row-party"]').getByText(A, { exact: true }).waitFor({ timeout: T });
     await row.locator('[data-testid="row-name"]').getByText("first try · waiting", { exact: true }).waitFor({ timeout: T });
-    await main(page).locator('[data-testid="waiting-to-claim"]').getByText(`25.5000 waiting from @${A}: accept Token #${token}'s terms to claim it`).waitFor({ timeout: T });
-    await rowButton(row, `Accept Token #${token}'s terms to claim`).waitFor({ timeout: T });
+    await main(page).locator('[data-testid="waiting-to-claim"]').getByText(`25.5000 waiting from @${A}: accept ${tn(token)}'s terms to claim it`).waitFor({ timeout: T });
+    await rowButton(row, `Accept ${tn(token)}'s terms to claim`).waitFor({ timeout: T });
     if (await rowButton(row, "Claim").count()) throw new Error("a payment of a token B has not accepted is offered as a plain claim");
     return await snap(b, "waiting-to-claim");
 });
@@ -506,10 +516,10 @@ await step("3.2", "B accepts the token and claims the payment in one go, with a 
     await openAddresses(page);
     await acceptPanel(page).waitFor({ timeout: T });
     // The form says that this accepts the token, and whose terms.
-    await act(page, rowOf(page, "trustee", A, 1), `Accept Token #${token}'s terms to claim`, {
+    await act(page, rowOf(page, "trustee", A, 1), `Accept ${tn(token)}'s terms to claim`, {
         memo: "got it, thanks",
         submit: "Accept token and claim",
-        says: [`You have not accepted Token #${token}`, `its issuer, @${A}`],
+        says: [`You have not accepted ${tn(token)}`, `its issuer, @${A}`],
     });
     await toast(page, "It is in your balance");
     await ownBalanceIs(page, "25.5000");
@@ -538,13 +548,20 @@ for (const [id, p, who] of [["3.3", b, "B"], ["3.4", a, "A"]]) {
 
 if (PSI) {
     let fuelBefore = 0;
-    await step("4.1", "A's fuel went down by what its transactions cost; the balance of the network's token did not pay for them", a, async (page) => {
+    await step("4.1", "the fuel row shows what waits in the escrow and says the credit that pays for A's transactions is not in the figure", a, async (page) => {
         await openAddresses(page, PSI);
         const shown = heldFor(main(page), "vserver", { what: "fuel" }).locator('[data-testid="address-amount"]');
         await shown.waitFor({ timeout: T });
         fuelBefore = units(await shown.innerText());
-        if (!(fuelBefore < fuelAtStart)) throw new Error(`fuel was ${amount(fuelAtStart)} and is ${amount(fuelBefore)} after A's transactions`);
-        return `fuel ${amount(fuelAtStart)} -> ${amount(fuelBefore)}`;
+        // THE PAGE SHOWS WHAT THE TOKEN SERVICE HOLDS (the escrow): the
+        // account's credit with the billing service, which is what its
+        // transactions are charged to, is that service's to say, and the
+        // wallet's page asks no other app's plugin. So the figure does
+        // not go down with each transaction; the row says where the
+        // credit is.
+        if (fuelBefore > fuelAtStart) throw new Error(`fuel was ${amount(fuelAtStart)} and is ${amount(fuelBefore)} after A's transactions`);
+        await heldFor(main(page), "vserver", { what: "fuel" }).locator('[data-testid="row-detail"]').getByText(/credit with @vserver.*is not in this figure/).waitFor({ timeout: T });
+        return `the fuel row shows the escrow, ${amount(fuelBefore)}, and says the credit is not in it`;
     });
     await step("4.2", "Add fuel: 5 of the network's token leave A's balance and the fuel line goes up, without a reload", a, async (page) => {
         const balanceBefore = units(await ownBalance(page).innerText());
@@ -653,9 +670,9 @@ await step("6.2", "B's balance is marked Frozen, and a transfer out of it is ref
     // B tries to send 1 back to A: the chain refuses, and the page says why.
     await nav(page, "Send");
     await see(page, "They may need to accept it");
-    if (!(await page.locator("#send-token").innerText()).includes(`Token #${token}`)) {
+    if (!(await page.locator("#send-token").innerText()).includes(`${tn(token)}`)) {
         await page.locator("#send-token").click();
-        await page.getByRole("option", { name: new RegExp(`Token #${token}\\b`) }).click();
+        await page.getByRole("option", { name: new RegExp(`${tn(token)}`) }).click();
     }
     await page.fill("#send-to", A);
     await page.fill("#send-amount", "1");
@@ -726,7 +743,7 @@ await step("7.1", "A creates a second token over whose holders it keeps its say 
     await say.locator('[data-testid="holder-state"]').getByText(`${B}: You rejected it.`).waitFor({ timeout: T });
     const file = await snap(a, "holder-rejected");
     await send(page, B, "5", "for a rejected account", seen);
-    return `Token #${seen}; ${file}`;
+    return `${tn(seen)}; ${file}`;
 });
 
 await step("7.2", "B, whom the issuer rejected, is told so on the token's screen: there is no way to accept the token, and the payment can only be sent back", b, async (page) => {
@@ -778,7 +795,7 @@ await step("7.4", "B, now approved, is offered the token: the panel says the iss
     if ((await panel.getAttribute("data-refused")) !== "false") throw new Error("B is still shown as rejected");
     await right(panel, "holders", true, "The issuer chooses who may hold it");
     await panel.locator('[data-testid="accept-approval"]').getByText(`${A} has approved this account.`).waitFor({ timeout: T });
-    await act(page, heldFor(main(page), A, { what: "waiting" }), `Accept Token #${seen}'s terms to claim`, { submit: "Accept token and claim" });
+    await act(page, heldFor(main(page), A, { what: "waiting" }), `Accept ${tn(seen)}'s terms to claim`, { submit: "Accept token and claim" });
     await toast(page, "It is in your balance");
     await main(page).locator('[data-testid="token-balance"]').getByText("5.00", { exact: true }).waitFor({ timeout: T });
     await panel.waitFor({ state: "detached", timeout: T });
@@ -982,7 +999,7 @@ await step("10.1", "[NEW] A creates a third token, mints 10 and sends B 2, which
     await sure.getByRole("button", { name: "Holders lose their balances: cancel it" }).click();
     await toast(page, "Cancelled, for good");
     await ownedCard(page, gone).locator('[data-testid="sweep-issuance"]').getByText("cancelled, to be removed").waitFor({ timeout: T });
-    return `Token #${gone}; ${await snap(a, "token-cancelled-issuer")}`;
+    return `${tn(gone)}; ${await snap(a, "token-cancelled-issuer")}`;
 });
 await step("10.2", "[NEW] B's screen of the token says it is cancelled, to be removed: nothing to accept, send or claim; the deadline has passed, so B, a stranger, removes the row that waited for it", b, async (page) => {
     await openToken(page, gone);

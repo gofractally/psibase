@@ -31,6 +31,8 @@ export type HostCall = {
     confirm: boolean;
     /** `submit` only: the service whose plugin vouched with a standing permission, when that is why nobody is asked. An older broker says none. */
     under?: string | null;
+    /** `submit` only: the services whose own plugins added actions and said the user allowed them (`HostCall::joined`), when that is why nobody is asked. */
+    joined?: { service: string; how: string }[] | null;
     /** `submit` only: how many leading actions the broker itself obtained from the fuel app's plugin. An older broker says none. */
     fuel?: number;
 };
@@ -74,6 +76,9 @@ type Exports = {
     host_loads_plugins?(): void;
     plugin_loaded?(app: number, appLen: number, added: number, now: bigint): bigint;
     call(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
+    /** `call`, for a request made through the dock: another app's view is shown for it (gofractally/psibase#2444). */
+    call_shown?(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
+    presentation_undecided?(app: number, appLen: number, request: number, requestLen: number, now: bigint): bigint;
     host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     tick(now: bigint, pausedMs: bigint): bigint;
 };
@@ -222,6 +227,26 @@ export class Broker {
         const [m, ml] = this.put(method);
         const [j, jl] = this.put(json);
         return this.outcome(this.exports.call(a, al, m, ml, j, jl, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * `call`, for a request made through the dock, which can show ANOTHER app's view over the one that asked:
+     * a plugin's `present` on its chain is handed to the host to show, and the caller is held for the decision.
+     */
+    callShown(app: string, method: string, json: string, now: number): Outcome {
+        if (!this.exports.call_shown) return this.call(app, method, json, now);
+        const [a, al] = this.put(app);
+        const [m, ml] = this.put(method);
+        const [j, jl] = this.put(json);
+        return this.outcome(this.exports.call_shown(a, al, m, ml, j, jl, BigInt(Math.floor(now))));
+    }
+
+    /** A view that was shown for `app`'s `request` went away with nothing decided: what waited is answered as it was refused. */
+    presentationUndecided(app: string, request: string, now: number): Outcome | undefined {
+        if (!this.exports.presentation_undecided) return undefined;
+        const [a, al] = this.put(app);
+        const [r, rl] = this.put(request);
+        return this.outcome(this.exports.presentation_undecided(a, al, r, rl, BigInt(Math.floor(now))));
     }
 
     /** The answer to a host call: `method` is "ok", "error" (json: a string) or "next". */

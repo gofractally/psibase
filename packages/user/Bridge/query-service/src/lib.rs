@@ -37,6 +37,23 @@ pub struct Home {
     pub home_token: u32,
     /// The wrapped token here.
     pub token: u32,
+    /// What its home chain calls it and who issues it there, as the last
+    /// transfer of it said (the home bridge reads both itself). Empty:
+    /// not said.
+    pub home_name: String,
+    pub home_issuer: String,
+    /// ANOTHER TOKEN OF THE BRIDGE'S HERE HAS THE NAME THIS ONE WOULD
+    /// HAVE (the same name, from the same network): that token's number,
+    /// and this one stays without a name in the ledger. 0: none.
+    pub same_name: u32,
+}
+
+/// What this chain's bridge puts into a transfer of one of this chain's
+/// tokens: the token's name here and its issuer.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Named {
+    pub name: String,
+    pub issuer: String,
 }
 
 /// A transfer an account sent from this chain: the `sent` event of it.
@@ -239,6 +256,28 @@ mod service {
         WrappedTable::with_service(bridge::SERVICE)
     }
 
+    /// The bridge's other token here that has the ledger name this one
+    /// would have (its network's group, its home name); 0: none.
+    fn same_name(row: &bridge::tables::WrappedRow, home_name: &str) -> u32 {
+        if home_name.is_empty() {
+            return 0;
+        }
+        let Some(group) = bridge::tables::GroupTable::with_service(bridge::SERVICE).get_index_pk().get(&row.homeChain) else { return 0 };
+        psibase::services::tokens::Wrapper::call().getNamed(bridge::SERVICE, group.group, home_name.to_string()).filter(|other| *other != row.token).unwrap_or(0)
+    }
+
+    fn home_row(row: &bridge::tables::WrappedRow) -> Home {
+        let heard = bridge::tables::HeardTable::with_service(bridge::SERVICE).get_index_pk().get(&row.token);
+        Home {
+            home_chain: hex(&row.homeChain),
+            home_token: row.homeToken,
+            token: row.token,
+            home_name: heard.as_ref().map(|heard| heard.homeName.clone()).unwrap_or_default(),
+            same_name: same_name(row, heard.as_ref().map(|heard| heard.homeName.as_str()).unwrap_or_default()),
+            home_issuer: heard.filter(|heard| heard.homeIssuer.value != 0).map(|heard| heard.homeIssuer.to_string()).unwrap_or_default(),
+        }
+    }
+
     #[Object]
     impl Query {
         /// The local token that stands for a token of another chain, if
@@ -250,12 +289,19 @@ mod service {
         /// The home chain and token of a wrapped token; nothing for a
         /// token of this chain.
         async fn home(&self, local_token: u32) -> Option<Home> {
-            table().get_index_pk().get(&local_token).map(|row| Home { home_chain: hex(&row.homeChain), home_token: row.homeToken, token: row.token })
+            table().get_index_pk().get(&local_token).map(|row| home_row(&row))
+        }
+
+        /// What a transfer of a token OF THIS CHAIN would say of it: its
+        /// name here (empty: none) and its issuer. Null: no such token.
+        async fn named(&self, token: u32) -> Option<Named> {
+            let record = psibase::services::tokens::Wrapper::call().getToken(token)?;
+            Some(Named { name: bridge::chain::home_name(token).unwrap_or_default(), issuer: record.issuer.to_string() })
         }
 
         /// Every wrapped token here.
         async fn wrapped_tokens(&self) -> Vec<Home> {
-            table().get_index_pk().iter().map(|row| Home { home_chain: hex(&row.homeChain), home_token: row.homeToken, token: row.token }).collect()
+            table().get_index_pk().iter().map(|row| home_row(&row)).collect()
         }
 
         /// What is locked of a token of this chain for another chain
@@ -290,6 +336,14 @@ mod service {
         /// id), in hex: the one the bridge receives on. Null: none.
         async fn channel(&self, chain: String) -> async_graphql::Result<Option<String>> {
             Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).map(|channel| hex(&channel)))
+        }
+
+        /// How many changes of that chain's producers this chain has
+        /// followed on that channel: where a proof handed over by the
+        /// sending chain's page must start. Null: no such channel.
+        async fn follows(&self, chain: String) -> async_graphql::Result<Option<u32>> {
+            let Some(channel) = relay::Wrapper::call().endorsed(chain_of(&chain)?) else { return Ok(None) };
+            Ok(relay::Wrapper::call().channel(channel).map(|row| row.changes))
         }
 
         /// THE BODY OF A MESSAGE THE BRIDGE SENT (hex), by the chain it is

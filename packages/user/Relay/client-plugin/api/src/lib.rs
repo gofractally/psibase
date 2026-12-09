@@ -204,6 +204,41 @@ interface! {
         /// caller's one transaction. The chain refuses an accept on any
         /// channel but the service's declared one.
         fn prove_into(tx: u64, from_chain: String, seq: u64, channel: Option<String>) -> Proven;
+        /// THIS CHAIN'S OWN CLAIM OF DESCENT WITH ITS PROOF, as bytes a
+        /// page may pass to a page of another chain (the pssz of
+        /// `relay_core::ClaimProof`, its claim a `RelayClaim::Descent`):
+        /// that the producers now in office descend from this chain's
+        /// id, which is what registering this chain elsewhere carries.
+        /// Read only. This chain's own word, through relay's own
+        /// queries: no provider, nobody outside.
+        fn own_claim() -> Vec<u8>;
+        /// THE CHANNEL HERE FOR `chain` WHOSE PRODUCERS NOW HELD ARE
+        /// `consensus` (hex: the consensus a descent claim names, or a
+        /// channel's `consensus`): its id in hex, or none. This chain's
+        /// word; nobody outside is asked.
+        fn channel_with(chain: String, consensus: String) -> Option<String>;
+        /// ON THE SENDING CHAIN: message `seq` to `to_chain` WITH ITS
+        /// WHOLE PROOF, as bytes a page may pass to a page of the
+        /// receiving chain (the pssz of `relay_core::MessageProof`): by
+        /// the message's own block while its checkpoint is not final, by
+        /// its checkpoint after. `changes_known`: the changes of this
+        /// chain's producers the receiving chain's channel has followed
+        /// (its `chains { changes }`); the proof starts from there. THIS
+        /// CHAIN'S OWN WORD, through relay's own queries: no provider is
+        /// read and nobody outside is asked. `not-ready`: not sent, or
+        /// its block is not proven final yet.
+        fn export_proof(to_chain: String, seq: u64, changes_known: u32) -> Vec<u8>;
+        /// As `prove_into`, FROM BYTES handed over instead of fetched:
+        /// `proof` is what `export_proof` gave on the sending chain, at
+        /// most 32 KiB. NOBODY OUTSIDE IS ASKED. Nothing in the bytes is
+        /// trusted: the claims must be about the message's chain and its
+        /// leaf, the message for the calling app's service and for this
+        /// chain, and the chain checks every proof. The root's claim is
+        /// left out of what is attached when this chain holds that root.
+        /// `not-ready`: the proof starts from another consensus than
+        /// this chain holds for the channel (ask for it again with the
+        /// channel's count of changes).
+        fn prove_from(tx: u64, proof: Vec<u8>, channel: Option<String>) -> Proven;
         /// VOIDS message `seq` from `from_chain`, which expired
         /// unaccepted on the chain the caller is on: relay's own action,
         /// in relay's own transaction, with its proof. Anyone may ask,

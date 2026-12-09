@@ -43,3 +43,7 @@ a.network-badge{text-decoration:none;color:inherit}
 .market-mark.yours{color:var(--green,#2e9e6b)}.market-mark.rejected{color:var(--red,#c44)}
 .access-line{color:var(--muted);font-size:.8rem}
 .form-notice,.form-link{font-size:.8rem;color:var(--muted)}
+
+.need-user{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}.need-user p{margin:0 0 10px;color:var(--text)}
+
+button.info{width:18px;height:18px;padding:0;border-radius:50%;font:italic 600 11px/16px Georgia,serif;background:transparent;color:var(--muted);border:1px solid var(--muted);vertical-align:1px;position:relative;cursor:help}button.info:hover::after,button.info:focus::after{content:attr(data-tip);position:absolute;z-index:5;left:50%;top:24px;transform:translateX(-50%);width:max-content;max-width:260px;padding:8px 10px;border-radius:8px;background:var(--raised);color:var(--text);border:1px solid var(--line);font:400 12px/1.4 system-ui,sans-serif;text-align:left;white-space:normal}

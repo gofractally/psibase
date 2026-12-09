@@ -24,7 +24,8 @@
 //! are in a token's smallest unit and prices in ticks, as the service
 //! takes them. A deposit and a withdrawal move funds between the user's
 //! wallet and what the exchange holds for them: the wallet's plugin adds
-//! that transfer, so the user is shown the transaction (it crosses apps).
+//! that transfer when the user allowed it: the wallet decides, and asks them in
+//! its own view where it must (its `request_payment`).
 
 use psibase_client_plugin::{interface, Connection, Page};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -38,7 +39,9 @@ pub const INTERVALS: [u32; 5] = [5, 15, 60, 3600, 86400];
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Token {
     pub id: u32,
-    /// Its symbol in capitals, or `#<id>` where it has none.
+    /// How it is called: the wallet's plugin's label of it (its one rule
+    /// for every view), asked of the wallet; where the wallet cannot be
+    /// asked, its symbol in capitals or `#<id>`.
     pub symbol: String,
     pub precision: u8,
     /// The account that issues it; its site has the token's terms.
@@ -61,6 +64,10 @@ pub struct Token {
     /// The issuer's contract answers for its transfers, or may come to:
     /// what the exchange pays of it is paid in a transaction of its own.
     pub proxied: bool,
+    /// What the wallet says stands beside `symbol` on request (the (i)):
+    /// the issuer's name of the token where it is shown by a registered
+    /// symbol; empty otherwise. The wallet's word, like `symbol`.
+    pub note: String,
 }
 
 /// One book.
@@ -731,14 +738,21 @@ interface! {
         /// under the read grant (`grant`). Nobody is asked here: without
         /// the grant it fails, the text beginning `not-granted: `.
         fn wallet_balance(token: u32) -> WalletBalance;
+        /// The tokens the user's WALLET holds something of, each with its
+        /// details: what a view offers to deposit where the user has not
+        /// traded yet (no market's tokens to go by). Under the read grant
+        /// (`grant`), used on the device; nobody is asked here, and
+        /// without the grant the list is empty. At most 16.
+        fn wallet_tokens() -> Vec<Token>;
 
         // ---- commands: one transaction each, for the signed-in user ----
         /// Moves `amount` of the user's wallet balance into what the
         /// exchange holds for them (and first has the exchange offer the
-        /// token, where it has not yet). The user is shown the transaction.
+        /// token, where it has not yet). The wallet asks the user where it
+        /// must: until they decided this fails `needs-user`, as the wallet said it.
         fn deposit(token: u32, amount: u64, memo: String) -> Receipt;
         /// Moves `amount` of what the exchange holds for the user back to
-        /// their wallet balance. The user is shown the transaction.
+        /// their wallet balance. Asked of the wallet as a deposit is.
         fn withdraw(token: u32, amount: u64, memo: String) -> Receipt;
         /// A new market, funded from the user's trading balances.
         fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, base_lot: u64, quote_tick: u64) -> Receipt;

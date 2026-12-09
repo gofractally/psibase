@@ -4,7 +4,11 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="referrer" content="no-referrer" />
+        <!-- This page uses only the host (shared-ui/lib/host-only.ts): no page of the wallet reaches the legacy supervisor. -->
+        <meta name="psibase-plugins" content="host-only" />
         <title>Wallet</title>
+        <!-- The page's own icon, in the document: the dock shows it, and a browser asks for /favicon.ico otherwise, which the site does not have. -->
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%236366f1'/%3E%3Crect x='6' y='10' width='20' height='14' rx='3' fill='none' stroke='%23fff' stroke-width='2.5'/%3E%3Cpath d='M6 14h20' stroke='%23fff' stroke-width='2.5'/%3E%3Ccircle cx='21.5' cy='19' r='1.6' fill='%23fff'/%3E%3C/svg%3E" />
         <!-- Asked for with the page's script, not after it has been read: the script's one import from outside the build. -->
         <link rel="modulepreload" href="/common/common-lib.js" />
     </head>

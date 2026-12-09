@@ -21,7 +21,7 @@
 pub mod service {
     use psibase::services::verify_k1;
     use psibase::*;
-    use relay_core::{check_checkpoint, check_descent, check_events, ClaimProof, RelayClaim, RelayProof, VERIFY_RELAY};
+    use relay_core::{check_block, check_block_events, check_checkpoint, check_descent, check_events, ClaimProof, RelayClaim, RelayProof, VERIFY_RELAY};
 
     /// Fails unless `proof` proves `claim`. `transactionHash` is not
     /// used: what a relay claim says does not depend on the transaction
@@ -47,6 +47,15 @@ pub mod service {
                 for check in checks {
                     verify_k1::Wrapper::call_to(check.claim.service).verifySys(check.hash, check.claim, check.signature);
                 }
+            }
+            (RelayClaim::Block(claim), RelayProof::Block(proof)) => {
+                let checks = check_block(&claim, &proof).unwrap_or_else(|why| abort_message(why));
+                for check in checks {
+                    verify_k1::Wrapper::call_to(check.claim.service).verifySys(check.hash, check.claim, check.signature);
+                }
+            }
+            (RelayClaim::BlockEvents(claim), RelayProof::Events(proof)) => {
+                check_block_events(&claim, &proof).unwrap_or_else(|why| abort_message(why));
             }
             (RelayClaim::Events(claim), RelayProof::Events(proof)) => {
                 check_events(&claim, &proof).unwrap_or_else(|why| abort_message(why));

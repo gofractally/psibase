@@ -7,6 +7,7 @@ import { TokenIcon } from "@/components/token-icon";
 import { useCommand } from "@/hooks/use-command";
 import { useFoundToken, useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
+import { leaveTo, rootHost } from "@/lib/host";
 import { commands } from "@/lib/commands";
 import { formatAmount, normalizeAmount, toUnits } from "@/lib/decimal";
 import { invoiceReturn, parseInvoice } from "@/lib/request-link";
@@ -20,7 +21,6 @@ import {
 import { Button } from "@shared/shadcn/ui/button";
 
 /** The network's host, which this app's host is a subdomain of. */
-const rootHost = () => window.location.host.split(".").slice(1).join(".");
 
 /**
  * Another app asks to be paid. It sent the visitor here with who is to be
@@ -56,7 +56,7 @@ export const InvoicePage = () => {
         onSuccess: () => {
             setDone("paid");
             if (invoice?.returnTo)
-                window.location.assign(invoiceReturn(invoice.returnTo, "paid"));
+                leaveTo(invoiceReturn(invoice.returnTo, "paid"));
         },
     });
 
@@ -109,7 +109,7 @@ export const InvoicePage = () => {
 
     const leave = (status: "declined") => {
         if (invoice.returnTo)
-            window.location.assign(invoiceReturn(invoice.returnTo, status));
+            leaveTo(invoiceReturn(invoice.returnTo, status));
     };
 
     return (

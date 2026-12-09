@@ -689,78 +689,6 @@ fn own() -> tokens::Address {
     tokens::Address::own(psibase::AccountNumber::new(account("alice")))
 }
 
-#[test]
-fn an_app_withdraws_into_its_transaction_only_from_what_it_holds_for_the_user_itself() {
-    let subscription = start();
-    answer(subscription, 40);
-    // The deposit, and its mirror: the custodian is the CALLER both times.
-    broker::request(plugin, "shop", 31, "deposit_into", psio::to_pssz(&(77u64, 1u32, 16u8, "250".to_string(), String::new())));
-    assert_eq!(added_transfer(sent(), 77), transfer(own(), held_by("shop", 16), 250, ""));
-
-    broker::request(plugin, "shop", 32, "withdraw_from", psio::to_pssz(&(78u64, 1u32, 16u8, "250".to_string(), "back".to_string())));
-    let out = sent();
-    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "nothing is sent and nobody is asked: {out:?}");
-    assert_eq!(
-        added_transfer(out, 78),
-        transfer(held_by("shop", 16), own(), 250, "back"),
-        "out of what the caller holds for the user, to the user's own balance"
-    );
-    let out = sent();
-    let reply = out.iter().find(|e| e.in_reply_to == Some(32)).unwrap();
-    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
-    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "{out:?}");
-
-    // Another caller: another custodian. There is no argument that names one.
-    broker::request(plugin, "bank", 33, "withdraw_from", psio::to_pssz(&(79u64, 1u32, 17u8, "1".to_string(), String::new())));
-    assert_eq!(added_transfer(sent(), 79), transfer(held_by("bank", 17), own(), 1, ""));
-
-    // Refused before anything is added: nothing, a kind that is not an
-    // app's own, an amount that is not units, and the wallet's own view
-    // (which is no app).
-    for (sender, request, kind, amount) in [("shop", 34u64, 16u8, "0"), ("shop", 35, 2, "5"), ("shop", 36, 16, "1.5"), (VIEW, 37, 16, "5")] {
-        broker::request(plugin, sender, request, "withdraw_from", psio::to_pssz(&(80u64, 1u32, kind, amount.to_string(), String::new())));
-        let out = sent();
-        assert!(out.iter().all(|e| e.method != "tx_add"), "{sender} {kind} {amount}: {out:?}");
-        assert_eq!(out.iter().find(|e| e.in_reply_to == Some(request)).unwrap().method, ERROR);
-    }
-}
-
-#[test]
-fn an_app_adds_the_users_acceptance_of_a_token_to_its_transaction() {
-    use psibase::ServiceWrapper;
-    let subscription = start();
-    answer(subscription, 40);
-    // Beside `deposit_into` and `withdraw_from`: the user's own `accept`,
-    // into the transaction the caller opened. Nothing is sent, nobody is asked.
-    broker::request(plugin, "shop", 41, "accept_into", psio::to_pssz(&(81u64, 1u32)));
-    let out = sent();
-    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "nothing is sent and nobody is asked: {out:?}");
-    let add = one(out, "tx_add");
-    assert_eq!(add.to, HOST);
-    broker::reply(plugin, add.request, OK, Vec::new());
-    let add = psio::from_pssz::<args::tx_add>(&add.body).unwrap();
-    assert_eq!(add.handle, 81, "into the transaction the caller opened");
-    assert_eq!(add.actions.len(), 1, "the acceptance, and nothing that moves anything");
-    assert_eq!(add.actions[0].method, "accept");
-    assert_eq!(add.actions[0].data, tokens::Wrapper::pack().accept(1).rawData.to_vec());
-    let out = sent();
-    let reply = out.iter().find(|e| e.in_reply_to == Some(41)).unwrap();
-    assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
-    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit" && e.method != "present"), "{out:?}");
-
-    // Refused before anything is added: the wallet's own view, which is no app.
-    broker::request(plugin, VIEW, 42, "accept_into", psio::to_pssz(&(82u64, 1u32)));
-    let out = sent();
-    assert!(out.iter().all(|e| e.method != "tx_add"), "{out:?}");
-    assert_eq!(out.iter().find(|e| e.in_reply_to == Some(42)).unwrap().method, ERROR);
-}
-
-// ---------------------------------------------------------------------
-// Other apps' requests that the user decides: the request table's rules.
-
-/// The host's storage for persistent tables, as one device keeps it. (It
-/// is NOT kept apart by account here, as a host need not: the plugin's
-/// own check is what the tests of "another account" show.)
 type Store = std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>;
 
 /// Answers what the plugin asks of the host's storage and of its
@@ -800,7 +728,7 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&true));
                 }
                 // (`vouch` / `unvouch`: every host answers them; tests/vouch.rs is about them.)
-                "present" | "dismiss" | "vouch" | "unvouch" => {
+                "present" | "dismiss" | "dismiss_to" | "vouch" | "unvouch" => {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }
@@ -862,12 +790,13 @@ fn wallet_of_alice() -> Store {
 
 const NOT_GRANTED: &str = "not-granted: ";
 
-/// The four reads, as `app`'s plugin makes them, where none is granted:
+/// The reads, as `app`'s plugin makes them, where none is granted:
 /// each fails the same way, and nothing is asked of the node or the user.
 fn reads_are_not_granted(store: &mut Store, app: &str) {
     for (method, body) in [
         ("balances_of_user", psio::to_pssz(&(Page::first(10),))),
         ("balance_of_user", psio::to_pssz(&(1u32,))),
+        ("sources_of_user", psio::to_pssz(&(1u32,))),
         ("acceptances", psio::to_pssz(&(Page::first(10),))),
         ("acceptance", psio::to_pssz(&(1u32,))),
     ] {
@@ -876,6 +805,59 @@ fn reads_are_not_granted(store: &mut Store, app: &str) {
         assert!(said.starts_with(NOT_GRANTED) && said.contains(app), "{method} for {app}: {said}");
         assert!(!out.iter().any(|e| e.method == "query" || e.method == "present"), "{method}: nothing is read and nobody is asked");
     }
+}
+
+/// WHERE A TOKEN CAN BE PAID FROM, as an app the user lets read is told:
+/// her own balance first, then her sub-accounts of that token, then what
+/// others hold for her that SHE may take out. Not what only the holder
+/// may take out, not what is frozen or empty, not another token's.
+#[test]
+fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
+    let token = r#""token":{"id":1,"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}"#;
+    let other = r#""token":{"id":2,"precision":2,"flags":0,"issuer":"bob","issued":"10000","retired":"0","maxIssued":"1000000","iconHash":null,"symbol":"tea"}"#;
+    let rent = api::tag_of_name("rent").unwrap();
+    let row = |id: u32, trustee: &str, kind: u8, tag: &str, amount: &str, terms: u8, token: &str| {
+        format!(r#"{{"node":{{"tokenId":{id},"trustee":"{trustee}","beneficiary":"alice","kind":{kind},"tag":"{tag}","amount":"{amount}","terms":{terms},"orders":0,{token}}}}}"#)
+    };
+    let rows = [
+        row(1, "alice", 0, "", "1000000", 3, token),
+        // Held by the asking app for her, hers to take out; listed after her sub-account.
+        row(1, "shop", 16, "", "25000", 2, token),
+        // Held by ANOTHER app for her: not this app's to ask about, so not offered to it.
+        row(1, "bridge", 16, "", "33000", 2, token),
+        // Held for her by an account outside any app's escrow (a type under 16): hers to pay from.
+        row(1, "carol", 3, "", "10000", 2, token),
+        row(1, "alice", api::sub_account::KEPT, &rent, "400000", api::sub_account::KEPT_TERMS, token),
+        // Only the holder may take it out; empty; of another token: none is listed.
+        row(1, "shop", 20, "", "70000", 1, token),
+        row(1, "bazaar", 16, "", "0", 0x02 | 0x20, token),
+        row(2, "bridge", 16, "", "500", 2, other),
+    ];
+    let at = SNAPSHOT.find(r#""mine":{"edges":["#).unwrap() + r#""mine":{"edges":["#.len();
+    let end = at + SNAPSHOT[at..].find(r#"],
+    "pageInfo""#).expect("the end of the list");
+    let mut snapshot = SNAPSHOT.to_string();
+    snapshot.replace_range(at..end, &rows.join(","));
+    let subscription = start();
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(snapshot.into_bytes()), events: vec![] }));
+    sent();
+    let mut store = Store::new();
+    // Without the grant: refused as every read is (`reads_are_not_granted` lists it).
+    assert!(asks(&mut store, "shop", "sources_of_user", psio::to_pssz(&(1u32,))).0.unwrap_err().starts_with(NOT_GRANTED));
+    let id = asks_to_read(&mut store, "shop").unwrap_err();
+    asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true))).0.unwrap();
+    let sources: Vec<api::Source> = psio::from_pssz(&asks(&mut store, "shop", "sources_of_user", psio::to_pssz(&(1u32,))).0.unwrap()).unwrap();
+    let told: Vec<_> = sources.iter().map(|s| (s.what.as_str(), s.from.trustee.as_str(), s.from.beneficiary.as_str(), s.from.kind, s.name.as_str(), s.amount.as_str(), s.units)).collect();
+    assert_eq!(
+        told,
+        [
+            ("balance", "", "", 0, "", "100.0000", 1_000_000),
+            ("sub-account", "alice", "alice", api::sub_account::KEPT, "rent", "40.0000", 400_000),
+            ("holding", "carol", "alice", 3, "", "1.0000", 10_000),
+            ("holding", "shop", "alice", 16, "", "2.5000", 25_000),
+        ]
+    );
+    assert_eq!(sources[1].from.tag, rent);
 }
 
 /// `app` asks for the grant: the answer once decided, or the id of the
@@ -887,7 +869,7 @@ fn asks_to_read(store: &mut Store, app: &str) -> Result<String, String> {
         Err(said) => {
             assert!(said.starts_with("needs-user: tokens "), "{said}");
             // The question names the app and what would be shared, in words.
-            assert!(said.contains(&format!("{app} asks to read, on this device: your balances; which tokens you have accepted or rejected")), "{said}");
+            assert!(said.contains(&format!("Wallet needs your OK: @{app} wants to read, on this device: your balances; which tokens you have accepted or rejected.")), "{said}");
             assert!(out.iter().any(|e| e.method == "present"), "the wallet's own view is brought forward");
             Err(said.split(':').nth(1).unwrap().trim().strip_prefix("tokens ").unwrap().to_string())
         }
@@ -918,6 +900,100 @@ fn acceptance_told(store: &mut Store, app: &str, row: &str) -> Result<String, St
 fn readers(store: &mut Store) -> Vec<(String, bool)> {
     let list: Connection<api::BalanceReader> = psio::from_pssz(&asks(store, VIEW, "readers", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
     list.edges.into_iter().map(|e| (e.node.app, e.node.allowed)).collect()
+}
+
+/// `app` asks the wallet to add alice's acceptance of token 1 to its
+/// transaction 81; the node says of her own row for it what `row` says.
+fn asks_to_accept(store: &mut Store, app: &str, row: &str) -> (Result<String, String>, Vec<Envelope>) {
+    broker::request(plugin, app, 720, "accept_into", psio::to_pssz(&(81u64, 1u32, "/?back=take".to_string())));
+    let mut out = host_serves(store);
+    if let Some(asked) = out.iter().find(|e| e.method == "query").cloned() {
+        let query = query_of(&asked);
+        assert!(query.contains(r#"address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "")"#), "{query}");
+        broker::reply(plugin, asked.request, OK, psio::to_pssz(&format!(r#"{{"data":{{"address":{row},"holder":0,{CAT}}}}}"#).into_bytes()));
+        out.extend(host_serves(store));
+    }
+    // (The host takes the action the wallet adds to the app's transaction.)
+    if let Some(add) = out.iter().find(|e| e.method == "tx_add_allowed").cloned() {
+        broker::reply(plugin, add.request, OK, Vec::new());
+        out.extend(host_serves(store));
+    }
+    let reply = out.iter().find(|e| e.in_reply_to == Some(720)).unwrap_or_else(|| panic!("no answer: {:?}", out.iter().map(|e| (e.method.clone(), e.to.clone())).collect::<Vec<_>>())).clone();
+    let result = if reply.method == OK { Ok(psio::from_pssz::<String>(&reply.body).unwrap()) } else { Err(psio::from_pssz::<String>(&reply.body).unwrap()) };
+    (result, out)
+}
+
+/// ACCEPTING A TOKEN IS THE USER'S DECISION, ONCE PER TOKEN: an app that
+/// asks for it is told the user has to decide; approved, the wallet adds
+/// its own `accept` to the app's transaction with its word, once. A token
+/// held already needs nothing and nobody; a rejected one is not asked about.
+#[test]
+fn an_app_asks_for_the_users_acceptance_of_a_token_and_the_user_decides_once() {
+    use psibase::ServiceWrapper;
+    let mut store = wallet_of_alice();
+    const NOT_HELD: &str = "null";
+    let nothing_added = |out: &[Envelope]| assert!(out.iter().all(|e| !e.method.starts_with("tx_add") && e.method != "submit" && e.method != "tx_submit"), "{out:?}");
+
+    // NOT HELD: recorded, the wallet's own view is asked for, nothing is added.
+    let (reply, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    let said = reply.unwrap_err();
+    assert!(said.starts_with("needs-user: tokens ") && said.contains("Wallet needs your OK: @shop wants to have you hold"), "{said}");
+    let id = said.split(':').nth(1).unwrap().trim().strip_prefix("tokens ").unwrap().to_string();
+    assert!(out.iter().any(|e| e.method == "present"));
+    nothing_added(&out);
+    let asked: api::Requested = psio::from_pssz(&asks(&mut store, VIEW, "request", psio::to_pssz(&(id.clone(),))).0.unwrap()).unwrap();
+    assert_eq!((asked.asker.as_str(), asked.sender.as_str(), asked.user.as_str(), asked.what.as_str(), asked.token, asked.amount.as_str(), asked.back.clone()), ("shop", "shop", "alice", api::what::ACCEPT, 1, "", None));
+    // Asked again while it waits: the same request.
+    let (again, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    assert!(again.unwrap_err().contains(&id));
+    nothing_added(&out);
+    // Only the wallet's own view decides; THE HOST is told where the app wants the user back, and the view is given no address.
+    assert!(asks(&mut store, "shop", "decide", psio::to_pssz(&(id.clone(), true))).0.is_err());
+    let (reply, out) = asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true)));
+    let back: api::Back = psio::from_pssz(&reply.unwrap()).unwrap();
+    assert_eq!(back.back, "");
+    let told: Vec<(String, String, String)> = out.iter().filter(|e| e.method == "dismiss_to").map(|e| psio::from_pssz(&e.body).unwrap()).collect();
+    assert_eq!(told, vec![(id.clone(), "shop".to_string(), "/?back=take".to_string())]);
+    // ANOTHER APP is not covered by it.
+    let (other, out) = asks_to_accept(&mut store, "bazaar", NOT_HELD);
+    assert!(other.unwrap_err().starts_with("needs-user: tokens "));
+    nothing_added(&out);
+    // APPROVED: the wallet's own action, with its word, into the app's transaction; once.
+    let (reply, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    assert_eq!(reply.as_deref(), Ok(api::accepting::ADDED));
+    assert!(!out.iter().any(|e| e.method == "tx_add"), "never added without the wallet's word");
+    let adds: Vec<_> = out.iter().filter(|e| e.method == "tx_add_allowed").collect();
+    assert_eq!(adds.len(), 1);
+    let add = psio::from_pssz::<args::tx_add_allowed>(&adds[0].body).unwrap();
+    assert_eq!((add.handle, add.actions.len(), add.actions[0].method.as_str()), (81, 1, "accept"));
+    assert_eq!(add.actions[0].data, tokens::Wrapper::pack().accept(1).rawData.to_vec());
+    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_submit"), "nothing is sent by the wallet");
+    // The approval is used up: asked again (still not held), the user is asked again.
+    let (reply, _) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    let second = reply.unwrap_err();
+    assert!(second.starts_with("needs-user: tokens ") && !second.contains(&id), "{second}");
+    // DECLINED: no, heard once, and nothing is added.
+    let second = second.split(':').nth(1).unwrap().trim().strip_prefix("tokens ").unwrap().to_string();
+    asks(&mut store, VIEW, "decide", psio::to_pssz(&(second, false))).0.unwrap();
+    let (reply, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    assert_eq!(reply.as_deref(), Ok(api::accepting::DECLINED));
+    nothing_added(&out);
+
+    // HELD ALREADY: yes, with nothing added and nobody asked.
+    let (reply, out) = asks_to_accept(&mut store, "shop", r#"{"amount":"0","terms":3}"#);
+    assert_eq!(reply.as_deref(), Ok(api::accepting::HELD));
+    nothing_added(&out);
+    assert!(out.iter().all(|e| e.method != "present"));
+    // REJECTED: refused in words; it is the user's to undo, and nobody is asked.
+    let (reply, out) = asks_to_accept(&mut store, "shop", r#"{"amount":"250","terms":19}"#);
+    let said = reply.unwrap_err();
+    assert!(said.starts_with("you have rejected ") && !said.starts_with("needs-user"), "{said}");
+    nothing_added(&out);
+    assert!(out.iter().all(|e| e.method != "present"));
+    // The wallet's own view is no app: refused before anything.
+    let (reply, out) = asks_to_accept(&mut store, VIEW, NOT_HELD);
+    assert!(reply.is_err());
+    nothing_added(&out);
 }
 
 #[test]
@@ -1552,7 +1628,7 @@ fn what_is_listed_and_what_can_be_sent_is_the_plugins_to_say() {
     sent();
     let rows: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(0u32, Page::first(10)))).unwrap();
     let listed: Vec<(u32, &str, bool)> = rows.edges.iter().map(|e| (e.node.token.id, e.node.token_name.as_str(), e.node.spendable)).collect();
-    assert_eq!(listed, [(1, "CFE", true), (2, "Token #2", false)]);
+    assert_eq!(listed, [(1, "CFE", true), (2, "alice.#2", false)]);
     assert_eq!(rows.edges[1].node.shown.detail, "Goes straight into your balance");
     assert!(rows.edges[1].node.shown.actions.is_empty(), "nothing to send of what there is none of");
     let home: api::Home = call("home", psio::to_pssz(&())).unwrap();
@@ -1722,7 +1798,7 @@ fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_b
     broker::reply(plugin, submit.request, ERROR, psio::to_pssz(&"unknown-outcome: the connection was lost".to_string()));
     let failure = psibase_client_plugin::Error::new(failure_of(&sent(), 80));
     assert_eq!(failure.kind(), "unknown-outcome");
-    assert_eq!(failure.text(), "The token has its symbol, Token #1 is now CAT; it is not known whether it was applied. Look at the token's activity before trying again.");
+    assert_eq!(failure.text(), "The token has its symbol, alice.#1 is now CAT; it is not known whether it was applied. Look at the token's activity before trying again.");
 
     // APPLIED, the only way to a receipt: with the block the node named, or with none.
     let submit = one(place(90, &draft), "submit");
@@ -1761,7 +1837,7 @@ fn two_commands_in_flight_each_keep_their_own_words() {
     broker::reply(plugin, first.request, OK, applied_in(41));
     assert_eq!(text(&sent(), 71), "Sent 5.0000 PSI to @bob: applied in block 41");
     broker::reply(plugin, second.request, OK, applied_in(42));
-    assert_eq!(text(&sent(), 72), "The token has its symbol, Token #1 is now CAT: applied in block 42");
+    assert_eq!(text(&sent(), 72), "The token has its symbol, alice.#1 is now CAT: applied in block 42");
 }
 
 #[test]
@@ -1921,7 +1997,7 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
     let reply = out.into_iter().find(|e| e.in_reply_to == Some(905)).expect("the groups");
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let g: api::Groups = psio::from_pssz(&reply.body).unwrap();
-    assert_eq!((g.title.as_str(), g.block, g.accepted), ("PSI · Token #1", 77, true));
+    assert_eq!((g.title.as_str(), g.block, g.accepted), ("PSI · alice.#1", 77, true));
     assert_eq!((g.yours.total.as_str(), g.held_for_you.total.as_str(), g.held_by_you.total.as_str()), ("100.0000", "17.5000", "2.0000"));
     assert_eq!(g.held_for_you.rows.iter().map(|r| (r.party.as_str(), r.name.as_str())).collect::<Vec<_>>(), [("bob", "Payment · waiting"), ("exchange", "Holding · type 16")]);
     assert_eq!(g.held_for_you.rows[0].actions[0].label, "Claim");

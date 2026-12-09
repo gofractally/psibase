@@ -6,6 +6,20 @@ export const zTokenInfo = z.object({
     precision: z.number().int(),
     /** The token's symbol ("cfe"); empty if it has none. */
     symbol: z.string(),
+    /**
+     * What its issuer named it ("PSI") and the group the issuer put it in
+     * ("open"), each empty for none; and the issuer's name of it, whole
+     * ("bridge.open.PSI"; "alice.#7" while its issuer has not named it).
+     */
+    name: z.string().default(""),
+    group: z.string().default(""),
+    issuerName: z.string().default(""),
+    /**
+     * WHAT THE TOKEN IS CALLED, as the plugin worked it out: its symbol
+     * on this network, or else its issuer's name of it. A page shows
+     * this and decides nothing.
+     */
+    label: z.string().default(""),
     /** The token's issuer: the account that created it, for good. */
     issuer: z.string(),
     /** The issuer gave up taking it from holders. */
@@ -316,8 +330,8 @@ export const zStandingPayment = z.object({
 export const zStandingPermission = z.object({
     app: z.string(),
     tokenId: z.number(),
-    symbol: z.string(),
-    precision: z.number(),
+    /** What the token is called, as the plugin says it. */
+    token: z.string().default(""),
     each: z.string(),
     total: z.string(),
     days: z.number(),

@@ -21,3 +21,5 @@ export * from "./client-plugin";
 // The account, for an app's page: who is signed in, and the rounds that
 // sign in, switch and sign out.
 export * from "./account";
+// An app's page in the dock (`home.<network>`): packages/user/Supervisor/DOCK-APPS.md.
+export { type DockWindow, dockOrigin, ownsTab } from "./dock";

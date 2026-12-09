@@ -1,0 +1,26 @@
+wait Send to another chain
+snap 1. the menu
+key w
+wait Waiting for you
+snap 2. received and waiting, nothing yet
+key l
+wait Open a transfer by its link
+type <the link the sender gave: https://bridge.<chain B>/receive?from=…&n=…&body=…>
+snap 3. the link pasted into the one field
+key Enter
+wait number 2
+snap 4. the link is kept: what it says, and how far it is
+key p
+wait Root host
+type <the provider of the sending chain: host:port>
+snap 5. the provider field
+key Enter
+wait Kept: chain
+snap 6. the provider kept
+wait Ready
+snap 7. ready to receive
+key Enter
+sleep 6
+snap 8. after Enter on the transfer (6 s)
+sleep 10
+snap 9. ten seconds later

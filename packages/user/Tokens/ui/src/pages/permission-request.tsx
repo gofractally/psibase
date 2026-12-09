@@ -9,6 +9,7 @@ import { TokenIcon } from "@/components/token-icon";
 import { useAllowStanding, useStanding } from "@/hooks/use-standing";
 import { useFoundToken, useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
+import { leaveTo, rootHost } from "@/lib/host";
 import { formatAmount, normalizeAmount, toUnits } from "@/lib/decimal";
 import {
     daysText,
@@ -20,7 +21,6 @@ import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
 import { Button } from "@shared/shadcn/ui/button";
 
 /** The network's host, which this app's host is a subdomain of. */
-const rootHost = () => window.location.host.split(".").slice(1).join(".");
 
 /**
  * An app asks to take payments from the user's balance without the
@@ -64,7 +64,7 @@ export const PermissionRequestPage = () => {
     const allow = useAllowStanding(user, () => {
         setDone(true);
         if (request?.returnTo)
-            window.location.assign(invoiceReturn(request.returnTo, "allowed"));
+            leaveTo(invoiceReturn(request.returnTo, "allowed"));
     });
 
     if (!request) {
@@ -113,7 +113,7 @@ export const PermissionRequestPage = () => {
 
     const leave = () => {
         if (request.returnTo)
-            window.location.assign(invoiceReturn(request.returnTo, "declined"));
+            leaveTo(invoiceReturn(request.returnTo, "declined"));
     };
 
     return (

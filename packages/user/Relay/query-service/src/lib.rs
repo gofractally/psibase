@@ -3,7 +3,7 @@
 //! and a page of another chain read them.
 
 use psibase::Table;
-use relay::tables::{ChainTable, Channel, CheckpointTable, ListenTable, ProcessedTable, SentTable, VoidedTable};
+use relay::tables::{BlockRootTable, ChainTable, Channel, CheckpointTable, ListenTable, ProcessedTable, SentTable, VoidedTable};
 use relay_core::{hex, unhex32, ChainId};
 
 /// A registered channel, as a query shows it. Hashes are hex.
@@ -143,6 +143,121 @@ pub fn own_chain() -> ChainId {
     psibase::kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap().chainId
 }
 
+/// `merkle+1`, this chain's merkle query service, as this service calls
+/// it: the one action it has, which serves its public queries.
+mod merkle_queries {
+    #[psibase::service(name = "merkle+1", dispatch = false)]
+    #[allow(non_snake_case, unused_variables)]
+    pub mod service {
+        #[action]
+        fn serveSys(request: psibase::HttpRequest) -> Option<psibase::HttpReply> {
+            unimplemented!()
+        }
+    }
+}
+
+/// A PUBLIC QUERY OF THIS CHAIN'S MERKLE SERVICE, asked on chain: the
+/// proofs of this chain's own events are `merkle+1`'s to give, and a page
+/// of this chain asks relay's own queries only. `Err`: its refusal, in
+/// its words.
+fn merkle(query: &str) -> Result<serde_json::Value, String> {
+    let request = psibase::HttpRequest {
+        host: String::new(),
+        method: "POST".into(),
+        target: "/graphql".to_string().into(),
+        contentType: "application/graphql".into(),
+        headers: Vec::new(),
+        body: format!("query {{ {query} }}").into_bytes(),
+    };
+    let reply = <merkle_queries::Wrapper as psibase::ServiceWrapper>::call().serveSys(request).ok_or("this chain's merkle service did not answer")?;
+    let mut answer: serde_json::Value = serde_json::from_slice(&reply.body).map_err(|_| "this chain's merkle service did not answer a query")?;
+    if let Some(error) = answer["errors"].as_array().and_then(|errors| errors.first()) {
+        return Err(error["message"].as_str().unwrap_or("this chain's merkle service refused the query").to_string());
+    }
+    match answer["data"].take() {
+        serde_json::Value::Null => Err("this chain's merkle service did not answer a query".into()),
+        data => Ok(data),
+    }
+}
+
+/// A claim with its proof as `merkle+1` gives them (hex of each).
+fn claim_proof(given: &serde_json::Value) -> Result<relay_core::ClaimProof, String> {
+    let read = |name: &str| given[name].as_str().and_then(relay_core::unhex).ok_or("this chain's merkle service left out a claim or its proof");
+    Ok(relay_core::ClaimProof {
+        claim: psio::from_pssz(&read("claim")?).map_err(|_| "a claim that cannot be read")?,
+        proof: psio::from_pssz(&read("proof")?).map_err(|_| "a proof that cannot be read")?,
+    })
+}
+
+/// A message of this chain with its whole proof, for a page to hand on.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Exported {
+    /// Hex: the pssz of `relay_core::MessageProof`.
+    pub proof: String,
+    /// `block`: proven by the message's own block; `checkpoint`: by the
+    /// checkpoint after it.
+    pub by: String,
+    /// That block, or that checkpoint block.
+    pub number: u32,
+}
+
+/// MESSAGE `seq` FROM THIS CHAIN TO `to`, WITH ITS WHOLE PROOF
+/// (`RECENT-PROOF.md`): by its checkpoint once that is final here, by its
+/// own block until then. `changes_known`: the changes of this chain's
+/// producers the receiving chain's channel has followed. `Err` begins
+/// with `not-ready: ` when the message is not sent or cannot be proven
+/// yet.
+pub fn export_proof(to: &ChainId, seq: u64, changes_known: u32) -> Result<Exported, String> {
+    use relay_core::{message_key, MessageProof, Record};
+    let sent = SentTable::with_service(relay::SERVICE).get_index_pk().get(to).map_or(0, |row| row.next);
+    if seq >= sent {
+        return Err("not-ready: that message has not been sent".into());
+    }
+    let key = hex(&message_key(to, seq));
+    let record = |found: &serde_json::Value| -> Result<Record, String> {
+        let bytes = found["value"].as_str().and_then(relay_core::unhex).ok_or("this chain's merkle service left out the message's record")?;
+        let record: Record = psio::from_pssz(&bytes).map_err(|_| "a record that cannot be read")?;
+        if record.toChain != *to || record.seq != seq {
+            return Err("this chain's merkle service gave another message".into());
+        }
+        Ok(record)
+    };
+    let parts = "found { value } proven { block checkpoint claim proof } checkpoints { claim proof } checkpointsWaiting { why }";
+    let data = merkle(&format!(r#"identity {{ irreversible }} proofs(relay: "relay", keys: ["{key}"], changesKnown: {changes_known}, checkpointsHeld: []) {{ {parts} }}"#))?;
+    let irreversible = data["identity"]["irreversible"].as_u64().unwrap_or(0);
+    let by = &data["proofs"];
+    if let (Some(found), Some(proven), Some(root)) = (by["found"].get(0), by["proven"].get(0), by["checkpoints"].get(0)) {
+        let checkpoint = proven["checkpoint"].as_u64().unwrap_or(u64::MAX);
+        if irreversible >= checkpoint {
+            let proof = MessageProof { record: record(found)?, root: claim_proof(root)?, events: claim_proof(proven)? };
+            return Ok(Exported { proof: hex(&psio::to_pssz(&proof)), by: "checkpoint".into(), number: checkpoint as u32 });
+        }
+    }
+    let data = merkle(&format!(r#"blockProofs(relay: "relay", keys: ["{key}"], changesKnown: {changes_known}, blocksHeld: []) {{ {parts} }}"#))?;
+    let by = &data["blockProofs"];
+    let (Some(found), Some(proven)) = (by["found"].get(0), by["proven"].get(0)) else {
+        return Err("not-ready: that message cannot be proven yet".into());
+    };
+    let block = proven["block"].as_u64().unwrap_or(0) as u32;
+    let Some(root) = by["checkpoints"].get(0) else {
+        return Err(format!("not-ready: that message's block {block} is not proven final yet: {}", by["checkpointsWaiting"][0]["why"].as_str().unwrap_or("this chain's merkle service does not say why")));
+    };
+    let proof = MessageProof { record: record(found)?, root: claim_proof(root)?, events: claim_proof(proven)? };
+    Ok(Exported { proof: hex(&psio::to_pssz(&proof)), by: "block".into(), number: block })
+}
+
+/// THIS CHAIN'S CLAIM OF DESCENT WITH ITS PROOF (hex of the pssz of
+/// `relay_core::ClaimProof`): what registering this chain elsewhere
+/// carries.
+pub fn own_claim() -> Result<String, String> {
+    let data = merkle("descent { claim proof }")?;
+    let given = claim_proof(&data["descent"])?;
+    match &given.claim {
+        relay_core::RelayClaim::Descent(claim) if claim.chain == own_chain() => Ok(hex(&psio::to_pssz(&given))),
+        _ => Err("this chain's merkle service gave something that is not this chain's claim of descent".into()),
+    }
+}
+
 #[psibase::service(name = "relay+1")]
 #[allow(non_snake_case)]
 mod service {
@@ -167,6 +282,24 @@ mod service {
             hex(&own_chain())
         }
 
+        /// Message `seq` from THIS chain to `toChain`, with its whole
+        /// proof, for a page of this chain to hand to a page of the
+        /// receiving chain: by its own block while its checkpoint is not
+        /// final, by its checkpoint after. `changesKnown`: the changes of
+        /// this chain's producers the receiving chain's channel has
+        /// followed. Refused with a message that begins `not-ready: `
+        /// while it is not sent or cannot be proven yet.
+        async fn export_proof(&self, to_chain: String, seq: String, changes_known: u32) -> async_graphql::Result<Exported> {
+            let seq: u64 = seq.parse().map_err(|_| async_graphql::Error::new("a message's number is decimal text"))?;
+            export_proof(&chain_of(&to_chain)?, seq, changes_known).map_err(async_graphql::Error::new)
+        }
+
+        /// This chain's claim of descent with its proof (hex): what
+        /// registering this chain on another chain carries.
+        async fn own_claim(&self) -> async_graphql::Result<String> {
+            own_claim().map_err(async_graphql::Error::new)
+        }
+
         /// The registered channels.
         async fn chains(&self) -> Vec<ChannelSeen> {
             channels().into_iter().map(seen).collect()
@@ -183,6 +316,13 @@ mod service {
         async fn has_checkpoint(&self, chain: String, number: u32, channel: Option<String>) -> async_graphql::Result<bool> {
             let row = picked(&chain, &channel)?;
             Ok(CheckpointTable::with_service(relay::SERVICE).get_index_pk().get(&(row.channel, number)).is_some())
+        }
+
+        /// Whether that block's own event root is held (it was proven
+        /// by the block's finality, not by a checkpoint).
+        async fn has_block_root(&self, chain: String, number: u32, channel: Option<String>) -> async_graphql::Result<bool> {
+            let row = picked(&chain, &channel)?;
+            Ok(BlockRootTable::with_service(relay::SERVICE).get_index_pk().get(&(row.channel, number)).is_some())
         }
 
         /// One message on a channel (hex), by its number (decimal text):

@@ -95,13 +95,30 @@ export type ClientPluginRequest = {
      * `view`: ONLY THE NETWORK'S TERMINAL PAGE (the account `cli`) names the app this channel is the view of;
      * the supervisor's frame refuses an `open` that names one from any other origin (Supervisor host/shell.ts).
      */
-    | { action: "open"; view?: string }
+    | {
+          action: "open";
+          view?: string;
+          /**
+           * THE DOCK ONLY (gofractally/psibase#2444): this channel is for the network's TERMINAL PAGE, which the
+           * dock runs in a frame: the view it names is held to the terminal page's narrower rule (an app's own
+           * actions only), under the dock's session. From any other origin it means nothing.
+           */
+          terminal?: boolean;
+      }
     /** The terminal page's answer to a `host-ask` of the same `id` (`json`: the answer, or why not). From no other page. */
     | { action: "host-answer"; id: number; ok: boolean; json: string }
     /** The terminal page asks for its channel's app's terminal view and plugin schema (`view-module`), or which of `apps` have a view (`views`). */
     | { action: "view-module"; id: number }
     | { action: "views"; id: number; apps: string[] }
     | { action: "call"; id: number; method: string; args: string; as?: string }
+    /**
+     * THE DOCK ONLY (gofractally/psibase#2444): the page it put on top for `app`'s request `request`, at the
+     * supervisor's asking (`dock-present`), was closed with nothing decided. Taken only on the channel that
+     * request was shown on; from any other page it does nothing.
+     */
+    | { action: "undecided"; app: string; request: string }
+    /** The person pressed: the page asks to go where its refusal pointed (`needsUser.hop`, as the frame gave it). */
+    | { action: "proceed"; hop: string }
     | { action: "close" }
     | { action: "session"; id: number }
     | { action: "network-name"; id: number }
@@ -121,7 +138,11 @@ export type ClientPluginPayload =
           source: "plugin" | "host";
           code?: ClientPluginErrorCode;
           message: string;
+          /** The call ended in another app's `needs-user`: that app (the supervisor's word) and a token to `proceed` with. */
+          needsUser?: { app: string; hop: string };
       }
+    /** WHERE THIS PAGE GOES NEXT, at the supervisor's word (a top-level page only): an address of this network. */
+    | { kind: "go"; to: string }
     | { kind: "event"; session: number; name: string; json: string }
     | {
           kind: "present";
@@ -162,7 +183,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
     !!data &&
     data.type === CLIENT_PLUGIN_REQUEST &&
     typeof data.channel === "string" &&
-    ((data.action === "open" && (data.view === undefined || typeof data.view === "string")) ||
+    ((data.action === "open" && (data.view === undefined || typeof data.view === "string") && (data.terminal === undefined || typeof data.terminal === "boolean")) ||
         data.action === "close" ||
         (data.action === "view-module" && typeof data.id === "number") ||
         (data.action === "views" && typeof data.id === "number" && Array.isArray(data.apps) && data.apps.every((a: unknown) => typeof a === "string")) ||
@@ -173,6 +194,8 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             data.action === "sign-out") &&
             typeof data.id === "number") ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
+        (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
+        (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||
         (data.action === "call" &&
             typeof data.id === "number" &&
             typeof data.method === "string" &&

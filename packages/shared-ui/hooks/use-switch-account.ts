@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { account, clientPlugin } from "@psibase/common-lib";
+import { account, clientPlugin, ownsTab } from "@psibase/common-lib";
 
 import { hostOnlyPage } from "../lib/host-only";
 import { hostSession } from "../lib/host-session";
@@ -265,6 +265,12 @@ const useHostAgrees = (
             }
             if (stopped || !found) return;
             if (found === "behind") return follow(nowIs, client);
+            // IN A FRAME (the dock's, or any other): never. The dock has
+            // been told who this app's host says is signed in (the
+            // library does, with `account.refresh` above) and shows the
+            // one press for it; the sign-in page cannot be framed, so
+            // going there would leave an empty box under the dock's note.
+            if (!ownsTab()) return;
             // (Nobody pressed for this, and it is no switch: the address
             // of the round, gone to as it is.)
             if (mayReenter(shown))

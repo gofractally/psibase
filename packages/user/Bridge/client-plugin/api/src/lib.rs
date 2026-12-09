@@ -112,6 +112,22 @@ pub struct Progress {
     /// This device has the transfer's body: it can be taken back from
     /// here if it is voided.
     pub has_body: bool,
+    /// Until when it can be received on the other chain, seconds since
+    /// 1970: when this device sent it plus the days it was given (the
+    /// chains' own clocks decide, within seconds of this). 0: not known.
+    pub expires: i64,
+    /// That time has passed by this device's clock. Not received by
+    /// then, it can be voided on the other chain and then taken back.
+    pub expired: bool,
+    /// THE OTHER NETWORK'S PAGE SAID IT ARRIVED THERE (its word, kept on
+    /// this device when that page reported it; this network is not told
+    /// on chain). A view says "Arrived", and that it is as that page
+    /// reported.
+    pub arrived: bool,
+    /// THE ACCOUNT THAT DELIVERED IT THERE, as that page reported: an
+    /// account of the OTHER network (whoever was signed in on its page),
+    /// which need not be the sender's. Empty: not said.
+    pub arrived_by: String,
 }
 
 /// A transfer from another chain to this one: the chain and the number
@@ -153,6 +169,151 @@ pub struct Received {
     pub text: String,
     /// It is in the signed-in account's balance.
     pub taken: bool,
+}
+
+/// WHAT ANOTHER CHAIN'S BRIDGE PAGE ASKS ([`Api::asked`]): a transfer as
+/// it would be sent from there, read here, and what this chain's bridge
+/// would do with it now. For the check window, which shows it to the
+/// person and answers the asking site yes or no.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Asked {
+    /// This chain's bridge would receive it.
+    pub ok: bool,
+    /// Why not, in this chain's words; empty with `ok`.
+    pub why: String,
+    /// What it says: the token as it is (or would be) called here, the
+    /// amount as a person writes it, the receiver and the sender.
+    pub token_name: String,
+    pub amount: String,
+    pub receiver: String,
+    pub sender: String,
+    /// The chain it would come from, as it is shown.
+    pub from: ChainSeen,
+    /// THIS chain's id, hex: what the window names in its answer.
+    pub here: String,
+}
+
+/// A provider this device has sent to, and the chain it was for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct UsedProvider {
+    pub provider: String,
+    pub chain: String,
+}
+
+/// WHERE A SEND IS PAID FROM: one of the places the wallet says the token
+/// can be paid from (`Sendable::sources`). All empty: the user's own
+/// balance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct PaidFrom {
+    /// Who holds it for the user; the user themself for a sub-account.
+    pub trustee: String,
+    pub kind: u8,
+    /// Empty, or 32 hex digits.
+    pub tag: String,
+}
+
+/// One place a token can be paid from, as the wallet told the bridge
+/// (the wallet's `sources_of_user`, under its read grant).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Source {
+    /// `balance`, `sub-account`, `holding` (the wallet's words), or
+    /// `bridge`: what the bridge already holds for the user to send.
+    pub what: String,
+    pub from: PaidFrom,
+    /// A sub-account's name.
+    pub name: String,
+    /// What is there, as a person writes it.
+    pub amount: String,
+    /// It is taken out whole or not at all.
+    pub whole_only: bool,
+}
+
+/// The kind of the failure of `send_to` for a network not kept yet.
+pub const NOT_MET: &str = "not-met";
+
+/// Where the wallet returns the user after deciding about a `take` of
+/// `token`: a path on the bridge's own site.
+pub fn back_to_take(token: u32) -> String {
+    format!("/?back=take-{token}")
+}
+
+/// WHAT THE BRIDGE SAYS OF A TOKEN, for the page the wallet links as its
+/// issuer's ("about"). Only what this chain holds or has proven: what it
+/// does not know is left empty, and a page says "not known here".
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct About {
+    /// There is such a token here.
+    pub exists: bool,
+    pub token: u32,
+    /// As this chain's wallet calls it: its registered symbol, else "#n".
+    pub token_name: String,
+    /// The bridge issued it: it stands for a token of another chain.
+    pub bridged: bool,
+    /// The chain it comes from, as it is shown ([`ChainSeen`]); its
+    /// number there.
+    pub home: ChainSeen,
+    pub home_token: u32,
+    /// Its symbol and its issuer on that chain. EMPTY: NOT KNOWN HERE
+    /// (a transfer does not carry them yet).
+    pub home_symbol: String,
+    pub home_issuer: String,
+    /// ANOTHER BRIDGE TOKEN HERE HAS THE NAME THIS ONE WOULD HAVE (the
+    /// same name, from the same network), so this one has none of its
+    /// own: that token, as it is shown. Empty: none.
+    pub same_name: String,
+    /// Its issuer here can no longer take it back from a holder, nor
+    /// freeze what one holds.
+    pub unrecallable: bool,
+    pub unfreezable: bool,
+}
+
+/// A TOKEN THE USER HOLDS, FOR THE SEND FORM: its balance as the wallet
+/// says it, and whether it can be sent to another chain, with why not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Sendable {
+    pub token: u32,
+    /// As it is shown; a wrapped token says so.
+    pub token_name: String,
+    /// The user's own balance, as a person writes it.
+    pub balance: String,
+    pub can_send: bool,
+    /// Why it cannot be sent, in the service's words; empty where it can.
+    pub why: String,
+    /// A wrapped token goes only to its home chain: that chain's id.
+    /// Empty for a token of this chain.
+    pub home_chain: String,
+    /// Where it can be paid from: the user's own balance first.
+    pub sources: Vec<Source>,
+}
+
+/// ANOTHER CHAIN, AS IT IS SHOWN: never by its id alone. Two things are
+/// known of it and both are shown, side by side: the name it has PROVEN
+/// through the channel this chain accepts it on, and the DNS name of the
+/// provider the person entered for it, which is the host their device
+/// actually reaches. Nothing compares the two.
+///
+/// The rule for a page: "calls itself <name>, as of <date>" beside the
+/// provider; with no name, "name not proven yet" and the provider; with
+/// no provider, "no provider entered"; and where `same_name` is true,
+/// never the name alone: the provider and a short chain id with it, and
+/// one plain line that another chain here uses the same name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ChainSeen {
+    /// The chain's id, hex: for details, not for a label.
+    pub chain: String,
+    /// The name the other chain's branding has proven; empty: none yet.
+    pub name: String,
+    /// When that name was proven, seconds since 1970 by the OTHER
+    /// chain's clock; 0 with no name.
+    pub name_time: i64,
+    /// Another channel on this chain holds the same name.
+    pub same_name: bool,
+    /// The provider the person entered for it: a DNS name, with a port
+    /// where it has one; empty: none entered.
+    pub provider: String,
+    /// The relay app could not say (its sentence); empty otherwise. The
+    /// provider is still given where it could be read.
+    pub problem: String,
 }
 
 /// What became of `take` or of `take_back`.
@@ -215,10 +376,28 @@ interface! {
         /// the chain `to_chain` (its id, hex). `days`: how long it can be
         /// received there (1 to 22). ONE transaction: the bridge's
         /// `open` first if the token was never sent before, the user's
-        /// transfer into their deposit (added by the wallet's plugin),
-        /// and the bridge's `send`. Refused before anything is signed
-        /// where the plugin can know the service would refuse.
-        fn send(token: String, amount: String, to_chain: String, receiver: String, days: u16) -> SendReceipt;
+        /// transfer into what the bridge holds for them, and the bridge's
+        /// `send`. Refused before anything is signed where the plugin
+        /// can know the service would refuse.
+        ///
+        /// THE TRANSFER IS THE WALLET'S: the bridge's plugin ASKS the
+        /// wallet's plugin for it (the wallet's `request_payment`, with a
+        /// proposal for a standing permission of the same size). Where
+        /// the wallet holds a permission for the bridge, or the user has
+        /// approved exactly this request, the wallet adds its own action
+        /// and the one transaction is submitted. Where it does not, this
+        /// FAILS WITH THE WALLET'S KIND `needs-user` and its words, which
+        /// name the request's id (`needs-user: tokens <id>: …`): the view
+        /// keeps what was entered, sends the user to the wallet to decide
+        /// (in a browser `https://tokens.<network>/approve.html?request=<id>&user=<account>`;
+        /// the wallet returns them to `/?back=send`), and calls `send`
+        /// again, the same. Declined in the wallet: the kind `declined`.
+        ///
+        /// `from`: where it is paid from, one of the token's
+        /// `Sendable::sources` (all empty: the user's own balance). What
+        /// the bridge already holds for the user is sent as it is, and
+        /// the wallet is not asked.
+        fn send(token: String, amount: String, to_chain: String, receiver: String, days: u16, from: PaidFrom) -> SendReceipt;
         /// The transfers the user sent from this device, by the chain
         /// they are for and their number, each with how far it is.
         fn sent(page: Page) -> Connection<Progress>;
@@ -227,9 +406,10 @@ interface! {
         fn status(to_chain: String, seq: u64) -> Progress;
         /// TAKES BACK a transfer the user sent from this device that was
         /// voided where it was for (`state::CAN_TAKE_BACK`). ONE
-        /// transaction: the bridge's `refund` with the transfer's body,
-        /// and out of the deposit into the balance (the wallet's plugin
-        /// adds that).
+        /// transaction, the bridge's own `refund` with the transfer's
+        /// body: it goes back into what the bridge holds for the user
+        /// ("Received, not yet in your balance"), and `take` brings it
+        /// into the balance.
         fn take_back(to_chain: String, seq: u64) -> Receipt;
 
         // ---- receiving chain ----
@@ -271,6 +451,23 @@ interface! {
         /// number: its body is rebuilt from the transfers this device
         /// sent. Then `take_back`.
         fn receive(from_chain: String, seq: u64, body: String) -> Received;
+        /// AS `receive`, WITH THE PROOF GIVEN: `proof` is what the sending
+        /// chain's page got from `export` and handed to this chain's
+        /// window (base64 as a body's). Nobody outside is asked: the
+        /// relay app's plugin attaches what it was given, and this chain
+        /// checks all of it.
+        fn receive_given(from_chain: String, seq: u64, body: String, proof: String) -> Received;
+        /// ON THE RECEIVING CHAIN: how many changes of `from_chain`'s
+        /// producers this chain has followed on the channel the bridge
+        /// receives on: what the sending page's `export` is given, so
+        /// that the proof starts where this chain is.
+        fn follows(from_chain: String) -> u32;
+        /// ON THE SENDING CHAIN: transfer `seq` to `to_chain` with its
+        /// whole proof, for the other chain's window (base64 as a
+        /// body's). `changes`: the other chain's `follows`. Kind
+        /// `not-ready`: this chain cannot prove it yet (a few seconds
+        /// after the send).
+        fn export(to_chain: String, seq: u64, changes: u32) -> String;
         /// Asks the relay app to VOID a transfer from `from_chain` that
         /// expired here unreceived: the relay app's own transaction. The
         /// chain then sends its sender a notice.
@@ -286,11 +483,93 @@ interface! {
         /// `not-allowed` and names the host.
         fn provider(chain: String) -> String;
         fn set_provider(chain: String, root: String);
+        /// THE TOKENS THE USER CAN SEND: every token the user has a
+        /// balance of, each with that balance and whether the bridge
+        /// takes it. The balances are the WALLET'S, read under the
+        /// wallet's read grant for this app: without it this fails with
+        /// the wallet's kind `not-granted`, and `ask_balances` asks.
+        fn sendable() -> Vec<Sendable>;
+        /// Asks the user, in the wallet, to let the bridge read their
+        /// balances (the wallet's `request_read`): "granted" or
+        /// "refused" once decided.
+        fn ask_balances() -> String;
+        /// PROVES WHAT ANOTHER CHAIN CALLS ITSELF, for a chain whose name
+        /// is not proven here yet (or has changed): asks the relay app,
+        /// which fetches the name and its proof from that chain's
+        /// provider and submits its own transaction. `not-ready:` where
+        /// no name can be proven yet; from a page it meets the same
+        /// outside-host rule as a receive.
+        fn prove_name(chain: String);
+        // ---- a page of this chain and a window of the other ----
+        /// This chain's id, hex: what the sending page names itself by to
+        /// the other chain's window.
+        fn this_chain() -> String;
+        /// THE TRANSFER AS IT WOULD BE SENT, read-only: the body `send`
+        /// would give relay the hash of, as a link carries one. Nothing
+        /// is signed. What the sending page hands the other chain's
+        /// check window, so that chain judges exactly what would arrive.
+        /// Refused as `send` would refuse what it can know without the
+        /// other chain.
+        fn preview(token: String, amount: String, receiver: String) -> String;
+        /// ON THE RECEIVING CHAIN, for the check window: what this
+        /// chain's bridge would do now with that body from `from_chain`
+        /// (whatever this chain checks), and what the body says.
+        fn asked(from_chain: String, body: String) -> Asked;
+        /// The providers this device has sent to, each with its chain;
+        /// and keeping one, once the person has seen the chain it names
+        /// and gone on. Keeping it also tells the relay app that this
+        /// provider is where that chain is reached.
+        fn used_providers() -> Vec<UsedProvider>;
+        fn use_provider(provider: String, chain: String);
+        /// Notes, on this device, that the other network's page reported
+        /// that transfer `seq` to `to_chain` arrived there
+        /// (`Progress::arrived`). Only for a transfer sent from this device.
+        /// `by`: the account of that network its page said delivered
+        /// it; empty where it did not say. Kept only if it reads as an
+        /// account's name.
+        fn arrived(to_chain: String, seq: u64, by: String);
+        /// A NETWORK BY ITS ADDRESS, for a client with no second window
+        /// (the terminal): which chain it is, as this chain shows it
+        /// ([`ChainSeen`]: the name it has proven here; its address). One
+        /// sent to before is answered from what was kept. Another is
+        /// ASKED ITS OWN ID (one request to `relay.<address>`, under the
+        /// user's list of outside hosts), and answered only if this chain
+        /// has a way to hear from that chain: the id is believed for
+        /// nothing but finding that. Nothing is kept: `use_provider` keeps
+        /// it once the user has seen it named.
+        fn meet(network: String) -> ChainSeen;
+        /// `send` to `name@network`, for a network kept with
+        /// `use_provider` (sent to before, or seen with `meet` and
+        /// confirmed). One not kept is refused with the kind `not-met`:
+        /// nobody sends to a network they have not seen named.
+        fn send_to(token: String, amount: String, to: String, days: u16, from: PaidFrom) -> SendReceipt;
+        /// The sites (origins of other chains' bridge pages) this device
+        /// has answered in the check window before; and noting one.
+        fn known_site(site: String) -> bool;
+        fn know_site(site: String);
+        /// One other chain, as it is shown ([`ChainSeen`]).
+        fn chain(chain: String) -> ChainSeen;
+        /// What the bridge says of a token of this chain, named as the
+        /// wallet's link names it: its number, or its symbol. Anyone may
+        /// ask; nobody need be signed in.
+        fn about(token: String) -> About;
+        /// The other chains this device knows: those the user sent to
+        /// from here and those a kept link is from, each as it is shown.
+        /// Signed out: none.
+        fn chains() -> Vec<ChainSeen>;
         /// RECEIVED, NOT YET IN THE BALANCE: everything the bridge holds
         /// for the user.
         fn deposits() -> Vec<Deposit>;
-        /// All that is in the user's deposit of a token, into the user's
-        /// balance: one transaction.
+        /// All that the bridge holds for the user of a token, into the
+        /// user's balance. THE WALLET IS ASKED, as for a send (its
+        /// `accept_into` where the user does not hold the token yet:
+        /// asked once per token, and that acceptance is a transaction of
+        /// its own; then its `request_payment` out of the bridge's
+        /// holding into the user's balance: asked each time). Where the
+        /// wallet has to ask the user this FAILS WITH `needs-user` and the
+        /// request's id, as `send` does; the wallet returns the user to
+        /// [`back_to_take`]'s path and the view calls `take` again, the
+        /// same. Declined in the wallet: the kind `declined`.
         fn take(token: u32) -> Receipt;
 
         // ---- everywhere ----

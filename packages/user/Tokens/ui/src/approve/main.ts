@@ -10,6 +10,7 @@ import {
     clientPlugin,
 } from "@psibase/common-lib";
 
+import { framed, leaveTo } from "../lib/host";
 import {
     type Asking,
     type Requested,
@@ -22,6 +23,8 @@ import {
     balanceText,
     historyWords,
     isNoRequest,
+    headingWords,
+    isAcceptAsk,
     isReadAsk,
     labelOf,
     mayApprove,
@@ -46,7 +49,7 @@ type Page = {
     last: number | null;
     before: string | null;
 };
-type TokenInfo = { id: number; precision: number; symbol: string };
+type TokenInfo = { id: number; precision: number; symbol: string; issuer?: string; unrecallable?: boolean; unfreezable?: boolean };
 type BalanceLine = { token: TokenInfo; amount: string };
 type Methods = {
     /**
@@ -207,6 +210,7 @@ const drawDecide = (ask: Asking) => {
     only("decide");
     if (shownAt === null) shownAt = clock();
     const me = state.user;
+    $("heading").textContent = headingWords(ask);
     put($("asker"), [acct(asker(ask))]);
     const via = sender(ask);
     show(
@@ -272,13 +276,13 @@ const drawOver = (ask: Asking, how: "approved" | "declined" | "expired") => {
     if (how === "declined")
         return other(
             ["You declined this"],
-            ["Nothing was moved. ", acct(app), " was told."],
+            [isAcceptAsk(ask) ? "You do not hold it. " : "Nothing was moved. ", acct(app), " was told."],
             undefined,
             backLink,
         );
     return other(
         ["This request has expired"],
-        ["Nothing was moved. Go back to ", acct(app), " and ask again."],
+        [isAcceptAsk(ask) ? "Nothing changed. Go back to " : "Nothing was moved. Go back to ", acct(app), " and ask again."],
         undefined,
         backLink,
     );
@@ -392,7 +396,9 @@ const labelled = async (record: Requested): Promise<Asking> => {
     const token = await plugin
         .call("token", { id: record.token })
         .catch(() => null);
-    return { ...record, label: labelOf(token, record.token) };
+    // (What the wallet's own plugin read of the token; what it left out is not guessed.)
+    const facts = token?.issuer ? { issuer: token.issuer, unrecallable: token.unrecallable === true, unfreezable: token.unfreezable === true } : undefined;
+    return { ...record, label: labelOf(token, record.token), facts };
 };
 
 let reading = 0;
@@ -488,7 +494,12 @@ const decide = (allow: boolean, standing = false) => {
             // The plugin recorded the decision and says where the asking
             // app wants the user back: there, if it is on that app's site.
             const to = deciding && backAddress(back, asker(deciding), host);
-            if (to) return window.location.assign(to);
+            // (Under the dock this page does not navigate: the plugin
+            // told the host the request is decided, and the dock takes
+            // this frame away. `leaveTo` does nothing in a frame, and
+            // with a host that takes `dismiss_to` the plugin gives no
+            // address here at all, so this line is not reached there.)
+            if (to) return leaveTo(to);
             // A read grant: the plugin keeps the answer and not the
             // request, and there is no path back but the app's own site,
             // as a link.
@@ -542,7 +553,28 @@ const refocused = () => {
     if (asked && !$("decide").hidden) drawDecide(asked);
 };
 document.addEventListener("visibilitychange", refocused);
-window.addEventListener("focus", refocused);
+// FOCUS, AT THE TOP OF A WINDOW ONLY. A window that was behind another
+// can be brought forward by the very press that lands on Approve, so
+// there the moment starts again. IN A FRAME (under the dock) focus says
+// nothing of the kind: the frame is given focus by the first press
+// inside it, and starting the moment again then dropped that press (the
+// button went dead under the finger). What protects a framed page is
+// the moment after the request comes on screen (`shownAt`) and after
+// the document becomes visible, both of which still hold.
+if (!framed()) window.addEventListener("focus", refocused);
+// A PRESS THAT LANDS AFTER THE MOMENT IS NEVER DROPPED FOR A LATE TIMER.
+// The button comes alive when a timer draws the page again, and a
+// browser may run the timers of a frame (or of a page behind another)
+// late. So the pointer moving over the page, which comes before any
+// press, brings the button up to date too.
+const settled = () => {
+    const approve = $<HTMLButtonElement>("approve");
+    if (asked && !$("decide").hidden && approve.disabled && approvable())
+        drawDecide(asked);
+};
+document.addEventListener("pointermove", settled, true);
+document.addEventListener("pointerdown", settled, true);
+document.addEventListener("keydown", settled, true);
 window.addEventListener("pageshow", refocused);
 
 // Subscribe first, then read.
