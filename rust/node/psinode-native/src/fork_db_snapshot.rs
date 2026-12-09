@@ -293,7 +293,7 @@ impl SnapshotSender {
 
     /// The database after `db`: `service`, `native`, then each `events`
     /// database of index threads 1 to 3 that has a row.
-    fn after(&self, db: DbId, now: psibase::BlockTime) -> Result<Option<DbId>> {
+    fn after(&self, db: DbId) -> Result<Option<DbId>> {
         let rest: &[DbId] = match db {
             DbId::Service => return Ok(Some(DbId::Native)),
             DbId::Native => &SNAPSHOT_EVENTS_DBS,
@@ -303,7 +303,7 @@ impl SnapshotSender {
         };
         for db in rest {
             let mut any = false;
-            live_events_rows(&self.database, *db, now, &[], &mut |_, _| {
+            events_rows(&self.database, *db, &[], &mut |_, _| {
                 any = true;
                 Ok(false)
             })?;
@@ -325,13 +325,10 @@ impl SnapshotSender {
         let mut total_size = 0usize;
         {
             let _session = self.database.start_read()?;
-            // (a row of the table of failed events that is erased at the
-            // state's time is not sent)
-            let now = state_time(&self.database)?;
             while total_size < Self::LIMIT {
                 let mut found = None;
                 if db.events_thread().is_some() {
-                    live_events_rows(&self.database, db, now, &self.current_key, &mut |key, value| {
+                    events_rows(&self.database, db, &self.current_key, &mut |key, value| {
                         found = Some((key.to_vec(), value.to_vec()));
                         Ok(false)
                     })?;
@@ -344,7 +341,7 @@ impl SnapshotSender {
                     rows.push((key, value));
                 } else {
                     self.current_key.clear();
-                    self.current_db = self.after(db, now)?;
+                    self.current_db = self.after(db)?;
                     break;
                 }
                 self.current_key.push(0);
@@ -721,16 +718,6 @@ impl ForkDb {
         check(hash.is_canonical(), "State checksum is not in its one form")?;
         let actual_hash = build_state_checksum(&self.system_context, &revision)?;
         check(actual_hash == *hash, "State checksum does not match")?;
-        // A row that is erased at the state's time is not in the checksum,
-        // so nothing vouches for it: a snapshot that holds one is refused.
-        {
-            let db = Database::new(self.system_context.shared_database.clone(), revision.clone());
-            let _session = db.start_read()?;
-            check(
-                hash_events(&db, state_time(&db)?)?.erased == 0,
-                "The snapshot holds an erased row of the table of failed events",
-            )?;
-        }
         // Rust only: the node's light records. The first block the headers
         // gave must be the chain's, and a node must not end without it.
         let records = validator.records.clone();

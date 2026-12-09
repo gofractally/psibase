@@ -268,7 +268,7 @@ pub fn build_state_checksum(
 ) -> Result<StateChecksum> {
     let db = Database::new(system_context.shared_database.clone(), revision.clone());
     let _session = db.start_read()?;
-    let events = hash_events(&db, state_time(&db)?)?;
+    let events = hash_events(&db)?;
     Ok(StateChecksum::with_events(
         hash_database(&db, DbId::Service)?,
         hash_database(&db, DbId::Native)?,
@@ -282,46 +282,26 @@ pub fn build_state_checksum(
 /// is not the same on every node.
 pub const SNAPSHOT_EVENTS_DBS: [DbId; 3] = [DbId::Events1, DbId::Events2, DbId::Events3];
 
-/// The time of the block a stored state is the state of: what decides
-/// which rows of the table of failed events are still rows of it.
-pub fn state_time(database: &Database) -> Result<psibase::BlockTime> {
-    let status: Option<psibase::StatusRow> = database.kv_get(psibase::StatusRow::DB, &psibase::status_key())?;
-    Ok(match status {
-        Some(status) => status.head.map_or(status.current.time, |head| head.header.time),
-        None => psibase::BlockTime::from_ticks(0),
-    })
-}
-
-/// Whether a row of an `events` database is a row of the table of failed
-/// events that is erased at `now`. Such a row is not state: no service
-/// reads it, and when a node drops it from its store is its own affair.
-pub fn erased_failed_row(key: &[u8], value: &[u8], now: psibase::BlockTime) -> bool {
-    key.starts_with(&psio::to_key(&psibase::failed_index_event_prefix()))
-        && psio::from_pssz::<psibase::FailedIndexEventRow>(value).is_ok_and(|row| row.is_erased(now))
-}
-
-/// The rows of an `events` database that are state at `now`, from the
-/// first key at or after `from`, in key order, until `each` says stop
-/// (false). Returns how many erased rows it passed over.
-pub fn live_events_rows(
+/// The rows of an `events` database, from the first key at or after
+/// `from`, in key order, until `each` says stop (false). Every row the
+/// state holds: a row of the table of failed events is state until the
+/// block that removes it (`index_threads::remove_erased`), the same block
+/// on every node, so nothing is left out here.
+pub fn events_rows(
     database: &Database,
     db: DbId,
-    now: psibase::BlockTime,
     from: &[u8],
     each: &mut dyn FnMut(&[u8], &[u8]) -> Result<bool>,
-) -> Result<u64> {
-    let mut erased = 0;
+) -> Result<()> {
     let mut key = from.to_vec();
     while let Some(kv) = database.kv_greater_equal_raw(db, &key, 0)? {
-        if erased_failed_row(&kv.key, &kv.value, now) {
-            erased += 1;
-        } else if !each(&kv.key, &kv.value)? {
+        if !each(&kv.key, &kv.value)? {
             break;
         }
         key = kv.key;
         key.push(0);
     }
-    Ok(erased)
+    Ok(())
 }
 
 /// What [`hash_events`] found.
@@ -330,17 +310,16 @@ pub struct EventsHash {
     pub roots: [Checksum256; 3],
     /// How many rows each has.
     pub rows: [u64; 3],
-    /// How many erased rows the store still holds, in all.
-    pub erased: u64,
 }
 
-/// The `KvMerkle` root of each `events` database as it is state at `now`.
-pub fn hash_events(database: &Database, now: psibase::BlockTime) -> Result<EventsHash> {
-    let mut found = EventsHash { roots: [Checksum256::default(); 3], rows: [0; 3], erased: 0 };
+/// The `KvMerkle` root of each `events` database: of every row it holds,
+/// in key order, as `hash_database` does for `service` and `native`.
+pub fn hash_events(database: &Database) -> Result<EventsHash> {
+    let mut found = EventsHash { roots: [Checksum256::default(); 3], rows: [0; 3] };
     for (i, db) in SNAPSHOT_EVENTS_DBS.into_iter().enumerate() {
         let mut merkle = KvMerkle::new();
         let mut rows = 0;
-        found.erased += live_events_rows(database, db, now, &[], &mut |key, value| {
+        events_rows(database, db, &[], &mut |key, value| {
             merkle.push(key, value).map_err(|e| Error::msg(e.to_string()))?;
             rows += 1;
             Ok(true)

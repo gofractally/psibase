@@ -1434,8 +1434,8 @@ fn a_service_without_a_flag_reads_its_index_from_outside() {
 /// 2026-12-09: "Add the events databases to the signed state checksum,
 /// yes"): no member for them while they are empty; then the root of each;
 /// the same on a node that worked on threads and one that worked on the
-/// chain thread. A row of the table of failed events that is erased at
-/// the state's time is in neither, though this node still stores it.
+/// chain thread. Both cover every row the state holds: an erased row of
+/// the table of failed events is state until a block removes it.
 #[test]
 fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     use psinode_native::fork_db::{build_state_checksum, hash_database, SnapshotSender};
@@ -1465,8 +1465,8 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     );
     assert!(with.is_canonical());
 
-    // A row of the table of failed events from two hours before, put in
-    // the store as a node that has not dropped it yet has it
+    // A row of the table of failed events from two hours before, which
+    // no block has removed yet: it is state like any row
     let time = node.rows(DbId::Events3)
         .iter()
         .find_map(|(key, value)| {
@@ -1494,23 +1494,21 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     }
     assert!(node.rows(DbId::Events3).contains_key(&old_key), "stored");
     assert_ne!(root(&node, DbId::Events3), roots.events3);
-    // The checksum is what it was
-    assert_eq!(checksum(&node), with);
+    let with_old = checksum(&node);
+    assert_ne!(with_old, with);
+    assert_eq!(with_old.eventsRoots.clone().unwrap().events3, root(&node, DbId::Events3));
 
     // What is sent to a node that joins: `service`, `native`, then the
-    // three, every row but the erased one
+    // three, every row
     let mut sender = SnapshotSender::new(&node.system_context, node.revision.clone());
     let mut sent: std::collections::BTreeMap<u32, Map> = Default::default();
     while let Some(part) = sender.next().unwrap() {
         sent.entry(part.db as u32).or_default().extend(part.rows);
     }
     assert_eq!(sent.keys().copied().collect::<Vec<_>>(), [0, 2, 17, 18, 19]);
-    for db in [DbId::Events1, DbId::Events2] {
+    for db in [DbId::Events1, DbId::Events2, DbId::Events3] {
         assert_eq!(sent[&(db as u32)], node.rows(db));
     }
-    let mut live = node.rows(DbId::Events3);
-    live.remove(&old_key);
-    assert_eq!(sent[&19], live);
     // A node without index requests sends what it sent before
     let mut empty = Node::new("checksum-empty", Mode::Threads);
     empty.produce_genesis(Load::Standard);
@@ -2278,6 +2276,136 @@ fn a_failed_event_is_read_for_an_hour() {
     assert_eq!(follower.events(), producer.events());
     assert_eq!(inline.events(), producer.events());
     assert_eq!(read(&follower), read(&producer));
+}
+
+/// A node that begins on the state another node would send it as a
+/// snapshot: `service`, `native` and the three `events` databases, row
+/// for row, and nothing else of the other node.
+fn joined_from(name: &str, source: &Node) -> Node {
+    use psinode_native::fork_db::SnapshotSender;
+    let mut node = Node::new(name, Mode::Threads);
+    let mut sender = SnapshotSender::new(&source.system_context, source.revision.clone());
+    let database = Database::new(node.shared.clone(), node.revision.clone());
+    let session = database.start_write(node.writer.clone()).unwrap();
+    while let Some(part) = sender.next().unwrap() {
+        for (key, value) in &part.rows {
+            database.kv_put_raw(part.db, key, value).unwrap();
+        }
+    }
+    node.revision = database.get_modified_revision().unwrap();
+    drop(session);
+    node.next = source.next;
+    node
+}
+
+/// Erased rows of the table of failed events are removed by blocks, the
+/// same rows by the same block on every node (consensus): after the
+/// block's last event, in key order from the start of the table, at most
+/// `FAILED_INDEX_EVENT_REMOVALS` (64) and
+/// `FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE` (2) more for each row the
+/// block added. A table with more erased rows than that is emptied over
+/// several blocks, and in the meantime no read returns an erased row. A
+/// block with no event removes too. Nodes with different pasts (one that
+/// produced, one that works on the chain thread, one that follows, one
+/// stopped and started with rows still to remove, one that joined on a
+/// snapshot taken with rows still to remove) hold the same bytes in every
+/// `events` database after every block.
+#[test]
+fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
+    use psinode_native::fork_db::build_state_checksum;
+    const FAILED: u32 = 200;
+    assert_eq!((psibase::FAILED_INDEX_EVENT_REMOVALS, psibase::FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE), (64, 2));
+    let minutes = |n: i64| psibase::MicroSeconds::from_ticks(n * 60_000_000);
+    let mut producer = Node::new("removal", Mode::Threads);
+    let mut inline = Node::new("removal-inline", Mode::Inline);
+    let mut follower = Node::new("removal-follower", Mode::Threads);
+    let mut stopped = Node::new("removal-stopped", Mode::Threads);
+    let (genesis_block, _) = producer.produce_genesis(Load::Expiry);
+    inline.produce_genesis(Load::Expiry);
+    follower.apply(&genesis_block).unwrap();
+    stopped.apply(&genesis_block).unwrap();
+    let failed_rows = |node: &Node| failed_events(&node.rows(DbId::Events3));
+    let checksum = |node: &Node| build_state_checksum(&node.system_context, &node.revision).unwrap();
+    let t0 = genesis_block.header.time + minutes(1);
+
+    // (time, transactions, rows of the table in `events3` after the block)
+    let failing = |from: u32, count: u32| (from..from + count).map(failing_transaction).collect::<Vec<_>>();
+    let plan: Vec<(psibase::BlockTime, Vec<SignedTransaction>, usize)> = vec![
+        // Block 3: 200 events fail
+        (t0, failing(1, FAILED), 200),
+        // 59 minutes later: all are read, none is removed
+        (t0 + minutes(59), vec![transaction(1001)], 200),
+        // 61 minutes: all are erased. The transaction reads none of the
+        // 200 the store holds; the block removes 64
+        (t0 + minutes(61), vec![transaction(1002)], 136),
+        // A block that fails an event itself: it reads none, adds one
+        // row and removes 64 + 2
+        (t0 + minutes(62), failing(1003, 1), 71),
+        // The transaction reads the new row past 70 erased ones, by every
+        // range call; the block removes 64
+        (t0 + minutes(63), vec![transaction(1004)], 7),
+        // A block with no transaction and no event removes the last 6
+        (t0 + minutes(64), Vec::new(), 1),
+        // Nothing is left to remove: the new row is not erased
+        (t0 + minutes(65), Vec::new(), 1),
+    ];
+    let mut joined: Option<Node> = None;
+    for (n, (time, transactions, left)) in plan.into_iter().enumerate() {
+        let (block, id) = producer.produce_at(time, transactions.clone());
+        assert_eq!(failed_rows(&producer).len(), left, "block {}", n + 3);
+        assert_eq!(inline.produce_at(time, transactions).1, id);
+        assert_eq!(follower.apply(&block).unwrap(), id);
+        assert_eq!(stopped.apply(&block).unwrap(), id);
+        if let Some(joined) = &mut joined {
+            assert_eq!(joined.apply(&block).unwrap(), id);
+        }
+        // The same bytes on every node, and the same signed checksum
+        let expected = producer.events();
+        let signed = checksum(&producer);
+        for node in [&inline, &follower, &stopped].into_iter().chain(joined.as_ref()) {
+            assert_eq!(node.events(), expected, "block {}", n + 3);
+            assert_eq!(checksum(node), signed, "block {}", n + 3);
+        }
+        if n == 2 {
+            // 136 erased rows are still state: one node stops and starts
+            // here, and one joins on what a snapshot of this block holds
+            stopped = stopped.restart(Mode::Inline);
+            joined = Some(joined_from("removal-joined", &producer));
+            assert_eq!(joined.as_ref().unwrap().events(), expected);
+            assert_eq!(failed_rows(joined.as_ref().unwrap()).len(), 136);
+        }
+    }
+    // Removed from the start of the table: what is left is the last row
+    assert_eq!(failed_rows(&producer), [(6, 2, account("idxfail"))]);
+
+    // What the transactions read by kvGreaterEqual, kvMax, kvLessThan
+    // (the table's range) and kvGet (the row of block 3, event 2): the
+    // size of a row, or -1
+    let size = psio::to_pssz(&psibase::FailedIndexEventRow {
+        blockNum: 6,
+        blockTime: t0 + minutes(62),
+        eventNum: 2,
+        service: account("idxfail"),
+        emitter: psibase::TRANSACTION_SERVICE,
+        key: b"f".to_vec(),
+        value: Some(b"hello".to_vec()),
+        gas: 1_000_000_000,
+    })
+    .len() as i32;
+    let read = |node: &Node| -> Vec<[i32; 4]> {
+        stored(&node.rows(DbId::Events2))
+            .iter()
+            .map(|given| {
+                let value = given.2.as_ref().unwrap();
+                std::array::from_fn(|i| i32::from_le_bytes(value[4 * i..4 * i + 4].try_into().unwrap()))
+            })
+            .collect()
+    };
+    let reads = read(&producer);
+    assert_eq!(reads.len(), FAILED as usize + 4);
+    // (block 3 reads the block before it, which has no row)
+    assert!(reads[..FAILED as usize].iter().all(|read| *read == [-1; 4]));
+    assert_eq!(reads[FAILED as usize..], [[size; 4], [-1; 4], [-1; 4], [size, size, size, -1]]);
 }
 
 /// The table of failed events is the node's: a service's write to it is

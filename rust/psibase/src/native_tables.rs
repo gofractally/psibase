@@ -1546,6 +1546,16 @@ pub const FAILED_INDEX_EVENT_TABLE: NativeTable = 0;
 /// node: it decides what a service reads.
 pub const FAILED_INDEX_EVENT_LIFETIME: i64 = 3_600_000_000;
 
+/// How many erased rows of the table of failed events a block removes
+/// from one `events` database, besides
+/// [`FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE`] for each row the block
+/// itself added to that table. The removals are writes of the block, the
+/// same on every node (INDEX-THREADS.md, "The table of failed events").
+pub const FAILED_INDEX_EVENT_REMOVALS: u64 = 64;
+/// See [`FAILED_INDEX_EVENT_REMOVALS`]: a block that adds rows removes
+/// twice as many more, so a table that is filled fast is emptied as fast.
+pub const FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE: u64 = 2;
+
 /// The table is under account 0 (8 zero bytes): the rows of an `events`
 /// database are each under the account of the index service that wrote
 /// them, and no service has account 0.

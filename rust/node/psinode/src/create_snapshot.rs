@@ -402,17 +402,15 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
         write_db(&database, DbId::BlockProof, &mut out, None)?;
     }
     // Rust only: the `events` databases of index threads 1 to 3, after the
-    // databases with lower numbers. A row of the table of failed events
-    // that is erased at the time of the snapshot's block is left out,
-    // whether or not this node still stores it. An empty database writes
-    // nothing, so a chain without index requests has the file it had.
-    let now = native(psinode_native::fork_db::state_time(&database))?;
+    // databases with lower numbers: every row the state holds. An empty
+    // database writes nothing, so a chain without index requests has the
+    // file it had.
     let mut events_roots = [Checksum256::default(); 3];
     let mut events_rows = [0u64; 3];
     for (i, db) in psinode_native::fork_db::SNAPSHOT_EVENTS_DBS.into_iter().enumerate() {
         let mut merkle = KvMerkle::new();
         let mut failed = None;
-        native(psinode_native::fork_db::live_events_rows(&database, db, now, &[], &mut |key, value| {
+        native(psinode_native::fork_db::events_rows(&database, db, &[], &mut |key, value| {
             if let Err(e) = out.row(db as u32, key, value) {
                 failed = Some(e);
                 return Ok(false);
