@@ -86,9 +86,15 @@ Each with the alternative that was not taken.
     from the dock: they keep their own pages.
 13. **The header shows the network's host name**, not a name from the
     network's branding. The branding service was not read here.
-14. **Apps are shown by a coloured letter**, not their own icons. No app
-    publishes an icon the dock could read without asking that app's host.
-
+14. **An app is shown by its own icon where its page carries one, and by a
+    coloured letter otherwise.** An app's page in the dock tells the dock the
+    icon it has in itself (`<link rel="icon" href="data:image/…">`, an SVG or a
+    PNG of modest size); the dock shows it as an image and keeps it for the
+    next visit. The dock asks no host for an icon file: an app without one
+    would answer 404. So an app's icon appears after the app was first opened
+    in this browser. Alternative: a fixed set of icons drawn by the dock for
+    the apps it knows; then the dock, not the app, says what an app looks
+    like.
 15. **The Terminal (`cli`) is one of the apps in the dock, on the dock's one
     supervisor, under a narrower rule than the other apps.** It runs other
     apps' text screens inside its page and names the app each one speaks for.

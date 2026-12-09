@@ -164,3 +164,17 @@ body[data-signed="out"] #top { left: 0; }
 /* ---- the dock's own question before a page of another network is opened ---- */
 #bar { position: fixed; z-index: 25; top: calc(var(--top) + 10px); left: 50%; transform: translateX(-50%); width: min(620px, 92vw); display: flex; align-items: center; gap: 10px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 10px 40px rgba(0, 0, 0, .25); }
+
+/* ---- an app's own icon, where its page told one ---- */
+img.mark.icon { background: none; object-fit: cover; padding: 0; }
+
+/* ---- "a window of another network is open": in the header, for as long as it is ---- */
+#win { display: flex; align-items: center; gap: 4px; max-width: 46%; padding: 3px 4px 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; color: var(--soft); }
+#win .win-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#win b { color: var(--text); font-weight: 600; }
+#win .win-close { flex: none; width: 22px; height: 22px; border: 0; border-radius: 50%; background: none; color: var(--soft); font-size: 15px; line-height: 20px; }
+#win .win-close:hover { background: var(--line); color: var(--text); }
+
+/* ---- the page in the middle ---- */
+#lead { margin: -8px 0 22px; color: var(--soft); max-width: 60ch; }
+#lead:empty { display: none; }
