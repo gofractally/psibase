@@ -510,7 +510,7 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
                         format!("{amount} you held for {} came back to your balance", n(fo))
                     }
                 } else if fo == me {
-                    format!("From what {} held for you", n(fh))
+                    format!("Taken into your balance from {}", n(fh))
                 } else {
                     format!("Received from what {} held for {}", n(fh), n(fo))
                 }
@@ -527,6 +527,12 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
             }
         }
         // Between two escrows, of one holder or of two.
+        // An app moving what it holds FOR ITSELF into what it holds for
+        // the user is, to the user, the app now holding that much for
+        // them: where it lay before is the app's business.
+        "moved" if fh == fo && th == fh && to_ == me && fh != me => {
+            format!("{} now holds {amount} for you", n(th))
+        }
         "moved" => {
             let what = if fh == me {
                 format!("{amount} you held for {}", if fo == me { "yourself".to_string() } else { n(fo) })

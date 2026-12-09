@@ -171,7 +171,7 @@ function title(a: ActivityLike, me: string): string {
                         : `${amount} you held for ${from.owner} came back to your balance`;
                 }
                 return from.owner === me
-                    ? `From what ${from.holder} held for you`
+                    ? `Taken into your balance from ${from.holder}`
                     : `Received from what ${from.holder} held for ${from.owner}`;
             }
             if (from.holder === me) {
@@ -186,6 +186,16 @@ function title(a: ActivityLike, me: string): string {
 
         // Between two escrows, of one holder or of two.
         case "moved": {
+            // An app moving what it holds FOR ITSELF into what it holds
+            // for the user is, to the user, the app now holding that
+            // much for them: where it lay before is the app's business.
+            if (
+                from.holder === from.owner &&
+                to.holder === from.holder &&
+                to.owner === me &&
+                from.holder !== me
+            )
+                return `${to.holder} now holds ${amount} for you`;
             const what =
                 from.holder === me
                     ? `${amount} you held for ${from.owner === me ? "yourself" : from.owner}`

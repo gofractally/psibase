@@ -392,7 +392,7 @@ describe("describeActivity", () => {
         const hers: Place = ["exchange", "alice"];
         // Into alice's own balance: a withdrawal, or a payout.
         expect(say("released", hers, "alice", "incoming")).toEqual({
-            title: "From what exchange held for you",
+            title: "Taken into your balance from exchange",
             effect: "in",
         });
         // Into the exchange's balance: it took it, or she gave it up.
@@ -426,6 +426,30 @@ describe("describeActivity", () => {
         expect(title("released", ["alice", "alice"], "alice", "incoming")).toBe(
             "5.0000 you had set aside came back to your balance",
         );
+    });
+
+    it("says what a person saw after 7 arrived through the bridge, with nothing of the bridge's own holdings", () => {
+        // The bridge pays an arrival from what it holds for itself and
+        // from what it newly issues: either way, to the person, the
+        // bridge now holds that much for them.
+        expect(title("moved", ["bridge", "bridge"], ["bridge", "alice"])).toBe(
+            "bridge now holds 5.0000 for you",
+        );
+        expect(title("held", "bridge", ["bridge", "alice"])).toBe(
+            "bridge now holds 5.0000 for you",
+        );
+        // And taking it: into their balance, from the app by its name.
+        expect(title("released", ["bridge", "alice"], "alice", "incoming")).toBe(
+            "Taken into your balance from bridge",
+        );
+        for (const [kind, from, to] of [
+            ["moved", ["bridge", "bridge"], ["bridge", "alice"]],
+            ["held", "bridge", ["bridge", "alice"]],
+            ["released", ["bridge", "alice"], "alice"],
+        ] as const)
+            expect(title(kind, from as Place, to as Place)).not.toMatch(
+                /held for bridge|bridge held for bridge/,
+            );
     });
 
     it("tells a move between two escrows, of one holder or of two", () => {
