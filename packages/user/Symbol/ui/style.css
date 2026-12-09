@@ -42,3 +42,7 @@ button.info:hover::after, button.info:focus::after { content: attr(data-tip); po
 .account-name { font-weight: 600; white-space: nowrap; }
 .put { display: flex; gap: 8px; align-items: center; }
 .put input { width: 110px; }
+
+#pick { max-width: 260px; }
+.unnamed { margin: 0; font-size: 14px; }
+.unnamed a { color: var(--accent); }

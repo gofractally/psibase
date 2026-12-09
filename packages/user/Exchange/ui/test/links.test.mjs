@@ -129,3 +129,14 @@ test('the (i) beside a symbol shows what the wallet says stands beside it, and n
   // Used where the account's tokens are listed.
   assert.ok((app.match(/\$\{tokenNote\(t\)\}/g)||[]).length>=2);
 });
+
+test('a first visit: the funds ticket never asks about "token 0", and an exchange with no market says what to do first',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');
+  // With no token to choose from the ticket is not laid out at all: the page says why, with the one thing to do.
+  assert.ok(app.includes("if (funds && !tokens.length) { await renderNoTokens(); return; }"));
+  assert.ok(app.includes('Show the tokens in my wallet')&&app.includes("exchange.attempt('wallet_tokens', {})"));
+  // The old words are gone; the new ones are in one place.
+  assert.deepEqual(app.match(/Supply liquidity to create the first market|native tokens|No active market/g),null);
+  for(const said of ['No market yet','deposit the two tokens you want traded against each other'])assert.ok(app.includes(said),said);
+});

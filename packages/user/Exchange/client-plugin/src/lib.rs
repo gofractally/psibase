@@ -928,6 +928,16 @@ impl ApiHandler for Exchange {
     async fn wallet_balance(&self, token: u32) -> Result<WalletBalance> {
         act::wallet_balance(token).await
     }
+    async fn wallet_tokens(&self) -> Result<Vec<Token>> {
+        own_view()?;
+        let mut found = Vec::new();
+        for id in grant::held(act::MAX_FUNDS).await {
+            if let Some(token) = token_of(id).await? {
+                found.push(token);
+            }
+        }
+        Ok(found)
+    }
     async fn deposit(&self, token: u32, amount: u64, memo: String) -> Result<Receipt> {
         act::deposit(token, amount, memo).await
     }

@@ -305,6 +305,15 @@ pub async fn balance(token: u32) -> Option<u64> {
     Some(KNOWN.with(|k| k.borrow().balances.get(&token).copied().unwrap_or(0)))
 }
 
+/// The tokens the user's wallet holds something of, where the grant gave
+/// them: by number, at most `most`. Empty without the grant.
+pub async fn held(most: usize) -> Vec<u32> {
+    if load().await != State::Granted {
+        return Vec::new();
+    }
+    KNOWN.with(|k| k.borrow().balances.iter().filter(|(_, units)| **units > 0).map(|(token, _)| *token).take(most).collect())
+}
+
 /// A deposit or a withdrawal changed the user's balances: they are read
 /// again when next needed.
 pub fn moved() {

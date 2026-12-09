@@ -23,7 +23,8 @@ export function tokenName(token) {
 
 export const TIPS = {
   price: 'The price moves with demand: it rises when symbols of this length sell quickly and falls when they do not. You never pay more than the price shown here.',
-  token: 'Each token you created has a number, shown on its page in your wallet. Only the account that created a token can give it a symbol.',
+  token: 'Only the account that created a token can give it a symbol. A token that is not in your list can be given by its number, shown on its page in your wallet.',
+  see: 'Your wallet will ask whether Symbols may see the tokens you created. Without it, you can still give a token by its number.',
   later: 'The symbol is yours right away. It stays here under "Your symbols" until you put it on a token.',
 };
 
@@ -34,19 +35,51 @@ export function offerHtml(offer) {
   return `<span data-offer="${esc(offer.state)}">${esc(offer.says)}</span>${tip}`;
 }
 
+/** The picker's value for "a token that is not in the list": its number is typed. */
+export const ANOTHER = 'another';
+
 /**
- * Where the symbol goes, and the one button. `choice`: what the plugin
- * said of the token typed (null: none typed yet); `where`: "token" or
- * "later".
+ * One plain line where the chosen token has no name of its own yet, with
+ * the wallet's page where a token is named. `walletToken(id)`: that page's
+ * address (host.js). Nothing where the token has a name.
  */
-export function purchaseHtml(offer, { where, tokenText, choice, busy, signedIn }) {
+export function unnamedHtml(choice, walletToken) {
+  if (!choice || !choice.unnamed || choice.problem) return '';
+  return `<p class="soft unnamed" data-unnamed="${esc(choice.token.id)}">This token has no name of its own yet. <a href="${esc(walletToken(choice.token.id))}" target="_blank" rel="noopener">Name it in your wallet</a> ${info('A name is how your token is shown where it has no symbol. You choose it once, in your wallet; it cannot be changed later.', 'About naming a token')}</p>`;
+}
+
+/**
+ * The person's own tokens to choose from (the plugin's `MyTokens`, which is
+ * the wallet's list), or the way to them. `picked`: the chosen token's
+ * number as text, or `ANOTHER`.
+ */
+export function pickerHtml(mine, picked) {
+  if (!mine) return '';
+  if (mine.state === 'ask') return `<button type="button" class="quiet" data-act="see-tokens">Choose from my tokens</button> ${info(TIPS.see, 'About choosing from your tokens')}`;
+  if (mine.state !== 'shown') return '';
+  if (!mine.tokens.length) return '<span class="soft" data-no-tokens>You have not created a token yet. You can create one in your wallet.</span>';
+  const option = t => `<option value="${esc(t.token.id)}"${String(t.token.id) === String(picked) ? ' selected' : ''}${t.problem ? ' disabled' : ''}>${esc(t.token.label)}${t.problem ? ` (has a symbol)` : ''}</option>`;
+  return `<select id="pick" aria-label="One of your tokens"><option value=""${picked ? '' : ' selected'} disabled>Choose a token…</option>${mine.tokens.map(option).join('')}<option value="${ANOTHER}"${picked === ANOTHER ? ' selected' : ''}>Another token…</option></select>`;
+}
+
+/**
+ * Where the symbol goes, and the one button. `mine`: the person's own
+ * tokens (null: not read yet); `picked`: what the picker holds; `choice`:
+ * what the plugin said of the token chosen or typed (null: none yet);
+ * `where`: "token" or "later". The number is typed only for "another
+ * token", or where the list is not shown.
+ */
+export function purchaseHtml(offer, { where, tokenText, choice, busy, signedIn, mine = null, picked = '', walletToken = () => '#' }) {
   if (!offer || offer.state !== 'for-sale') return '';
   if (!signedIn) return `<p class="soft">Sign in to buy ${esc(offer.symbol)}.</p><button class="buy" type="button" data-act="sign-in">Sign in</button>`;
   const said = !choice ? '' : choice.problem ? `<span class="problem" data-token-problem>${esc(choice.problem)}</span>` : tokenName(choice.token);
   const ready = where === 'later' || (choice && !choice.problem);
+  const listed = mine?.state === 'shown' && mine.tokens.length > 0;
+  const typed = !listed || picked === ANOTHER;
   return `<div class="choose" role="radiogroup" aria-label="Where the symbol goes">
   <label class="choice"><input type="radio" name="where" value="token"${where === 'token' ? ' checked' : ''}> <span>Put it on one of my tokens ${info(TIPS.token, 'About choosing a token')}</span></label>
-  <div class="token-line"${where === 'token' ? '' : ' hidden'}><input id="token" inputmode="numeric" maxlength="10" placeholder="Token number" aria-label="Token number" value="${esc(tokenText)}"> <span id="token-said">${said}</span></div>
+  <div class="token-line"${where === 'token' ? '' : ' hidden'}>${pickerHtml(mine, picked)}<input id="token" inputmode="numeric" maxlength="10" placeholder="Token number" aria-label="Token number" value="${esc(tokenText)}"${typed ? '' : ' hidden'}> <span id="token-said">${said}</span></div>
+  ${where === 'token' ? unnamedHtml(choice, walletToken) : ''}
   <label class="choice"><input type="radio" name="where" value="later"${where === 'later' ? ' checked' : ''}> <span>Keep it for later ${info(TIPS.later, 'About keeping a symbol')}</span></label>
 </div>
 <button class="buy" type="button" data-act="buy"${ready && !busy ? '' : ' disabled'}>${busy ? 'Buying…' : `Buy ${esc(offer.symbol)} for ${esc(offer.price)} ${esc(offer.paid_in.label)}`}</button>`;

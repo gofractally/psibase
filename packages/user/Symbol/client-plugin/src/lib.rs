@@ -11,7 +11,7 @@
 
 pub use symbol_client_api as api;
 
-use api::{ApiHandler, Done, FreeSymbol, Offer, Quote, TokenChoice, TokenLabel};
+use api::{ApiHandler, Done, FreeSymbol, MyTokens, Offer, Quote, TokenChoice, TokenLabel};
 use psibase::services::symbol::Wrapper as Service;
 use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, ServiceWrapper};
@@ -34,6 +34,8 @@ mod others {
     interface! {
         pub trait Wallet = "tokens" {
             fn token(id: u32) -> Option<tokens_client_api::TokenInfo>;
+            fn issued_by_user(page: psibase_client_plugin::Page) -> psibase_client_plugin::Connection<tokens_client_api::TokenInfo>;
+            fn request_read() -> String;
             fn request_payment(tx: u64, token: u32, amount: String, from: tokens_client_api::Address, to: tokens_client_api::Address, memo: String, standing: Option<tokens_client_api::Limits>, back: String) -> bool;
         }
     }
@@ -187,6 +189,11 @@ pub mod words {
 
     pub fn taken_off(symbol: &str) -> String {
         format!("{} is off its token. It is still yours, to put on a token again.", symbol.to_ascii_uppercase())
+    }
+
+    /// Why a token that has a symbol cannot take another.
+    pub fn has_one(symbol: &str) -> String {
+        format!("It is called {symbol} already. Take that off to give it another.")
     }
 
     pub const DECLINED: &str = "You declined the payment in your wallet. Nothing was bought.";
@@ -367,6 +374,8 @@ struct Facts {
     /// says stands beside it on request (its (i)).
     called: String,
     note: String,
+    /// The wallet's record of it has no name of its issuer's.
+    unnamed: bool,
 }
 
 impl Facts {
@@ -376,14 +385,27 @@ impl Facts {
 }
 
 /// How the wallet calls a token: its plugin's own label (the one rule for
-/// every view) and the note that stands beside it on request. Where the
-/// wallet cannot be asked, as this service names the token: its symbol, or
-/// its number, and no note.
-async fn called(id: u32, symbol: &str) -> (String, String) {
+/// every view), the note that stands beside it on request, and whether
+/// its issuer has named it. Where the wallet cannot be asked, as this
+/// service names the token: its symbol, or its number; no note, and
+/// nothing said of a name.
+async fn called(id: u32, symbol: &str) -> (String, String, bool) {
     match others::wallet::Proxy(Remote::new(WALLET)).token(id).await {
-        Ok(Some(info)) => (info.label(), info.label_note().to_string()),
-        _ if symbol.is_empty() => (format!("#{id}"), String::new()),
-        _ => (symbol.to_ascii_uppercase(), String::new()),
+        Ok(Some(info)) => (info.label(), info.label_note().to_string(), info.name.is_empty()),
+        _ if symbol.is_empty() => (format!("#{id}"), String::new(), false),
+        _ => (symbol.to_ascii_uppercase(), String::new(), false),
+    }
+}
+
+/// A token of the person's own, from the wallet's record of it.
+fn choice_of(info: &tokens_client_api::TokenInfo) -> TokenChoice {
+    let symbol = info.symbol.to_ascii_uppercase();
+    TokenChoice {
+        token: words::label(info.id, info.label(), info.label_note().to_string()),
+        yours: true,
+        problem: if symbol.is_empty() { String::new() } else { words::has_one(&symbol) },
+        symbol,
+        unnamed: info.name.is_empty(),
     }
 }
 
@@ -401,8 +423,8 @@ async fn facts_of(token: u32) -> Result<Option<Facts>> {
     let Some(raw) = ask::<Data>(format!("query {{ token(id: {token}) {{ precision issuer symbol }} }}")).await?.token else {
         return Ok(None);
     };
-    let (called, note) = called(token, &raw.symbol).await;
-    Ok(Some(Facts { precision: raw.precision, issuer: raw.issuer, symbol: raw.symbol, called, note }))
+    let (called, note, unnamed) = called(token, &raw.symbol).await;
+    Ok(Some(Facts { precision: raw.precision, issuer: raw.issuer, symbol: raw.symbol, called, note, unnamed }))
 }
 
 /// Where a buyer's payment goes: what this service holds for them.
@@ -543,10 +565,36 @@ impl ApiHandler for Symbol {
         let yours = !host::user().is_empty() && facts.issuer == host::user();
         let problem = match (yours, facts.symbol.is_empty()) {
             (false, _) => words::NOT_YOURS.to_string(),
-            (true, false) => format!("It is called {} already. Take that off to give it another.", facts.symbol.to_ascii_uppercase()),
+            (true, false) => words::has_one(&facts.symbol.to_ascii_uppercase()),
             (true, true) => String::new(),
         };
-        Ok(TokenChoice { token: facts.label(token), yours, symbol: facts.symbol.to_ascii_uppercase(), problem })
+        Ok(TokenChoice { token: facts.label(token), yours, symbol: facts.symbol.to_ascii_uppercase(), problem, unnamed: yours && facts.unnamed })
+    }
+
+    async fn my_tokens(&self, ask: bool) -> Result<MyTokens> {
+        own_view()?;
+        signed_in()?;
+        let wallet = || others::wallet::Proxy(Remote::new(WALLET).timeout(0));
+        let state = |state: &str| MyTokens { state: state.to_string(), ..MyTokens::default() };
+        // The wallet's list, under the person's grant. Without the grant
+        // the wallet refuses in its own word, and asks nobody.
+        let listed = match wallet().issued_by_user(Page::first(psibase_client_plugin::page::MAX_PAGE)).await {
+            Ok(listed) => listed,
+            // (`not-granted: …`, whether the person was never asked or said no.)
+            Err(refused) if refused.to_string().starts_with(&format!("{}: ", tokens_client_api::read::NOT_GRANTED)) => {
+                if !ask {
+                    return Ok(state(api::mine::ASK));
+                }
+                // The person pressed for it: the wallet is asked, and asks
+                // them in its own view. `needs-user` goes up as it is.
+                if wallet().request_read().await? != tokens_client_api::read::GRANTED {
+                    return Ok(state(api::mine::REFUSED));
+                }
+                wallet().issued_by_user(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?
+            }
+            Err(other) => return Err(other),
+        };
+        Ok(MyTokens { state: api::mine::SHOWN.to_string(), tokens: listed.edges.iter().map(|edge| choice_of(&edge.node)).collect(), more: listed.page_info.has_next_page })
     }
 
     async fn buy(&self, token: u32, name_text: String, max_price: String, back: String) -> Result<Done> {
