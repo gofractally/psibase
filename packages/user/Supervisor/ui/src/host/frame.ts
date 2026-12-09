@@ -180,6 +180,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             actions: request.actions,
             confirm: request.confirm,
             under: request.under,
+            ...(request.joined?.length ? { joined: request.joined } : {}),
             fuel: request.fuel,
             opener: request.app,
             ...(request.evidence ? { evidence: request.evidence } : {}),

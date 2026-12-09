@@ -143,7 +143,16 @@ struct HostCallOut {
     notification: bool,
     confirm: bool,
     under: Option<String>,
+    /// `submit` only: the services whose plugins said the user allowed their actions (`HostCall::joined`).
+    joined: Vec<JoinedOut>,
     fuel: u32,
+}
+
+#[derive(Default, JsonText)]
+#[psio(rename_all = "camelCase")]
+struct JoinedOut {
+    service: String,
+    how: String,
 }
 
 #[derive(Default, JsonText)]
@@ -222,6 +231,7 @@ impl State {
             notification: call.notification,
             confirm: call.confirm,
             under: call.under,
+            joined: call.joined.into_iter().map(|j| JoinedOut { service: j.service, how: j.how }).collect(),
             fuel: call.fuel,
         }
     }

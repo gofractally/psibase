@@ -899,7 +899,7 @@ def c4_issuer(alice, bob):
     # can say what happens to deposits of it: an act of its own.
     check(b.fails('set_token_state', {'token': token, 'state': 'accept'}) is not None,
           'set_token_state: refused for a token bob has not accepted')
-    check(b.call('acceptance', {'token': token})['accepted'] is False, 'acceptance: bob has not accepted the token')
+    check(b.call('acceptance_state', {'token': token})['accepted'] is False, 'acceptance: bob has not accepted the token')
     b.call('accept_token', {'token': token})
     b.call('set_token_state', {'token': token, 'state': 'accept'})
     a.call('send', {'token': token, 'to': 'bob', 'amount': '10', 'memo': '', 'require_ack': False})
@@ -923,7 +923,7 @@ def c4_issuer(alice, bob):
     a.wait('escrow_changed')
     check(not [e for e in a.call('held_for_me', PAGE)['edges'] if e['node']['custodian'] == 'symbol'], 'withdraw: it is back in her balance')
     b.drain()
-    a.call('deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': 'bob', 'kind': 2, 'amount': '1', 'memo': 'fuel'})
+    a.call('deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': 'bob', 'kind': 31, 'amount': '1', 'memo': 'fuel'})
     check('deposit 1 PSI with vserver for bob' in a.call('requests', {'page': {'first': 1}})['edges'][0]['node']['what'], 'deposit_for: fuel for bob')
 
     # The issuer is the account that created the token, for good: bob
@@ -944,7 +944,7 @@ def c4_issuer(alice, bob):
     def stands(session, wanted, what, seconds=20):
         end = time.time() + seconds
         while True:
-            got = session.call('acceptance', {'token': theirs['id']})
+            got = session.call('acceptance_state', {'token': theirs['id']})
             if (got['accepted'], got['standing'], got['refused']) == wanted:
                 return check(True, what)
             if time.time() > end:
@@ -1839,7 +1839,7 @@ def payment_requests(alice, bob):
     # IN A TERMINAL: the asker's view is in front; its plugin asks; the
     # wallet's approval screen comes to the front by itself; one key
     # approves; the asker's screen is back and its call is answered.
-    shown = alice.headless('until:The_shop y until:asks_the_wallet_to_move_your_tokens dump colours a until:Sign_this_transaction dump Enter until:BOUGHT: dump',
+    shown = alice.headless('until:The_shop y until:asks_the_wallet_to_move_your_tokens dump colours a until:BOUGHT: dump wait:1500 dump',
                            app='nft', size='110x34')
     parts = shown.split('----\n')
     asked = parts[0]
@@ -1856,13 +1856,12 @@ def payment_requests(alice, bob):
     check(not re.search(r'[0-9a-f]{32}', asked) and 'clpsi asks' not in asked, 'no id to read or type, and clpsi asks nothing itself here')
     colours = parts[1].splitlines()
     check(colours[0].startswith('####') and not any('#' in line for line in colours[1:]), 'the frame is in the reserved colour; nothing the view drew is')
-    signing = parts[2]
-    show('PAY2. approved once: back at the asker; TODAY clpsi still asks about a transaction that crosses apps', signing)
-    check('clpsi asks, for the app nft' in signing and 'Sign this transaction?' in signing and 'tokens.transfer' in signing and 'nft.mint' in signing
-          and 'nft │ alice' in signing.splitlines()[0],
-          'back at the asker by itself; the host\'s own question for a transaction two apps added to (today\'s signing rule), with both actions')
-    done = parts[3]
-    show('PAY3. signed: the asker has its answer', done)
+    # gofractally/psibase#2463: the wallet's plugin added its transfer WITH ITS WORD that the user allowed it
+    # (the approval just given on its own screen), so clpsi asks nothing after it: one screen, one key.
+    done = parts[2]
+    show('PAY2. approved once: back at the asker, signed with no question of clpsi\'s; the asker has its answer', done)
+    check('Sign this transaction' not in done and 'clpsi asks' not in done and 'Sign this transaction' not in parts[3] and 'clpsi asks' not in parts[3],
+          'clpsi asks nothing itself: the approval on the wallet\'s own screen is the consent')
     check(re.search(r'BOUGHT: paid [0-9a-f]{64}', done) and 'nft │ alice' in done.splitlines()[0], 'the asker\'s screen is back, with the transaction')
     check(sent() == sent_before + 1, 'ONE transaction, with both actions: ' + one_transaction)
     until(wallet, '%.4f' % (start - 1.5), 'it was applied: alice paid 1.5000 PSI')
@@ -1881,7 +1880,7 @@ def payment_requests(alice, bob):
     # "And in future": the limits are the user's to set; then the next
     # request needs no screen of the wallet's.
     shown = alice.headless('until:The_shop Y until:asks_the_wallet_to_move_your_tokens dump f until:from_now_on dump Backspace text:3 Enter Enter Enter '
-                           'until:Sign_this_transaction Enter until:BOUGHT: dump', app='nft', size='110x34')
+                           'until:BOUGHT: dump', app='nft', size='110x34')
     parts = shown.split('----\n')
     show('PAY4. the limits of "in future", the user\'s to set', parts[1])
     check('@nft also asks to do the like in future without asking: 2 PSI a payment, 5 PSI in any 30 days.' in parts[0], 'what the asker proposed is said')
@@ -1892,10 +1891,10 @@ def payment_requests(alice, bob):
     check(len(given) == 1 and (given[0]['app'], given[0]['token'], given[0]['each'], given[0]['total'], given[0]['days'], given[0]['taken']) ==
           ('nft', 'PSI', '3.0000', '5.0000', 30, '0.0000') and given[0]['to'] == own('prod'),
           'the permission is written with the USER\'s limits (3 a payment, not the 2 proposed), for that app, token and destination')
-    shown = alice.headless('until:The_shop y until:Sign_this_transaction dump Enter until:BOUGHT: dump', app='nft', size='110x34')
-    parts = shown.split('----\n')
-    check('asks the wallet to move' not in shown and 'nft │ alice' in parts[0].splitlines()[0] and re.search(r'BOUGHT: paid [0-9a-f]{64}', parts[1]),
-          'the next request needs no screen of the wallet\'s: the asker stays in front')
+    shown = alice.headless('until:The_shop y until:BOUGHT: dump', app='nft', size='110x34')
+    check('asks the wallet to move' not in shown and 'Sign this transaction' not in shown and 'nft │ alice' in shown.splitlines()[0]
+          and re.search(r'BOUGHT: paid [0-9a-f]{64}', shown),
+          'the next request needs no screen of the wallet\'s and no question of clpsi\'s: the asker stays in front')
     check(sent() == sent_before + 3, 'and is one transaction with both actions again')
     until(wallet, '%.4f' % (start - 4.5), 'alice paid 4.5000 PSI in all')
     given = [e['node'] for e in wallet.call('payment_permissions', PAGE)['edges']]
@@ -2176,7 +2175,7 @@ def c11_fuel(alice, bob):
     # bob buys dry a little fuel (anybody may, for anybody) and sends
     # tokens, which wait for dry to accept: that takes one transaction,
     # which the little fuel pays for.
-    bob.call('tokens', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 2, 'amount': '0.3', 'memo': 'a little fuel'})
+    bob.call('tokens', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 31, 'amount': '0.3', 'memo': 'a little fuel'})
     bob.call('tokens', 'send', {'token': 1, 'to': dry.name, 'amount': '40', 'memo': 'to buy fuel with', 'require_ack': False})
     d = dry.session('tokens')
     # (bob's transfer is applied; dry's wallet shows it when its block's

@@ -4,7 +4,7 @@
 //! broker's messages are delivered by hand; the host's storage is a map.
 
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK, VIEWS};
-use psibase_client_plugin::host::{self, api::args};
+use psibase_client_plugin::host::{self, api::args, Allowed};
 use psibase_client_plugin::rt::testing as broker;
 use psibase_client_plugin::{Connection, Page};
 use tokens_client_plugin::__dispatcher as plugin;
@@ -122,7 +122,7 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, ERROR, psio::to_pssz(&nobody_to_ask()));
                     rest.push(e);
                 }
-                "present" | "dismiss" | "vouch" | "unvouch" | "tx_add" => {
+                "present" | "dismiss" | "vouch" | "unvouch" | "tx_add" | "tx_add_allowed" => {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }
@@ -185,7 +185,7 @@ fn needed(said: &str) -> String {
 fn recorded(store: &mut Store, from: &str, buy: &Buy) -> String {
     let (reply, out) = pays(store, from, buy);
     let id = needed(&reply.unwrap_err());
-    assert!(!out.iter().any(|e| e.method == "tx_add"), "nothing is added to any transaction before the user decided");
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")), "nothing is added to any transaction before the user decided");
     let present = out.iter().find(|e| e.method == "present").expect("the wallet's own view is asked for");
     let a = psio::from_pssz::<args::present>(&present.body).unwrap();
     assert_eq!((a.route.as_str(), a.request.as_str()), ("request", id.as_str()));
@@ -217,11 +217,14 @@ fn transfer(from: &str, to: &str, units: u64, memo: &str) -> Vec<u8> {
     tokens::Wrapper::pack().transfer(1, from, to, psibase::services::token_types::Quantity::new(units), memo, vec![], 0, 0).rawData.to_vec()
 }
 
-/// The one action the wallet added to the caller's transaction.
-fn added(out: &[Envelope]) -> Vec<u8> {
-    let adds: Vec<_> = out.iter().filter(|e| e.method == "tx_add").collect();
+/// The one action the wallet added to the caller's transaction, WITH ITS WORD that the user allowed it and how
+/// (gofractally/psibase#2463): never added plainly, which a host would ask about or refuse.
+fn added(out: &[Envelope], how: Allowed) -> Vec<u8> {
+    assert!(!out.iter().any(|e| e.method == "tx_add"), "a payment is never added without the wallet's word: {out:?}");
+    let adds: Vec<_> = out.iter().filter(|e| e.method == "tx_add_allowed").collect();
     assert_eq!(adds.len(), 1, "one action, the wallet's own: {out:?}");
-    let add = psio::from_pssz::<args::tx_add>(&adds[0].body).unwrap();
+    let add = psio::from_pssz::<args::tx_add_allowed>(&adds[0].body).unwrap();
+    assert_eq!(Allowed::from_wire(add.how), Some(how), "how the user allowed it");
     assert_eq!(add.handle, TX, "into the transaction the caller opened");
     assert_eq!((add.actions.len(), add.actions[0].method.as_str()), (1, "transfer"));
     add.actions[0].data.clone()
@@ -326,7 +329,7 @@ fn an_approval_covers_exactly_the_recorded_request_once() {
     assert_eq!(psio::from_pssz::<api::Back>(&reply.unwrap()).unwrap(), api::Back::default(), "a terminal's request has no address to go back to");
     assert!(out.iter().any(|e| e.method == "dismiss"), "the client is told the decision is made");
     assert!(out.iter().any(|e| e.to == VIEWS && e.method == "decisions_changed"));
-    assert!(!out.iter().any(|e| e.method == "tx_add" || e.method == "vouch"), "deciding adds nothing and vouches for nothing");
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add") || e.method == "vouch"), "deciding adds nothing and vouches for nothing");
     // Decided, it still answers (a page reloaded after Approve says so).
     let r = request(&mut store, &id).unwrap();
     assert_eq!((r.state.as_str(), r.back.as_deref()), ("approved", Some("")));
@@ -336,7 +339,7 @@ fn an_approval_covers_exactly_the_recorded_request_once() {
     for (from, other) in [("shop", buy("1.6", "bob")), ("shop", buy("1.5", "carol")), ("bank", buy("1.5", "bob"))] {
         let (reply, out) = pays(&mut store, from, &other);
         needed(&reply.unwrap_err());
-        assert!(!out.iter().any(|e| e.method == "tx_add"));
+        assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
     }
     let (reply, _) = pays(&mut store, "shop", &Buy { memo: "coffee", ..buy("1.5", "bob") });
     needed(&reply.unwrap_err());
@@ -345,12 +348,12 @@ fn an_approval_covers_exactly_the_recorded_request_once() {
     // the asker's transaction and says yes.
     let (reply, out) = pays(&mut store, "shop", &buy("1.5", "bob"));
     assert_eq!(reply, Ok(true));
-    assert_eq!(added(&out), transfer("alice", "bob", 15000, "tea"), "exactly what was recorded and shown");
+    assert_eq!(added(&out, Allowed::Once), transfer("alice", "bob", 15000, "tea"), "exactly what was recorded and shown");
     // Used up.
     assert_eq!(request(&mut store, &id).unwrap_err(), NO_REQUEST);
     let (reply, out) = pays(&mut store, "shop", &buy("1.5", "bob"));
     assert_ne!(needed(&reply.unwrap_err()), id, "asked once more, it is a new request for the user");
-    assert!(!out.iter().any(|e| e.method == "tx_add"));
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
 }
 
 #[test]
@@ -384,7 +387,7 @@ fn a_plugin_that_sends_for_another_apps_view_is_recorded_as_both_and_gets_no_sta
     assert!(request(&mut store, &own).unwrap().first_time);
     let (ok, _, out) = on(&mut store, None);
     assert!(ok);
-    assert_eq!(added(&out), transfer("alice", "bob", 15000, "tea"));
+    assert_eq!(added(&out, Allowed::Once), transfer("alice", "bob", 15000, "tea"));
 }
 
 #[test]
@@ -400,7 +403,7 @@ fn nobody_at_a_terminal_is_not_a_decline_the_request_stays_askable_and_an_approv
     let id = needed(&said);
     assert!(!psibase_client_plugin::Error::new(said.clone()).is_no_terminal(), "{said}");
     assert!(out.iter().any(|e| e.method == "present"), "the view was asked for");
-    assert!(!out.iter().any(|e| e.method == "tx_add"), "nothing is added");
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")), "nothing is added");
     // The record: pending, under the same id, nothing declined, nothing approved.
     let r = request(&mut store, &id).unwrap();
     assert_eq!((r.id.as_str(), r.state.as_str(), r.back.clone()), (id.as_str(), "pending", None));
@@ -413,7 +416,7 @@ fn nobody_at_a_terminal_is_not_a_decline_the_request_stays_askable_and_an_approv
     for _ in 0..3 {
         let (reply, out) = pays(&mut store, "shop", &buy("1.5", "bob"));
         assert_eq!(needed(&reply.unwrap_err()), id, "the same record");
-        assert!(!out.iter().any(|e| e.method == "tx_add"));
+        assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
     }
     assert_eq!(request(&mut store, &id).unwrap().state, "pending");
     assert_eq!(rows(&store, "Asked"), 1);
@@ -427,14 +430,14 @@ fn nobody_at_a_terminal_is_not_a_decline_the_request_stays_askable_and_an_approv
     let (reply, out) = pays(&mut store, "shop", &buy("1.6", "bob"));
     let other = needed(&reply.unwrap_err());
     assert_ne!(other, id);
-    assert!(!out.iter().any(|e| e.method == "tx_add"));
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
     assert_eq!(request(&mut store, &id).unwrap().state, "approved", "the approval is as it was");
     assert_eq!(request(&mut store, &other).unwrap().state, "pending");
     // The retry of the approved request needs nobody at a terminal: the
     // wallet adds its action, once.
     let (reply, out) = pays(&mut store, "shop", &buy("1.5", "bob"));
     assert_eq!(reply, Ok(true));
-    assert_eq!(added(&out), transfer("alice", "bob", 15000, "tea"));
+    assert_eq!(added(&out, Allowed::Once), transfer("alice", "bob", 15000, "tea"));
     assert!(!out.iter().any(|e| e.method == "present"), "an approved request asks for no view");
     NOBODY_THERE.with(|nobody| nobody.set(false));
 }
@@ -447,7 +450,7 @@ fn a_decline_is_for_that_request_only_and_adds_nothing() {
     assert_eq!(request(&mut store, &id).unwrap().state, "declined");
     let (reply, out) = pays(&mut store, "shop", &buy("1.5", "bob"));
     assert_eq!(reply, Ok(false), "the asker hears no");
-    assert!(!out.iter().any(|e| e.method == "tx_add" || e.method == "present"), "nothing is added, and the user is not brought back");
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add") || e.method == "present"), "nothing is added, and the user is not brought back");
     assert_eq!(rows(&store, "Asked"), 0, "heard once: off the record");
     assert_eq!(rows(&store, "Approved"), 0, "a decline notes no approval");
     // The user repeats the action in the app: a new request.
@@ -528,11 +531,11 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
     // This payment was approved as asked: the retry adds it.
     let (reply, out) = pays(&mut store, "shop", &asked);
     assert_eq!(reply, Ok(true));
-    assert_eq!(added(&out), transfer("alice", "bob", 15000, "tea"));
+    assert_eq!(added(&out, Allowed::Once), transfer("alice", "bob", 15000, "tea"));
     // The next one needs no screen: added at once, counted.
     let (reply, out) = pays(&mut store, "shop", &buy("2.5", "bob"));
     assert_eq!(reply, Ok(true));
-    assert_eq!(added(&out), transfer("alice", "bob", 25000, "tea"));
+    assert_eq!(added(&out, Allowed::Standing), transfer("alice", "bob", 25000, "tea"));
     assert!(!out.iter().any(|e| e.method == "present"), "nobody is asked");
     assert_eq!(rows(&store, "Asked"), 0, "and nothing is recorded as a request");
     assert_eq!(listed(&mut store)[0].taken, "2.5000");
@@ -547,7 +550,7 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
     ] {
         let (reply, out) = pays(&mut store, from, &other);
         needed(&reply.unwrap_err());
-        assert!(!out.iter().any(|e| e.method == "tx_add"));
+        assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
     }
     assert_eq!(listed(&mut store)[0].taken, "2.5000", "what was not paid is not counted");
     // Only the wallet's own view lists and takes back.
@@ -569,7 +572,7 @@ fn a_permission_to_the_apps_own_balance_is_todays_and_pay_takes_under_the_same_o
     assert_eq!(pays(&mut store, "shop", &buy("1", "shop")).0, Ok(true));
     let (reply, out) = pays(&mut store, "shop", &buy("2", "shop"));
     assert_eq!(reply, Ok(true));
-    assert_eq!(added(&out), transfer("alice", "shop", 20000, "tea"));
+    assert_eq!(added(&out, Allowed::Standing), transfer("alice", "shop", 20000, "tea"));
     let mine: Option<api::StandingPermission> = psio::from_pssz(&asks(&mut store, "shop", "my_permission", psio::to_pssz(&(1u32,))).0.unwrap()).unwrap();
     assert_eq!(mine.unwrap().taken, "2.0000");
 }
@@ -585,7 +588,7 @@ fn a_request_and_an_approval_nobody_came_back_for_run_out() {
     // The approval ran out with the request: the retry is asked anew.
     let (reply, out) = pays(&mut store, "shop", &buy("1.5", "bob"));
     assert_ne!(needed(&reply.unwrap_err()), id);
-    assert!(!out.iter().any(|e| e.method == "tx_add"));
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
     assert_eq!(request(&mut store, &id).unwrap_err(), NO_REQUEST);
     assert_eq!(rows(&store, "Asked"), 1, "the one that ran out left the table");
 }
@@ -638,7 +641,7 @@ fn only_the_users_own_tokens_are_asked_for_and_what_cannot_be_paid_is_refused_be
     let mut store = wallet_of_alice();
     let refused = |store: &mut Store, buy: Buy| -> String {
         let (reply, out) = pays(store, "shop", &buy);
-        assert!(!out.iter().any(|e| e.method == "present" || e.method == "tx_add"));
+        assert!(!out.iter().any(|e| e.method == "present" || e.method.starts_with("tx_add")));
         let said = reply.unwrap_err();
         assert!(!said.starts_with("needs-user"), "{said}");
         said

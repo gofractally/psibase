@@ -31,6 +31,8 @@ export type HostCall = {
     confirm: boolean;
     /** `submit` only: the service whose plugin vouched with a standing permission, when that is why nobody is asked. An older broker says none. */
     under?: string | null;
+    /** `submit` only: the services whose own plugins added actions and said the user allowed them (`HostCall::joined`), when that is why nobody is asked. */
+    joined?: { service: string; how: string }[] | null;
     /** `submit` only: how many leading actions the broker itself obtained from the fuel app's plugin. An older broker says none. */
     fuel?: number;
 };

@@ -181,6 +181,11 @@ crate::interface! {
         /// and [`join_transaction`].
         fn tx_open() -> u64;
         fn tx_add(handle: u64, actions: Vec<Action>);
+        /// `tx_add` by a plugin that JOINED the transaction, with its word
+        /// that the user allowed these actions: `how` is an [`Allowed`].
+        /// Use [`SharedTransaction::add_allowed`]. A host without it
+        /// answers "no such method".
+        fn tx_add_allowed(handle: u64, actions: Vec<Action>, how: u8);
         fn tx_submit(handle: u64) -> Applied;
         fn tx_drop(handle: u64);
         /// Attaches evidence to a transaction the caller opened or was
@@ -589,6 +594,45 @@ pub struct SharedTransaction {
     handle: u64,
 }
 
+/// HOW THE USER ALLOWED an action that a plugin adds to a transaction
+/// another app's plugin opened ([`SharedTransaction::add_allowed`]). It is
+/// the owning plugin's word, said at the line that adds the action, and it
+/// is the whole reason the host signs that action without a question.
+///
+/// A third way ("the owning app's stated rule allows it without asking",
+/// with the rule named in that app's source) is not decided and not here:
+/// it would be a new value, and every host refuses a value it does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Allowed {
+    /// A one-time approval the user gave in this plugin's own app's view
+    /// for exactly this request, which this plugin has just used up.
+    Once = 1,
+    /// A standing permission the user gave this plugin's app for the
+    /// asking app, which covers this request and against which it was just
+    /// counted. A host that keeps a record of such permissions
+    /// ([`vouch`]) signs only while its record exists.
+    Standing = 2,
+}
+
+impl Allowed {
+    /// The word as hosts say it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Allowed::Once => "once",
+            Allowed::Standing => "standing",
+        }
+    }
+    /// The value a plugin sent; None: not one this code knows.
+    pub fn from_wire(how: u8) -> Option<Allowed> {
+        match how {
+            1 => Some(Allowed::Once),
+            2 => Some(Allowed::Standing),
+            _ => None,
+        }
+    }
+}
+
 /// Opens a transaction; the caller is its opener.
 pub async fn open_transaction() -> Result<SharedTransaction> {
     Ok(SharedTransaction { handle: proxy().tx_open().await? })
@@ -607,6 +651,27 @@ impl SharedTransaction {
     /// Adds an action of this plugin's own service.
     pub async fn add(&self, method: impl Into<String>, data: Vec<u8>) -> Result<()> {
         proxy().tx_add(self.handle, vec![Action { method: method.into(), data }]).await
+    }
+    /// Adds an action of this plugin's own service to a transaction ANOTHER
+    /// app's plugin opened, and says that the user allowed it.
+    ///
+    /// SAY IT ONLY AFTER CONSULTING THIS APP'S OWN RULES for this user and
+    /// the asking app (the app as the broker stamped it): a one-time
+    /// approval the user gave in this app's own view, used up before this
+    /// call, or a standing permission that covers the request, counted
+    /// before this call. The host signs the action on this word and asks
+    /// nobody: a call here that consulted nothing is a signature the user
+    /// never gave. An action added with [`SharedTransaction::add`] instead
+    /// is asked about by a client that can ask and refused by one that
+    /// cannot.
+    ///
+    /// Every call site in the tree is listed in the broker's test
+    /// `the_call_sites_that_say_the_user_allowed_an_action_are_these`: a new
+    /// one fails it until it is added there on purpose.
+    ///
+    /// Refused for the opener (its own actions need no word).
+    pub async fn add_allowed(&self, method: impl Into<String>, data: Vec<u8>, how: Allowed) -> Result<()> {
+        proxy().tx_add_allowed(self.handle, vec![Action { method: method.into(), data }], how as u8).await
     }
     /// Attaches evidence to the transaction, and NO action: `claim`,
     /// checked by `verify_service` against `proof` before any action runs.
@@ -627,19 +692,22 @@ impl SharedTransaction {
     /// - the bounds ([`MAX_EVIDENCE`], [`MAX_PROOFS_TOTAL`], [`MAX_CLAIM`])
     ///   are the transaction's, over everybody who attaches;
     /// - a transaction with evidence is signed only when it needs no
-    ///   question: the view that started it is the opener's app's and
-    ///   EVERY action is the opener's app's. Attached evidence adds no
-    ///   action, so it needs no question itself. But a transaction that
-    ///   ALSO holds another app's action (the wallet's `deposit_into`,
-    ///   `accept_into`) has to be confirmed or be under a permission, and
-    ///   with evidence it is then refused: the two cannot share one
-    ///   transaction.
+    ///   question: the view that started it is the opener's app's, and
+    ///   every action is the opener's app's or was added by its own
+    ///   service's plugin with its word that the user allowed it
+    ///   ([`SharedTransaction::add_allowed`]). Attached evidence adds no
+    ///   action, so it needs no question itself, and it may share a
+    ///   transaction with such an action. A transaction that has to be
+    ///   confirmed, or is under a permission (`submit_under`), is refused
+    ///   with evidence.
     pub async fn evidence(&self, verify_service: impl Into<String>, claim: Vec<u8>, proof: Vec<u8>) -> Result<()> {
         // (No time of the plugin's: the host may first have to read from the chain which verify services are this app's.)
         api::Proxy(Remote::new(HOST).timeout(0)).tx_prove(self.handle, vec![Evidence { verify_service: verify_service.into(), claim, proof }]).await
     }
-    /// The opener only: shown to the user where it crosses apps, signed,
-    /// pushed.
+    /// The opener only: signed and pushed. Nobody is asked when every
+    /// action is the opener's own or carries its own plugin's word that
+    /// the user allowed it; otherwise a client that can ask does, and one
+    /// that cannot refuses.
     pub async fn submit(self) -> Result<Applied> {
         api::Proxy(Remote::new(HOST).timeout(0)).tx_submit(self.handle).await
     }

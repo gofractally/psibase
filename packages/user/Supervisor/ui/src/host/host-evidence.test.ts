@@ -240,3 +240,34 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
         expect(h.submitted).toEqual([]);
     });
 });
+
+describe("a transaction several apps' plugins built (`submit` with the broker's `joined`; gofractally/psibase#2463)", () => {
+    const receive = { actions: [{ service: "bridge", method: "receive", data: "01" }, { service: "tokens", method: "transfer", data: "02" }] };
+    const joined = [{ service: "tokens", how: "once" }];
+    it("is handed on, with the broker's word on who joined, when each other app's plugin said the user allowed its action", async () => {
+        const h = made();
+        h.page("bridge", 7);
+        const id = h.call("submit", OWN, receive, { joined });
+        expect((await h.answerTo(id))?.method).toBe("ok");
+        expect(h.submitted).toHaveLength(1);
+        expect(h.submitted[0].joined).toEqual(joined);
+        expect(h.submitted[0].actions.map((a) => `${a.service}.${a.method}`)).toEqual(["bridge.receive", "tokens.transfer"]);
+        // And with relay's proof beside it: the piece is read from the chain's list as ever.
+        const withProof = h.call("submit", OWN, { ...receive, evidence: [{ verify_service: "bridgev", claim: "07", proof: "09" }], evidence_by: ["bridge"] }, { joined });
+        expect((await h.answerTo(withProof))?.method).toBe("ok");
+        expect(h.submitted[1].evidence?.length).toBe(1);
+    });
+    it("is refused, and nothing is handed on: the same actions with nobody's word (none, the broker's `null`, an empty list), to be confirmed, a stray service, a way not known, a standing permission the host has no record of", async () => {
+        const h = made();
+        h.page("bridge", 7);
+        for (const extra of [{}, { joined: null }, { joined: [] }])
+            expect((await h.answerTo(h.call("submit", OWN, receive, extra)))?.json).toMatch(/an action of another service is not signed for a page of bridge unasked/);
+        expect((await h.answerTo(h.call("submit", OWN, receive, { confirm: true })))?.json).toMatch(/this needs your confirmation/);
+        expect((await h.answerTo(h.call("submit", OWN, receive, { joined, confirm: true })))?.json).toMatch(/one of them/);
+        const stray = { actions: [...receive.actions, { service: "symbol", method: "buy", data: "03" }] };
+        expect((await h.answerTo(h.call("submit", OWN, stray, { joined })))?.json).toMatch(/neither bridge nor one whose plugin said the user allowed it/);
+        expect((await h.answerTo(h.call("submit", OWN, receive, { joined: [{ service: "tokens", how: "by-rule" }] })))?.json).toMatch(/not a way this host knows/);
+        expect((await h.answerTo(h.call("submit", OWN, receive, { joined: [{ service: "tokens", how: "standing" }] })))?.json).toMatch(/holds no standing permission the host saw alice give bridge/);
+        expect(h.submitted).toEqual([]);
+    });
+});

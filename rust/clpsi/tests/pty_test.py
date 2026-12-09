@@ -514,11 +514,11 @@ def tour(terminal, what):
     # (A screen is whole when its last row is the one that goes with it:
     # rows are written from the top.)
     def in_wallet(s):
-        return 'KEPT BY' in s.text() and 'Your apps' not in s.text() and s.row(0).startswith(' clpsi  tokens │ %s' % name) \
+        return 'Held for you' in s.text() and 'Your apps' not in s.text() and s.row(0).startswith(' clpsi  tokens │ %s' % name) \
             and 'Esc back  F1 or ^G home  Ctrl-C leaves' in s.row(s.rows - 1)
 
     def at_home(s):
-        return 'Your apps' in s.text() and '▸ 1  Wallet' in s.text() and 'KEPT BY' not in s.text() and s.row(0).startswith(' clpsi  www │ %s' % name) \
+        return 'Your apps' in s.text() and '▸ 1  Wallet' in s.text() and 'Held for you' not in s.text() and s.row(0).startswith(' clpsi  www │ %s' % name) \
             and 'F1 back to tokens  Ctrl-C leaves' in s.row(s.rows - 1)
 
     terminal.send(b'\r')
@@ -658,7 +658,7 @@ def p3_nobodys_terminal(bob, broker, transcripts):
     b.send(b'\x1b[A')
     b.until(lambda s: '▸ 1  Wallet' in s.text(), 'and again')
     b.send(b'\r')
-    b.until(lambda s: 'KEPT BY' in s.text() and re.search(r' PSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet opens in the other terminal after the hang-up')
+    b.until(lambda s: 'Held for you' in s.text() and re.search(r'\bPSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet opens in the other terminal after the hang-up')
     check(alive(pid) and broker.pid() == pid and 'broker process of this session ended' not in b.screen.text(),
           'the other terminal keeps working (keys, the wallet opens) with the same broker process (pid %d): the hang-up was not its to hear' % pid)
     leaves(b, 'the other terminal')
@@ -693,7 +693,7 @@ def p4_an_app_that_does_not_open(bob, broker, transcripts):
     check(private[0] == 1 and private[1] == said, 'a private clpsi says the same words: %s' % (private[1] and private[1][-1][:140]))
     # The next terminal attaches to the process that stayed, and works.
     terminal = Terminal(bob, 'tokens')
-    terminal.until(lambda s: 'KEPT BY' in s.text() and re.search(r' PSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet, opened by name, after the failure')
+    terminal.until(lambda s: 'Held for you' in s.text() and re.search(r'\bPSI +[0-9]', s.text()) and 'Ctrl-C leaves' in s.row(s.rows - 1), 'the wallet, opened by name, after the failure')
     check(broker.pid() == pid and broker.started() == started, 'the next terminal attaches to the same process (pid %d) and its app opens' % pid)
     leaves(terminal, 'that terminal')
     transcripts.append(terminal.screen.transcript)
@@ -926,11 +926,7 @@ def p9_another_app_asks_for_a_payment(bob, broker, transcripts):
         check('You have not approved anything for @nft on this device before.' in asked and not re.search(r'[0-9a-f]{32}', asked),
               'it says this is the first approval for @nft here, and shows no id')
         terminal.send(b'a')
-        # (TODAY the host still asks about a transaction two apps added to.)
-        terminal.until(lambda s: 'Sign this transaction?' in s.text() and 'nft.mint' in s.text() and s.row(0).startswith(' clpsi  nft │ bob'),
-                       'one key approved: the asker is in front again, and clpsi asks its own question for a transaction that crosses apps')
-        check(True, 'one key (a) approved; the asker\'s view is back by itself; clpsi\'s own question follows (today\'s signing rule)')
-        terminal.send(b'\r')
+        # (gofractally/psibase#2463: the wallet's plugin said the user allowed its transfer, so clpsi asks nothing more.)
         terminal.until(lambda s: re.search(r'BOUGHT: paid [0-9a-f]{64}', s.text()) and 'The shop' in s.text() and s.row(0).startswith(' clpsi  nft │ bob') and last(s),
                        'the asker\'s screen, with its transaction')
         check('tokens.transfer + nft.mint' in w.log_of(bob), 'the asker\'s screen is back with ONE transaction of both actions: tokens.transfer + nft.mint')
