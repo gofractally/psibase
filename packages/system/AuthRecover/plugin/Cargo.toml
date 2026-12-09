@@ -30,5 +30,4 @@ world = "impl"
 [package.metadata.component.target.dependencies]
 "host:types" = { path = "../../../user/Host/plugin/types/wit/world.wit" }
 "host:crypto" = { path = "../../../user/Host/plugin/crypto/wit/world.wit" }
-"host:login" = { path = "../../../user/Host/plugin/login/wit/world.wit" }
 "transact:plugin" = { path = "../../../system/Transact/plugin/transact/wit/world.wit" }

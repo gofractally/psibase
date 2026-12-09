@@ -11,7 +11,6 @@ use trust::*;
 // Other plugins
 use bindings::host::client::api as Client;
 use bindings::host::crypto::keyvault as HostCrypto;
-use bindings::host::login::auth_svc as HostLogin;
 use bindings::host::types::types as HostTypes;
 use bindings::host::types::types::{Keypair, Pem};
 use bindings::transact::plugin::api as Transact;
@@ -86,26 +85,26 @@ impl HookUserAuth for AuthSig {
 }
 
 impl Session for AuthSig {
-    fn add_account(account_name: String, private_key: Pem) -> Result<(), HostTypes::Error> {
+    fn import_credential(account_name: String, private_key: Pem) -> Result<(), HostTypes::Error> {
         if Client::get_sender() != "host" {
-            return Err(Unauthorized("session::add_account".to_string()).into());
+            return Err(Unauthorized("session::import_credential".to_string()).into());
         }
 
         if !Self::can_authorize(private_key.clone(), account_name.clone()) {
             return Err(AuthorizationFailed(account_name).into());
         }
         HostCrypto::import_key(&private_key)?;
-        HostLogin::add_account(&account_name)
+        Ok(())
     }
 
-    fn login(account_name: String) -> Result<(), HostTypes::Error> {
+    fn login_claim(account_name: String) -> Result<Option<Claim>, HostTypes::Error> {
         if Client::get_sender() != "host" {
-            return Err(Unauthorized("session::login".to_string()).into());
+            return Err(Unauthorized("session::login_claim".to_string()).into());
         }
 
         // Only for minting the query token; transactions still take the user
         // claim from hook-user-auth.
-        HostLogin::login(&account_name, Some(&pubkey_claim(&account_name)?))
+        Ok(Some(pubkey_claim(&account_name)?))
     }
 }
 

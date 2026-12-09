@@ -11,7 +11,6 @@ use helpers::*;
 
 use bindings::exports::host::login::admin::Guest as Admin;
 use bindings::exports::host::login::api::Guest as Api;
-use bindings::exports::host::login::auth_svc::Guest as AuthSvc;
 use bindings::host::accounts::admin as HostAccounts;
 use bindings::host::client::api as Client;
 use bindings::host::prompt::api as Prompt;
@@ -54,20 +53,12 @@ impl Api for HostLogin {
     }
 }
 
-impl AuthSvc for HostLogin {
-    fn add_account(account: String) -> Result<(), Error> {
-        check_auth_service(&account, "add-account@host:login/auth-svc")?;
-        HostAccounts::connect(&account, HOST_APP);
-        Ok(())
-    }
-
-    fn login(account: String, claim: Option<Claim>) -> Result<(), Error> {
-        check_auth_service(&account, "login@host:login/auth-svc")?;
-        session::login(&account, &Client::get_active_app(), claim.as_ref())
-    }
-}
-
 impl Admin for HostLogin {
+    fn login_to_app(user: String, app: String, claim: Option<Claim>) -> Result<(), Error> {
+        check_caller(&[HOST_APP], "login-to-app@host:login/admin");
+        session::login(&user, &app, claim.as_ref())
+    }
+
     fn logout(app: String) {
         check_caller(&[HOST_APP], "logout@host:login/admin");
         session::logout(&app);

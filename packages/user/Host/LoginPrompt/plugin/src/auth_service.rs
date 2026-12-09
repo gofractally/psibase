@@ -4,8 +4,10 @@ use crate::bindings::auth_none::plugin::session as AuthNone;
 use crate::bindings::auth_recover::plugin::session as AuthRecover;
 use crate::bindings::auth_sig::plugin::session as AuthSig;
 use crate::bindings::exports::host::login_prompt::api::Credential;
-use crate::bindings::host::types::types::{Error, Pem};
+use crate::bindings::host::login::admin as HostLoginAdmin;
+use crate::bindings::host::types::types::{Claim, Error, Pem};
 use crate::errors::ErrorType::{AccountNotFound, UnsupportedAuthService};
+use crate::HOST_APP;
 use psibase::services::{auth_any, auth_none, auth_recover, auth_sig};
 use psibase::AccountNumber;
 
@@ -32,27 +34,30 @@ impl AuthService {
         }
     }
 
-    fn add_account(&self, account: &str, key: &Pem) -> Result<(), Error> {
+    fn import_credential(&self, account: &str, key: &Pem) -> Result<(), Error> {
         match self {
-            Self::AuthSig => AuthSig::add_account(account, key),
-            Self::AuthAny => AuthAny::add_account(account, key),
-            Self::AuthNone => AuthNone::add_account(account, key),
-            Self::AuthRecover => AuthRecover::add_account(account, key),
+            Self::AuthSig => AuthSig::import_credential(account, key),
+            Self::AuthAny => AuthAny::import_credential(account, key),
+            Self::AuthNone => AuthNone::import_credential(account, key),
+            Self::AuthRecover => AuthRecover::import_credential(account, key),
         }
     }
 
-    fn login(&self, account: &str) -> Result<(), Error> {
+    fn login_claim(&self, account: &str) -> Result<Option<Claim>, Error> {
         match self {
-            Self::AuthSig => AuthSig::login(account),
-            Self::AuthAny => AuthAny::login(account),
-            Self::AuthNone => AuthNone::login(account),
-            Self::AuthRecover => AuthRecover::login(account),
+            Self::AuthSig => AuthSig::login_claim(account),
+            Self::AuthAny => AuthAny::login_claim(account),
+            Self::AuthNone => AuthNone::login_claim(account),
+            Self::AuthRecover => AuthRecover::login_claim(account),
         }
     }
 }
 
 fn import_credential(credential: &Credential) -> Result<(), Error> {
-    AuthService::of(&credential.account)?.add_account(&credential.account, &credential.key)
+    let account = &credential.account;
+    AuthService::of(account)?.import_credential(account, &credential.key)?;
+    HostLoginAdmin::connect(account, HOST_APP);
+    Ok(())
 }
 
 /// Adds each credential's account to this device through the account's auth service.
@@ -74,7 +79,8 @@ pub fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, 
     }
 }
 
-/// Logs `account` into the active app through the account's auth service.
-pub fn login(account: &str) -> Result<(), Error> {
-    AuthService::of(account)?.login(account)
+/// Logs `account` into `app` with the login claim from the account's auth service.
+pub fn login(account: &str, app: &str) -> Result<(), Error> {
+    let claim = AuthService::of(account)?.login_claim(account)?;
+    HostLoginAdmin::login_to_app(account, app, claim.as_ref())
 }

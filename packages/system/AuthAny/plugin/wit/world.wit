@@ -1,17 +1,17 @@
 package auth-any:plugin;
 
 interface session {
-    use host:types/types.{error, pem};
+    use host:types/types.{error, pem, claim};
 
-    /// Adds `account-name` to the accounts known on this device. `private-key` is ignored.
+    /// Always succeeds: any key can authorize an `auth-any` account. `private-key` is ignored.
     ///
     /// Can only be called by `host`.
-    add-account: func(account-name: string, private-key: pem) -> result<_, error>;
+    import-credential: func(account-name: string, private-key: pem) -> result<_, error>;
 
-    /// Logs `account-name` into the active app.
+    /// Returns `none`: `auth-any` logins are not signed.
     ///
     /// Can only be called by `host`.
-    login: func(account-name: string) -> result<_, error>;
+    login-claim: func(account-name: string) -> result<option<claim>, error>;
 }
 
 world imports {

@@ -86,12 +86,7 @@ impl Api for LoginPrompt {
         // The account must already have been imported
         assert!(HostLoginAdmin::get_connected_accounts(HOST_APP).contains(&account));
 
-        let app = Client::get_active_app();
-        HostLoginAdmin::connect(&account, &app);
-        if let Err(e) = auth_service::login(&account) {
-            HostLoginAdmin::disconnect(&account, &app);
-            return Err(e);
-        }
+        auth_service::login(&account, &Client::get_active_app())?;
 
         if Invites::get_active_invite().is_some() {
             Invites::accept();

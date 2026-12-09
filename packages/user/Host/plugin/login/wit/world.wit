@@ -33,23 +33,18 @@ interface api {
     connect-account: func() -> result<_, error>;
 }
 
-/// Only callable by the account's auth service plugin.
-interface auth-svc {
-    use host:types/types.{error, claim};
-
-    /// Adds `account` to the accounts known on this device.
-    add-account: func(account: string) -> result<_, error>;
-
-    /// Connects `account` to the active app and logs it in.
-    ///
-    /// Reuses a cached query token issued less than 24 hours ago; otherwise
-    /// mints one with `claim`. `none` is for auth services that do not sign
-    /// logins.
-    login: func(account: string, claim: option<claim>) -> result<_, error>;
-}
-
 /// Callable by host (and accounts for selected inventory cleanup).
 interface admin {
+    use host:types/types.{error, claim};
+
+    /// Logs the user into the specified app and connects them to it.
+    /// Host-only; the caller is responsible for any connection policy.
+    ///
+    /// Reuses a cached query token issued less than 24 hours ago; otherwise
+    /// mints one with `claim`, which comes from the user's auth service.
+    /// `none` is for auth services that do not sign logins.
+    login-to-app: func(user: string, app: string, claim: option<claim>) -> result<_, error>;
+
     /// Logs out the current user of the specified app.
     ///
     /// Until the user's query token expires, the app can still use `login` to

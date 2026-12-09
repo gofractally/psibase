@@ -6,7 +6,6 @@ use errors::ErrorType::Unauthorized;
 use bindings::exports::auth_any::plugin::session::Guest as Session;
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 use bindings::host::client::api as Client;
-use bindings::host::login::auth_svc as HostLogin;
 use bindings::host::types::types::{self as CommonTypes, Pem};
 
 struct AuthAny;
@@ -22,18 +21,21 @@ impl HookUserAuth for AuthAny {
 }
 
 impl Session for AuthAny {
-    fn add_account(account_name: String, _private_key: Pem) -> Result<(), CommonTypes::Error> {
+    fn import_credential(
+        _account_name: String,
+        _private_key: Pem,
+    ) -> Result<(), CommonTypes::Error> {
         if Client::get_sender() != "host" {
-            return Err(Unauthorized("session::add_account").into());
+            return Err(Unauthorized("session::import_credential").into());
         }
-        HostLogin::add_account(&account_name)
+        Ok(())
     }
 
-    fn login(account_name: String) -> Result<(), CommonTypes::Error> {
+    fn login_claim(_account_name: String) -> Result<Option<Claim>, CommonTypes::Error> {
         if Client::get_sender() != "host" {
-            return Err(Unauthorized("session::login").into());
+            return Err(Unauthorized("session::login_claim").into());
         }
-        HostLogin::login(&account_name, None)
+        Ok(None)
     }
 }
 

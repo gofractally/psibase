@@ -28,5 +28,4 @@ world = "impl"
 "host:prompt" = { path = "../prompt/wit/world.wit" }
 "host:accounts" = { path = "../accounts/wit/world.wit" }
 "host:types" = { path = "../types/wit/world.wit" }
-"accounts:query" = { path = "../../../../system/Accounts/plugin/query/wit/world.wit" }
 "supervisor:bridge" = { path = "../http/wit/deps/supervisor.wit" }
