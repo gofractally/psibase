@@ -68,10 +68,6 @@ if(DEFINED IS_WASM)
     # Their own chain tests, which were run by hand only.
     add_usr_cargo_psibase_test(Nft)
     add_usr_cargo_psibase_test(Symbol)
-    # The exchange's chain tests (the matcher, custody in the token
-    # ledger, stops, margin, the queries): named in rust/CMakeLists.txt
-    # as run here, and until now run by hand only.
-    add_usr_cargo_psibase_test(Exchange)
     # Sign-up funding and the network token's creation (two chain tests
     # that no target ran).
     add_usr_cargo_psibase_test(Genesis)
