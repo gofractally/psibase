@@ -201,7 +201,7 @@ const step = async (id, label, p, fn) => {
             await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
             console.log(`     at ${p.page.url()}  (${file})`);
             const text = await p.page.locator("body").innerText().catch(() => "");
-            console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 600));
+            console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 2400));
             for (const l of [...new Set(p.log)].slice(-Number(process.env.LOG_LINES ?? 8))) console.log("     " + l);
         }
         return false;
@@ -329,6 +329,30 @@ const measureLoad = async (p) => {
     await page.locator('main[data-testid="bridge"][data-loaded="true"] [data-testid="received"]').waitFor({ timeout: 60000 });
     return page.evaluate(() => Math.round(performance.now()));
 };
+
+/**
+ * What the bridge's plugin itself answers a call, asked from the page (a
+ * second client of the same plugin): for a step that failed, to say why.
+ */
+const askPlugin = (p, method, args = {}) =>
+    p.page
+        .evaluate(
+            async ([m, a]) => {
+                const lib = await import("/common/common-lib.js");
+                const plugin = lib.clientPlugin();
+                await new Promise((done) => {
+                    const stop = plugin.onState((state) => state.status !== "starting" && (stop?.(), done()));
+                    setTimeout(done, 15000);
+                });
+                try {
+                    return `answered ${JSON.stringify(await plugin.call(m, a)).slice(0, 600)}`;
+                } catch (e) {
+                    return `failed: ${e?.message ?? e} (source ${e?.source ?? "?"}, code ${e?.code ?? "-"})`;
+                }
+            },
+            [method, args],
+        )
+        .catch((e) => `could not be asked: ${e.message.split("\n")[0]}`);
 
 /** The sentence said after a press, under `within`: its words, and whether it is a refusal. */
 const said = async (within, timeout = 120000) => {
@@ -466,6 +490,21 @@ await step("1c", "the page loads (navigation start to the sections drawn) within
 
 if (process.env.CLAIM !== "0") {
     await step("1d", "A accepts the network's token and claims the welcome payment in the wallet: something to send", a, async (page) => {
+        // A signed up on the BRIDGE's page: the wallet's host has not seen
+        // them. Its first page says "Log in to continue": pressed, and the
+        // sign-in framework's "Continue as …" answered, until the wallet
+        // shows the token's screen. (welcome.mjs answers only the second.)
+        await page.goto(`https://tokens.${rootA}/token/${PSI_A}`);
+        const balance = page.locator('main [data-testid="token-balance"]');
+        const end = Date.now() + 120000;
+        while (!(await balance.isVisible().catch(() => false))) {
+            if (Date.now() > end) throw new Error(`the wallet did not show ${NAME.A}'s token ${PSI_A}; at ${page.url()}`);
+            const onWallet = new URL(page.url()).host === `tokens.${rootA}`;
+            const logIn = page.getByRole("button", { name: "Log in", exact: true }).first();
+            if (onWallet && (await logIn.isVisible().catch(() => false))) await logIn.click().catch(() => {});
+            else if (!(await answerPrompts(a)) && onWallet && new URL(page.url()).pathname !== `/token/${PSI_A}` && (await page.locator('[data-testid="tabbar"]').isVisible().catch(() => false))) await page.goto(`https://tokens.${rootA}/token/${PSI_A}`);
+            await page.waitForTimeout(400);
+        }
         const out = await claimWelcome(page, { root: rootA, psi: PSI_A });
         await page.goto(`${a.app}/`);
         await drawnFor(a);
@@ -495,7 +534,9 @@ await step("1e", "A lets the bridge see their balances, in the wallet's own page
     await drawnFor(a);
     const send = part(page, "send");
     const line = send.locator('[data-testid="balances-not-seen"]');
-    await line.waitFor({ timeout: T });
+    await line.waitFor({ timeout: T }).catch(async () => {
+        throw new Error(`the form does not say that the bridge cannot see the balances; the plugin's sendable ${await askPlugin(a, "sendable")}`);
+    });
     if (!(await flat(line)).startsWith("The bridge cannot see your balances yet.")) throw new Error(`the form says: ${await flat(line)}`);
     if (!(await send.locator('[data-testid="send-token"]').count())) throw new Error("until the balances are seen there is no field to name the token in");
     const [tab] = await Promise.all([a.context.waitForEvent("page", { timeout: T }), send.locator('[data-testid="ask-balances"]').click()]);
@@ -554,9 +595,11 @@ await step("2", `A sends ${AMOUNT} of token ${TOKEN} to ${NAME.B} on chain B fro
     const promise = await flat(send.locator('[data-testid="take-back-after"]'));
     if (promise !== "If it is not received in 7 days you can take it back.") throw new Error(`the form says: ${promise}`);
     await send.locator('[data-testid="send-button"]').click();
-    linkAB = await linkAfterSend(a);
-    const note = await said(send);
+    // What the press is answered with: the plugin's words, green; or a refusal, which ends the step with its words.
+    let note;
+    await until(a, "the send was not answered", async () => ((note = await said(send, 2000).catch(() => null)), !!note), 240000);
     if (note.bad) throw new Error(`the send was refused: ${note.text}`);
+    linkAB = await linkAfterSend(a);
     if (!/is locked here\./.test(note.text) || !/It is on its way, as number \d+/.test(note.text)) throw new Error(`after the send the page says: ${note.text}`);
     // It is listed under "On its way", sent, with the same link.
     const row = part(page, "sent-row").first();
@@ -631,9 +674,10 @@ await step("5", `B sends ${BACK} of it back from the page (“Send back” fills
     await send.locator('[data-testid="send-amount"]').fill(BACK);
     await send.locator('[data-testid="send-receiver"]').fill(NAME.A);
     await send.locator('[data-testid="send-button"]').click();
-    const link = await linkAfterSend(b);
-    const note = await said(send);
+    let note;
+    await until(b, "the send was not answered", async () => ((note = await said(send, 2000).catch(() => null)), !!note), 240000);
     if (note.bad) throw new Error(`the send was refused: ${note.text}`);
+    const link = await linkAfterSend(b);
     if (!/is on its way home\./.test(note.text)) throw new Error(`after the send the page says: ${note.text}`);
     if (!link.includes(`from=${idB}`)) throw new Error("the link does not name chain B as where it is from");
     return `${note.text.slice(0, 90)}… ; ${await snap(b, "sent-back")}`;
