@@ -108,14 +108,13 @@ the wallet's own page up on top, as the bridge does.
   symbols**, with **Put on a token**.
 - **A token to put it on.** In the **Wallet**, **Create a token**. Until
   it has a symbol it is shown by your name for it or by its number.
-- **Exchange.** A new network has no market yet ("No market yet"). Press
-  **Let the exchange read your balances to show your markets** first
-  (the wallet's page comes up on top). On the right the ticket has four
-  tabs: **Spot**, **Margin**, **Deposit**, **Withdraw**. **Deposit**:
-  choose the token, type an amount, press **Deposit**; it moves tokens
-  from your wallet to your trading balance at the exchange (approved on
-  the wallet's page). A trade needs a market: **+ Create market**, with
-  two tokens. **Your account** at the top lists your trading balances.
+- **Exchange.** A new network has no market yet ("No market yet"), and
+  until there is one the **Deposit** tab lists no token to deposit. Start
+  with **+ Create market** (two tokens and some of each). On the right
+  the ticket has four tabs: **Spot**, **Margin**, **Deposit**,
+  **Withdraw**; what moves your tokens is approved on the wallet's page,
+  which comes up on top. **Your account** at the top lists your trading
+  balances.
 
 ### What to know
 
@@ -139,7 +138,10 @@ the wallet's own page up on top, as the bridge does.
 ## 2. The terminal views, in the browser's Terminal app
 
 Every app has a text screen (keyboard only). In the browser they run in
-the **Terminal** app, in the home page's list. Open it, then `bridge`.
+the **Terminal** app, in the home page's list. It opens on a list of
+your apps, each with a line of what you have there (the Wallet's line is
+your PSI balance); the arrow keys and Enter, or an app's number, open
+its screen.
 
 What the bridge's screen does there today:
 
