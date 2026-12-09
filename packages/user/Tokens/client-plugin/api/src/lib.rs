@@ -2020,6 +2020,13 @@ interface! {
         /// number; what others hold for the user is not in them (each
         /// trustee knows its own). Under the read grant.
         fn balances_of_user(page: Page) -> Connection<UserBalance>;
+        /// The tokens the user CREATED (its issuer is the user, for
+        /// good), with what each is called: for a page that offers a
+        /// choice among them instead of a number to type. Under the read
+        /// grant. (That an account created a token is public on the
+        /// chain; which account a page is looking at is what the grant
+        /// is for.)
+        fn issued_by_user(page: Page) -> Connection<TokenInfo>;
         /// One of the user's balances, by its token, under the read
         /// grant. `units` is the amount in the smallest unit,
         /// `text` the same with the token's precision.

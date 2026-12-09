@@ -1021,7 +1021,7 @@ def c4_permissions(alice):
     # the request is on the wallet's record (a persistent table).
     asked = {'token': 1, 'each': '2', 'total': '5', 'days': 30}
     error = shop.fails('shop_ask', asked)
-    check(error and re.match(r'needs-user: tokens [0-9a-f]{32}: ', error) and 'shop-' not in error and 'yours to decide, in tokens' in error,
+    check(error and re.match(r'needs-user: tokens [0-9a-f]{32}: ', error) and 'shop-' not in error and 'Wallet needs your OK: @shop wants ' in error,
           'request_permission with no view to present: needs-user, the app and the request: ' + error[:60])
     error = shop.fails('shop_balances')
     check(error and re.match(r'needs-user: tokens [0-9a-f]{32}: ', error), 'balances_of_user the same: nothing is read before the user decided')
@@ -1840,7 +1840,7 @@ def payment_requests(alice, bob):
     # With no view to present the asker is told needs-user and the id, at
     # once; nothing is added to its transaction and nothing is sent.
     error = shopper.fails('shop_buy', buy)
-    found = re.match(r'needs-user: tokens ([0-9a-f]{32}): nft asks to move 1\.5000 PSI: that is yours to decide, in tokens$', error or '')
+    found = re.match(r'needs-user: tokens ([0-9a-f]{32}): Wallet needs your OK: @nft wants to move 1\.5000 PSI\.$', error or '')
     check(found, 'request_payment with no permission: needs-user and an id of 128 random bits: ' + (error or '')[:50])
     rid = found.group(1)
     check('nft' not in rid and sent() == sent_before, 'the id says nothing of who asked, and no transaction was made')

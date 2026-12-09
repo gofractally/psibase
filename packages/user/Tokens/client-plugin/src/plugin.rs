@@ -542,7 +542,9 @@ async fn to_the_user(mut request: Asked, about: &str) -> Error {
 async fn shown_to_the_user(id: &str, app: &str, about: &str) -> Error {
     let _ = host::present("request", id.to_string()).await;
     let service = host::service();
-    Error::needs_user(&service, id, format!("{app} asks {about}: that is yours to decide, in {service}"))
+    // (Read by a person ON THE ASKING APP'S PAGE, above one button that
+    // takes them to the wallet: who needs their word, who wants what.)
+    Error::needs_user(&service, id, format!("Wallet needs your OK: @{app} wants {about}."))
 }
 
 fn asking(row: Asked, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Asking {
@@ -1414,6 +1416,30 @@ impl Tokens {
     }
 }
 
+/// A page of the tokens the user issues (those it created), as the
+/// wallet's tables and then the node have them.
+async fn issued_list(page: Page) -> Result<Connection<api::TokenInfo>> {
+    {
+        state::ready().await?;
+        state::issued_ready().await?;
+        let token = |issued: Issued| issued.info;
+        // Past the table (the first page): from the node, after a token's
+        // number, which is this connection's cursor.
+        if let Some((at, size)) = at_node(&page)? {
+            let (rows, more) = state::issued_page(size, &at.cursor).await?;
+            let end = At { list: 0, cursor: rows.last().map(|o| o.token_id.to_string()).unwrap_or(at.cursor) }.text();
+            return Ok(node_page(rows.into_iter().map(token), more, end, state::block()));
+        }
+        let rows = Table::<Issued>::new().range(page.clone()).await?;
+        let last = rows.nodes().last().map(|o| o.token_id.to_string());
+        let rows = rows.map(token).at_block(state::block());
+        Ok(match last {
+            Some(last) => goes_on(rows, &page, state::issued_more(), At { list: 0, cursor: last }.text()),
+            None => rows,
+        })
+    }
+}
+
 impl ApiHandler for Tokens {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         // Who, as what and where are the runtime's to remember
@@ -1553,27 +1579,17 @@ impl ApiHandler for Tokens {
 
     async fn issued_tokens(&self, page: Page) -> Result<Connection<api::TokenInfo>> {
         // What an account issues is that account's to list: for the
-        // wallet's own views, never for another app's plugin.
+        // wallet's own views; another app's plugin asks under the read
+        // grant (`issued_by_user`).
         own_view_only()?;
-        state::ready().await?;
-        state::issued_ready().await?;
-        let token = |issued: Issued| issued.info;
-        // Past the table (the first page): from the node, after a token's
-        // number, which is this connection's cursor.
-        if let Some((at, size)) = at_node(&page)? {
-            let (rows, more) = state::issued_page(size, &at.cursor).await?;
-            let end = At { list: 0, cursor: rows.last().map(|o| o.token_id.to_string()).unwrap_or(at.cursor) }.text();
-            return Ok(node_page(rows.into_iter().map(token), more, end, state::block()));
-        }
-        let rows = Table::<Issued>::new().range(page.clone()).await?;
-        let last = rows.nodes().last().map(|o| o.token_id.to_string());
-        let rows = rows.map(token).at_block(state::block());
-        Ok(match last {
-            Some(last) => goes_on(rows, &page, state::issued_more(), At { list: 0, cursor: last }.text()),
-            None => rows,
-        })
+        issued_list(page).await
     }
 
+    async fn issued_by_user(&self, page: Page) -> Result<Connection<api::TokenInfo>> {
+        page.size()?;
+        readers_app().await?;
+        issued_list(page).await
+    }
     async fn acceptance_state(&self, token: u32) -> Result<api::Acceptance> {
         own_view_only()?;
         signed_in()?;

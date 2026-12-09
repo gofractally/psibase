@@ -911,7 +911,7 @@ fn asks_to_read(store: &mut Store, app: &str) -> Result<String, String> {
         Err(said) => {
             assert!(said.starts_with("needs-user: tokens "), "{said}");
             // The question names the app and what would be shared, in words.
-            assert!(said.contains(&format!("{app} asks to read, on this device: your balances; which tokens you have accepted or rejected")), "{said}");
+            assert!(said.contains(&format!("Wallet needs your OK: @{app} wants to read, on this device: your balances; which tokens you have accepted or rejected.")), "{said}");
             assert!(out.iter().any(|e| e.method == "present"), "the wallet's own view is brought forward");
             Err(said.split(':').nth(1).unwrap().trim().strip_prefix("tokens ").unwrap().to_string())
         }
@@ -979,7 +979,7 @@ fn an_app_asks_for_the_users_acceptance_of_a_token_and_the_user_decides_once() {
     // NOT HELD: recorded, the wallet's own view is asked for, nothing is added.
     let (reply, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
     let said = reply.unwrap_err();
-    assert!(said.starts_with("needs-user: tokens ") && said.contains("shop asks to have you hold"), "{said}");
+    assert!(said.starts_with("needs-user: tokens ") && said.contains("Wallet needs your OK: @shop wants to have you hold"), "{said}");
     let id = said.split(':').nth(1).unwrap().trim().strip_prefix("tokens ").unwrap().to_string();
     assert!(out.iter().any(|e| e.method == "present"));
     nothing_added(&out);
