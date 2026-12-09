@@ -34,10 +34,9 @@ pub const PAGE: u32 = 20;
 /// The fields of the send form, in order.
 const TOKEN: usize = 0;
 const AMOUNT: usize = 1;
-const CHAIN: usize = 2;
-const ACCOUNT: usize = 3;
-const DAYS: usize = 4;
-const LABELS: [&str; 5] = ["Token", "Amount", "To chain", "To account", "Can be received for (days)"];
+const TO: usize = 2;
+const DAYS: usize = 3;
+const LABELS: [&str; 4] = ["Token", "Amount", "To", "Valid for (days)"];
 
 #[derive(Clone, Default, PartialEq)]
 enum Mode {
@@ -45,7 +44,10 @@ enum Mode {
     #[default]
     Menu,
     /// Screen 1: the form, and which field is typed into.
-    Send { fields: [String; 5], focus: usize },
+    /// `seen`: a network not sent to before, as it was just shown to the
+    /// person (its address and what this network has of it): Enter again
+    /// sends to it.
+    Send { fields: [String; 4], focus: usize, seen: Option<api::ChainSeen> },
     /// Screen 2: which transfer is selected.
     Sent(usize),
     /// The first screen: which row is selected, of what was received and
@@ -118,9 +120,9 @@ fn enter(mode: Mode) {
 }
 
 fn new_form() -> Mode {
-    let mut fields: [String; 5] = Default::default();
+    let mut fields: [String; 4] = Default::default();
     fields[DAYS] = api::DEFAULT_DAYS.to_string();
-    Mode::Send { fields, focus: TOKEN }
+    Mode::Send { fields, focus: TOKEN, seen: None }
 }
 
 /// A chain's id, short enough for a row.
@@ -153,13 +155,13 @@ pub fn day_of(seconds: i64) -> String {
 pub fn chain_words(seen: Option<&api::ChainSeen>, id: &str) -> String {
     let none = api::ChainSeen::default();
     let seen = seen.unwrap_or(&none);
-    let provider = if seen.provider.is_empty() { "no provider entered".to_string() } else { seen.provider.clone() };
+    let provider = if seen.provider.is_empty() { "address not known".to_string() } else { seen.provider.clone() };
     if seen.name.is_empty() {
-        return format!("name not proven yet · {provider}");
+        return format!("name not confirmed yet · {provider}");
     }
     let name = format!("calls itself {}, as of {}", seen.name, day_of(seen.name_time));
     match seen.same_name {
-        true => format!("{provider} · id {} · {name} (another chain here uses the same name)", short(id)),
+        true => format!("{provider} · id {} · {name} (another network here uses the same name)", short(id)),
         false => format!("{name} · {provider}"),
     }
 }
@@ -284,8 +286,8 @@ fn redraw() {
                         lines.push(Line::styled("  Sign in to send, and to receive what waits for you.", dim));
                     }
                 }
-                Mode::Send { fields, focus } => {
-                    lines.push(Line::styled("Send to another chain", head));
+                Mode::Send { fields, focus, .. } => {
+                    lines.push(Line::styled("Send to another network", head));
                     lines.push(Line::from(""));
                     let first = lines.len();
                     for (i, label) in LABELS.iter().enumerate() {
@@ -294,11 +296,10 @@ fn redraw() {
                     cursor = Some((30 + fields[*focus].chars().count() as u16, (first + *focus) as u16));
                     lines.push(Line::from(""));
                     for text in [
-                        "Token: its number or its symbol. To chain: that chain's id (64 hex digits).",
-                        "The amount is locked here. The receiver gets the same amount wrapped on the other chain, which can be sent back at any time. A wrapped token is sent only to its home chain.",
-                        "Check the account on the other chain: this chain cannot see whether it exists there.",
-                        "It can be received there for the days you give it (1 to 22). Not received in that time, it can be voided there, and you take it back here.",
-                        "Enter sends: one transaction. You get a link: the transfer is received with it. Keep it.",
+                        "Token: its symbol or its number. To: name@network, as in bob@closed.localhost.",
+                        "Your tokens are held here, and the receiver gets the same amount on the other network. It can be sent back at any time.",
+                        "If it does not arrive in the days you give it (1 to 22) you can take it back.",
+                        "Enter sends. The first time you send to a network it is shown to you first; Enter again sends to it.",
                     ] {
                         note(&mut lines, text, dim);
                     }
@@ -599,39 +600,56 @@ impl ViewHandler for View {
                     }
                 }
             },
-            Mode::Send { mut fields, mut focus } => match code {
+            Mode::Send { mut fields, mut focus, seen } => match code {
                 "Esc" => enter(Mode::Menu),
                 "Tab" | "Down" => {
                     focus = (focus + 1) % fields.len();
-                    with(|ui| ui.mode = Mode::Send { fields, focus });
+                    with(|ui| ui.mode = Mode::Send { fields, focus, seen });
                 }
                 "BackTab" | "Up" => {
                     focus = (focus + fields.len() - 1) % fields.len();
-                    with(|ui| ui.mode = Mode::Send { fields, focus });
+                    with(|ui| ui.mode = Mode::Send { fields, focus, seen });
                 }
                 "Enter" => {
                     let days = fields[DAYS].trim();
                     let Ok(days) = (if days.is_empty() { Ok(api::DEFAULT_DAYS) } else { days.parse::<u16>() }) else {
-                        say(Err(pcp::Error::new("a transfer is given 1 to 22 days to be received")));
+                        say(Err(pcp::Error::new("a transfer is given 1 to 22 days to arrive")));
                         return Ok(());
                     };
-                    say(Ok("Sending: one transaction…".to_string()));
-                    let sent = plugin().send(fields[TOKEN].clone(), fields[AMOUNT].clone(), fields[CHAIN].clone(), fields[ACCOUNT].clone(), days, Default::default()).await;
+                    let network = fields[TO].split_once('@').map(|(_, network)| network.trim().to_lowercase()).unwrap_or_default();
+                    // A NETWORK JUST SHOWN to the person, and Enter again: it is kept, and sent to.
+                    if let Some(seen) = seen.as_ref().filter(|seen| seen.provider == network) {
+                        if let Err(error) = plugin().use_provider(seen.provider.clone(), seen.chain.clone()).await {
+                            say(Err(error));
+                            return Ok(());
+                        }
+                    }
+                    say(Ok("Sending…".to_string()));
+                    let sent = plugin().send_to(fields[TOKEN].clone(), fields[AMOUNT].clone(), fields[TO].clone(), days, Default::default()).await;
                     match sent {
                         Ok(receipt) => {
                             // It is on its way: shown there, selected.
                             reload().await;
-                            let chain = fields[CHAIN].trim().to_lowercase();
-                            let at = with(|ui| ui.sent.iter().position(|row| Some(row.seq) == receipt.seq && row.to_chain == chain).unwrap_or(0));
+                            let at = with(|ui| ui.sent.iter().rposition(|row| Some(row.seq) == receipt.seq).unwrap_or(0));
                             enter(Mode::Sent(at));
-                            say(Ok(receipt.text));
+                            say(Ok(format!("Sent {} {} to {}. It arrives in a few seconds.", fields[AMOUNT].trim(), fields[TOKEN].trim().to_uppercase(), fields[TO].trim())));
                         }
+                        // NOT SENT TO BEFORE: the network is shown first (its address, and the name it has confirmed
+                        // here); nothing is sent until the person presses Enter again.
+                        Err(error) if error.text().starts_with(&format!("{}: ", api::NOT_MET)) => match plugin().meet(network.clone()).await {
+                            Ok(shown) => {
+                                say(Ok(format!("You have not sent to {network} before. {}. Check the name, then press Enter again to send.", chain_words(Some(&shown), &shown.chain))));
+                                with(|ui| ui.mode = Mode::Send { fields, focus, seen: Some(shown) });
+                            }
+                            Err(error) => say(Err(error)),
+                        },
                         Err(error) => say(Err(error)),
                     }
                 }
                 _ => {
                     if typed(&mut fields[focus], &key) {
-                        with(|ui| ui.mode = Mode::Send { fields, focus });
+                        // (Another address typed: what was shown is no longer what Enter would send to.)
+                        with(|ui| ui.mode = Mode::Send { fields, focus, seen: if focus == TO { None } else { seen } });
                     }
                 }
             },
@@ -779,9 +797,11 @@ impl ViewHandler for View {
                     if let Some(wrapped) = with(|ui| ui.holdings.wrapped.get(selected).cloned()) {
                         let Mode::Send { mut fields, .. } = new_form() else { return Ok(()) };
                         fields[TOKEN] = wrapped.token.to_string();
-                        fields[CHAIN] = wrapped.home_chain;
+                        // (Where its home network is, if this device has sent there: the receiver's name goes before the @.)
+                        let home = plugin().used_providers().await.unwrap_or_default().into_iter().find(|used| used.chain == wrapped.home_chain);
+                        fields[TO] = home.map(|used| format!("@{}", used.provider)).unwrap_or_default();
                         say(Ok(String::new()));
-                        enter(Mode::Send { fields, focus: AMOUNT });
+                        enter(Mode::Send { fields, focus: AMOUNT, seen: None });
                     }
                 }
                 _ => {

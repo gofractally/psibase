@@ -94,7 +94,7 @@ fn provider_of(text: &str) -> Result<String> {
     let fine = !host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')) && !host.starts_with('.') && !host.ends_with('.');
     match fine {
         true => Ok(host),
-        false => Err(Error::new("a provider is a host's name, as in example.org or example.org:8443")),
+        false => Err(Error::new("a network's address is a host's name, as in closed.localhost or example.org:8443")),
     }
 }
 
@@ -1084,6 +1084,49 @@ impl ApiHandler for Bridge {
         Table::<Used>::new().put(&Used { provider, chain, since: pcp::now_ms() / 1000 }).await?;
         emit().transfers_changed();
         Ok(())
+    }
+
+    async fn meet(&self, network: String) -> Result<ChainSeen> {
+        mine()?;
+        let provider = provider_of(&network)?;
+        let chain = match Table::<Used>::new().get(&provider).await? {
+            Some(kept) => kept.chain,
+            None => {
+                // The network says which chain it is. Its word is used
+                // for nothing but to find what THIS chain has of it.
+                let request = host::OutsideRequest { method: "POST".to_string(), path: "/graphql".to_string(), content_type: "application/graphql".to_string(), body: b"query { chainId }".to_vec() };
+                let at = format!("relay.{provider}");
+                let answer = host::outside(at.clone(), request).await?;
+                let said = (answer.status == 200).then(|| serde_json::from_slice::<serde_json::Value>(&answer.body).ok()).flatten();
+                let id = said.as_ref().and_then(|json| json["data"]["chainId"].as_str()).and_then(logic::chain_id);
+                let Some(id) = id else {
+                    return Err(Error::new(format!("{provider} did not say which network it is: check the address")));
+                };
+                if id == here()? {
+                    return Err(Error::new(format!("{provider} is this network: a transfer goes to another")));
+                }
+                let chain = logic::hex(&id);
+                if query::channel(&chain).await?.is_none() {
+                    return Err(Error::new(format!("This network has no connection to {provider} yet: nothing can be sent there.")));
+                }
+                chain
+            }
+        };
+        let mut seen = chain_seen(&chain).await?;
+        seen.provider = provider;
+        Ok(seen)
+    }
+
+    async fn send_to(&self, token: String, amount: String, to: String, days: u16, from: api::PaidFrom) -> Result<SendReceipt> {
+        mine()?;
+        let (receiver, network) = match to.trim().split_once('@') {
+            Some((receiver, network)) if !receiver.trim().is_empty() && !network.contains('@') => (receiver.trim().to_lowercase(), provider_of(network)?),
+            _ => return Err(Error::new("write who receives it as name@network, as in bob@closed.localhost")),
+        };
+        let Some(kept) = Table::<Used>::new().get(&network).await? else {
+            return Err(Error::of(api::NOT_MET, format!("You have not sent to {network} before. Look at it first (meet {network}), then send.")));
+        };
+        self.send(token, amount, kept.chain, receiver, days, from).await
     }
 
     async fn known_site(&self, site: String) -> Result<bool> {

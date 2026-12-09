@@ -91,7 +91,7 @@ export const askHost = (need: Need, user: string, where: Where, post: (message: 
 // ---- the draft: what the person had entered, kept across the visit ----
 
 /** What was being sent (`provider`: where its chain was checked). `again`: it was already tried by itself once after a return. */
-export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: { trustee: string; kind: number; tag: string }; again?: boolean };
+export type Draft = { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: { trustee: string; kind: number; tag: string }; /** The token as it was shown ("PSI"), for what is said after the send. */ label: string; again?: boolean };
 
 const draftKey = (user: string) => `bridge:send-draft:${user}`;
 type Kept = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -116,7 +116,7 @@ export const takeDraft = (user: string, kept: Kept = window.sessionStorage): Dra
         // (Where it is paid from: what is not such a place is the person's own balance.)
         const place = (typeof read.from === "object" && read.from !== null ? read.from : {}) as Record<string, unknown>;
         const from = { trustee: typeof place.trustee === "string" ? place.trustee : "", kind: typeof place.kind === "number" ? place.kind : 0, tag: typeof place.tag === "string" ? place.tag : "" };
-        return { token: of("token"), amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, again: read.again === true };
+        return { token: of("token"), amount: of("amount"), chain: of("chain"), provider: of("provider"), receiver: of("receiver"), days: of("days"), from, label: of("label"), again: read.again === true };
     } catch {
         return null;
     }

@@ -1350,7 +1350,7 @@ describe("a send the wallet has to ask the person about", () => {
         // Nothing left by itself, the form is as typed, and it is kept for this account.
         expect(left).toEqual([]);
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
-        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, again: false });
+        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, label: "CFE", again: false });
         expect(one("send-receipt")).toBeNull();
     });
 

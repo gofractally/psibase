@@ -224,7 +224,7 @@ describe("when the wallet needs the person", () => {
     it("what was entered is kept for the account, and read back once", () => {
         const held = new Map<string, string>();
         const kept = { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => void held.set(k, v), removeItem: (k: string) => void held.delete(k) };
-        const draft = { token: "cfe", amount: "10", chain: "bb".repeat(32), provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "alice", kind: 16, tag: "72656e74000000000000000000000000" } };
+        const draft = { token: "cfe", amount: "10", chain: "bb".repeat(32), provider: "chain-b.example", receiver: "bob", days: "3", from: { trustee: "alice", kind: 16, tag: "72656e74000000000000000000000000" }, label: "CFE" };
         keepDraft("alice", draft, kept);
         expect(takeDraft("bob", kept)).toBeNull();
         expect(takeDraft("alice", kept)).toEqual({ ...draft, again: false });

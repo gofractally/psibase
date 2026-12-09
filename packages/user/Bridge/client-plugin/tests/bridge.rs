@@ -225,6 +225,9 @@ struct Host {
     prove_finds: Option<&'static str>,
     /// What the plugin asked relay to prove, and into which transaction.
     proofs_asked: Vec<(u64, String, u64)>,
+    /// What each host outside the network answers (its body); and what was asked of which.
+    outside: BTreeMap<String, String>,
+    outside_asked: Vec<(String, String, String, String)>,
     /// What the wallet answers a `take` (its acceptance and its movement home), and what it was asked.
     accepts: Accepts,
     takes: Pays,
@@ -303,6 +306,8 @@ impl Host {
             prove_fails: None,
             prove_finds: None,
             proofs_asked: Vec::new(),
+            outside: BTreeMap::new(),
+            outside_asked: Vec::new(),
             accepts: Accepts::Held,
             takes: Pays::Covered,
             accepts_asked: Vec::new(),
@@ -952,6 +957,15 @@ impl Host {
                             let a: args::query = psio::from_pssz(&envelope.body).unwrap();
                             let query = String::from_utf8(a.request.body).unwrap();
                             (OK, psio::to_pssz(&self.answer_query(&query).into_bytes()))
+                        }
+                        // A HOST OUTSIDE THE NETWORK: what this test says that host answers, or that it is not on the user's list.
+                        "outside" => {
+                            let a: args::outside = psio::from_pssz(&envelope.body).unwrap();
+                            self.outside_asked.push((a.host.clone(), a.request.method.clone(), a.request.path.clone(), String::from_utf8_lossy(&a.request.body).to_string()));
+                            match self.outside.get(&a.host) {
+                                Some(body) => (OK, psio::to_pssz(&psibase_client_plugin::host::OutsideResponse { status: 200, content_type: "application/json".to_string(), body: body.clone().into_bytes() })),
+                                None => (ERROR, psio::to_pssz(&format!("not-allowed: bridge may not contact {}: it is not on your list of outside hosts", a.host))),
+                            }
                         }
                         "tx_open" => {
                             self.next += 1;
@@ -2382,6 +2396,50 @@ fn take_back_gives_a_voided_transfer_back_into_what_the_bridge_holds_with_the_br
     assert_eq!(host.call_on("shop", "shop/view", "take_back", psio::to_pssz(&(there(), 0u64))), Err("this is for the Bridge app's own view".to_string()));
 }
 
+// ---- a client with no second window: a network by its address ----
+
+#[test]
+fn a_network_is_seen_by_its_address_and_sent_to_only_once_it_is_kept() {
+    let mut host = Host::start();
+    let meet = |host: &mut Host, network: &str| -> Result<ChainSeen, String> { host.view("meet", psio::to_pssz(&(network.to_string(),))).map(|bytes| psio::from_pssz(&bytes).unwrap()) };
+    let send_to = |host: &mut Host, to: &str| -> Result<SendReceipt, String> {
+        host.paid_from = Default::default();
+        host.view("send_to", psio::to_pssz(&("cfe".to_string(), "10".to_string(), to.to_string(), 7u16, PaidFrom::default()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    };
+    // NOT SEEN YET: nothing is sent to it, and it is said what to do. Nothing was asked of anybody.
+    assert_eq!(send_to(&mut host, "bob@closed.localhost"), Err("not-met: You have not sent to closed.localhost before. Look at it first (meet closed.localhost), then send.".to_string()));
+    for bad in ["bob", "bob@", "@closed.localhost", "bob@a@b"] {
+        assert!(send_to(&mut host, bad).is_err(), "{bad}");
+    }
+    assert!(host.outside_asked.is_empty());
+    host.nothing_signed();
+    // SEEN: the network is asked which chain it is (one request, to its relay host), and what THIS chain has of that chain is shown.
+    host.outside.insert("relay.closed.localhost".to_string(), format!(r#"{{"data":{{"chainId":"{}"}}}}"#, there()));
+    host.names.insert(there(), ("closed".to_string(), 1_797_000_000, Vec::new()));
+    let seen = meet(&mut host, "Closed.Localhost").unwrap();
+    assert_eq!((seen.chain.as_str(), seen.name.as_str(), seen.provider.as_str()), (there().as_str(), "closed", "closed.localhost"));
+    assert_eq!(host.outside_asked, [("relay.closed.localhost".to_string(), "POST".to_string(), "/graphql".to_string(), "query { chainId }".to_string())]);
+    // Seeing keeps nothing: it is still not sent to.
+    assert!(send_to(&mut host, "bob@closed.localhost").unwrap_err().starts_with("not-met: "));
+    // KEPT (the user saw it named): sent, as `send` to that chain.
+    host.use_provider("closed.localhost", &there()).unwrap();
+    send_to(&mut host, " Bob@closed.localhost ").unwrap();
+    assert!(host.names().last().unwrap().iter().any(|name| name == "bridge.send"), "{:?}", host.names());
+    assert_eq!(host.payments_asked.len(), 1, "the wallet was asked as for any send");
+    // Kept: answered without asking the network again.
+    assert_eq!(meet(&mut host, "closed.localhost").unwrap().chain, there());
+    assert_eq!(host.outside_asked.len(), 1);
+
+    // A network this chain has no connection to, one that says nothing, one that says it is this chain, one not on the user's list.
+    host.outside.insert("relay.far.example".to_string(), format!(r#"{{"data":{{"chainId":"{}"}}}}"#, chain(0xdd)));
+    assert_eq!(meet(&mut host, "far.example"), Err("This network has no connection to far.example yet: nothing can be sent there.".to_string()));
+    host.outside.insert("relay.mute.example".to_string(), "{}".to_string());
+    assert_eq!(meet(&mut host, "mute.example"), Err("mute.example did not say which network it is: check the address".to_string()));
+    host.outside.insert("relay.self.example".to_string(), format!(r#"{{"data":{{"chainId":"{}"}}}}"#, here()));
+    assert_eq!(meet(&mut host, "self.example"), Err("self.example is this network: a transfer goes to another".to_string()));
+    assert!(meet(&mut host, "unlisted.example").unwrap_err().starts_with("not-allowed: "));
+}
+
 // ---- what the bridge says of a token ----
 
 #[test]
@@ -2724,7 +2782,7 @@ fn a_provider_used_is_kept_for_its_chain_and_never_for_another() {
     assert_eq!(host.use_provider("chainb.example:8443", &third()), Err("chainb.example:8443 was used for another chain before: it is not used for this one".into()));
     // What is not a host's name is refused.
     for bad in ["", "https://chainb.example", "chainb.example/path", "a b", ".x"] {
-        assert_eq!(host.use_provider(bad, &there()), Err("a provider is a host's name, as in example.org or example.org:8443".into()), "{bad}");
+        assert_eq!(host.use_provider(bad, &there()), Err("a network's address is a host's name, as in closed.localhost or example.org:8443".into()), "{bad}");
     }
     assert_eq!(host.used_providers().len(), 1);
 }

@@ -350,7 +350,7 @@ export const App = ({
      * chain this device has not sent to before, which the person reads
      * (`named`).
      */
-    type Going = { receiver: string; provider: string; token: string; amount: string; days: string; from: PaidFrom; body: string; stage: "confirm" | "asking" | "named"; chain: string; home: string };
+    type Going = { receiver: string; provider: string; token: string; label: string; amount: string; days: string; from: PaidFrom; body: string; stage: "confirm" | "asking" | "named"; chain: string; home: string };
     const [going, setGoing] = useState<Going | null>(null);
     // "More" opens by itself when there is a transfer to open there (the page was opened by a transfer's link).
     const more = useRef<HTMLDetailsElement>(null);
@@ -402,7 +402,7 @@ export const App = ({
     };
 
     /** One send: the plugin's `send`, with what the form holds (or what was kept of it). */
-    const sendNow = async (draft: { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom }, again: boolean) => {
+    const sendNow = async (draft: { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom; label: string }, again: boolean) => {
         let sentLink = "";
         const days = draft.days.trim() === "" ? String(DEFAULT_DAYS) : draft.days.trim();
         // (What is not a number is not sent as one: the plugin's own sentence for it.)
@@ -416,7 +416,7 @@ export const App = ({
             bridge.name(draft.chain.toLowerCase());
             sentLink = sentNow.link;
             // (The plugin's own account of it is under "Details".)
-            return sentTo(`${draft.amount} ${tokens?.find((token) => String(token.token) === draft.token.trim())?.token_name ?? draft.token.trim().toUpperCase()}`, draft.receiver, draft.provider);
+            return sentTo(`${draft.amount} ${draft.label}`.trim(), draft.receiver, draft.provider);
         });
         // THE OTHER NETWORK'S WINDOW takes it from here: handed the transfer, it receives it there. Still open:
         // at once. This page came back from the wallet (a new document): the window is taken back when it
@@ -487,7 +487,7 @@ export const App = ({
             const body = await plugin.call("preview", { token: form.token, amount: form.amount, receiver: to.receiver });
             const kept = used.find((row) => row.provider === to.provider)?.chain ?? "";
             if (kept) bridge.name(kept);
-            const next: Going = { ...to, token: form.token, amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" };
+            const next: Going = { ...to, token: form.token, label: chosen?.token_name ?? (/^[0-9]+$/.test(form.token.trim()) ? `#${form.token.trim()}` : form.token.trim().toUpperCase()), amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" };
             setGoing(next);
             // A NETWORK SENT TO BEFORE: its window is opened by this very press, and asked.
             if (kept) await check(next);
@@ -548,7 +548,7 @@ export const App = ({
         } catch (error) {
             return say("send", { text: why(error), bad: true });
         }
-        await sendNow({ token: ready.token, amount: ready.amount, chain: ready.chain, provider: ready.provider, receiver: ready.receiver, days: ready.days, from: ready.from }, false);
+        await sendNow({ token: ready.token, amount: ready.amount, chain: ready.chain, provider: ready.provider, receiver: ready.receiver, days: ready.days, from: ready.from, label: ready.label }, false);
     };
 
     const copy = (key: string, link: string) => {
