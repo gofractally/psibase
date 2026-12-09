@@ -548,13 +548,20 @@ for (const [id, p, who] of [["3.3", b, "B"], ["3.4", a, "A"]]) {
 
 if (PSI) {
     let fuelBefore = 0;
-    await step("4.1", "A's fuel went down by what its transactions cost; the balance of the network's token did not pay for them", a, async (page) => {
+    await step("4.1", "the fuel row shows what waits in the escrow and says the credit that pays for A's transactions is not in the figure", a, async (page) => {
         await openAddresses(page, PSI);
         const shown = heldFor(main(page), "vserver", { what: "fuel" }).locator('[data-testid="address-amount"]');
         await shown.waitFor({ timeout: T });
         fuelBefore = units(await shown.innerText());
-        if (!(fuelBefore < fuelAtStart)) throw new Error(`fuel was ${amount(fuelAtStart)} and is ${amount(fuelBefore)} after A's transactions`);
-        return `fuel ${amount(fuelAtStart)} -> ${amount(fuelBefore)}`;
+        // THE PAGE SHOWS WHAT THE TOKEN SERVICE HOLDS (the escrow): the
+        // account's credit with the billing service, which is what its
+        // transactions are charged to, is that service's to say, and the
+        // wallet's page asks no other app's plugin. So the figure does
+        // not go down with each transaction; the row says where the
+        // credit is.
+        if (fuelBefore > fuelAtStart) throw new Error(`fuel was ${amount(fuelAtStart)} and is ${amount(fuelBefore)} after A's transactions`);
+        await heldFor(main(page), "vserver", { what: "fuel" }).locator('[data-testid="row-detail"]').getByText(/credit with @vserver.*is not in this figure/).waitFor({ timeout: T });
+        return `the fuel row shows the escrow, ${amount(fuelBefore)}, and says the credit is not in it`;
     });
     await step("4.2", "Add fuel: 5 of the network's token leave A's balance and the fuel line goes up, without a reload", a, async (page) => {
         const balanceBefore = units(await ownBalance(page).innerText());

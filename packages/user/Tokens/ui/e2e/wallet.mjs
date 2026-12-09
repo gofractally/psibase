@@ -1845,7 +1845,9 @@ await step("3g.3", "after B signed out, A's page still follows the chain with no
     const opened = b.opened.filter((o) => o.t > signedOutAt && o.url.includes("x-events."));
     if (opened.length) throw new Error(`${opened.length} socket(s) to x-events were opened in B's tab after B signed out`);
     const text = await b.page.locator("body").innerText();
-    for (const secret of ["after sign-out", B]) if (text.includes(secret)) throw new Error(`B's signed-out page shows "${secret}"`);
+    // (Not B's name: a chain that sends a signed-out visitor to the
+    // sign-in page shows the accounts this browser knows there.)
+    for (const secret of ["after sign-out", "lunch on friday"]) if (text.includes(secret)) throw new Error(`B's signed-out page shows "${secret}"`);
     return "A's page followed the transfer with no reload; B's tab opened no socket and shows nothing of B's";
 });
 

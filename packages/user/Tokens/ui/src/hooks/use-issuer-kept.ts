@@ -7,7 +7,7 @@ import { type TokenInfo, zAddressState } from "@/lib/schemas";
 import { noteTokens } from "@/lib/wallet";
 
 import { zPluginToken } from "@/lib/groups";
-import { callWallet, callWalletAs } from "@/lib/plugin";
+import { callWallet, callWalletAs, pluginAddress } from "@/lib/plugin";
 
 // BALANCES KEPT BY ITS ISSUER. A token that routes reads to its issuer's
 // contract keeps its balances in that contract's own tables: the token
@@ -62,7 +62,7 @@ const fetchKept = async (user: string, tokenId: number) => {
     const state = zAddressState.parse(
         await callWalletAs(user, "address_at", {
             token: tokenId,
-            address: ownAddress(user),
+            address: pluginAddress(ownAddress(user)),
         }),
     );
     return { token, amount: state.amount };

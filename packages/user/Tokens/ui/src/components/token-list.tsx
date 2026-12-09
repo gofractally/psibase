@@ -197,7 +197,7 @@ export const TokenList = ({
                             className="size-10 text-[15px]"
                         />
                         <div className="min-w-0 flex-1">
-                            <div className="font-semibold">
+                            <div className="break-all font-semibold leading-tight">
                                 <TokenName
                                     tokenId={row.token.id}
                                     name={row.token_name}

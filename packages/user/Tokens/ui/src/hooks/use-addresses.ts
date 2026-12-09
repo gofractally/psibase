@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type AddressArg } from "@/lib/commands";
 import QueryKey from "@/lib/query-keys";
 
-import { callWalletAs } from "@/lib/plugin";
+import { callWalletAs, pluginAddress } from "@/lib/plugin";
 
 import { activityPageOf, historyFrom } from "./use-history";
 
@@ -30,7 +30,7 @@ export const useAddressHistory = (
             activityPageOf(
                 await callWalletAs(user, "address_history", {
                     token: tokenId,
-                    address,
+                    address: pluginAddress(address),
                     page: historyFrom(25, ""),
                 }),
             ),

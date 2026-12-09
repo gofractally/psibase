@@ -50,3 +50,15 @@ export const camel = (value: unknown): unknown => {
         ]),
     );
 };
+
+/**
+ * An address as the plugin takes one: with the member the plugin writes
+ * itself (`name`, the tag as a name) present and empty.
+ */
+export const pluginAddress = (a: { trustee: string; beneficiary: string; kind: number; tag: string }) => ({
+    trustee: a.trustee,
+    beneficiary: a.beneficiary,
+    kind: a.kind,
+    tag: a.tag,
+    name: "",
+});

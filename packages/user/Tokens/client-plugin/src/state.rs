@@ -775,6 +775,21 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     None => Vec::new(),
                 });
                 issued_set(created, update.block).await?;
+                // And a token whose record was removed (a cancelled
+                // token, swept) leaves that list: the service says so to
+                // everybody (`TokenRemoved`).
+                let removed: Vec<u32> = STATE.with(|s| match s.borrow().view.as_ref() {
+                    Some(view) => logic::block_events(view, update.block, &update.events)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|event| match event {
+                            tokens_core::events::Event::TokenRemoved { token } => Some(token),
+                            _ => None,
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                });
+                issued_gone(removed).await?;
                 let complete = STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     let s = &mut *s;
@@ -1133,6 +1148,26 @@ pub fn permission_changed(app: &str, token: u32) {
 /// block or later (`host::read_at`): an answer of an earlier block, which
 /// would not know a token made in this one, is asked for again by the
 /// client.
+/// Takes removed tokens out of the list of the tokens the user issues,
+/// where they are in it, and tells the views.
+async fn issued_gone(removed: Vec<u32>) -> Result<()> {
+    if removed.is_empty() || !STATE.with(|s| s.borrow().issued_read) {
+        return Ok(());
+    }
+    let table = Table::<Issued>::new();
+    let mut changed = false;
+    for token_id in removed {
+        if table.get(&token_id).await?.is_some() {
+            table.erase(&token_id).await?;
+            changed = true;
+        }
+    }
+    if changed {
+        emit().issued_changed();
+    }
+    Ok(())
+}
+
 async fn issued_set(created: Vec<u32>, block: u32) -> Result<()> {
     if created.is_empty() || !STATE.with(|s| s.borrow().issued_read) {
         return Ok(());
