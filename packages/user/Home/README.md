@@ -105,6 +105,100 @@ Each with the alternative that was not taken.
     approval page; then a text screen could have signed whatever an app's
     page can.
 
+## For decision: removing the one-time "Open <app> as <you>" press
+
+Not built. Today the first time an app is opened in the dock as an account on
+a device, the dock says "<App> has not been opened as <you> on this device
+yet" and one press takes the person through the network's sign-in page and
+back. It is there because of one rule of the http service: an app's host
+serves its files only to a visitor who has a session AT THAT HOST, so that
+every request is paid for by somebody (gofractally/psibase#2328). The dock's
+session is at `home`'s host, not at the app's.
+
+**What would change.** The http service
+(`packages/system/HttpServer/src/HttpServer.cpp`) would serve an app's files
+to requests that come from a frame of the dock, on the strength of the DOCK's
+session, and bill them to the dock's account:
+
+- the frame's document (the request the dock's page already may make), and
+- what that document then loads from its own host: its scripts, styles and
+  images, and `/common/*`.
+
+The app's page already acts as the dock's account once it runs (the one
+supervisor), so nothing in the page or the dock would change except that the
+"not opened yet" note and its round go away, in every browser.
+
+**What it has to solve, and risks.**
+
+- *Knowing a request is from a frame of the dock.* The document's request
+  says so (it is a navigation to a frame, asked by `home`'s page). The
+  requests that follow do not: they come from the app's own page, at the
+  app's own host, with no session cookie there. So the node has to give the
+  framed document something to carry: a session at the app's host that is
+  marked "by the dock, for <account>". That is a session at an app's host
+  made without the visitor's word for that app, which today is exactly what
+  the sign-in page's "Continue as" asks for.
+- *The meaning of entering an app.* "An app learns of an account only at the
+  visitor's word" becomes "opening an app in the dock is that word". The
+  dock should say so once.
+- *What that session can do.* It must be good for the app's FILES and
+  nothing else: not for the app's private queries at its own host as the
+  account, and not outside a frame of the dock. If the same cookie also
+  worked at the top of the app's own address, opening an app in the dock
+  would sign the person in there too, silently.
+- *Billing.* The dock's account pays for the files of every app it opens. An
+  app could serve large files to raise that; the limits on an account's
+  usage then have to hold.
+- *It changes a system service* (`http`), on both node implementations, and
+  the rule it loosens is the one that keeps one app's page from using what
+  the visitor has at another app's host.
+
+**Tests that would prove it.** In the http service's own tests: a frame's
+document asked by `home`'s page with the dock's session and none at the app
+is served and billed to the dock's account; the same request from any other
+host's page, with no Referer, or as a POST is refused as now; the session it
+hands the framed document is refused for a query and for a top-level page;
+usage is charged to the dock's account and stops at its limit. In the dock's
+walk: a new account opens the wallet from the dock with no note and no round,
+with frames' storage shared and kept apart; at the wallet's own address the
+same browser is still asked "Continue as".
+
+## A browser that sends no Referer
+
+The dock's page asks an app's host for one thing, the document of the app's
+frame, and the http service lets that through only when it can tell that the
+page asking is `home`'s. For a frame's document the browser sends no `Origin`,
+so the node reads the `Referer` (the dock's page asks the browser to send its
+origin, never its address). The browser's own label (`Sec-Fetch-Site:
+same-site`, `Sec-Fetch-Dest: iframe`) says that some page of this network
+asks for a frame; it does not say which.
+
+**With the Referer stripped** (a browser setting such as Firefox's
+`network.http.sendRefererHeader = 0`, some privacy extensions, some company
+proxies) the node cannot tell the dock from any other app's page and answers
+403. WHAT THE PERSON SEES TODAY: the app's place on the stage shows a line of
+text from the node (`{"error":"a page may not ask another app's host; …"}`);
+after a moment the dock adds "<App> has not been opened as <you> on this
+device yet", and pressing its button goes through the sign-in page and comes
+back to the same thing. No app can be opened in the dock, and nothing says
+why.
+
+**Is that acceptable?** No, not as it reads: the refusal is right, but the
+words are wrong and the button leads nowhere. Two things would fix it, the
+first the dock's and small, the second a decision:
+
+1. The dock tells this case apart and says it in words, with no button: "Your
+   browser is set not to say which page is asking. The apps here cannot be
+   shown until that is allowed for this site", and a link that opens the app
+   in a tab of its own, which still works. (The dock can know: the frame's
+   document loaded and never said hello, while the app's host answers the
+   dock's own question of it. Not built.)
+2. Or the node lets any page of this network ask for a frame's document, and
+   leaves who may frame a page to that page's own `frame-ancestors`, as for
+   any site. The asking page cannot read the answer and a GET changes
+   nothing; what is given up is that the node itself keeps other apps from
+   framing an app that forgot its policy. That is the owner's to decide.
+
 ## Not done
 
 - The wallet's page still makes a supervisor frame of its own for the parts
