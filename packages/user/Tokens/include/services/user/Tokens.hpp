@@ -92,6 +92,17 @@ namespace UserService
    };
    PSIO_REFLECT(TokensEscrow, amount, terms, orders, exists)
 
+   /// A token's name, as `getName` answers it: its issuer, and the group and
+   /// the name the issuer gave it. Shown as `issuer.group.name`, or
+   /// `issuer.name` where the group is empty.
+   struct TokensName
+   {
+      psibase::AccountNumber issuer;
+      std::string            group;
+      std::string            name;
+   };
+   PSIO_REFLECT(TokensName, issuer, group, name)
+
    /// The key of an offer, as `sweep` takes it.
    struct TokensOfferKey
    {
@@ -200,6 +211,14 @@ namespace UserService
                                Quantity     max_issued,
                                std::uint8_t settings,
                                std::uint8_t may_proxy);
+      /// `createWith` and `setName` as one action: a token that has its
+      /// issuer's name of it from the start.
+      std::uint32_t createNamed(Precision    precision,
+                                Quantity     max_issued,
+                                std::uint8_t settings,
+                                std::uint8_t may_proxy,
+                                std::string  group,
+                                std::string  name);
       /// The same as `transfer` from `{sender, sender, unissued}` to the
       /// sender's own balance: only the token's issuer can.
       void mint(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
@@ -292,6 +311,12 @@ namespace UserService
       void removeIcon(std::uint32_t token_id);
       /// Only the symbol service: the symbol that is on a token now.
       void setSymbol(std::uint32_t token_id, std::optional<psibase::AccountNumber> symbol);
+      /// The issuer names its token, once: `name` 1 to 6 of A-Z and 0-9, a
+      /// letter first; `group` empty or 1 to 12 of a-z and 0-9, a letter
+      /// first. Unique for the issuer.
+      void setName(std::uint32_t token_id, std::string group, std::string name);
+      std::optional<TokensName>    getName(std::uint32_t token_id);
+      std::optional<std::uint32_t> getNamed(psibase::AccountNumber issuer, std::string group, std::string name);
 
       std::optional<TokensToken> getToken(std::uint32_t token_id);
       /// What `account` can spend itself; answered to the account, and to the
@@ -341,6 +366,7 @@ namespace UserService
       method(init),
       method(create, precision, max_issued),
       method(createWith, precision, max_issued, settings, may_proxy),
+      method(createNamed, precision, max_issued, settings, may_proxy, group, name),
       method(mint, token_id, amount, memo),
       method(burn, token_id, amount, memo),
       method(transfer, token_id, from, to, amount, memo, data, flags, terms),
@@ -363,6 +389,9 @@ namespace UserService
       method(setIcon, token_id, hash, kind),
       method(removeIcon, token_id),
       method(setSymbol, token_id, symbol),
+      method(setName, token_id, group, name),
+      method(getName, token_id),
+      method(getNamed, issuer, group, name),
       method(getToken, token_id),
       method(getBalance, token_id, account),
       method(getEscrow, token_id, address),

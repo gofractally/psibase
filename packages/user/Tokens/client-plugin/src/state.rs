@@ -450,10 +450,19 @@ pub fn rows_by_token() -> BTreeMap<u32, Vec<(api::Address, String)>> {
 }
 
 pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
+    let mut info = token_info_of(details);
+    info.label = info.label();
+    info
+}
+
+fn token_info_of(details: &logic::TokenDetails) -> api::TokenInfo {
     api::TokenInfo {
         id: details.id,
         precision: details.precision,
         symbol: details.symbol.clone(),
+        name: details.name.clone(),
+        group: details.group.clone(),
+        issuer_name: details.issuer_name.clone(),
         unrecallable: details.unrecallable,
         issued: details.issued.clone(),
         retired: details.retired.clone(),
@@ -468,6 +477,7 @@ pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
         proxies: details.proxies,
         may_proxy: details.may_proxy,
         cancelled: details.cancelled,
+        label: String::new(),
     }
 }
 

@@ -9,6 +9,16 @@ interface types {
         /// The symbol the `symbol` service has on the token ("cfe");
         /// empty for none, in which case it is known by its number.
         symbol: string,
+        /// What its issuer named it ("PSI") and the group the issuer put
+        /// it in ("open"), each empty for none; and the issuer's name of
+        /// it, whole: "bridge.open.PSI", "alice.GOLD", or "alice.#7"
+        /// while its issuer has not named it.
+        name: string,
+        group: string,
+        issuer-name: string,
+        /// WHAT THE TOKEN IS CALLED: its symbol on this network in
+        /// capitals, or else `issuer-name`. A page shows this.
+        label: string,
         /// The token's issuer: the account that created it, for good. Its
         /// service and its site (`https://<issuer>.<network>/`) are the
         /// token's terms.

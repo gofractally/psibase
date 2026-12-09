@@ -113,6 +113,26 @@ pub struct Escrow {
     pub exists: bool,
 }
 
+/// A token's name as `getName` answers it: its issuer, and the group and
+/// the name the issuer gave it.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct TokenName {
+    pub issuer: AccountNumber,
+    pub group: String,
+    pub name: String,
+}
+
 /// The key of an offer, as `sweep` takes it.
 #[derive(
     Debug,
@@ -262,7 +282,7 @@ pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
 #[crate::service(name = "tokens", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
-    use super::{Address, Escrow, OfferKey, TokenRow};
+    use super::{Address, Escrow, OfferKey, TokenName, TokenRow};
     use crate::services::token_types::{Precision, Quantity};
     use crate::{AccountNumber, Checksum256, Memo};
 
@@ -286,6 +306,13 @@ pub mod Service {
     /// here or never.
     #[action]
     fn createWith(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8) -> u32 {
+        unimplemented!()
+    }
+
+    /// `createWith` and `setName` as one action: a token that has its
+    /// issuer's name of it from the start.
+    #[action]
+    fn createNamed(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8, group: String, name: String) -> u32 {
         unimplemented!()
     }
 
@@ -452,6 +479,27 @@ pub mod Service {
     /// symbol is read with the token and reported like every other change.
     #[action]
     fn setSymbol(token_id: u32, symbol: Option<AccountNumber>) {
+        unimplemented!()
+    }
+
+    /// The issuer names its token, once: `name` 1 to 6 of `A-Z` and
+    /// `0-9`, a letter first; `group` empty or 1 to 12 of `a-z` and
+    /// `0-9`, a letter first. Unique for the issuer. The token is called
+    /// `issuer.group.name`, or `issuer.name` with no group.
+    #[action]
+    fn setName(token_id: u32, group: String, name: String) {
+        unimplemented!()
+    }
+
+    /// The name a token's issuer gave it, or nothing.
+    #[action]
+    fn getName(token_id: u32) -> Option<TokenName> {
+        unimplemented!()
+    }
+
+    /// The token an issuer gave this name to, or nothing.
+    #[action]
+    fn getNamed(issuer: AccountNumber, group: String, name: String) -> Option<u32> {
         unimplemented!()
     }
 

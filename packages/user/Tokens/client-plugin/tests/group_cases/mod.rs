@@ -44,7 +44,7 @@ impl Case {
 }
 
 pub fn psi() -> api::TokenInfo {
-    api::TokenInfo { id: 1, symbol: "psi".into(), precision: 4, issuer: "genesis".into(), issued: "1000000.0000".into(), max_issued: "1000000000.0000".into(), ..Default::default() }
+    api::TokenInfo { id: 1, symbol: "psi".into(), name: "PSI".into(), issuer_name: "genesis.PSI".into(), precision: 4, issuer: "genesis".into(), issued: "1000000.0000".into(), max_issued: "1000000000.0000".into(), ..Default::default() }
 }
 
 /// The terms of a row, from its bits (`tokens_core::terms`).
@@ -160,18 +160,18 @@ pub fn cases() -> Vec<Case> {
             ..case("a cancelled token: nothing of it moves", vec![own("10.0000"), waits("bob", ME, "5.0000", ""), line("exchange", ME, 16, "", "12.5000", 0x23), line(ME, "bob", 16, "", "1.0000", 0x03)])
         },
         Case {
-            token: api::TokenInfo { id: 9, symbol: "books".into(), precision: 2, issuer: "bookkeeper".into(), proxies: api::proxy::READ | api::proxy::TRANSFER, may_proxy: 15, ..psi() },
+            token: api::TokenInfo { id: 9, symbol: "books".into(), name: "BOOKS".into(), issuer_name: "bookkeeper.BOOKS".into(), precision: 2, issuer: "bookkeeper".into(), proxies: api::proxy::READ | api::proxy::TRANSFER, may_proxy: 15, ..psi() },
             accepted: true,
             kept: Some(Ok("7.00".into())),
             ..case("a token whose balances its issuer keeps: the figure is the issuer's answer", vec![])
         },
         Case {
-            token: api::TokenInfo { id: 9, symbol: "books".into(), precision: 2, issuer: "bookkeeper".into(), proxies: api::proxy::READ, may_proxy: 15, ..psi() },
+            token: api::TokenInfo { id: 9, symbol: "books".into(), name: "BOOKS".into(), issuer_name: "bookkeeper.BOOKS".into(), precision: 2, issuer: "bookkeeper".into(), proxies: api::proxy::READ, may_proxy: 15, ..psi() },
             kept: Some(Err("the issuer's contract did not answer".into())),
             ..case("a token whose balances its issuer keeps, and the issuer does not answer", vec![])
         },
         Case {
-            token: api::TokenInfo { id: 3, symbol: String::new(), precision: 0, issuer: ME.into(), ..psi() },
+            token: api::TokenInfo { id: 3, symbol: String::new(), name: String::new(), issuer_name: format!("{ME}.#3"), precision: 0, issuer: ME.into(), ..psi() },
             ..case("the issuer's own token: it may freeze and take", vec![own("1000"), line("exchange", ME, 16, "", "40", 0x23), waits(ME, "bob", "7", "")])
         },
         Case { more_mine: true, more_held: true, ..case("lists that go on past what was read", vec![own("1.0000")]) },

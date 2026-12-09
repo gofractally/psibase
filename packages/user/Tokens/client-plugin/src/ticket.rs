@@ -160,12 +160,15 @@ pub fn token_chosen(draft: &Draft, spendable: &[(api::TokenInfo, String)]) -> St
     }
 }
 
-/// How a person writes a token in a field: its symbol, or its number.
+/// How a person writes a token in a field: its symbol, or else its
+/// issuer's name of it ("alice.GOLD"; "alice.#7" for one not named).
 fn written(token: &api::TokenInfo) -> String {
-    if token.symbol.is_empty() {
-        token.id.to_string()
-    } else {
+    if !token.symbol.is_empty() {
         token.symbol.clone()
+    } else if !token.issuer_name.is_empty() {
+        token.issuer_name.clone()
+    } else {
+        token.id.to_string()
     }
 }
 
@@ -352,6 +355,10 @@ impl<'a> Build<'a> {
         let typed = self.draft.get(name).trim().to_string();
         let problem = if typed.is_empty() {
             None
+        } else if let (true, Some((who, network))) = (self.draft.kind == kind::SEND, show::elsewhere(&typed)) {
+            // (Not "not an account": an account of another network,
+            // which is the bridge's to send to.)
+            Some(show::on_another_network(&who, &network))
         } else if !show::is_account(&typed) {
             Some(NOT_AN_ACCOUNT.to_string())
         } else if own.is_some() && typed == self.ctx.user {
@@ -648,6 +655,13 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
         }
         kind::CREATE => {
             needs_token = false;
+            // What the issuer calls it: there from the start, for good.
+            let typed = draft.name.trim();
+            let problem = (!typed.is_empty() && show::issuer_token_name(typed).is_none()).then(|| show::NOT_A_TOKEN_NAME.to_string());
+            if let Some(name) = show::issuer_token_name(typed) {
+                form.draft.name = name;
+            }
+            b.plain("name", "Name", problem).placeholder = "GOLD".to_string();
             let decimals = draft.option.trim();
             let places = decimals.parse::<u8>().ok().filter(|p| *p <= 8 && decimals.bytes().all(|x| x.is_ascii_digit()));
             let problem = (!decimals.is_empty() && places.is_none()).then(|| "Decimals: a number from 0 to 8.".to_string());
@@ -666,7 +680,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             };
             let example = places.map(show::example_amount).unwrap_or_default();
             b.plain("second", "At most", problem).placeholder = example;
-            form.note = "At most: how many can ever exist. This cannot be changed later.".to_string();
+            form.note = "Name: what you call your token, up to 6 letters and digits. At most: how many can ever exist. Neither can be changed later.".to_string();
         }
         kind::FLAG => {
             b.token();

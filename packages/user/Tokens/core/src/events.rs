@@ -12,6 +12,7 @@
 //! changed; they are streamed and never stored.
 
 use crate::ledger::Addr;
+use crate::name::TokenName;
 use crate::wire::{Reader, Writer};
 use crate::{Account, Amount, Hash, State, Tid};
 
@@ -101,10 +102,13 @@ pub enum Event {
     /// The record of a cancelled token was removed: there is no such
     /// token any more.
     TokenRemoved { token: Tid },
+    // UI, public
+    /// The token's issuer named it: its name from now on, for good.
+    NameSet { token: Tid, name: TokenName },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 16;
+pub const EVENT_COUNT: u8 = 17;
 /// The numbers of the events that are history; the rest are UI.
 pub const HISTORY: [u8; 6] = [0, 1, 2, 11, 12, 13];
 
@@ -137,6 +141,7 @@ impl Event {
             Event::Cancelled { .. } => 13,
             Event::Swept { .. } => 14,
             Event::TokenRemoved { .. } => 15,
+            Event::NameSet { .. } => 16,
         }
     }
 
@@ -211,6 +216,10 @@ impl Event {
             Event::TokenRemoved { token } => {
                 w.u32(*token);
             }
+            Event::NameSet { token, name } => {
+                let (group, name) = name.numbers();
+                w.u32(*token).u128(group).u64(name);
+            }
         }
         w.0
     }
@@ -271,6 +280,7 @@ impl Event {
             13 => Event::Cancelled { token: r.u32()?, deadline: r.u32()? },
             14 => Event::Swept { token: r.u32()?, addr: get_addr(&mut r)? },
             15 => Event::TokenRemoved { token: r.u32()? },
+            16 => Event::NameSet { token: r.u32()?, name: TokenName::from_numbers(r.u128()?, r.u64()?)? },
             _ => return None,
         };
         r.end()?;
