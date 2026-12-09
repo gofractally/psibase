@@ -255,6 +255,7 @@ impl Host for Double {
         events_wait = "eventsWait" (region: Span, consumed: u32) -> u32;
         index_event = "indexEvent" (gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
         index_set_root = "indexSetRoot" (root: Span) -> ();
+        index_gas_stated = "indexGasStated" () -> u64;
     }
 }
 

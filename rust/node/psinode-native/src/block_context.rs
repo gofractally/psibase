@@ -204,6 +204,9 @@ pub struct BlockContext {
     /// that cannot fail, what that was when the transaction being
     /// executed began, and the most a block and a transaction may make
     /// (`ConfigRow`, as the block before left it).
+    /// The sum of the gas stated in the index requests of the transaction
+    /// being executed (`indexGasStated`): what it is billed for them.
+    pub index_gas_stated: Cell<u64>,
     cannot_fail_count: Cell<u32>,
     cannot_fail_tx_start: Cell<u32>,
     /// Which services were index services that cannot fail when the
@@ -322,6 +325,7 @@ impl BlockContext {
             indexer_finished: Cell::new(false),
             index_event_count: Cell::new(0),
             index_tx_start: Cell::new(0),
+            index_gas_stated: Cell::new(0),
             cannot_fail_count: Cell::new(0),
             cannot_fail_tx_start: Cell::new(0),
             cannot_fail_services: RefCell::default(),
@@ -1333,6 +1337,7 @@ impl BlockContext {
         let index_before = self.index_event_count.get();
         let index_mark = self.index.borrow().as_ref().map(|index| index.mark());
         self.index_tx_start.set(index_before);
+        self.index_gas_stated.set(0);
         let cannot_fail_before = self.cannot_fail_count.get();
         self.cannot_fail_tx_start.set(cannot_fail_before);
         let result = (|| -> Result<Vec<Vec<u8>>> {
@@ -1655,6 +1660,8 @@ impl BlockContext {
             trial.push((thread as usize, request()));
         }
         self.index_event_count.set(count + 1);
+        // (thread 1 states none: `gas` is 0 there)
+        self.index_gas_stated.set(self.index_gas_stated.get().saturating_add(gas));
         Ok(count)
     }
 

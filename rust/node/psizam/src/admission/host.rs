@@ -87,6 +87,7 @@ pub const LOCAL_HOST_FUNCTIONS: &[HostFunction] = &[
 pub const INDEX_HOST_FUNCTIONS: &[HostFunction] = &[
     env("indexEvent", &[I64, I32, I64, I32, I32, I32, I32, I32], &[I32]),
     env("indexSetRoot", &[I32, I32], &[]),
+    env("indexGasStated", &[], &[I64]),
 ];
 
 /// The functions the node calls a service through, as the module exports

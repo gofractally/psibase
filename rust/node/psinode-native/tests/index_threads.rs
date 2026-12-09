@@ -52,6 +52,7 @@ const IMPORTS: &str = r#"
   (import "env" "indexSetRoot" (func $indexSetRoot (param i32 i32)))
   (import "env" "abortMessage" (func $abortMessage (param i32 i32)))
   (import "env" "setMaxCpuTime" (func $setMaxCpuTime (param i64)))
+  (import "env" "indexGasStated" (func $indexGasStated (result i64)))
   (import "env" "call" (func $call (param i32 i32 i64) (result i32)))
 "#;
 
@@ -81,6 +82,12 @@ enum Load {
     /// A request to `idxbench` on thread 3, which does case this of
     /// [`BENCH`] over and over.
     Bench(usize),
+    /// A request to `idxroot` on thread 1; a transaction with an action
+    /// also makes one to `idxslow` on thread 2 with 20,000,000 gas.
+    SlowIfAction,
+    /// The standard four, and then one to `idxb` whose value is what
+    /// `indexGasStated` says (8 bytes).
+    Billed,
     /// This many requests, to this thread and service, with this gas.
     Requests(u32, u32, &'static str, u64),
     /// A request to `idxa`, then one to `idxb` whose value is what four
@@ -119,6 +126,7 @@ fn transact(load: Load) -> Vec<u8> {
         Load::Fails(len) => request(second, 3, "idxfail", (48, 1), (2048, len)),
         Load::Requests(_, thread, service, gas) => request(gas, thread, service, (32, 2), (40, 5)),
         Load::Bench(_) => request(1 << 50, 3, "idxbench", (32, 2), (40, 5)),
+        Load::SlowIfAction => request(0, 1, "idxroot", (32, 2), (40, 5)),
         Load::Key(len) => request(second, 3, "idxa", (1024, len), (40, 5)),
         _ => request(second, 3, "idxa", (32, 2), (40, 5)),
     };
@@ -148,13 +156,23 @@ fn transact(load: Load) -> Vec<u8> {
         // node that produces stops it, after 1 ms)
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::Requests(..) | Load::Bench(_)) {
+    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         if load != Load::Three {
             rest += &format!("(drop {})\n", request(second, 3, "idxfail", (48, 1), (40, 5)));
         }
         rest += &format!("(drop {})\n", request(0, 1, "idxroot", (49, 1), (40, 5)));
+    }
+    if load == Load::SlowIfAction {
+        rest += &format!(
+            "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then (drop {})))\n",
+            request(20_000_000, 2, "idxslow", (48, 1), (40, 5))
+        );
+    }
+    if load == Load::Billed {
+        rest += "(i64.store (i32.const 400) (call $indexGasStated))\n";
+        rest += &format!("(drop {})\n", request(999_999, 2, "idxb", (48, 1), (400, 8)));
     }
     if load == Load::WithSlow {
         rest += &format!("(drop {})\n", request(20_000_000, 2, "idxslow", (50, 1), (40, 5)));
@@ -581,8 +599,42 @@ struct Node {
     last_roots: Option<(Checksum256, [Option<Checksum256>; NUM_INDEX_THREADS])>,
 }
 
+/// At most four tests have nodes at one time. An open store keeps about
+/// 145 MB of its files in memory whatever its sizing hints say (measured:
+/// one test with two nodes peaks at 290 MB resident; all tests at once at
+/// 3.9 GB, one after another at 0.7 GB, and the process's own memory stays
+/// under 30 MB either way, so nothing leaks). On a machine short of memory
+/// the full parallel run could not map its files.
+struct Turn;
+static TURNS: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(4), std::sync::Condvar::new());
+thread_local! {
+    static TURN: std::cell::RefCell<Option<Turn>> = const { std::cell::RefCell::new(None) };
+}
+impl Turn {
+    /// This test's turn, taken once and held until its thread ends.
+    fn take() {
+        TURN.with(|turn| {
+            if turn.borrow().is_none() {
+                let mut free = TURNS.0.lock().unwrap_or_else(|e| e.into_inner());
+                while *free == 0 {
+                    free = TURNS.1.wait(free).unwrap_or_else(|e| e.into_inner());
+                }
+                *free -= 1;
+                *turn.borrow_mut() = Some(Turn);
+            }
+        });
+    }
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *TURNS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        TURNS.1.notify_one();
+    }
+}
+
 impl Node {
     fn new(name: &str, mode: Mode) -> Node {
+        Turn::take();
         Node::open(Scratch::new(name), mode, OpenMode::CreateNew)
     }
 
@@ -1378,6 +1430,64 @@ fn a_producer_puts_off_what_an_index_thread_has_no_time_for() {
     let allowed = threads.estimate_ns(&request);
     let own_ceiling = (GAS as f64 * stats.ns_per_gas().unwrap()) as u64;
     assert!(allowed <= own_ceiling && allowed as f64 >= stats.mean_ns() * 0.99, "{allowed} {own_ceiling}");
+}
+
+/// A transaction that is put off does not hold back the ones behind it:
+/// the next from the queue is tried in the same block, and taken if there
+/// is time for what it asks.
+#[test]
+fn a_transaction_put_off_does_not_hold_back_the_next() {
+    use std::time::{Duration, Instant};
+    let mut producer = Node::new("put-off", Mode::Threads);
+    let mut follower = Node::new("put-off-follower", Mode::Threads);
+    let (genesis_block, _) = producer.produce_genesis(Load::SlowIfAction);
+    follower.apply(&genesis_block).unwrap();
+    producer.threads().reserve.set(Duration::from_millis(10));
+    let bc = producer.begin();
+    bc.defer_uncompiled_code.set(true);
+    // 5 ms to the deadline, 10 ms of them the reserve: no time for a
+    // request of 20,000,000 gas (6 ms at the dearest rate)
+    bc.set_index_deadline(Instant::now() + Duration::from_millis(5));
+    let (_, result) = bc.push_transaction(failing_transaction(1), true, true);
+    assert!(matches!(result.unwrap_err(), psinode_native::error::Error::Deferred(_)));
+    // The next asks only for an event of a service that cannot fail,
+    // which is limited by count and not by time: taken
+    let (trace, result) = bc.push_transaction(transaction(2), true, true);
+    result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    // and the one put off is put off again, as often as it is offered
+    let (_, result) = bc.push_transaction(failing_transaction(1), true, true);
+    assert!(matches!(result.unwrap_err(), psinode_native::error::Error::Deferred(_)));
+    bc.defer_uncompiled_code.set(false);
+    let (block, id) = producer.finish(&bc);
+    assert_eq!(block.transactions.len(), 1);
+    assert_eq!(producer.threads().postponed.get(), 2);
+    assert_eq!(follower.apply(&block).unwrap(), id);
+}
+
+/// `indexGasStated`: the sum of the gas stated in the transaction's index
+/// requests so far, for the service that bills it. It begins again with
+/// each transaction, the thread of the services that cannot fail adds
+/// nothing, and an index service cannot call it.
+#[test]
+fn the_gas_a_transaction_states_can_be_read() {
+    let mut producer = Node::new("billed", Mode::Threads);
+    let mut follower = Node::new("billed-follower", Mode::Threads);
+    let (genesis_block, _) = producer.produce_genesis(Load::Billed);
+    follower.apply(&genesis_block).unwrap();
+    let (block, id) = producer.produce(2);
+    assert_eq!(follower.apply(&block).unwrap(), id);
+    // Three requests of 1,000,000,000 (`idxa`, `idxb`, `idxfail`) and one
+    // to `idxroot` on thread 1, which states none: in both transactions
+    let read: Vec<u64> = stored(&producer.rows(DbId::Events2))
+        .iter()
+        .filter(|given| given.4 == 999_999)
+        .map(|given| u64::from_le_bytes(given.2.as_ref().unwrap()[..8].try_into().unwrap()))
+        .collect();
+    assert_eq!(read, [3_000_000_000, 3_000_000_000]);
+    assert_eq!(
+        psinode_native::index_gas::rule("indexGasStated"),
+        psinode_native::index_gas::Rule::Refused
+    );
 }
 
 /// What a service is (one that cannot fail, or not) is what it was when

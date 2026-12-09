@@ -76,6 +76,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("fileRead", Rule::Refused),
     ("emitEvent", Rule::Refused),
     ("indexEvent", Rule::Refused),
+    ("indexGasStated", Rule::Refused),
     ("eventsRegion", Rule::Refused),
     ("eventsWait", Rule::Refused),
 ];

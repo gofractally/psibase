@@ -132,6 +132,13 @@ impl HostRet for u32 {
     }
 }
 
+impl HostRet for u64 {
+    const TYPES: &'static [u8] = &[I64];
+    fn store(self, values: &mut [MaybeUninit<ValRaw>]) {
+        values[0].write(ValRaw::i64(self as i64));
+    }
+}
+
 impl HostRet for i32 {
     const TYPES: &'static [u8] = &[I32];
     fn store(self, values: &mut [MaybeUninit<ValRaw>]) {
@@ -307,6 +314,11 @@ host_functions! {
     /// On an index thread: the root (32 bytes) that thread reports for the
     /// block.
     chain fn index_set_root = "indexSetRoot" (root: Span) -> ();
+    /// In a transaction: the sum of the gas stated in the index requests
+    /// the transaction has made so far (those to the thread of the
+    /// services that cannot fail state none). For the service that bills
+    /// it, where it reads the transaction's CPU time.
+    chain fn index_gas_stated = "indexGasStated" () -> u64;
 }
 
 /// The host functions of `T` as an engine registers them, after checking

@@ -1500,6 +1500,20 @@ impl Host for NativeFunctions {
         )?)
     }
 
+    fn index_gas_stated(cx: &mut HostContext<'_, Self>) -> HostResult<u64> {
+        // The same on every node: it is what the transaction's own
+        // `indexEvent` calls said. So it needs no subjective service in
+        // between, unlike the CPU time.
+        let tc = tc_of(cx);
+        let db_mode = db_mode_of(&tc);
+        check(
+            !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),
+            "the gas of index requests is a transaction's",
+        )?;
+        check(cx.host().is_privileged(), "indexGasStated requires privileges")?;
+        Ok(tc.block_context.index_gas_stated.get())
+    }
+
     fn index_set_root(cx: &mut HostContext<'_, Self>, root: Span) -> HostResult<()> {
         let tc = tc_of(cx);
         check(
