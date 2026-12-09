@@ -561,7 +561,7 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
                     line(if deposit { "You deposit" } else { "You withdraw" }, with(units as u128, token)),
                     line("From", if deposit { wallet } else { trading }),
                     line("To", if deposit { trading } else { wallet }),
-                    line("Asked by", "your client: the transfer is the wallet's, in one transaction"),
+                    line("Approved in", "your wallet, before anything moves"),
                 ]
                 .into_iter()
                 .chain(context.wallet.filter(|_| deposit).map(|has| line("Your wallet has", with(has, token))))

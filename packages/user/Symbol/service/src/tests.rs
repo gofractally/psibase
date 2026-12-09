@@ -504,6 +504,19 @@ fn who_holds_which_symbol_is_kept_as_the_nfts_move(chain: psibase::Chain) -> Res
     // who takes it.
     Wrapper::push_from(&chain, alice).unassign(token).get()?;
     check(vec![(alice, true, abc), (alice, true, def)]);
+    // Put on again while it is still on offer to her: this one action,
+    // nothing of the nft service's from her. Nobody else can: the offer
+    // is hers, and the token must be the sender's own.
+    let bobs = ::tokens::Wrapper::push_from(&chain, bob)
+        .create(psibase::services::token_types::Precision::new(2).unwrap(), 1000.into())
+        .get()?;
+    assert!(refusal(Wrapper::push_from(&chain, bob).assign(bobs, abc)).contains("not on offer from the token's owner"));
+    Wrapper::push_from(&chain, alice).assign(token, abc).get()?;
+    check(vec![(alice, true, def)]);
+    assert_eq!(owner_of(&chain, abc_nft), Wrapper::SERVICE);
+    assert!(nfts(Wrapper::SERVICE).getCredRecord(abc_nft).get()?.is_none(), "the offer was withdrawn");
+    Wrapper::push_from(&chain, alice).unassign(token).get()?;
+    check(vec![(alice, true, abc), (alice, true, def)]);
     nfts(alice).debit(abc_nft, "".into()).get()?;
     check(vec![(alice, false, abc), (alice, true, def)]);
 

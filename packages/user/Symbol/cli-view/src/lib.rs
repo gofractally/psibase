@@ -1,9 +1,11 @@
 //! The symbol market on a terminal: `symbol`'s `/cli.view.wasm`.
 //!
 //! One screen: a name, what it costs now, and buying it for a token the
-//! user owns. It asks its own app's plugin and nothing else; the payment
-//! is the wallet's plugin's to add, which symbol's plugin asks for, and
-//! the question before anything is signed is the client's.
+//! user issued (or to keep for later). It asks its own app's plugin and
+//! nothing else, and every sentence about a name or a purchase is that
+//! plugin's (the page shows the same). The payment is the wallet's: the
+//! plugin asks the wallet's plugin for it, and the wallet asks the person
+//! in its own view where it must.
 //!
 //! Below it, the user's symbols that are on no token, a page at a time,
 //! in the ORDER THE SYMBOL SERVICE KEEPS THEM: what the user owns first,
@@ -28,7 +30,7 @@ struct Market {
     /// The name, and the number of the token to put it on.
     fields: [String; 2],
     focus: usize,
-    quote: Option<api::Quote>,
+    quote: Option<api::Offer>,
     /// The user's symbols that are on no token: the page on screen, in
     /// the service's order.
     free: Vec<api::FreeSymbol>,
@@ -59,6 +61,9 @@ pub const FREE_PAGE: u32 = 20;
 
 const HINT: &str = "type a name, Enter: its price   Tab: the token   Enter there: buy   Esc: leave";
 
+/// Said when the wallet has to ask the person first.
+pub const APPROVE_FIRST: &str = "Approve the payment in your wallet, then press Enter here again.";
+
 fn redraw() {
     with(|m| {
         let Some(mut screen) = m.screen.take() else { return };
@@ -74,19 +79,12 @@ fn redraw() {
                 Line::from(""),
             ];
             match &m.quote {
-                None => lines.push(Line::styled("  A symbol is 3 to 7 letters. It is bought for a token you own.", dim)),
-                Some(q) if q.taken => lines.push(Line::from(format!("  {} is taken.", q.symbol.to_uppercase()))),
-                Some(q) if !q.on_sale || !q.open => {
-                    lines.push(Line::from(format!("  Symbols of {} letters are not for sale now.", q.symbol.len())))
-                }
-                Some(q) => {
-                    lines.push(Line::from(format!(
-                        "  {} costs {} now, in the smallest unit of token #{}.",
-                        q.symbol.to_uppercase(),
-                        q.price,
-                        q.token_id
-                    )));
-                    lines.push(Line::styled("  The price moves with demand. Enter on Token buys it for at most that.", dim));
+                None => lines.push(Line::styled("  A symbol is a short name for a token: 3 to 7 letters.", dim)),
+                Some(offer) => {
+                    lines.push(Line::from(format!("  {}", offer.says)));
+                    if offer.state == api::offer::FOR_SALE {
+                        lines.push(Line::styled("  The price moves with demand. Token: the number of a token you created (your wallet shows it), or empty to keep the symbol for later. Enter there buys.", dim));
+                    }
                 }
             }
             lines.push(Line::from(""));
@@ -180,12 +178,14 @@ async fn turn_free(forward: bool) {
 
 async fn price() {
     let name = with(|m| m.fields[0].clone());
-    match plugin().quote(name).await {
-        Ok(quote) => {
+    match plugin().offer(name).await {
+        Ok(offer) => {
             with(|m| {
-                m.quote = Some(quote);
+                if offer.state == api::offer::FOR_SALE {
+                    m.focus = 1;
+                }
+                m.quote = Some(offer);
                 m.message.clear();
-                m.focus = 1;
             });
             redraw();
         }
@@ -197,13 +197,27 @@ async fn price() {
 }
 
 async fn buy() {
-    let (name, token, most) = with(|m| (m.fields[0].clone(), m.fields[1].clone(), m.quote.as_ref().map(|q| q.price.clone())));
+    let (name, token, most) = with(|m| (m.fields[0].clone(), m.fields[1].clone(), m.quote.as_ref().filter(|q| q.state == api::offer::FOR_SALE).map(|q| q.price_units.clone())));
     let Some(most) = most else { return say(Err(pcp::Error::new("Enter on the name first: its price"))) };
-    let Ok(token) = token.trim().parse::<u32>() else { return say(Err(pcp::Error::new("Token: the number of a token you own"))) };
+    // No token named: the symbol is kept for later.
+    let token = match token.trim() {
+        "" => 0,
+        text => match text.parse::<u32>() {
+            Ok(token) if token != 0 => token,
+            _ => return say(Err(pcp::Error::new("Token: the number of a token you created, or empty"))),
+        },
+    };
     say(Ok("Buying…".to_string()));
-    let result = plugin().buy(token, name.clone(), most).await;
-    say(result.map(|id| format!("Bought {} for token #{token}  ·  transaction {}…", name.to_uppercase(), id.chars().take(12).collect::<String>())));
-    with(|m| m.quote = None);
+    // No address to return to in a terminal: the wallet's view comes to
+    // the front by itself where the person must decide.
+    match plugin().buy(token, name, most, String::new()).await {
+        Ok(done) => {
+            say(Ok(done.text));
+            with(|m| m.quote = None);
+        }
+        Err(error) if error.kind() == pcp::kind::NEEDS_USER => say(Err(pcp::Error::new(APPROVE_FIRST))),
+        Err(error) => say(Err(error)),
+    }
     load_free(Page::first(FREE_PAGE)).await;
     redraw();
 }

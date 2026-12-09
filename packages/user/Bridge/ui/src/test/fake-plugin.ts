@@ -52,6 +52,7 @@ export const progress = (seq: number, state: string, more: Partial<Progress> = {
     expires: 0,
     expired: false,
     arrived: false,
+    arrived_by: "",
     ...more,
 });
 
@@ -63,7 +64,7 @@ export const waiting = (seq: number, state: string, more: Partial<Waiting> = {})
     kept: true,
     has_body: true,
     token: 12,
-    token_name: "wrapped CFE",
+    token_name: "CFE",
     amount: "10.00",
     units: 1000,
     receiver: "bob",
@@ -71,7 +72,7 @@ export const waiting = (seq: number, state: string, more: Partial<Waiting> = {})
     ...more,
 });
 
-export const deposit = (token = 12, amount = "2.00", token_name = "wrapped CFE"): Deposit => ({
+export const deposit = (token = 12, amount = "2.00", token_name = "CFE"): Deposit => ({
     token,
     token_name,
     amount,
@@ -118,6 +119,11 @@ export class FakePlugin implements BridgePlugin {
     found: Waiting | null = null;
     /** A method that is refused with this text, until a test takes it away. */
     refuse: Partial<Record<keyof Methods, string>> = {};
+    /** The hops the page handed back on the person's press (`proceed`), in order. */
+    proceeded: string[] = [];
+    proceed(need: { hop: string }) {
+        this.proceeded.push(need.hop);
+    }
     private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
 
     constructor(public user = "alice") {}
@@ -172,7 +178,14 @@ export class FakePlugin implements BridgePlugin {
     async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]> {
         this.calls.push({ method, args: args as Record<string, unknown> });
         const refusal = this.refuse[method];
-        if (refusal) throw new Error(refusal);
+        if (refusal) {
+            // ANOTHER APP NEEDS THE PERSON: as the library reports it on a page of its own host (`needsUser`). The hop
+            // is the supervisor's and opaque to the page; here it reads as where it leads, so that a test can say so.
+            const needs = /^needs-user: ([a-z][a-z0-9-]*) ([A-Za-z0-9_-]+): /.exec(refusal);
+            const error = new Error(refusal);
+            if (needs) Object.assign(error, { name: "ClientPluginError", needs: { app: needs[1], hop: `https://${needs[1]}.chain-a.example/approve.html?request=${needs[2]}&user=${this.user}` } });
+            throw error;
+        }
         const done = <R>(result: R) => result as Methods[K]["result"];
         const a = args as Record<string, unknown>;
         const same = (row: Waiting) => row.from_chain === a.from_chain && Number(row.seq) === a.seq;
@@ -243,7 +256,7 @@ export class FakePlugin implements BridgePlugin {
                     block: 12,
                     seq,
                     link: linkOf(HERE, seq),
-                    text: `${a.amount} CFE is locked here. ${a.receiver} receives ${a.amount} wrapped CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number ${seq}, and can be received there for ${a.days} days. Keep the link: it is what the transfer is received with.`,
+                    text: `${a.amount} CFE is locked here. ${a.receiver} receives ${a.amount} CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number ${seq}, and can be received there for ${a.days} days. Keep the link: it is what the transfer is received with.`,
                 });
             }
             case "take_back":
@@ -281,7 +294,7 @@ export class FakePlugin implements BridgePlugin {
             }
             case "arrived":
                 this.own();
-                this.sentRows = this.sentRows.map((row) => (row.to_chain === a.to_chain && Number(row.seq) === a.seq ? { ...row, arrived: true } : row));
+                this.sentRows = this.sentRows.map((row) => (row.to_chain === a.to_chain && Number(row.seq) === a.seq ? { ...row, arrived: true, arrived_by: String(a.by || row.arrived_by) } : row));
                 this.changed();
                 return done(null);
             case "this_chain":

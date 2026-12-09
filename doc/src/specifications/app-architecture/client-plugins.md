@@ -1866,6 +1866,22 @@ Known shortcuts and gaps in the prototype:
 - A module's change is found by asking (a minute apart), not told by the chain: there is no
   notice of a site's file changing yet.
 
+- **The terminal client on more than one network** (gofractally/psibase#2449; `rust/clpsi/src/networks.rs`,
+  `rust/clpsi/src/across.rs`; the README's "More than one network"). A home keeps its own session
+  and others beside it, by the network's address (`clpsi login <account> --network <address>`;
+  `whoami` lists all; `logout --network`). `clpsi send <amount> <token> to <name@network>
+  [--from account@network]` sends on one network and receives on the other as the person's own
+  account there, in one run; the bridge's terminal view asks the client for the same after its own
+  send (the screen request `carry(network, seq, body) -> Carried { arrived, text }` in
+  `psibase_client_plugin::term`). No plugin and no view gains a call on another network: clpsi
+  itself, on the other network, calls only that network's own `bridge` plugin and only its
+  `follows` and `receive_given`, after the person said yes once for that network on clpsi's own
+  question. Nobody signed in there: nothing is tried there, and the person is told, with the link.
+  Run live on a pair of networks with no carrier program (`rust/clpsi/tests/two_networks_test.py`).
+  NOT built: signing in on a second network through the browser (the key comes from
+  `clpsi key import`); a carry in a browser host (the web page finishes a transfer in the other
+  network's own window).
+
 ## Where legacy code departs from these principles
 
 Recorded so that new work does not copy it: pages calling other apps' plugins and fetching

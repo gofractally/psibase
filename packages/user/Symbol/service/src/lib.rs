@@ -375,7 +375,8 @@ pub mod tables {
         }
 
         /// Puts `symbol` on `token_id`, for `owner`, who must own the
-        /// token and must have offered the symbol's NFT to this service.
+        /// token, and must either have offered the symbol's NFT to this
+        /// service or be the account this service has it on offer to.
         pub fn assign(token_id: u32, symbol: AccountNumber, owner: AccountNumber) {
             let sym = Symbol::get_assert(symbol);
             let token = tokens::Wrapper::call().getToken(token_id).expect("token not found");
@@ -393,12 +394,21 @@ pub mod tables {
             let offer = Nft::call()
                 .getCredRecord(sym.ownerNft)
                 .expect("offer the symbol's NFT to the symbol service first");
-            assert!(
-                offer.creditor == owner && offer.debitor == get_service(),
-                "the symbol's NFT is not on offer from the token's owner",
-            );
-            Nft::call().debit(sym.ownerNft, "symbol in use".into());
-            Held::moved(&sym, notify::TAKEN, owner, get_service());
+            if offer.creditor == get_service() && offer.debitor == owner {
+                // Still here, on offer to this owner and never taken (a
+                // symbol just bought, or one taken off a token): the
+                // offer is withdrawn and the NFT stays where it is. The
+                // owner sends nothing but this action.
+                Nft::call().uncredit(sym.ownerNft, "symbol in use".into());
+                Held::moved(&sym, notify::TAKEN_BACK, get_service(), owner);
+            } else {
+                assert!(
+                    offer.creditor == owner && offer.debitor == get_service(),
+                    "the symbol's NFT is not on offer from the token's owner",
+                );
+                Nft::call().debit(sym.ownerNft, "symbol in use".into());
+                Held::moved(&sym, notify::TAKEN, owner, get_service());
+            }
             AssignedTable::read_write().put(&Self { tokenId: token_id, symbolId: symbol }).unwrap();
             // The token service keeps a token's symbol with the token, so
             // that it is read and reported with it: it is told.
@@ -676,7 +686,9 @@ pub mod service {
     /// Puts a symbol the sender owns on a `tokens` token the sender
     /// owns. The sender first offers the symbol's NFT to this service
     /// (`nft.credit`), in the same transaction; this service accepts it
-    /// and holds it while the symbol is in use. A token has at most one
+    /// and holds it while the symbol is in use. A symbol this service
+    /// still has on offer to the sender (bought and not taken, or taken
+    /// off a token and not taken) needs no such step: this action alone. A token has at most one
     /// symbol and a symbol at most one token. Without a symbol a token is
     /// known by its number; a symbol is never all digits, so the two
     /// cannot be confused.

@@ -76,6 +76,42 @@ DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM, written out in `src/hando
 to the RFC's own vectors (Appendix A.3.1) by the unit test `hpke_is_rfc_9180s_by_its_appendix_a_3_1`;
 `tests/cli_login_page.py --rfc` checks the stand-in against the same appendix.
 
+## More than one network
+
+A home has one network of its own (`session.json`: what `clpsi` alone
+opens) and may be signed in on others beside it. A network is named by its
+address, as it stands after the `@` of `bob@closed.localhost:8843`: the
+host, and the port where it is not 443.
+
+```text
+clpsi key import alice-closed.pem --name alice-closed
+clpsi login alice --network closed.localhost:8843 --key alice-closed
+clpsi whoami                                    every network, the home's own first
+clpsi logout --network closed.localhost:8843
+
+clpsi send 10 PSI to bob@closed.localhost:8843
+clpsi send 10 PSI to bob@open.localhost:8841 --from alice@closed.localhost:8843
+```
+
+`clpsi send` sends on the network it leaves from and then receives the
+transfer on the other network as the person's own account there, in the
+same run, and ends "Arrived on closed.localhost:8843." Its first line is
+always where from, where to and what ("From alice on open.localhost:8841
+to bob on closed.localhost:8843: 10 PSI"), before anything is signed; then
+it asks once (`--yes`: it does not). Nobody signed in on the other
+network: it is sent, clpsi says so plainly, and prints the link somebody
+with an account there opens. `--details` adds the transaction, the
+transfer's number and a refusal as it was given. The bridge's full-screen
+view does the same after its own send: it asks the client to `carry`
+(`psibase_client_plugin::term`), and clpsi asks the person once for a
+network, on its own question.
+
+How it is built, what authorises the calls on the other network, and what
+is never done silently: `src/across.rs` (the top of the file) and
+`src/networks.rs`. In short: no plugin and no view has a call that reaches
+another network; clpsi itself calls, there, only that network's own
+`bridge` plugin, and only its `follows` and `receive_given`.
+
 ## The parts
 
 | File | What it is |

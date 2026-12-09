@@ -139,7 +139,12 @@ struct Net {
 impl Net {
     /// Every chain's producers endorse the channel of every other.
     fn new(count: usize) -> Result<Net, psibase::Error> {
-        let chains: Vec<TestChain> = (0..count).map(|n| TestChain::boot(n as u8 + 1, &["Tokens", "Bridge"])).collect();
+        Net::with(count, &["Tokens", "Bridge"])
+    }
+
+    /// The same, of chains with these packages.
+    fn with(count: usize, packages: &[&str]) -> Result<Net, psibase::Error> {
+        let chains: Vec<TestChain> = (0..count).map(|n| TestChain::boot(n as u8 + 1, packages)).collect();
         for chain in &chains {
             for account in [alice(), bob(), mallory(), issuer()] {
                 chain.new_account(account)?;
@@ -613,5 +618,114 @@ fn a_return_that_expires_is_voided_by_the_real_relay_and_refunded_from_the_pool_
     assert_eq!(net.refund(B, A, 0, &body), Ok(false));
     assert_eq!((net.issued(B, wt), net.in_deposit(B, bob(), wt)), (1250, 1000));
     let _ = DAY;
+    Ok(())
+}
+
+// ---- a wrapped token's name in the token ledger ----
+
+const C: usize = 2;
+
+impl Net {
+    /// Chain `of` says what it is called (its Branding service's own
+    /// action, by its producers).
+    fn call_itself(&self, of: usize, name: &str) {
+        let branding = relay_core::BRANDING;
+        self.chains[of].as_producers(vec![Action { sender: branding, service: branding, method: MethodNumber::from("setNetworkName"), rawData: psio::to_pssz(&(name.to_string(),)).into() }]).ok().unwrap();
+    }
+    /// What chain `of` calls itself is PROVEN on chain `on`'s channel of it: anyone carries it.
+    fn prove_name(&self, of: usize, on: usize) {
+        let (from, to, channel) = (&self.chains[of], &self.chains[on], self.channels[&(on, of)]);
+        from.produce_to(from.checkpoint_after(from.head()));
+        let proof = relay_testing::name_proof(from, to, channel).expect("the name event, proven");
+        let naming = relay::Wrapper::pack_from(mallory()).setName(channel, proof.checkpoint.clone(), proof.events.clone(), proof.event.serial, proof.event.time, proof.event.name.clone());
+        assert_eq!(to.post(&proof.proofs, vec![naming]).error_text(), None);
+    }
+    /// The token's issuer on chain `on` names it, in the token ledger.
+    fn issuer_names(&self, on: usize, token: u32, group: &str, name: &str) {
+        tokens::Wrapper::push_from(&self.chains[on].chain, issuer()).setName(token, group.to_string(), name.to_string()).get().unwrap();
+    }
+    /// What the token ledger of chain `on` calls a token: (issuer, group, name), or nothing.
+    fn ledger_name(&self, on: usize, token: u32) -> Option<(AccountNumber, String, String)> {
+        tokens::Wrapper::push_from(&self.chains[on].chain, alice()).getName(token).get().unwrap().map(|n| (n.issuer, n.group, n.name))
+    }
+    /// The bridge's `name(token)` on chain `on`, by anybody: whether the token has a name after it.
+    fn name(&self, on: usize, token: u32) -> Result<bool, String> {
+        Wrapper::push_from(&self.chains[on].chain, mallory()).name(token).get().map_err(|e| e.to_string())
+    }
+}
+
+/// A WRAPPED TOKEN IS CALLED `bridge.<group>.<name>` IN THE TOKEN LEDGER:
+/// the group from what the source network calls itself, PROVEN here; the
+/// name from what its home chain calls it (a `Lock` carries it). Given at
+/// the first receive where both are known; else later, by anybody's
+/// `name(token)`; never where the bridge already has a token of that
+/// group and name; and a second network of the same first word gets a
+/// digit. Against the real token ledger and the real relay.
+#[psibase::test_case(packages("Merkle", "Relay", "Tokens", "Bridge", "Branding"))]
+fn a_wrapped_token_is_named_in_the_ledger_after_its_network_and_its_home_name(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut net = Net::with(3, &["Tokens", "Bridge", "Branding"])?;
+    let named = |group: &str, name: &str| Some((BRIDGE, group.to_string(), name.to_string()));
+
+    // 1. UNNAMED, THEN NAMED BY `name(token)`. On A the issuer calls its
+    // token GOLD (no symbol is registered: the issuer's own name for it is
+    // what the Lock carries). It arrives on B before B knows what A calls
+    // itself: the wrapped token has no name, and `name` gives it none.
+    let gold = net.home_token(A);
+    net.issuer_names(A, gold, "", "GOLD");
+    net.call_itself(A, "open-net");
+    let seq = net.deposit_and_send(A, alice(), gold, (A, gold), 1000, B, bob()).unwrap();
+    assert_eq!(net.carry(A, seq, B), Ok(true));
+    let w_gold = net.wrapped(B, A, gold).unwrap();
+    assert_eq!(net.ledger_name(B, w_gold), None, "the network's name is not proven on B yet");
+    assert_eq!(net.name(B, w_gold), Ok(false));
+    assert_eq!(net.ledger_name(B, w_gold), None);
+    // What its home chain said of it is kept: the bridge's own query.
+    assert_eq!(net.query(B, "wrappedTokens { token homeName homeIssuer }")["wrappedTokens"][0], serde_json::json!({ "token": w_gold, "homeName": "GOLD", "homeIssuer": issuer().to_string() }));
+    // A's name is proven on B: anybody's `name` now names it, ONCE AND FOR GOOD.
+    net.prove_name(A, B);
+    assert_eq!(net.name(B, w_gold), Ok(true));
+    assert_eq!(net.ledger_name(B, w_gold), named("open", "GOLD"));
+    assert_eq!(net.name(B, w_gold), Ok(true), "again: nothing to do, and no failure");
+    // (`name` is for a wrapped token only.)
+    let own = net.home_token(B);
+    refused(net.name(B, own), "that is not a token of another network");
+    net.check();
+
+    // 2. A SECOND TOKEN OF THE SAME NAME FROM THE SAME NETWORK STAYS
+    // UNNAMED: the bridge has `open.GOLD` already. (On A the issuer has two
+    // tokens it calls GOLD, in two groups of its own; a Lock carries the
+    // name alone.) Its transfer is received all the same.
+    let other_gold = net.home_token(A);
+    net.issuer_names(A, other_gold, "old", "GOLD");
+    let seq = net.deposit_and_send(A, alice(), other_gold, (A, other_gold), 700, B, bob()).unwrap();
+    assert_eq!(net.carry(A, seq, B), Ok(true));
+    let w_other = net.wrapped(B, A, other_gold).unwrap();
+    assert_eq!(net.in_deposit(B, bob(), w_other), 700);
+    assert_eq!(net.ledger_name(B, w_other), None);
+    assert_eq!(net.name(B, w_other), Ok(false));
+    assert_eq!(net.ledger_name(B, w_gold), named("open", "GOLD"), "the first keeps its name");
+
+    // 3. NAMED AT THE FIRST RECEIVE, where the network's name is proven
+    // before anything arrives; and A SECOND NETWORK OF THE SAME FIRST WORD
+    // gets a digit: C calls itself open-two, and B already has "open".
+    net.call_itself(C, "open-two");
+    net.prove_name(C, B);
+    let c_gold = net.home_token(C);
+    net.issuer_names(C, c_gold, "", "GOLD");
+    let seq = net.deposit_and_send(C, alice(), c_gold, (C, c_gold), 500, B, bob()).unwrap();
+    assert_eq!(net.carry(C, seq, B), Ok(true));
+    let w_c = net.wrapped(B, C, c_gold).unwrap();
+    assert_eq!(net.ledger_name(B, w_c), named("open2", "GOLD"));
+    // A token its home chain gives no name stays unnamed there too.
+    let plain = net.home_token(C);
+    let seq = net.deposit_and_send(C, alice(), plain, (C, plain), 300, B, bob()).unwrap();
+    assert_eq!(net.carry(C, seq, B), Ok(true));
+    let w_plain = net.wrapped(B, C, plain).unwrap();
+    assert_eq!(net.ledger_name(B, w_plain), None);
+    assert_eq!(net.name(B, w_plain), Ok(false));
+    // The ledger finds each by its name, as the bridge's.
+    let find = |group: &str| tokens::Wrapper::push_from(&net.chains[B].chain, alice()).getNamed(BRIDGE, group.to_string(), "GOLD".to_string()).get().unwrap();
+    assert_eq!((find("open"), find("open2"), find("old")), (Some(w_gold), Some(w_c), None));
+    net.check();
     Ok(())
 }

@@ -830,6 +830,9 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ClientPlugins
 )
+# cargo_psibase_package takes ONE value after DEPENDS: the package also
+# serves the symbol app's page (packages/user/Symbol/ui, web-apps.cmake).
+add_dependencies(Symbol_ext Symbol_js)
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Credentials.psi

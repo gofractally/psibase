@@ -362,8 +362,8 @@
             "text": "your wallet balance"
           },
           {
-            "label": "Asked by",
-            "text": "your client: the transfer is the wallet's, in one transaction"
+            "label": "Approved in",
+            "text": "your wallet, before anything moves"
           }
         ],
         "problem": ""
@@ -435,8 +435,8 @@
         "your trading balance at the exchange",
         "To",
         "your wallet balance",
-        "Asked by",
-        "your client: the transfer is the wallet's, in one transaction",
+        "Approved in",
+        "your wallet, before anything moves",
         "5 USD",
         "Withdraw"
       ],
@@ -626,8 +626,8 @@
             "text": "your trading balance at the exchange"
           },
           {
-            "label": "Asked by",
-            "text": "your client: the transfer is the wallet's, in one transaction"
+            "label": "Approved in",
+            "text": "your wallet, before anything moves"
           },
           {
             "label": "Your wallet has",
@@ -703,8 +703,8 @@
         "your wallet balance",
         "To",
         "your trading balance at the exchange",
-        "Asked by",
-        "your client: the transfer is the wallet's, in one transaction",
+        "Approved in",
+        "your wallet, before anything moves",
         "Your wallet has",
         "2.5 USD",
         "Deposit"
@@ -3185,8 +3185,8 @@
             "text": "your trading balance at the exchange"
           },
           {
-            "label": "Asked by",
-            "text": "your client: the transfer is the wallet's, in one transaction"
+            "label": "Approved in",
+            "text": "your wallet, before anything moves"
           }
         ],
         "problem": ""
@@ -3249,8 +3249,8 @@
         "your wallet balance",
         "To",
         "your trading balance at the exchange",
-        "Asked by",
-        "your client: the transfer is the wallet's, in one transaction",
+        "Approved in",
+        "your wallet, before anything moves",
         "Deposit"
       ],
       "typed": [
