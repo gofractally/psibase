@@ -1893,22 +1893,28 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         return `back at ${tab.url()}`;
                     });
 
-                    // WHAT A BROWSER CANNOT DO YET: the shop's transaction is [the wallet's transfer, the shop's
-                    // own action]: it crosses apps, the broker marks it as needing the user's confirmation, and the browser host refuses
-                    // every such transaction until its consent page (or the one-time vouch) exists. The wallet's plugin has by then USED
-                    // UP the approval (it is erased before its action is added). So today: refused in words, nothing pushed, approval gone.
-                    // The day the host can confirm, this step turns red and is rewritten to "one transaction, applied". If it is ever
-                    // seen APPLIED here before that, a transaction crossing apps was signed without the user being asked: say so at once.
-                    await step("APPROVE: back at the shop the same call uses up the approval, and the browser host REFUSES the shop's transaction (the wallet's transfer and the shop's own action cross apps; no consent page yet): nothing is pushed, and the id is gone", async () => {
+                    // STEP 7 OF THE FLOW (gofractally/psibase#2463): the shop's transaction is [the wallet's transfer, the shop's own
+                    // action]. The wallet's plugin uses up the approval and adds its transfer WITH ITS WORD that the user allowed
+                    // it; the shop's plugin adds its own action and submits; the host asks nobody and signs: ONE transaction of both
+                    // apps' actions, applied. (An action another app's plugin adds WITHOUT that word is still refused in a browser:
+                    // "BUY" above and the evidence steps hold that.)
+                    await step("APPROVE: back at the shop the same call uses up the approval and ONE transaction is signed unasked and applied: the wallet's transfer, allowed by the wallet's own plugin, and the shop's own action; the balance moved once and the id is gone", async () => {
                         await tab.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
                         const { result, sent } = await ask(tab, buy("approve one"));
-                        expect(sent.length === 0 || !applied(sent[0]), `A TRANSACTION CROSSING APPS WAS APPLIED from a page of the shop: ${words(sent)}`);
-                        expect(!result.ok && sent.length === 0, `the call ${result.ok ? `passed: ${result.value}` : `failed with: ${said(result)}`}; pushed ${sent.length}: ${words(sent)}`);
-                        expect(!idOf(result), `the approval was not used: the wallet asked again at once with ${said(result)}`);
+                        expect(result.ok && /^paid [0-9a-f]+$/i.test(String(result.value)), `the call ${result.ok ? `answered: ${result.value}` : `failed with: ${said(result)}`}; pushed ${sent.length}: ${words(sent)}`);
+                        expect(sent.length === 1 && applied(sent[0]), `pushed ${sent.length}, applied ${sent.map(applied)}: ${words(sent)}`);
+                        const named = sent[0].actions.map((a) => told(a, A));
+                        const own = named.filter((n) => !/own fuel|vserver\./.test(n));
+                        expect(
+                            own.length === 2 && /^tokens\.transfer\(to another account, \d+ units, memo "approve one"\)$/.test(own[0]) && own[1] === `${SHOP}.anything`,
+                            `the transaction is not the wallet's transfer and the shop's action: ${named.join(", ")}`,
+                        );
                         const gone = await walletRequest(id);
                         expect(!gone.ok && gone.source === "plugin" && gone.message.startsWith("no-request: "), `a used id answers ${JSON.stringify(gone).slice(0, 200)}`);
-                        expect((await psi()) === before, `the balance moved from ${before} to ${await psi()}`);
-                        return `the host: ${said(result).slice(0, 200)}`;
+                        const after = await psi();
+                        expect(after !== before, `the balance did not move: ${before}`);
+                        before = after;
+                        return `${result.value}: ${named.join(" + ")}; balance ${after}`;
                     });
 
                     await step("APPROVE: the same payment asked again is a NEW request (an approval is for one), and the page now says when this app was first approved here", async () => {
@@ -1951,9 +1957,9 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         const given = await walletTab.evaluate(() => window.plugin.call("payment_permissions", window.page1));
                         expect(given.edges.length === 0, `the wallet lists ${JSON.stringify(given.edges).slice(0, 300)}`);
                         await tab.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
-                        // (As above: the approval is used up by the shop's call, and the host refuses the transaction that crosses apps.)
+                        // (As above: the approval is used up by the shop's call, and the one transaction of both apps' actions is applied.)
                         const paid = await ask(tab, buy("approve standing", { standing: true }));
-                        expect(!paid.result.ok && !idOf(paid.result) && paid.sent.length === 0, `the approved payment: ${paid.result.ok ? paid.result.value : said(paid.result)}; pushed ${paid.sent.length}`);
+                        expect(paid.result.ok && paid.sent.length === 1 && applied(paid.sent[0]), `the approved payment: ${paid.result.ok ? paid.result.value : said(paid.result)}; pushed ${paid.sent.length}: ${words(paid.sent)}`);
                         await walletAway();
                         const after = await ask(tab, buy("approve standing", { standing: true }));
                         expect(!after.result.ok && idOf(after.result) && after.sent.length === 0, `the like, asked afterwards, was ${after.result.ok ? `answered ${after.result.value}` : `refused with ${said(after.result)}`}; pushed ${after.sent.length}`);

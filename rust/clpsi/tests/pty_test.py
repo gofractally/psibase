@@ -926,11 +926,7 @@ def p9_another_app_asks_for_a_payment(bob, broker, transcripts):
         check('You have not approved anything for @nft on this device before.' in asked and not re.search(r'[0-9a-f]{32}', asked),
               'it says this is the first approval for @nft here, and shows no id')
         terminal.send(b'a')
-        # (TODAY the host still asks about a transaction two apps added to.)
-        terminal.until(lambda s: 'Sign this transaction?' in s.text() and 'nft.mint' in s.text() and s.row(0).startswith(' clpsi  nft │ bob'),
-                       'one key approved: the asker is in front again, and clpsi asks its own question for a transaction that crosses apps')
-        check(True, 'one key (a) approved; the asker\'s view is back by itself; clpsi\'s own question follows (today\'s signing rule)')
-        terminal.send(b'\r')
+        # (gofractally/psibase#2463: the wallet's plugin said the user allowed its transfer, so clpsi asks nothing more.)
         terminal.until(lambda s: re.search(r'BOUGHT: paid [0-9a-f]{64}', s.text()) and 'The shop' in s.text() and s.row(0).startswith(' clpsi  nft │ bob') and last(s),
                        'the asker\'s screen, with its transaction')
         check('tokens.transfer + nft.mint' in w.log_of(bob), 'the asker\'s screen is back with ONE transaction of both actions: tokens.transfer + nft.mint')

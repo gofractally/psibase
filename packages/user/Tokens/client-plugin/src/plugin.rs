@@ -308,6 +308,13 @@ where
     finished(request, outcome, Some(did)).await
 }
 
+/// As [`add`], with the wallet's word that the user allowed the action: see
+/// `SharedTransaction::add_allowed`. Called only where an approval was just
+/// used up or a standing permission was just counted.
+async fn add_allowed(tx: &host::SharedTransaction, action: psibase::Action, how: host::Allowed) -> Result<()> {
+    tx.add_allowed(action.method.to_string(), action.rawData.to_vec(), how).await
+}
+
 async fn add(tx: &host::SharedTransaction, action: psibase::Action) -> Result<()> {
     tx.add(action.method.to_string(), action.rawData.to_vec()).await
 }
@@ -3116,7 +3123,9 @@ impl ApiHandler for Tokens {
                     // one retry that finds it as it was.
                     if table.erase_if(&row.id, row).await? {
                         state::decisions_changed();
-                        add(&host::join_transaction(tx), pay).await?;
+                        // THE WALLET'S WORD (gofractally/psibase#2463): the user approved exactly this, on the
+                        // wallet's own page, and that approval is now used up. The host signs on it, unasked.
+                        add_allowed(&host::join_transaction(tx), pay, host::Allowed::Once).await?;
                         return Ok(true);
                     }
                 }
@@ -3154,7 +3163,9 @@ impl ApiHandler for Tokens {
                         table.erase(&id).await?;
                         state::decisions_changed();
                     }
-                    add(&host::join_transaction(tx), pay).await?;
+                    // THE WALLET'S WORD: a standing permission of the user's covers this, and it is counted.
+                    // (A host that keeps a record of standing permissions signs only while its record stands.)
+                    add_allowed(&host::join_transaction(tx), pay, host::Allowed::Standing).await?;
                     return Ok(true);
                 }
             }

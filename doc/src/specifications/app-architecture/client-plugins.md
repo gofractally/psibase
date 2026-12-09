@@ -185,9 +185,11 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
    `rust/psibase/src/verifier.rs`; a test in `clpsi` holds the two together). A new key
    type is added to it in the same change as its verifier.
 2. **Only on a transaction that needs no question: the view that started it is the opener's
-   app's, and every action is the opener's app's.** A transaction under a standing
-   permission carries none, and one with evidence that would need the user's word (another
-   app's view started it, or it holds another app's action) is refused, not asked about.
+   app's, and every action is the opener's app's or was added by its own service's plugin
+   with its word that the user allowed it** (`add_allowed`, gofractally/psibase#2463). A
+   transaction under a standing permission (`submit_under`) carries none, and one with
+   evidence that would need the user's word (another app's view started it, or it holds
+   another app's action that nobody said the user allowed) is refused, not asked about.
    Evidence authorizes nothing by itself and names no sender: it is consumed only by an
    action that recomputes the claim and requires it. There are two doors:
    - `submit_with`: the plugin's own transaction of its own service's actions, with its own
@@ -1563,10 +1565,18 @@ tests):
   standing permission scoped to (app, token, destination), the wallet's plugin adds its own
   `transfer` and the asker submits one transaction. The record is read by its id, which is
   128 random bits, by the wallet's own view only (`request(id)`; one refusal, `no-request`,
-  for every id nothing is under). *What is not yet so:* the host's check knows nothing of an
-  approval given in the owning app's view, so `clpsi` still asks its own question ("Sign this
-  transaction?") for such a transaction, after the wallet's screen; and a browser host
-  refuses it (CONFIRMED is not built). See `packages/user/Tokens/client-plugin/README.md`.
+  for every id nothing is under). The wallet's plugin adds its `transfer` WITH ITS WORD that
+  the user allowed it (`SharedTransaction::add_allowed`, `Once` or `Standing`:
+  gofractally/psibase#2463), and both hosts then sign the asker's one transaction with no
+  further question: `clpsi` asks nothing after the wallet's screen, and the browser host
+  signs it under its check's JOINED branch (each other app's service named by the broker with
+  how its own plugin said the user allowed it; `standing` needs the host's vouch record). An
+  action another app's plugin adds WITHOUT that word is asked about in the terminal and
+  refused in a browser, as before: the wallet's `deposit_into`, `withdraw_from` and
+  `accept_into`, and every joining method of nft, symbol and sites, are such today. The rule,
+  what the host now trusts, and the list of every such method are in
+  `packages/user/Supervisor/SHARED-TRANSACTION.md`; `rust/psibase_broker/tests/allowed_sites.rs`
+  holds the list of the lines that say the word. See `packages/user/Tokens/client-plugin/README.md`.
 - The landing page as an app: `packages/user/Www/client-plugin` and `cli-view`; `card()` in
   the tokens, profiles and symbol client plugins; `clpsi` with no app opens `www`, F1 comes
   back to it, Enter on a card opens the app; the head block ticks with nobody signed in. The

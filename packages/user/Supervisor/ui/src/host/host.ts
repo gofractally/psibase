@@ -155,6 +155,8 @@ export type SubmitRequest = {
     origin: string;
     /** The service whose plugin vouched with a standing permission (the broker's word); none: not under one. */
     under: string | undefined;
+    /** The services whose own plugins said the user allowed their actions (the broker's word); none: absent. */
+    joined?: { service: string; how: string }[];
     /** How many leading actions the broker obtained from the fuel app's plugin (the broker's word). */
     fuel: number;
     /**
@@ -702,6 +704,7 @@ export class ClientHost {
                     app: call.app,
                     origin: call.origin,
                     under: call.under ?? undefined,
+                    ...(Array.isArray(call.joined) && call.joined.length > 0 ? { joined: call.joined.map((j) => ({ service: j?.service, how: j?.how })) } : {}),
                     fuel: call.fuel ?? 0,
                     ...(evidence ? { evidence } : {}),
                     channel,

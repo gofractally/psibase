@@ -159,6 +159,89 @@ describe("STANDING: under a permission the host saw the user give", () => {
     });
 });
 
+describe("JOINED: a transaction several apps' plugins built, each other app's plugin saying the user allowed its action", () => {
+    // The bridge's page: the bridge's own action, and the wallet's transfer that the wallet's plugin added and allowed.
+    const both = [act("shop", "order"), act("tokens", "transfer")];
+    const once = [{ service: "tokens", how: "once" }];
+    const standing = [{ service: "tokens", how: "standing" }];
+    const VOUCHED: [string, string, string][] = [["alice", "tokens", "shop"]];
+    it("signed: the page's own action and the wallet's, allowed once on the wallet's word", async () => {
+        expect(await check(both, { joined: once })).toBe("joined");
+        // In any order, and with only the other app's action.
+        expect(await check([act("tokens", "transfer"), act("shop", "order")], { joined: once })).toBe("joined");
+        expect(await check([act("tokens", "transfer")], { joined: once })).toBe("joined");
+        // Two other apps, each by its own plugin's word.
+        expect(await check([...both, act("nft", "debit")], { joined: [...once, { service: "nft", how: "once" }] })).toBe("joined");
+    });
+    it("asks the key store for the page's session and for each joined service's, and no vouch for `once`", async () => {
+        const { stores, asked } = await world();
+        const result = await checkHostTransaction(packed(both), claims(both, { joined: once }), stores);
+        expect(result.ok).toBe(true);
+        expect(asked).toEqual(["entered shop", "entered tokens"]);
+    });
+    it("refused: an action of a service that is neither the page's nor a joined one", async () => {
+        const rx = /neither shop nor one whose plugin said the user allowed it/;
+        expect(await check([...both, act("symbol", "buy")], { joined: once })).toMatch(rx);
+        expect(await check([act("symbol", "buy")], { joined: once })).toMatch(rx);
+    });
+    it("refused: the same transaction with NOBODY's word is not signed (the wallet's action added plainly)", async () => {
+        expect(await check(both)).toMatch(/an action of another service is not signed for a page of shop unasked/);
+        expect(await check(both, { joined: [] })).toMatch(/an action of another service is not signed for a page of shop unasked/);
+        expect(await check(both, { confirm: true })).toMatch(/^declined: this needs your confirmation/);
+    });
+    it("refused: a joined name with no action, the page's own name, a name twice, what is not an app, a way not known", async () => {
+        expect(await check(both, { joined: [...once, { service: "nft", how: "once" }] })).toMatch(/nft is said to have joined, and no action is its/);
+        expect(await check(both, { joined: [...once, { service: "shop", how: "once" }] })).toMatch(/shop's own actions are its own page's/);
+        expect(await check(both, { joined: [...once, ...once] })).toMatch(/tokens is named twice/);
+        for (const service of ["", "Tokens", "tokens/view", "x-admin"]) expect(await check(both, { joined: [{ service, how: "once" }] })).toMatch(/a joined service is not an app/);
+        for (const how of ["", "Once", "by-rule", "harmless"]) expect(await check(both, { joined: [{ service: "tokens", how }] })).toMatch(/is not a way this host knows/);
+        expect(await check(both, { joined: "tokens" as unknown as [] })).toMatch(/not a list/);
+        expect(await check(both, { joined: [null] as unknown as [] })).toMatch(/a joined service is not an app/);
+    });
+    it("refused: an account-control service's action, whoever's word it has", async () => {
+        for (const service of ["accounts", "auth-sig"]) {
+            expect(denied(service)).toBe(true);
+            expect(await check([act("shop"), act(service, "setKey")], { joined: [{ service, how: "once" }] })).toMatch(new RegExp(`an action of ${service} is sent from its own page only`));
+        }
+    });
+    it("refused: the joined service is not entered as the user in this browser (nobody, or another account)", async () => {
+        const rx = /^not-signed-in: tokens, whose plugin allowed its action, is not entered as alice/;
+        expect(await check(both, { joined: once }, { entered: { shop: "alice" } })).toMatch(rx);
+        expect(await check(both, { joined: once }, { entered: { shop: "alice", tokens: "bob" } })).toMatch(rx);
+        // And the page's own session, as ever.
+        expect(await check(both, { joined: once }, { entered: { tokens: "alice" } })).toMatch(/^not-signed-in: shop is not entered as alice/);
+    });
+    it("`standing` needs the host's own record, as a standing permission does everywhere", async () => {
+        const rx = /tokens holds no standing permission the host saw alice give shop/;
+        expect(await check(both, { joined: standing })).toMatch(rx);
+        expect(await check(both, { joined: standing }, { vouches: [["alice", "tokens", "market"]] })).toMatch(rx);
+        expect(await check(both, { joined: standing }, { vouches: [["bob", "tokens", "shop"]] })).toMatch(rx);
+        expect(await check(both, { joined: standing, chain: "another" }, { vouches: VOUCHED })).toMatch(rx);
+        expect(await check(both, { joined: standing }, { vouches: VOUCHED })).toBe("joined");
+    });
+    it("refused, not resolved: `joined` with confirm true, and with `under`", async () => {
+        const rx = /allowed by the plugins that built it, or to be confirmed, or under a standing permission: one of them/;
+        expect(await check(both, { joined: once, confirm: true })).toMatch(rx);
+        expect(await check(both, { joined: once, under: "tokens" }, { vouches: VOUCHED })).toMatch(rx);
+    });
+    it("fuel leads it as it leads any transaction, and is held to its shape", async () => {
+        expect(await check([...fuel(), ...both], { joined: once, fuel: 2 })).toBe("joined");
+        expect(await check([...fuel({ amount: 5000n }), ...both], { joined: once, fuel: 2 })).toMatch(/^fuel: /);
+    });
+    it("an action sent by another account is not signed, joined or not", async () => {
+        const { stores } = await world();
+        const result = await checkHostTransaction(packTransaction([{ sender: "alice", ...both[0] }, { sender: "bob", ...both[1] }]), claims(both, { joined: once }), stores);
+        expect(result).toEqual({ ok: false, why: "an action sent by another account is not signed as alice" });
+    });
+    it("what was handed in is copied first: changing the list afterwards changes nothing", async () => {
+        const { stores } = await world({ entered: { shop: "alice", tokens: "alice" } });
+        const handed = [{ service: "tokens", how: "once" }];
+        const slow: ConsentStores = { ...stores, enteredAs: async (app) => (await Promise.resolve(), (handed[0].service = "symbol"), stores.enteredAs(app)) };
+        const result = await checkHostTransaction(packed(both), claims(both, { joined: handed }), slow);
+        expect(result.ok && result.checked.branch).toBe("joined");
+    });
+});
+
 describe("CONFIRMED and the exclusive branches", () => {
     it("refused for now: what needs the user's confirmation, whatever else holds", async () => {
         expect(await check([act("shop")], { confirm: true })).toMatch(/^declined: this needs your confirmation/);
