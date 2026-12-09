@@ -1008,9 +1008,22 @@ if (postedThere)
     await step("2w", `${NAME.B}'s WALLET on chain B shows it: the token's screen lists what the bridge holds for them`, b, async (page) => {
         const token = (await ask(rootB, "bridge", `wrapped(homeChain: "${idA}", homeToken: ${PSI_A})`)).wrapped;
         if (token === null || token === undefined) throw new Error("chain B's bridge knows no token for what arrived");
-        await page.goto(`https://tokens.${rootB}/token/${token}`);
+        const at = `https://tokens.${rootB}/token/${token}`;
+        await page.goto(at);
         const held = heldFor(page.locator("main"), "bridge");
-        await until(b, "the wallet shows nothing held by the bridge for them", () => held.first().isVisible(), 60000);
+        // (A person who has not been on the wallet's host yet logs in there first: "Log in", then "Continue as …".)
+        let loggedIn = false;
+        await until(b, "the wallet shows nothing held by the bridge for them", async () => {
+            if (await held.first().isVisible().catch(() => false)) return true;
+            const logIn = page.getByRole("button", { name: "Log in" }).first();
+            if (!loggedIn && (await logIn.isVisible().catch(() => false))) {
+                await logIn.click();
+                loggedIn = true;
+            } else if (loggedIn && new URL(page.url()).host === `tokens.${rootB}` && new URL(page.url()).pathname !== `/token/${token}` && !(await page.getByRole("button", { name: /^Continue as / }).first().isVisible().catch(() => false))) {
+                await page.goto(at);
+            }
+            return false;
+        }, 90000);
         const figure = (await held.first().locator('[data-testid="address-amount"], [data-testid="token-balance"]').first().innerText()).trim();
         if (!figure.startsWith(Number(AMOUNT).toFixed(0))) throw new Error(`the wallet shows ${figure} held by the bridge, and ${AMOUNT} was sent`);
         return `held for ${NAME.B} by @bridge: ${figure} of token ${token}; ${await snap(b, "wallet-held")}`;

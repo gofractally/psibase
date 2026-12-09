@@ -71,6 +71,8 @@ let busy = false;
 let failed = "";
 /** The receipt's line holds what is waited for, not what a press said. */
 let waitNote = false;
+/** Why this chain could not say where it is, for the proof to start from. */
+let wantFailed = "";
 const opener = (): Window | null => (window.opener && window.opener !== window ? (window.opener as Window) : null);
 
 /** A message to the page that opened this window: to the origin that asked, and no other. */
@@ -112,8 +114,9 @@ const draw = () => {
         show("post-signin", view.signIn);
         // (What a press said stays until the next press; before one, what is waited for.)
         if (view.note || waitNote) {
-            $("post-said").className = "note";
-            $("post-said").textContent = view.note;
+            const failedHere = !!wantFailed && !view.signIn;
+            $("post-said").className = failedHere ? "bad" : "note";
+            $("post-said").textContent = failedHere ? wantFailed : view.note;
         }
         waitNote = !!view.note;
     }
@@ -134,6 +137,7 @@ const read = async () => {
         return draw();
     }
     draw();
+    if (held.post && !held.post.proof) void wantProof(held.post);
     // A site answered before is answered without a press; a new one waits for the press.
     if (held.ask && !held.post && held.answered === null && known && state.user) void answer();
 };
@@ -172,10 +176,12 @@ const receiveIt = async (post: Post) => plugin.call("receive_given", { from_chai
 
 /** Tells the sending page where this chain is, so that the proof it exports starts there. */
 const wantProof = async (post: Post) => {
+    wantFailed = "";
     try {
         tell({ bridge: 1, type: "want", id: post.id, changes: await plugin.call("follows", { from_chain: post.fromChain }) });
     } catch (error) {
-        failed = plainWords(error);
+        // Said where the person looks, in place of what was waited for.
+        wantFailed = plainWords(error);
         draw();
     }
 };
@@ -247,7 +253,8 @@ window.addEventListener("message", (event: MessageEvent) => {
         if (fresh) void read();
         else draw();
         // WITHOUT ITS PROOF: the sending page is told where this chain is, and posts again with it.
-        if (!held.post?.proof) void wantProof(message);
+        // (A new one is told by `read`, once this chain's plugin can be asked.)
+        if (!fresh && held.post && !held.post.proof && state.status !== "starting") void wantProof(held.post);
     }
 });
 
