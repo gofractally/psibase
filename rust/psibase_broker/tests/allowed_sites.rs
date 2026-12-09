@@ -30,6 +30,10 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
     //    the wallet's own page. 2. `Allowed::Standing`: after `put_if` counted the payment against a standing
     //    permission of the user's for this app, token and destination.
     ("packages/user/Tokens/client-plugin/src/plugin.rs", "request_payment", 2),
+    // `Allowed::Once`: after `erase_if` used up the record of exactly this request (kind `accept`, this asker, this
+    // token), approved by the user on the wallet's own page. Nothing is added where the user holds the token
+    // already, and a rejected token is refused before anything.
+    ("packages/user/Tokens/client-plugin/src/plugin.rs", "accept_into", 1),
 ];
 
 /// (file, function): adds to a joined transaction WITHOUT the word. What
@@ -39,11 +43,10 @@ const ADDS_WITHOUT_THE_WORD: &[(&str, &str)] = &[
     ("packages/user/Tokens/client-plugin/src/plugin.rs", "refuel"),
     // CONSULT NOTHING: any app's plugin may call them. `deposit_into` moves the user's tokens into the CALLER's
     // custody (to be removed: callers ask `request_payment`); `withdraw_from` moves what the caller holds for
-    // the user to the user's own balance; `accept_into` accepts a token. Whether the last two need no question
-    // is the owner's to say.
+    // the user to the user's own balance (to be removed likewise: the owner decided that it is asked about, and
+    // the bridge already asks `request_payment` for it; the Exchange's plugin still calls this).
     ("packages/user/Tokens/client-plugin/src/plugin.rs", "deposit_into"),
     ("packages/user/Tokens/client-plugin/src/plugin.rs", "withdraw_from"),
-    ("packages/user/Tokens/client-plugin/src/plugin.rs", "accept_into"),
     // nft. `accept`: consults nothing. `offer`: asks with `host::ask` (a question the CLIENT draws, which the
     // pattern rules out: to be brought to it) unless the caller issued the NFT.
     ("packages/user/Nft/client-plugin/src/lib.rs", "accept"),
