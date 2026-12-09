@@ -1,4 +1,4 @@
-# Relay as channels, updateAuth and post: design note (revision 2)
+# Relay as channels, updateAuth and post: design note (revision 3)
 
 gofractally/psibase#2448. A NOTE ONLY: nothing here is built. Branch
 `claude/relay-channel-design`, from head `5c351c479a`. Written against the
@@ -38,6 +38,122 @@ section it changes; **[R2]** marks every changed place below.
 | H | Refusing a change out of a crash-tolerant set kills a channel when a chain goes BFT, crash-tolerant, BFT | ACCEPTED: my proposal was wrong for that case | Put to the owner as two options, with what each costs |
 | I | `setName` cannot work on a late-start channel; a caller-given label | ACCEPTED | No caller-given label is stored. A name needs a Branding event emitted after the channel's start |
 | J | The order, who pays, the browser's two-app rule, the bytes of a post, a lookup | PARTLY DISPUTED: with [post, receive] as two actions of two apps the host's rule as landed does NOT admit it without a false word. The note gives the form that needs no host change | Below, "In a browser" |
+
+## Revision 3: the design book's second review, of `22e0434296`
+
+Eleven points and a request. **[R3]** marks what they changed; where a
+later line of this note disagrees with this section, this section is
+right.
+
+| | Point | Answer | What changed |
+|---|---|---|---|
+| 1 | A notice or reply cannot name its `toChannel`: the voiding chain does not know the home chain's channel of it | ACCEPTED. A view is a HELD hash and a channel id is made from a STARTING set; neither gives the other | The envelope also carries the sender's own channel of the receiver, as its starting set (`fromStart`), stamped by the sending relay: the channel whose view it used. The receiver recomputes `hash(its own chain id, fromStart)` and requires `fromStart` in its own table. A reply's `toChannel` is that id |
+| 2 | The lane is the PAIR | ACCEPTED | REQUIRED of any service holding value: key by (this chain's channel of the other, the other's channel of this), and send a return only with the view of the lane's own channel. Below |
+| 3 | W must run from the change's own end, not from when `updateAuth` was called here | ACCEPTED | A replaced set is taken until the TIME OF THE BLOCK THAT ENDED ITS CHANGE (in the header `updateAuth` proves: `ProducerChange::ended`) plus W plus the clock margin. A channel advanced a year late takes nothing under the year-old set |
+| 4 | The view's staleness bound cannot be shorter than message life plus margin | ACCEPTED | The bound is at least 22 + 1 = 23 days on head's numbers: a message in flight when the RECEIVER changes producers carries the replaced view for its whole life. That is also how long a mint forged on a resting channel can be sent home. Said beside decision 5 |
+| 5 | "Settled states only" misses a state; pin one hash | ACCEPTED | The table records the current `Consensus` whenever it differs from the last row, whatever is pending. ONE hash everywhere: `sha256(pssz(Consensus))`, for the held set, the starting set in a channel id, the view and the table. (Head uses `settled()`: the hash of a `JointConsensus` with nothing pending. That form goes) |
+| 6 | An objective `onBlock` callback holds every chain's liveness; the alternative of the service that makes the change | ACCEPTED that the callback is wrong. The alternative as put does NOT work, from the code; a third is proposed | Below |
+| 7 | `setName` has fault D | ACCEPTED | Branding's `NameEvent` gains the chain id; `setName` requires the channel's |
+| 8 | The same message can be posted and taken on a SIBLING receiving chain | ACCEPTED | The envelope carries the receiving chain's id (`toChain`), and `post` requires this chain's |
+| 9 | Several true channels holding the same set: which does a page choose | ACCEPTED as a gap | A rule, PROPOSED, below. Choosing differently is another wrapped token, not a loss |
+| 10 | A `toChannel` that does not exist on the receiving chain | PARTLY DISPUTED from the code: it can be created and advanced later, within the same time any message has | Below |
+| 11 | Within W, leaked retired keys can post a false leaf under a sequence before the true one | ACCEPTED | Named in the stated bound: on that channel a true message in flight can be made unreceivable AND unrefundable |
+
+**Point 2: the lane.** If A holds two channels of B (started at B's sets
+j and j+1, both now holding B's current set), a lock on A through either
+arrives on B's ONE channel of A. If B's service keys by its own channel
+alone, both mint one wrapped token, and a return released through one of
+A's channels takes from a pool the other filled. So:
+
+- **REQUIRED of any service that holds value across relay:** its records
+  are keyed by the lane, the pair (the channel a message arrived on or
+  is sent to on this chain, the other chain's channel of this chain: the
+  envelope's `toChannel` and `fromStart`). A wrapped token is "token T of
+  lane L".
+- **A return goes out on the lane's own channel only**, with that
+  channel's view: never through another channel of the same chain that
+  happens to hold the same set.
+- relay cannot enforce this for a service; it gives the pair to the
+  receiving service with every message taken, and the model (last
+  section) checks the bridge's use of it.
+
+**Point 6: who writes this chain's table of its own consensus, from the
+code.**
+
+- The callback is withdrawn: an objective callback that fails aborts the
+  block (`Transact.hpp`), so relay would hold every chain's liveness, and
+  nobody pays for a call in every block.
+- "The service that makes the producer change writes the row" does not
+  work as put. A `Consensus` is `{data, services, wasmConfig, ...}`
+  (`rust/psibase/src/block.rs`). On head it changes through at least
+  three services: `producers` (`setConsensus`, `setProducers`:
+  `Producers.cpp`), `setcode` when a verify service's code changes
+  (`SetCode.cpp`, the verify sequence), and whatever sets the wasm
+  configuration. And none of them holds the bytes that will be hashed:
+  the NODE builds the next `Consensus` at the end of the block
+  (`BlockContext.cpp`, where `status.consensus.next` is made from the
+  services then in force). A service would have to compute what the node
+  will compute, in three places.
+- PROPOSED: `transact`'s own start-of-block step writes it. `startBlock`
+  already runs in every block on every chain and already holds liveness;
+  it reads the status row there today. It keeps the last hash it
+  recorded; when the status row's `consensusState` differs from the one
+  it last saw it hashes the current `Consensus` and, if that differs from
+  its last row, writes a row (the hash, the block's time). No call out,
+  nothing that can fail on any state, no cost in a block where nothing
+  changed but one comparison of 32 bytes. relay reads the table. Because
+  it looks in every block and a change takes office at a block boundary,
+  no `Consensus` that was ever in office is missed (point 5's case: it
+  records whatever is current, pending or not). NOT RUN; `transact` is a
+  C++ system service and the change is a few lines there, which is the
+  coordinator's to assign.
+- The other way is the node keeping the table natively (both nodes, the
+  twin). Not needed if `transact` does it.
+
+**Point 9: which channel a page chooses.** PROPOSED, in this order: (a)
+for a return, the lane the asset is on: there is no choice; (b) for a
+first send, the channel the receiving service on the other chain names
+as its own for this chain, if it names one (a service may publish its
+lanes); (c) else, among this chain's channels of that chain id that hold
+its current set, the one with the EARLIEST starting set by this chain's
+own record of when it was created, and its descent proven before one
+that is not. The page shows which it chose and how old it is. Two pages
+that choose differently produce two wrapped tokens of one asset: a
+nuisance to state plainly, not a loss.
+
+**Point 10: a `toChannel` that does not exist there.** From the code and
+the node's notes:
+
+- `createChannel` needs no proof, so the channel `hash(sender's id, set
+  k)` can be created on the receiving chain by anybody at any time, and
+  advanced with `updateAuth` as long as some node of the sending chain
+  serves its producer changes: the node keeps those records FOR GOOD
+  (`rust/node/psinode-native/LIGHT-RECORDS.md`, `producerChange`).
+- So such a message is in the position of any message nobody has posted
+  yet: it can be posted or voided for as long as the set that signed its
+  block is within W by point 3's clock, which the message's own life and
+  void window are inside. After that it is lost, as an unposted,
+  unvoided message is lost on head (`state::LOST` in relay's plugin).
+- What bounds it in practice: the page takes `toChannel` from the other
+  chain's own answer (the bridge's flow: the other chain's page in a
+  frame), and the sending relay already refuses a `toChannel` whose
+  starting set is not in this chain's own table.
+- Can `send` refuse more? Only by being shown that the channel exists
+  there, which is a proof of the receiver's state: the receiving relay
+  would emit a merkle event at `createChannel` and the sender would post
+  it before the first send on a lane. PROPOSED: not in the first build;
+  it is one more message type and it closes exactly this case.
+
+**Point 11, in the stated bound.** While a retired set's hash is taken
+(W, by point 3's clock), whoever holds a deciding share of its keys can,
+ON THAT CHANNEL: post messages that were never sent (a mint); and post a
+FALSE leaf under a sequence the true line has used but nobody has posted
+yet. The first posted stands, so the true message can then be neither
+taken nor voided for its sender (a void of the posted entry sends home
+the false body hash, which matches nothing). So the bound of a leaked
+retired set is: everything keyed by that channel's lanes, plus every
+true message of that channel still unposted at the time. Nothing outside
+the channel.
 
 ## The shape in one table
 
@@ -134,6 +250,8 @@ envelope's receiving service in its own action, once, until expiry.
 | Member | Who sets it | |
 |---|---|---|
 | `fromChain` **[R2]** | The sending relay: its own chain id | Stamped. Must be the channel's (D) |
+| `toChain` **[R3]** | The sending service names it | The receiving chain's id. `post` requires this chain's own (point 8) |
+| `fromStart` **[R3]** | The sending relay | The starting set of the sender's own channel of the receiver, the one whose view it used. With `toChannel` it is the LANE (points 1 and 2) |
 | `toChannel` **[R2]** | The sending service names it; the sending relay CHECKS it | The receiving chain's channel of this chain: `hash(this chain's id, a starting set)`. The relay requires that starting set to be one of this chain's own settled consensus hashes (its table, G). The one channel the message can be posted, taken or voided on (A) |
 | The view of the receiving chain **[R2]** | The sending relay, from the channel it holds of the receiver | The receiver's consensus hash as the sender holds it. NO COUNT (G) |
 | Sending service | The sending relay, from its caller | Stamped |
@@ -286,14 +404,17 @@ counter (F).
 | 1 | The void window | 7 days |
 | 2 | The clock margin | 1 day |
 | 3 | The life of a message | 1 to 22 days |
-| 4 | **[R2]** W: how long a channel accepts posts under a set it has replaced (30 days carries every message; it is also how long a retired set's leaked keys can forge on that channel) | None (new) |
-| 5 | How stale the sender's view of the receiver may be at `post` (time since that state was replaced) | None (new) |
+| 4 | **[R2]** W: how long a channel accepts posts under a set it has replaced (30 days carries every message; it is also how long a retired set's leaked keys can forge on that channel, and lock its unposted true messages). **[R3]** counted from the time of the block that ended the change, plus the clock margin | None (new) |
+| 5 | How stale the sender's view of the receiver may be at `post`. **[R3]** not shorter than message life plus margin (23 days on head's numbers), or a message in flight when the receiver changes producers is lost. It is also how long a mint forged on a resting channel can be sent home | None (new) |
 | 6 | **[R2]** Crash-tolerant sets: allow the one-signature link marked, or end the channel at the change into one | Head follows it and marks `anyOneProducer` |
 | 7 | Whether the descent proof stays as an option | Head requires it |
 | 8 | **[R2]** Whether voided entries are kept for good (proposed) or bounded | For good |
 | 9 | How long a channel may rest before it is shown as resting | None (new) |
 | 10 | Who may void (proposed: anyone) | Anyone |
-| 11 | **[R2]** How relay sees every change of this chain's producers: an objective `onBlock` callback (one call a block), or something of the node's | The merkle-only block-start hook |
+| 11 | **[R3]** Who writes this chain's table of its own consensus: `transact`'s start-of-block step (proposed), or the node | The merkle-only block-start hook |
+| 14 | **[R3]** The rule a page uses to choose among several true channels (proposed above) | Head: the declared channel, else the endorsed one |
+| 15 | **[R3]** Whether `send` may require a proof that the receiving channel exists (proposed: not in the first build) | - |
+| 16 | **[R3]** Whether a model is built before the services (last section) | - |
 | 12 | **[R2]** In a browser: the receiving service calls `post` inside its own action (no host change), or the host gains a third `Allowed` | Evidence only |
 | 13 | A late-start channel waits up to seven days for a name | - |
 
@@ -310,6 +431,22 @@ counter (F).
 | 7 | The bridge | With 3; the bridge builder's |
 | 8 | Removal of what goes | With 3 |
 | 9 | The design book | After the owner's review |
+
+## How this is proven before services are written [R3]
+
+Three reviews each found a way to lose funds with honest producers. A
+fourth reading will not settle it. PROPOSED: the rules are written ONCE
+as pure code and run against adversaries before any service exists.
+
+| | |
+|---|---|
+| What | A crate `relay-model` (PROPOSED name) with no chain in it. (1) relay's rules as functions over plain state: `create_channel`, `update_auth`, `post`, `take`, `void`, `notify`, `send`, the two tables. (2) A value-holding service over it: lock on send, mint on receive, burn on return, release on receive or on a notice, keyed by lane. (3) Several chains, each with a line of producer sets with keys |
+| The same code the service runs | As `merkle_core::handler` is the merkle service's logic behind a small trait, relay's service would call these functions over its tables. The model is then not a description of the service but its core; the service adds storage and the claim check |
+| Adversaries, chosen at random each step | False channels (any set, any claimed id); sibling chains (the same producers and ids, two histories); retired keys used inside W and after it; `updateAuth` posted late, or never; two channels of one chain on one or both sides; posts reordered, replayed, and posted on every chain and channel that will take the bytes; voids posted anywhere, before and after expiry; notices replayed and re-emitted; clocks apart by up to the margin; a chain going BFT, crash-tolerant, BFT |
+| The invariant | For each asset and lane with no leaked set inside its window: what is locked at the origin equals what is wrapped on the lane plus what is in flight; no message is both taken and refunded; no message is taken on two channels or two chains; every unit is in exactly one of: held, in flight, wrapped. And for a lane WITH a leaked set: the loss is within that lane and its channel's unposted messages, and no other lane's numbers move |
+| How it is run | Seeded random walks, thousands of steps, the seed printed on a failure so that it replays; and each of the faults A to J and 1 to 11 written first as a fixed scenario that must FAIL on the rule as it was and pass on the rule as it is. As the bridge's core model is run today |
+| What it does not prove | The proofs themselves (`verify-rly`: signatures, headers, paths): in the model a claim is true or false by the adversary's power (which keys it holds), not by bytes. That part is head's code, unchanged and tested. Nor the host and the browser |
+| What it costs to build first | The rules are about ten functions and five tables; the value service a hundred lines; the adversary and the invariant are the larger half. My estimate: on the order of 1,500 lines of Rust and its scenarios, built before steps 3 to 8 of the order above and replacing none of them: step 5's service code becomes a thin layer over it. Steps 1 and 2 do not wait for it. Every later change to a rule is then made in the model first |
 
 ## What this note did not establish
 
