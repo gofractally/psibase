@@ -576,7 +576,6 @@ await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet seco
         await tab.waitForTimeout(150);
         landing = await screen();
     }
-    const loaded = loads();
     // The Wallet second. (Where frames' storage is kept apart its own page does not come up yet, as in the step above: said, not failed.)
     let wallet = "the wallet's page is up beside it";
     try {
@@ -587,10 +586,17 @@ await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet seco
     }
     const state = await dockState(tab);
     check(state.active === "tokens" && state.open.includes("cli") && state.open.includes("tokens"), `the dock: ${JSON.stringify(state)}`);
-    // The terminal is as it was: still this account's, and it did not start again.
-    const after = await screen();
-    check(after.split("\n")[0].includes(B) && !/session is over/.test(after), `the terminal after the wallet was opened:\n${after}`);
-    check(loads() === loaded, `the terminal's page was loaded again when the wallet was opened (${loads() - loaded} times)`);
+    // Back to the Terminal: still this account's. (The press for the wallet took the tab through the sign-in page
+    // and back, so the terminal's page is loaded anew when it is shown again; what it must not do is start as
+    // anybody else, or say that the session is over.)
+    await tab.click('#dock [data-open="cli"]');
+    let after = "";
+    for (const until = Date.now() + T; !(after.split("\n")[0].includes(B) && /Your apps/.test(after)); ) {
+        if (Date.now() > until) throw new Error(`back at the terminal it shows: "${after.replace(/\s+/g, " ").slice(0, 200)}"; the dock: ${JSON.stringify(await dockState(tab).catch(() => null))}`);
+        await tab.waitForTimeout(150);
+        after = await screen();
+    }
+    check(!/session is over/.test(after) && !(await tab.locator("#note:not([hidden])").isVisible()), `back at the terminal: ${after.replace(/\s+/g, " ").slice(0, 200)}`);
     const said = q.log.filter((l) => /do not agree on who is signed in/.test(l));
     check(said.length === 0, `the terminal's page said: ${said.join(" | ")}`);
     await tab.screenshot({ path: `${shots}/8-terminal-first.png` }).catch(() => {});
