@@ -1,7 +1,7 @@
 # Index threads in the Rust node: what is built
 
 For the docs agent. Branch `claude/rs-index-threads`, a prototype, pushed
-nowhere. Tracked in gofractally/psibase#2405.
+by the coordinator. Tracked in gofractally/psibase#2405.
 
 This file says what the Rust node does on that branch. Each statement names
 the requirement of the design pages it answers (`PB-E..` is
@@ -14,7 +14,8 @@ Code: `src/index_threads.rs` (the log, the record, the threads, the join),
 `src/block_context.rs` (`start`, `exec`, `emit_index_event`,
 `write_revision`), `src/db.rs` and `src/db_mode.rs` (the databases and who
 may read and write them), `src/native_functions.rs` (`index_event`,
-`index_set_root`), `src/event_indexer.rs` (`index_stream`). Tests:
+`index_set_root`, `standard_open`), `src/index_gas.rs` (what an index
+service may call), `src/event_indexer.rs` (`index_stream`). Tests:
 `tests/index_threads.rs`, the tests in `src/index_threads.rs`,
 `../psinode/live/index_threads_live.py` (the history index) and
 `../psinode/live/index_requests_live.py` (index requests, a producer and a
@@ -31,7 +32,7 @@ node that follows).
 
 ## The databases
 
-| Name on the pages | In the code | Number a service passes to `kvOpen` | Part of a block's entry | Written by |
+| Name on the pages | In the code | Number from outside its thread | Part of a block's entry | Written by |
 |---|---|---|---|---|
 | `events0` | `DbId::WriteOnly` | 1 | `10` | Index thread 0 (the history index), and still the chain thread ([choice 1](#where-the-page-could-not-be-built-as-written-was-silent-or-i-chose)) |
 | `events1` | `DbId::Events1` | 17 | `11` | Index thread 1 only |
@@ -40,15 +41,24 @@ node that follows).
 
 - There are four index threads. The number is one constant:
   `DbId::NUM_INDEX_THREADS` in `rust/psibase/src/db.rs`.
-- Two sets of numbers, not to be confused. **In the state-delta format**
-  the owner has decided: 0 `native`, 1 `service`, 2 to 5 `events0` to
-  `events3`. This branch does not write `events` databases into state
-  deltas, so it uses those numbers nowhere. **The number a service passes
-  to `kvOpen`** (`DbId`: 17 to 19 here for `events1` to `events3`, and 1,
-  the existing `writeOnly`, for `events0`) is still open and provisional.
-  The mapping from a thread to its `DbId` is two functions in that file,
-  `DbId::events(thread)` and `DbId::events_thread()`. Nothing else names
-  the numbers.
+- **The number is `16 + thread`, final** (coordinator, 2026-12-09, after
+  the owner's "we need a correlation between emit thread and database
+  number"). Thread 1 is 17, thread 2 is 18, thread 3 is 19. 16 is not a
+  database: thread 0 is the history index and its database is the
+  existing `writeOnly`, number 1. The formula is two functions in
+  `rust/psibase/src/db.rs`, `DbId::events(thread)` and
+  `DbId::events_thread()`, and is written beside `indexEvent` in
+  `src/native_functions.rs`. Nothing else names the numbers.
+- **Who uses the number.** Only a reader outside the index thread. An
+  index service never names a database
+  ([The standard database](#the-standard-database-of-an-index-service-built)).
+- **The state-delta format has its own numbers** (state-deltas.md,
+  PB-N-O47, decided): 0 `native`, 1 `service`, 2 to 5 `events0` to
+  `events3`. That is `2 + thread`, the same order. This branch writes no
+  `events` database into a state delta and uses those numbers nowhere.
+  State deltas are on another branch (header v2). **When the branches
+  meet, `events1` to `events3` must enter a block's delta as numbers 3 to
+  5** (and `events0` as 2 if it ever becomes consensus state).
 - Part `11` to `13` of a block's entry is written only once its thread has
   stored something. A reader takes a missing part as an empty database. So
   a chain without index requests stores what it stored before.
@@ -67,11 +77,12 @@ and nothing is locked: the part is a tree that never changes. The trees the
 index threads build for the block in progress are put into the block's
 state only after the last service of the block has run.
 
-**Who may read.** Any service that can open a database, in a transaction,
-a trial run, a query or a callback. Not during proof verification. The
-call is the ordinary one: `kvOpen(17, prefix, read)`, then `kvGet`,
-`kvGreaterEqual`, `kvLessThan`, `kvMax`. A write is refused with "an events
-database is written by its index thread only".
+**Who may read.** In a transaction, a trial run, a query or a callback.
+Not during proof verification. The database is named by its number
+(17, 18, 19), then `kvGet`, `kvGreaterEqual`, `kvLessThan`, `kvMax`. A
+write is refused by the node with "an events database is written by its
+index thread only". Who gets a handle, and to which rows, is in
+[The standard database](#the-standard-database-of-an-index-service-built).
 
 **`events0` is not part of this.** A transaction still cannot read
 `writeOnly`, as before: its content is not the same on every node today
@@ -247,6 +258,114 @@ runs on its own thread, and `eventsWait` now waits for the chain thread to
 publish more events instead of having them all at the start. It reads
 `main` as the parent block left it, as it always has ([choice 3](#where-the-page-could-not-be-built-as-written-was-silent-or-i-chose)).
 
+## The standard database of an index service (BUILT)
+
+The owner, 2026-12-09: "each indexer does not get to know what thread it is
+on, it just sees the 'standard database' mapped like other services, only
+native knows that it mapped a different dedicated db". And for a reader
+outside: "from outside an event service, they are mapped to fixed indexes
+that can be opened by thread number... which means we need a correlation
+between emit thread and database number".
+
+**Inside an index thread.**
+
+- An index service is an ordinary service. It has no flag for it and needs
+  no privilege. It reaches its rows the way every service reaches its
+  tables: its library calls the service `db`, action
+  `open(db: service, prefix, mode)`, and then `importHandles`.
+- On an index thread the node answers that one call itself
+  (`standard_open` in `src/native_functions.rs`). No `db` service runs
+  there. The handle it gives is on the thread's `events` database, under
+  the prefix asked for. The service cannot tell.
+- The node applies the rule the `db` service applies to the `service`
+  database (`packages/system/Db/src/Db.cpp`). To write: the prefix begins
+  with the caller's account, 8 bytes. To read only: the prefix begins with
+  the first 7 of those bytes. The rule is in one function,
+  `standard_open_allowed` in `src/db_mode.rs`.
+- **The rule is now written twice**, in `Db.cpp` and in each node. A list
+  of 25 cases holds them to the same answers:
+  `tests/data/standard-open-vectors.txt` (caller, prefix, mode, allowed or
+  refused). The Rust test `standard_open_vectors` reads it. psibase-ea can
+  run the same lines against `Db::open`.
+- The service never names a thread or a database number. Which thread it
+  is on is decided by the `thread` of the `indexEvent` that asked for it.
+- **One account, two stores.** The same account running in a transaction
+  gets the `service` database from the same call. Its rows there and its
+  rows in the `events` database are different rows under the same keys.
+  If requests for one service name two threads, it has a store on each.
+- The trusted merkle service on thread 1 follows the same mapping. Nothing
+  is special about thread 1 here.
+
+**What else is refused inside** (each fails the event):
+
+| The service does | |
+|---|---|
+| `db::open` with `native`, the block log or `writeOnly` | Refused: "... cannot open db N: an index service has its standard database only" |
+| `db::open` with 17, 18 or 19, its own thread's too | Refused, the same |
+| `db::open` of `service` with a prefix that is not its own | Refused by the prefix rule. It cannot reach another service's rows (accounts that share 7 bytes can read each other's, as in `service`) |
+| `db::open` of the 8 zero bytes of account 0 | Refused by the prefix rule. That is where the node's table of failed events is |
+| Any other action of `db`, any other service, a call with flags, a sender that is not itself | Refused: "an index service cannot call another service" |
+| `kvOpen` with any number | Refused for everyone, with the privileged flag or not (coordinator, 2026-12-09: "no service names an events database number from inside, privileged or not (merkle too)") |
+| `exportHandles` | Refused |
+
+`call`, `importHandles`, `kvOpenAt` and `kvClose` cost `HOST_CALL` (500
+gas) and a gas a byte
+([Host calls](#host-calls-what-an-index-service-may-call-and-what-it-costs)).
+
+**From outside an index thread.**
+
+- A reader names the database by number: `16 + thread`.
+- The node lets a privileged service open it read only (`kvOpen`). That is
+  all the node does.
+- **An ordinary service cannot open 17 to 19 today.** The real `db`
+  service refuses them. The coordinator is asking psibase-ea to add them
+  to `Db::open`, read only, with the read rule of `service` (the first 7
+  bytes of the caller's account).
+- **Until then the test uses a stand-in.** `opener()` in
+  `tests/index_threads.rs` is a privileged service named `db` that opens
+  `events3` under that rule. It is not the real `db`. The test
+  `a_service_without_a_flag_reads_its_index_from_outside` reads through
+  it: a service without a flag reads the count of the account beside its
+  own, one block late; a write is refused by the node.
+- The table of failed events is under account 0, so by the read rule no
+  ordinary service reaches it from outside. A privileged or system service
+  can, and can answer a query (coordinator, 2026-12-09: "the owner's
+  position is that app indexers must not fail; a system query can expose
+  it"). Not built: the query.
+
+**A service built with the real Rust service library.**
+`rust/test_indexer` is one: `#[psibase::service]`, two tables, an action
+`index` with the arguments the node sends. Nothing in it knows of index
+threads.
+
+- It works as an index service **unchanged**, and the library needed no
+  change. Its wasm imports nine host functions (`call`, `importHandles`,
+  `kvOpenAt`, `kvClose`, `kvGet`, `kvPut`, `getResult`,
+  `getCurrentAction`, `abortMessage`), all allowed.
+- Test: `a_service_built_with_the_library_is_an_index_service` (ignored by
+  default, because the node's workspace does not build wasm services; the
+  test's comment has the two commands). Its two tables are in `events3`
+  under its account, nothing of it is in `service`, and a node that
+  follows on the chain thread reaches the same blocks and rows.
+- Live: 40 events, none failed, 38,494 gas an event, 17.7 us an event at
+  load average 8.3 (not a clean number).
+- Building it needs `cargo psibase build` and a `psitest` for the schema
+  step. The wasm itself is written before that step.
+- **What the library does not have yet:** a wrapper for `indexEvent`,
+  `indexSetRoot` and `indexGasStated`, the declared shape of `index` and
+  `endBlock`, and a place for the cannot-fail flag in a package. That is
+  the SDK step, not built.
+
+Tests: `an_ordinary_service_is_an_index_service_with_its_standard_database`
+(no flag; rows under its account in the thread's database; nothing in
+`service`; another service's prefix, a database number through the
+standard call, and `kvOpen` by a privileged service all fail the event),
+`a_service_cannot_write_the_table_of_failed_events`,
+`an_index_service_cannot_call_another_service`, `standard_open_vectors`.
+**Every test index service and every live one now uses the standard call,
+and none has the privileged flag** (but the one that is there to be
+refused).
+
 ## Instances
 
 **Lifetime.** An index thread makes one instance of an index service at
@@ -340,9 +459,11 @@ using pages again after the pool gave them back; if a real indexer needs
 it, the lever is the pool's `linear_memory_keep_resident` (256 KiB today,
 `psizam/src/engine/config.rs`), which is not changed now.
 
-**What is not kept.** The handles a service opened with `kvOpen` are kept
-with its instance. A handle another service exported to it is good for the
-event it was given in.
+**Handles.** A handle a service got for its standard database, and the
+handles it derived from it with `kvOpenAt`, are kept with its instance:
+good until the end of the block, or until an event of the service fails.
+A service may open once in a block or at every event. The Rust service
+library opens at every event.
 
 ## The record of failed events
 
@@ -384,21 +505,21 @@ Every `events` database has a table the node writes (PB-I8, in part).
 | | |
 |---|---|
 | Where | In the `events` database of the thread the request was for. `psibase::FailedIndexEventRow`, `psibase::failed_index_event_key` |
-| Key | `(table: u16 = 0, index: u8 = 0, blockNum: u32, eventNum: u32)` in key order: the two zero bytes of the table, one zero byte, then block number and event number, big-endian. A scan gives the rows in block and event order |
+| Key | `(account 0, table: u16 = 0, index: u8 = 0, blockNum: u32, eventNum: u32)` in key order: the 8 zero bytes of account 0, which no service has, the two zero bytes of the table, one zero byte (11 zero bytes in all), then block number and event number, big-endian. A scan gives the rows in block and event order. Moved there on 2026-12-09: keys are now scoped by account, and the old three zero bytes could begin a real account's key |
 | Value | `{ blockNum: u32, blockTime, eventNum: u32, service, emitter, key: bytes, value: optional bytes, gas: u64 }`: the time of the block, the index service the request was for, the service that made it, the request's key, its value (absent for a tombstone) and its stated gas. `blockTime` is there because erasure is counted from it and an index thread cannot read the chain's blocks |
 | Cost of the value | Writing the row of a failed event: 0.51 us with a value of 5 bytes, 1.00 us with one at the limit (2,591 bytes, `MAX_UI_EVENT_SIZE`). Measured in release, load average 7.5 to 8.5. The row then holds up to about 2.7 KB for an hour |
 | What is not in it | Why the event failed. The block's record has one bit an event and no reason, and the producer's reason is its own. No text made on a node is in the database |
 | Rows | Exactly one for each bit set in the record of a block. Every node writes the row when the event fails on it, and the record is checked against that, so they are the same on every node. Tested on a producer, a follower on threads, a follower on the chain thread, and a restarted node |
 | When | In a database transaction of its own, after the event's own was rolled back |
 | Who may write | The node only. A service's put or remove under the table's prefix in an `events` database is refused ("the table of failed events is written by the node only"). Tested |
-| Who may read | Whoever may read the database: the index service on its thread at once, anything on the chain thread one block late |
+| Who may read | No index service: the prefix of account 0 is not its own. From outside, one block late: a privileged or system service only (coordinator, 2026-12-09). An ordinary service that wants to know has to be told by a query of such a service; none is built |
 | Erased after an hour | `psibase::FAILED_INDEX_EVENT_LIFETIME`: 3,600,000,000 us of block time, a consensus constant. A row is erased for a block whose time is more than that after the row's block. From then on no read by a service returns it: `kvGet` finds nothing, `kvGreaterEqual` goes past it, `kvLessThan` and `kvMax` go below the table (the table is in block order, so every row under an erased row is erased). The read is filtered by block time, so it is the same on every node whatever the node still stores |
 | Dropped later | Each index thread, at the end of a block, removes erased rows from its store, oldest first: at most 64 and two for each event the block failed (`DROP_ERASED`). This is local. No service can tell |
 | Tested | `a_failed_event_is_read_for_an_hour`: read by all four calls at 59 minutes; not read at 61 minutes while the node still stores the row; not read at 62 minutes after it dropped the row; a follower on threads and a node working on the chain thread reach the same blocks |
 | Open | The `events` databases are in no state delta or snapshot yet. When they are, an erased row a node has not dropped must not count |
 
 This is **in addition** to the record in the block. The record is what
-makes nodes agree; the table is how a service learns of it.
+makes nodes agree; the table is how a system service learns of it.
 
 **In the block (PB-E11).** Changed on 2026-12-08: one byte that says what
 a set bit means, `count` in 16 bits, little-endian, then one bit an event
@@ -497,7 +618,10 @@ a node that follows (PB-E15).
 | `indexEvent(gas: u64, thread: u32, service: u64, key: ptr, keyLen: u32, value: ptr, valueLen: u32, flags: u32) -> u32` | Wasm type `(i64 i32 i64 i32 i32 i32 i32 i32) -> i32`. Transaction and trial run only |
 | `indexSetRoot(root: ptr, len: u32)` | Wasm type `(i32 i32) -> ()`. On an index thread, by a service that cannot fail |
 | `indexGasStated() -> u64` | Wasm type `() -> i64`. In a transaction, by a privileged service. The gas the transaction's `indexEvent` calls have stated so far |
-| `kvOpen(17 \| 18 \| 19, prefix, mode)` | Read anywhere but a proof. Write on that database's index thread only. As for every database, the caller must be privileged or hold a handle another service exported |
+| `kvOpen(17 \| 18 \| 19, prefix, read)` | Outside an index thread, by a privileged service, anywhere but a proof. `16 + thread`. A write mode is refused. On an index thread `kvOpen` is refused for everyone |
+| `call` of `db::open(service, prefix, mode)`, then `importHandles` | On an index thread: answered by the node with the thread's `events` database ([The standard database](#the-standard-database-of-an-index-service-built)) |
+| Action `endBlock(blockNum, blockTime)` on the root service | Sender 0, every block |
+| `ConfigRow::eventRootService` | Optional account at the end of the configuration row |
 | Action `index` on the index service | Arguments above. Sender 0 |
 | `CodeRow::INDEX_CANNOT_FAIL` | `1 << 4` in the code row's flags |
 | Admission | A module that imports `indexEvent`, `indexSetRoot` or `indexGasStated` is admitted (`psizam::admission::INDEX_HOST_FUNCTIONS`, a table of its own after the two the C++ derives) |
@@ -827,12 +951,13 @@ For any other execution nothing is checked or charged.
 
 | Host function | On an index thread |
 |---|---|
-| `getCurrentAction`, `getResult`, `getKey`, `setRetval`, `writeConsole`, `kvOpen`, `kvClose`, `indexSetRoot` | Allowed. `HOST_CALL` = 500 gas, and `HOST_BYTE` = 1 gas for each byte copied in or out |
+| `getCurrentAction`, `getResult`, `getKey`, `setRetval`, `writeConsole`, `kvOpenAt`, `kvClose`, `importHandles`, `indexSetRoot` | Allowed. `HOST_CALL` = 500 gas, and `HOST_BYTE` = 1 gas for each byte copied in or out |
+| `call` | Allowed for one thing: the standard open, `db::open(service, own prefix, mode)`. Same cost. Anything else fails the event |
 | `kvPut`, `kvRemove`, `kvGet`, `kvGreaterEqual`, `kvLessThan`, `kvMax` | Allowed, on its own database. `DATABASE_CALL` = 5,000 gas, and 1 gas for each byte of the key given and of the key and value found or written. A range call returns one row; there is no call that returns many |
 | `abortMessage` | Allowed, free: it ends the event |
-| `call`, `exportHandles`, `importHandles` | Refused: no other service |
+| `kvOpen`, `exportHandles` | Refused: no database by number, no other service |
 | `clockTimeGet`, `getRandom`, `setMaxCpuTime` | Refused: nothing of this node's clock or chance |
-| `kvOpenAt`, `kvGetStorageUsage`, `checkoutSubjective`, `commitSubjective`, `abortSubjective`, `readFile`, `fileAppend`, `fileCommit`, `fileRemove`, `fileSize`, `fileRead` | Refused: this node's own stores |
+| `kvGetStorageUsage`, `checkoutSubjective`, `commitSubjective`, `abortSubjective`, `readFile`, `fileAppend`, `fileCommit`, `fileRemove`, `fileSize`, `fileRead` | Refused: this node's own stores |
 | `socketOpen`, `socketSend`, `socketSetFlags`, `socketSubscribe` | Refused |
 | `emitEvent`, `indexEvent`, `eventsRegion`, `eventsWait` | Refused: an index service makes no events and is not the history index |
 
@@ -845,7 +970,9 @@ For any other execution nothing is checked or charged.
 - A refused call fails the event ("an index service cannot call NAME").
 - A call the event cannot pay for fails it ("the event is out of gas"),
   with all its gas gone.
-- There is no hashing native and no other host function. The list above
+- There is no hashing native
+  ([what one would take](#a-sha256-host-call-for-index-threads-not-built)) and
+  no other host function. The list above
   is every host function the engine links; a test
   (`every_host_function_has_a_rule`) fails if one is added without a rule.
 - On thread 1 (cannot fail) nothing is counted; the same calls are
@@ -859,7 +986,7 @@ just before; one run; a small database in memory):
 |---|---|---|---|
 | A loop turn of 8 operators | 0.8 ns | 8 | 0.095 |
 | `getCurrentAction` | 44 ns | 593 | 0.074 |
-| `kvOpen` and `kvClose` | 42 ns | 1,014 | 0.042 |
+| `kvOpen` and `kvClose` (as it was then; today the open is the standard call and `importHandles`, not measured again) | 42 ns | 1,014 | 0.042 |
 | `kvPut`, a new key, 8-byte value | 420 ns | 5,033 | 0.083 |
 | `kvPut`, the same key, 8-byte value | 141 ns | 5,030 | 0.028 |
 | `kvPut`, 4,096-byte value | 283 ns | 9,118 | 0.031 |
@@ -1004,8 +1131,9 @@ value size of 1024, all nodes run the indexers (event processors)".
    time. The worst late flood is 7 events: under 30 us of work at the
    stand-in's cost. The join measured here costs 0.3 to 0.5 ms a block.
    Well inside a reserve of 50 ms.
-8. **What the end-of-block step writes is not an event.** It will count
-   against neither limit (the step is not built).
+8. **What the end-of-block call writes is not an event.** It counts
+   against neither limit
+   ([The end-of-block call](#the-end-of-block-call-built)).
 
 Test: `the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many`
 (another service on thread 1; a cannot-fail service on thread 3; a gas
@@ -1062,13 +1190,65 @@ that names the service is not), and
 **What it costs a chain on which nothing happens.** See
 [The end of a block](#the-end-of-a-block-2026-12-09).
 
-**Not done.**
+**Both of these are my choices, accepted by the coordinator
+(2026-12-09):**
 
-- The live script has no root check. A live chain needs a privileged
-  service that writes `eventRootService` into the configuration row, and
-  no package has one.
-- `indexSetRoot` is still a host call. The fixed-key form was not built:
-  with `endBlock` in every block the service can always report.
+- `indexSetRoot` from a service that is not the root service is ignored.
+  The call does not fail.
+- The node does not check that the account named in `eventRootService`
+  has the cannot-fail flag, or any code. If the call fails, the node
+  logs an error for the block and the root is what it was before the
+  call (rule 7 above).
+
+**Live** (2026-12-09): the live script names a root service and checks
+the header of the head block on both nodes
+("A live node with index requests, again" under Measurements).
+It names it with `idxconf`, a **test-only** privileged service that writes
+the configuration row. No package has an action that names a root
+service; one is needed before a real chain can.
+
+**Not done.** `indexSetRoot` is still a host call. The fixed-key form was
+not built: with `endBlock` in every block the service can always report.
+
+### A sha256 host call for index threads (NOT BUILT)
+
+An index service has no hash host function. A merkle service would hash
+in wasm. The coordinator asked what a host call would take (2026-12-09);
+it is not built until asked.
+
+1. **The call.** `sha256(data: ptr, len: u32, out: ptr)`, 32 bytes
+   written to `out`. Wasm type `(i32 i32 i32) -> ()`. It is a function of
+   its input only, so it is deterministic and safe for consensus.
+2. **Gas on threads 2 and 3:** `HOST_CALL` (500) and `HOST_BYTE` (1) a
+   byte of input. **Free on thread 1**, where nothing is counted. One
+   line in `RULES` in `src/index_gas.rs`; the test
+   `every_host_function_has_a_rule` fails until it is there.
+3. **The price needs one measurement.** A gas has to stay in the band of
+   the other host calls (0.010 to 0.083 ns a gas, the dear end of the
+   engine 0.3). sha256 with the processor's instructions is about 0.3 to
+   0.5 ns a byte, without them about 2 to 3. At 1 gas a byte the second
+   case is outside the band. So either more than 1 gas a byte for this
+   call, or a rule that producers have the instructions. Measure before
+   the number is final (`measure_host_calls` has the harness).
+4. **Where it may be called.** To decide: index threads only (then it is
+   refused elsewhere, as `indexSetRoot` is), or everywhere. Everywhere
+   changes what a transaction costs to run and is a larger decision.
+5. **The engine.** One line in each of `psizam/src/engine/host.rs` (the
+   function) and `psizam/src/admission/host.rs` (so a module that imports
+   it is admitted, in the table of index host functions). `sha2` is
+   already a dependency of the engine.
+6. **The node.** The function in `src/native_functions.rs`: check the
+   two ranges of memory, hash, write.
+7. **Consensus.** A new host function: a C++ twin with the same name,
+   type, gas and admission. A module that imports it is refused by a node
+   without it.
+8. **The library and the tester.** A wrapper in `rust/psibase`
+   (`native_raw`), and the tester's own copy so service tests link.
+9. **What it saves.** Not measured. sha256 in wasm on this engine costs
+   its operators in gas (one gas an operator); a block of 64 bytes is a
+   few thousand operators, so about 3,000 gas and 0.2 to 0.3 us in wasm
+   against about 560 gas and under 0.1 us by host call. These are
+   estimates, not measurements.
 
 ## Measurements
 
@@ -1354,7 +1534,45 @@ fresh producer boots the 71 packages of the dev chain in each of `off`,
 boot takes the same 21 to 23 s. Run again at 4b8d0168b (with the bound that is now removed):
 the same. This is the only live run of `x-index` on thread 0.
 
-**A live node with index requests** (2026-12-09, load average 5.7 / 5.1 /
+**A live node with index requests, again** (2026-12-09, standard database
+and root; load average 8.3 / 9.3 / 8.3 at the start, 7.2 / 8.7 / 8.2 at
+the end: **not clean**, so the times below are upper figures).
+`../psinode/live/index_requests_live.py`; release build; the services of
+the 6 December C++ build. Every check of the script held.
+
+- **No index service is privileged.** `idxa`, `idxb`, `idxfail`,
+  `idxslow` and `idxlib` have no flag. `idxtree` has the cannot-fail flag
+  only. Each makes the standard call for its database.
+- `idxlib` is `rust/test_indexer`, built with the Rust service library.
+  40 events, none failed, 41 rows under its account in database 19.
+- **The root.** `idxtree` is named root service by `idxconf`, a
+  **test-only** privileged service that writes the configuration row.
+  From the next block the node called `endBlock` in every block (24 calls
+  to the head; 2.7 ms for the first 23, 116 us a call at this load).
+  `idxtree` reports its count of events and of blocks ended as its root.
+  The header of the head block (block 68) has exactly that root, 40 and
+  24, on the producer and on the node that follows. Both have the same
+  head id.
+- 40 transactions that each ask `idxa`, `idxb`, `idxfail`, `idxtree`,
+  `idxlib`: all applied, in one block. `idxfail` failed 40 times; nothing
+  else failed. 40 rows in the table of failed events, under account 0 in
+  database 19, each with the time of block 48.
+- 8 requests to thread 1 in one transaction: refused, as before.
+- 6 slow transactions: all applied, 1 in block 61, 3 in block 62, 2 in
+  block 63; put off 6 times.
+- **Gas against the trial run is no longer exactly 1 for every service:**
+  `idxa` and `idxb` 0.94, `idxlib` 1.007, `idxfail` and `idxslow` 1.000.
+  A trial runs each event alone, on the database as the parent block left
+  it. In the block the service's instance is kept and earlier events of
+  the same block have written. So a service that opens its database once
+  for the block uses less than its trials, and one whose rows grew in the
+  block reads more bytes than its trials saw. Both are small here. It is
+  the producer's estimate only, not consensus.
+- The three `events` databases hold the same rows on both nodes (2, 42
+  and 122).
+
+**The first live node with index requests** (2026-12-09, before the
+standard database; load average 5.7 / 5.1 /
 8.4 at the start, 7.2 / 6.0 / 8.2 at the end).
 `../psinode/live/index_requests_live.py`; release build; the services of
 the 6 December C++ build.
@@ -1395,9 +1613,9 @@ the 6 December C++ build.
   only, so every event failed with "service may not open databases" (the
   same on both nodes; 126 failed rows; the cannot-fail service's failures
   were logged as errors). The run gives each index service the privileged
-  flag with `setcode::setFlags`. See point 18 below: an ordinary index
-  service needs a way to get a handle on its own rows before any is
-  deployed.
+  flag with `setcode::setFlags`. **This is no longer so:** see the run
+  above and
+  [The standard database](#the-standard-database-of-an-index-service-built).
 - **What is missing for the transfer load** (`index_threads_live.py`
   without `--boot-only`): services built from this branch. The token
   service of the only build I may use has no `transfer` action with the
@@ -1505,12 +1723,14 @@ the tests, not a leak in the node.
     PB-I11, PB-I12), the capacity of a thread and "block full" (PB-I6),
     expiry of indexed rows (PB-I13, PB-E16), the merkle service itself (PB-E8, PB-E18, PB-E20), the UI
     event thread, state deltas and snapshots of the `events` databases.
-18. **Who may read an `events` database** is the handle rule every
-    database has (a privileged service, or a handle given by one). No
-    service gives such handles yet, so today only privileged services can
-    read or write one. Nothing was added that lets one account read
-    another's rows.
-19. **An index service cannot call another service** (owner, 2026-12-08).
+18. **Who may read an `events` database from outside** is, in the node,
+    a privileged service only. The owner wants the read rule of `service`
+    for ordinary services; that is a change to `Db::open` in `packages/`,
+    asked of psibase-ea, not built. Nothing was added that lets one
+    account read another's rows beyond what `service` already allows
+    (accounts that share 7 bytes).
+19. **An index service cannot call another service** (owner, 2026-12-08),
+    but for the one standard open the node answers itself (point 26).
     The pages allowed it. `packages/user/Merkle` calls
     `events.merkleLeaf` today; that path has to go (see the event root
     proposal).
@@ -1518,12 +1738,9 @@ the tests, not a leak in the node.
     coordinator's lists of its members do not name. It is what the hour is
     counted from.
 
-21. **An index service on a live chain must be privileged today** (see
-    point 26 for the owner's rule that replaces this) (seen
-    in the live run). It opens its `events` database with `kvOpen`, which
-    only a privileged service may call. The pages do not say how an
-    ordinary index service gets its handle. Until they do, deploying one
-    means giving it the privileged flag.
+21. **Superseded by point 26.** (It said that an index service on a live
+    chain must be privileged, because only a privileged service may call
+    `kvOpen`. Seen in the first live run.)
 22. **A transaction that never fits** has no rule of its own (coordinator,
     2026-12-08). Its expiration removes it. Until then the producer runs
     it once in every block.
@@ -1536,54 +1753,35 @@ the tests, not a leak in the node.
     such threads and many index services that is memory and compile time
     the pages do not count.
 
-26. **AWAITING THE BUILD: the standard database of an index service.**
-    The owner, 2026-12-09: "each indexer does not get to know what thread
-    it is on, it just sees the 'standard database' mapped like other
-    services, only native knows that it mapped a different dedicated db".
-    And for reads from outside: "from outside an event service, they are
-    mapped to fixed indexes that can be opened by thread number... which
-    means we need a correlation between emit thread and database number".
-    Not built yet. What I found, which decides how it can be built:
-    - **How an ordinary service reaches its own rows today.** Not through
-      the node. Its library calls the service `db`, action
-      `open(db, prefix, mode)` (`packages/system/Db/src/Db.cpp`). `db` is
-      a privileged wasm service: it checks the prefix, calls the node's
-      `kvOpen`, and hands the handle back (`exportHandles`); the caller
-      takes it with `importHandles`. Then `kvPut`, `kvGet`, `kvOpenAt` and
-      the rest on that handle. The node's `kvOpen` itself refuses every
-      service that is not privileged.
-    - **The rule `db` applies** for the `service` and `writeOnly`
-      databases. To write: the prefix must begin with the caller's account
-      (8 bytes). To read: the prefix must begin with the first 7 of those
-      bytes, so the accounts that share them read each other's rows. For
-      every database but `service`, `writeOnly`, `native` and the block
-      log: refused ("cannot open db").
-    - **So inside an index thread** "the same access as an ordinary
-      service" is a call to another service, which an index service may
-      not make. Two ways: (a) the node answers a call to `db::open` on an
-      index thread itself, with `db`'s rule, and opens the thread's
-      database in place of `service`; (b) the real `db` service runs on
-      the index thread and the node maps its `kvOpen` of `service`. I
-      would build (a): no second module on the thread, a fixed gas cost,
-      and nothing a chain can change by replacing `db`. Its price: `db`'s
-      prefix rule is then written twice, in `db` and in both nodes.
-    - **From outside**, an unprivileged service cannot open databases 17
-      to 19 today: `db` refuses them. Only a privileged service can
-      (`kvOpen` in the node). To give a query service the reach it has on
-      `service` rows, `Db::open` needs the three numbers added to its
-      first branch, read only. That is a change in `packages/`, which is
-      not mine to make. The node needs none for it.
-    - **The formula.** `db = 16 + thread` for threads 1 to 3 (17, 18, 19),
-      which is what `DbId::events` already does. Thread 0 is the history
-      index and its database is `writeOnly` (number 1), not 16; 16 is
-      unused. The numbers are no longer provisional if the owner agrees.
-    - **The table of failed events** has to move. Its keys begin with
-      three zero bytes, then the block number: under service-scoped keys
-      that can be the first bytes of a real account. Proposed: under the
-      8 zero bytes of account 0, which no service has.
-    - **Every test index service and the live run's** open database 17 to
-      19 themselves, as privileged services. All of them have to change to
-      the standard calls when this is built.
+26. **The standard database of an index service: BUILT** (owner,
+    2026-12-09; see
+    [the section](#the-standard-database-of-an-index-service-built)).
+    What is mine or the coordinator's in it, not the owner's words:
+    - The node answers `db::open` itself on an index thread (way (a),
+      chosen by the coordinator). So `Db.cpp`'s prefix rule is written
+      twice. A list of cases holds the two together.
+    - `kvOpen` is refused for everyone on an index thread (coordinator).
+    - The table of failed events moved under account 0 (coordinator). No
+      ordinary service reads it any more.
+    - `db = 16 + thread` is final (coordinator).
+    - Outside reads by an ordinary service wait for `Db::open` in
+      `packages/`. The test reads through a stand-in.
+27. **The handle of the standard database is kept for the block.** The
+    pages do not say how long a handle lives on an index thread. A service
+    may open once and keep it until the block ends or an event of it
+    fails.
+28. **A sha256 host call is not built**
+    ([what it would take](#a-sha256-host-call-for-index-threads-not-built)).
+    A merkle service hashes in wasm today.
+29. **`events` databases are in no state delta and no snapshot.** A node
+    joined by snapshot does not have the root service's rows and cannot
+    compute the same root. Snapshots are a later step on this branch.
+    State deltas are on another branch: when the two meet, `events1` to
+    `events3` enter a delta as numbers 3 to 5 (`2 + thread`).
+30. **No package can name a root service.** The live run uses a test-only
+    privileged service to write `eventRootService`.
+31. **The tester (`psitest`) does not index.** A service test that makes
+    an index request sees it numbered and nothing more. Next step.
 
 ### Settled for now: two events that count gas differently (PB-E13)
 

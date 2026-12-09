@@ -2,7 +2,7 @@
 """Index requests on a live psinode-rs: a producer and a node that follows
 it (psinode-native/INDEX-THREADS.md; gofractally/psibase#2405).
 
-    PSINODE_INDEX_LIVE_WASM=<dir> cargo test -p psinode-native --test index_threads \\
+    [PSINODE_INDEX_LIVE_LIB=<idxlib.wasm>] PSINODE_INDEX_LIVE_WASM=<dir> cargo test -p psinode-native --test index_threads \\
         write_live_services -- --ignored
     python3 rust/node/psinode/live/index_requests_live.py --build <C++ build> \\
         --psinode-rs <psinode-rs> --wasm <dir> --work /tmp/psibase-index-<name>
@@ -13,15 +13,31 @@ deploy`:
 
   idxa (thread 3), idxb (thread 2)  store every event they are given
   idxfail (thread 3)                never ends: fails when its gas is gone
-  idxroot (thread 1)                stores; flagged as a service that cannot fail
+  idxtree (thread 1)                the root service: counts its events and the
+                                    blocks it ended, and reports both as its
+                                    root; flagged as a service that cannot fail
   idxslow (thread 2)                turns a loop for a long time, then stores
+  idxlib (thread 3)                 only with PSINODE_INDEX_LIVE_LIB: built
+                                    with the Rust service library
+                                    (rust/test_indexer), not by the test
   idxemit                           every action asks all of the first four
+                                    (and idxlib)
   idxemits                          every action asks idxslow
-  idxemitr                          every action asks idxroot 8 times
+  idxemitr                          every action asks idxtree 8 times
+  idxconf                           TEST ONLY: privileged; its action writes a
+                                    configuration row that names idxtree as
+                                    the root service (no package has an
+                                    action for that yet)
+
+No index service is privileged and none names a database: each makes the
+call every service makes for its own tables (`db::open` of `service` under
+its own account, then importHandles), and the node gives it the database
+of its thread.
 
 What it does and checks:
 
-  1. boots the dev chain on a producer, starts a follower, deploys;
+  1. boots the dev chain on a producer, starts a follower, deploys, and
+     names the root service;
   2. --count transactions to idxemit: every one is applied; the producer
      logs a failed event for each (idxfail);
   3. one transaction to idxemitr is refused (8 > 7 events for the thread of
@@ -32,7 +48,10 @@ What it does and checks:
      index service;
   6. the follower logs no error, and after both are stopped they are at
      the same head and their three `events` databases hold the same rows,
-     among them a row of the table of failed events for each failed event.
+     among them a row of the table of failed events for each failed event;
+  7. the root: the header of the head block, on both, has the root idxtree
+     last reported (its count of events, which is --count, and its count of
+     blocks ended), and the node counted an end-of-block call.
 
 It prints one JSON object and exits 0 if every check held. Only the Python
 standard library; the node and the chain are tps_bench.py's.
@@ -50,8 +69,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tps_bench  # noqa: E402
 
-INDEX_SERVICES = ['idxa', 'idxb', 'idxfail', 'idxroot', 'idxslow']
-EMITTERS = ['idxemit', 'idxemits', 'idxemitr']
+INDEX_SERVICES = ['idxa', 'idxb', 'idxfail', 'idxtree', 'idxslow']
+EMITTERS = ['idxemit', 'idxemits', 'idxemitr', 'idxconf']
 EVENTS_DBS = [17, 18, 19]
 SCHEMA = ('{"service":"%s","types":{"package":{"name":"","version":"","attributes":[]},"interfaces":[],'
           '"worlds":[],"uses":[],"types":[]},"actions":{},"history":{},"merkle":{}}')
@@ -100,7 +119,14 @@ def main():
         follower = tps_bench.Node(bench, 'rust', 'follower', producer=False, peers=[producer.socketpath])
 
         # ---- the services ---------------------------------------------------
-        for name in INDEX_SERVICES + EMITTERS:
+        def given(name):
+            with open(os.path.join(args.wasm, name)) as f:
+                return f.read().strip()
+
+        library = os.path.exists(os.path.join(args.wasm, 'idxlib.wasm'))
+        index_services = INDEX_SERVICES + (['idxlib'] if library else [])
+        report['library_service'] = library
+        for name in index_services + EMITTERS:
             schema = os.path.join(bench.work, name + '-schema.json')
             with open(schema, 'w') as f:
                 f.write(SCHEMA % name)
@@ -116,16 +142,18 @@ def main():
         # resources to pay for a transaction: the producer runs it as
         # setcode (`transact::runAs`; every account of the dev chain lets
         # anyone act for it).
-        # The flags: every index service is privileged (it opens its
-        # `events` database itself, which only a privileged service may),
-        # and idxroot is a service that cannot fail.
+        # Two flags only: idxtree is a service that cannot fail, and the
+        # test's idxconf is privileged. No index service is privileged.
         actions = []
-        for name in INDEX_SERVICES:
-            with open(os.path.join(args.wasm, name + '.setFlags')) as f:
-                actions.append({'sender': 'prod', 'service': 'transact', 'method': 'runAs',
-                                'data': {'action': {'sender': 'setcode', 'service': 'setcode', 'method': 'setFlags',
-                                                    'rawData': f.read().strip()}, 'allowedActions': []}})
+        for name in ['idxtree', 'idxconf']:
+            actions.append({'sender': 'prod', 'service': 'transact', 'method': 'runAs',
+                            'data': {'action': {'sender': 'setcode', 'service': 'setcode', 'method': 'setFlags',
+                                                'rawData': given(name + '.setFlags')}, 'allowedActions': []}})
         producer.push(actions, name='flags')
+        # TEST ONLY: idxconf writes the configuration row that names
+        # idxtree as the root service. It holds from the next block.
+        producer.push([{'sender': 'prod', 'service': 'idxconf', 'method': 'go', 'rawData': '00'}], name='root')
+        time.sleep(2)
         bench.note('deployed')
 
         def push_many(service, count, tag):
@@ -175,7 +203,7 @@ def main():
         index = perf.get('indexThreads')
         report['perf_indexThreads'] = index
         services = {s['service']: s for s in (index or {}).get('services', [])}
-        ok['perf has a record of each index service'] = all(name in services for name in INDEX_SERVICES)
+        ok['perf has a record of each index service'] = all(name in services for name in index_services)
         log = producer.log()
         blocks = {}
         for m in re.finditer(r'Block (\d+): index service (\S+): (\d+) events \((\d+) failed\)', log):
@@ -203,22 +231,26 @@ def main():
         producer.stop()
         time.sleep(4)
         follower.stop()
-        dumps = {}
+        dumps, native = {}, int(given('native.db'))
         for node in (producer, follower):
             path = os.path.join(bench.work, node.name + '.dump')
-            argv = [bench.psinode_rs, node.dir, '--dump-state', path, '--dump-dbs', ','.join(map(str, EVENTS_DBS))]
+            argv = [bench.psinode_rs, node.dir, '--dump-state', path, '--dump-dbs',
+                    ','.join(map(str, EVENTS_DBS + [native]))]
             env = dict(os.environ, PSINODE_RS_PREFIX=bench.build)
             r = subprocess.run(tps_bench.limited(argv, 120), capture_output=True, text=True, env=env)
             if r.returncode != 0:
                 raise Exception('dump of %s: %s' % (node.name, (r.stdout + r.stderr)[-600:]))
             dumps[node.name] = (r.stdout.strip(), read_dump(path))
         report['dumps'] = {name: said for name, (said, _) in dumps.items()}
+        status = {name: rows.pop(native).get(bytes.fromhex(given('status.key')), b'')
+                  for name, (_, rows) in dumps.items()}
         p, f = dumps['producer'][1], dumps['follower'][1]
         same_head = dumps['producer'][0].split(' file=')[0] == dumps['follower'][0].split(' file=')[0]
         ok['both stopped at the same head'] = same_head
         if same_head:
             ok['the events databases are the same on both'] = p == f
-        failed_rows = {db: [(key, value) for key, value in rows.items() if key[:3] == b'\0\0\0']
+        failed_prefix = bytes.fromhex(given('failed.prefix'))
+        failed_rows = {db: [(key, value) for key, value in rows.items() if key.startswith(failed_prefix)]
                        for db, rows in p.items()}
         report['rows'] = {db: len(rows) for db, rows in p.items()}
         report['failed_rows'] = {db: len(rows) for db, rows in failed_rows.items()}
@@ -238,6 +270,25 @@ def main():
         report['failed_row_times'] = {block: sorted(when) for block, when in times.items()}
         ok['a failed row has the time of its block'] = bool(times) and all(
             len(when) == 1 and next(iter(when)) % 1000000 == 0 for when in times.values())
+        # ---- 7: the root ----------------------------------------------------
+        # idxtree's root is its count of events then its count of blocks
+        # ended (4 bytes each, then zeros). The status row of the native
+        # database has the header of the head block.
+        events = p.get(17, {}).get(bytes.fromhex(given('idxtree.count')), b'')
+        ended = p.get(17, {}).get(bytes.fromhex(given('idxtree.ends')), b'')
+        root = events + ended + bytes(24)
+        report['root'] = {'events': int.from_bytes(events, 'little'), 'blocks_ended': int.from_bytes(ended, 'little'),
+                          'root': root.hex(), 'endBlocks': (index or {}).get('endBlocks')}
+        ok['the root service was given every event that cannot fail'] = report['root']['events'] == args.count
+        ok['the root service ended blocks'] = report['root']['blocks_ended'] > 0 and bool(report['root']['endBlocks'])
+        for name in status:
+            ok['the head of the %s has the root in its header' % name] = len(root) == 32 and root in status[name]
+        if library:
+            prefix = bytes.fromhex(given('idxlib.prefix'))
+            rows = [key for key in p.get(19, {}) if key.startswith(prefix)]
+            report['library_rows'] = len(rows)
+            # (a row of its count, and a row for each event)
+            ok['the service built with the library stored a row for every event'] = len(rows) == args.count + 1
         report['index_lines'] = [line[-230:] for line in log.splitlines() if 'index service idx' in line][-6:]
     finally:
         bench.cleanup()

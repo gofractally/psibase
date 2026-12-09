@@ -201,6 +201,9 @@ enum Load {
     /// the transaction and makes a request to `idxb` with it. True: the
     /// service asks to write there.
     Outside(bool),
+    /// The standard four, with `idxlib` (`rust/test_indexer`, built with
+    /// the service library) in the place of `idxa`.
+    Library,
     /// This many requests, to this thread and service, with this gas.
     Requests(u32, u32, &'static str, u64),
     /// A request to `idxa`, then one to `idxb` whose value is what four
@@ -240,6 +243,7 @@ fn transact(load: Load) -> Vec<u8> {
         Load::RootValue(len) => request(0, 1, "idxroot", (32, 2), (2048, len)),
         Load::Tree(..) => request(0, 1, "idxtree", (32, 2), (40, 5)),
         Load::Open | Load::Outside(_) => request(second, 3, "idxown", (32, 2), (40, 5)),
+        Load::Library => request(second, 3, "idxlib", (32, 2), (40, 5)),
         Load::Requests(_, thread, service, gas) => request(gas, thread, service, (32, 2), (40, 5)),
         Load::Bench(_) => request(1 << 50, 3, "idxbench", (32, 2), (40, 5)),
         Load::SlowIfAction => request(0, 1, "idxroot", (32, 2), (40, 5)),
@@ -675,9 +679,32 @@ fn emitting(requests: &[(u64, u32, &str)]) -> Vec<u8> {
     ))
 }
 
+/// TEST ONLY, for a live chain: a privileged service whose every action
+/// writes this configuration row to the native database. No package has
+/// an action that names a root service yet.
+fn configuring(row: &psibase::ConfigRow) -> Vec<u8> {
+    let (key, key_len) = escaped(&psio::to_key(&row.key()));
+    let (value, value_len) = escaped(&psio::to_pssz(row));
+    assemble(format!(
+        r#"
+(module
+  {IMPORTS}
+  (memory (export "memory") 1)
+  (data (i32.const 100) "{key}")
+  (data (i32.const 1000) "{value}")
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (call $kvPut (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const 2))
+      (i32.const 100) (i32.const {key_len}) (i32.const 1000) (i32.const {value_len}))))
+"#,
+        native = DbId::Native as u32,
+    ))
+}
+
 /// Writes the services of the live run into the directory
 /// `PSINODE_INDEX_LIVE_WASM` names (`psinode/live/index_requests_live.py`
-/// says what each is for).
+/// says what each is for). The index services are ordinary services:
+/// none has the privileged flag, and each opens its standard database.
 #[test]
 #[ignore]
 fn write_live_services() {
@@ -686,36 +713,48 @@ fn write_live_services() {
     // (a turn of its loop is 8 operators)
     let gas = 9 * turns + 1_000_000;
     let second = 1_000_000_000u64;
+    let root = psibase::ConfigRow { eventRootService: Some(account("idxtree")), ..Default::default() };
+    // A service built with the service library (`rust/test_indexer`), if
+    // the run has one.
+    let library = std::env::var("PSINODE_INDEX_LIVE_LIB").ok();
+    let mut asked = vec![(second, 3, "idxa"), (second, 2, "idxb"), (2_000_000, 3, "idxfail"), (0, 1, "idxtree")];
+    if let Some(path) = &library {
+        asked.push((second, 3, "idxlib"));
+        std::fs::copy(path, directory.join("idxlib.wasm")).unwrap();
+    }
     for (name, wasm) in [
         ("idxa", store(DbId::Events3, false)),
         ("idxb", store(DbId::Events2, false)),
         // (never ends: it fails when the gas its request stated is gone)
         ("idxfail", slow(DbId::Events3)),
-        ("idxroot", store(DbId::Events1, true)),
+        // (the root service: it cannot fail, and ends every block)
+        ("idxtree", tree(0, 0)),
         ("idxslow", spinning(DbId::Events2, turns)),
-        (
-            "idxemit",
-            emitting(&[(second, 3, "idxa"), (second, 2, "idxb"), (2_000_000, 3, "idxfail"), (0, 1, "idxroot")]),
-        ),
+        ("idxemit", emitting(&asked)),
         ("idxemits", emitting(&[(gas, 2, "idxslow")])),
         // (eight requests to the thread of the services that cannot fail:
         // one more than a transaction may make)
-        ("idxemitr", emitting(&[(0, 1, "idxroot"); 8])),
+        ("idxemitr", emitting(&[(0, 1, "idxtree"); 8])),
+        // (test only: names the root service)
+        ("idxconf", configuring(&root)),
     ] {
         std::fs::write(directory.join(format!("{name}.wasm")), wasm).unwrap();
     }
     std::fs::write(directory.join("gas"), gas.to_string()).unwrap();
-    // The data of the `setcode::setFlags` of each index service. An
-    // index service opens its `events` database itself (`kvOpen`), which
-    // only a privileged service may; `idxroot` is also one that cannot
-    // fail.
+    // The data of the two `setcode::setFlags`: the root service cannot
+    // fail; the test's writer of the configuration row is privileged.
     use psibase::ServiceWrapper;
-    for name in ["idxa", "idxb", "idxfail", "idxroot", "idxslow"] {
-        let cannot_fail = if name == "idxroot" { CodeRow::INDEX_CANNOT_FAIL } else { 0 };
-        let flags = psibase::services::setcode::Wrapper::pack()
-            .setFlags(account(name), CodeRow::IS_PRIVILEGED | cannot_fail);
-        std::fs::write(directory.join(format!("{name}.setFlags")), psio::hex::to_hex(&flags.rawData)).unwrap();
+    for (name, flags) in [("idxtree", CodeRow::INDEX_CANNOT_FAIL), ("idxconf", CodeRow::IS_PRIVILEGED)] {
+        let action = psibase::services::setcode::Wrapper::pack().setFlags(account(name), flags);
+        std::fs::write(directory.join(format!("{name}.setFlags")), psio::hex::to_hex(&action.rawData)).unwrap();
     }
+    // (the keys of the rows the run looks for)
+    std::fs::write(directory.join("idxtree.ends"), psio::hex::to_hex(key_of("idxtree", b"b"))).unwrap();
+    std::fs::write(directory.join("idxtree.count"), psio::hex::to_hex(key_of("idxtree", b"n"))).unwrap();
+    std::fs::write(directory.join("idxlib.prefix"), psio::hex::to_hex(psio::to_key(&account("idxlib")))).unwrap();
+    std::fs::write(directory.join("status.key"), psio::hex::to_hex(psio::to_key(&psibase::status_key()))).unwrap();
+    std::fs::write(directory.join("native.db"), (DbId::Native as u32).to_string()).unwrap();
+    std::fs::write(directory.join("failed.prefix"), psio::hex::to_hex(psio::to_key(&psibase::failed_index_event_prefix()))).unwrap();
 }
 
 /// An index service `caller` that asks for a part of the standard database
@@ -886,11 +925,13 @@ fn genesis(load: Load) -> SignedTransaction {
                 vmVersion: 1,
                 code: transact(load),
             },
-            service("idxa", privileged, store(DbId::Events3, false)),
-            service("idxb", privileged, store(DbId::Events2, false)),
+            // No index service has the privileged flag (but `idxnum`, which
+            // is there to be refused): each opens its standard database.
+            service("idxa", 0, store(DbId::Events3, false)),
+            service("idxb", 0, store(DbId::Events2, false)),
             service(
                 "idxfail",
-                privileged,
+                0,
                 failing(
                     DbId::Events3,
                     match load {
@@ -900,7 +941,7 @@ fn genesis(load: Load) -> SignedTransaction {
                     },
                 ),
             ),
-            service("idxroot", privileged | CodeRow::INDEX_CANNOT_FAIL, store(DbId::Events1, true)),
+            service("idxroot", CodeRow::INDEX_CANNOT_FAIL, store(DbId::Events1, true)),
             // (no privileged flag: the standard database needs none)
             service(
                 "idxtree",
@@ -911,11 +952,11 @@ fn genesis(load: Load) -> SignedTransaction {
                 },
             ),
             // (as `idxroot`, and not one that cannot fail)
-            service("idxlate", privileged, store(DbId::Events1, false)),
-            service("idxslow", privileged, slow(DbId::Events2)),
+            service("idxlate", 0, store(DbId::Events1, false)),
+            service("idxslow", 0, slow(DbId::Events2)),
             // (asks for the node's table of failed events, under account 0)
-            service("idxforge", privileged, opening("idxforge", DbId::Service, &[0u8; 8])),
-            service("idxcall", privileged, calling("idxcall")),
+            service("idxforge", 0, opening("idxforge", DbId::Service, &[0u8; 8])),
+            service("idxcall", 0, calling("idxcall")),
             // An ordinary service: no flag, and the standard database
             service("idxown", 0, store(DbId::Events3, false)),
             // (asks for `idxown`'s rows)
@@ -929,11 +970,16 @@ fn genesis(load: Load) -> SignedTransaction {
             service("db", privileged, opener()),
             GenesisService { service: beside("idxown", 1), flags: 0, vmType: 0, vmVersion: 1, code: reading(beside("idxown", 1)) },
             GenesisService { service: beside("idxown", 2), flags: 0, vmType: 0, vmVersion: 1, code: reading(beside("idxown", 2)) },
-            service("idxmem", privileged, remembering(DbId::Events2, None)),
-            service("idxmemf", privileged, remembering(DbId::Events3, Some(3))),
-            service("idxbench", privileged, bench(DbId::Events3, if let Load::Bench(case) = load { case } else { 0 })),
+            service("idxmem", 0, remembering(DbId::Events2, None)),
+            service("idxmemf", 0, remembering(DbId::Events3, Some(3))),
+            service("idxbench", 0, bench(DbId::Events3, if let Load::Bench(case) = load { case } else { 0 })),
         ],
     };
+    let mut data = data;
+    if load == Load::Library {
+        // A service built with the service library and not by this test
+        data.services.push(service("idxlib", 0, std::fs::read(std::env::var("PSINODE_TEST_INDEXER_WASM").expect("PSINODE_TEST_INDEXER_WASM")).unwrap()));
+    }
     signed(Transaction {
         tapos: Default::default(),
         actions: vec![Action {
@@ -1525,6 +1571,48 @@ fn an_ordinary_service_is_an_index_service_with_its_standard_database() {
     assert!(node.rows(DbId::Service).keys().all(|key| !key.starts_with(&psio::to_key(&account("idxown")))));
     assert!(node.rows(DbId::Events2).is_empty() && node.rows(DbId::Events1).is_empty());
     assert_eq!(follower.apply(&block).unwrap(), id);
+    assert_eq!(follower.events(), node.events());
+}
+
+/// A service built with the Rust service library (`rust/test_indexer`:
+/// `#[psibase::service]`, two tables, nothing of index threads in it) is
+/// an index service as it is. Its tables are in the database of the thread
+/// its requests name, under its account, and nothing of it is in the
+/// `service` database. Ignored because this workspace does not build wasm
+/// services:
+///
+///     (in rust/test_indexer) cargo psibase build
+///     PSINODE_TEST_INDEXER_WASM=<target>/wasm32-wasip1/release/test-indexer.wasm \
+///         cargo test -p psinode-native --test index_threads library -- --ignored
+#[test]
+#[ignore]
+fn a_service_built_with_the_library_is_an_index_service() {
+    let mut node = Node::new("library", Mode::Threads);
+    let mut follower = Node::new("library-follower", Mode::Inline);
+    let (genesis_block, _) = node.produce_genesis(Load::Library);
+    follower.apply(&genesis_block).unwrap();
+    let (first, first_id) = node.produce(3);
+    let (second, second_id) = node.produce(2);
+    // Of a transaction's four requests the first is the library
+    // service's; only `idxfail`'s, the third, fails
+    assert_eq!(record_of(&first).unwrap(), (12, vec![2, 6, 10]));
+    assert_eq!(record_of(&second).unwrap(), (8, vec![2, 6]));
+    let events3 = node.rows(DbId::Events3);
+    let own = rows_of(&events3, "idxlib");
+    // The row of its count and a row for each of its five events: tables
+    // 0 and 1 under its account, each by its primary key
+    assert_eq!(own.len(), 1 + 5, "{own:?}");
+    assert_eq!(events3.len(), own.len() + failed_events(&events3).len());
+    // (`rows_of` gives the keys without the account)
+    let table = |index: u16| psio::to_key(&(index, 0u8));
+    let counts: Vec<_> = own.iter().filter(|(key, _)| key.starts_with(&table(0))).collect();
+    assert_eq!(counts.len(), 1);
+    // (`CountRow { id, count }`, two fixed members of 4 bytes)
+    assert_eq!(counts[0].1[counts[0].1.len() - 4..], 5u32.to_le_bytes());
+    assert_eq!(own.keys().filter(|key| key.starts_with(&table(1))).count(), 5);
+    assert!(node.rows(DbId::Service).keys().all(|key| !key.starts_with(&psio::to_key(&account("idxlib")))));
+    assert_eq!(follower.apply(&first).unwrap(), first_id);
+    assert_eq!(follower.apply(&second).unwrap(), second_id);
     assert_eq!(follower.events(), node.events());
 }
 
