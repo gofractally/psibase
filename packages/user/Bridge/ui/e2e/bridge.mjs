@@ -1085,6 +1085,34 @@ if (postedThere)
         return `held for ${NAME.B} by @bridge: ${figure} of token ${token}; ${await snap(b, "wallet-held")}`;
     });
 
+if (postedThere)
+    await step("2x", "from the wallet's token page, “The issuer's terms for this token” opens the BRIDGE's page about it: a bridge token, what it stands for, the chain by its name and provider and never its id, and “not known here” for what this chain does not hold", b, async (page) => {
+        const token = (await ask(rootB, "bridge", `wrapped(homeChain: "${idA}", homeToken: ${PSI_A})`)).wrapped;
+        if (new URL(page.url()).pathname !== `/token/${token}`) await page.goto(`https://tokens.${rootB}/token/${token}`);
+        const link = page.locator('[data-testid="token-terms-link"]').first();
+        if (!(await link.isVisible().catch(() => false))) await page.locator("main").getByRole("button", { name: "Details and settings" }).click();
+        await link.waitFor({ timeout: T });
+        const href = await link.getAttribute("href");
+        if (href !== `https://bridge.${rootB}/token/${token}/terms`) throw new Error(`the wallet's link goes to ${href}`);
+        const [about] = await Promise.all([b.context.waitForEvent("page", { timeout: 30000 }), link.click()]);
+        await about.locator('main[data-testid="about"][data-loaded="true"]').waitFor({ timeout: 60000 });
+        const read = async (id) => flat(about.locator(`[data-testid="${id}"]`));
+        const title = await read("about-title");
+        if (!/^\S+ is a bridge token$/.test(title)) throw new Error(`the page's title reads: ${title}`);
+        const stands = await read("about-stands-for");
+        if (!stands.startsWith(`It stands for token #${PSI_A} of this chain:`)) throw new Error(`what it stands for reads: ${stands}`);
+        const text = await flat(about.locator("main"));
+        if (text.includes(idA.slice(0, 8))) throw new Error(`the page shows the chain by its id: ${text.slice(0, 300)}`);
+        const [symbol, issuer] = [await read("about-symbol-there"), await read("about-issuer-there")];
+        if (symbol !== "Its symbol there: not known here." || issuer !== "Its issuer there: not known here.") throw new Error(`of what is not known here it says: ${symbol} ${issuer}`);
+        const back = await read("about-back");
+        if (!/^You can send \S+ back through the bridge and get the original token on that chain, if you have an account there or name somebody who has\.$/.test(back)) throw new Error(`of sending it back it says: ${back}`);
+        const file = `${shots}/${String(++shotNo).padStart(2, "0")}-B-about-token.png`;
+        await about.screenshot({ path: file, fullPage: true });
+        await about.close();
+        return `“${title}”; “${stands}”; “${symbol}” “${issuer}”; “${await Promise.resolve(back)}”; ${file}`;
+    });
+
 // (Received from chain B's window already: there is nothing left waiting to look at.)
 if (!postedThere) await step("3", "BEFORE IT IS CARRIED, B opens the page by the link: the transfer is under “Waiting for you”, with what the link says; Receive answers the relay app's sentence and what to do (the stated limit)", b, async (page) => {
     await page.goto(`${b.app}${linkAB}`);

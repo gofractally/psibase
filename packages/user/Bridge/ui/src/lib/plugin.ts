@@ -76,6 +76,20 @@ export const OWN_BALANCE: PaidFrom = { trustee: "", kind: 0, tag: "" };
 /** One place a token can be paid from. `what`: "balance", "sub-account", "holding", or "bridge" (what the bridge already holds to send). */
 export type Source = { what: string; from: PaidFrom; name: string; amount: string; whole_only: boolean };
 
+/** What the bridge says of a token (the plugin's `About`): empty where it is not known here. */
+export type About = {
+    exists: boolean;
+    token: number;
+    token_name: string;
+    bridged: boolean;
+    home: ChainSeen;
+    home_token: number;
+    home_symbol: string;
+    home_issuer: string;
+    unrecallable: boolean;
+    unfreezable: boolean;
+};
+
 export type Sendable = {
     token: number;
     /** As it is shown; a wrapped token says so. */
@@ -168,6 +182,8 @@ export type Methods = {
     /** One other chain, as it is shown. */
     /** This chain's id, hex. */
     this_chain: { args: Record<string, never>; result: string };
+    /** What the bridge says of a token, named by its number or its symbol. Anyone may ask. */
+    about: { args: { token: string }; result: About };
     /** The sending chain: the transfer with its whole proof, from where the other chain is (`changes`). */
     export: { args: { to_chain: string; seq: number; changes: number }; result: string };
     /** The transfer as it would be sent: its body, as a link carries one. Nothing is signed. */

@@ -2382,6 +2382,36 @@ fn take_back_gives_a_voided_transfer_back_into_what_the_bridge_holds_with_the_br
     assert_eq!(host.call_on("shop", "shop/view", "take_back", psio::to_pssz(&(there(), 0u64))), Err("this is for the Bridge app's own view".to_string()));
 }
 
+// ---- what the bridge says of a token ----
+
+#[test]
+fn the_bridge_says_of_a_token_what_this_chain_holds_and_nothing_it_does_not_know() {
+    use bridge_client_plugin::api::About;
+    let mut host = Host::start();
+    host.wrapped.push((there(), 3, 12));
+    host.providers.insert(there(), "chainb.example".to_string());
+    let about = |host: &mut Host, token: &str| -> About { psio::from_pssz(&host.view("about", psio::to_pssz(&(token.to_string(),))).unwrap()).unwrap() };
+    // A BRIDGE TOKEN, by the number the wallet's link names it by: where it comes from, as that chain is shown, and its number there.
+    let wrapped = about(&mut host, "12");
+    assert_eq!((wrapped.exists, wrapped.bridged, wrapped.token, wrapped.token_name.as_str(), wrapped.home_token), (true, true, 12, "#12", 3));
+    assert_eq!((wrapped.home.chain.as_str(), wrapped.home.provider.as_str()), (there().as_str(), "chainb.example"));
+    // NOT KNOWN HERE: a transfer does not carry its symbol or its issuer there.
+    assert_eq!((wrapped.home_symbol.as_str(), wrapped.home_issuer.as_str()), ("", ""));
+    // A token of this chain, by its symbol: it is no bridge token.
+    let own = about(&mut host, "CFE");
+    assert_eq!((own.exists, own.bridged, own.token, own.token_name.as_str()), (true, false, 7, "CFE"));
+    assert_eq!(own.home, ChainSeen::default());
+    // No such token, nothing, or what is no name: said as that, not as a failure.
+    for none in ["nosuch", "", "   ", &"x".repeat(40)] {
+        assert_eq!(about(&mut host, none), About::default());
+    }
+    // NOBODY NEED BE SIGNED IN, and nothing is signed.
+    host.nothing_signed();
+    let mut out = Host::start_as("");
+    out.wrapped.push((there(), 3, 12));
+    assert!(about(&mut out, "12").bridged);
+}
+
 // ---- take: the wallet is asked ----
 
 const ACCEPT_NEEDS: &str = "needs-user: tokens Acc3pt_0123456789: bridge asks to have you hold #12: that is yours to decide, in tokens";
@@ -2437,7 +2467,7 @@ fn a_no_in_the_wallet_to_a_take_is_said_once_and_it_stays_held_by_the_bridge() {
     assert!(host.open.is_empty());
 }
 
-// ---- where a send is paid from ----// ---- where a send is paid from ----
+// ---- where a send is paid from ----
 
 #[test]
 fn a_token_is_listed_with_where_the_wallet_says_it_can_be_paid_from() {

@@ -33,7 +33,7 @@ pub use bridge_client_api as api;
 pub mod logic;
 mod query;
 
-use api::{events, state, ApiHandler, Asked, ChainSeen, Deposit, Sendable, UsedProvider, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, WrappedToken};
+use api::{events, state, About, ApiHandler, Asked, ChainSeen, Deposit, Sendable, UsedProvider, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, WrappedToken};
 use relay_client_api as carrier;
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, envelope, host, interface, kind, table, Connection, Edge, Error, Notify, Page, Remote, Result, Table};
@@ -1115,6 +1115,25 @@ impl ApiHandler for Bridge {
     async fn chain(&self, chain: String) -> Result<ChainSeen> {
         own()?;
         chain_seen(&logic::hex(&chain_of(&chain)?)).await
+    }
+
+    async fn about(&self, token: String) -> Result<About> {
+        own()?;
+        let named = token.trim().to_lowercase();
+        if named.is_empty() || named.len() > 32 {
+            return Ok(About::default());
+        }
+        // The wallet's own answer for a number or a symbol.
+        let Some(info) = the_wallet().find_token(named).await? else {
+            return Ok(About::default());
+        };
+        let mut about = About { exists: true, token: info.id, token_name: info.label(), unrecallable: info.unrecallable, unfreezable: info.unfreezable, ..About::default() };
+        if let Some(home) = query::home(info.id).await? {
+            about.bridged = true;
+            about.home = chain_seen(&logic::hex(&home.chain)).await?;
+            about.home_token = home.home_token;
+        }
+        Ok(about)
     }
 
     async fn chains(&self) -> Result<Vec<ChainSeen>> {

@@ -225,6 +225,32 @@ pub fn back_to_take(token: u32) -> String {
     format!("/?back=take-{token}")
 }
 
+/// WHAT THE BRIDGE SAYS OF A TOKEN, for the page the wallet links as its
+/// issuer's ("about"). Only what this chain holds or has proven: what it
+/// does not know is left empty, and a page says "not known here".
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct About {
+    /// There is such a token here.
+    pub exists: bool,
+    pub token: u32,
+    /// As this chain's wallet calls it: its registered symbol, else "#n".
+    pub token_name: String,
+    /// The bridge issued it: it stands for a token of another chain.
+    pub bridged: bool,
+    /// The chain it comes from, as it is shown ([`ChainSeen`]); its
+    /// number there.
+    pub home: ChainSeen,
+    pub home_token: u32,
+    /// Its symbol and its issuer on that chain. EMPTY: NOT KNOWN HERE
+    /// (a transfer does not carry them yet).
+    pub home_symbol: String,
+    pub home_issuer: String,
+    /// Its issuer here can no longer take it back from a holder, nor
+    /// freeze what one holds.
+    pub unrecallable: bool,
+    pub unfreezable: bool,
+}
+
 /// A TOKEN THE USER HOLDS, FOR THE SEND FORM: its balance as the wallet
 /// says it, and whether it can be sent to another chain, with why not.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -485,6 +511,10 @@ interface! {
         fn know_site(site: String);
         /// One other chain, as it is shown ([`ChainSeen`]).
         fn chain(chain: String) -> ChainSeen;
+        /// What the bridge says of a token of this chain, named as the
+        /// wallet's link names it: its number, or its symbol. Anyone may
+        /// ask; nobody need be signed in.
+        fn about(token: String) -> About;
         /// The other chains this device knows: those the user sent to
         /// from here and those a kept link is from, each as it is shown.
         /// Signed out: none.

@@ -343,3 +343,28 @@ export const sourceWords = (source: { what: string; from: { trustee: string }; n
                 : `Held for you by ${source.from.trustee}`;
     return `${place} · ${source.amount}${source.whole_only ? " (taken out whole or not at all)" : ""}`;
 };
+
+// ---- what the bridge says of a token (the page the wallet links as its issuer's) ----
+
+type AboutSaid = { token_name: string; bridged: boolean; home_token: number; home_symbol: string; home_issuer: string; unrecallable: boolean; unfreezable: boolean };
+export const BRIDGE_TITLE = "Bridge";
+export const NO_SUCH_TOKEN = "There is no such token on this chain.";
+export const ABOUT_COULD_NOT_BE_READ = "What the bridge knows of this token could not be read. Try again.";
+export const ABOUT_OPEN = "Open the bridge";
+export const NOT_KNOWN_HERE = "not known here";
+export const aboutTitle = (about: AboutSaid) => (about.bridged ? `${about.token_name} is a bridge token` : `${about.token_name} is not a bridge token`);
+export const aboutNotBridged = (about: AboutSaid) =>
+    `The bridge did not issue ${about.token_name}: it is a token of this chain. What the bridge holds of it is locked here for what was sent to other chains.`;
+/** Followed by the chain, as it is shown. With the symbol proven: "It stands for PSI (token #1) of this chain:". */
+export const aboutStandsFor = (about: AboutSaid) =>
+    about.home_symbol ? `It stands for ${about.home_symbol.toUpperCase()} (token #${about.home_token}) of this chain:` : `It stands for token #${about.home_token} of this chain:`;
+export const aboutSymbolThere = (about: AboutSaid) => `Its symbol there: ${about.home_symbol ? about.home_symbol.toUpperCase() : NOT_KNOWN_HERE}.`;
+export const aboutIssuerThere = (about: AboutSaid) => `Its issuer there: ${about.home_issuer ? `@${about.home_issuer}` : NOT_KNOWN_HERE}.`;
+export const aboutHere = (about: AboutSaid) =>
+    `On this chain it is issued by @bridge. ${about.token_name} is given out here only for the same amount of the original locked on that chain.`;
+export const aboutBack = (about: AboutSaid) =>
+    `You can send ${about.token_name} back through the bridge and get ${about.home_symbol ? about.home_symbol.toUpperCase() : "the original token"} on that chain, if you have an account there or name somebody who has.`;
+export const aboutPowers = (about: AboutSaid) => {
+    const can = [about.unrecallable ? null : "take it back from you", about.unfreezable ? null : "freeze what you hold"].filter((what): what is string => !!what);
+    return can.length ? `Its issuer here can ${can.join(" and ")}.` : "Its issuer here can neither take it back from you nor freeze what you hold.";
+};
