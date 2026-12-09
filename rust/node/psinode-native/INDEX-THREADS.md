@@ -27,8 +27,8 @@ node that follows).
 |---|---|
 | A block that makes no index request | Has the same bytes, the same header and the same id as before. Nothing an existing service does is changed |
 | Order of closing a block | Changed in the node, with no effect on bytes: the index threads are joined first, then the header is computed |
-| New, in the Rust node only | The three host functions (`indexEvent`, `indexSetRoot`, `indexGasStated`), the three databases, the record of failed events inside a block, one code row flag. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
-| On a chain whose `ConfigRow` names a root service (`eventRootService`) | The header's `eventMerkleRoot` is that service's root, and the service's `endBlock` runs in every block. A chain that names none is as before: the root is what `transact` wrote to the status row |
+| New, in the Rust node only | The three host functions (`indexEvent`, `indexSetRoot`, `indexGasStated`), the three databases, the record of failed events inside a block, one code row flag, one native row (`IndexConfigRow`, table 24). `ConfigRow` is exactly as on head. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
+| On a chain whose `IndexConfigRow` names a root service (`eventRootService`) | The header's `eventMerkleRoot` is that service's root, and the service's `endBlock` runs in every block. A chain that names none is as before: the root is what `transact` wrote to the status row |
 
 ## The databases
 
@@ -295,6 +295,25 @@ between emit thread and database number".
   If requests for one service name two threads, it has a store on each.
 - The trusted merkle service on thread 1 follows the same mapping. Nothing
   is special about thread 1 here.
+
+**Keys, and what a service has to declare** (asked by psibase-ea,
+answered from the code):
+
+- **A range read gives the key without the handle's prefix.**
+  `kvGreaterEqual`, `kvLessThan` and `kvMax` return the row's key with the
+  prefix of the handle removed, and `getKey` copies that. A handle derived
+  with `kvOpenAt` removes its own, longer prefix. It is the same code for
+  every handle on every database (`Bucket::trim_result`): the handle of
+  the standard open differs from an ordinary service's handle on `service`
+  only in the database it names. So the calls return the same thing.
+- **Nothing in the node needs tables declared.** To the node an `events`
+  database is keys and values. A service may keep raw keys under its
+  account, as merkle does. The only rules on a key are the prefix rule
+  (it begins with the service's 8 bytes) and the chain's key size. The
+  table of failed events is found by its own prefix (account 0). Outside
+  reads go by prefix. A schema is for tools and queries, not the node.
+  Snapshots and state deltas of these databases are not built here; they
+  will carry raw rows, as they do for `service`.
 
 **What else is refused inside** (each fails the event):
 
@@ -580,7 +599,7 @@ the block header. I suppose it is probably more efficient to calculate the
 tree once at the end of the block".
 
 - One tree, one root. A chain names one root service in
-  `ConfigRow::eventRootService`. There is no root for each thread and no
+  `IndexConfigRow::eventRootService`. There is no root for each thread and no
   combined root any more.
 - The root service reports its root with `indexSetRoot(root)`, 32 bytes.
   It may do so at every event (the tree kept with every insert) or once in
@@ -621,7 +640,7 @@ a node that follows (PB-E15).
 | `kvOpen(17 \| 18 \| 19, prefix, read)` | Outside an index thread, by a privileged service, anywhere but a proof. `16 + thread`. A write mode is refused. On an index thread `kvOpen` is refused for everyone |
 | `call` of `db::open(service, prefix, mode)`, then `importHandles` | On an index thread: answered by the node with the thread's `events` database ([The standard database](#the-standard-database-of-an-index-service-built)) |
 | Action `endBlock(blockNum, blockTime)` on the root service | Sender 0, every block |
-| `ConfigRow::eventRootService` | Optional account at the end of the configuration row |
+| `IndexConfigRow` | Native database, table 24: the two limits of thread 1 and the root service ([the row](#the-cannot-fail-thread), rule 5) |
 | Action `index` on the index service | Arguments above. Sender 0 |
 | `CodeRow::INDEX_CANNOT_FAIL` | `1 << 4` in the code row's flags |
 | Admission | A module that imports `indexEvent`, `indexSetRoot` or `indexGasStated` is admitted (`psizam::admission::INDEX_HOST_FUNCTIONS`, a table of its own after the two the C++ derives) |
@@ -1077,7 +1096,7 @@ Tests: `the_record_has_these_sizes`, `a_record_expands_to_what_was_packed`,
 **BUILT**, for rules 10 and 11. The owner, 2026-12-09: "1000 is fine.
 value size of 1024, all nodes run the indexers (event processors)".
 
-1. **One thread.** Thread 1 (`ConfigRow::CANNOT_FAIL_INDEX_THREAD`, a
+1. **One thread.** Thread 1 (`IndexConfigRow::CANNOT_FAIL_INDEX_THREAD`, a
    constant). An `indexEvent` to thread 1 whose target is not a
    cannot-fail service fails the transaction. An `indexEvent` to thread 2
    or 3 whose target is a cannot-fail service fails the transaction. On
@@ -1093,12 +1112,12 @@ value size of 1024, all nodes run the indexers (event processors)".
    (Counting is a setting of the engine, not a rewrite of the module. One
    module can be compiled both ways, each with its own cache key. Which
    engine is used follows the thread number alone.)
-3. **Limit for a transaction.** `ConfigRow::maxCannotFailEventsPerTransaction`,
+3. **Limit for a transaction.** `IndexConfigRow::maxCannotFailEventsPerTransaction`,
    7 when absent (the owner's number). The transaction that makes one more
    fails with "transaction exceeds maxCannotFailEventsPerTransaction (7):
    the index requests a transaction may make to the services that cannot
    fail". The number in brackets is the limit in force.
-4. **Limit for a block.** `ConfigRow::maxCannotFailEventsPerBlock`, 1,000
+4. **Limit for a block.** `IndexConfigRow::maxCannotFailEventsPerBlock`, 1,000
    when absent (the owner: "1000 is fine"). A
    producer that meets it puts the transaction off to a later block (as at
    65,535 events), unless the transaction is over the limit alone. A
@@ -1107,26 +1126,45 @@ value size of 1024, all nodes run the indexers (event processors)".
    the stand-in handler here (2.1 to 4.2 us an event) 1,000 events use 2
    to 4 ms; the merkle service's own cost is psibase-ea's to measure. At
    most 65,535.
-4a. **Limit for a value.** `ConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE`, 1,024
+4a. **Limit for a value.** `IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE`, 1,024
    bytes, a constant (the owner: "value size of 1024"). An `indexEvent` to
    thread 1 with a longer value fails the transaction on every node, in
    trial runs too, with "index request value exceeds
    MAX_CANNOT_FAIL_EVENT_VALUE (1024)". Threads 2 and 3 keep the limit of
    a UI event. Tested at 1,024 and 1,025.
-5. **The row.** `psibase::ConfigRow` (native database, table 7), which
-   already holds `maxUiEvents` and `maxHistoryEvents`. Two optional
-   members at its end, the way `maxCallDepth` was added: absent means the
-   default, and a row that sets neither keeps its bytes. It is written
-   with `kvPut` to the native database by a privileged service and checked
-   by the node (`verify_config_row`). The node reads it at the start of
-   each block, so a change holds from the next block on (tested).
-6. **Who can read the row.** Only a privileged service can open a
-   database, so a service that is not privileged cannot read the row
-   itself. A plugin gets the two numbers through a query of a privileged
-   system service. The Rust wrapper of `virtual-server` already builds a
-   `ConfigRow`; which packaged service should answer the query is
-   psibase-ea's choice. No node change is needed for it. Not built: the
-   query.
+5. **The row: `psibase::IndexConfigRow`, a native row of its own**
+   (changed 2026-12-09; before, the three were members at the end of
+   `ConfigRow`).
+
+   | | |
+   |---|---|
+   | Database | `native` |
+   | Table | 24 (`INDEX_CONFIG_TABLE`), the next free number of the native tables |
+   | Key | `(table: u16 = 24, index: u8 = 0)`, as the other rows there is one of: bytes `00 18 00` |
+   | Value | Fixed, 16 bytes, little-endian, no header: `maxCannotFailEventsPerTransaction: u32`, `maxCannotFailEventsPerBlock: u32`, `eventRootService: account (u64)`. The pssz of a struct of three plain members whose definition will not change |
+   | No root service | `eventRootService` is 0. No account is 0 |
+   | Row absent | 7, 1,000, no root service. The default row is `07000000 E8030000 0000000000000000` |
+   | Checked on write, whoever writes | The form (exactly 16 bytes), the key, and `maxCannotFailEventsPerBlock` at most 65,535, the index requests a block may hold. Errors: "IndexConfigRow has invalid format", "IndexConfigRow has incorrect key", "maxCannotFailEventsPerBlock is more than the index requests a block may hold" |
+   | Written by | A privileged service, `kvPut` to `native` |
+   | Read by the node | At the start of each block. A change made in block B holds from block B+1 (tested) |
+
+   - **Why a row of its own.** psibase-ea found it: `transact`'s C++
+     setters (`setMaxUiEvents` and the like) read `ConfigRow`, change a
+     member and write it back through the C++ struct, which does not know
+     members added at the end. Any such setter silently dropped the root
+     service and both limits. And the C++ tester refused a row that had
+     them. `ConfigRow` is now exactly as on head.
+   - **The form is fixed on purpose.** A setting added later gets a row
+     or a table of its own, not a member at the end, so the same thing
+     cannot happen again. This is my choice.
+   - `MAX_CANNOT_FAIL_EVENT_VALUE` (1,024) is a constant, not in the row.
+   - Test: `the_index_settings_are_a_row_of_their_own` (the bytes, the
+     key, each refusal).
+6. **Who can read the row.** A service that is not privileged cannot open
+   the native database itself. A plugin gets the numbers through a query
+   of a privileged system service. Which packaged service answers it, and
+   which has the action that writes the row, is psibase-ea's choice. Not
+   built here: either.
 7. **The producer's side.** Thread 1's budget is the count, not gas or
    time. The worst late flood is 7 events: under 30 us of work at the
    stand-in's cost. The join measured here costs 0.3 to 0.5 ms a block.
@@ -1146,11 +1184,11 @@ the limit).
 
 Needed by merkle: a service is not told which event is its last of a block.
 
-1. **Naming the root service.** `ConfigRow::eventRootService`, an optional
-   account at the end of the row. Absent: no root service. It is written
-   like the rest of the row (by a privileged service, to the native
-   database). The node reads it when a block begins, so naming a service
-   in block B holds from block B+1, like the cannot-fail flag.
+1. **Naming the root service.** `IndexConfigRow::eventRootService`
+   ([the row](#the-cannot-fail-thread), rule 5). 0: no root service. It
+   is written by a privileged service to the native database. The node
+   reads it when a block begins, so naming a service in block B holds
+   from block B+1, like the cannot-fail flag.
 2. **The call.** Action `endBlock(blockNum, blockTime)`, sender 0, on the
    root service, on thread 1, at the join: after the thread's last event
    of the block and before the header.
@@ -1204,7 +1242,7 @@ that names the service is not), and
 the header of the head block on both nodes
 ("A live node with index requests, again" under Measurements).
 It names it with `idxconf`, a **test-only** privileged service that writes
-the configuration row. No package has an action that names a root
+the row `IndexConfigRow`. No package has an action that names a root
 service; one is needed before a real chain can.
 
 **Not done.** `indexSetRoot` is still a host call. The fixed-key form was
@@ -1546,7 +1584,7 @@ the 6 December C++ build. Every check of the script held.
 - `idxlib` is `rust/test_indexer`, built with the Rust service library.
   40 events, none failed, 41 rows under its account in database 19.
 - **The root.** `idxtree` is named root service by `idxconf`, a
-  **test-only** privileged service that writes the configuration row.
+  **test-only** privileged service that writes the row `IndexConfigRow`.
   From the next block the node called `endBlock` in every block (24 calls
   to the head; 2.7 ms for the first 23, 116 us a call at this load).
   `idxtree` reports its count of events and of blocks ended as its root.

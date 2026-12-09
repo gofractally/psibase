@@ -682,7 +682,7 @@ fn emitting(requests: &[(u64, u32, &str)]) -> Vec<u8> {
 /// TEST ONLY, for a live chain: a privileged service whose every action
 /// writes this configuration row to the native database. No package has
 /// an action that names a root service yet.
-fn configuring(row: &psibase::ConfigRow) -> Vec<u8> {
+fn configuring(row: &psibase::IndexConfigRow) -> Vec<u8> {
     let (key, key_len) = escaped(&psio::to_key(&row.key()));
     let (value, value_len) = escaped(&psio::to_pssz(row));
     assemble(format!(
@@ -713,7 +713,7 @@ fn write_live_services() {
     // (a turn of its loop is 8 operators)
     let gas = 9 * turns + 1_000_000;
     let second = 1_000_000_000u64;
-    let root = psibase::ConfigRow { eventRootService: Some(account("idxtree")), ..Default::default() };
+    let root = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
     // A service built with the service library (`rust/test_indexer`), if
     // the run has one.
     let library = std::env::var("PSINODE_INDEX_LIVE_LIB").ok();
@@ -1199,9 +1199,9 @@ impl Node {
     /// Produces a block of `count` transactions at whose start the
     /// chain's configuration was set to `row` (as the node, not by a
     /// transaction).
-    fn produce_setting(&mut self, row: &psibase::ConfigRow, count: u32) -> (Block, Checksum256) {
+    fn produce_setting(&mut self, row: &psibase::IndexConfigRow, count: u32) -> (Block, Checksum256) {
         let bc = self.begin();
-        bc.db.kv_put(psibase::ConfigRow::DB, &row.key(), row).unwrap();
+        bc.db.kv_put(psibase::IndexConfigRow::DB, &row.key(), row).unwrap();
         for _ in 0..count {
             self.next += 1;
             let (trace, result) = bc.push_transaction(transaction(self.next), true, true);
@@ -1217,10 +1217,10 @@ impl Node {
 
     /// Applies a block in which the chain's limits were set to `row` (the
     /// tests write the row as the node, not by a transaction).
-    fn apply_setting(&mut self, block: &Block, row: Option<psibase::ConfigRow>) -> Result<Checksum256, String> {
+    fn apply_setting(&mut self, block: &Block, row: Option<psibase::IndexConfigRow>) -> Result<Checksum256, String> {
         self.apply_changing(block, &|bc| {
             if let Some(row) = &row {
-                bc.db.kv_put(psibase::ConfigRow::DB, &row.key(), row).unwrap();
+                bc.db.kv_put(psibase::IndexConfigRow::DB, &row.key(), row).unwrap();
             }
         })
     }
@@ -1380,7 +1380,7 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
     assert_eq!(follower.threads().stats().failed, 4 * u64::from(PER_BLOCK));
 }
 
-/// The chain's root service (`ConfigRow::eventRootService`): at the end of
+/// The chain's root service (`IndexConfigRow::eventRootService`): at the end of
 /// every block, with or without an event for it, the node calls its
 /// `endBlock` on thread 1, and the header's event root is the last root
 /// the service reported in the block. The same on a node that produces
@@ -1399,7 +1399,7 @@ fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
     follower.apply(&genesis_block).unwrap();
     follower_inline.apply(&genesis_block).unwrap();
     let mut chain = vec![(genesis_block, None)];
-    let row = psibase::ConfigRow { eventRootService: Some(account("idxtree")), ..Default::default() };
+    let row = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
     let root_of = |count: u32, ends: u32| {
         let mut root = [0u8; 32];
         root[..4].copy_from_slice(&count.to_le_bytes());
@@ -1456,7 +1456,7 @@ fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
 #[ignore]
 fn measure_the_end_of_a_block() {
     const BLOCKS: u32 = 500;
-    let row = psibase::ConfigRow { eventRootService: Some(account("idxtree")), ..Default::default() };
+    let row = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
     for (name, mode, turns, named) in [
         ("threads, no root service          ", Mode::Threads, 0, false),
         ("threads, endBlock                 ", Mode::Threads, 0, true),
@@ -1504,7 +1504,7 @@ fn an_end_of_block_that_fails_leaves_the_root_as_it_was() {
     let (genesis_block, _) = node.produce_genesis(load);
     inline.produce_genesis(load);
     follower.apply(&genesis_block).unwrap();
-    let row = psibase::ConfigRow { eventRootService: Some(account("idxtree")), ..Default::default() };
+    let row = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
     let (block, id) = node.produce_setting(&row, 0);
     assert_eq!(inline.produce_setting(&row, 0).1, id);
     assert_eq!(follower.apply_setting(&block, Some(row.clone())).unwrap(), id);
@@ -1902,14 +1902,14 @@ fn an_index_service_cannot_call_another_service() {
 
 /// One index thread is for the index services that cannot fail. Its events
 /// state no gas and are limited by their number: so many a transaction
-/// (`ConfigRow`, 7 unless the producers set another), so many a block.
+/// (`IndexConfigRow`, 7 unless the producers set another), so many a block.
 #[test]
 fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
-    assert_eq!(psibase::ConfigRow::CANNOT_FAIL_INDEX_THREAD, 1);
-    assert_eq!(psibase::ConfigRow::default().cannot_fail_events_per_transaction(), 7);
+    assert_eq!(psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD, 1);
+    assert_eq!(psibase::IndexConfigRow::default().maxCannotFailEventsPerTransaction, 7);
     // (the owner, 2026-12-09: "1000 is fine. value size of 1024")
-    assert_eq!(psibase::ConfigRow::default().cannot_fail_events_per_block(), 1000);
-    assert_eq!(psibase::ConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE, 1024);
+    assert_eq!(psibase::IndexConfigRow::default().maxCannotFailEventsPerBlock, 1000);
+    assert_eq!(psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE, 1024);
     let second = 1_000_000_000u64;
     let attempt = |name: &str, load: Load| -> Result<(), String> {
         let mut node = Node::new(name, Mode::Threads);
@@ -1943,14 +1943,14 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     let mut follower = Node::new("caps-follower", Mode::Threads);
     let (genesis_block, _) = producer.produce_genesis(Load::Requests(3, 1, "idxroot", 0));
     follower.apply(&genesis_block).unwrap();
-    let limits = |per_block: u32, per_transaction: u32| psibase::ConfigRow {
-        maxCannotFailEventsPerBlock: Some(per_block),
-        maxCannotFailEventsPerTransaction: Some(per_transaction),
+    let limits = |per_block: u32, per_transaction: u32| psibase::IndexConfigRow {
+        maxCannotFailEventsPerBlock: per_block,
+        maxCannotFailEventsPerTransaction: per_transaction,
         ..Default::default()
     };
-    let set = |node: &mut Node, row: psibase::ConfigRow, transactions: u32| -> Result<(Block, Checksum256), String> {
+    let set = |node: &mut Node, row: psibase::IndexConfigRow, transactions: u32| -> Result<(Block, Checksum256), String> {
         let bc = node.begin();
-        bc.db.kv_put(psibase::ConfigRow::DB, &row.key(), &row).unwrap();
+        bc.db.kv_put(psibase::IndexConfigRow::DB, &row.key(), &row).unwrap();
         for _ in 0..transactions {
             node.next += 1;
             let (_, result) = bc.push_transaction(transaction(node.next), true, true);

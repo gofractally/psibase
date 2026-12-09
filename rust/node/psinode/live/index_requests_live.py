@@ -25,7 +25,7 @@ deploy`:
   idxemits                          every action asks idxslow
   idxemitr                          every action asks idxtree 8 times
   idxconf                           TEST ONLY: privileged; its action writes a
-                                    configuration row that names idxtree as
+                                    native row (IndexConfigRow) that names idxtree as
                                     the root service (no package has an
                                     action for that yet)
 
@@ -150,7 +150,7 @@ def main():
                             'data': {'action': {'sender': 'setcode', 'service': 'setcode', 'method': 'setFlags',
                                                 'rawData': given(name + '.setFlags')}, 'allowedActions': []}})
         producer.push(actions, name='flags')
-        # TEST ONLY: idxconf writes the configuration row that names
+        # TEST ONLY: idxconf writes the native row (IndexConfigRow) that names
         # idxtree as the root service. It holds from the next block.
         producer.push([{'sender': 'prod', 'service': 'idxconf', 'method': 'go', 'rawData': '00'}], name='root')
         time.sleep(2)
