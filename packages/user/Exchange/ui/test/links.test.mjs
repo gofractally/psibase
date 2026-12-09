@@ -108,3 +108,9 @@ test('a failure is shown without its kind; the path the wallet leads back to is 
   assert.equal(cameBackFromWallet('?funds=back&market=3'),true);
   assert.equal(cameBackFromWallet('?status=deposited'),false);
 });
+
+test('the page carries its own icon, for the dock: an SVG in the document itself',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
+  assert.match(html,/<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,%3Csvg/);
+});

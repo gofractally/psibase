@@ -16,7 +16,11 @@ export function bars(connection) {
 }
 // How many candles the chart shows at each zoom level. The chart always draws
 // this many slots, so a candle is the same width whatever the history holds.
-export const CANDLE_ZOOMS = [30, 60, 120, 200];
+// AT MOST 100 CANDLES AT ANY RESOLUTION (the owner's rule): the widest zoom
+// is 100, which is also the most the service answers in one page, and the
+// page holds one page of a resolution at a time.
+export const MAX_CANDLES = 100;
+export const CANDLE_ZOOMS = [30, 60, 100];
 // The candles the chart shows: the latest `count` of a page, each in a slot of
 // its own from the right edge, whatever time lies between them. `gap` marks a
 // candle that does not directly follow the one before it: the plugin says so

@@ -6,7 +6,9 @@ use psibase::{ServiceWrapper, Table};
 use serde_json::{json, Value};
 async_graphql::scalar!(Wide);
 pub const INTERVALS: [u32; 5] = [5, 15, 60, 3600, 86400];
-pub const MAX_PAGE: u32 = 200;
+/// The most bars one read answers: AT MOST 100 CANDLES AT ANY RESOLUTION
+/// (the owner's rule for every chart).
+pub const MAX_PAGE: u32 = 100;
 fn event(interval: u32) -> Result<&'static str, String> {
     match interval {
         5 => Ok("candle5s"),
@@ -297,6 +299,15 @@ mod tests {
                 .get(),
             a.volume_base.get()
         );
+    }
+    #[test]
+    fn a_page_of_bars_is_at_most_a_hundred_at_every_resolution() {
+        assert_eq!(MAX_PAGE, 100);
+        // Refused before anything is read, whatever the resolution.
+        for interval in INTERVALS {
+            assert_eq!(read(1, interval, MAX_PAGE + 1, None), Err("Invalid candle market or page size".to_string()));
+            assert_eq!(read(1, interval, 200, None), Err("Invalid candle market or page size".to_string()));
+        }
     }
     #[test]
     fn hourly_daily_rollover_emits_only_the_actual_previous_bucket() {

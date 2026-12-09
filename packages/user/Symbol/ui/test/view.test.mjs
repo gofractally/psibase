@@ -98,6 +98,8 @@ test('the page: host-only, its modules preloaded, the dock\'s chrome marked, no 
   assert.match(html, /<meta name="psibase-plugins" content="host-only"/);
   for (const file of readdirSync(new URL('../src', import.meta.url))) assert.ok(html.includes(`href="./src/${file}"`), `${file} is preloaded`);
   assert.match(html, /class="who" data-dock-hide/);
+  // Its own icon, for the dock: an SVG in the document itself (nothing fetched).
+  assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,%3Csvg/);
   const sources = ['app.js', 'view.js'].map(file => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'));
   const shown = html + sources.join('');
   for (const jargon of [/smallest unit/i, /\bNFT\b/, /\bescrow\b/i, /transaction id/i, /Token #/]) assert.doesNotMatch(shown.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, ''), jargon);

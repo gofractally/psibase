@@ -29,7 +29,8 @@ sealed it. Coverage begins at deployment of this recorder. Earlier native trade
 events remain available according to retention, but no old bars are invented or
 claimed as backfilled by this implementation.
 
-The public reader is bounded at 200 bars per page. It seeks at most `limit+1`
+The public reader is bounded at 100 bars per page (a chart is at most 100
+candles at any resolution). It seeks at most `limit+1`
 market-indexed event IDs and fetches exactly those ROWIDs from native history.
 It never scans all historical trades or all calendar buckets. Rows are newest
 first. The first page may include the current bar; subsequent pages contain
