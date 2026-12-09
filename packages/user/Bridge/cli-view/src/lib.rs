@@ -89,6 +89,32 @@ fn with<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
     UI.with(|ui| f(&mut ui.borrow_mut()))
 }
 
+/// What the CLIENT says after finishing a transfer on the other network
+/// (its request `carry`, which the terminal client answers: it receives
+/// the transfer there as the person's own account, or says what stands in
+/// the way). None: this client has no such request (the browser's
+/// terminal), or could not be asked.
+async fn carried(network: &str, seq: Option<u64>, link: &str) -> Option<String> {
+    let body = link.split(['?', '&']).find_map(|part| part.strip_prefix("body=")).unwrap_or_default().to_string();
+    let answer = Remote::new(pcp::envelope::HOST).timeout(0).call_raw("carry", psio::to_pssz(&(network.to_string(), seq?, body))).await.ok()?;
+    // (`Carried { arrived: bool, text: String }`, read as its two members.)
+    psio::from_pssz::<(bool, String)>(&answer).ok().map(|(_, text)| text).filter(|text| !text.is_empty())
+}
+
+/// The bridge's page on this network, as a person opens it: `network` is
+/// the node's host as the client names it.
+fn page_of(network: &str, query: &str) -> String {
+    match network.is_empty() {
+        true => format!("the bridge's page{}", if query.is_empty() { String::new() } else { format!(" (/{query})") }),
+        false => format!("https://bridge.{network}/{query}"),
+    }
+}
+
+/// A value as an address carries it.
+fn query_value(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 fn plugin() -> api::api::Proxy<Remote> {
     // (A transaction waits for the user: no limit of the view's.)
     api::api::Proxy(Remote::to(host::service()).timeout(0))
@@ -632,7 +658,16 @@ impl ViewHandler for View {
                             reload().await;
                             let at = with(|ui| ui.sent.iter().rposition(|row| Some(row.seq) == receipt.seq).unwrap_or(0));
                             enter(Mode::Sent(at));
-                            say(Ok(format!("Sent {} {} to {}. It arrives in a few seconds.", fields[AMOUNT].trim(), fields[TOKEN].trim().to_uppercase(), fields[TO].trim())));
+                            let sent_words = format!("Sent {} {} to {}.", fields[AMOUNT].trim(), fields[TOKEN].trim().to_uppercase(), fields[TO].trim());
+                            say(Ok(format!("{sent_words} Finishing it on {network}…")));
+                            // THE CLIENT FINISHES IT ON THE OTHER NETWORK, where it can (the terminal client, as the
+                            // person's account there): what it says is shown. A client that cannot (the browser's
+                            // terminal: one network a page) is told where it is finished: on the bridge's page.
+                            let then = match carried(&network, receipt.seq, &receipt.link).await {
+                                Some(said) => said,
+                                None => format!("It is on its way. Finish it on the bridge's page: {}", page_of(&term::ask_client().identity().await.map(|who| who.network).unwrap_or_default(), "")),
+                            };
+                            say(Ok(format!("{sent_words} {then}")));
                         }
                         // NOT SENT TO BEFORE: the network is shown first (its address, and the name it has confirmed
                         // here); nothing is sent until the person presses Enter again.
@@ -640,6 +675,14 @@ impl ViewHandler for View {
                             Ok(shown) => {
                                 say(Ok(format!("You have not sent to {network} before. {}. Check the name, then press Enter again to send.", chain_words(Some(&shown), &shown.chain))));
                                 with(|ui| ui.mode = Mode::Send { fields, focus, seen: Some(shown) });
+                            }
+                            // THIS CLIENT CANNOT ASK THAT NETWORK ITSELF (a browser page may contact no host the
+                            // person has not listed): the bridge's page can, through that network's own window. The
+                            // form goes there filled; one press sends.
+                            Err(error) if error.kind() == kind::NOT_ALLOWED || error.text().starts_with("not-allowed: ") => {
+                                let here = term::ask_client().identity().await.map(|who| who.network).unwrap_or_default();
+                                let filled = format!("?to={}&token={}&amount={}", query_value(fields[TO].trim()), query_value(fields[TOKEN].trim()), query_value(fields[AMOUNT].trim()));
+                                say(Ok(format!("You have not sent to {network} before. Send it from the bridge's page, which can show you that network first: {}", page_of(&here, &filled))));
                             }
                             Err(error) => say(Err(error)),
                         },

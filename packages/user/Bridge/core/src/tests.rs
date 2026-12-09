@@ -1531,9 +1531,9 @@ fn a_lock_carries_the_home_tokens_name_and_issuer_as_the_bridge_read_them_and_th
     let wc = w.wrapped_on(C, A, t).unwrap();
     assert_eq!(named(&w, C, wc), None);
     assert_eq!(w.nodes[C].tx(|n| name(n, wc)), Ok(false));
-    w.nodes[C].network_names.insert(chain_id(A), "open.localhost network!".to_string());
+    w.nodes[C].network_names.insert(chain_id(A), "open-network".to_string());
     assert_eq!(w.nodes[C].tx(|n| name(n, wc)), Ok(true));
-    assert_eq!(named(&w, C, wc), Some(("openlocalhos", "PSI")), "cut to the ledger's letters and twelve of them");
+    assert_eq!(named(&w, C, wc), Some(("open", "PSI")), "the first word of the network's name");
     // A token the bridge did not make is not named by it.
     assert_eq!(w.nodes[A].tx(|n| name(n, t)), Err(Error::NotWrapped));
     w.check();
@@ -1583,7 +1583,7 @@ fn a_name_is_the_ledgers_and_a_group_is_a_networks_name_cut_to_its_letters() {
     assert_eq!(payload::name_text(b"A\0B\0\0\0"), None);
     assert_eq!(payload::name_text(b"psi\0\0\0"), None);
     assert_eq!(payload::name_text(&payload::NO_NAME), None);
-    for (network, group) in [("open", "open"), ("Closed", "closed"), ("open.localhost", "openlocalhos"), ("42 Net", "net"), ("", ""), ("***", ""), ("7", "")] {
+    for (network, group) in [("open", "open"), ("Closed", "closed"), ("open-network", "open"), ("closed-network", "closed"), ("open.localhost", "open"), ("averyveryverylongname", "averyveryver"), ("42 Net2 x", "net2"), ("", ""), ("***", ""), ("7", "")] {
         assert_eq!(group_from(network), group, "{network}");
     }
 }

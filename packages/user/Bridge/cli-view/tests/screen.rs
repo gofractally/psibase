@@ -71,6 +71,10 @@ struct Played {
     found: Option<api::Waiting>,
     /// The networks the view kept with `use_provider`.
     kept: Vec<String>,
+    /// What the client's `carry` answers; None: this client has no such request.
+    carries: Option<String>,
+    /// `meet` fails: a browser page may not contact a host the person has not listed.
+    cannot_meet: bool,
     /// The provider kept for each chain (the relay app's plugin keeps
     /// them; the bridge's passes them on), and what reading one fails with.
     providers: std::collections::BTreeMap<String, String>,
@@ -119,6 +123,18 @@ impl Played {
                         }
                         "hint" => self.hint = psio::from_pssz::<(String,)>(&envelope.body).unwrap().0,
                         "quit" => self.quit = true,
+                        // THE CLIENT'S OWN REQUESTS. `carry`: the terminal client finishes a transfer on the other
+                        // network and says how it went (`self.carries`); a client without it (the browser's
+                        // terminal) answers that it has no such request. `identity`: where this client is.
+                        "carry" => {
+                            let (network, seq, body): (String, u64, String) = psio::from_pssz(&envelope.body).unwrap();
+                            self.asked.push(("carry".to_string(), format!("{network}|{seq}|{}", !body.is_empty())));
+                            match &self.carries {
+                                Some(text) => client::reply(view, envelope.request, OK, psio::to_pssz(&(true, text.clone()))),
+                                None => client::reply(view, envelope.request, ERROR, psio::to_pssz(&"no such request: carry".to_string())),
+                            }
+                        }
+                        "identity" => client::reply(view, envelope.request, OK, psio::to_pssz(&psibase_client_plugin::term::Identity { user: "alice".to_string(), network: "chain-a.example".to_string(), accounts: vec![] })),
                         other => panic!("the view asked the client for {other}"),
                     }
                     continue;
@@ -159,7 +175,10 @@ impl Played {
             "meet" => {
                 let a: args::meet = psio::from_pssz(&envelope.body).unwrap();
                 self.asked.push(("meet".to_string(), a.network.clone()));
-                (OK, psio::to_pssz(&api::ChainSeen { chain: third(), name: "NewNet".to_string(), name_time: 1_797_000_000, provider: a.network, ..Default::default() }))
+                match self.cannot_meet {
+                    true => refused(&format!("not-allowed: bridge may not contact relay.{}: it is not on your list of outside hosts", a.network)),
+                    false => (OK, psio::to_pssz(&api::ChainSeen { chain: third(), name: "NewNet".to_string(), name_time: 1_797_000_000, provider: a.network, ..Default::default() })),
+                }
             }
             "use_provider" => {
                 let a: args::use_provider = psio::from_pssz(&envelope.body).unwrap();
@@ -468,11 +487,12 @@ fn send_is_a_form_with_the_days_and_one_press_and_then_shows_the_transfer_on_its
     played.keys("3");
     assert!(played.asked().is_empty(), "typing asks nothing");
     let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), [said("send_to", "cfe|10|bob@chain-b.example|3")]);
-    // It is ON ITS WAY: that screen, the transfer selected, said plainly in green.
+    // (The client is asked to finish it on the other network; this one has no such request: the browser's terminal.)
+    assert_eq!(played.asked(), [said("send_to", "cfe|10|bob@chain-b.example|3"), said("carry", "chain-b.example|0|true")]);
+    // It is ON ITS WAY: that screen, the transfer selected, said plainly in green, with where it is finished.
     assert!(screen.starts_with("On its way"), "{screen}");
     assert_eq!(played.row_with("▸"), "▸ 10.00 CFE to bob number 0");
-    assert_eq!(played.green, "Sent 10 CFE to bob@chain-b.example. It arrives in a few seconds.");
+    assert_eq!(played.green, "Sent 10 CFE to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://bridge.chain-a.example/");
     assert_eq!(played.red, "");
     assert!(played.hint.starts_with("↑↓ a transfer   t take back one that was not received"), "{}", played.hint);
 }
@@ -481,7 +501,7 @@ fn send_is_a_form_with_the_days_and_one_press_and_then_shows_the_transfer_on_its
 /// sent until the person presses Enter again, and then it is kept and sent to.
 #[test]
 fn the_first_send_to_a_network_shows_it_and_sends_on_the_second_enter() {
-    let mut played = Played::default().open();
+    let mut played = Played { carries: Some("Arrived on new.example.".to_string()), ..Default::default() }.open();
     played.key("s");
     played.keys("cfe");
     played.key("Tab");
@@ -499,9 +519,31 @@ fn the_first_send_to_a_network_shows_it_and_sends_on_the_second_enter() {
     assert_eq!(played.asked(), [said("send_to", "cfe|10|bob@new.example|7"), said("meet", "new.example")], "shown again, not sent");
     // ENTER AGAIN: kept for that network, and sent.
     let screen = played.key("Enter").to_string();
-    assert_eq!(played.asked(), [said("use_provider", &format!("new.example|{}", third())), said("send_to", "cfe|10|bob@new.example|7")]);
+    assert_eq!(played.asked(), [said("use_provider", &format!("new.example|{}", third())), said("send_to", "cfe|10|bob@new.example|7"), said("carry", "new.example|0|true")]);
     assert!(screen.starts_with("On its way"), "{screen}");
-    assert_eq!(played.green, "Sent 10 CFE to bob@new.example. It arrives in a few seconds.");
+    // THE TERMINAL CLIENT finished it on the other network: its own words are shown after what was sent.
+    assert_eq!(played.green, "Sent 10 CFE to bob@new.example. Arrived on new.example.");
+}
+
+/// IN THE BROWSER'S TERMINAL a network not sent to before cannot be asked (a page may contact no host the
+/// person has not listed): the view sends nothing and hands the person to the bridge's page, the form filled.
+#[test]
+fn where_the_client_cannot_ask_a_new_network_the_person_is_handed_to_the_bridges_page_with_the_form_filled() {
+    let mut played = Played { cannot_meet: true, ..Default::default() }.open();
+    played.key("s");
+    played.keys("cfe");
+    played.key("Tab");
+    played.keys("2.5");
+    played.key("Tab");
+    played.keys("bob@new.example");
+    let screen = played.key("Enter").to_string();
+    assert_eq!(played.asked(), [said("send_to", "cfe|2.5|bob@new.example|7"), said("meet", "new.example")]);
+    assert_eq!(
+        played.green,
+        "You have not sent to new.example before. Send it from the bridge's page, which can show you that network first: https://bridge.chain-a.example/?to=bob%40new.example&token=cfe&amount=2.5"
+    );
+    assert_eq!(played.red, "");
+    assert!(screen.starts_with("Send to another network") && screen.contains("bob@new.example"), "the form stays: {screen}");
 }
 
 #[test]
@@ -514,7 +556,7 @@ fn the_days_left_empty_are_seven_and_days_that_are_no_number_are_refused_by_the_
     }
     played.key("Backspace");
     played.key("Enter");
-    assert_eq!(played.asked(), [said("send_to", "cfe|||7")], "empty: the seven days");
+    assert_eq!(played.asked()[0], said("send_to", "cfe|||7"), "empty: the seven days");
     // Not a number: said in red, and the plugin is not asked.
     played.key("Esc");
     played.key("s");

@@ -147,7 +147,7 @@ walk(json.load(sys.stdin))' > "$dir/psi-token" || true
     local called; called=$([ "$name" = a ] && echo "${NAME_A:-}" || echo "${NAME_B:-}")
     if [ -n "$called" ]; then
         echo "[$first,{\"sender\":\"branding\",\"service\":\"branding\",\"method\":\"setNetworkName\",\"data\":{\"name\":\"$called\"}}]" |
-            P push $api --sign "$dir/block.key" - > "$dir/name.log" 2>&1 || echo "naming chain $name “$called” failed; see $dir/name.log" >&2
+            P push $api --sign "$dir/block.key" - > "$dir/name.log" 2>&1 || echo "naming chain ${name} as ${called} failed; see $dir/name.log" >&2
     fi
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
 }

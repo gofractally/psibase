@@ -151,12 +151,15 @@ pub struct Heard {
     pub issuer: Account,
 }
 
-/// THE GROUP of a network's tokens here: its confirmed name cut to what
-/// the token ledger takes (`a`-`z`, `0`-`9`, first a letter, at most 12).
+/// THE GROUP of a network's tokens here, from its confirmed name: THE
+/// FIRST WORD of it as the token ledger takes one (from its first
+/// letter, the run of `a`-`z` and `0`-`9`, at most 12). A network's name
+/// is an account's name there (eight characters or more), so a network
+/// that wants its tokens called `open` calls itself `open-network`.
 /// Empty: the name gives none.
 pub fn group_from(network: &str) -> String {
-    let kept: String = network.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect();
-    kept.trim_start_matches(|c: char| c.is_ascii_digit()).chars().take(12).collect()
+    let name = network.to_lowercase();
+    name.chars().skip_while(|c| !c.is_ascii_lowercase()).take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect()
 }
 
 /// What the bridge reads of a token's record.
