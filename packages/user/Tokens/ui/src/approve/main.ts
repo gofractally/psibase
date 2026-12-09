@@ -496,7 +496,9 @@ const decide = (allow: boolean, standing = false) => {
             const to = deciding && backAddress(back, asker(deciding), host);
             // (Under the dock this page does not navigate: the plugin
             // told the host the request is decided, and the dock takes
-            // this frame away. `lib/host.ts`.)
+            // this frame away. `leaveTo` does nothing in a frame, and
+            // with a host that takes `dismiss_to` the plugin gives no
+            // address here at all, so this line is not reached there.)
             if (to) return leaveTo(to);
             // A read grant: the plugin keeps the answer and not the
             // request, and there is no path back but the app's own site,

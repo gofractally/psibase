@@ -19,21 +19,26 @@ const { page } = p;
 const shot = (name) => page.screenshot({ path: `${shots}/${name}.png` }).catch(() => {});
 const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === who;
 
-/** Opens `app` from the dock and waits until `up` holds in its frame; the dock's own question is answered once. */
+/**
+ * Opens `app` from the dock and waits until `up` holds in its frame (the dock walk's own helper, Home/ui/e2e/home.mjs).
+ * THE DOCK'S NOTE FIRST: an app that is not open as this account is not "up", whatever its page shows behind the
+ * note; the note is answered once, and only then is the page looked at.
+ */
 const open = async (app, up) => {
     await page.click(`#dock [data-open="${app}"]`);
     const end = Date.now() + T;
     let asked = "nothing was asked";
     for (;;) {
-        const f = frameOf(page, app);
-        if (f && new URL(page.url()).host === `home.${root}` && (await f.evaluate(up).catch(() => false))) return asked;
-        if (Date.now() > end) throw new Error(`${app} did not come up in its frame`);
         const connect = page.locator('#note:not([hidden]) [data-do="connect"]');
         if (new URL(page.url()).host === `home.${root}` && (await connect.isVisible().catch(() => false))) {
             asked = `the dock said "${(await page.locator("#note").innerText()).replace(/\s+/g, " ").slice(0, 80)}"`;
             await connect.click();
             await carryOn(p, A, async () => new URL(page.url()).host === `home.${root}`, 60000);
+        } else {
+            const f = frameOf(page, app);
+            if (f && new URL(page.url()).host === `home.${root}` && (await f.evaluate(up).catch(() => false)) && !(await page.locator("#note:not([hidden])").isVisible().catch(() => false))) return asked;
         }
+        if (Date.now() > end) throw new Error(`${app} did not come up in its frame`);
         await page.waitForTimeout(150);
     }
 };
