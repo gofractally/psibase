@@ -164,13 +164,14 @@ await step(p, `a second app (${SHOP}, the test's asking app) is put on the chain
         await page.waitForTimeout(150);
     }
     const f = frameOf(page, SHOP);
-    const state = await f.evaluate(() => new Promise((resolve) => { const stop = window.plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(stop, 0); } }); }));
+    const state = await f.evaluate(() => new Promise((resolve) => { let stop = () => undefined; stop = window.plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } }); }));
     check(state.status === "live" && state.user === A, `the asking app's plugin is ${JSON.stringify(state)}`);
     check(await f.evaluate(() => window.lib.dock.framed === true), "the page does not know it is in the dock");
     const inner = page.frames().filter((x) => x.parentFrame() === f).map((x) => new URL(x.url() || "about:blank").host);
     check(inner.length === 0, `the asking app's page made frames of its own: ${inner.join(", ")}`);
-    const supervisors = page.frames().filter((x) => x.parentFrame() === page.mainFrame() && new URL(x.url() || "about:blank").host === `supervisor.${root}`);
-    check(supervisors.length === 1, `the dock holds ${supervisors.length} supervisor frames`);
+    // (The dock's page has other frames of the supervisor's host for its own account's rounds; the one that hosts plugins is /host.html.)
+    const hosts = page.frames().filter((x) => new URL(x.url() || "about:blank").host === `supervisor.${root}` && new URL(x.url()).pathname === "/host.html");
+    check(hosts.length === 1 && hosts[0].parentFrame() === page.mainFrame(), `there are ${hosts.length} frames that host plugins: ${hosts.map((x) => x.parentFrame()?.url()).join(", ")}`);
     const state2 = await dockState(page);
     check(state2.open.includes("tokens") && state2.open.includes(SHOP) && state2.active === SHOP, `the dock has ${JSON.stringify(state2)}`);
     return `open: ${state2.open.join(", ")}; the asking app's page has no frame of its own: its plugin is reached through the dock's one supervisor`;
