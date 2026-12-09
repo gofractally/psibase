@@ -51,6 +51,7 @@ export const progress = (seq: number, state: string, more: Partial<Progress> = {
     has_body: true,
     expires: 0,
     expired: false,
+    arrived: false,
     ...more,
 });
 
@@ -278,6 +279,11 @@ export class FakePlugin implements BridgePlugin {
                 if (named === "7" || named === "cfe") return done({ ...none, exists: true, token: 7, token_name: "CFE", unrecallable: true });
                 return done(none);
             }
+            case "arrived":
+                this.own();
+                this.sentRows = this.sentRows.map((row) => (row.to_chain === a.to_chain && Number(row.seq) === a.seq ? { ...row, arrived: true } : row));
+                this.changed();
+                return done(null);
             case "this_chain":
                 return done(this.chainId);
             case "export":
