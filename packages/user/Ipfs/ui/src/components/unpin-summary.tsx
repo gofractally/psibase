@@ -12,7 +12,7 @@ export interface UnpinSummaryProps {
 
 export const unpinTitle = (name: string) => `Unpin "${name}"?`;
 
-/** Dialog 3, before an unpin: what leaves, the storage released, the estimated refund. */
+/** Dialog 3, before an unpin: what leaves, the storage released, and where it goes. */
 export const UnpinSummary = ({ name, kind, cost, error }: UnpinSummaryProps) => {
     const least = cost && !cost.complete ? "at least " : "";
     const refund = cost ? priceOf(cost) : null;
@@ -38,12 +38,6 @@ export const UnpinSummary = ({ name, kind, cost, error }: UnpinSummaryProps) => 
                                 {sizeOf(num(cost.bytes))}
                             </dd>
                         </div>
-                        {refund && (
-                            <div className="flex items-baseline justify-between gap-4">
-                                <dt className="text-muted-foreground">Estimated refund:</dt>
-                                <dd className="font-medium">{refund}</dd>
-                            </div>
-                        )}
                     </dl>
                     {refund && (
                         <p className="text-muted-foreground text-xs">

@@ -128,36 +128,69 @@ auto gql(DefaultTestChain& t, const std::string& query_str)
    return psio::from_ijson<QueryRoot>(body);
 }
 
+// A merkle event is emitted through the `merkle` service
+// (MerkleEventProxy: merkle.emit), which forms the leaf {emitter, key,
+// value} with the emitting service as the emitter; the block's header
+// commits to the leaves. For an event of a service's Events::Merkle the
+// key is the event's name as a number, 8 bytes little-endian, and the
+// value its packed arguments. emit returns the leaf's place in the block.
+namespace
+{
+   struct MerkleLeaf
+   {
+      AccountNumber     emitter;
+      std::vector<char> key;
+      std::vector<char> value;
+      PSIO_REFLECT(MerkleLeaf, emitter, key, value)
+   };
+}  // namespace
+
 TEST_CASE("test merkle events")
 {
-   DefaultTestChain t;
+   // The leaf's bytes, as packages/user/Merkle/INTERFACE.md works them out
+   auto hash = Merkle::hash_leaf(
+       MerkleLeaf{AccountNumber{"tokens"}, {'p', 'r', 'o', 'v', 'e', 'n'}, {1, 2, 3}});
+   std::string hex;
+   for (auto b : hash)
+   {
+      hex += "0123456789abcdef"[b >> 4];
+      hex += "0123456789abcdef"[b & 15];
+   }
+   CHECK(hex == "85a6f444544431c29ea225a29e1f4534d8a9087d5cfd352a382301c2a32eeebd");
+
+   // (The `merkle` service is not in the default test packages.)
+   auto packages = DefaultTestChain::defaultPackages();
+   packages.push_back("Merkle");
+   DefaultTestChain t{packages};
    t.addService(EmitEvents::service, "EmitEvents.wasm");
    auto event_service = t.from(EmitEvents::service).to<EmitEvents>();
    t.setAutoBlockStart(false);
-   auto events = UserService::Events{}.openEvents(EventDb::merkleEvent, KvMode::read);
+   auto leaf = [](std::string s)
+   {
+      const std::uint64_t name = MethodNumber{"m"}.value;
+      std::vector<char>   key(8);
+      for (int i = 0; i < 8; ++i)
+         key[i] = static_cast<char>(name >> (8 * i));
+      return MerkleLeaf{EmitEvents::service, std::move(key),
+                        psio::to_pssz(std::tuple{std::move(s)})};
+   };
    t.startBlock();
    {
-      auto id   = event_service.emitMerkle("a").returnVal();
-      auto data = events.get(id);
-      ;
-      REQUIRE(!!data);
+      CHECK(event_service.emitMerkle("a").returnVal() == 0);
       Merkle merkle;
-      merkle.push(*data);
+      merkle.push(leaf("a"));
       auto expected_root = merkle.root();
       t.startBlock();
       auto actual_root = SystemService::getStatus().head->header.eventMerkleRoot;
       CHECK(expected_root == actual_root);
+      CHECK(actual_root != Checksum256{});
    }
    {
-      auto id1   = event_service.emitMerkle("a").returnVal();
-      auto id2   = event_service.emitMerkle("b").returnVal();
-      auto data1 = events.get(id1);
-      auto data2 = events.get(id2);
-      REQUIRE(!!data1);
-      REQUIRE(!!data2);
+      CHECK(event_service.emitMerkle("a").returnVal() == 0);
+      CHECK(event_service.emitMerkle("b").returnVal() == 1);
       Merkle merkle;
-      merkle.push(*data1);
-      merkle.push(*data2);
+      merkle.push(leaf("a"));
+      merkle.push(leaf("b"));
       auto expected_root = merkle.root();
       t.startBlock();
       auto actual_root = SystemService::getStatus().head->header.eventMerkleRoot;

@@ -311,11 +311,12 @@ context.on("request", (request) => {
     request
         .response()
         .then(async (response) => {
-            const trace = await response?.json().catch(() => undefined);
-            entry.error = trace?.error ?? null;
-            // What the node said of the block, as the browser's network layer saw it (a page reads only what is exposed).
+            // The reply is a PushReply (packages/system/Transact/PUSH-LEVELS.md): `error` is there iff the outcome is not ok.
+            const reply = await response?.json().catch(() => undefined);
+            entry.error = reply?.error ?? (reply && reply.outcome !== "ok" ? `outcome ${reply.outcome}` : null);
+            // What the node said of the block: in the reply's body (the block the transaction is IN), and the reply's stamp.
             const headers = response?.headers() ?? {};
-            entry.node = { inBlock: headers["psibase-in-block"], block: headers["psibase-block"], exposed: headers["access-control-expose-headers"] };
+            entry.node = { level: reply?.level, outcome: reply?.outcome, inBlock: reply?.block?.number, block: headers["psibase-block"] };
             entry.status = response?.status() ?? 0;
         })
         .catch(() => (entry.status = 0));
@@ -518,19 +519,21 @@ await step("send 1.5 PSI: the command resolves when applied; the balance changes
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const psi = got.edges.find((e) => e.node.token.id === 1)?.node;
     expect(psi?.amount === "98.5000", `PSI is ${psi?.amount}`);
-    // THE NODE'S OWN WORD for the block, on the reply to the push, which waits for APPLICATION (not finality):
-    // it names the block the transaction is in, and says a page may read that header. Asserted, not assumed.
+    // THE NODE'S OWN WORD for the block, in the body of the reply to the push, which waits for the BLOCK to be
+    // published (not finality): it names the block the transaction is in, and the reply's stamp is of that
+    // block or later, so the read made on receipt has the write. Asserted, not assumed.
     const pushed = pushes.at(-1);
-    expect(new URL(pushed.url).searchParams.get("wait_for") === "applied", `the push was sent to ${pushed.url}`);
+    expect(new URL(pushed.url).searchParams.get("wait_for") === "block", `the push was sent to ${pushed.url}`);
     const node = pushed.node ?? {};
-    expect(/^[0-9]+$/.test(node.inBlock ?? ""), `the node's reply to the push names no block: Psibase-In-Block ${node.inBlock ?? "absent"}, Psibase-Block ${node.block ?? "absent"}`);
-    expect(/psibase-in-block/i.test(node.exposed ?? ""), `the node does not let a page read Psibase-In-Block: Access-Control-Expose-Headers is ${node.exposed ?? "absent"}`);
-    expect(receipt.block === Number(node.inBlock), `the receipt names block ${receipt.block}, the node said ${node.inBlock}`);
-    expect(after.block >= Number(node.inBlock), `the history read after the write is of block ${after.block}, below ${node.inBlock}`);
-    // Which of the node's words the signing frame used, as it said it.
-    const source = log.map((l) => /the pushed transaction's block is \d+ \(([^)]+)\)/.exec(l)?.[1]).filter(Boolean).pop();
-    expect(source === "Psibase-In-Block", `the frame took the block from: ${source}`);
-    return `applied in block ${receipt.block} (the node's Psibase-In-Block ${node.inBlock}, exposed to a page: ${node.exposed}; the reply was stamped Psibase-Block ${node.block}); the push waited for application and took ${sendMs} ms; the history read right after it is of block ${after.block}`;
+    expect(node.level === "block" && node.outcome === "ok", `the node's reply to the push is level ${node.level}, outcome ${node.outcome}`);
+    expect(Number.isInteger(node.inBlock) && node.inBlock > 0, `the node's reply to the push names no block: block.number ${node.inBlock ?? "absent"}, Psibase-Block ${node.block ?? "absent"}`);
+    expect(Number(node.block) >= node.inBlock, `the reply was stamped Psibase-Block ${node.block ?? "absent"}, below the block the transaction is in, ${node.inBlock}`);
+    expect(receipt.block === node.inBlock, `the receipt names block ${receipt.block}, the node said ${node.inBlock}`);
+    expect(after.block >= node.inBlock, `the history read after the write is of block ${after.block}, below ${node.inBlock}`);
+    // The block the signing frame took from the reply, as it said it.
+    const said = log.map((l) => /the pushed transaction's block is (\d+)/.exec(l)?.[1]).filter(Boolean).pop();
+    expect(Number(said) === node.inBlock, `the frame took the block ${said}, the node said ${node.inBlock}`);
+    return `in block ${receipt.block} (the reply's block.number ${node.inBlock}; the reply was stamped Psibase-Block ${node.block}); the push waited for its block and took ${sendMs} ms; the history read right after it is of block ${after.block}`;
 });
 
 await step("that first transaction, and only it, loaded the legacy path into the host-only frame (the key store signs)", async () => {
@@ -1398,6 +1401,158 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return why;
             });
 
+            // A HOST OUTSIDE THE NETWORK (gofractally/psibase#2456; ../../OUTSIDE-HOSTS.md): the test plugin's
+            // `outside(host, method, path, content_type, body)` asks the host for one request; `outside_through(to,
+            // host, path)` has the plugin of `to` ask. The outside host is a server this script starts: another
+            // SITE than the network's (`outside.localhost`; run this against a network under another domain, such
+            // as <name>.lvh.me), https with a certificate of the developer CA that signs names under .localhost
+            // (OUTSIDE_CA, default ~/.psibase-dev-ca: each developer CA is constrained to its own domain). Without
+            // that CA's key: one SKIP line.
+            const ca = process.env.OUTSIDE_CA ?? path.join(os.homedir(), ".psibase-dev-ca");
+            if (!fs.existsSync(path.join(ca, "ca.key"))) {
+                console.log(`SKIP OUTSIDE: the steps of a request to a host outside the network were not run: no developer CA for .localhost in ${ca} (OUTSIDE_CA)`);
+            } else {
+                const https = await import("node:https");
+                const dir = fs.mkdtempSync(path.join(os.tmpdir(), "client-host-outside-"));
+                const cnf = path.join(dir, "leaf.cnf");
+                fs.writeFileSync(cnf, "[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = outside.localhost\n[v3_leaf]\nbasicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = DNS:outside.localhost\n");
+                execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", path.join(dir, "key.pem")]);
+                const csr = execFileSync("openssl", ["req", "-new", "-key", path.join(dir, "key.pem"), "-config", cnf]);
+                execFileSync("openssl", ["x509", "-req", "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "ca.srl"), "-CAcreateserial", "-days", "2", "-extfile", cnf, "-extensions", "v3_leaf", "-out", path.join(dir, "cert.pem")], { input: csr, stdio: ["pipe", "pipe", "pipe"] });
+                /** Every request the outside host got: its method, path, headers and body. */
+                const got = [];
+                const server = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFileSync(path.join(dir, "cert.pem")) }, (req, res) => {
+                    const parts = [];
+                    req.on("data", (d) => parts.push(d));
+                    req.on("end", () => {
+                        const body = Buffer.concat(parts);
+                        got.push({ method: req.method, path: req.url, headers: req.headers, body: body.toString() });
+                        const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "GET, POST" };
+                        if (req.method === "OPTIONS") return void res.writeHead(204, cors).end();
+                        if (req.url === "/redirect") return void res.writeHead(302, { ...cors, Location: "/proof" }).end();
+                        if (req.url === "/big") return void res.writeHead(200, { ...cors, "Content-Type": "application/octet-stream" }).end(Buffer.alloc((1 << 20) + 1, 0x78));
+                        if (req.url === "/closed") return void res.writeHead(200, { "Content-Type": "text/plain" }).end("not for other origins");
+                        if (req.url === "/echo") return void res.writeHead(200, { ...cors, "Content-Type": req.headers["content-type"] ?? "", "Set-Cookie": "outside=1; Secure; SameSite=None" }).end(body);
+                        res.writeHead(200, { ...cors, "Content-Type": "application/json" }).end(JSON.stringify({ proof: "of block 7" }));
+                    });
+                });
+                await new Promise((listening) => server.listen(0, "127.0.0.1", listening));
+                const OUT = `outside.localhost:${server.address().port}`;
+                /** The `/host.html` frame of a tab: the context a developer's console and this test fill the list from. */
+                const hostFrame = (tab) => tab.frames().find((f) => f.url().startsWith(`https://supervisor.${root}/host.html`));
+                const allow = (tab, app, via, host, allowed = true) => hostFrame(tab).evaluate(([user, app, via, host, allowed]) => globalThis.outsideHosts.set(user, app, via, host, allowed), [A, app, via, host, allowed]);
+                const listed = (tab) => hostFrame(tab).evaluate((user) => globalThis.outsideHosts.list(user), A).then((rows) => rows.map((r) => `${r.app} ${r.via} ${r.host}`));
+                const outside = (tab, pathOf, method = "GET", contentType = "", body = "", host = OUT) =>
+                    tab.evaluate(([host, method, path, content_type, body]) => window.plugin.call("outside", { host, method, path, content_type, body }), [host, method, pathOf, contentType, body]).then(pair);
+                try {
+                    await step(`OUTSIDE: a host that is not on the user's list is refused with a kind of its own that names the app and the host, and nothing reaches it`, async () => {
+                        expect((await listed(shopTab)).length === 0, `the list is not empty: ${JSON.stringify(await listed(shopTab))}`);
+                        const [made, why] = await outside(shopTab, "/proof");
+                        expect(!made && why.startsWith(`not-allowed: ${SHOP} may not contact ${OUT}: it is not on your list of outside hosts.`), `the call ${made ? "was made" : "failed with"}: ${why}`);
+                        expect(why.includes("It can send that host anything it knows about you here.") && why.includes("the Origin header"), `the refusal does not say what allowing means: ${why}`);
+                        expect(got.length === 0, `the outside host was reached: ${JSON.stringify(got)}`);
+                        return why;
+                    });
+                    await step("OUTSIDE: the list is not an app's to fill: its page cannot reach it, and the plugin has no call for it", async () => {
+                        expect((await shopTab.evaluate(() => typeof globalThis.outsideHosts)) === "undefined", "the app's page has an object named outsideHosts");
+                        // (The frame is of another origin: the page cannot read into it.)
+                        const reached = await shopTab.evaluate(() => {
+                            try {
+                                return [...document.querySelectorAll("iframe")].some((f) => !!f.contentWindow?.outsideHosts);
+                            } catch (e) {
+                                return `refused: ${e.name}`;
+                            }
+                        });
+                        expect(reached === "refused: SecurityError" || reached === false, `the page reached into the supervisor's frame: ${reached}`);
+                        return `from the app's page: ${reached}`;
+                    });
+                    await step(`OUTSIDE: once the user's list has it (filled from the supervisor's own frame), the request is made: status, content type and bytes come back, and what the outside host got carries no cookie, no Authorization, no header of this network and no referrer`, async () => {
+                        await allow(shopTab, SHOP, SHOP, OUT);
+                        expect(JSON.stringify(await listed(shopTab)) === JSON.stringify([`${SHOP} ${SHOP} ${OUT}`]), `the list is ${JSON.stringify(await listed(shopTab))}`);
+                        const [made, answer] = await outside(shopTab, "/proof?block=7");
+                        expect(made && answer === `200 application/json {"proof":"of block 7"}`, `the call ${made ? "answered" : "failed with"}: ${answer}`);
+                        const seen = got.filter((g) => g.method === "GET");
+                        expect(seen.length === 1 && seen[0].path === "/proof?block=7", `the outside host got ${JSON.stringify(got.map((g) => `${g.method} ${g.path}`))}`);
+                        const h = seen[0].headers;
+                        for (const name of ["cookie", "authorization", "referer", "psibase-at-least-block", "x-psibase-local"]) expect(h[name] === undefined, `the request carried ${name}: ${h[name]}`);
+                        expect(Object.keys(h).every((name) => !name.startsWith("psibase") && !name.startsWith("x-psibase")), `the request's headers: ${Object.keys(h).join(", ")}`);
+                        expect(h.origin === `https://supervisor.${root}`, `the Origin was ${h.origin}`);
+                        // A POST: its body and content type arrive; a cookie the outside host sets is not sent back.
+                        const [posted, echoed] = await outside(shopTab, "/echo", "POST", "text/plain", "a proof to carry");
+                        expect(posted && echoed === "200 text/plain a proof to carry", `the POST ${posted ? "answered" : "failed with"}: ${echoed}`);
+                        await outside(shopTab, "/proof");
+                        const last = got[got.length - 1];
+                        expect(last.headers.cookie === undefined, `the cookie the outside host set came back: ${last.headers.cookie}`);
+                        return `${answer}; Origin ${h.origin}; headers ${Object.keys(h).sort().join(", ")}`;
+                    });
+                    await step("OUTSIDE: a redirect is not followed, an answer over 1 MiB is refused, and a host that does not let this network read its answer is said as unreachable", async () => {
+                        const before = got.length;
+                        const [followed, redirect] = await outside(shopTab, "/redirect");
+                        expect(!followed && redirect === `host: ${OUT} redirected: a redirect is not followed`, `the redirect: ${followed} ${redirect}`);
+                        expect(got.slice(before).every((g) => g.path !== "/proof"), "the redirect was followed");
+                        const [took, big] = await outside(shopTab, "/big");
+                        expect(!took && big === `host: ${OUT} answered more than 1048576 bytes`, `the long answer: ${took} ${big.slice(0, 200)}`);
+                        const [read, closed] = await outside(shopTab, "/closed");
+                        expect(!read && closed === `host: ${OUT} could not be reached, or does not let this network read its answer`, `the answer with no allowance for this origin: ${read} ${closed}`);
+                        return `${redirect} | ${big} | ${closed}`;
+                    });
+                    await step(`OUTSIDE: another app's list does not apply. ${OTHER}'s page, with the same plugin, is refused; ${OTHER}'s page through ${SHOP}'s plugin is refused in words that name both, until the user allows that pairing`, async () => {
+                        expect(!!otherTab, `the page of ${OTHER} was not opened`);
+                        const before = got.length;
+                        const [own, whyOwn] = await outside(otherTab, "/proof");
+                        expect(!own && whyOwn.startsWith(`not-allowed: ${OTHER} may not contact ${OUT}`), `${OTHER}'s own plugin: ${own} ${whyOwn}`);
+                        const through = () => otherTab.evaluate(([to, host]) => window.plugin.call("outside_through", { to, host, path: "/proof?through" }), [SHOP, OUT]).then(pair);
+                        const [passed, why] = await through();
+                        expect(!passed && why.startsWith(`not-allowed: ${OTHER}, through ${SHOP}, may not contact ${OUT}`), `through the shop's plugin: ${passed} ${why}`);
+                        expect(got.length === before, "the outside host was reached");
+                        // Another port of the same host is another host.
+                        const [port, whyPort] = await outside(shopTab, "/proof", "GET", "", "", "outside.localhost:1");
+                        expect(!port && whyPort.startsWith(`not-allowed: ${SHOP} may not contact outside.localhost:1`), `another port: ${port} ${whyPort}`);
+                        await allow(otherTab, OTHER, SHOP, OUT);
+                        const [now, answer] = await through();
+                        expect(now && answer.startsWith("200 application/json"), `the pairing, allowed: ${now} ${answer}`);
+                        // ...and that allowed nothing for the other app's own plugin.
+                        expect(!(await outside(otherTab, "/proof"))[0], `${OTHER}'s own plugin was served on the pairing's allowance`);
+                        return `${whyOwn.split(":").slice(0, 2).join(":")} | ${why.split(":").slice(0, 2).join(":")} | allowed: ${answer}`;
+                    });
+                    await step("OUTSIDE: the host's own page stays closed. A script in /host.html cannot connect to the outside host (its policy has no https:), and /outside.html reads the list itself: handed a host that is not on it, it sends nothing", async () => {
+                        const before = got.length;
+                        const direct = await hostFrame(shopTab).evaluate((url) => fetch(url).then(() => "reached", (e) => `refused: ${e.name}`), `https://${OUT}/proof?direct`);
+                        expect(direct === "refused: TypeError", `a fetch from /host.html: ${direct}`);
+                        const child = shopTab.frames().find((f) => f.url() === `https://supervisor.${root}/outside.html`);
+                        expect(!!child, `no /outside.html frame under the shop's page: ${shopTab.frames().map((f) => f.url()).join(", ")}`);
+                        // Asked as its parent asks it, for a pairing the user never allowed.
+                        const said = await hostFrame(shopTab).evaluate(
+                            ([user, chain, host]) =>
+                                new Promise((resolve) => {
+                                    const frame = [...document.querySelectorAll("iframe")].find((f) => f.src.endsWith("/outside.html"));
+                                    const heard = (e) => {
+                                        if (e.source !== frame.contentWindow || e.data?.n !== 987654) return;
+                                        removeEventListener("message", heard);
+                                        resolve(e.data.ok ? "made" : e.data.error);
+                                    };
+                                    addEventListener("message", heard);
+                                    frame.contentWindow.postMessage({ psibaseOutside: 1, n: 987654, chain, user, app: "tokens", via: "tokens", request: { host, method: "GET", path: "/proof?unlisted", contentType: "", body: new Uint8Array() } }, location.origin);
+                                }),
+                            [A, chain, OUT],
+                        );
+                        expect(String(said).startsWith(`not-allowed: tokens may not contact ${OUT}`), `/outside.html, asked for a host that is not on the list: ${said}`);
+                        expect(got.length === before, `the outside host was reached: ${JSON.stringify(got.slice(before).map((g) => g.path))}`);
+                        return `from /host.html: ${direct}; /outside.html: ${String(said).split(":").slice(0, 2).join(":")}`;
+                    });
+                    await step("OUTSIDE: taken off the list, the host is refused again", async () => {
+                        await allow(shopTab, SHOP, SHOP, OUT, false);
+                        const [made, why] = await outside(shopTab, "/proof");
+                        expect(!made && why.startsWith(`not-allowed: ${SHOP} may not contact ${OUT}`), `after its removal: ${made} ${why}`);
+                        return JSON.stringify(await listed(shopTab));
+                    });
+                } finally {
+                    server.closeAllConnections?.();
+                    await new Promise((closed) => server.close(closed));
+                    fs.rmSync(dir, { recursive: true, force: true });
+                }
+            }
+
             await step("STANDING: clearHostState() removes the record of a permission the user really gave, and the payment is refused afterwards", async () => {
                 await grant();
                 expect((await vouches()).includes(RECORD), "the permission was not recorded");
@@ -1575,6 +1730,50 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     expect(!result.ok && sent.length === 0, `evidence for ${verify} with a claim of ${claim.length / 2} bytes: the call ${result.ok ? "passed" : "failed"}, pushed ${sent.length}`);
                     expect(why.test(result.error), `evidence for ${verify}: refused, but with: ${said(result)}`);
                     refused.push(said(result).slice(0, 90));
+                }
+                return refused.join(" | ");
+            });
+            // EVIDENCE ATTACHED BY ANOTHER APP'S PLUGIN (`SharedTransaction::evidence`, the host call `tx_prove`;
+            // ../../EVIDENCE-QUESTIONS.md, D): the page of one app (the second test app) has its plugin open ITS OWN
+            // transaction with its own action, and hands it to the plugin of another (the shop), which attaches a
+            // claim of ITS OWN verify service and adds no action. The test plugin's `prove_with(with, method,
+            // their_method, verify, claim, proof)` does that (`with` empty: the opener attaches it itself;
+            // `their_method`: the other plugin also adds that action of its own). Held to what is PUSHED.
+            const OTHER_N = accountNumber(OTHER);
+            const proveWith = (args) => pushedBy(() => otherTab.evaluate((args) => window.plugin.call("prove_with", args), { method: "anything", their_method: "", claim: CLAIM, proof: PROOF, ...args }));
+            await step(`ATTACHED: ${OTHER}'s page, ${OTHER}'s own action, and ${SHOP}'s plugin, handed the transaction, attaches ${SHOP}'s own verifier's claim: it is signed UNASKED and pushed with the signer's claim first, then the attached claim and proof; every action is ${OTHER}'s`, async () => {
+                expect(!!otherTab, `the page of ${OTHER} was not opened`);
+                const { result, sent } = await proveWith({ with: SHOP, verify: SHOP });
+                expect(result.ok, `the call failed: ${said(result)}`);
+                const [, words_] = pair(result.value);
+                expect(sent.length === 1, `pushed ${sent.length} transaction(s); the plugin said: ${words_}`);
+                const [p] = sent;
+                expect(p.actions.filter((a) => !isRefill(a) && !isRefresh(a)).every((a) => a.service === OTHER_N && a.sender === ME), `the pushed actions are ${words(sent)}`);
+                expect(p.claims?.length === 2 && p.proofs?.length === 2, `pushed ${p.claims?.length} claim(s) and ${p.proofs?.length} proof(s)`);
+                expect(SIGNERS.includes(p.claims[0].service), "the first claim is not the signer's key");
+                expect(p.claims[1].service === SHOP_N && hexOf(p.claims[1].data) === CLAIM, `the second claim is of service #${p.claims[1].service}, ${hexOf(p.claims[1].data)}`);
+                expect(p.proofs[1].toString("utf8") === PROOF, `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
+                // (Whether the chain applies it is the chain's: ${OTHER}'s account runs no service here. The host said nothing against it.)
+                expect(!/^host: |evidence: |declined: /.test(words_), `refused by the host: ${words_}`);
+                return `claims: [the signer's key, ${SHOP} "${CLAIM_TEXT}" (attached by ${SHOP}'s plugin)]; actions: ${words(sent)}; the node: ${words_.slice(0, 100)}`;
+            });
+            await step(`ATTACHED: refused, and NOTHING is pushed: ${OTHER}'s plugin attaching ${SHOP}'s verifier ITSELF; ${SHOP}'s plugin attaching a key verifier or another app's account; and the two that cannot share a transaction: attached evidence and the other plugin's own ACTION`, async () => {
+                const refused = [];
+                for (const [args, why] of [
+                    [{ with: "", verify: SHOP }, new RegExp(`not attached: .*${SHOP} is not a verify service of ${OTHER}'s`)],
+                    [{ with: SHOP, verify: "verify-sig" }, /not attached: .*checks the signatures of accounts/],
+                    [{ with: SHOP, verify: "tokens" }, new RegExp(`not attached: .*tokens is not a verify service of ${SHOP}'s`)],
+                    [{ with: SHOP, verify: OTHER }, new RegExp(`not attached: .*${OTHER} is not a verify service of ${SHOP}'s`)],
+                    [{ with: SHOP, verify: SHOP, claim: "00".repeat(65) }, /not attached: .*a claim is 1 to 64 bytes/],
+                    // The joiner attaches AND adds an action of its own service: the transaction would have to be confirmed.
+                    [{ with: SHOP, verify: SHOP, their_method: "anything" }, /a transaction with evidence is one app's own/],
+                ]) {
+                    const { result, sent } = await proveWith(args);
+                    expect(result.ok, `prove_with ${JSON.stringify(args)} failed as a call: ${said(result)}`);
+                    const [made, words_] = pair(result.value);
+                    expect(!made && sent.length === 0, `prove_with ${JSON.stringify(args)}: ${made ? "applied" : "not applied"}, pushed ${sent.length}: ${words_}`);
+                    expect(why.test(words_), `prove_with ${JSON.stringify(args)}: refused, but with: ${words_}`);
+                    refused.push(words_.slice(0, 80));
                 }
                 return refused.join(" | ");
             });

@@ -319,11 +319,20 @@ class TestUiEvents(unittest.TestCase):
         url = websocket_url(a, '/subscribe', service='x-events')
         emitter, block_service = account_to_number(EMITTER), account_to_number('transact')
         stop = False
+        # Pushed at the level speculative: the answer comes when the node
+        # has run the transaction, not when its block is the head, so
+        # several go into one block (a push at the level block waits a
+        # block each time, and there would be one event to a block). They
+        # are still pushed one after the other, so they go into blocks in
+        # the order pushed.
+        def push(n):
+            trx = Transaction(a.get_tapos(), claims=[],
+                              actions=[Action('alice', EMITTER, 'pub', {'bit': 0, 'text': 'n%d' % n})])
+            transact.push_transaction(trx, wait_for='speculative')
         async def pusher():
             n = 0
             while not stop:
-                await asyncio.to_thread(transact.push_action, 'alice', EMITTER, 'pub',
-                                        {'bit': 0, 'text': 'n%d' % n})
+                await asyncio.to_thread(push, n)
                 n += 1
                 await asyncio.sleep(0.02)
             return n
@@ -408,8 +417,9 @@ class TestUiEvents(unittest.TestCase):
     async def test_first_subscriber_reads_again_once(self, cluster):
         # With no socket subscribed the node does not write UI events at
         # all. The first socket to subscribe while a block that has already
-        # emitted some is being built cannot be given that block: it is
-        # sent nothing of it and, when the block ends, ONE EventsReset(that
+        # emitted some is being built cannot be given that block whole: it
+        # is sent what the block emits from then on (gofractally/psibase#2451;
+        # nothing here does) and, when the block ends, ONE EventsReset(that
         # block). From the next block on it is sent everything, exactly.
         # History events are always written (the indexer reads them), so a
         # block with only those is whole and brings no reset.
@@ -421,15 +431,22 @@ class TestUiEvents(unittest.TestCase):
         transact = Transact(a)
         url = websocket_url(a, '/subscribe', service='x-events')
         emitter = account_to_number(EMITTER)
-        async def push(method, data):
-            await asyncio.to_thread(transact.push_action, 'alice', EMITTER, method, data)
+        async def push(method, data, wait_for='block'):
+            def go():
+                trx = Transaction(a.get_tapos(), claims=[],
+                                  actions=[Action('alice', EMITTER, method, data)])
+                transact.push_transaction(trx, wait_for=wait_for)
+            await asyncio.to_thread(go)
         async def attempt(n, method, data):
             # Nobody is subscribed, and has not been for longer than the
             # moment for which events are still written after the last
             # subscriber has gone. A transaction emits; a socket
-            # subscribes at once, most often in the same block.
+            # subscribes at once, most often in the same block. (The push
+            # is answered at the level speculative, when the node has run
+            # the transaction: an answer at the level block comes when
+            # the block is finished, and no subscription could fall in it.)
             await asyncio.sleep(2.6)
-            await push(method, data)
+            await push(method, data, wait_for='speculative')
             async with websockets.unix_connect(a.socketpath, url) as ws:
                 listener = Listener(ws)
                 await listener.subscribe([{'service': EMITTER}])
@@ -455,7 +472,8 @@ class TestUiEvents(unittest.TestCase):
         reset = None
         for n in range(8):
             after, messages = await attempt(n, 'pub', {'bit': 0, 'text': 'unseen %d' % n})
-            # Nothing of the incomplete block, and at most one message: the reset
+            # Nothing of what the incomplete block emitted before, and at
+            # most one message: the reset
             self.assertLessEqual(len(messages), 1, messages)
             for kind, block, _ in messages:
                 self.assertEqual((kind, block), (RESET, after + 1))

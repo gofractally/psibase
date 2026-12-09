@@ -463,7 +463,11 @@ None of these was investigated further; none blocks the port.
   error; an immediate second push still saw the old shared balance; a third
   saw the new one. The existing tests wait for a new block between such
   steps. The capture retries instead. Probably intended (speculative
-  execution), but the name suggests otherwise.
+  execution), but the name suggests otherwise. (Answered by
+  gofractally/psibase#2419: `applied` is gone, the capture pushes at
+  `block`, whose reply the Rust node holds until the block is the head.
+  The C++ node the capture runs against does not hold it yet, so the
+  capture still retries.)
 * **`psibase install <package>` with no package source prints "Nothing to
   install." and exits 0** even though the package is not installed.
 * The node logs service-level messages on a peer socket only as

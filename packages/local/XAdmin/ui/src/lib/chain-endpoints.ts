@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { util } from "wasm-transpiled";
+import type { TransactionTrace } from "./action-stack";
 import { z } from "zod";
 
 import {
@@ -253,25 +253,42 @@ class Chain {
         return postArrayBufferGetJson("/native/admin/push_boot", buffer);
     }
 
-    public async pushArrayBufferTransaction(buffer: ArrayBufferLike) {
+    /**
+     * Pushes a packed signed transaction and waits until a block containing
+     * it is published (`wait_for=block`): the next transaction of a boot is
+     * tried on top of it. Returns the trace as block production saw it,
+     * with `error` set, in plain words, when the transaction is not in a
+     * block (packages/system/Transact/PUSH-LEVELS.md).
+     */
+    public async pushArrayBufferTransactionToBlock(buffer: ArrayBufferLike) {
         const url = siblingUrl(
             null,
             "transact",
-            "/push_transaction?wait_for=applied",
+            "/push_transaction?wait_for=block",
         );
         const res = await throwIfError(
             await adminFetch(url, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/octet-stream",
-                    Accept: "application/octet-stream",
+                    Accept: "application/json",
                 },
                 body: buffer as any,
             }),
         );
-        return JSON.parse(
-            util.deserializeTrace(new Uint8Array(await res.arrayBuffer())),
-        );
+        const reply = (await res.json()) as {
+            outcome: string;
+            trace?: TransactionTrace | null;
+            error?: string | null;
+        };
+        const trace: TransactionTrace = {
+            ...(reply.trace ?? { actionTraces: [] }),
+            error:
+                reply.outcome === "ok"
+                    ? undefined
+                    : reply.error || "The transaction was not applied.",
+        };
+        return trace;
     }
 
     public async restart(): Promise<void> {

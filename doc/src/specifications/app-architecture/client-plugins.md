@@ -160,17 +160,23 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
 (`Transaction::evidence(verify_service, claim, proof)`), and these rules hold on every host:
 
 1. **Which verify service is the host's to say, from the chain.** A plugin of app `a` may
-   name `a`'s own account, or an account that ONE installed package lists together with `a`
-   where that package's owner is the account that owns `a` (the `packages` service's
-   installed packages; the owner by `auth-delg`). The second half matters:
+   name `a`'s own account, or an account that ONE installed package INSTALLS AS A SERVICE
+   together with `a`'s own service (both are among that package's `services` and its
+   `accounts`) where that package's owner is the account that owns `a` (the `packages`
+   service's installed packages; the owner by `auth-delg`). **A package that only NAMES
+   accounts never counts** (gofractally/psibase#2461): `ReservedNames` lists a thousand
+   accounts, every app and every verifier among them, and installs none as a service; read
+   as an app's package it would make every account in it one package with every other. The
+   ownership half matters:
    `packages.postinstall` records what its sender says under the sender's own name, so only
    the owner of an app speaks for it. And a package's row is of the day it was installed:
    such an account is allowed only if its owner NOW, read from `auth-delg`, is still `a`'s
    owner AND its auth service NOW, read from `accounts` (`getAccount(accountName) {
    authService }`), is `auth-delg`: that service answers an owner row whether or not the
    account still uses it, so a row alone does not prove control, and the same holds for
-   `a`'s own owner (an account with no owner there is not allowed; at most 32 accounts of a package
-   are read, the rest are not allowed). The broker has no I/O: the host reads the list
+   `a`'s own owner (an account with no owner there is not allowed). Nothing is cut: a package that
+   installs more than 64 services beside the app gets no list at all, every evidence of
+   that app is refused, and the client says why. The broker has no I/O: the host reads the list
    (`Broker::set_allowed_verifiers`; the broker asks for it with the host call `verifiers`
    and the transaction waits) and the broker refuses anything else. With no list, every
    evidence is refused. The chain's key verifiers (`verify-sig`, `verify-k1`, `verify-r1`,
@@ -178,12 +184,33 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
    allowed verifiers of every key type (`KeyType::allowed_verifiers`,
    `rust/psibase/src/verifier.rs`; a test in `clpsi` holds the two together). A new key
    type is added to it in the same change as its verifier.
-2. **Only on the app's own transaction, started in its own view.** `submit_with` is the only
-   door: a shared transaction (`tx_open` / `tx_add`) carries none, a transaction under a
-   standing permission carries none, and a transaction with evidence that would need the
-   user's word (another app's view started it) is refused, not asked about. Evidence
-   authorizes nothing by itself and names no sender: it is consumed only by an action that
-   recomputes the claim and requires it.
+2. **Only on a transaction that needs no question: the view that started it is the opener's
+   app's, and every action is the opener's app's.** A transaction under a standing
+   permission carries none, and one with evidence that would need the user's word (another
+   app's view started it, or it holds another app's action) is refused, not asked about.
+   Evidence authorizes nothing by itself and names no sender: it is consumed only by an
+   action that recomputes the claim and requires it. There are two doors:
+   - `submit_with`: the plugin's own transaction of its own service's actions, with its own
+     evidence.
+   - **`SharedTransaction::evidence(verify_service, claim, proof)`** (the host call
+     `tx_prove`): a piece ATTACHED to a shared transaction, and no action with it. Who may
+     attach is who may add (`tx_add`): the opener, or a plugin serving a request the opener
+     made for that transaction; the handle alone is not enough. **Each piece is the
+     attaching plugin's**: the broker stamps it with that plugin's app (`Submit.evidence_by`;
+     a plugin cannot say whose a piece is) and rule 1 is applied for THAT app, so a plugin
+     that was handed a transaction brings only what its own package's verify service checks,
+     and the opener cannot name the other package's verifier itself. This is how one app's
+     action carries a proof another app's verify service checks: bridge's plugin opens its
+     transaction with `bridge.receive(...)` and hands it to relay's plugin, which attaches
+     `verify-rly`'s claim, as an exchange hands its transaction to the wallet for a deposit.
+   - **Attached evidence needs no question**, because it adds no action: the transaction is
+     still only the page's own app's actions, which are signed unasked with or without a
+     proof.
+   - **Attached evidence and another app's ACTION cannot share one transaction.** A joiner
+     that adds an action (the wallet's `deposit_into`, `accept_into`) makes the transaction
+     cross apps: it then has to be confirmed or be under a standing permission, and with
+     evidence it is refused. An app that needs both does them in two transactions.
+   The bounds of rule 3 are the transaction's, over everybody who attaches.
 3. **Bounds, in the contract, checked by the broker and again by the host before it signs:**
    at most 8 pieces in a transaction; a proof at most 1 MiB; the proofs of one transaction at
    most 1 MiB together; a claim 1 to 64 bytes (`host::MAX_EVIDENCE`, `MAX_PROOF`,
@@ -218,17 +245,19 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
 ### Fuel
 
 *What storage costs* is asked of the same plugin by any other: `vserver`'s client plugin has
-`disk_cost(bytes)` and `disk_refund(bytes)`, which answer the price now, written with the
-billing token's decimals and symbol (`0.0153 PSI`), of a transaction's net increase or
-decrease of that many billed bytes of objective storage. A plugin can query only its own
-service, so this is how one shows a price before the user stores something. A transaction is
-charged once, for the net of the rows it adds and removes, and a row is billed
-`rowOverhead + max(key + value, minObject)`, 128 each unless the chain says otherwise (the
-resource service's `storageCost` query; `StorageCost::row_cost` in
-`psibase::services::virtual_server`; gofractally/psibase#2437). Freeing storage always returns
-the price of the freed bytes now less the network's refund fee: a setting of the chain's
-resource service (`set_storage_refund_fee`, half unless set), which `disk_refund` already
-takes off and `disk_refund_fee_ppm()` says.
+`disk_cost(bytes)`, which answers the price now, written with the billing token's decimals
+and symbol (`0.0153 PSI`), of taking that many billed bytes of objective storage from the
+market. A plugin can query only its own service, so this is how one shows a price before the
+user stores something. A transaction is charged once, for the net of the rows it adds and
+removes, and a row is billed `rowOverhead + max(key + value, minObject)`, 128 each unless the
+chain says otherwise (the resource service's `storageCost` query; `StorageCost::row_cost` in
+`psibase::services::virtual_server`; gofractally/psibase#2437). Bytes an account stores are
+taken from its reservation first and cost nothing then; freeing storage pays no tokens: the
+bytes return to the account's reservation (gofractally/psibase#2445). The same plugin's
+`quote(bytes)` says the price in its three parts (the curve's, the network's surge, the
+account's own surge) and what giving reserved disk back pays; `overview()`, `holding()`,
+`history()`, `reserve(bytes)` and `give_back(bytes)` are what `vserver`'s page and terminal
+view show and do (`packages/system/VirtualServer/client-plugin/README.md`).
 
 A network bills every transaction to the account that sends it, from that account's fuel
 (tokens the resource service holds for it). Keeping it up is client work, and it is the
@@ -649,29 +678,19 @@ transpiling in a browser. The typed interface is the psio schema.
   `Psibase-Block` and `Psibase-Block-Id` (`host.read` gives them with the bytes); an applied
   transaction by the block it was applied in (`Applied.block`).
 - **A write's block is not a read's.** A read's block is `Psibase-Block` with its id: the
-  head the answer was read at. A write's block is the block the transaction is IN:
-  `Psibase-In-Block` (a number only: the block is not finished and has no id yet), which a
-  node adds to the reply that says a transaction was applied (on head since 56a65f1fc). It
-  is the node's own word or it is not said, on every host: a reply without it gives a
-  receipt that names no block (never the reply's `Psibase-Block` + 1, which holds only for a
-  reply sent from inside the transaction's block: a transaction already applied that is
-  pushed again is answered later, as of a later head), and the session then reads from that
-  reply's stamp. The terminal client pushes a transaction once (below), so the reply it
-  reads is the only one it was given for those bytes; `clpsi call` then
-  prints "applied in block N", or "applied" with no block and the block to read from. A row
-  a plugin changed by its
-  own transaction is tagged (inBlock, no id): a read stamped BELOW inBlock is older and is
-  dropped; one stamped at inBlock or above replaces it and supplies the id.
-- **"In block N" is provisional** (gofractally/psibase#2357, "A write's block"): block N is
-  still being produced when the reply is sent, and may never be finished or may be replaced.
-  A row the client wrote is tagged (N, no id) with a time by which it must have been seen:
-  a read at N or above that has the write confirms it; one at N or above WITHOUT the write
-  replaces it (the write never came to be); `EventsReset` makes it stale at once; and if
-  nothing at N or above is seen within a few block intervals (`stamp::PROVISIONAL_MS`) the
-  row is read again and the answer stands. The rule is one function, `stamp::judge`. Where a plugin can
-  tell whether an answer has its write (Profiles compares the profile it wrote) it does;
-  where it cannot (Resources: fuel is used by every transaction, so the figure read never
-  equals the figure written) an answer at N or above simply replaces what is held.
+  head the answer was read at. A write's block is the block the transaction is IN: `block`
+  (number and id) in the body of the push's reply, which the node answers at the level
+  `block`: when that block is published and a query reads it (gofractally/psibase#2419;
+  `packages/system/Transact/PUSH-LEVELS.md`). It is the node's own word, on every host: a
+  reply whose outcome is not `ok` names no block and gives no receipt, and a block is never
+  guessed from the reply's `Psibase-Block`. The receipt's block is the floor of the
+  session's next reads.
+- **"In block N" is a published block** (gofractally/psibase#2419): the node answers the
+  push when block N is its head, so a row the client wrote is tagged with N (and the
+  block's id where the host hands it on: clpsi does, the browser host gives the number
+  only) as a row that was read is, and follows the one rule below: a read at N or above replaces it, one
+  below N is dropped, N under another id (where both are known) is a reset, and `EventsReset` makes it stale at
+  once (block N can still be undone until it is final). No row is held on a time limit.
 - **State is tagged, and only moves forward.** What a plugin keeps of the chain carries the
   block it is as of (`psibase_client_plugin::stamp`): what is of a higher block replaces it;
   what is of a lower block is dropped (an answer that was on its way while something newer
@@ -1384,14 +1403,12 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   and at that bound the transaction fails as the host's, not sent). Nothing refused is re-sent
   blind from the browser, and no transaction is pushed twice: so a receipt's block is always
   that of a first push (a node names a later block when a transaction already applied is
-  pushed again, gofractally/psibase#2368; a host that re-sends must keep the first reply's). *A host transaction waits for application, not
-  for finality:* its push is sent with `wait_for=applied` (what counts for a plugin is that
-  the transaction is in a block; finality is a later status), and that is the reply on
-  which the node names the block: `Applied.block` is `Psibase-In-Block` of that reply (read
-  where the legacy `transact` plugin's push is answered: `Supervisor.pushAnswered`), the
-  node's own word. A reply that names no block gives a receipt that names none: the block
-  is never guessed (not "the reply's stamp + 1", which is true only of a reply sent from
-  inside the transaction's block), and the session then reads from that reply's stamp.
+  pushed again, gofractally/psibase#2368; a host that re-sends must keep the first reply's). *A host transaction waits for its block, not
+  for finality:* its push is sent with `wait_for=block` (what counts for a plugin is that
+  the transaction is in a block that queries read; finality is a later status), and
+  `Applied.block` is `block` of that reply's body (read where the legacy `transact`
+  plugin's push is answered: `Supervisor.pushAnswered`), the node's own word. A reply
+  that names no block gives no receipt: the block is never guessed.
 - **A receipt through the host is of APPLICATION; a legacy page's is of finality.** A
   transaction a client plugin submits through the browser host returns when it is applied,
   in the block being produced; the same action sent by a legacy page returns at finality
@@ -1600,7 +1617,7 @@ tests):
 - The way home and pointing (see "Finding the way"): the client's home key with a way back,
   Esc as the view's "back" with the client leaving a view that ignores it, the bar's own
   regions, and hit regions in a frame (the wallet's tabs, the landing page's cards).
-- A transaction is pushed for "applied" and its outcome told at once (a failure within
+- A transaction is pushed at the level `block` and its outcome told at once (a failure within
   seconds, not when it expires). The node trial-runs a transaction against its last head,
   which can be older than the block whose events the client already has; so clpsi pushes
   ONCE, with `after=N` (gofractally/psibase#2368), N the higher of the session's floor (its

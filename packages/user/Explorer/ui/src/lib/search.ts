@@ -2,8 +2,7 @@ import { blockNumFromId, isAccountName, isHash } from "./format";
 import {
     fetchAccount,
     fetchAccountsWithKey,
-    fetchBlockSummary,
-    findTransaction,
+    fetchBlock,
 } from "./queries";
 
 export type SearchKind =
@@ -41,19 +40,14 @@ export const resolveSearch = async (raw: string): Promise<SearchResolution> => {
     }
 
     if (kind === "hash") {
+        // A block's id starts with its number
         const num = blockNumFromId(term);
         if (num !== null) {
-            try {
-                const block = await fetchBlockSummary(num);
-                if (block && block.id.toUpperCase() === term) {
-                    return { type: "navigate", to: `/blocks/${num}` };
-                }
-            } catch {
-                /* fall through to transaction lookup */
+            const block = await fetchBlock(num);
+            if (block && block.id.toUpperCase() === term) {
+                return { type: "navigate", to: `/blocks/${num}` };
             }
         }
-        const trx = await findTransaction(term);
-        if (trx) return { type: "navigate", to: `/tx/${term}` };
         return { type: "not-found", term, kind };
     }
 

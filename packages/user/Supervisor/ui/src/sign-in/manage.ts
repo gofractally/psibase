@@ -21,7 +21,7 @@ import {
     sameKey,
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
-import { pushAsOwner } from "./owner-tx";
+import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
 
 // What x-usage reports for the caller (packages/local/XUsage). The node
@@ -119,7 +119,7 @@ export const runManageStep = async (ctx: PageContext) => {
     };
 
     const owner = (name: string, keys: AccountKeys, method: string, data: unknown) =>
-        pushAsOwner(net, name, keys, [{ method, data }]);
+        pushAsOwnerToBlock(net, name, keys, [{ method, data }]);
 
     // The auth service reads a key in an action's JSON as PEM text.
     const spec = (k: KeySpec) => ({ key: publicKeyPem(k.key), seq: k.seq });

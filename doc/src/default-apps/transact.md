@@ -6,28 +6,42 @@
 
 `POST /push_transaction` pushes a transaction. The user must pack the transaction as [PSSZ](https://github.com/gofractally/psio/blob/main/docs/pssz-spec.md) and pass in the binary as the request body. The `Content-Type` of the request body should be `application/octet-stream`.
 
-#### Http response timing
+#### The level a push is answered at
 
-The `/push_transaction` endpoint accepts a `wait_for` query parameter with two options:
+The `/push_transaction` endpoint takes a `wait_for` query parameter that says when the reply is sent:
 
-- `final` (default): Returns a 200 response only after the transaction is included in an irreversible block. For failed transactions with traces, waits until expiration. This ensures finality but increases response time.
+| `wait_for` | Answered when | The reply says |
+|---|---|---|
+| `none` | the push is accepted | the transaction id. Nothing was tried. |
+| `speculative` | the trial run against the last published state finishes | the trial's trace and the head it ran against. The transaction is **not applied** and no block is named. |
+| `block` | a block containing the transaction is published | the trace of the real application and the block's number and id. A query sent now reads that block: use its number as the query's minimum block (`Psibase-At-Least-Block`). The block may still be forked out. |
+| `final` (default) | that block is irreversible | the same, naming the block the transaction is in. |
 
-- `applied`: Returns immediately after transaction execution, regardless of whether it succeeds or fails. The transaction may still be forked out or included in a block later. Returns a 500 error if a failed transaction has no trace available.
+A trial that fails ends a wait at any level at once. A transaction that passes its trial and fails when a block applies it is answered with the block's error. A transaction that is in no block when its expiration passes is answered as expired.
 
-#### Http response encoding
+#### The reply
 
-The trace can be returned either as JSON (`application/json`) or PSSZ (`application/octet-stream`). The `Accept` header can be used to choose a representation.
+Once the transaction is accepted the status is 200 and the body is a `PushReply`, as JSON (`application/json`) or PSSZ (`application/octet-stream`); the `Accept` header chooses. Read `outcome`, not the status.
 
 ```json
 {
-    "actionTraces": [...],  // Detailed execution information for debugging.
-    "error": "..."          // Error message. Field will be empty or missing on success.
+    "level": "block",            // none | speculative | block | final
+    "outcome": "ok",             // ok | trial_failed | failed | expired
+    "id": "...",                 // the transaction id, hex
+    "head": null,                // speculative: {"number", "id"} of the head the trial ran against
+    "block": {"number": 61, "id": "..."},  // block, final: the block the transaction is in
+    "trace": {"actionTraces": [...], "error": null},
+    "error": null                // plain words when outcome is not ok
 }
 ```
 
-> ➕ TODO: add lifetime tracking and reporting to psinode.
+`outcome` is `ok` when `level` was reached. Otherwise `level` was not reached: `trial_failed` (level `speculative`), `failed` in a block or `expired` (level `block`).
 
-Future psinode versions may trim the action traces when not in a developer mode.
+The node itself may end a held request with status 503 and `{"outcome": "lost", "error": "..."}` (the block the reply spoke of was never published) or `{"outcome": "wait_ended", "error": "..."}` (the node is stopping). In both cases the transaction may still be applied; pushing the same bytes again tells.
+
+A request that is refused before the transaction is accepted (malformed, too large, an unknown `wait_for`) has a 4xx or 5xx status and words.
+
+The full contract is `packages/system/Transact/PUSH-LEVELS.md`.
 
 ### Login
 

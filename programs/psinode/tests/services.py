@@ -1,4 +1,4 @@
-from psinode import Action, PrivateKey, Transaction, TransactionError, Service
+from psinode import Action, PrivateKey, Transaction, TransactionError, Service, push_reply_trace
 import time
 import json
 import psio
@@ -24,14 +24,10 @@ class Tokens(Service):
 
 class Transact(Service):
     service = 'transact'
-    def push_transaction(self, trx, keys=[], wait_for="applied"):
+    def push_transaction(self, trx, keys=[], wait_for="block"):
         packed = self.api.pack_signed_transaction(trx, keys)
         with self.post('/push_transaction?wait_for=%s' % wait_for, headers={'Content-Type': 'application/octet-stream'}, data=packed) as response:
-            response.raise_for_status()
-            trace = response.json()
-            if trace['error'] is not None:
-                raise TransactionError(trace)
-            return trace
+            return push_reply_trace(response)
     def push_action(self, sender, service, method, data, timeout=10, flags=0, keys=[]):
         tapos = self.api.get_tapos(timeout=timeout, flags=flags)
         return self.push_transaction(Transaction(tapos, actions=[Action(sender, service, method, data)], claims=[]), keys)

@@ -114,6 +114,14 @@ pub struct Submit {
     /// through ([`Broker::set_allowed_verifiers`]) and checked the bounds;
     /// the host checks the bounds once more before it signs.
     pub evidence: Option<Vec<Evidence>>,
+    /// For each piece of `evidence`, the app whose plugin attached it (a
+    /// trailing optional, added later; as long as `evidence`): the
+    /// plugin's own app for `submit_with`, the attaching plugin's for
+    /// `tx_prove`. The broker's word, as an action's service is: a plugin
+    /// cannot say whose a piece is. The broker let each verify service
+    /// through against THAT app's list; a host that checks again asks for
+    /// that app's.
+    pub evidence_by: Option<Vec<String>>,
 }
 
 /// The host call (a notification) by which the broker asks a host that
@@ -220,6 +228,8 @@ struct Tx {
     /// transaction ends with it. None: opened by a task of the plugin's own.
     request: Option<u64>,
     actions: Vec<TxAction>,
+    /// What was attached with `tx_prove`: the app whose plugin attached it, and the piece.
+    evidence: Vec<(String, Evidence)>,
 }
 
 /// A transaction that waits for the fuel app's plugin: what it was, and
@@ -406,6 +416,9 @@ pub struct Broker {
     host_lists_verifiers: bool,
     /// Transactions with evidence that wait for the host's list for their app.
     verifier_parked: Vec<(HostCall, u64, Option<u64>)>,
+    /// For a transaction with evidence on its way to the driver, by its
+    /// call: who attached each piece ([`Submit::evidence_by`]).
+    evidence_by: HashMap<u64, Vec<String>>,
     /// The sign-in's signature was asked for ([`Broker::sign_in`]).
     signed_in: bool,
     loader: Option<Loader>,
@@ -442,6 +455,7 @@ impl Broker {
             allowed_verifiers: HashMap::new(),
             host_lists_verifiers: false,
             verifier_parked: Vec::new(),
+            evidence_by: HashMap::new(),
             signed_in: false,
             loader: None,
             counters: Counters::default(),
@@ -1030,7 +1044,7 @@ impl Broker {
                 fuel: 0,
             };
             // Transactions are the broker's own: who may add what is policy.
-            if kind == Kind::Plugin && matches!(call.method.as_str(), "submit" | "submit_with" | "submit_under" | "tx_open" | "tx_add" | "tx_submit" | "tx_drop") {
+            if kind == Kind::Plugin && matches!(call.method.as_str(), "submit" | "submit_with" | "submit_under" | "tx_open" | "tx_add" | "tx_prove" | "tx_submit" | "tx_drop") {
                 return self.transaction(call, instance, serving);
             }
             // A plugin's runtime says its state changed: the landing
@@ -1492,7 +1506,14 @@ impl Broker {
                     }
                 }
                 let actions = stamp(&call.app, a.actions);
-                self.hand_to_driver(call, actions, false, a.evidence)
+                // Every piece is this plugin's own.
+                let (id, by) = (call.id, vec![call.app.clone(); a.evidence.len()]);
+                self.evidence_by.insert(id, by);
+                let handed = self.hand_to_driver(call, actions, false, a.evidence);
+                if handed.is_err() {
+                    self.evidence_by.remove(&id);
+                }
+                handed
             }
             "submit_under" => {
                 // The plugin holds the user's earlier word for it (a
@@ -1508,7 +1529,7 @@ impl Broker {
                 let handle = self.next_id;
                 self.txs.insert(
                     handle,
-                    Tx { opener: call.from.clone(), opener_instance: instance, request: serving, actions: Vec::new() },
+                    Tx { opener: call.from.clone(), opener_instance: instance, request: serving, actions: Vec::new(), evidence: Vec::new() },
                 );
                 Ok(Some(psio::to_pssz(&handle)))
             }
@@ -1532,6 +1553,88 @@ impl Broker {
                 tx.actions.extend(stamp(&call.app, a.actions));
                 Ok(Some(Vec::new()))
             }
+            // EVIDENCE ON A SHARED TRANSACTION (`SharedTransaction::evidence`):
+            // a plugin attaches a claim and its proof, and NO action.
+            //   - WHO: exactly who may `tx_add`: the opener, or a plugin
+            //     serving a request that descends from the opener's request
+            //     for this transaction. The handle alone is not enough.
+            //   - WHOSE: each piece is stamped with the app of the plugin
+            //     that attached it, and its verify service must be on the
+            //     host's list for THAT app (its own account or one of its
+            //     own package), never a key verifier. A plugin that was
+            //     handed a transaction brings only what its own package's
+            //     verify service checks.
+            //   - HOW MUCH: the bounds are the transaction's, over all who
+            //     attach.
+            // Whether the transaction is then signed is decided where it
+            // leaves (`hand_to_driver`), as for any evidence: only when it
+            // needs no question.
+            "tx_prove" => {
+                let a: args::tx_prove = psio::from_pssz(&call.body).map_err(bad)?;
+                let allowed = match self.txs.get(&a.handle) {
+                    None => return Err(GONE.to_string()),
+                    Some(tx) if tx.opener == call.from => tx.opener_instance == instance,
+                    Some(tx) => tx.request.map_or(false, |root| serving.is_some() && self.descends(serving, root)),
+                };
+                if !allowed {
+                    self.counters.refused += 1;
+                    return Err("this transaction is not yours to attach evidence to: its opener did not ask you".to_string());
+                }
+                if a.evidence.is_empty() {
+                    return Ok(Some(Vec::new()));
+                }
+                for piece in &a.evidence {
+                    if !valid_app(&piece.verify_service) {
+                        self.counters.refused += 1;
+                        return Err(format!("{:?} is not an account's name", piece.verify_service));
+                    }
+                    if psibase_client_plugin::host::KEY_VERIFIERS.contains(&piece.verify_service.as_str()) {
+                        self.counters.refused += 1;
+                        return Err(format!("{} checks the signatures of accounts: no evidence names it", piece.verify_service));
+                    }
+                }
+                // The bounds, over what is attached already and this.
+                let all: Vec<Evidence> = self.txs[&a.handle].evidence.iter().map(|(_, piece)| piece.clone()).chain(a.evidence.iter().cloned()).collect();
+                if let Some(why) = psibase_client_plugin::host::evidence_out_of_bounds(&all) {
+                    self.counters.refused += 1;
+                    return Err(why);
+                }
+                let Some(listed) = self.allowed_verifiers.get(&call.app) else {
+                    if self.host_lists_verifiers && !call.notification {
+                        // The host says which, in its own time: the attaching waits. Asked once for an app.
+                        if !self.verifier_parked.iter().any(|(parked, _, _)| parked.app == call.app) {
+                            self.host_calls.push(HostCall {
+                                id: 0,
+                                from: HOST.to_string(),
+                                app: call.app.clone(),
+                                kind: Kind::Plugin,
+                                origin: call.app.clone(),
+                                root: 0,
+                                method: VERIFIERS.to_string(),
+                                body: psio::to_pssz(&call.app),
+                                notification: true,
+                                confirm: false,
+                                under: None,
+                                fuel: 0,
+                            });
+                        }
+                        self.verifier_parked.push((call, instance, serving));
+                        return Ok(None);
+                    }
+                    self.counters.refused += 1;
+                    return Err(format!("no verify service is known to be {}'s: evidence is refused", call.app));
+                };
+                if let Some(piece) = a.evidence.iter().find(|piece| !listed.contains(&piece.verify_service)) {
+                    self.counters.refused += 1;
+                    return Err(format!(
+                        "{} is not a verify service of {}'s (its own account, or one its package installed with it)",
+                        piece.verify_service, call.app
+                    ));
+                }
+                let by = call.app.clone();
+                self.txs.get_mut(&a.handle).unwrap().evidence.extend(a.evidence.into_iter().map(|piece| (by.clone(), piece)));
+                Ok(Some(Vec::new()))
+            }
             "tx_submit" | "tx_drop" => {
                 let a: args::tx_drop = psio::from_pssz(&call.body).map_err(bad)?;
                 match self.txs.get(&a.handle) {
@@ -1546,7 +1649,16 @@ impl Broker {
                 if call.method == "tx_drop" {
                     return Ok(Some(Vec::new()));
                 }
-                self.hand_to_driver(call, tx.actions, false, Vec::new())
+                let (by, evidence): (Vec<String>, Vec<Evidence>) = tx.evidence.into_iter().unzip();
+                let id = call.id;
+                if !evidence.is_empty() {
+                    self.evidence_by.insert(id, by);
+                }
+                let handed = self.hand_to_driver(call, tx.actions, false, evidence);
+                if handed.is_err() {
+                    self.evidence_by.remove(&id);
+                }
+                handed
             }
             // (In the one form a plugin recognises: `Error::is_unknown_method`.)
             other => Err(psibase_client_plugin::Error::unknown_method(other).message().to_string()),
@@ -1577,9 +1689,12 @@ impl Broker {
         let crosses = must_confirm(&call.origin, &call.app, &actions);
         let confirm = !approved_before && crosses;
         if !evidence.is_empty() && (confirm || approved_before) {
-            // Cannot be built today (`submit_with` stamps every action
-            // with the plugin's own app and is refused on another app's
-            // request); kept as the rule, where the transaction leaves.
+            // A shared transaction with attached evidence (`tx_prove`)
+            // that ALSO holds another app's action, or that another app's
+            // view started, comes here: it would have to be confirmed, so
+            // it is refused. (`submit_with` cannot get here: it stamps
+            // every action with the plugin's own app and is refused on
+            // another app's request.)
             self.counters.refused += 1;
             return Err("a transaction with evidence is one app's own: it is not confirmed and not under a permission".to_string());
         }
@@ -1597,7 +1712,9 @@ impl Broker {
     fn hand_out(&mut self, mut call: HostCall, actions: Vec<TxAction>, confirm: bool, evidence: Vec<Evidence>) {
         call.confirm = confirm;
         call.method = SUBMIT.to_string();
-        call.body = psio::to_pssz(&Submit { actions, evidence: Some(evidence).filter(|e| !e.is_empty()) });
+        let by = self.evidence_by.remove(&call.id).filter(|by| !evidence.is_empty() && by.len() == evidence.len());
+        // (Evidence with nobody who attached it is handed on as that: the host refuses it.)
+        call.body = psio::to_pssz(&Submit { actions, evidence: Some(evidence).filter(|e| !e.is_empty()), evidence_by: by });
         self.submits.insert(call.id, false);
         self.host_calls.push(call);
     }
@@ -1655,7 +1772,7 @@ impl Broker {
         let (handle, id) = (self.next_id - 1, self.next_id);
         // The broker's own transaction, open while the plugin is asked:
         // whoever serves that request, or one made for it, may add.
-        self.txs.insert(handle, Tx { opener: HOST.to_string(), opener_instance: 0, request: Some(id), actions: Vec::new() });
+        self.txs.insert(handle, Tx { opener: HOST.to_string(), opener_instance: 0, request: Some(id), actions: Vec::new(), evidence: Vec::new() });
         self.pending.insert(
             id,
             Pending {
@@ -2289,6 +2406,7 @@ mod tests {
         let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
         assert_eq!(submit.actions, [TxAction { service: "ethbridge".into(), method: "deposit".into(), data: vec![1, 2] }]);
         assert_eq!(submit.evidence, Some(evidence), "the plugin's bytes, in the plugin's order");
+        assert_eq!(submit.evidence_by, Some(vec!["ethbridge".to_string(); 2]), "each piece is the submitting plugin's own");
         // With none it is `submit`, and the host is handed no evidence.
         bridge.send_next(host_request("submit_with", 8, with(vec![]), serving));
         let calls = poke(&mut broker, "ethbridge");
@@ -2299,7 +2417,7 @@ mod tests {
             actions: Vec<TxAction>,
         }
         let old = psio::to_pssz(&Before { actions: submit.actions.clone() });
-        assert_eq!(psio::from_pssz::<Submit>(&old).unwrap(), Submit { actions: submit.actions, evidence: None });
+        assert_eq!(psio::from_pssz::<Submit>(&old).unwrap(), Submit { actions: submit.actions, evidence: None, evidence_by: None });
     }
 
     #[test]
@@ -2365,6 +2483,261 @@ mod tests {
         assert_eq!(poke(&mut broker, "ethbridge").len(), 1);
         bridge.send_next(host_request("submit_with", 41, with(vec![piece("verify-eth", 1, MAX_PROOF)]), serving));
         assert_eq!(poke(&mut broker, "ethbridge").len(), 1);
+    }
+
+    // ---- evidence on a shared transaction: `tx_prove` ----
+
+    /// Bridge's view asks bridge's plugin, which opens a transaction, adds
+    /// its own action and asks relay's plugin. (bridge's view, bridge,
+    /// relay, a stranger; bridge's request, the handle, relay's request.)
+    struct Carry {
+        bridge: Fake,
+        relay: Fake,
+        other: Fake,
+        at_bridge: u64,
+        handle: u64,
+        at_relay: u64,
+    }
+
+    fn a_carry(broker: &mut Broker) -> Carry {
+        let (view, bridge, relay, other) = (Fake::default(), Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("bridge", Box::new(bridge.clone()));
+        broker.add_plugin("relay", Box::new(relay.clone()));
+        broker.add_plugin("other", Box::new(other.clone()));
+        broker.set_allowed_verifiers("bridge", vec!["bridge".into()]);
+        broker.set_allowed_verifiers("relay", vec!["relay".into(), "verify-rly".into()]);
+        broker.set_allowed_verifiers("other", vec!["other".into(), "verify-oth".into()]);
+        view.send_next(request("bridge", "receive", 1));
+        broker.add_view("bridge", Box::new(view.clone()));
+        broker.pump();
+        let at_bridge = bridge.last().request;
+        bridge.send_next(host_request("tx_open", 2, Vec::new(), at_bridge));
+        poke(broker, "bridge");
+        let handle: u64 = psio::from_pssz(&bridge.seen().into_iter().find(|e| e.in_reply_to == Some(2)).unwrap().body).unwrap();
+        bridge.send_next(host_request("tx_add", 3, psio::to_pssz(&(handle, action("receive"))), at_bridge));
+        poke(broker, "bridge");
+        bridge.send_next(Envelope { on_behalf_of: Some(at_bridge), ..request("relay", "prove_into", 4) });
+        poke(broker, "bridge");
+        let at_relay = relay.last().request;
+        Carry { bridge, relay, other, at_bridge, handle, at_relay }
+    }
+
+    fn prove(handle: u64, evidence: Vec<Evidence>) -> Vec<u8> {
+        psio::to_pssz(&(handle, evidence))
+    }
+
+    #[test]
+    fn a_plugin_handed_a_transaction_attaches_its_own_packages_evidence_and_it_is_signed_unasked() {
+        let mut broker = Broker::new("alice", "c");
+        let c = a_carry(&mut broker);
+        // Relay's plugin, serving bridge's request, attaches its own package's verifier's claim.
+        c.relay.send_next(host_request("tx_prove", 5, prove(c.handle, vec![piece("verify-rly", 32, 4000)]), c.at_relay));
+        assert!(poke(&mut broker, "relay").is_empty());
+        assert_eq!(said(&c.relay, 5).0, OK);
+        // The opener may attach its own, too; the order is the order attached.
+        c.bridge.send_next(host_request("tx_prove", 6, prove(c.handle, vec![piece("bridge", 8, 1)]), c.at_bridge));
+        poke(&mut broker, "bridge");
+        assert_eq!(said(&c.bridge, 6).0, OK);
+        c.bridge.send_next(host_request("tx_submit", 7, psio::to_pssz(&(c.handle,)), c.at_bridge));
+        let calls = poke(&mut broker, "bridge");
+        let call = calls.iter().find(|call| call.method == SUBMIT).expect("handed to the driver");
+        // Bridge's view, bridge's plugin, bridge's action: nobody is asked, and it is under no permission.
+        assert!(!call.confirm && call.under.is_none());
+        assert_eq!((call.app.as_str(), call.origin.as_str()), ("bridge", "bridge"));
+        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        assert_eq!(submit.actions.iter().map(|a| (a.service.as_str(), a.method.as_str())).collect::<Vec<_>>(), [("bridge", "receive")]);
+        assert_eq!(submit.evidence, Some(vec![piece("verify-rly", 32, 4000), piece("bridge", 8, 1)]));
+        // Each piece says whose it is: the broker's word, for the host that checks again.
+        assert_eq!(submit.evidence_by, Some(vec!["relay".to_string(), "bridge".to_string()]));
+    }
+
+    #[test]
+    fn evidence_is_attached_only_for_the_attaching_plugins_own_package_and_never_a_key_verifier() {
+        let mut broker = Broker::new("alice", "c");
+        let c = a_carry(&mut broker);
+        let before = broker.counters.refused;
+        // BRIDGE attaching relay's verifier itself: it is not bridge's.
+        c.bridge.send_next(host_request("tx_prove", 5, prove(c.handle, vec![piece("verify-rly", 32, 10)]), c.at_bridge));
+        poke(&mut broker, "bridge");
+        assert_eq!(said(&c.bridge, 5), (ERROR.to_string(), "verify-rly is not a verify service of bridge's (its own account, or one its package installed with it)".to_string()));
+        // Relay attaching another package's verifier, or bridge's own account.
+        for (n, verify) in [(6u64, "verify-oth"), (7, "bridge")] {
+            c.relay.send_next(host_request("tx_prove", n, prove(c.handle, vec![piece(verify, 32, 10)]), c.at_relay));
+            poke(&mut broker, "relay");
+            assert!(said(&c.relay, n).1.contains(&format!("{verify} is not a verify service of relay's")), "{:?}", said(&c.relay, n));
+        }
+        // A key verifier, whatever a list says.
+        broker.set_allowed_verifiers("relay", vec!["relay".into(), "verify-rly".into(), "verify-sig".into(), "verify-k1".into(), "verify-r1".into(), "verify-br1".into()]);
+        for (n, verify) in psibase_client_plugin::host::KEY_VERIFIERS.iter().enumerate() {
+            let n = 10 + n as u64;
+            c.relay.send_next(host_request("tx_prove", n, prove(c.handle, vec![piece(verify, 32, 10)]), c.at_relay));
+            poke(&mut broker, "relay");
+            assert!(said(&c.relay, n).1.contains("checks the signatures of accounts"), "{verify}: {:?}", said(&c.relay, n));
+        }
+        // A good piece beside a bad one: none of the call is attached.
+        c.relay.send_next(host_request("tx_prove", 20, prove(c.handle, vec![piece("verify-rly", 32, 10), piece("verify-oth", 32, 10)]), c.at_relay));
+        poke(&mut broker, "relay");
+        assert_eq!(said(&c.relay, 20).0, ERROR);
+        // An app with no list (default deny), where the host is not asked.
+        broker.forget_allowed_verifiers("relay");
+        c.relay.send_next(host_request("tx_prove", 21, prove(c.handle, vec![piece("verify-rly", 32, 10)]), c.at_relay));
+        poke(&mut broker, "relay");
+        assert!(said(&c.relay, 21).1.contains("no verify service is known to be relay's"), "{:?}", said(&c.relay, 21));
+        assert_eq!(broker.counters.refused - before, 9, "each refusal is counted");
+        // Nothing of all that is in the transaction.
+        c.bridge.send_next(host_request("tx_submit", 30, psio::to_pssz(&(c.handle,)), c.at_bridge));
+        let calls = poke(&mut broker, "bridge");
+        let submit: Submit = psio::from_pssz(&calls.iter().find(|call| call.method == SUBMIT).unwrap().body).unwrap();
+        assert_eq!((submit.evidence, submit.evidence_by), (None, None));
+    }
+
+    #[test]
+    fn the_handle_alone_does_not_let_a_plugin_attach_evidence() {
+        let mut broker = Broker::new("alice", "c");
+        let c = a_carry(&mut broker);
+        let before = broker.counters.refused;
+        // A plugin nobody asked, of its own accord (no request it serves), with the right number.
+        c.other.send_next(Envelope { to: "host".into(), method: "tx_prove".into(), request: 5, body: prove(c.handle, vec![piece("verify-oth", 32, 10)]), ..Envelope::default() });
+        poke(&mut broker, "other");
+        assert_eq!(said(&c.other, 5), (ERROR.to_string(), "this transaction is not yours to attach evidence to: its opener did not ask you".to_string()));
+        // The same plugin while it serves a request of its OWN view, which the opener did not make.
+        let view = Fake::default();
+        view.send_next(request("other", "anything", 1));
+        broker.add_view("other", Box::new(view.clone()));
+        broker.pump();
+        let at_other = c.other.last().request;
+        c.other.send_next(host_request("tx_prove", 6, prove(c.handle, vec![piece("verify-oth", 32, 10)]), at_other));
+        poke(&mut broker, "other");
+        assert!(said(&c.other, 6).1.contains("its opener did not ask you"), "{:?}", said(&c.other, 6));
+        assert_eq!(broker.counters.refused - before, 2);
+        // A number that is no transaction.
+        c.relay.send_next(host_request("tx_prove", 7, prove(c.handle + 1000, vec![piece("verify-rly", 32, 10)]), c.at_relay));
+        poke(&mut broker, "relay");
+        assert!(said(&c.relay, 7).1.contains("no such transaction"), "{:?}", said(&c.relay, 7));
+        // Once the opener has submitted, the handle is nothing.
+        c.bridge.send_next(host_request("tx_submit", 8, psio::to_pssz(&(c.handle,)), c.at_bridge));
+        poke(&mut broker, "bridge");
+        c.relay.send_next(host_request("tx_prove", 9, prove(c.handle, vec![piece("verify-rly", 32, 10)]), c.at_relay));
+        poke(&mut broker, "relay");
+        assert!(said(&c.relay, 9).1.contains("no such transaction"), "{:?}", said(&c.relay, 9));
+    }
+
+    #[test]
+    fn the_bounds_of_evidence_are_the_transactions_over_everybody_who_attaches() {
+        use psibase_client_plugin::host::{MAX_CLAIM, MAX_EVIDENCE, MAX_PROOFS_TOTAL};
+        let mut broker = Broker::new("alice", "c");
+        let c = a_carry(&mut broker);
+        // A claim of 65 bytes, and of none.
+        for (n, claim) in [(5u64, MAX_CLAIM + 1), (6, 0)] {
+            c.relay.send_next(host_request("tx_prove", n, prove(c.handle, vec![piece("verify-rly", claim, 1)]), c.at_relay));
+            poke(&mut broker, "relay");
+            assert!(said(&c.relay, n).1.contains("a claim is 1 to 64 bytes"), "{:?}", said(&c.relay, n));
+        }
+        // The proofs together, across two who attach: bridge's half, relay's half, and one byte more.
+        let half = MAX_PROOFS_TOTAL / 2;
+        c.bridge.send_next(host_request("tx_prove", 7, prove(c.handle, vec![piece("bridge", 32, half)]), c.at_bridge));
+        poke(&mut broker, "bridge");
+        assert_eq!(said(&c.bridge, 7).0, OK);
+        c.relay.send_next(host_request("tx_prove", 8, prove(c.handle, vec![piece("verify-rly", 32, half)]), c.at_relay));
+        poke(&mut broker, "relay");
+        assert_eq!(said(&c.relay, 8).0, OK);
+        c.relay.send_next(host_request("tx_prove", 9, prove(c.handle, vec![piece("verify-rly", 32, 1)]), c.at_relay));
+        poke(&mut broker, "relay");
+        assert!(said(&c.relay, 9).1.contains("at most 1048576 bytes together"), "{:?}", said(&c.relay, 9));
+        // The pieces: eight in all (two are there), and no ninth, whoever brings it.
+        c.relay.send_next(host_request("tx_prove", 10, prove(c.handle, vec![piece("verify-rly", 32, 0); MAX_EVIDENCE - 2]), c.at_relay));
+        poke(&mut broker, "relay");
+        assert_eq!(said(&c.relay, 10).0, OK);
+        c.bridge.send_next(host_request("tx_prove", 11, prove(c.handle, vec![piece("bridge", 32, 0)]), c.at_bridge));
+        poke(&mut broker, "bridge");
+        assert!(said(&c.bridge, 11).1.contains("at most 8 pieces"), "{:?}", said(&c.bridge, 11));
+        c.bridge.send_next(host_request("tx_submit", 12, psio::to_pssz(&(c.handle,)), c.at_bridge));
+        let calls = poke(&mut broker, "bridge");
+        let submit: Submit = psio::from_pssz(&calls.iter().find(|call| call.method == SUBMIT).unwrap().body).unwrap();
+        assert_eq!(submit.evidence.map(|e| e.len()), Some(MAX_EVIDENCE));
+        assert_eq!(submit.evidence_by.map(|by| by.len()), Some(MAX_EVIDENCE));
+    }
+
+    #[test]
+    fn a_transaction_with_attached_evidence_that_would_need_a_question_is_refused() {
+        // A joiner that attaches AND adds an action of its own service: the transaction crosses apps.
+        let mut broker = Broker::new("alice", "c");
+        let c = a_carry(&mut broker);
+        c.relay.send_next(host_request("tx_prove", 5, prove(c.handle, vec![piece("verify-rly", 32, 10)]), c.at_relay));
+        poke(&mut broker, "relay");
+        c.relay.send_next(host_request("tx_add", 6, psio::to_pssz(&(c.handle, action("deliver"))), c.at_relay));
+        poke(&mut broker, "relay");
+        assert_eq!((said(&c.relay, 5).0, said(&c.relay, 6).0), (OK.to_string(), OK.to_string()));
+        c.bridge.send_next(host_request("tx_submit", 7, psio::to_pssz(&(c.handle,)), c.at_bridge));
+        let calls = poke(&mut broker, "bridge");
+        assert!(calls.iter().all(|call| call.method != SUBMIT), "{calls:?}");
+        assert!(said(&c.bridge, 7).1.contains("a transaction with evidence is one app's own"), "{:?}", said(&c.bridge, 7));
+
+        // The same two additions WITHOUT evidence are a transaction the user is asked about, as before.
+        let mut broker = Broker::new("alice", "c");
+        let c = a_carry(&mut broker);
+        c.relay.send_next(host_request("tx_add", 6, psio::to_pssz(&(c.handle, action("deliver"))), c.at_relay));
+        poke(&mut broker, "relay");
+        c.bridge.send_next(host_request("tx_submit", 7, psio::to_pssz(&(c.handle,)), c.at_bridge));
+        let calls = poke(&mut broker, "bridge");
+        assert!(calls.iter().find(|call| call.method == SUBMIT).expect("asked about").confirm);
+
+        // A transaction ANOTHER app's view started (shop's view asked shop, which asked bridge, which opens one
+        // of its own and attaches its own evidence): it would have to be confirmed, so it is refused.
+        let mut broker = Broker::new("alice", "c");
+        let (view, shop, bridge) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("bridge", Box::new(bridge.clone()));
+        broker.set_allowed_verifiers("bridge", vec!["bridge".into()]);
+        view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(view.clone()));
+        broker.pump();
+        let at_shop = shop.last().request;
+        shop.send_next(Envelope { on_behalf_of: Some(at_shop), ..request("bridge", "receive", 2) });
+        poke(&mut broker, "shop");
+        let at_bridge = bridge.last().request;
+        bridge.send_next(host_request("tx_open", 3, Vec::new(), at_bridge));
+        poke(&mut broker, "bridge");
+        let handle: u64 = psio::from_pssz(&bridge.seen().into_iter().find(|e| e.in_reply_to == Some(3)).unwrap().body).unwrap();
+        bridge.send_next(host_request("tx_add", 4, psio::to_pssz(&(handle, action("receive"))), at_bridge));
+        poke(&mut broker, "bridge");
+        bridge.send_next(host_request("tx_prove", 5, prove(handle, vec![piece("bridge", 32, 10)]), at_bridge));
+        poke(&mut broker, "bridge");
+        bridge.send_next(host_request("tx_submit", 6, psio::to_pssz(&(handle,)), at_bridge));
+        let calls = poke(&mut broker, "bridge");
+        assert!(calls.iter().all(|call| call.method != SUBMIT), "{calls:?}");
+        assert!(said(&bridge, 6).1.contains("a transaction with evidence is one app's own"), "{:?}", said(&bridge, 6));
+    }
+
+    #[test]
+    fn attaching_waits_for_the_hosts_list_of_the_attaching_app_and_is_refused_where_the_host_cannot_say() {
+        let mut broker = Broker::new("alice", "c");
+        let c = a_carry(&mut broker);
+        broker.set_host_lists_verifiers(true);
+        broker.forget_allowed_verifiers("relay");
+        c.relay.send_next(host_request("tx_prove", 5, prove(c.handle, vec![piece("verify-rly", 32, 10)]), c.at_relay));
+        let calls = poke(&mut broker, "relay");
+        // The host is asked for RELAY's list (the attaching plugin's app), once, and the attach waits.
+        let asked: Vec<&HostCall> = calls.iter().filter(|call| call.method == VERIFIERS).collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!((asked[0].app.as_str(), asked[0].notification), ("relay", true));
+        assert!(c.relay.seen().iter().all(|e| e.in_reply_to != Some(5)), "not answered yet");
+        broker.set_allowed_verifiers("relay", vec!["relay".into(), "verify-rly".into()]);
+        broker.pump();
+        assert_eq!(said(&c.relay, 5).0, OK);
+        // Asked again for an app whose list could not be read: refused.
+        broker.forget_allowed_verifiers("relay");
+        c.relay.send_next(host_request("tx_prove", 6, prove(c.handle, vec![piece("verify-rly", 32, 10)]), c.at_relay));
+        poke(&mut broker, "relay");
+        // (What the host does when it could not read the list: an empty one, and nothing kept.)
+        broker.set_allowed_verifiers("relay", Vec::new());
+        broker.forget_allowed_verifiers("relay");
+        broker.pump();
+        assert_eq!(said(&c.relay, 6).0, ERROR);
+        c.bridge.send_next(host_request("tx_submit", 7, psio::to_pssz(&(c.handle,)), c.at_bridge));
+        let calls = poke(&mut broker, "bridge");
+        let submit: Submit = psio::from_pssz(&calls.iter().find(|call| call.method == SUBMIT).unwrap().body).unwrap();
+        assert_eq!(submit.evidence_by, Some(vec!["relay".to_string()]));
     }
 
     #[test]

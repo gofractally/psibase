@@ -1,0 +1,25 @@
+[package]
+name = "relay-carrier"
+description = "Carries proven messages from one psibase chain to another"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+# A program for a person's machine, not a service: its own workspace, so
+# that the services' workspace is not built for the host.
+[workspace]
+
+[[bin]]
+name = "carry"
+path = "src/main.rs"
+
+[dependencies]
+relay = { path = "../service" }
+relay-core = { path = "../core" }
+psibase = { path = "../../../../rust/psibase" }
+psio = { path = "../../../../external/psio/rust/psio" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "time"] }

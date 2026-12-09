@@ -25,7 +25,12 @@
 //!   record, `03` the block's header;
 //! * the store's local root (engine root 1) is one tree of the two
 //!   persistent node-local databases: a key is the `DbId` byte (`40`
-//!   `subjective`, `41` `nativeSubjective`), then the key;
+//!   `subjective`, `41` `nativeSubjective`), then the key. The node's
+//!   record databases (`60` `blockConfirm`, `61` `producerChange`, `62`
+//!   `firstBlock`; `LIGHT-RECORDS.md`) are in the same tree under their
+//!   bytes: written by native code only
+//!   ([`SharedDatabase::kv_write_subjective`]), and read, inside a section
+//!   or not, as they are published;
 //! * engine root 3 is the head cache: the head's objective tree, set after
 //!   the head moves and at open;
 //! * `session` and `nativeSession` are not in the store: they are two roots
@@ -241,9 +246,17 @@ fn is_persistent(db: DbId) -> bool {
 /// The byte the keys of a persistent node-local database begin with in the
 /// node-local tree: its `DbId`.
 fn persistent_prefix(db: DbId) -> u8 {
-    debug_assert!(is_persistent(db));
+    debug_assert!(is_persistent(db) || is_node_record(db));
     db as u32 as u8
 }
+/// The node's record databases (`blockConfirm`, `producerChange`,
+/// `firstBlock`): trees of the store beside the persistent node-local
+/// databases, which no [`Database`] writes and no section holds.
+fn is_node_record(db: DbId) -> bool {
+    db.is_node_record()
+}
+/// What native code may write directly ([`SharedDatabase::kv_write_subjective`]).
+const NODE_RECORD_WRITE: &str = "the node's records are not written through a database session";
 /// `session` and `nativeSession`: roots of the memory engine.
 fn is_memory(db: DbId) -> bool {
     (db as u32) >= DbId::END_PERSISTENT && (db as u32) < DbId::END_INDEPENDENT
@@ -1497,6 +1510,28 @@ impl SharedDatabase {
         let root = self.get_native_subjective();
         Ok(reader.get(&root, &placed(persistent_prefix(db), key))?)
     }
+    /// The first row of a persistent node-local database or of one of the
+    /// node's record databases whose key is `>= key`, from the current
+    /// published state.
+    pub fn kv_greater_equal_subjective(
+        &self,
+        reader: &Writer,
+        db: DbId,
+        key: &[u8],
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        self.imp.owns(reader)?;
+        check(is_persistent(db) || is_node_record(db), "not a database of the store")?;
+        let root = self.get_native_subjective();
+        let prefix = persistent_prefix(db);
+        let (mut found, mut value) = (Vec::new(), Vec::new());
+        if reader.get_greater_equal(&root, &placed(prefix, key), Some(&mut found), Some(&mut value), None)?
+            && found.first() == Some(&prefix)
+        {
+            found.remove(0);
+            return Ok(Some((found, value)));
+        }
+        Ok(None)
+    }
     /// Several puts and removes of native rows published together: the write
     /// lock of the node-local databases is taken once for the whole batch.
     /// Like the other direct writes it must not be called inside a section.
@@ -1508,7 +1543,7 @@ impl SharedDatabase {
     ) -> Result<()> {
         let imp = &self.imp;
         imp.owns(writer)?;
-        check(is_independent(db), "not a node-local database")?;
+        check(is_independent(db) || is_node_record(db), "not a node-local database")?;
         if writes.is_empty() {
             return Ok(());
         }
@@ -1837,7 +1872,7 @@ pub const CHANGE_LIMIT_EXCEEDED: &str = "the run changed more of the chain's sta
 /// Chain databases keep their changes aside; node-local ones are edited as
 /// trees.
 fn kept_aside(db: DbId) -> bool {
-    !is_independent(db) && db != DbId::Temporary
+    !is_independent(db) && db != DbId::Temporary && !is_node_record(db)
 }
 
 impl DatabaseImpl {
@@ -1921,7 +1956,11 @@ impl DatabaseImpl {
     /// Borrowed wherever it can be: a copy of a root is a write to its
     /// reference count.
     fn db_root<'a>(&'a self, revision: &'a Revision, db: DbId) -> Cow<'a, SharedRoot> {
-        if is_independent(db) {
+        if is_node_record(db) {
+            // Never a section's: nothing but native code writes them, and
+            // not inside a section.
+            Cow::Owned(self.shared.get_native_subjective())
+        } else if is_independent(db) {
             match self.subjective_revisions.last() {
                 // Not in a section: what is published now. (A write is
                 // refused before it gets here, see subjective_write.)
@@ -1950,7 +1989,7 @@ impl DatabaseImpl {
     /// The byte the keys of `db` begin with in the tree [`Self::db_root`]
     /// gives (none: the tree is the database).
     fn db_prefix(revision: &Revision, db: DbId) -> Option<u8> {
-        if is_persistent(db) {
+        if is_persistent(db) || is_node_record(db) {
             Some(persistent_prefix(db))
         } else if kept_aside(db) {
             chain_place(revision.native_prefix, db).prefix
@@ -3046,6 +3085,9 @@ impl Database {
     }
 
     pub fn kv_put_raw(&self, db: DbId, key: &[u8], value: &[u8]) -> Result<()> {
+        if is_node_record(db) {
+            return fail(NODE_RECORD_WRITE);
+        }
         let mut imp = self.imp.borrow_mut();
         let session = imp.writing()?;
         if is_independent(db) {
@@ -3093,6 +3135,9 @@ impl Database {
     }
 
     pub fn kv_remove_raw(&self, db: DbId, key: &[u8]) -> Result<()> {
+        if is_node_record(db) {
+            return fail(NODE_RECORD_WRITE);
+        }
         let mut imp = self.imp.borrow_mut();
         let session = imp.writing()?;
         if is_independent(db) {

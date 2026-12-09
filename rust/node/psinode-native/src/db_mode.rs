@@ -105,6 +105,9 @@ pub enum OpenRefused {
     Fail(&'static str),
 }
 
+/// The refusal of a write to a database only the node writes.
+pub const NODE_WRITES_ONLY: &str = "database is written by the node only";
+
 /// What the run mode lets the running code do with a database: C++
 /// `checkDbAccess`. The one rule, applied when a handle is opened
 /// ([`check_open`]) and again each time a row is read or written through a
@@ -183,6 +186,19 @@ pub fn check_db_access(
             check(
                 !is_write || db_mode.is_sync,
                 "database cannot be written in async context",
+            )
+        }
+        // What the node alone writes: the block signatures, and the node's
+        // records (`LIGHT-RECORDS.md`). Read where the block log is read,
+        // outside blocks; never written by a service.
+        Some(
+            DbId::BlockProof | DbId::BlockConfirm | DbId::ProducerChange | DbId::FirstBlock,
+        ) => {
+            check(!is_write, NODE_WRITES_ONLY)?;
+            check(
+                !is_read || db_mode.is_subjective,
+                // The C++ node's text for blockProof inside a block
+                "service may not read this db, or must use another intrinsic",
             )
         }
         // Chain independent databases
@@ -390,7 +406,7 @@ mod tests {
         let other = Err(Fail(
             "service may not read this db, or must use another intrinsic",
         ));
-        for db in [4, 5, 6, 63, 69, u32::MAX] {
+        for db in [5, 6, 63, 69, 95, 99, u32::MAX] {
             assert_eq!(check_open(db, READ, &tx, true, true), other, "{db}");
         }
 
@@ -446,6 +462,49 @@ mod tests {
             );
             assert!(check_open(db, BOTH, &DbMode::callback(), true, false).is_ok());
         }
+        // blockProof and the node's records: read outside blocks by a
+        // privileged service, local or not; written by no service
+        for db in [4, 96, 97, 98] {
+            for mode in [DbMode::rpc(), DbMode::callback()] {
+                assert_eq!(
+                    check_open(db, READ, &mode, true, false),
+                    Ok(DbId::from_u32(db).unwrap())
+                );
+                assert_eq!(
+                    check_open(db, READ, &mode, false, true),
+                    Err(Abort("service may not open databases"))
+                );
+            }
+            for mode in [
+                DbMode::transaction(),
+                DbMode::speculative(),
+                DbMode::verify(),
+            ] {
+                assert_eq!(
+                    check_open(db, READ, &mode, true, true),
+                    Err(Fail(
+                        "service may not read this db, or must use another intrinsic"
+                    )),
+                    "{db} {mode:?}"
+                );
+            }
+            for mode in [
+                DbMode::transaction(),
+                DbMode::speculative(),
+                DbMode::verify(),
+                DbMode::callback(),
+                DbMode::rpc(),
+            ] {
+                for m in [WRITE, BOTH] {
+                    assert_eq!(
+                        check_open(db, m, &mode, true, true),
+                        Err(Fail(NODE_WRITES_ONLY)),
+                        "{db} {mode:?}"
+                    );
+                }
+                assert!(get_db_write(DbId::from_u32(db).unwrap(), &mode).is_err());
+            }
+        }
         // node-local
         for db in 64..=68 {
             for mode in [
@@ -477,7 +536,7 @@ mod tests {
     /// its open was, for every database, access and mode.
     #[test]
     fn a_use_is_held_to_the_rule_of_the_open() {
-        for db in (0..=6).chain(63..=69) {
+        for db in (0..=6).chain(63..=69).chain(95..=99) {
             for mode in [
                 DbMode::transaction(),
                 DbMode::speculative(),

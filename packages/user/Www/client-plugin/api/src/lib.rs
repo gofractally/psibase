@@ -62,6 +62,7 @@ pub const CANDIDATES: &[(&str, &str, &str)] = &[
     ("exchange", "Exchange", "Trade tokens with other accounts, at prices you set."),
     ("contacts", "Contacts", "Accounts you gave a name of your own, kept on this device."),
     ("profiles", "Profile", "Your name and picture, as other accounts see them."),
+    ("vserver", "Resources", "What using the network costs now, and the disk you hold reserved."),
     // The network's own terminal page (gofractally/psibase#2439).
     ("cli", "Terminal", "Every app's terminal screen in a page, as clpsi shows it."),
 ];

@@ -337,7 +337,7 @@ namespace psibase
       // buffer. It is streamed to the `Audience` that is its first
       // argument, if it has one, and otherwise to nobody.
       //
-      // (A merkle event is consensus and goes to the `events` service:
+      // (A merkle event is consensus and goes to the `merkle` service:
       // MerkleEventProxy.)
       template <std::size_t I, auto MemberPtr, typename... Args>
       void call(Args&&... args) const
@@ -370,22 +370,42 @@ namespace psibase
       }
    };
 
-   /// Emits a merkle event: a call to the `events` service, which returns
-   /// the event's number.
+   /// Emits a merkle event: a call of `merkle.emit(thread, key, value, days)`
+   /// (packages/user/Merkle/INTERFACE.md), made as the emitting service.
+   /// The `merkle` service forms the leaf {emitter, key, value} with its
+   /// caller as the emitter and puts it in the block's tree; the block's
+   /// header commits to the leaves (`eventMerkleRoot`).
+   ///
+   /// For an event declared in a service's `Events::Merkle` the proxy gives:
+   /// thread 0; key: the event's name as a number (`MethodNumber`), 8 bytes
+   /// little-endian; value: the event's packed arguments; days 1.
+   ///
+   /// So every such event of a service is under one key, and anyone can
+   /// list them with their values and proofs: this emitter suits only
+   /// events meant for everyone. A service that wants keys of its own
+   /// (an account, an order) calls `merkle.emit` itself.
+   ///
+   /// Returns the leaf's place in the block's tree, from 0 (not a number
+   /// that counts the chain's events).
    struct MerkleEventProxy
    {
       explicit MerkleEventProxy(AccountNumber s) : sender(s) {}
       AccountNumber sender;
 
       template <std::size_t I, auto MemberPtr, typename... Args>
-      EventNumber call(Args&&... args) const
+      std::uint32_t call(Args&&... args) const
       {
+         const std::uint64_t name = methodNumber<I, MemberPtr>.value;
+         std::vector<char>   key(sizeof(name));
+         for (std::size_t i = 0; i < sizeof(name); ++i)
+            key[i] = static_cast<char>(name >> (8 * i));
          auto action = psio::to_pssz(LazyAction{
-             sender, AccountNumber{"events"}, MethodNumber{"event"},
-             psio::packed(std::tuple{EventDb::merkleEvent, methodNumber<I, MemberPtr>,
+             sender, AccountNumber{"merkle"}, MethodNumber{"emit"},
+             psio::packed(std::tuple{std::uint8_t{0}, std::move(key),
                                      psio::method_args_packed<MethodClass<MemberPtr>, I>(
-                                         std::forward<Args>(args)...)})});
-         return callPacked<EventNumber>(std::span<const char>{action}).unpack();
+                                         std::forward<Args>(args)...),
+                                     std::uint16_t{1}})});
+         return callPacked<std::uint32_t>(std::span<const char>{action}).unpack();
       }
    };
    template <typename T>
@@ -413,7 +433,7 @@ namespace psibase
    /// * `e.history().myEvent(a, s);`
    /// * `e.merkle().credit(from, to, amount);`
    ///
-   /// A history event returns nothing: it is handed to the node, which stores and indexes it on a thread of its own, and is streamed to the `psibase::Audience` that is its first argument if it has one. A merkle event returns its `psibase::EventNumber`.
+   /// A history event returns nothing: it is handed to the node, which stores and indexes it on a thread of its own, and is streamed to the `psibase::Audience` that is its first argument if it has one. A merkle event returns its place in the block's tree of merkle events, from 0.
    ///
    /// @hidebases
    template <typename T = void>

@@ -153,6 +153,19 @@ void setProducers(psibase::BlockContext* ctx, const psibase::ConsensusData& prod
                                         .setConsensus(producers)}});
 }
 
+void setVerify(psibase::BlockContext* ctx, std::string_view service, std::string_view wasmFile)
+{
+   pushTransaction(
+       ctx, Transaction{.tapos   = getTapos(ctx),
+                        .actions = {Action{
+                            .sender  = Transact::service,
+                            .service = Transact::service,
+                            .method  = MethodNumber{"setVerify"},
+                            .rawData = psio::to_pssz(std::tuple{
+                                AccountNumber{service},
+                                readWholeFile(std::string(wasmFile))})}}});
+}
+
 SignedTransaction signTransaction(const BlockInfo& prevBlock, const Transaction& trx)
 {
    Transaction withTapos = trx;

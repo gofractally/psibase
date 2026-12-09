@@ -419,6 +419,123 @@ fn outside_a_section_reads_see_what_is_published_and_writes_are_refused() {
     assert_eq!(value_at(&db, DbId::Subjective, b"a"), b"<missing>");
 }
 
+/// The node's record databases (`LIGHT-RECORDS.md`): native code writes
+/// them, a `Database` reads them as they are published, in a section or
+/// not, each apart from the others and from the node-local databases, and
+/// no `Database` writes them.
+#[test]
+fn the_record_databases_are_written_by_native_code_and_read_through_a_database() {
+    let scratch = Scratch::new("node-records");
+    let shared =
+        SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+    let writer = shared.create_writer();
+    let records = [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock];
+    let key = |num: u32| psio::to_key(&num);
+    for (i, db) in records.iter().enumerate() {
+        for num in [7u32, 300, 2] {
+            shared
+                .kv_put_subjective(&writer, *db, &key(num), format!("{i}:{num}").as_bytes())
+                .unwrap();
+        }
+    }
+    // The same keys in a node-local database and in the block log's place
+    // are other rows.
+    shared
+        .kv_put_subjective(&writer, DbId::NativeSubjective, &key(7), b"native")
+        .unwrap();
+
+    let db = Database::new(shared.clone(), shared.empty_revision());
+    let _session = db.start_write(shared.create_writer()).unwrap();
+    for (i, id) in records.iter().enumerate() {
+        // In order of block number, as the block log is: 2, 7, 300.
+        let mut seen = Vec::new();
+        let mut from = Vec::new();
+        while let Some(row) = db.kv_greater_equal_raw(*id, &from, 0).unwrap() {
+            seen.push((row.key.clone(), row.value));
+            from = row.key;
+            from.push(0);
+        }
+        let expected: Vec<(Vec<u8>, Vec<u8>)> = [2u32, 7, 300]
+            .iter()
+            .map(|num| (key(*num), format!("{i}:{num}").into_bytes()))
+            .collect();
+        assert_eq!(seen, expected, "{id:?}");
+        assert_eq!(value_at(&db, *id, &key(7)), format!("{i}:7").as_bytes());
+        assert!(db.kv_contains(*id, &key(300)).unwrap());
+        assert!(!db.kv_contains(*id, &key(8)).unwrap());
+        assert_eq!(db.kv_less_than_raw(*id, &key(7), 0).unwrap().unwrap().key, key(2));
+        assert_eq!(db.kv_less_than_raw(*id, &key(2), 0).unwrap(), None);
+        assert_eq!(db.kv_max_raw(*id, &[]).unwrap().unwrap().key, key(300));
+        // No write through a database, in a section or not.
+        for attempt in 0..2 {
+            assert_eq!(
+                message(db.kv_put_raw(*id, &key(9), b"x")),
+                "the node's records are not written through a database session",
+                "{attempt}"
+            );
+            assert_eq!(
+                message(db.kv_remove_raw(*id, &key(7))),
+                "the node's records are not written through a database session"
+            );
+            if attempt == 0 {
+                db.checkout_subjective().unwrap();
+                // A section that writes a node-local database still reads
+                // the records as they are published.
+                db.kv_put_raw(DbId::Subjective, b"a", b"x").unwrap();
+                assert_eq!(value_at(&db, *id, &key(7)), format!("{i}:7").as_bytes());
+            } else {
+                assert!(db.commit_subjective().unwrap());
+            }
+        }
+        // The section's publication did not take the records back.
+        assert_eq!(value_at(&db, *id, &key(7)), format!("{i}:7").as_bytes());
+    }
+    assert_eq!(value_at(&db, DbId::NativeSubjective, &key(7)), b"native");
+    assert_eq!(value_at(&db, DbId::BlockLog, &key(7)), b"<missing>");
+
+    // What native code reads and removes.
+    assert_eq!(
+        shared
+            .kv_greater_equal_subjective(&writer, DbId::BlockConfirm, &key(8))
+            .unwrap(),
+        Some((key(300), b"0:300".to_vec()))
+    );
+    assert_eq!(
+        shared
+            .kv_greater_equal_subjective(&writer, DbId::BlockConfirm, &key(301))
+            .unwrap(),
+        None,
+        "the next database's rows are not this one's"
+    );
+    assert_eq!(
+        shared
+            .kv_greater_equal_subjective(&writer, DbId::FirstBlock, &key(301))
+            .unwrap(),
+        None
+    );
+    shared
+        .kv_remove_subjective(&writer, DbId::BlockConfirm, &key(7))
+        .unwrap();
+    assert_eq!(value_at(&db, DbId::BlockConfirm, &key(7)), b"<missing>");
+    assert_eq!(value_at(&db, DbId::ProducerChange, &key(7)), b"1:7");
+    // The chain's databases are not written this way.
+    assert_eq!(
+        message(shared.kv_put_subjective(&writer, DbId::BlockProof, &key(7), b"x")),
+        "not a node-local database"
+    );
+
+    // They outlive the process.
+    drop(_session);
+    drop(db);
+    drop(writer);
+    drop(shared);
+    let shared =
+        SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::ReadWrite).unwrap();
+    let db = Database::new(shared.clone(), shared.empty_revision());
+    let _session = db.start_read().unwrap();
+    assert_eq!(value_at(&db, DbId::FirstBlock, &key(2)), b"2:2");
+}
+
 #[test]
 fn sections_nest_commit_and_abort() {
     let scratch = Scratch::new("sections");

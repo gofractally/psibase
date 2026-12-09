@@ -6,9 +6,20 @@ edition.workspace = true
 publish.workspace = true
 
 [package.metadata.psibase]
-# The site: the client plugin (`/client-plugin.wasm`, which the build puts in
-# ../client-plugin/dist).
-data = [{ src = "../client-plugin/dist", dst = "/" }]
+# The site: the Resources page (../ui: what each resource costs, how disk is
+# allocated, an account's own disk; gofractally/psibase#2445), and the client
+# plugin and the terminal view (`/client-plugin.wasm`, `/cli.view.wasm`, which
+# the build puts in ../client-plugin/dist). It is kept in Files: the folder
+# `site` of this account's files in `ipfs`, which `serveSys` serves
+# (`serve_site`) after its queries.
+site-store = "files"
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder (Ipfs/SITES.md):
+    # `_csp`, the page's content policy.
+    { src = "../site-settings", dst = "/" },
+]
 flags = ["isPrivileged"]
 server = "virtual-server"
 plugins = ["virtual-server-plugin"]

@@ -141,11 +141,6 @@ pub type SocketP2P = dyn Fn(Rc<dyn ConnectionBase>);
 pub struct BlockStamp {
     pub block_num: psibase::BlockNum,
     pub block_id: psibase::Checksum256,
-    /// Not 0 when the run is the callback of a transaction that was
-    /// applied in a block being executed: the number of that block. It has
-    /// no id yet. The transaction is in this block, not in `block_num`,
-    /// and its effect is in the state from this block on.
-    pub in_block: psibase::BlockNum,
 }
 
 /// Looks the head of the sending run up. Only a socket that reports it
@@ -277,6 +272,10 @@ pub trait Socket {
     /// Called on shutdown. Drops whatever the socket holds of its
     /// connection.
     fn abandon(&self) {}
+    /// The node is stopping and its connections are about to be dropped:
+    /// a socket that still owes an answer gives the node's
+    /// (gofractally/psibase#2419, `wait_ended`). The socket stays.
+    fn end_wait(&self) {}
     /// Whether this stands for a socket of another thread in a change of
     /// flags ([`SocketRouter`]).
     fn is_stand_in(&self) -> bool {
@@ -556,6 +555,14 @@ pub struct ForeignState {
     pub closing: bool,
 }
 
+/// See [`Sockets::hold_for_block`].
+#[derive(Default)]
+struct BlockHold {
+    /// The block whose `onBlock` is running.
+    current: Option<(psibase::BlockNum, psibase::Checksum256)>,
+    held: Vec<(psibase::BlockNum, psibase::Checksum256, Foreign)>,
+}
+
 const LIVE_CLOSING: u32 = 1;
 const LIVE_AUTO_CLOSE: u32 = 2;
 const LIVE_SERIAL_SHIFT: u32 = 2;
@@ -776,6 +783,9 @@ pub struct Sockets {
     /// Changes of flags of sockets of another thread that wait for the
     /// context's lock on the socket to be released.
     foreign_held: RefCell<Vec<ForeignHeld>>,
+    /// What a block's `onBlock` gave to sockets of other threads, until
+    /// the block is the head ([`Sockets::hold_for_block`]).
+    block_hold: RefCell<BlockHold>,
     /// The serial of the socket this set added last.
     serial: Cell<u32>,
     /// This set holds the reserved sockets only
@@ -809,6 +819,7 @@ impl Sockets {
             router: RefCell::new(None),
             foreign_observer: RefCell::new(None),
             foreign_held: RefCell::new(Vec::new()),
+            block_hold: RefCell::new(BlockHold::default()),
             serial: Cell::new(0),
             reserved_only: Cell::new(false),
             this: this.clone(),
@@ -914,6 +925,20 @@ impl Sockets {
     /// Gives an operation to the thread that owns its socket. Whether that
     /// thread took it.
     fn post_foreign(&self, op: Foreign) -> bool {
+        {
+            let mut hold = self.block_hold.borrow_mut();
+            if let Some((num, id)) = hold.current {
+                if self.router.borrow().is_none() {
+                    return false;
+                }
+                hold.held.push((num, id, op));
+                return true;
+            }
+        }
+        self.post_foreign_now(op)
+    }
+
+    fn post_foreign_now(&self, op: Foreign) -> bool {
         let Some(router) = self.router.borrow().clone() else {
             return false;
         };
@@ -921,6 +946,88 @@ impl Sockets {
             observer(&op);
         }
         router.post(op)
+    }
+
+    /// From here until [`Sockets::end_block_hold`], what this thread's
+    /// services give to sockets of other threads is kept and not sent: it
+    /// is said in `onBlock` of block `num` (`id`), which is not the head
+    /// yet. A reply that says "in block `num`" must not reach its caller
+    /// before a query can read that block (gofractally/psibase#2419).
+    pub fn hold_for_block(&self, num: psibase::BlockNum, id: psibase::Checksum256) {
+        self.block_hold.borrow_mut().current = Some((num, id));
+    }
+
+    pub fn end_block_hold(&self) {
+        self.block_hold.borrow_mut().current = None;
+    }
+
+    /// The head is published and is block `head_num`. `id_at`: the id of
+    /// the block with a number on the head's chain. What was held for a
+    /// block of that chain is sent, in the order it was given. What was
+    /// held for a block that is not on it, at or below the head, is lost:
+    /// each socket is sent `lost()` in place of its reply (once), and the
+    /// changes of its flags are made. What was held for a later block
+    /// stays.
+    pub fn release_block_hold(
+        &self,
+        head_num: psibase::BlockNum,
+        id_at: &dyn Fn(psibase::BlockNum) -> Option<psibase::Checksum256>,
+        lost: &dyn Fn() -> Vec<u8>,
+    ) {
+        if self.block_hold.borrow().held.is_empty() {
+            return;
+        }
+        let held = std::mem::take(&mut self.block_hold.borrow_mut().held);
+        let mut stay = Vec::new();
+        let mut told: Vec<(i32, u32)> = Vec::new();
+        let mut ids: Vec<(psibase::BlockNum, Option<psibase::Checksum256>)> = Vec::new();
+        for (num, id, op) in held {
+            if num > head_num {
+                stay.push((num, id, op));
+                continue;
+            }
+            let at = match ids.iter().find(|(n, _)| *n == num) {
+                Some((_, at)) => *at,
+                None => {
+                    let at = id_at(num);
+                    ids.push((num, at));
+                    at
+                }
+            };
+            if at == Some(id) {
+                self.post_foreign_now(op);
+                continue;
+            }
+            match op {
+                Foreign::Send { fd, serial, flags, head, .. } => {
+                    if !told.contains(&(fd, serial)) {
+                        told.push((fd, serial));
+                        let _ = flags;
+                        let _ = head;
+                        self.post_foreign_now(Foreign::Send {
+                            fd,
+                            serial,
+                            data: lost(),
+                            flags: 0,
+                            head: None,
+                        });
+                    }
+                }
+                flags @ Foreign::Flags { .. } => {
+                    self.post_foreign_now(flags);
+                }
+            }
+        }
+        if !stay.is_empty() {
+            let mut hold = self.block_hold.borrow_mut();
+            stay.append(&mut hold.held);
+            hold.held = stay;
+        }
+    }
+
+    /// How many operations wait for their block to be the head (tests).
+    pub fn block_hold_len(&self) -> usize {
+        self.block_hold.borrow().held.len()
     }
 
     /// A stand-in for socket `fd` of another thread in a change of flags,
@@ -1046,6 +1153,7 @@ impl Sockets {
             router: RefCell::new(None),
             foreign_observer: RefCell::new(None),
             foreign_held: RefCell::new(Vec::new()),
+            block_hold: RefCell::new(BlockHold::default()),
             serial: Cell::new(0),
             reserved_only: Cell::new(false),
             this: this.clone(),
@@ -1059,6 +1167,14 @@ impl Sockets {
 
     fn rc(&self) -> Rc<Sockets> {
         self.this.upgrade().expect("in use")
+    }
+
+    /// See [`Socket::end_wait`]: every socket of this set.
+    pub fn end_waits(&self) {
+        let sockets: Vec<Rc<dyn Socket>> = self.inner.borrow().sockets.iter().flatten().cloned().collect();
+        for socket in sockets {
+            socket.end_wait();
+        }
     }
 
     pub fn shutdown(&self) {

@@ -977,6 +977,15 @@ namespace psibase::net
                                      schedule_process_transactions();
                                   });
              });
+         // The node's records for a light client hold a producer change
+         // only if it passes the check a snapshot's headers go through.
+         chain().onLightVerify(
+             [this](const LightHeaderState& state, const BlockInfo& info,
+                    const psio::shared_pssz<SignedBlock>& block)
+             { return consensus().light_verify(state, info, block); });
+         chain().onConfirmVerify(
+             [this](const BlockHeaderState* state, std::span<const char> confirm)
+             { consensus().verify_block_confirm(state, confirm); });
          chain().onCommit(
              [this](BlockHeaderState* state)
              {
@@ -1933,9 +1942,9 @@ namespace psibase::net
       void async_shutdown(bool clean = true)
       {
          // A leader that is told to stop ends at a block and not in the
-         // middle of one: a transaction that was answered "applied" was
-         // executed in the open block, and the queue it came from does not
-         // outlive the process. An open block that
+         // middle of one: the transactions of the open block came from a
+         // queue that does not outlive the process, and their callers wait
+         // for the block (gofractally/psibase#2419). An open block that
          // holds transactions is finished now, before its time is up, and
          // goes to the peers the ordinary way; an empty one is abandoned.
          // (The block that start_leader opens after it is empty and is
@@ -2463,6 +2472,12 @@ namespace psibase::net
       void     cancel() {}
       void     validate_message() {}
       void     on_key_update() {}
+      // Whether `confirm` is a BlockConfirm of `state`'s block by the
+      // producers of that block; throws if not.
+      void verify_block_confirm(const BlockHeaderState* state, std::span<const char> confirm)
+      {
+         throw std::runtime_error("BlockConfirm: Unknown consensus algorithm");
+      }
       BlockNum light_verify(const LightHeaderState&                   state,
                             const BlockInfo&                          info,
                             const psio::shared_pssz<SignedBlock>& block)

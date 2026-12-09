@@ -5,7 +5,8 @@
 //! subscription's answer and its events by their number (the socket's
 //! one ordered channel), an answer over HTTP by the node's reply headers
 //! `Psibase-Block` (the number) and `Psibase-Block-Id` (its id), and an
-//! applied transaction by the block it was applied in. State a plugin
+//! applied transaction by the block it is in, which the reply to its push
+//! names in its body (number and id). State a plugin
 //! keeps of the chain is tagged with the block it is as of, and:
 //!
 //! - what is of a HIGHER block replaces what is held;
@@ -75,71 +76,6 @@ pub fn apply_if_newer(held: &mut Option<Stamp>, got: Option<&Stamp>) -> Order {
         }
     }
     order
-}
-
-/// How long a row the client itself wrote stands on the word "in block
-/// N" alone: a few block intervals. See [`judge`].
-pub const PROVISIONAL_MS: u64 = 5_000;
-
-/// What an answer does to a row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
-    /// The answer is older than the row: the row stays as it is.
-    Keep,
-    /// The answer is of the row's block or later and HAS what the row
-    /// says: the row is fact now, as of the answer's block (with its id).
-    Confirmed,
-    /// The answer replaces the row: it is newer, or the row was the
-    /// client's own write and the answer shows it never came to be.
-    Replace,
-}
-
-/// The rule for a row the client itself wrote.
-///
-/// A transaction's "in block N" (the node's `Psibase-In-Block`) is
-/// PROVISIONAL: block N is still being produced when the reply is sent,
-/// and may never be finished (its producer failed) or may be replaced (a
-/// fork). So a row written from an own transaction is tagged (N, no id)
-/// and `provisional_until` a time [`PROVISIONAL_MS`] later, and:
-///
-/// - a read stamped below N is older: [`Verdict::Keep`];
-/// - a read stamped at N or above that has the write confirms it and
-///   supplies the id: [`Verdict::Confirmed`];
-/// - a read stamped at N or above WITHOUT the write says the write never
-///   came to be: the answer stands, [`Verdict::Replace`];
-/// - past `provisional_until` with nothing seen at N or above, the row is
-///   not kept as fact: it is read again ([`overdue`]) and whatever is
-///   answered then stands, whatever its block;
-/// - `EventsReset` on the socket makes every provisional row stale at
-///   once: read again, and the answer stands.
-///
-/// For a row that is not provisional (`provisional_until` 0) this is the
-/// plain rule of [`order`]; `has_write` is not looked at.
-pub fn judge(held: Option<&Stamp>, provisional_until: u64, got: Option<&Stamp>, has_write: bool, now_ms: u64) -> Verdict {
-    if provisional_until == 0 {
-        return match order(held, got) {
-            Order::Older => Verdict::Keep,
-            Order::Newer | Order::Reset => Verdict::Replace,
-        };
-    }
-    if now_ms >= provisional_until {
-        // The bound passed: the word "in block N" alone is no longer taken.
-        return if has_write { Verdict::Confirmed } else { Verdict::Replace };
-    }
-    let in_block = held.map_or(0, |stamp| stamp.number);
-    match got {
-        Some(got) if got.number >= in_block => match has_write {
-            true => Verdict::Confirmed,
-            false => Verdict::Replace,
-        },
-        _ => Verdict::Keep,
-    }
-}
-
-/// Whether a provisional row has waited its time out and is to be read
-/// again, whatever was held to be fresh.
-pub fn overdue(provisional_until: u64, now_ms: u64) -> bool {
-    provisional_until != 0 && now_ms >= provisional_until
 }
 
 // ------------------------------------------------------------- the floor
@@ -297,31 +233,22 @@ mod tests {
     }
 
     #[test]
-    fn a_row_the_client_wrote_is_provisional_until_its_block_is_seen() {
-        // Written by an own transaction said to be in block 12, at time 1000.
-        let (held, until) = (at(12, ""), 1_000 + PROVISIONAL_MS);
-        // A read answered at block 11 (on its way, or right after "applied"): dropped.
-        assert_eq!(judge(Some(&held), until, Some(&at(11, "bb")), false, 1_200), Verdict::Keep);
+    fn a_row_the_client_wrote_is_as_of_the_block_its_push_was_answered_with() {
+        // Written by an own transaction the node answered at the level
+        // `block`: block 12, published, with its id.
+        let mut held = Some(at(12, "cc"));
+        // A read that was on its way, answered at block 11: dropped.
+        assert_eq!(apply_if_newer(&mut held, Some(&at(11, "bb"))), Order::Older);
         // One that says no block at all is older too.
-        assert_eq!(judge(Some(&held), until, None, false, 1_200), Verdict::Keep);
-        // A read at block 12 with the id, that has the write: confirmed.
-        assert_eq!(judge(Some(&held), until, Some(&at(12, "cc")), true, 1_500), Verdict::Confirmed);
-        // A read at block 12 or above WITHOUT the write: block 12 came to
-        // be without it (a fork, or the producer never finished the block
-        // the transaction was in): the answer stands.
-        assert_eq!(judge(Some(&held), until, Some(&at(12, "dd")), false, 1_500), Verdict::Replace);
-        assert_eq!(judge(Some(&held), until, Some(&at(15, "ee")), false, 1_500), Verdict::Replace);
-        // No block at all: until the bound nothing is due; after it the
-        // row is read again, and whatever is answered then stands, also
-        // of a block below 12.
-        assert!(!overdue(until, 1_000 + PROVISIONAL_MS - 1));
-        assert!(overdue(until, 1_000 + PROVISIONAL_MS));
-        assert_eq!(judge(Some(&held), until, Some(&at(11, "bb")), false, 1_000 + PROVISIONAL_MS), Verdict::Replace);
-        assert_eq!(judge(Some(&held), until, Some(&at(11, "bb")), true, 1_000 + PROVISIONAL_MS), Verdict::Confirmed);
-        // A row that is fact (not provisional) follows the plain rule.
-        assert!(!overdue(0, u64::MAX));
-        assert_eq!(judge(Some(&at(12, "cc")), 0, Some(&at(11, "bb")), true, 9), Verdict::Keep);
-        assert_eq!(judge(Some(&at(12, "cc")), 0, Some(&at(13, "dd")), false, 9), Verdict::Replace);
+        assert_eq!(apply_if_newer(&mut held, None), Order::Older);
+        assert_eq!(held, Some(at(12, "cc")));
+        // A read at block 12 or above stands, whatever it says of the write.
+        assert_eq!(apply_if_newer(&mut held, Some(&at(12, "cc"))), Order::Newer);
+        assert_eq!(apply_if_newer(&mut held, Some(&at(15, "ee"))), Order::Newer);
+        // Block 12 under another id: the block of the write was undone.
+        let mut held = Some(at(12, "cc"));
+        assert_eq!(apply_if_newer(&mut held, Some(&at(12, "dd"))), Order::Reset);
+        assert_eq!(held, Some(at(12, "dd")));
     }
 
     #[test]

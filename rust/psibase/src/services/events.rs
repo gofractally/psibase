@@ -92,6 +92,13 @@ mod service {
         unimplemented!()
     }
 
+    /// Appends a leaf to the block's merkle tree and returns its place in
+    /// it. From the merkle service and nobody else.
+    #[action]
+    fn merkleLeaf(leaf: Checksum256) -> u32 {
+        unimplemented!()
+    }
+
     #[action]
     fn saveMerkle() -> Checksum256 {
         unimplemented!();
@@ -99,6 +106,13 @@ mod service {
 
     #[action]
     fn startBlock() {
+        unimplemented!()
+    }
+
+    /// Asks to be called at the start of each block, or no more. From the
+    /// merkle service and nobody else.
+    #[action]
+    fn callAtBlockStart(enable: bool) {
         unimplemented!()
     }
 

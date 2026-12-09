@@ -1,0 +1,807 @@
+//! The relay plugin against a played host: no node and no broker. The
+//! host here answers the queries the plugin makes of its own service
+//! (`relay+1`), keeps its table, and plays the `outside` call (the
+//! user's list of hosts, and another chain's `relay` and `merkle` behind
+//! it), records the evidence the plugin attaches to a transaction
+//! another plugin opened, and the transactions it submits of its own.
+//! Anything else the plugin asked for is recorded: it asks nothing else.
+
+use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
+use psibase_client_plugin::host::api::args;
+use psibase_client_plugin::host::{Action, Applied, Evidence, OutsideResponse};
+use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::store::Store;
+use relay_client_plugin::__dispatcher as plugin;
+use relay_client_plugin::api::{state, Carried, Described, Proven};
+use relay_core::{hex, message_key, CheckpointClaim, CheckpointProof, ClaimProof, EventsClaim, EventsProof, NameEvent, Record, RelayClaim, RelayProof};
+use std::collections::BTreeMap;
+
+fn id(byte: u8) -> [u8; 32] {
+    [byte; 32]
+}
+fn chain(byte: u8) -> String {
+    hex(&id(byte))
+}
+fn here() -> String {
+    chain(0xaa)
+}
+fn there() -> String {
+    chain(0xbb)
+}
+fn third() -> String {
+    chain(0xcc)
+}
+/// The channel the bridge's service listens on for the other chain.
+fn channel() -> String {
+    chain(0x11)
+}
+/// The provider the user enters for the other chain, and its two hosts.
+const ROOT: &str = "other.example:8443";
+const RELAY_HOST: &str = "relay.other.example:8443";
+const MERKLE_HOST: &str = "merkle.other.example:8443";
+const DAY: i64 = 86_400;
+/// This chain's block time in these tests.
+const NOW: i64 = 1_000_000;
+
+/// THE OTHER CHAIN, as its provider's two hosts answer.
+struct Other {
+    /// What it says its id is.
+    id: String,
+    /// Messages it sent to this chain: number -> (the message, the
+    /// checkpoint block it is proven under, whether it is proven yet).
+    messages: BTreeMap<u64, (Record, u32, bool)>,
+    irreversible: u32,
+    /// What it gives as a claim's chain: its own, unless it lies.
+    claims_about: [u8; 32],
+    /// What its Branding service last emitted, and the checkpoint it is
+    /// proven under; nothing: it has emitted no name.
+    name: Option<(NameEvent, u32)>,
+}
+
+struct Host {
+    /// (service, chain) -> (channel, changes followed): what services
+    /// have declared here.
+    listens: BTreeMap<(String, String), (String, u32)>,
+    /// Channels of the other chain here that no service has declared:
+    /// (channel, changes followed, endorsed).
+    channels: Vec<(String, u32, bool)>,
+    /// channel -> (name, its time, its serial): what this chain holds of
+    /// what a channel's chain calls itself.
+    names: BTreeMap<String, (String, i64, u32)>,
+    /// (channel, seq) -> voided: what is processed here.
+    processed: BTreeMap<(String, u64), bool>,
+    checkpoints: Vec<(String, u32)>,
+    /// Messages this chain has sent, by chain.
+    sent: Vec<(String, u64)>,
+    /// This chain's block time.
+    now: i64,
+    /// The user's list of outside hosts: (page's app, plugin's app, host).
+    allowed: Vec<(String, String, String)>,
+    other: Other,
+    tables: Store,
+    /// Every query the plugin made of its own service.
+    queries: Vec<String>,
+    /// Every outside request made: (host, method, the query posted).
+    asked: Vec<(String, String, String)>,
+    /// Evidence the plugin attached to a transaction another plugin
+    /// opened: (the transaction's handle, the pieces).
+    attached: Vec<(u64, Vec<Evidence>)>,
+    /// Every transaction of its own it submitted.
+    submitted: Vec<(Vec<Action>, Vec<Evidence>)>,
+    /// Everything else the plugin asked the host for.
+    unplayed: Vec<String>,
+    /// The app whose page's call is open.
+    page: String,
+    next: u64,
+}
+
+/// The record of a message whose body is `body`.
+fn message(seq: u64, to: &str, body: &[u8]) -> Record {
+    Record { fromChain: id(0xbb), toChain: id(0xaa), seq, fromService: "rly-echo".parse().unwrap(), toService: to.parse().unwrap(), expires: NOW + DAY, bodyHash: psibase::sha256(body) }
+}
+
+fn quoted(text: &str, name: &str) -> String {
+    text.split_once(name).unwrap().1.split('"').next().unwrap().to_string()
+}
+fn number(text: &str, name: &str) -> u64 {
+    text.split_once(name).unwrap().1.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()
+}
+
+impl Host {
+    /// A user signed in on this chain, where the bridge's service
+    /// listens to the other chain on a channel that has followed three
+    /// changes of producers; the other chain has sent nothing. Nothing is
+    /// allowed and no provider is entered.
+    fn start(user: &str) -> Host {
+        broker::reset();
+        let mut host = Host {
+            listens: BTreeMap::from([(("bridge".to_string(), there()), (channel(), 3))]),
+            channels: Vec::new(),
+            names: BTreeMap::new(),
+            processed: BTreeMap::new(),
+            checkpoints: Vec::new(),
+            sent: Vec::new(),
+            now: NOW,
+            allowed: Vec::new(),
+            other: Other { id: there(), messages: BTreeMap::new(), irreversible: 100, claims_about: id(0xbb), name: None },
+            tables: Store::default(),
+            queries: Vec::new(),
+            asked: Vec::new(),
+            attached: Vec::new(),
+            submitted: Vec::new(),
+            unplayed: Vec::new(),
+            page: String::new(),
+            next: 10,
+        };
+        broker::login(plugin, user, "relay", &here());
+        host.serve(None);
+        host
+    }
+
+    /// The user enters the provider from bridge's page and allows its two
+    /// hosts for bridge through relay.
+    fn with_provider(mut self) -> Host {
+        self.set_provider("bridge", &there(), ROOT).unwrap();
+        for host in [RELAY_HOST, MERKLE_HOST] {
+            self.allowed.push(("bridge".into(), "relay".into(), host.into()));
+        }
+        self
+    }
+
+    /// `relay+1` of this chain, played: the fields the plugin asks.
+    fn answer_query(&mut self, query: &str) -> String {
+        self.queries.push(query.to_string());
+        let mut fields = Vec::new();
+        if query.contains("chainId") {
+            fields.push(format!(r#""chainId":"{}""#, here()));
+        }
+        if query.contains("listening(service: \"") {
+            let key = (quoted(query, "listening(service: \""), quoted(query, "chain: \""));
+            fields.push(match self.listens.get(&key) {
+                Some((channel, _)) => format!(r#""listening":"{channel}""#),
+                None => r#""listening":null"#.to_string(),
+            });
+        }
+        if query.contains("chains {") {
+            let named = |channel: &String| {
+                let (name, time, serial) = self.names.get(channel).cloned().unwrap_or_default();
+                let same: Vec<String> = self.names.iter().filter(|(other, held)| *other != channel && !name.is_empty() && held.0 == name).map(|(other, _)| format!("\"{other}\"")).collect();
+                match name.is_empty() {
+                    true => r#""name":null,"nameTime":null,"nameSerial":0,"sameName":[]"#.to_string(),
+                    false => format!(r#""name":"{name}","nameTime":"{time}","nameSerial":{serial},"sameName":[{}]"#, same.join(",")),
+                }
+            };
+            let mut rows: Vec<String> = self.listens.iter().map(|((_, chain), (channel, changes))| format!(r#"{{"channel":"{channel}","chain":"{chain}","changes":{changes},{}}}"#, named(channel))).collect();
+            rows.extend(self.channels.iter().map(|(channel, changes, _)| format!(r#"{{"channel":"{channel}","chain":"{}","changes":{changes},{}}}"#, there(), named(channel))));
+            fields.push(format!(r#""chains":[{}]"#, rows.join(",")));
+        }
+        if query.contains("endorsed(chain: \"") {
+            fields.push(match self.channels.iter().find(|(_, _, endorsed)| *endorsed) {
+                Some((channel, _, _)) if quoted(query, "endorsed(chain: \"") == there() => format!(r#""endorsed":"{channel}""#),
+                _ => r#""endorsed":null"#.to_string(),
+            });
+        }
+        if query.contains("processed(channel: \"") {
+            let key = (quoted(query, "processed(channel: \""), quoted(query, "seq: \"").parse::<u64>().unwrap());
+            let held = self.processed.get(&key);
+            fields.push(format!(r#""processed":{{"processed":{},"voided":{}}}"#, held.is_some(), held == Some(&true)));
+        }
+        if query.contains("hasCheckpoint(") {
+            let key = (quoted(query, "channel: \""), number(query, "number: ") as u32);
+            fields.push(format!(r#""hasCheckpoint":{}"#, self.checkpoints.contains(&key)));
+        }
+        if query.contains("times {") {
+            fields.push(format!(r#""times":{{"now":"{}","voidWindow":{}}}"#, self.now, 7 * DAY));
+        }
+        if query.contains("sent(toChain: \"") {
+            let to = quoted(query, "sent(toChain: \"");
+            fields.push(format!(r#""sent":"{}""#, self.sent.iter().find(|(chain, _)| *chain == to).map_or(0, |(_, count)| *count)));
+        }
+        assert!(!fields.is_empty(), "a query the played service does not know: {query}");
+        format!("{{\"data\":{{{}}}}}", fields.join(","))
+    }
+
+    /// The other chain's `relay+1` and `merkle+1`, played.
+    fn answer_outside(&mut self, at: &str, query: &str) -> String {
+        let other = &self.other;
+        let mut fields = Vec::new();
+        if at == RELAY_HOST {
+            if query.contains("chainId") {
+                fields.push(format!(r#""chainId":"{}""#, other.id));
+            }
+            if query.contains("sent(toChain: \"") {
+                assert_eq!(quoted(query, "sent(toChain: \""), here());
+                fields.push(format!(r#""sent":"{}""#, other.messages.keys().next_back().map_or(0, |last| last + 1)));
+            }
+        } else if at == MERKLE_HOST {
+            if query.contains("identity {") {
+                fields.push(format!(r#""identity":{{"chain":"{}","irreversible":{}}}"#, other.id, other.irreversible));
+            }
+            if query.contains(r#"proofs(relay: "branding""#) {
+                // The name event of its Branding service, under the key `name`.
+                assert_eq!(quoted(query, "keys: [\""), hex(relay_core::NAME_KEY));
+                fields.push(match &other.name {
+                    None => r#""proofs":{"found":[],"proven":[]}"#.to_string(),
+                    Some((event, checkpoint)) => {
+                        let key = hex(relay_core::NAME_KEY);
+                        let claim = RelayClaim::Events(EventsClaim { chain: other.claims_about, checkpoint: *checkpoint, rangeRoot: id(0x33), leaves: vec![relay_core::name_leaf(event)] });
+                        format!(
+                            r#""proofs":{{"found":[{{"key":"{key}","value":"{}"}}],"proven":[{{"checkpoint":{checkpoint},"keys":["{key}"],"claim":"{}","proof":"{}"}}]}}"#,
+                            hex(&psio::to_pssz(event)),
+                            hex(&psio::to_pssz(&claim)),
+                            hex(&psio::to_pssz(&RelayProof::Events(EventsProof::default())))
+                        )
+                    }
+                });
+            } else if query.contains("proofs(") {
+                assert!(query.contains(r#"relay: "relay""#) && query.contains("checkpointsHeld: []"));
+                let key = quoted(query, "keys: [\"");
+                let found = other.messages.iter().find(|(seq, _)| hex(&message_key(&id(0xaa), **seq)) == key);
+                fields.push(match found {
+                    None => r#""proofs":{"found":[],"proven":[],"waiting":[]}"#.to_string(),
+                    Some((_, (message, checkpoint, false))) => {
+                        format!(r#""proofs":{{"found":[{{"key":"{key}","value":"{}"}}],"proven":[],"waiting":[{{"key":"{key}","checkpoint":{checkpoint}}}]}}"#, hex(&psio::to_pssz(message)))
+                    }
+                    Some((_, (message, checkpoint, true))) => {
+                        let claim = RelayClaim::Events(EventsClaim { chain: other.claims_about, checkpoint: *checkpoint, rangeRoot: id(0x33), leaves: vec![id(0x44)] });
+                        format!(
+                            r#""proofs":{{"found":[{{"key":"{key}","value":"{}"}}],"proven":[{{"checkpoint":{checkpoint},"keys":["{key}"],"claim":"{}","proof":"{}"}}],"waiting":[]}}"#,
+                            hex(&psio::to_pssz(message)),
+                            hex(&psio::to_pssz(&claim)),
+                            hex(&psio::to_pssz(&RelayProof::Events(EventsProof::default())))
+                        )
+                    }
+                });
+            }
+            if query.contains("checkpoint(number: ") {
+                let asked = number(query, "checkpoint(number: ") as u32;
+                let claim = RelayClaim::Checkpoint(CheckpointClaim { chain: other.claims_about, fromConsensus: id(0x55), toConsensus: id(0x55), changes: 0, checkpoint: asked, rangeRoot: id(0x33) });
+                fields.push(format!(r#""checkpoint":{{"claim":"{}","proof":"{}"}}"#, hex(&psio::to_pssz(&claim)), hex(&psio::to_pssz(&RelayProof::Checkpoint(CheckpointProof::default())))));
+            }
+        }
+        assert!(!fields.is_empty(), "{at} was asked what it does not answer: {query}");
+        format!("{{\"data\":{{{}}}}}", fields.join(","))
+    }
+
+    fn serve(&mut self, request: Option<u64>) -> Option<Envelope> {
+        let mut reply = None;
+        for _ in 0..2000 {
+            let out = broker::sent();
+            if out.is_empty() {
+                return reply;
+            }
+            for envelope in out {
+                if request.is_some() && envelope.in_reply_to == request {
+                    reply = Some(envelope);
+                    continue;
+                }
+                if envelope.in_reply_to.is_some() || envelope.request == 0 {
+                    continue;
+                }
+                let failed = |why: String| (ERROR, psio::to_pssz(&why));
+                let (method, body) = match (envelope.to.as_str(), envelope.method.as_str()) {
+                    (HOST, "query") => {
+                        let a: args::query = psio::from_pssz(&envelope.body).unwrap();
+                        let query = String::from_utf8(a.request.body).unwrap();
+                        (OK, psio::to_pssz(&self.answer_query(&query).into_bytes()))
+                    }
+                    (HOST, "table_get") => {
+                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                        (OK, psio::to_pssz(&self.tables.get(&a.table, &a.key)))
+                    }
+                    (HOST, "table_apply") => {
+                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                        (OK, psio::to_pssz(&self.tables.apply(&a.writes)))
+                    }
+                    (HOST, "outside") => {
+                        let a: args::outside = psio::from_pssz(&envelope.body).unwrap();
+                        // A POST of GraphQL text to /graphql.
+                        assert_eq!((a.request.path.as_str(), a.request.content_type.as_str()), ("/graphql", "application/graphql"));
+                        let path = String::from_utf8(a.request.body.clone()).unwrap();
+                        self.asked.push((a.host.clone(), a.request.method.clone(), path.clone()));
+                        // The list is for (the app whose page asked, the
+                        // plugin's app, the host), matched exactly. (The
+                        // host knows which page's call is open; the
+                        // plugin does not say.)
+                        let page = self.page.clone();
+                        if !self.allowed.contains(&(page.clone(), "relay".to_string(), a.host.clone())) {
+                            failed(format!("not-allowed: {page}, through relay, may not contact {}", a.host))
+                        } else {
+                            let query = path.strip_prefix("query { ").and_then(|rest| rest.strip_suffix(" }")).expect("a query").to_string();
+                            let body = self.answer_outside(&a.host, &query).into_bytes();
+                            (OK, psio::to_pssz(&OutsideResponse { status: 200, content_type: "application/json".into(), body }))
+                        }
+                    }
+                    (HOST, "tx_prove") => {
+                        let a: args::tx_prove = psio::from_pssz(&envelope.body).unwrap();
+                        self.attached.push((a.handle, a.evidence));
+                        (OK, Vec::new())
+                    }
+                    (HOST, "submit_with") => {
+                        let a: args::submit_with = psio::from_pssz(&envelope.body).unwrap();
+                        self.submitted.push((a.actions, a.evidence));
+                        (OK, psio::to_pssz(&Applied { id: "00".repeat(32), block: None }))
+                    }
+                    (HOST, "submit") => {
+                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
+                        self.submitted.push((a.actions, Vec::new()));
+                        (OK, psio::to_pssz(&Applied { id: "00".repeat(32), block: None }))
+                    }
+                    (to, method) => {
+                        // Nothing else is this plugin's to ask: no other
+                        // plugin, no question.
+                        self.unplayed.push(format!("{to}.{method}"));
+                        failed("not played".to_string())
+                    }
+                };
+                broker::reply(plugin, envelope.request, method, body);
+            }
+        }
+        panic!("the plugin never came to rest");
+    }
+
+    /// A request of `app`'s plugin, started at `app`'s view.
+    fn call(&mut self, app: &str, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.next += 1;
+        let request = self.next;
+        self.page = app.to_string();
+        let envelope = Envelope { instance: rt::instance(), request, from: app.to_string(), origin: Some(app.to_string()), method: method.to_string(), body, ..Envelope::default() };
+        rt::deliver(envelope, plugin);
+        let reply = self.serve(Some(request)).expect("an answer");
+        if reply.method == OK {
+            Ok(reply.body)
+        } else {
+            Err(psio::from_pssz::<String>(&reply.body).unwrap())
+        }
+    }
+
+    fn carried(&mut self, from: &str, to: &str, seq: u64) -> Result<Carried, String> {
+        self.call("bridge", "carried", psio::to_pssz(&(from.to_string(), to.to_string(), seq))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    /// The caller's transaction, by its handle.
+    const TX: u64 = 77;
+    fn prove_into(&mut self, app: &str, from: &str, seq: u64) -> Result<Proven, String> {
+        self.prove_on(app, from, seq, None)
+    }
+    fn prove_on(&mut self, app: &str, from: &str, seq: u64, channel: Option<&str>) -> Result<Proven, String> {
+        self.call(app, "prove_into", psio::to_pssz(&(Self::TX, from.to_string(), seq, channel.map(str::to_string)))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn void(&mut self, app: &str, from: &str, seq: u64) -> Result<(), String> {
+        self.call(app, "void", psio::to_pssz(&(from.to_string(), seq))).map(|_| ())
+    }
+    fn notify(&mut self, app: &str, from: &str, seq: u64) -> Result<(), String> {
+        self.call(app, "notify", psio::to_pssz(&(from.to_string(), seq))).map(|_| ())
+    }
+    fn set_provider(&mut self, app: &str, chain: &str, root: &str) -> Result<(), String> {
+        self.call(app, "set_provider", psio::to_pssz(&(chain.to_string(), root.to_string()))).map(|_| ())
+    }
+    fn described(&mut self, app: &str, from: &str) -> Result<Described, String> {
+        self.call(app, "described", psio::to_pssz(&(from.to_string(), None::<String>))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn set_name(&mut self, app: &str, from: &str) -> Result<(), String> {
+        self.call(app, "set_name", psio::to_pssz(&(from.to_string(), None::<String>))).map(|_| ())
+    }
+    fn provider(&mut self, app: &str, chain: &str) -> Result<String, String> {
+        self.call(app, "provider", psio::to_pssz(&(chain.to_string(),))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+}
+
+fn said(state: &str) -> Carried {
+    Carried { state: state.to_string(), ..Carried::default() }
+}
+
+/// ON THE RECEIVING CHAIN, WITH NO PROVIDER, the plugin says what this
+/// chain holds, under the channel THE CALLING APP's service listens on:
+/// received, voided, or not received. It asks no other host.
+#[test]
+fn on_the_receiving_chain_without_a_provider() {
+    let mut host = Host::start("alice");
+    assert_eq!(host.carried(&there(), &here(), 0), Ok(said(state::NOT_RECEIVED)));
+    host.processed.insert((channel(), 0), false);
+    host.processed.insert((channel(), 1), true);
+    assert_eq!(host.carried(&there(), &here(), 0), Ok(said(state::RECEIVED)));
+    assert_eq!(host.carried(&there().to_uppercase(), &here(), 1), Ok(said(state::VOIDED)), "upper case is the same chain");
+    assert_eq!(host.carried(&there(), &here(), 2), Ok(said(state::NOT_RECEIVED)));
+
+    // A record under ANOTHER channel of that chain is not the bridge's.
+    host.processed.insert((chain(0x12), 2), false);
+    assert_eq!(host.carried(&there(), &here(), 2), Ok(said(state::NOT_RECEIVED)));
+    // A chain the bridge's service listens to on no channel.
+    assert_eq!(host.carried(&third(), &here(), 0), Ok(said(state::NOT_RECEIVED)));
+    // The service asked about is the caller's, by the broker's word.
+    assert!(host.queries.iter().filter(|query| query.contains("listening(")).all(|query| quoted(query, "listening(service: \"") == "bridge"));
+
+    assert!(host.carried(&there(), &third(), 0).unwrap_err().contains("neither of those chains is this one"));
+    assert!(host.carried(&here(), &here(), 0).unwrap_err().contains("from one chain to another"));
+    assert!(host.carried("abc", &here(), 0).unwrap_err().contains("64 hex digits"));
+    assert_eq!((host.asked.len(), host.unplayed.clone()), (0, vec![]), "only its own service was asked");
+}
+
+/// ON THE RECEIVING CHAIN, WITH A PROVIDER of the sending chain: not
+/// sent; waiting, with the block from which it can be proven; ready;
+/// and, BY THIS CHAIN'S CLOCK, expired (it can be voided) and lost (the
+/// time to void has passed). The sender, the payload and the expiry are
+/// the provider's word. Only the provider's two hosts are asked.
+#[test]
+fn on_the_receiving_chain_with_a_provider() {
+    let mut host = Host::start("alice").with_provider();
+    assert_eq!(host.carried(&there(), &here(), 0), Ok(said(state::NOT_SENT)));
+
+    // Sent; its checkpoint block 128 is not made yet.
+    host.other.messages.insert(0, (message(0, "bridge", b"five tokens"), 128, false));
+    let told = |state: &str, block: u32| Carried { state: state.into(), ready_at_block: block, from_service: "rly-echo".into(), body_hash: psibase::sha256(b"five tokens").to_vec(), expires: NOW + DAY };
+    assert_eq!(host.carried(&there(), &here(), 0), Ok(told(state::WAITING, 128)));
+    assert_eq!(host.carried(&there(), &here(), 1), Ok(said(state::NOT_SENT)));
+    // Proven to its checkpoint, which is not final yet.
+    host.other.messages.get_mut(&0).unwrap().2 = true;
+    host.other.irreversible = 127;
+    assert_eq!(host.carried(&there(), &here(), 0), Ok(told(state::WAITING, 128)));
+    // Final.
+    host.other.irreversible = 128;
+    assert_eq!(host.carried(&there(), &here(), 0), Ok(told(state::READY, 0)));
+
+    // THE CLOCK IS THIS CHAIN'S: one second before the expiry, the
+    // expiry, the last second of the void window, its end.
+    for (now, state) in [(NOW + DAY - 1, state::READY), (NOW + DAY, state::EXPIRED), (NOW + 8 * DAY - 1, state::EXPIRED), (NOW + 8 * DAY, state::LOST)] {
+        host.now = now;
+        assert_eq!(host.carried(&there(), &here(), 0), Ok(told(state, 0)), "at {now}");
+    }
+    host.now = NOW;
+
+    // Received here: this chain's word, read by the record's expiry.
+    host.processed.insert((channel(), 0), false);
+    assert_eq!(host.carried(&there(), &here(), 0), Ok(said(state::RECEIVED)));
+    assert!(host.queries.last().unwrap().contains(&format!("expires: \"{}\"", NOW + DAY)), "{:?}", host.queries.last());
+
+    for (at, method, path) in &host.asked {
+        assert!(at == RELAY_HOST || at == MERKLE_HOST, "{at}");
+        assert_eq!(method, "POST");
+        assert!(path.starts_with("query { "), "{path}");
+    }
+    assert!(host.asked.iter().any(|(at, _, _)| at == RELAY_HOST) && host.asked.iter().any(|(at, _, _)| at == MERKLE_HOST));
+    assert_eq!(host.unplayed, Vec::<String>::new());
+}
+
+/// ON THE SENDING CHAIN: not sent, or sent. Nobody else is asked.
+#[test]
+fn on_the_sending_chain() {
+    let mut host = Host::start("alice").with_provider();
+    assert_eq!(host.carried(&here(), &there(), 0), Ok(said(state::NOT_SENT)));
+    host.sent.push((there(), 3));
+    assert_eq!(host.carried(&here(), &there(), 0), Ok(said(state::SENT)));
+    assert_eq!(host.carried(&here(), &there(), 3), Ok(said(state::NOT_SENT)));
+    assert_eq!(host.carried(&here(), &third(), 0), Ok(said(state::NOT_SENT)));
+    assert_eq!((host.asked.len(), host.unplayed.clone()), (0, vec![]));
+}
+
+/// A PROVIDER IS ENTERED BY THE USER, for the app whose page asks, and
+/// is a host name: not a link, not an address. Another app's page
+/// neither sees nor changes it.
+#[test]
+fn a_provider_is_entered_for_the_app_that_asks() {
+    let mut host = Host::start("alice");
+    assert_eq!(host.provider("bridge", &there()), Ok(String::new()));
+    assert_eq!(host.set_provider("bridge", &there(), "  Other.Example:8443 "), Ok(()));
+    assert_eq!(host.provider("bridge", &there()), Ok(ROOT.to_string()));
+    assert_eq!(host.provider("bridge", &third()), Ok(String::new()), "for that chain only");
+    // Another app's page.
+    assert_eq!(host.provider("wallet", &there()), Ok(String::new()));
+    assert_eq!(host.set_provider("wallet", &there(), "evil.example"), Ok(()));
+    assert_eq!(host.provider("bridge", &there()), Ok(ROOT.to_string()));
+    // Removed.
+    assert_eq!(host.set_provider("wallet", &there(), ""), Ok(()));
+    assert_eq!(host.provider("wallet", &there()), Ok(String::new()));
+
+    for wrong in ["https://other.example", "other.example/path", "10.0.0.1", "[::1]", "localhost", "other.example:0", "other.example:99999", "other..example", "-a.example", "a b.example", "other.example:"] {
+        let why = host.set_provider("bridge", &there(), wrong).unwrap_err();
+        assert!(why.contains("a provider is named by its host"), "{wrong}: {why}");
+    }
+    assert!(host.set_provider("bridge", "abc", ROOT).unwrap_err().contains("64 hex digits"));
+    assert_eq!(host.provider("bridge", &there()), Ok(ROOT.to_string()), "a refused entry changes nothing");
+    assert_eq!(host.asked.len(), 0, "entering a provider contacts nobody");
+}
+
+/// A HOST THAT IS NOT ON THE USER'S LIST is not contacted, and the page
+/// is told which host to allow and that there are two. The list is for
+/// the app whose page asks: what the user allowed for another app's page
+/// does not count.
+#[test]
+fn a_host_not_on_the_list_is_named_to_the_page() {
+    let mut host = Host::start("alice");
+    host.set_provider("bridge", &there(), ROOT).unwrap();
+    host.other.messages.insert(0, (message(0, "bridge", b"x"), 128, true));
+    host.other.irreversible = 128;
+    // Allowed for another app's page only.
+    host.allowed.push(("wallet".into(), "relay".into(), RELAY_HOST.into()));
+    for why in [host.carried(&there(), &here(), 0).unwrap_err(), host.prove_into("bridge", &there(), 0).unwrap_err()] {
+        assert!(why.starts_with("not-allowed: "), "{why}");
+        assert!(why.contains(RELAY_HOST) && why.contains("for bridge through relay"), "{why}");
+        assert!(why.contains("relay.<provider> and merkle.<provider>") && why.contains("each is its own entry"), "{why}");
+    }
+    // The first of the two allowed: the second is named.
+    host.allowed.push(("bridge".into(), "relay".into(), RELAY_HOST.into()));
+    let why = host.prove_into("bridge", &there(), 0).unwrap_err();
+    assert!(why.starts_with("not-allowed: ") && why.contains(MERKLE_HOST), "{why}");
+    // Both: fetched.
+    host.allowed.push(("bridge".into(), "relay".into(), MERKLE_HOST.into()));
+    assert!(host.prove_into("bridge", &there(), 0).is_ok());
+}
+
+/// `prove_into` PROVES A MESSAGE INTO THE CALLER'S TRANSACTION: it
+/// attaches the evidence to that transaction (each claim's 32-byte
+/// digest for `verify-rly`, with the claim and its proof beside it) and
+/// answers the claims and the message, which the caller puts in its own
+/// `receive`. The plugin submits nothing.
+#[test]
+fn prove_into_attaches_the_evidence_and_answers_the_arguments() {
+    let mut host = Host::start("alice").with_provider();
+    let sent = message(0, "bridge", b"five tokens");
+    host.other.messages.insert(0, (sent.clone(), 128, true));
+    host.other.irreversible = 130;
+    let proven = host.prove_into("bridge", &there(), 0).unwrap();
+    assert_eq!((proven.state.as_str(), hex(&proven.channel)), (state::READY, channel()));
+
+    // WHAT IS ANSWERED: the first four arguments of receive(channel,
+    // checkpoint?, events, record, body), each as its bytes. No body:
+    // the record has its hash, and the caller has the body.
+    let checkpoint: CheckpointClaim = psio::from_pssz(&proven.checkpoint.clone().expect("this chain does not hold the checkpoint: its claim is given")).unwrap();
+    let events: EventsClaim = psio::from_pssz(&proven.events).unwrap();
+    assert_eq!((checkpoint.checkpoint, events.checkpoint, psio::from_pssz::<Record>(&proven.record).unwrap()), (128, 128, sent.clone()));
+    assert_eq!(proven.record.len(), 129);
+    // The checkpoint's proof was asked for from the changes this chain
+    // has followed on that channel (3).
+    assert!(host.asked.iter().any(|(at, _, path)| at == MERKLE_HOST && path.contains("checkpoint(number: 128, changesKnown: 3)")));
+
+    // WHAT IS ATTACHED, to the caller's transaction and no other: for
+    // each claim answered, in their order (a piece a call).
+    assert!(host.attached.iter().all(|(tx, pieces)| *tx == Host::TX && pieces.len() == 1));
+    let evidence: Vec<Evidence> = host.attached.iter().flat_map(|(_, pieces)| pieces.clone()).collect();
+    assert_eq!(evidence.len(), 2);
+    let claims = [RelayClaim::Checkpoint(checkpoint), RelayClaim::Events(events)];
+    for (piece, claim) in evidence.iter().zip(&claims) {
+        assert_eq!(piece.verify_service, "verify-rly", "relay's own verifier");
+        assert_eq!(piece.claim, claim.digest().to_vec(), "32 bytes: the digest of the claim answered");
+        let beside: ClaimProof = psio::from_pssz(&piece.proof).unwrap();
+        assert_eq!(&beside.claim, claim);
+    }
+
+    // THE CHECKPOINT HELD HERE: no checkpoint claim, one piece.
+    host.checkpoints.push((channel(), 128));
+    let before = host.attached.len();
+    let proven = host.prove_into("bridge", &there(), 0).unwrap();
+    assert!(proven.checkpoint.is_none());
+    assert_eq!(host.attached.len(), before + 1);
+
+    // EXPIRED, by this chain's clock: said, for the caller to act on.
+    host.now = NOW + DAY;
+    assert_eq!(host.prove_into("bridge", &there(), 0).unwrap().state, state::EXPIRED);
+
+    assert_eq!((host.submitted.len(), host.unplayed.clone()), (0, vec![]), "no transaction of its own, no question, no other plugin");
+}
+
+/// A VOID AND A NOTICE ARE RELAY'S OWN: the plugin submits `relay.void`
+/// with its proof for a message that has expired by this chain's clock,
+/// for any service's message, on the channel THAT service listens on;
+/// and `relay.notify` with the voided message for one that was voided.
+#[test]
+fn void_and_notify_are_relays_own_transactions() {
+    let mut host = Host::start("alice").with_provider();
+    let sent = message(0, "bridge", b"five tokens");
+    host.other.messages.insert(0, (sent.clone(), 128, true));
+    host.other.irreversible = 130;
+    // Not expired: nothing is submitted.
+    assert_eq!(host.void("bridge", &there(), 0).unwrap_err(), "that message has not expired: the service it is for can still receive it");
+    assert_eq!(host.notify("bridge", &there(), 0).unwrap_err(), "that message was not voided here");
+    assert_eq!(host.submitted.len(), 0);
+
+    host.now = NOW + DAY;
+    assert_eq!(host.void("bridge", &there(), 0), Ok(()));
+    let (actions, evidence) = host.submitted[0].clone();
+    assert_eq!((actions.len(), actions[0].method.as_str(), evidence.len()), (1, "void", 2));
+    let (of, checkpoint, events, voided): ([u8; 32], Option<CheckpointClaim>, EventsClaim, Record) = psio::from_pssz(&actions[0].data).unwrap();
+    assert_eq!((of, voided), (id(0x11), sent.clone()));
+    assert_eq!(evidence[0].claim, RelayClaim::Checkpoint(checkpoint.unwrap()).digest().to_vec());
+    assert_eq!(evidence[1].claim, RelayClaim::Events(events).digest().to_vec());
+    assert!(evidence.iter().all(|piece| piece.verify_service == "verify-rly"));
+    assert_eq!(host.attached.len(), 0, "its own transaction: nothing joined");
+
+    // After the window: said, and nothing submitted.
+    host.now = NOW + 8 * DAY;
+    assert_eq!(host.void("bridge", &there(), 0).unwrap_err(), "the time in which that message could be voided has passed");
+    assert_eq!(host.submitted.len(), 1);
+
+    // THE NOTICE AGAIN, once this chain holds the void: the voided
+    // message is brought from the provider.
+    host.processed.insert((channel(), 0), true);
+    assert_eq!(host.notify("bridge", &there(), 0), Ok(()));
+    let (actions, evidence) = host.submitted[1].clone();
+    assert_eq!((actions[0].method.as_str(), evidence.len()), ("notify", 0));
+    assert_eq!(psio::from_pssz::<([u8; 32], u64)>(&actions[0].data).unwrap(), (id(0x11), 0));
+
+    // ANOTHER APP'S PAGE voids the bridge's message: on the bridge's
+    // channel, which is the message's own.
+    host.set_provider("wallet", &there(), ROOT).unwrap();
+    for at in [RELAY_HOST, MERKLE_HOST] {
+        host.allowed.push(("wallet".into(), "relay".into(), at.into()));
+    }
+    host.other.messages.insert(1, (message(1, "bridge", b"six"), 128, true));
+    host.now = NOW + DAY;
+    assert_eq!(host.void("wallet", &there(), 1), Ok(()));
+    let (of, _, _, _): ([u8; 32], Option<CheckpointClaim>, EventsClaim, Record) = psio::from_pssz(&host.submitted[2].0[0].data).unwrap();
+    assert_eq!(of, id(0x11));
+    // A message for a service that listens on no channel is not voided.
+    host.other.messages.insert(2, (message(2, "shop", b"x"), 128, true));
+    assert!(host.void("wallet", &there(), 2).unwrap_err().starts_with("no-channel: shop has declared no channel"));
+    assert_eq!(host.unplayed, Vec::<String>::new());
+}
+
+/// WHAT `prove_into` REFUSES, each in words with a kind a caller can
+/// read: the caller's service listens to that chain on no channel; no
+/// provider; not sent; not ready; and a message that is for another
+/// service than the caller's.
+#[test]
+fn prove_into_says_why_it_cannot() {
+    let mut host = Host::start("alice");
+    let why = host.prove_into("bridge", &there(), 0).unwrap_err();
+    assert!(why.starts_with("no-provider: ") && why.contains(&there()), "{why}");
+    let why = host.prove_into("wallet", &there(), 0).unwrap_err();
+    assert!(why.starts_with("no-channel: wallet has declared no channel for chain") && why.contains("this chain has endorsed none, and none was named"), "{why}");
+    assert_eq!((host.asked.len(), host.attached.len()), (0, 0));
+
+    let mut host = host.with_provider();
+    assert_eq!(host.prove_into("bridge", &there(), 0).unwrap_err(), "not-ready: that message has not been sent");
+    host.other.messages.insert(0, (message(0, "bridge", b"x"), 128, false));
+    assert_eq!(host.prove_into("bridge", &there(), 0).unwrap_err(), "not-ready: that message can be proven once block 128 of its chain is final (now: 100)");
+    host.other.messages.get_mut(&0).unwrap().2 = true;
+    assert!(host.prove_into("bridge", &there(), 0).unwrap_err().starts_with("not-ready: "), "proven, and its checkpoint not final");
+    host.other.irreversible = 128;
+    assert!(host.prove_into("bridge", &there(), 0).is_ok());
+
+    // ANOTHER SERVICE'S MESSAGE is not the caller's to receive.
+    host.other.messages.insert(1, (message(1, "wallet", b"the wallet's"), 128, true));
+    assert_eq!(host.prove_into("bridge", &there(), 1).unwrap_err(), "that message is not for bridge");
+    assert!(host.prove_into("bridge", &here(), 0).unwrap_err().contains("from one chain to another"));
+    assert_eq!(host.attached.len(), 2, "evidence was attached for the one message that was proven: its two claims");
+    assert_eq!((host.submitted.len(), host.unplayed.clone()), (0, vec![]));
+}
+
+/// A PROVIDER'S ANSWERS ARE NOT TRUSTED: one that is another chain, that
+/// gives another message than the one asked for, or a claim about
+/// another chain, is refused in words and nothing is handed on.
+#[test]
+fn a_provider_that_lies_gets_nothing_handed_on() {
+    let mut host = Host::start("alice").with_provider();
+    host.other.messages.insert(0, (message(0, "bridge", b"x"), 128, true));
+    host.other.irreversible = 128;
+
+    // It says it is another chain.
+    host.other.id = third();
+    for why in [host.prove_into("bridge", &there(), 0).unwrap_err(), host.carried(&there(), &here(), 0).unwrap_err()] {
+        assert!(why.contains("other.example:8443 is not a provider of chain") && why.contains("another chain"), "{why}");
+    }
+    host.other.id = there();
+
+    // Another message under the key asked for: another number, another
+    // chain it is for, another chain it is from.
+    let honest = message(0, "bridge", b"x");
+    for lie in [Record { seq: 5, ..honest.clone() }, Record { toChain: id(0xcc), ..honest.clone() }, Record { fromChain: id(0xcc), ..honest.clone() }] {
+        host.other.messages.insert(0, (lie, 128, true));
+        assert!(host.prove_into("bridge", &there(), 0).unwrap_err().contains("gave another message than the one asked for"));
+        assert!(host.carried(&there(), &here(), 0).unwrap_err().contains("gave another message than the one asked for"));
+    }
+    host.other.messages.insert(0, (honest, 128, true));
+
+    // Claims about another chain.
+    host.other.claims_about = id(0xcc);
+    assert!(host.prove_into("bridge", &there(), 0).unwrap_err().contains("gave a claim about another chain"));
+    assert_eq!(host.attached.len(), 0, "nothing was attached for any of it");
+    host.other.claims_about = id(0xbb);
+    assert!(host.prove_into("bridge", &there(), 0).is_ok());
+}
+
+/// A PROOF NEEDS NO DECLARATION. A first receive from a chain, for a
+/// service that has declared no channel for it yet: the proof is made
+/// for the channel the caller names, or else the one this chain
+/// endorsed, and attached; the service declares its channel in the very
+/// action that accepts. So a first receive is the caller's one
+/// transaction after the user's provider is entered, not one more to
+/// declare first. A channel that is not one of that chain is refused.
+#[test]
+fn a_first_receive_needs_no_declaration() {
+    let mut host = Host::start("alice").with_provider();
+    host.listens.clear();
+    host.channels.push((chain(0x21), 2, false));
+    host.other.messages.insert(0, (message(0, "bridge", b"first"), 128, true));
+    host.other.irreversible = 128;
+
+    // Nothing declared, nothing endorsed, nothing named.
+    let why = host.prove_into("bridge", &there(), 0).unwrap_err();
+    assert!(why.starts_with("no-channel: bridge has declared no channel"), "{why}");
+    assert_eq!(host.attached.len(), 0);
+
+    // NAMED by the caller.
+    let proven = host.prove_on("bridge", &there(), 0, Some(&chain(0x21))).unwrap();
+    assert_eq!((hex(&proven.channel), proven.state.as_str()), (chain(0x21), state::READY));
+    assert_eq!(host.attached.len(), 2, "the checkpoint's and the events' evidence, for that channel");
+    // The checkpoint's proof starts from what this chain has followed on
+    // THAT channel (2 changes).
+    assert!(host.asked.iter().any(|(_, _, query)| query.contains("checkpoint(number: 128, changesKnown: 2)")));
+    // One that is not a channel of that chain here.
+    let why = host.prove_on("bridge", &there(), 0, Some(&chain(0x99))).unwrap_err();
+    assert!(why.starts_with("no-channel: ") && why.contains("is not a channel of chain"), "{why}");
+
+    // ENDORSED by this chain: used when none is named.
+    host.channels[0].2 = true;
+    assert_eq!(hex(&host.prove_into("bridge", &there(), 0).unwrap().channel), chain(0x21));
+    // DECLARED by the service: that one, before the endorsed one.
+    host.listens.insert(("bridge".into(), there()), (channel(), 3));
+    assert_eq!(hex(&host.prove_into("bridge", &there(), 0).unwrap().channel), channel());
+    assert_eq!((host.submitted.len(), host.unplayed.clone()), (0, vec![]));
+}
+
+/// A CHANNEL AS A PAGE SHOWS IT: the two things known of it. What its
+/// chain calls itself, as this chain holds it proven (with the time it
+/// was said and the other channels that hold the same name), and the DNS
+/// name the user entered for that chain. Nobody outside is asked.
+#[test]
+fn a_channel_is_described_by_its_proven_name_and_the_users_provider() {
+    let mut host = Host::start("alice");
+    let unnamed = Described { channel: channel(), chain: there(), name: String::new(), name_time: 0, same_name: vec![], provider: String::new() };
+    assert_eq!(host.described("bridge", &there()), Ok(unnamed.clone()));
+
+    host.names.insert(channel(), ("alpha".into(), 1_700_000_000, 2));
+    host.set_provider("bridge", &there(), ROOT).unwrap();
+    let named = Described { name: "alpha".into(), name_time: 1_700_000_000, provider: ROOT.into(), ..unnamed };
+    assert_eq!(host.described("bridge", &there()), Ok(named.clone()));
+
+    // ANOTHER CHANNEL HERE HOLDS THE SAME NAME: the page is told, so that
+    // it does not show the name alone.
+    host.channels.push((chain(0x21), 0, false));
+    host.names.insert(chain(0x21), ("alpha".into(), 1_600_000_000, 1));
+    assert_eq!(host.described("bridge", &there()), Ok(Described { same_name: vec![chain(0x21)], ..named }));
+    // The provider is the asking app's own entry: another app has none.
+    assert!(host.described("wallet", &there()).unwrap_err().starts_with("no-channel: "));
+    assert_eq!((host.asked.len(), host.submitted.len(), host.unplayed.clone()), (0, 0, vec![]));
+}
+
+/// `set_name` PROVES WHAT THE OTHER CHAIN CALLS ITSELF: it fetches the
+/// name event of that chain's Branding service and its proof from the
+/// provider, and submits relay's own `setName` with the event's serial,
+/// time and name. Nothing is sent when the channel holds that event or a
+/// later one, or when no name can be proven yet.
+#[test]
+fn set_name_submits_relays_own_proof_of_the_name() {
+    let mut host = Host::start("alice").with_provider();
+    assert!(host.set_name("bridge", &there()).unwrap_err().starts_with("not-ready: no name of that chain can be proven"));
+    let said = NameEvent { serial: 3, time: 1_700_000_000, name: "alpha".into() };
+    host.other.name = Some((said.clone(), 128));
+    // Proven, and its checkpoint not final yet.
+    host.other.irreversible = 127;
+    assert!(host.set_name("bridge", &there()).unwrap_err().starts_with("not-ready: "));
+    assert_eq!(host.submitted.len(), 0);
+
+    host.other.irreversible = 128;
+    assert_eq!(host.set_name("bridge", &there()), Ok(()));
+    let (actions, evidence) = host.submitted[0].clone();
+    assert_eq!((actions.len(), actions[0].method.as_str(), evidence.len()), (1, "setName", 2));
+    let (of, checkpoint, events, serial, time, name): ([u8; 32], Option<CheckpointClaim>, EventsClaim, u32, i64, String) = psio::from_pssz(&actions[0].data).unwrap();
+    assert_eq!((of, serial, time, name.as_str()), (id(0x11), 3, 1_700_000_000, "alpha"));
+    assert!(events.leaves.contains(&relay_core::name_leaf(&said)), "the leaf relay will compute is one the claim proves");
+    assert_eq!(evidence[0].claim, RelayClaim::Checkpoint(checkpoint.unwrap()).digest().to_vec());
+    assert_eq!(evidence[1].claim, RelayClaim::Events(events).digest().to_vec());
+    assert!(evidence.iter().all(|piece| piece.verify_service == "verify-rly"));
+
+    // The channel holds that event, or a later one: nothing is sent.
+    for held in [3, 4] {
+        host.names.insert(channel(), ("alpha".into(), 1_700_000_000, held));
+        assert_eq!(host.set_name("bridge", &there()), Ok(()));
+        assert_eq!(host.submitted.len(), 1);
+    }
+    // A PROVIDER THAT GIVES A NAME ITS PROOF DOES NOT COVER, or a claim
+    // about another chain, gets nothing submitted.
+    host.names.clear();
+    host.other.claims_about = id(0xcc);
+    assert!(host.set_name("bridge", &there()).unwrap_err().contains("gave a claim about another chain"));
+    assert_eq!(host.submitted.len(), 1);
+    assert_eq!(host.unplayed, Vec::<String>::new());
+}

@@ -16,7 +16,8 @@
 //!  "events":{"written":<count>,"published":<count>,"dispatchLapped":<count>,
 //!            "subscribers":<count>,"socketsShed":<count>,"socketsRefused":<count>} | null,
 //!  "queryWaits":{"parked":<count>,"atBlock":<count>,"waitEnded":<count>,
-//!                "sessionLimit":<count>,"noSession":<count>,"tooFar":<count>} | null}
+//!                "sessionLimit":<count>,"noSession":<count>,"tooFar":<count>} | null,
+//!  "callbackFailures":{"onTransaction":<count>,"onBlock":<count>,"callback":<count>}}
 //! ```
 //!
 //! `events` is the C++ `EventStats` as far as this node has the thing
@@ -25,6 +26,12 @@
 //! `queryWaits` is not in the C++ yet (gofractally/psibase#2425): the
 //! queries that named a block to be answered at or after
 //! ([`QueryWaits`]); null before the server has started.
+//!
+//! `callbackFailures` is not in the C++: the callbacks of the chain's
+//! notify rows that failed since the node started, by the name the log
+//! gives them ("onTransaction failed: ...";
+//! `psinode_native::health::counters::CallbackFailures`). A failed
+//! callback changes nothing else: the block goes on.
 //!
 //! An integer of 64 bits is written by PSIO's I-JSON rule, as the C++ node
 //! writes it: a number up to 2^53 - 1, a decimal string beyond ([`I`]). A
@@ -465,6 +472,8 @@ impl QueryWaits {
     }
 }
 
+pub use psinode_native::health::counters::CallbackFailureTotals;
+
 /// The body of the answer. `timestamp`: microseconds of the monotonic
 /// clock. `waits`: `None` before the server has started (the member is
 /// then null).
@@ -474,6 +483,7 @@ pub fn json(
     tasks: Option<&[ThreadInfo]>,
     events: Option<&EventStats>,
     waits: Option<&QueryWaits>,
+    callback_failures: &CallbackFailureTotals,
 ) -> Vec<u8> {
     use std::fmt::Write;
     let mut out = String::new();
@@ -558,7 +568,13 @@ pub fn json(
             );
         }
     }
-    out.push('}');
+    let _ = write!(
+        out,
+        r#","callbackFailures":{{"onTransaction":{},"onBlock":{},"callback":{}}}}}"#,
+        I(callback_failures.on_transaction),
+        I(callback_failures.on_block),
+        I(callback_failures.other)
+    );
     out.into_bytes()
 }
 
@@ -1263,20 +1279,27 @@ mod tests {
             unclassified: 6,
         };
         let tasks = [ThreadInfo { id: 7, group: "http", user: 8, system: 9, page_faults: 0, read: 0, written: 0 }];
-        let text = String::from_utf8(json(10, Some(&memory), Some(&tasks), None, None)).unwrap();
+        let text = String::from_utf8(json(10, Some(&memory), Some(&tasks), None, None, &CallbackFailureTotals::default())).unwrap();
         assert_eq!(
             text,
             concat!(
                 r#"{"timestamp":10,"memory":{"database":1,"databaseAttribution":"file-backed","#,
                 r#""code":2,"data":3,"wasmMemory":4,"wasmCode":5,"unclassified":6},"#,
                 r#""tasks":[{"id":7,"group":"http","user":8,"system":9,"pageFaults":0,"read":0,"written":0}],"#,
-                r#""events":null,"queryWaits":null}"#
+                r#""events":null,"queryWaits":null,"#,
+                r#""callbackFailures":{"onTransaction":0,"onBlock":0,"callback":0}}"#
             )
         );
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["tasks"][0]["id"], 7);
-        let none = String::from_utf8(json(10, None, None, None, None)).unwrap();
-        assert_eq!(none, r#"{"timestamp":10,"memory":null,"tasks":null,"events":null,"queryWaits":null}"#);
+        let none = String::from_utf8(json(10, None, None, None, None, &CallbackFailureTotals::default())).unwrap();
+        assert_eq!(
+            none,
+            concat!(
+                r#"{"timestamp":10,"memory":null,"tasks":null,"events":null,"queryWaits":null,"#,
+                r#""callbackFailures":{"onTransaction":0,"onBlock":0,"callback":0}}"#
+            )
+        );
         let events = EventStats {
             written: 1,
             published: 2,
@@ -1285,12 +1308,13 @@ mod tests {
             sockets_shed: 5,
             sockets_refused: 6,
         };
-        let with = String::from_utf8(json(10, None, None, Some(&events), None)).unwrap();
+        let with = String::from_utf8(json(10, None, None, Some(&events), None, &CallbackFailureTotals::default())).unwrap();
         assert_eq!(
             with,
             concat!(
                 r#"{"timestamp":10,"memory":null,"tasks":null,"events":{"written":1,"published":2,"#,
-                r#""dispatchLapped":3,"subscribers":4,"socketsShed":5,"socketsRefused":6},"queryWaits":null}"#
+                r#""dispatchLapped":3,"subscribers":4,"socketsShed":5,"socketsRefused":6},"queryWaits":null,"#,
+                r#""callbackFailures":{"onTransaction":0,"onBlock":0,"callback":0}}"#
             )
         );
         let waits = QueryWaits {
@@ -1301,18 +1325,28 @@ mod tests {
             no_session: 5,
             too_far: 6,
         };
-        let with = String::from_utf8(json(10, None, None, None, Some(&waits))).unwrap();
+        let with = String::from_utf8(json(10, None, None, None, Some(&waits), &CallbackFailureTotals::default())).unwrap();
         assert_eq!(
             with,
             concat!(
                 r#"{"timestamp":10,"memory":null,"tasks":null,"events":null,"queryWaits":{"parked":1,"#,
-                r#""atBlock":2,"waitEnded":3,"sessionLimit":4,"noSession":5,"tooFar":6}}"#
+                r#""atBlock":2,"waitEnded":3,"sessionLimit":4,"noSession":5,"tooFar":6},"#,
+                r#""callbackFailures":{"onTransaction":0,"onBlock":0,"callback":0}}"#
+            )
+        );
+        let failures = CallbackFailureTotals { on_transaction: 1, on_block: 2, other: 9007199254740992 };
+        let with = String::from_utf8(json(10, None, None, None, None, &failures)).unwrap();
+        assert_eq!(
+            with,
+            concat!(
+                r#"{"timestamp":10,"memory":null,"tasks":null,"events":null,"queryWaits":null,"#,
+                r#""callbackFailures":{"onTransaction":1,"onBlock":2,"callback":"9007199254740992"}}"#
             )
         );
         // The edge of what a double holds, as the C++ node's writer has it.
-        let edge = String::from_utf8(json(9007199254740991, None, None, None, None)).unwrap();
+        let edge = String::from_utf8(json(9007199254740991, None, None, None, None, &CallbackFailureTotals::default())).unwrap();
         assert!(edge.starts_with(r#"{"timestamp":9007199254740991,"#), "{edge}");
-        let over = String::from_utf8(json(9007199254740992, None, None, None, None)).unwrap();
+        let over = String::from_utf8(json(9007199254740992, None, None, None, None, &CallbackFailureTotals::default())).unwrap();
         assert!(over.starts_with(r#"{"timestamp":"9007199254740992","#), "{over}");
     }
 
@@ -1916,7 +1950,7 @@ mod linux_tests {
                 break reported;
             }
         };
-        let body = json(1, memory(Path::new("/nonexistent/db")).as_ref(), Some(&reported), None, None);
+        let body = json(1, memory(Path::new("/nonexistent/db")).as_ref(), Some(&reported), None, None, &CallbackFailureTotals::default());
         stop.store(true, Ordering::Relaxed);
         thread.join().unwrap();
 

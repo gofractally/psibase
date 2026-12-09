@@ -183,6 +183,10 @@ crate::interface! {
         fn tx_add(handle: u64, actions: Vec<Action>);
         fn tx_submit(handle: u64) -> Applied;
         fn tx_drop(handle: u64);
+        /// Attaches evidence to a transaction the caller opened or was
+        /// handed, and no action. Use [`SharedTransaction::evidence`]. A
+        /// host without it answers "no such method".
+        fn tx_prove(handle: u64, evidence: Vec<Evidence>);
         /// `submit`, for a transaction the user approved BEFOREHAND with
         /// this plugin (a standing permission the plugin keeps): signed
         /// and pushed without a question whoever started it. `permission`
@@ -234,7 +238,71 @@ crate::interface! {
         /// The file is whole: it is where the user said, under its name.
         /// Until then it is beside it, under a name that says it is a part.
         fn finish_file(handle: u64);
+        // ---- a host outside the network (see [`outside`]); a host without
+        // it answers "no such method" ----
+        /// One request to `https://<host><path>`, if the user's list
+        /// allows it. Use [`outside`].
+        fn outside(host: String, request: OutsideRequest) -> OutsideResponse;
     }
+}
+
+/// A request to a host outside the network. See [`outside`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OutsideRequest {
+    /// `GET` or `POST`.
+    pub method: String,
+    /// Begins with `/`; the query is part of it; no fragment.
+    pub path: String,
+    /// Of the body; empty with no body. The only header of the request
+    /// that is the plugin's to say.
+    pub content_type: String,
+    /// Empty for a `GET`.
+    pub body: Vec<u8>,
+}
+
+/// What an outside host answered. UNTRUSTED: whatever it says is that
+/// host's word, to be checked like anything a stranger sends.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OutsideResponse {
+    pub status: u16,
+    pub content_type: String,
+    /// At most [`OUTSIDE_CAP`] bytes: a longer answer is a failure, not a
+    /// cut one.
+    pub body: Vec<u8>,
+}
+
+/// The most an outside host's answer may be, and the most a request's body.
+pub const OUTSIDE_CAP: usize = 1 << 20;
+
+/// One request to a host OUTSIDE the network (gofractally/psibase#2456;
+/// `packages/user/Supervisor/OUTSIDE-HOSTS.md` is the contract). A plugin
+/// has no network of its own: this is the only way out, and the host
+/// decides.
+///
+/// `host` is a domain name in lower case with an optional port
+/// (`provider.example`, `provider.example:8443`); the request goes to
+/// `https://<host><path>` and nowhere else.
+///
+/// THE RULE every host keeps:
+/// - it is made only inside a call a PAGE (a view) started: never from a
+///   subscription's update, a timer or an event;
+/// - `host` must be on the USER's list for (the app whose page the user is
+///   on, the app whose plugin asks, `host`), matched exactly: no wildcard,
+///   no parent domain. Not on the list: the failure kind
+///   [`crate::kind::NOT_ALLOWED`], whose text names the three. (A terminal
+///   asks the user and remembers a yes; a browser refuses until the user
+///   adds it in the supervisor's own screen.) Another app's plugin called
+///   from the same page has an allowance of its own;
+/// - the request carries no cookie, no credential and no header of this
+///   network; a redirect is not followed; the answer is at most
+///   [`OUTSIDE_CAP`] bytes; the whole exchange has 20 seconds. A browser
+///   adds `Origin`, so the outside host learns which network the user came
+///   from, and it must allow that origin to read its answer (CORS);
+/// - any status the outside host gives is an ANSWER (`status`); every
+///   other outcome is a failure of the kind [`crate::kind::HOST`].
+pub fn outside(host: impl Into<String>, request: OutsideRequest) -> Call<OutsideResponse> {
+    // (No time of the plugin's: the host bounds the exchange, and a person asked takes as long as they take.)
+    api::Proxy(Remote::new(HOST).timeout(0)).outside(host.into(), request)
 }
 
 /// What a plugin asks the user to choose from their own files.
@@ -539,6 +607,36 @@ impl SharedTransaction {
     /// Adds an action of this plugin's own service.
     pub async fn add(&self, method: impl Into<String>, data: Vec<u8>) -> Result<()> {
         proxy().tx_add(self.handle, vec![Action { method: method.into(), data }]).await
+    }
+    /// Attaches evidence to the transaction, and NO action: `claim`,
+    /// checked by `verify_service` against `proof` before any action runs.
+    /// For a plugin that was handed another app's transaction: the opener's
+    /// action says what is claimed, and this plugin, whose package has the
+    /// verify service, supplies the claim and its proof ("the bridge asks
+    /// the relay's plugin to add the claim, as an exchange asks the wallet
+    /// for a deposit").
+    ///
+    /// THE RULE every host keeps:
+    /// - who may attach is who may [`SharedTransaction::add`]: the opener,
+    ///   or a plugin serving a request the opener made for this
+    ///   transaction. The handle alone is not enough;
+    /// - each piece is the ATTACHING plugin's: its verify service must be
+    ///   that plugin's app's own account or one its package installed with
+    ///   it (see [`Evidence`]), never a key verifier. A plugin cannot
+    ///   attach another package's verifier, and cannot say whose a piece is;
+    /// - the bounds ([`MAX_EVIDENCE`], [`MAX_PROOFS_TOTAL`], [`MAX_CLAIM`])
+    ///   are the transaction's, over everybody who attaches;
+    /// - a transaction with evidence is signed only when it needs no
+    ///   question: the view that started it is the opener's app's and
+    ///   EVERY action is the opener's app's. Attached evidence adds no
+    ///   action, so it needs no question itself. But a transaction that
+    ///   ALSO holds another app's action (the wallet's `deposit_into`,
+    ///   `accept_into`) has to be confirmed or be under a permission, and
+    ///   with evidence it is then refused: the two cannot share one
+    ///   transaction.
+    pub async fn evidence(&self, verify_service: impl Into<String>, claim: Vec<u8>, proof: Vec<u8>) -> Result<()> {
+        // (No time of the plugin's: the host may first have to read from the chain which verify services are this app's.)
+        api::Proxy(Remote::new(HOST).timeout(0)).tx_prove(self.handle, vec![Evidence { verify_service: verify_service.into(), claim, proof }]).await
     }
     /// The opener only: shown to the user where it crosses apps, signed,
     /// pushed.

@@ -30,12 +30,10 @@ graph TD
 
     F -->|add| G
     F -->|add| G2
-    F -->|delete: waitfor=applied| G
-    F -->|delete: waitfor=applied| G2
 
     H -->|add| I
-    H -->|delete: waitfor=final| G
-    H -->|delete: waitfor=final| G2
+    H -->|delete| G
+    H -->|delete| G2
     H -->|delete| K
     H -->|delete| L
     H -->|delete| M
@@ -90,15 +88,13 @@ Example:
 | ghi789... | 3        | TransactionTrace3 |
 
 Note: Deletion can occur in two places:
-- In `onTrx` when `waitfor=applied` (immediate deletion after sending trace)
-- In `onBlock` when `waitfor=final` (deletion after transaction becomes irreversible)
+- In `onBlock` when the transaction is irreversible (after the `final` replies are sent)
 
 ```mermaid
 graph TD
     subgraph "TxSuccessTable"
         F[onTrx] -->|Add| B[Add successful transaction trace]
-        F -->|delete: waitfor=applied| C[Remove after sending trace]
-        H[onBlock] -->|delete: waitfor=final| D[Remove irreversible traces]
+        H[onBlock] -->|delete| D[Remove irreversible traces]
     end
 ```
 
@@ -113,15 +109,13 @@ Example:
 | ghi789... | TransactionTrace3 |
 
 Note: Deletion can occur in two places:
-- In `onTrx` when `waitfor=applied` (immediate deletion after sending trace)
-- In `onBlock` when `waitfor=final` (deletion after transaction is expired)
+- In `onBlock` when the transaction is irreversible or expired
 
 ```mermaid
 graph TD
     subgraph "TxFailedTable"
         F[onTrx] -->|Add| B[Add failed transaction trace]
-        F -->|delete: waitfor=applied| C[Remove after sending trace]
-        H[onBlock] -->|delete: waitfor=final| D[Remove expired traces]
+        H[onBlock] -->|delete| D[Remove expired traces]
     end
 ```
 

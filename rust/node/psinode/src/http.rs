@@ -604,11 +604,23 @@ fn hub_main(
     // Nothing is taken from the queue any more: a thread that waits for
     // this one's answer (`socketOpen`) is told so now, before the threads
     // are joined.
+    // What is still open now is held: a request that waits for something
+    // a service was to tell it. It is answered by the node, on whichever
+    // thread has it, and has a moment to be written (gofractally/psibase#2419).
+    if open.open.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        server.end_waits();
+        node.end_waits();
+        node.finish(&queue, END_WAITS_LIMIT, &|| open.open.load(std::sync::atomic::Ordering::Relaxed));
+    }
     drop(queue);
     server.stop();
     P2P.with(|p2p| p2p.borrow_mut().clear());
     node.shutdown_sockets();
 }
+
+/// How long the answers of held requests have to be written when the
+/// node stops.
+const END_WAITS_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Http {
     /// Starts the HTTP thread and waits until it has done the node-side

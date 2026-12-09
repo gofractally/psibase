@@ -10,6 +10,7 @@ import { sha256 } from "@noble/hashes/sha256";
 
 import { bytesToHex, hexToBytes } from "./key-format";
 import type { AccountKeys } from "./passkey";
+import { requireInBlock } from "./push-reply";
 
 const VERIFIER_K1 = "verify-k1";
 const AUTH_SERVICE = "auth-sig";
@@ -57,7 +58,7 @@ export interface TxSigner {
  * transaction has been applied; throws with the network's reason if it was
  * refused.
  */
-export const pushSigned = async (
+export const pushSignedToBlock = async (
     net: { siblingOrigin: (service: string) => string; token: string },
     account: string,
     signer: TxSigner,
@@ -99,7 +100,7 @@ export const pushSigned = async (
         proofs: [proof],
     });
     const res = await fetch(
-        `${net.siblingOrigin("transact")}/push_transaction?wait_for=applied`,
+        `${net.siblingOrigin("transact")}/push_transaction?wait_for=block`,
         {
             method: "POST",
             headers: {
@@ -109,20 +110,17 @@ export const pushSigned = async (
             body: new Blob([signed.buffer as ArrayBuffer]),
         },
     );
-    const trace = res.ok
-        ? ((await res.json()) as { error?: string | null })
-        : { error: await res.text() };
-    if (trace.error) throw new Error(trace.error);
+    await requireInBlock(res);
 };
 
-/** `pushSigned` with the account's owner key, which signs in the vault. */
-export const pushAsOwner = (
+/** `pushSignedToBlock` with the account's owner key, which signs in the vault. */
+export const pushAsOwnerToBlock = (
     net: { siblingOrigin: (service: string) => string; token: string },
     account: string,
     keys: AccountKeys,
     actions: OwnerAction[],
 ): Promise<void> =>
-    pushSigned(
+    pushSignedToBlock(
         net,
         account,
         {

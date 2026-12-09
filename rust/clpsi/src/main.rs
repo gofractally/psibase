@@ -25,6 +25,7 @@ mod floor_record;
 mod handoff;
 mod keep;
 mod node;
+mod outside;
 mod reflect;
 mod screen;
 mod signin;
@@ -133,6 +134,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The outside hosts each app may contact: your list on this network
+    Outside {
+        #[command(subcommand)]
+        command: Option<OutsideCommand>,
+    },
     /// Forget who is signed in
     Logout,
     /// Who is signed in, and where
@@ -228,6 +234,29 @@ enum VaultCommand {
     Stop,
     /// Whether it runs
     Status,
+}
+
+#[derive(Subcommand)]
+enum OutsideCommand {
+    /// Show the list (the default)
+    List,
+    /// Let an app contact a host outside the network: https://<host>, exactly that host
+    Allow {
+        /// The app whose view you are in when it asks
+        app: String,
+        /// The host: a domain name, with a port if it is not 443
+        host: String,
+        /// The app whose plugin makes the request, where it is another app's (called by the first)
+        #[arg(long)]
+        via: Option<String>,
+    },
+    /// Take an allowance back
+    Remove {
+        app: String,
+        host: String,
+        #[arg(long)]
+        via: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -430,8 +459,8 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
 fn said_applied(context: &Context_, driver: &Driver) {
     if let Some(applied) = &driver.last_applied {
         eprintln!("{}", applied_line(applied));
-        if let (Some(file), Some(floor)) = (&context.floor_file, applied.floor) {
-            floor_record::record(file, floor, driver::now_ms());
+        if let Some(file) = &context.floor_file {
+            floor_record::record(file, applied.block.number, driver::now_ms());
         }
     }
 }
@@ -500,6 +529,35 @@ async fn run(cli: Cli) -> Result<()> {
             let key = key.unwrap_or_else(|| account.clone());
             let chain = sign_in(&mut context, &account, &key).await?;
             println!("signed in as {account} on {} (network {}…)", context.args.api, &chain[..chain.len().min(16)]);
+            Ok(())
+        }
+        Command::Outside { command } => {
+            let home = Home::locate()?;
+            let session = Session::load(&home);
+            let (Some(chain), Some(user)) = (&session.chain, &session.user) else { bail!("sign in first: the list is an account's on a network") };
+            let list = outside::List::of(&home, chain, user);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            match command.unwrap_or(OutsideCommand::List) {
+                OutsideCommand::List => {
+                    let rows = list.list();
+                    if rows.is_empty() {
+                        println!("no app may contact a host outside the network");
+                    }
+                    for row in rows {
+                        println!("{}", outside::allowance_text(&row.app, &row.via, &row.host, "may contact"));
+                    }
+                }
+                OutsideCommand::Allow { app, host, via } => {
+                    let via = via.unwrap_or_else(|| app.clone());
+                    list.set(&app, &via, &host, true, now)?;
+                    println!("{}. {}", outside::allowance_text(&app, &via, &host, "may contact"), outside::ALLOWING_MEANS);
+                }
+                OutsideCommand::Remove { app, host, via } => {
+                    let via = via.unwrap_or_else(|| app.clone());
+                    list.set(&app, &via, &host, false, now)?;
+                    println!("{}", outside::allowance_text(&app, &via, &host, "may no longer contact"));
+                }
+            }
             Ok(())
         }
         Command::Logout => {
@@ -985,16 +1043,10 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
     Ok(())
 }
 
-/// What `clpsi call` says of a transaction it sent, on the error stream.
-/// The block is the node's own word for the block the transaction is in;
-/// where the node named none, none is said, and the line says the block to
-/// read from instead (the write is in the state as of it).
+/// What `clpsi call` says of a transaction it sent, on the error stream:
+/// the block the transaction is in, which the node's reply named.
 fn applied_line(applied: &driver::LastApplied) -> String {
-    match (applied.block, applied.floor) {
-        (Some(block), _) => format!("clpsi: applied in block {block}"),
-        (None, Some(floor)) => format!("clpsi: applied (the node did not say in which block; its state as of block {floor} has it)"),
-        (None, None) => "clpsi: applied (the node did not say in which block)".to_string(),
-    }
+    format!("clpsi: applied in block {}", applied.block.number)
 }
 
 #[cfg(test)]
@@ -1002,13 +1054,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_call_names_the_block_of_its_transaction_only_where_the_node_did() {
-        let line = |block, floor| applied_line(&driver::LastApplied { block, floor });
-        assert_eq!(line(Some(58), Some(58)), "clpsi: applied in block 58");
-        let unnamed = line(None, Some(60));
-        assert!(!unnamed.starts_with("clpsi: applied in block"), "{unnamed}");
-        assert!(unnamed.contains("as of block 60"), "{unnamed}");
-        assert_eq!(line(None, None), "clpsi: applied (the node did not say in which block)");
+    fn a_call_names_the_block_of_its_transaction() {
+        let block = psibase_client_plugin::stamp::Stamp { number: 58, id: "ab".repeat(32) };
+        assert_eq!(applied_line(&driver::LastApplied { block }), "clpsi: applied in block 58");
     }
 
     /// Every option whose value a program makes (or that may otherwise

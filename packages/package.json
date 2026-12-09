@@ -12,6 +12,7 @@
             "local/XAdmin/ui/wasm",
             "user/Host/LoginPrompt/ui",
             "system/Producers/ui",
+            "system/VirtualServer/ui",
             "user/Supervisor/ui",
             "user/Branding/ui",
             "user/Evaluations/ui",

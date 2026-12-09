@@ -1527,6 +1527,7 @@ struct PsinodeConfig
           "key",      "database-cache-policy", "mount",        "passphrase-file",
           "database-sync", "database-max-size",  "database-min-free-space",
           "consensus-record-wait-min", "consensus-record-wait-max",
+          "confirm-retention",
           "health-span", "health-recorder"};
       return std::ranges::find(opts, name) != std::end(opts) || name.starts_with("logger.") ||
              name.starts_with("service.");
@@ -1650,6 +1651,7 @@ void to_config(const PsinodeConfig& config, ConfigFile& file)
    // x-admin shows and edits: a line in the file stays as it is)
    file.keep("", "consensus-record-wait-min");
    file.keep("", "consensus-record-wait-max");
+   file.keep("", "confirm-retention");
    // (the same; `health-recorder` is also the node's to write, when the
    // recorder is turned on or off through its route)
    file.keep("", "health-span");
@@ -1794,6 +1796,7 @@ void run(const std::string&              db_path,
          bool                            skip_consensus_record_wait,
          std::chrono::seconds            consensus_record_wait_min,
          std::chrono::seconds            consensus_record_wait_max,
+         std::chrono::seconds            confirm_retention,
          std::uint32_t                   health_span,
          bool&                           health_recorder,
          RestartInfo&                    runResult)
@@ -2176,6 +2179,10 @@ void run(const std::string&              db_path,
    node._skip_record_wait        = skip_consensus_record_wait;
    node._missing_record_wait_min = consensus_record_wait_min;
    node._missing_record_wait_max = consensus_record_wait_max;
+   // How long the node's records keep a BlockConfirm (0: for good)
+   node.chain().setConfirmRetention(confirm_retention.count() != 0
+                                        ? std::optional{confirm_retention}
+                                        : std::nullopt);
    node.set_producer_id(producer);
    node.load_producers();
 
@@ -2909,6 +2916,15 @@ int main(int argc, char* argv[])
        psibase::net::default_missing_record_wait_min.count();
    std::int64_t consensus_record_wait_max =
        psibase::net::default_missing_record_wait_max.count();
+   std::int64_t confirm_retention = psibase::ForkDb::defaultConfirmRetention.count();
+   opt("confirm-retention",
+       po::value(&confirm_retention)
+           ->default_value(confirm_retention, std::to_string(confirm_retention))
+           ->value_name("seconds"),
+       "How long the node keeps the proof that a block is irreversible (a row of the "
+       "blockConfirm database, which query services read for light clients), counted in "
+       "block time behind the newest irreversible block. 0 keeps every proof for good. The "
+       "proofs that a change of the producers rests on are always kept.");
    opt("consensus-record-wait-min",
        po::value(&consensus_record_wait_min)
            ->default_value(consensus_record_wait_min,
@@ -3168,6 +3184,9 @@ int main(int argc, char* argv[])
       while (true)
       {
          restart.args.reset();
+         if (confirm_retention < 0 || confirm_retention > 3'153'600'000)
+            throw std::runtime_error("confirm-retention (" + std::to_string(confirm_retention) +
+                                     " s) must be between 0 and 3153600000 seconds");
          // The wait of a producer without a consensus record
          for (const auto& [name, value] :
               {std::pair{"consensus-record-wait-min", consensus_record_wait_min},
@@ -3215,7 +3234,8 @@ int main(int argc, char* argv[])
              proof_timeout_ms, root_ca, tls_cert, tls_key, extra_options, usage_settings,
              ui_events, transaction_traces, skip_consensus_record_wait,
              std::chrono::seconds{consensus_record_wait_min},
-             std::chrono::seconds{consensus_record_wait_max}, health_span, health_recorder,
+             std::chrono::seconds{consensus_record_wait_max},
+             std::chrono::seconds{confirm_retention}, health_span, health_recorder,
              restart);
          // (a soft restart, which runs this again in the same process, is
          // another start too)

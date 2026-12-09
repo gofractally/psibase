@@ -1,0 +1,118 @@
+//! The plugin's one module of query text and answer parsing: what it asks
+//! its own service (`relay+1`, `../query-service`) through the host.
+
+use psibase_client_plugin::{host, kind, Error, Result};
+use serde_json::Value;
+
+/// The `data` of an answer; the service's refusal as a failure.
+async fn data(query: String) -> Result<Value> {
+    let answer = host::query(query).await?;
+    let mut answer: Value = serde_json::from_str(&answer).map_err(|e| Error::new(format!("the relay service's answer: {e}")))?;
+    if let Some(error) = answer["errors"].as_array().and_then(|errors| errors.first()) {
+        return Err(Error::of(kind::REFUSED, error["message"].as_str().unwrap_or("the relay service refused the query")));
+    }
+    match answer["data"].take() {
+        Value::Null => Err(Error::new("the relay service's answer has no data")),
+        data => Ok(data),
+    }
+}
+
+fn left_out(what: &str) -> Error {
+    Error::new(format!("the relay service's answer leaves out {what}"))
+}
+
+/// This chain's id, in hex.
+pub async fn chain_id() -> Result<String> {
+    data("query { chainId }".to_string()).await?["chainId"].as_str().map(str::to_lowercase).ok_or_else(|| left_out("this chain's id"))
+}
+
+/// THE CHANNEL A SERVICE LISTENS ON for a chain (hex), and the changes
+/// of producers of that chain this chain has followed on it. `None`:
+/// the service has declared none.
+pub async fn listening(service: &str, chain: &str) -> Result<Option<(String, u32)>> {
+    let data = data(format!(r#"query {{ listening(service: "{service}", chain: "{chain}") chains {{ channel changes }} }}"#)).await?;
+    let Some(channel) = data["listening"].as_str().map(str::to_lowercase) else {
+        return Ok(None);
+    };
+    let changes = data["chains"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["channel"].as_str().map(str::to_lowercase).as_deref() == Some(channel.as_str())))
+        .and_then(|row| row["changes"].as_u64())
+        .ok_or_else(|| left_out("the channel's count of changes"))?;
+    Ok(Some((channel, changes as u32)))
+}
+
+/// THE CHANNEL A PROOF IS MADE FOR, with the changes of producers this
+/// chain has followed on it: the one `given` (which must be a channel of
+/// `chain` here); else the one `service` listens on; else the one this
+/// chain endorsed for `chain`. `Err` says which of those is missing.
+pub async fn channel_for(service: &str, chain: &str, given: Option<&str>) -> std::result::Result<(String, u32), String> {
+    let asked = data(format!(r#"query {{ listening(service: "{service}", chain: "{chain}") endorsed(chain: "{chain}") chains {{ channel chain changes }} }}"#)).await.map_err(|why| why.to_string())?;
+    let changes_of = |channel: &str| {
+        asked["chains"].as_array().and_then(|rows| {
+            rows.iter()
+                .find(|row| row["channel"].as_str().map(str::to_lowercase).as_deref() == Some(channel) && row["chain"].as_str().map(str::to_lowercase).as_deref() == Some(chain))
+                .and_then(|row| row["changes"].as_u64())
+        })
+    };
+    let lower = |value: &Value| value.as_str().map(str::to_lowercase);
+    let channel = match given {
+        Some(given) => given.trim().to_lowercase(),
+        None => match lower(&asked["listening"]).or_else(|| lower(&asked["endorsed"])) {
+            Some(channel) => channel,
+            None => return Err(format!("{service} has declared no channel for chain {chain}, this chain has endorsed none, and none was named: nothing says which channel to prove it for")),
+        },
+    };
+    match changes_of(&channel) {
+        Some(changes) => Ok((channel, changes as u32)),
+        None => Err(format!("{channel} is not a channel of chain {chain} on this chain")),
+    }
+}
+
+/// What this chain holds of a channel's name: (name or empty, its
+/// time, its serial, the other channels with the same name).
+pub async fn name_of(channel: &str) -> Result<(String, i64, u32, Vec<String>)> {
+    let data = data("query { chains { channel name nameTime nameSerial sameName } }".to_string()).await?;
+    let row = data["chains"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["channel"].as_str().map(str::to_lowercase).as_deref() == Some(channel)))
+        .ok_or_else(|| left_out("the channel"))?;
+    Ok((
+        row["name"].as_str().unwrap_or("").to_string(),
+        row["nameTime"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0),
+        row["nameSerial"].as_u64().unwrap_or(0) as u32,
+        row["sameName"].as_array().map(|all| all.iter().filter_map(|c| c.as_str().map(str::to_lowercase)).collect()).unwrap_or_default(),
+    ))
+}
+
+/// (processed, voided): what this chain holds of message `seq` under a
+/// channel. `expires`: the message's expiry, where its record is known:
+/// the record is then read directly, instead of looked for.
+pub async fn processed(channel: &str, seq: u64, expires: Option<i64>) -> Result<(bool, bool)> {
+    let given = expires.map(|expires| format!(r#", expires: "{expires}""#)).unwrap_or_default();
+    let data = data(format!(r#"query {{ processed(channel: "{channel}", seq: "{seq}"{given}) {{ processed voided }} }}"#)).await?;
+    match (data["processed"]["processed"].as_bool(), data["processed"]["voided"].as_bool()) {
+        (Some(processed), Some(voided)) => Ok((processed, voided)),
+        _ => Err(left_out("whether the message was processed")),
+    }
+}
+
+/// Whether this chain holds checkpoint `number` of `chain` on the channel.
+pub async fn has_checkpoint(chain: &str, channel: &str, number: u32) -> Result<bool> {
+    data(format!(r#"query {{ hasCheckpoint(chain: "{chain}", number: {number}, channel: "{channel}") }}"#)).await?["hasCheckpoint"].as_bool().ok_or_else(|| left_out("whether the checkpoint is held"))
+}
+
+/// This chain's block time, and how long after its expiry a message can
+/// be voided: seconds.
+pub async fn times() -> Result<(i64, i64)> {
+    let data = data("query { times { now voidWindow } }".to_string()).await?;
+    match (data["times"]["now"].as_str().and_then(|n| n.parse().ok()), data["times"]["voidWindow"].as_i64()) {
+        (Some(now), Some(window)) => Ok((now, window)),
+        _ => Err(left_out("this chain's time")),
+    }
+}
+
+/// How many messages this chain has sent to `chain`.
+pub async fn sent(chain: &str) -> Result<u64> {
+    data(format!(r#"query {{ sent(toChain: "{chain}") }}"#)).await?["sent"].as_str().and_then(|n| n.parse().ok()).ok_or_else(|| left_out("how many messages were sent"))
+}

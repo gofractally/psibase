@@ -21,6 +21,7 @@
 #include <psio/to_hex.hpp>
 
 #include <ranges>
+#include <set>
 
 namespace psibase
 {
@@ -368,11 +369,20 @@ namespace psibase
          }
          if (info.header.newConsensus)
          {
+            // The auth services the header's change is against: those of
+            // the change that is pending, if one is (this header then
+            // replaces it), else the current producers'. It is what the
+            // producer listed authCode against (updateAuthServices in
+            // BlockContext.cpp) and what initAuthState below uses for a
+            // block read from the database. Against the current set a
+            // replaced change whose first announcement brought in a verify
+            // service was refused: "Missing required code".
+            auto base     = (nextProducers ? nextProducers : producers)->authState;
             nextProducers = std::make_shared<ProducerSet>(*info.header.newConsensus);
-            if (producers->authState)
+            if (base)
             {
                nextProducers->authState =
-                   BlockAuthState::next(systemContext, writer, producers->authState, info.header);
+                   BlockAuthState::next(systemContext, writer, base, info.header);
             }
             else
             {
@@ -541,8 +551,55 @@ namespace psibase
       ExtendedBlockId    xid() const { return ExtendedBlockId{blockId(), blockNum()}; }
    };
 
+   // The members of a BlockConfirm (net/bft.hpp), to read which block
+   // one is of.
+   struct LightProducerConfirm
+   {
+      AccountNumber     producer;
+      std::vector<char> signature;
+      PSIO_REFLECT(LightProducerConfirm, producer, signature)
+   };
+   struct LightAggregateConfirm
+   {
+      std::vector<char> signers;
+      std::vector<char> signature;
+      PSIO_REFLECT(LightAggregateConfirm, signers, signature)
+   };
+   struct LightBlockConfirm
+   {
+      BlockNum                                         blockNum;
+      std::vector<LightProducerConfirm>                commits;
+      std::optional<std::vector<LightProducerConfirm>> nextCommits;
+      std::optional<LightAggregateConfirm>             aggregate;
+      std::optional<LightAggregateConfirm>             nextAggregate;
+      PSIO_REFLECT(LightBlockConfirm, blockNum, commits, nextCommits, aggregate, nextAggregate)
+   };
+
+   // A header as the node's light records hold it: without authCode. The
+   // SHA-256 of these bytes, with the block number over its first four
+   // bytes, is the block's id.
+   inline std::vector<char> lightHeaderBytes(BlockHeader header)
+   {
+      header.authCode.reset();
+      return psio::to_pssz(header);
+   }
+
+   // The light records that headers which passed the light check give
+   // (LightHeaderState::push). Written when the snapshot they came with is
+   // verified (ForkDb::apply_snapshot), not before.
+   struct PendingLightRecords
+   {
+      // The header of block 2, if it was sent
+      std::optional<std::vector<char>>      firstBlock;
+      std::vector<ProducerChangeRecord>     changes;
+      // The headers of the change that is pending, by block number
+      std::map<BlockNum, std::vector<char>> headers;
+   };
+
    struct LightHeaderState
    {
+      PendingLightRecords records;
+
       LightHeaderState(SystemContext* context, const BlockHeaderState* base)
           : prevBlockNum(base->blockNum()),
             producers(base->producers),
@@ -594,12 +651,45 @@ namespace psibase
          if (state.next)
          {
             pendingBlocks.push_back({BlockInfo{info.header}.blockId, info.header.blockNum});
+            records.headers[info.header.blockNum] = lightHeaderBytes(info.header);
          }
          if (state.next && info.header.commitNum >= state.next->blockNum)
          {
             auto start           = state.next->blockNum;
             auto commit          = consensus.light_verify(*this, info, block);
             consensusChangeReady = true;
+            // The record of the change, from the headers that were sent
+            // and the proof this one came with. (A change whose start or
+            // commit block was not sent, because this node had it, gets no
+            // record here: it made its own when the change ended.)
+            {
+               auto startHeader  = records.headers.find(start);
+               auto commitHeader = records.headers.find(commit);
+               bool bft          = producers->algorithm == ConsensusAlgorithm::bft;
+               if (startHeader != records.headers.end() &&
+                   commitHeader != records.headers.end() && (!bft || block->auxConsensusData()))
+               {
+                  ProducerChangeRecord record{.start        = start,
+                                              .commit       = commit,
+                                              .end          = info.header.blockNum,
+                                              .startHeader  = startHeader->second,
+                                              .commitHeader = commitHeader->second,
+                                              .endHeader    = lightHeaderBytes(info.header)};
+                  if (bft)
+                  {
+                     record.proofKind = ProducerChangeRecord::blockConfirm;
+                     record.proof     = block->auxConsensusData()->unpack();
+                  }
+                  else
+                  {
+                     record.proofKind = ProducerChangeRecord::endSignature;
+                     record.proof     = block->signature().unpack();
+                  }
+                  if (start == 2)
+                     records.firstBlock = record.startHeader;
+                  records.changes.push_back(std::move(record));
+               }
+            }
             ConsensusChangeRow changeRow{start, commit, info.header.blockNum};
             systemContext->sharedDatabase.kvPutSubjective(*writer, ConsensusChangeRow::db,
                                                           psio::to_key(changeRow.key()),
@@ -632,6 +722,7 @@ namespace psibase
             state.next.reset();
             stateHash = sha256(state);
             pendingBlocks.clear();
+            records.headers.clear();
             producers            = std::move(nextProducers);
             consensusChangeReady = false;
          }
@@ -1311,6 +1402,7 @@ namespace psibase
                   return false;
                }
                systemContext->sharedDatabase.setHead(*writer, nextState->revision);
+               releaseHeldSends(nextState);
                publishHealthHead(nextState);
                publishUiEvents(nextState);
                prev = nextState;
@@ -1353,6 +1445,29 @@ namespace psibase
             else
                hub->headChanged(state->blockNum(), state->blockId());
          }
+      }
+      // `state` was just published as the head. What services sent from
+      // the block callback of a block on its chain was kept until now
+      // (Sockets::holdForBlock) and is sent; what was kept for another
+      // block at or below it is lost (gofractally/psibase#2419).
+      void releaseHeldSends(const BlockHeaderState* state)
+      {
+         releaseHeldSends(state->blockNum(), state->blockId());
+      }
+      void releaseHeldSends(BlockNum headNum, const Checksum256& headId)
+      {
+         auto& sockets = systemContext->sockets;
+         if (!sockets || !sockets->blockHoldSize())
+            return;
+         sockets->releaseBlockHold(*writer, headNum,
+                                   [&](BlockNum num)
+                                   {
+                                      if (num == headNum)
+                                         return headId;
+                                      auto iter = byBlocknumIndex.find(num);
+                                      return iter == byBlocknumIndex.end() ? Checksum256{}
+                                                                           : iter->second;
+                                   });
       }
       // The head is `head`, however it got there
       void uiEventsHeadIs()
@@ -1464,6 +1579,37 @@ namespace psibase
          auto revision   = loader.revision;
          auto actualHash = BuildStateChecksum{revision, systemContext->sharedDatabase}();
          check(actualHash == hash, "State checksum does not match");
+         // The node's light records, made from the headers the snapshot
+         // came with (each passed the light check). The first block that
+         // was sent must be this chain's, and a node must not end up
+         // without one.
+         {
+            auto& records = loader.validator->records;
+            if (records.firstBlock)
+            {
+               auto first = psio::from_pssz<BlockHeader>(*records.firstBlock);
+               check(BlockInfo{first}.blockId == getStatus(revision).chainId,
+                     "The first block that came with the snapshot is not the first block of "
+                     "the chain");
+            }
+            else
+            {
+               check(!!lightRecord(DbId::firstBlock, 2),
+                     "The snapshot came without the first block of the chain");
+            }
+            if (records.firstBlock)
+               putLightRecord(DbId::firstBlock, 2, *records.firstBlock);
+            for (const auto& record : records.changes)
+            {
+               putLightRecord(DbId::producerChange, record.start, psio::to_pssz(record));
+               if (record.proofKind == ProducerChangeRecord::blockConfirm)
+               {
+                  putLightRecord(DbId::blockConfirm, record.commit, record.proof);
+                  keptConfirms().insert(record.commit);
+               }
+            }
+            records = {};
+         }
          // Load state
          auto id              = loader.blockId;
          auto [pos, inserted] = states.try_emplace(id, systemContext, std::move(loader));
@@ -1504,6 +1650,7 @@ namespace psibase
          }
          systemContext->sharedDatabase.setHead(*writer, revision);
          head = &pos->second;
+         releaseHeldSends(head);
          uiEventsHeadIs();
          // Do not call commit(). It tries to step forward over blocks that
          // we don't have.
@@ -1624,6 +1771,15 @@ namespace psibase
             }
             onCommitFn(state);
          }
+         // The node's records for a light client: one pass over the blocks
+         // that are irreversible from now on (LightRecords below).
+         for (auto i = commitIndex + 1; i <= newCommitIndex; ++i)
+         {
+            if (auto state = get_state(get_block_id(i)))
+               recordIrreversible(state);
+         }
+         if (newCommitIndex != commitIndex)
+            pruneConfirms(newCommitIndex);
          // ensure that only descendants of the committed block
          // are considered when searching for the best block.
          // The subtree should not be changed if it is already ahead
@@ -1645,8 +1801,477 @@ namespace psibase
          BlockDataRow row{id, std::move(data)};
          systemContext->sharedDatabase.kvPutSubjective(
              *writer, BlockDataRow::db, psio::to_key(row.key()), psio::to_pssz(row));
+         if (row.auxConsensusData)
+            recordLateConfirm(id, *row.auxConsensusData);
       }
 
+      // ── The node's records for a light client ────────────────────────────
+      //
+      // blockConfirm, producerChange, firstBlock: written here and nowhere
+      // else, for blocks that are irreversible, so there is nothing to undo.
+      // Not consensus. The Rust node's fork_db_light_records.rs;
+      // rust/node/psinode-native/LIGHT-RECORDS.md says what a row is.
+
+      // The light check of the consensus in use (cft.hpp, bft.hpp): what a
+      // snapshot's headers go through. A producer change record is written
+      // only if it passes. Without one no such record is written.
+      using LightVerifyFn = std::function<BlockNum(const LightHeaderState&,
+                                                   const BlockInfo&,
+                                                   const psio::shared_pssz<SignedBlock>&)>;
+      void onLightVerify(LightVerifyFn fn) { lightVerifyFn = std::move(fn); }
+      // The consensus's own check of a BlockConfirm of a block against the
+      // producers of that block (bft.hpp, verifyIrreversibleSignature);
+      // throws if it does not hold. The finality part of a producer change
+      // record is written only with a confirm that passes.
+      using ConfirmVerifyFn =
+          std::function<void(const BlockHeaderState*, std::span<const char>)>;
+      void onConfirmVerify(ConfirmVerifyFn fn) { confirmVerifyFn = std::move(fn); }
+
+      // The block a BlockConfirm is of, if the bytes are one
+      static std::optional<BlockNum> confirmBlockNum(std::span<const char> confirm)
+      {
+         if (!psio::validate_strict<LightBlockConfirm>(psio::pssz{}, confirm).ok())
+            return {};
+         return psio::from_pssz<LightBlockConfirm>(confirm).blockNum;
+      }
+
+      // A header as the records hold it: without authCode. The SHA-256 of
+      // these bytes, with the block number over its first four bytes, is
+      // the block's id.
+      static std::vector<char> lightHeaderBytes(BlockHeader header)
+      {
+         return psibase::lightHeaderBytes(std::move(header));
+      }
+
+      std::optional<std::vector<char>> lightRecord(DbId db, BlockNum num) const
+      {
+         return systemContext->sharedDatabase.kvGetSubjective(*writer, db, psio::to_key(num));
+      }
+
+      // Every row of one of the record databases, in order of block number
+      std::vector<std::pair<BlockNum, std::vector<char>>> lightRecords(DbId db) const
+      {
+         std::vector<std::pair<BlockNum, std::vector<char>>> rows;
+         systemContext->sharedDatabase.kvScanSubjective(
+             *writer, db, {},
+             [&](std::span<const char> key, std::span<const char> value)
+             {
+                if (key.size() == 4)
+                   rows.push_back({BlockNum{static_cast<unsigned char>(key[0])} << 24 |
+                                       BlockNum{static_cast<unsigned char>(key[1])} << 16 |
+                                       BlockNum{static_cast<unsigned char>(key[2])} << 8 |
+                                       BlockNum{static_cast<unsigned char>(key[3])},
+                                   std::vector<char>(value.begin(), value.end())});
+             });
+         return rows;
+      }
+
+      std::uint64_t lightRecordErrors() const { return lightRecordErrorCount; }
+
+      // How long a row of blockConfirm is kept, by block time, behind the
+      // newest irreversible block (`confirm-retention`). Nothing: for good.
+      void setConfirmRetention(std::optional<std::chrono::seconds> retention)
+      {
+         confirmRetention = retention;
+         confirmPruneFrom = 0;
+      }
+      static constexpr std::chrono::seconds defaultConfirmRetention{30 * 24 * 60 * 60};
+
+     private:
+      void putLightRecord(DbId db, BlockNum num, std::span<const char> value)
+      {
+         systemContext->sharedDatabase.kvPutSubjective(*writer, db, psio::to_key(num), value);
+      }
+
+      // `state` is irreversible from now on. A failure is logged and
+      // counted; the node goes on.
+      void recordIrreversible(const BlockHeaderState* state)
+      {
+         auto failed = [&](std::exception& e)
+         {
+            ++lightRecordErrorCount;
+            PSIBASE_LOG(logger, error)
+                << "the block's light records were not written: " << e.what();
+         };
+         std::optional<std::vector<char>> ownConfirm;
+         try
+         {
+            auto num = state->blockNum();
+            if (num == 2)
+               putLightRecord(DbId::firstBlock, num, lightHeaderBytes(state->info.header));
+            if (state->producers->algorithm == ConsensusAlgorithm::bft)
+            {
+               if (auto confirm = getBlockData(state->blockId()))
+               {
+                  if (confirmBlockNum(*confirm) == num)
+                  {
+                     putLightRecord(DbId::blockConfirm, num, *confirm);
+                     ownConfirm = std::move(confirm);
+                  }
+               }
+            }
+         }
+         catch (std::exception& e)
+         {
+            failed(e);
+            return;
+         }
+         // The finality part of an earlier change, if this is the first
+         // confirm at or after its end. A failure there does not keep this
+         // block's own record from being written.
+         if (ownConfirm)
+         {
+            try
+            {
+               recordFinality(state, *ownConfirm);
+            }
+            catch (std::exception& e)
+            {
+               failed(e);
+            }
+         }
+         if (!state->endsJointConsensus())
+            return;
+         try
+         {
+            if (!lightVerifyFn)
+            {
+               PSIBASE_LOG(logger, debug) << "no producer change record: no light check";
+               return;
+            }
+            auto record = producerChangeRecord(state);
+            putLightRecord(DbId::producerChange, record.start, psio::to_pssz(record));
+            if (record.proofKind == ProducerChangeRecord::blockConfirm)
+            {
+               putLightRecord(DbId::blockConfirm, record.commit, record.proof);
+               keptConfirms().insert(record.commit);
+            }
+            // Only the newest change waits for its finality part: a further
+            // change has ended, and the earlier one stays without.
+            auto& waiting = awaitingFinality();
+            waiting.clear();
+            waiting[record.end] = record.start;
+            // (a confirm of the end block itself, by both sets)
+            if (ownConfirm)
+               recordFinality(state, *ownConfirm);
+         }
+         catch (std::exception& e)
+         {
+            failed(e);
+         }
+      }
+
+      // The changes whose record has no finality part yet: end -> start.
+      // After a start of the node, the newest record if it has none.
+      std::map<BlockNum, BlockNum>& awaitingFinality()
+      {
+         if (!awaitingFinalityMap)
+         {
+            awaitingFinalityMap.emplace();
+            auto rows = lightRecords(DbId::producerChange);
+            if (!rows.empty() &&
+                psio::validate_strict<ProducerChangeRecord>(psio::pssz{}, rows.back().second).ok())
+            {
+               auto record = psio::from_pssz<ProducerChangeRecord>(rows.back().second);
+               if (!record.finality)
+                  (*awaitingFinalityMap)[record.end] = record.start;
+            }
+         }
+         return *awaitingFinalityMap;
+      }
+
+      // `confirm` is a BlockConfirm of `state`'s block, which is
+      // irreversible. If a change that ended at or before it has no
+      // finality part, this is the first confirm the node holds at or
+      // after its end: the record is written again, once, with the part.
+      void recordFinality(const BlockHeaderState* state, std::span<const char> confirm)
+      {
+         auto                                     num = state->blockNum();
+         std::vector<std::pair<BlockNum, BlockNum>> due;
+         for (const auto& [end, start] : awaitingFinality())
+         {
+            if (end <= num)
+               due.push_back({end, start});
+         }
+         for (const auto& [end, start] : due)
+         {
+            awaitingFinality().erase(end);
+            try
+            {
+               if (auto record = withFinality(start, end, state, confirm))
+               {
+                  putLightRecord(DbId::producerChange, start, psio::to_pssz(*record));
+                  putLightRecord(DbId::blockConfirm, num, confirm);
+                  keptConfirms().insert(num);
+               }
+            }
+            catch (...)
+            {
+               awaitingFinality()[end] = start;
+               throw;
+            }
+         }
+      }
+
+      // The record of the change start..end with its finality part, or
+      // nothing if it is not to have one (it has one, the confirm is too
+      // far from the end, a header between is gone, no check is at hand).
+      std::optional<ProducerChangeRecord> withFinality(BlockNum                start,
+                                                       BlockNum                end,
+                                                       const BlockHeaderState* state,
+                                                       std::span<const char>   confirm)
+      {
+         auto num = state->blockNum();
+         if (!confirmVerifyFn)
+            return {};
+         auto bytes = lightRecord(DbId::producerChange, start);
+         if (!bytes || !psio::validate_strict<ProducerChangeRecord>(psio::pssz{}, *bytes).ok())
+            return {};
+         auto record = psio::from_pssz<ProducerChangeRecord>(*bytes);
+         if (record.finality || record.end != end || num < end ||
+             num - end > ProducerChangeRecord::maxFinalityDistance)
+            return {};
+         ProducerChangeFinality finality{.blockNum = num,
+                                         .confirm  = {confirm.begin(), confirm.end()}};
+         Checksum256 previous = BlockInfo{psio::from_pssz<BlockHeader>(record.endHeader)}.blockId;
+         for (BlockNum between = end + 1; between <= num; ++between)
+         {
+            BlockHeader header;
+            if (between == num)
+               header = state->info.header;
+            else if (auto block = get_block_by_num(between))
+               header = (*block)->block().header().unpack();
+            else
+               return {};
+            check(header.previous == previous,
+                  "the headers after the end of a producer change are not a chain from its end");
+            header.authCode.reset();
+            previous = BlockInfo{header}.blockId;
+            finality.headers.push_back(psio::to_pssz(header));
+         }
+         check(previous == state->blockId(),
+               "the headers after the end of a producer change do not lead to the confirmed "
+               "block");
+         check(confirmBlockNum(confirm) == num,
+               "the BlockConfirm of the finality part of a producer change record is not of "
+               "its block");
+         confirmVerifyFn(state, confirm);
+         record.finality = std::move(finality);
+         return record;
+      }
+
+      // A confirm that is stored after its block became irreversible (a
+      // single producer commits its block before it signs the commit)
+      void recordLateConfirm(const Checksum256& id, std::span<const char> confirm)
+      {
+         try
+         {
+            auto num = getBlockNum(id);
+            if (num > commitIndex || num < 2 || confirmBlockNum(confirm) != num)
+               return;
+            if (get_block_id(num) != id)
+               return;
+            putLightRecord(DbId::blockConfirm, num, confirm);
+            if (auto state = get_state(id))
+            {
+               if (state->producers->algorithm == ConsensusAlgorithm::bft)
+                  recordFinality(state, confirm);
+            }
+         }
+         catch (std::exception& e)
+         {
+            ++lightRecordErrorCount;
+            PSIBASE_LOG(logger, error)
+                << "the block's light records were not written: " << e.what();
+         }
+      }
+
+      // The record of the change that `state`, its end block, ends: this
+      // node's own headers, and as the proof the signature of the end block
+      // (out of a CFT set) or a confirm the node holds of a block of the
+      // change (out of a BFT set), whichever passes the light check.
+      ProducerChangeRecord producerChangeRecord(const BlockHeaderState* state)
+      {
+         auto start   = state->nextProducersBlockNum;
+         auto end     = state->blockNum();
+         auto missing = [&](BlockNum num)
+         {
+            return std::runtime_error("producer change " + std::to_string(start) + ".." +
+                                      std::to_string(end) + ": block " + std::to_string(num) +
+                                      " is missing");
+         };
+         auto headerOf = [&](BlockNum num) -> BlockHeader
+         {
+            if (num == end)
+               return state->info.header;
+            if (auto block = get_block_by_num(num))
+               return (*block)->block().header().unpack();
+            throw missing(num);
+         };
+         auto xidOf = [&](BlockNum num)
+         {
+            return ExtendedBlockId{num == end ? state->blockId() : get_block_id(num), num};
+         };
+         auto endBlock = get(state->blockId());
+         if (!endBlock)
+            throw missing(end);
+         std::vector<char> signature = (*endBlock)->signature().unpack();
+         auto lightState             = [&](std::optional<BlockNum> commit)
+         {
+            LightHeaderState light{systemContext, state};
+            light.prevBlockNum = end - 1;
+            light.pendingBlocks.push_back(xidOf(start));
+            if (commit)
+               light.pendingBlocks.push_back(xidOf(*commit));
+            light.pendingBlocks.push_back(xidOf(end));
+            return light;
+         };
+         auto signedBlock = [&](std::optional<std::vector<char>> aux)
+         {
+            return psio::shared_pssz<SignedBlock>(
+                SignedBlock{Block{state->info.header, {}}, signature, std::move(aux)});
+         };
+
+         ProducerChangeRecord record{.start = start, .end = end};
+         if (state->producers->algorithm == ConsensusAlgorithm::cft)
+         {
+            // (An outgoing set without producers, the first block's, has
+            // no key to verify with: the light check of a CFT set does
+            // nothing for it, and a node built without CFT need not be
+            // asked.)
+            record.commit    = state->producers->size() == 0
+                                   ? state->info.header.commitNum
+                                   : lightVerifyFn(lightState({}), state->info, signedBlock({}));
+            record.proofKind = ProducerChangeRecord::endSignature;
+            record.proof     = signature;
+         }
+         else
+         {
+            std::vector<std::vector<char>> candidates;
+            if (auto aux = (*endBlock)->auxConsensusData())
+               candidates.push_back(aux->unpack());
+            if (auto data = getBlockData(state->blockId()))
+               candidates.push_back(std::move(*data));
+            auto committed = state->info.header.commitNum;
+            if (committed >= start && committed < end)
+            {
+               if (auto data = getBlockData(get_block_id(committed)))
+                  candidates.push_back(std::move(*data));
+            }
+            bool        found = false;
+            std::string lastError = "producer change " + std::to_string(start) + ".." +
+                                    std::to_string(end) + ": the node holds no BlockConfirm for it";
+            for (auto& aux : candidates)
+            {
+               auto of = confirmBlockNum(aux);
+               if (!of || *of < start || *of > end)
+                  continue;
+               try
+               {
+                  record.commit    = lightVerifyFn(lightState(*of), state->info, signedBlock(aux));
+                  record.proofKind = ProducerChangeRecord::blockConfirm;
+                  record.proof     = std::move(aux);
+                  found            = true;
+                  break;
+               }
+               catch (std::exception& e)
+               {
+                  lastError = e.what();
+               }
+            }
+            if (!found)
+               throw std::runtime_error(lastError);
+         }
+         check(record.commit >= start && record.commit <= end,
+               "the block a producer change commits is outside the change");
+         record.startHeader  = lightHeaderBytes(headerOf(start));
+         record.commitHeader = lightHeaderBytes(headerOf(record.commit));
+         record.endHeader    = lightHeaderBytes(state->info.header);
+         return record;
+      }
+
+      // The confirms that are never dropped: the one each producer change
+      // record names as its proof, and the one of its finality part.
+      std::set<BlockNum>& keptConfirms()
+      {
+         if (!keptConfirmSet)
+         {
+            keptConfirmSet.emplace();
+            systemContext->sharedDatabase.kvScanSubjective(
+                *writer, DbId::producerChange, {},
+                [&](std::span<const char>, std::span<const char> value)
+                {
+                   if (!psio::validate_strict<ProducerChangeRecord>(psio::pssz{}, value).ok())
+                      return;
+                   auto record = psio::from_pssz<ProducerChangeRecord>(value);
+                   if (record.proofKind == ProducerChangeRecord::blockConfirm)
+                      keptConfirmSet->insert(record.commit);
+                   if (record.finality)
+                      keptConfirmSet->insert(record.finality->blockNum);
+                });
+         }
+         return *keptConfirmSet;
+      }
+
+      // Drops the rows of blockConfirm whose block's time is more than the
+      // retention before the time of block `irreversible`: at most
+      // pruneBatch a call, so a backlog is worked off over many blocks.
+      // Kept: keptConfirms(), and while a change of the producers is
+      // pending every confirm from its start on (its record is not written
+      // yet). A confirm of a block whose header the node no longer has is
+      // dropped as old.
+      void pruneConfirms(BlockNum irreversible)
+      {
+         if (!confirmRetention)
+            return;
+         try
+         {
+            auto newest = get_state(get_block_id(irreversible));
+            if (!newest)
+               return;
+            auto     limit = newest->info.header.time - *confirmRetention;
+            BlockNum pendingStart =
+                newest->nextProducers && !newest->endsJointConsensus()
+                    ? newest->nextProducersBlockNum
+                    : std::numeric_limits<BlockNum>::max();
+            auto& kept = keptConfirms();
+            for (std::size_t i = 0; i < pruneBatch; ++i)
+            {
+               auto row = systemContext->sharedDatabase.kvGreaterEqualSubjective(
+                   *writer, DbId::blockConfirm, psio::to_key(confirmPruneFrom));
+               if (!row || row->first.size() != 4)
+                  return;
+               auto num = BlockNum{static_cast<unsigned char>(row->first[0])} << 24 |
+                          BlockNum{static_cast<unsigned char>(row->first[1])} << 16 |
+                          BlockNum{static_cast<unsigned char>(row->first[2])} << 8 |
+                          BlockNum{static_cast<unsigned char>(row->first[3])};
+               if (num >= pendingStart || num >= irreversible)
+                  return;
+               auto block = get_block_by_num(num);
+               if (block && (*block)->block().header().time().unpack() >= limit)
+                  return;  // the rows from here on are newer
+               if (!kept.contains(num))
+                  systemContext->sharedDatabase.kvRemoveSubjective(*writer, DbId::blockConfirm,
+                                                                   row->first);
+               confirmPruneFrom = num + 1;
+            }
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, warning) << "confirms were not pruned: " << e.what();
+         }
+      }
+      static constexpr std::size_t        pruneBatch = 64;
+      std::optional<std::chrono::seconds> confirmRetention = defaultConfirmRetention;
+      BlockNum                            confirmPruneFrom = 0;
+      std::optional<std::set<BlockNum>>   keptConfirmSet;
+
+      LightVerifyFn                               lightVerifyFn;
+      ConfirmVerifyFn                             confirmVerifyFn;
+      std::optional<std::map<BlockNum, BlockNum>> awaitingFinalityMap;
+      std::uint64_t lightRecordErrorCount = 0;
+
+     public:
       std::optional<std::vector<char>> getBlockData(const Checksum256& id) const
       {
          if (auto data = systemContext->sharedDatabase.kvGetSubjective(
@@ -2077,6 +2702,7 @@ namespace psibase
             auto [revision, id] =
                 blockContext->writeRevision(prover, *claim, head->getNextAuthRevision());
             systemContext->sharedDatabase.setHead(*writer, revision);
+            releaseHeldSends(blockContext->current.header.blockNum, id);
             assert(head->blockId() == blockContext->current.header.previous);
             if (auto events = blockContext->takeUiEvents(id))
             {

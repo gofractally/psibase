@@ -98,9 +98,27 @@ TEST_CASE("Steal resources")
                .succeeded());
    REQUIRE(buyFuel(VirtualServer::fuelAddress(Credentials::CREDENTIAL_SENDER, "1"), invRes));
 
+   // AN ACTION ALICE CANNOT PAY FOR, and that the invite's credential could:
+   // one row of 4 MB. Its size follows the price of disk, so it is checked
+   // against the service's own quote and not assumed. (It was 100,000 bytes
+   // while the default disk was 20 GB, where that cost 312 tokens; on the 1 TB
+   // default, gofractally/psibase#2445, 100,000 bytes cost 12.5 tokens, which
+   // alice's 100 tokens of fuel pay for, as they should.)
+   const std::uint32_t expensiveBytes = 4'000'000;
+   const std::uint64_t aliceFuel      = 100'0000;
+   auto expensiveCost = t.from(alice)
+                            .with(aliceKeys)
+                            .to<VirtualServer>()
+                            .get_disk_cost(expensiveBytes)
+                            .returnVal()
+                            .value;
+   INFO("storing " << expensiveBytes << " bytes costs " << expensiveCost);
+   REQUIRE(expensiveCost > aliceFuel);  // more than alice's fuel
+   REQUIRE(expensiveCost < invRes);     // and less than the invite's reserve holds
+
    REQUIRE(t.to<VirtualServer>().enable_billing().succeeded());
 
-   auto expensiveAction = transactor<CredResThief>().from(alice).useDisk(100'000);
+   auto expensiveAction = transactor<CredResThief>().from(alice).useDisk(expensiveBytes);
 
    expect(t.pushTransaction(t.makeTransaction({expensiveAction}), aliceKeys),
           "alice has insufficient resource balance");

@@ -126,7 +126,7 @@ is not held to the producers' number (no setting may be able to stop the
 chain) but to the constant 64, the largest value the producers' number may
 have, and its message is `exceeded maximum number of running services`.
 What it calls is the transaction service's `startBlock`, what that calls
-(the registered event indexer, the resource service) and the objective
+(the registered event indexer, which calls the merkle service where one has registered; the resource service) and the objective
 transaction callbacks, which the transaction service runs in every
 transaction, this one included. Only the transaction service can register
 an objective callback (`transact::addCallback` with `objective` requires

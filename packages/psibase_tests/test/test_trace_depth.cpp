@@ -433,12 +433,25 @@ TEST_CASE("the transaction service answers for the deepest transaction and for o
       REQUIRE(reply.status == HttpStatus::ok);
       CHECK(reply.contentType ==
             (binary ? "application/octet-stream" : "application/json"));
-      if (binary)
-         return psio::from_pssz<TransactionTrace>(reply.body);
-      return unpackReply<TransactionTrace>(std::move(reply));
+      auto answer = binary ? psio::from_pssz<PushReply>(reply.body)
+                           : unpackReply<PushReply>(std::move(reply));
+      if (answer.trace)
+         return std::move(*answer.trace);
+      return TransactionTrace{.error = std::move(answer.error)};
    };
+   // Answered when the block the transaction is in has ended; a failure at once
    auto applied = [&](std::uint32_t n, bool binary)
-   { return traceOf(post(n, "applied", binary).get(), binary); };
+   {
+      auto reply = post(n, "block", binary);
+      auto got   = reply.poll();
+      if (!got)
+      {
+         c.t.startBlock();
+         got = reply.poll();
+      }
+      REQUIRE(!!got);
+      return traceOf(std::move(*got), binary);
+   };
    // Blocks until the reply comes: the transaction is final, or expired
    auto final_ = [&](std::uint32_t n, bool binary)
    {

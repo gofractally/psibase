@@ -1,77 +1,44 @@
-use futures::executor::block_on;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::bindings::explorer::plugin::types::{BlockHeader, BlockRange};
 use crate::bindings::host::http::api::post_graphql_get_json;
-use crate::decode::ActionDecoder;
 use crate::errors::ErrorType;
 use psibase_plugin::Error;
 
-const DEFAULT_MAX_SEARCH_BLOCKS: u32 = 20000;
+// Explorer shows block headers and nothing of a block's body
+// (gofractally/psibase#2446): the explorer service has no query for a
+// transaction, an action or a count of either, and neither has this plugin.
 
 const HEADER_FIELDS: &str = "previous blockNum time producer term commitNum";
 
-/// Fields for list views, without `transactions`.
+/// Fields for list views.
 const BLOCK_SUMMARY_FIELDS: &str = "
     id
-    header { previous blockNum time producer term commitNum }
-    actionsReceived { service count }
+    header { previous blockNum time producer term commitNum eventMerkleRoot }
+    size
+    headerSize
 ";
 
-/// Deliberately omits action payloads.
-///
-/// `transaction` is redacted (null) unless the logged-in user is a party to it;
-/// `numActions` and `actionsReceived` are public.
-const SUMMARY_TRANSACTIONS_FIELD: &str = "
-    transactions {
-        id
-        numActions
-        transaction { actions { sender service method } }
+/// A consensus announced by a header.
+const CONSENSUS_FIELDS: &str = "
+    data {
+        ... on CftConsensus { cft: producers { name auth { service rawData } } }
+        ... on BftConsensus { bft: producers { name auth { service rawData } } }
     }
-";
-
-/// Fields for the block page, without `transactions`.
-const BLOCK_FULL_FIELDS: &str = "
-    id
-    header {
-        previous
-        blockNum
-        time
-        producer
-        term
-        commitNum
-        consensusState
-        trxMerkleRoot
-        eventMerkleRoot
-        newConsensus {
-            data {
-                ... on CftConsensus { cft: producers { name auth { service rawData } } }
-                ... on BftConsensus { bft: producers { name auth { service rawData } } }
-            }
-            services { codeNum codeHash vmType vmVersion }
-            wasmConfig {
-                numExecutionMemories
-                vmOptions {
-                    max_mutable_global_bytes
-                    max_pages
-                    max_table_elements
-                    max_stack_bytes
-                }
-            }
+    services { codeNum codeHash vmType vmVersion }
+    wasmConfig {
+        numExecutionMemories
+        vmOptions {
+            max_mutable_global_bytes
+            max_pages
+            max_table_elements
+            max_stack_bytes
         }
     }
-    actionsReceived { service count }
 ";
 
-const FULL_TRANSACTIONS_FIELD: &str = "
-    transactions {
-        id
-        numActions
-        transaction { actions { sender service method rawData } }
-        proofs
-    }
-";
+const SCANNED_FIELDS: &str = "scanned { first last hasOlder }";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,39 +88,6 @@ fn parse_header(value: Value) -> Result<Option<BlockHeader>, Error> {
     Ok(Some(header.into()))
 }
 
-/// Whether a block query failed because of what it would return: the answer exceeded a
-/// limit of the query service, or the service could not produce it at all. A query that
-/// the service rejected for any other reason (it did not parse or validate, an argument
-/// was refused) fails without its transactions too.
-fn failed_for_size(error: &Error) -> bool {
-    let rejected = error.message.starts_with("Graphql query error:");
-    !rejected
-        || error.message.contains("Response is larger than the limit allows.")
-        || error.message.contains("Query complexity exceeds the limit")
-}
-
-/// Runs the query built by `graphql` with `transactions` among the block fields. If that
-/// fails because the transactions are too large to return, runs it again without them;
-/// the returned flag says whether the transactions were included.
-fn query_blocks(
-    graphql: impl Fn(&str) -> String,
-    transactions: &str,
-) -> Result<(Value, bool), Error> {
-    match query(&graphql(transactions)) {
-        Ok(data) => Ok((data, true)),
-        Err(error) if failed_for_size(&error) => Ok((query(&graphql(""))?, false)),
-        Err(error) => Err(error),
-    }
-}
-
-/// Null `transactions` tell the UI that they can't be displayed. This differs from a
-/// redacted transaction, which has a null `transaction`.
-fn mark_transactions_unavailable(block: &mut Value) {
-    if let Some(block) = block.as_object_mut() {
-        block.insert("transactions".to_string(), Value::Null);
-    }
-}
-
 fn range_args(range: BlockRange) -> String {
     let numbers = [
         ("gt", range.gt),
@@ -177,76 +111,52 @@ fn range_args(range: BlockRange) -> String {
         .join(", ")
 }
 
-/// Redacted transactions have a null `transaction` and are left untouched.
-async fn decode_transaction(decoder: &ActionDecoder, trx: &mut Value) {
-    if let Some(actions) = trx
-        .get_mut("transaction")
-        .and_then(|t| t.get_mut("actions"))
-    {
-        decoder.decode_actions(actions).await;
-    }
-}
-
-async fn decode_transactions(decoder: &ActionDecoder, transactions: &mut Value) {
-    if let Some(transactions) = transactions.as_array_mut() {
-        for trx in transactions {
-            decode_transaction(decoder, trx).await;
-        }
+/// The arguments of a query that walks back through headers.
+fn scan_args(before: Option<u32>, max_blocks: Option<u32>) -> String {
+    let args = [("before", before), ("maxBlocks", max_blocks)]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|v| format!("{name}: {v}")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if args.is_empty() {
+        args
+    } else {
+        format!("({args})")
     }
 }
 
 pub fn get_blocks(range: BlockRange) -> Result<String, Error> {
     let args = range_args(range);
-    let (mut data, has_transactions) = query_blocks(
-        |transactions| {
-            format!(
-                "{{ blocks({args}) {{
-                    pageInfo {{ hasPreviousPage hasNextPage startCursor endCursor }}
-                    edges {{ cursor node {{ {BLOCK_SUMMARY_FIELDS} {transactions} }} }}
-                }} }}"
-            )
-        },
-        SUMMARY_TRANSACTIONS_FIELD,
-    )?;
-    if !has_transactions {
-        if let Some(edges) = data["blocks"]["edges"].as_array_mut() {
-            for edge in edges {
-                mark_transactions_unavailable(&mut edge["node"]);
-            }
-        }
-    }
+    let data = query(&format!(
+        "{{ blocks({args}) {{
+            pageInfo {{ hasPreviousPage hasNextPage startCursor endCursor }}
+            edges {{ cursor node {{ {BLOCK_SUMMARY_FIELDS} }} }}
+        }} }}"
+    ))?;
     Ok(to_json(&data["blocks"]))
 }
 
-fn query_block(block_num: u32, fields: &str, transactions: &str) -> Result<Option<Value>, Error> {
-    let (mut data, has_transactions) = query_blocks(
-        |transactions| format!("{{ block(blockNum: {block_num}) {{ {fields} {transactions} }} }}"),
-        transactions,
-    )?;
-    let Some(mut block) = non_null(data["block"].take()) else {
-        return Ok(None);
-    };
-    if !has_transactions {
-        mark_transactions_unavailable(&mut block);
-    }
-    Ok(Some(block))
-}
-
 pub fn get_block(block_num: u32) -> Result<Option<String>, Error> {
-    let Some(mut block) = query_block(block_num, BLOCK_FULL_FIELDS, FULL_TRANSACTIONS_FIELD)?
-    else {
-        return Ok(None);
-    };
-    block_on(decode_transactions(
-        &ActionDecoder::default(),
-        &mut block["transactions"],
-    ));
-    Ok(Some(to_json(&block)))
-}
-
-pub fn get_block_summary(block_num: u32) -> Result<Option<String>, Error> {
-    let block = query_block(block_num, BLOCK_SUMMARY_FIELDS, SUMMARY_TRANSACTIONS_FIELD)?;
-    Ok(block.map(|block| to_json(&block)))
+    let mut data = query(&format!(
+        "{{ block(blockNum: {block_num}) {{
+            id
+            header {{
+                previous
+                blockNum
+                time
+                producer
+                term
+                commitNum
+                consensusState
+                trxMerkleRoot
+                eventMerkleRoot
+                newConsensus {{ {CONSENSUS_FIELDS} }}
+            }}
+            size
+            headerSize
+        }} }}"
+    ))?;
+    Ok(non_null(data["block"].take()).map(|block| to_json(&block)))
 }
 
 pub fn get_block_header(block_num: u32) -> Result<Option<BlockHeader>, Error> {
@@ -261,25 +171,52 @@ pub fn get_head() -> Result<Option<BlockHeader>, Error> {
     parse_header(data["head"].take())
 }
 
-pub fn find_transaction(id: String, max_blocks: Option<u32>) -> Result<Option<String>, Error> {
-    let mut data = query(&format!(
-        "{{ transaction(id: {}, maxBlocks: {}) {{
-            blockNum blockId blockTime producer index
-            transaction {{
-                id
-                numActions
-                transaction {{ actions {{ sender service method rawData }} }}
-                proofs
+pub fn get_consensus_changes(
+    before: Option<u32>,
+    max_blocks: Option<u32>,
+) -> Result<String, Error> {
+    let args = scan_args(before, max_blocks);
+    let data = query(&format!(
+        "{{ consensusChanges{args} {{
+            changes {{
+                blockNum id time producer term commitNum kind previousTerm consensusState
+                newConsensus {{ {CONSENSUS_FIELDS} }}
             }}
-        }} }}",
-        serde_json::to_string(&id).unwrap(),
-        max_blocks.unwrap_or(DEFAULT_MAX_SEARCH_BLOCKS),
+            {SCANNED_FIELDS}
+        }} }}"
     ))?;
-    let Some(mut location) = non_null(data["transaction"].take()) else {
-        return Ok(None);
-    };
-    if let Some(trx) = location.get_mut("transaction") {
-        block_on(decode_transaction(&ActionDecoder::default(), trx));
-    }
-    Ok(Some(to_json(&location)))
+    Ok(to_json(&data["consensusChanges"]))
+}
+
+pub fn get_time_gaps(before: Option<u32>, max_blocks: Option<u32>) -> Result<String, Error> {
+    let args = scan_args(before, max_blocks);
+    let data = query(&format!(
+        "{{ timeGaps{args} {{
+            gaps {{ blockNum time producer previousTime previousProducer gapMs missedBlocks }}
+            total usualIntervalMs longestMs
+            {SCANNED_FIELDS}
+        }} }}"
+    ))?;
+    Ok(to_json(&data["timeGaps"]))
+}
+
+pub fn get_merkle_event_blocks(
+    before: Option<u32>,
+    max_blocks: Option<u32>,
+) -> Result<String, Error> {
+    let args = scan_args(before, max_blocks);
+    let data = query(&format!(
+        "{{ merkleEventBlocks{args} {{
+            blocks {{ blockNum id time producer eventMerkleRoot }}
+            {SCANNED_FIELDS}
+        }} }}"
+    ))?;
+    Ok(to_json(&data["merkleEventBlocks"]))
+}
+
+/// Whether the chain has the `merkle` service, which answers for a block's
+/// merkle events and their proofs.
+pub fn merkle_service_installed() -> Result<bool, Error> {
+    let data = query("{ merkleServiceInstalled }")?;
+    Ok(data["merkleServiceInstalled"].as_bool().unwrap_or(false))
 }

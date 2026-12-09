@@ -43,6 +43,8 @@ import { FLOOR_STATED_MS } from "./floor-record";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
 import type { VouchStore } from "./vouches";
+import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
+import type { OutsideStore } from "./outside-store";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -124,16 +126,15 @@ export type Stamped = { body: Uint8Array; block: number; id?: string; waited?: n
 /**
  * What became of a transaction that was applied: its id (the key store does
  * not say it: "") and the block it is IN, which is the node's own word
- * (`Psibase-In-Block` of the push's reply, which waits for application) or
- * is not said (0): a block is never guessed.
+ * (`block` of the push's reply, which waits for that block to be published)
+ * or is not said (0): a block is never guessed.
  */
 export type Submitted = {
     id: string;
     block?: number;
     /**
-     * The block the session reads from afterwards: `block`, or, where the
-     * node named none, the reply's stamp: the write is in the state as of
-     * that block.
+     * The block the session reads from afterwards: `block` (0 where the
+     * node named none).
      */
     floor?: number;
 };
@@ -211,6 +212,16 @@ export type HostDeps = {
     tables: TableStore;
     /** The host's record of standing permissions it saw the user give. */
     vouches: VouchStore;
+    /** The user's list of outside hosts (outside-store.ts). */
+    outsideStore: OutsideStore;
+    /**
+     * Has a request to a host outside the network made (outside.ts), through
+     * the `/host.html` frame of `channel`: the page that asked. `via`: the
+     * app whose plugin asks. Only called for a host on the user's list (the
+     * page that makes the request reads the list again). Rejects with a
+     * failure's text.
+     */
+    outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
     /** Whether an app's plugin subscribed the last time it ran here (subscribed.ts). */
     subscribed: SubscribedStore;
     /**
@@ -284,7 +295,23 @@ export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, r
     return asked.channel;
 };
 
-type Sub = { call: number; app: string; answered: number | undefined; head: boolean };
+type Sub = { call: number; app: string; answered: number | undefined; head: boolean; told: number };
+
+/**
+ * Whether a subscriber is sent an update of `block` that carries `events`
+ * events, given the last block it was told of (`sub.told`, which this
+ * moves on). A BLOCK IS ANNOUNCED ONCE: the socket says a block twice where
+ * it holds something for the subscription (its events when the transaction
+ * is applied, then the head's notice when the block is published), and a
+ * plugin says "as of block N" for each update it gets. Events are always
+ * delivered; an update that carries none is sent only for a block above
+ * the last one told.
+ */
+export const tellsOf = (sub: { told: number }, block: number, events: number): boolean => {
+    if (events === 0 && block <= sub.told) return false;
+    if (block > sub.told) sub.told = block;
+    return true;
+};
 type Open = { channel: Channel; id: number };
 
 export class ClientHost {
@@ -653,15 +680,19 @@ export class ClientHost {
                 let evidence: Evidence[] | undefined;
                 if (args.evidence !== undefined && args.evidence !== null) {
                     const bytes = (b: unknown) => (typeof b === "string" ? fromHex(b) : Array.isArray(b) ? Uint8Array.from(b as number[]) : undefined);
-                    const read = Array.isArray(args.evidence)
-                        ? (args.evidence as { verify_service: unknown; claim: unknown; proof: unknown }[]).map((piece) => ({
-                              verifyService: piece?.verify_service,
-                              claim: bytes(piece?.claim),
-                              proof: bytes(piece?.proof),
-                          }))
-                        : undefined;
+                    // Who attached each piece (`Submit.evidence_by`, the broker's word): as long as the evidence.
+                    const by: unknown[] | undefined = Array.isArray(args.evidence_by) ? args.evidence_by : undefined;
+                    const read =
+                        Array.isArray(args.evidence) && (args.evidence.length === 0 || by?.length === args.evidence.length)
+                            ? (args.evidence as { verify_service: unknown; claim: unknown; proof: unknown }[]).map((piece, i) => ({
+                                  verifyService: piece?.verify_service,
+                                  claim: bytes(piece?.claim),
+                                  proof: bytes(piece?.proof),
+                                  by: by![i],
+                              }))
+                            : undefined;
                     // What cannot be read is refused here, not signed without it.
-                    if (!read || read.some((piece) => typeof piece.verifyService !== "string" || !piece.claim || !piece.proof))
+                    if (!read || read.some((piece) => typeof piece.verifyService !== "string" || typeof piece.by !== "string" || !piece.claim || !piece.proof))
                         return this.fail(id, failure("host", "evidence: the broker's evidence cannot be read"));
                     if (read.length > 0) evidence = read as Evidence[];
                 }
@@ -699,9 +730,52 @@ export class ClientHost {
                             this.pushedIn(from);
                             // (A reply that names no block gave its own stamp: the node's head was there.)
                             if (!number) this.saw(from);
-                            // `Applied { id, block }`: the block has no id yet (it is not finished when the node answers).
+                            // `Applied { id, block }`: the block is published; its number is what `submit` hands on (the reply's block id is not carried here).
                             return { id, block: number ? { number, id: "" } : null };
                         }),
+                );
+            }
+            // A REQUEST TO A HOST OUTSIDE THE NETWORK (gofractally/psibase#2456; ../../../OUTSIDE-HOSTS.md).
+            // THE RULE, as every host keeps it:
+            //   - only inside a call a PAGE started (`pageThatAsked`: that page's call, still open, at the
+            //     root). A subscription's update, a timer and an event have no page at their root: refused;
+            //   - the host must be on the USER's list for (the page's app, the app whose plugin asks, the
+            //     host), exactly as written. The plugin's app is the broker's word (`call.app`), the page's
+            //     app is the host's own knowledge of who made the call at the root;
+            //   - not on the list: refused, with a kind of its own that says the three. This host has no
+            //     surface of its own to ask on, and never asks through a page; the list is the user's
+            //     screen's to fill. (clpsi asks in its terminal and remembers.)
+            // The request itself is outside.ts: no credential and no header of this network, no redirect
+            // followed, a capped answer, a time. It is made by `/outside.html`, a child of the asking page's
+            // `/host.html` frame and the one page whose policy allows it (../outside-frame.ts), which reads
+            // the list again itself.
+            case "outside": {
+                if (call.notification) return;
+                const page = pageThatAsked(this.open, call.root, call.origin);
+                if (typeof page === "string") return this.fail(id, failure("host", `an outside host is contacted only for what a page asked: ${page}`));
+                if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
+                const asked = (args.request ?? {}) as { method?: unknown; path?: unknown; content_type?: unknown; body?: unknown };
+                const bytes = typeof asked.body === "string" ? fromHex(asked.body) : Array.isArray(asked.body) ? Uint8Array.from(asked.body as number[]) : new Uint8Array();
+                const request: OutsideRequest = {
+                    host: String(args.host ?? ""),
+                    method: String(asked.method ?? ""),
+                    path: String(asked.path ?? ""),
+                    contentType: String(asked.content_type ?? ""),
+                    body: bytes,
+                };
+                const fault = requestFault(request);
+                if (fault) return this.fail(id, failure("host", fault));
+                const { chain, user, outsideStore } = this.deps;
+                return void settle(
+                    outsideStore.has(chain, user, page.app, call.app, request.host).then((allowed) => {
+                        if (!allowed)
+                            throw new Error(
+                                failure(NOT_ALLOWED, `${allowanceText(page.app, call.app, request.host, "may not contact")}: it is not on your list of outside hosts. ${ALLOWING_MEANS}`),
+                            );
+                        // (The page may have gone while the list was read: nobody is asking any more.)
+                        if (!this.channels.has(page)) throw new Error(failure("host", "the page that asked for this is gone"));
+                        return this.deps.outside(request, page, call.app).then((answer) => ({ status: answer.status, content_type: answer.contentType, body: toHex(answer.body) }));
+                    }),
                 );
             }
             case "vouch":
@@ -1252,7 +1326,7 @@ export class ClientHost {
                     this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
                     for (const sub of [...this.subs.values()])
-                        if (sub.answered !== undefined && block > sub.answered)
+                        if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
                             this.reply(sub.call, "next", { block, answer: null, events: [] });
                 },
                 answer: (number, block, status, body) => {
@@ -1266,6 +1340,7 @@ export class ClientHost {
                         return this.fail(sub.call, failure("refused", `the node refused the query (${status}): ${text}`));
                     }
                     sub.answered = block;
+                    sub.told = block;
                     this.saw(block);
                     // An answer used for the app's pages: they do not read below it (floor.ts, 3).
                     this.raise(this.pagesFor(sub.app, 0), block);
@@ -1282,6 +1357,8 @@ export class ClientHost {
                     // is answered from: asked plainly, that read was of the block before, and nothing asked
                     // again (floor.ts, 1). A block's notice with no event of this service in it raises nothing.
                     if (bodies.length > 0) this.raise(this.channels, block);
+                    // (A notice with nothing in it, of a block the subscriber was told of already, is not said again.)
+                    if (!tellsOf(sub, block, bodies.length)) return;
                     this.reply(sub.call, "next", { block, answer: null, events: bodies.map(toHex) });
                 },
                 // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself).
@@ -1314,7 +1391,7 @@ export class ClientHost {
             // The chain's head, which is on the socket for everybody:
             // nothing is asked of the node for it.
             this.events().start();
-            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true });
+            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head });
             return this.reply(call.id, "next", { block: this.head, answer: "", events: [] });
         }
         if (!this.deps.user) {
@@ -1336,7 +1413,7 @@ export class ClientHost {
         }
         const send = () => {
             if (this.ended) return;
-            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false });
+            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0 });
             this.events().subscribe(sub, call.app, query);
         };
         const begin = () => {

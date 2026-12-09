@@ -1,12 +1,15 @@
 import { useChainStats, useHead } from "@/store/use-live-chain";
 import {
     Activity,
-    ArrowLeftRight,
     Boxes,
+    GitFork,
     Globe,
     LayoutGrid,
     Radio,
+    ShieldCheck,
+    Timer,
     UserRound,
+    Waypoints,
 } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
@@ -25,7 +28,10 @@ import {
 const items = [
     { to: "/", label: "Dashboard", icon: Activity, end: true },
     { to: "/blocks", label: "Blocks", icon: Boxes },
-    { to: "/transactions", label: "Transactions", icon: ArrowLeftRight },
+    { to: "/merkle-events", label: "Merkle events", icon: Waypoints },
+    { to: "/consensus", label: "Consensus", icon: ShieldCheck },
+    { to: "/forks", label: "Forks", icon: GitFork },
+    { to: "/time-gaps", label: "Time gaps", icon: Timer },
     { to: "/providers", label: "Providers", icon: Radio },
     { to: "/services", label: "Services", icon: LayoutGrid },
     { to: "/network", label: "Network", icon: Globe },

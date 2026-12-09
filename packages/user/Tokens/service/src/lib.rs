@@ -109,6 +109,26 @@ pub const QUERY_SERVICE: AccountNumber = AccountNumber::new(psibase::account!("t
 // middle of that action. What makes it safe is in `tokens_core::actions`
 // (`gate`): at the call out nothing has been written, and nothing read
 // before the call is used after it.
+/// How long the proof of a proven transfer is kept, in days: the longest
+/// the merkle service keeps one. (Nothing is charged for it yet.)
+pub const PROOF_DAYS: u16 = 30;
+
+/// THE KEY OF A PROVEN TRANSFER'S MERKLE EVENT: the token, the beneficiary
+/// of the address the funds left and the beneficiary of the address they
+/// are at, 20 bytes, little-endian. The two people of a transfer, and a
+/// relayer told of it, can compute it and ask the merkle service for the
+/// proof (`merkle+1`: `proof`, `events`). It does not tell an account's
+/// addresses apart (kinds, tags, trustees): those are in the value, and
+/// the transfers between two accounts in one token are separate events
+/// under one key, each found by its block and place.
+pub fn proof_key(token: u32, from_beneficiary: u64, to_beneficiary: u64) -> Vec<u8> {
+    let mut key = Vec::with_capacity(20);
+    key.extend_from_slice(&token.to_le_bytes());
+    key.extend_from_slice(&from_beneficiary.to_le_bytes());
+    key.extend_from_slice(&to_beneficiary.to_le_bytes());
+    key
+}
+
 #[psibase::service(name = "tokens", tables = "tables::tables", recursive = true)]
 pub mod service {
     use crate::chain::Chain;
@@ -256,7 +276,10 @@ pub mod service {
     ///
     /// `flags`: 1 a merkle event for this transfer (one is also emitted
     /// where the address the funds leave has a standing order, see
-    /// `setOrder`); 2 wait for the receiver's acknowledgement.
+    /// `setOrder`); 2 wait for the receiver's acknowledgement. A MERKLE
+    /// EVENT MAKES THE TRANSFER PUBLIC: its token, addresses, amount,
+    /// memo and data can be read and proven by anyone who names the two
+    /// accounts, without signing in (`proof_key`).
     ///
     /// `terms`: THE TERMS THE SENDER EXPECTS of the escrow it pays into
     /// (the bits of `setOffer`); 0 states nothing. Stated, and `to` an

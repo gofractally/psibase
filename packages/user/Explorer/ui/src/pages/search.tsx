@@ -15,7 +15,7 @@ import { Button } from "@shared/shadcn/ui/button";
 
 const KIND_LABEL: Record<string, string> = {
     "block-number": "block number",
-    hash: "block or transaction ID",
+    hash: "block ID",
     "public-key": "public key",
     account: "account name",
     text: "text",
@@ -46,7 +46,6 @@ export const SearchPage = () => {
         staleTime: 5 * 60_000,
     });
     const producers = useLiveChain((s) => s.stats.producers);
-    const recentTxs = useLiveChain((s) => s.recentTransactions);
 
     const lower = q.toLowerCase();
     const fuzzyAccounts = useMemo(() => {
@@ -60,17 +59,9 @@ export const SearchPage = () => {
         return [...out.entries()].slice(0, 30);
     }, [packages.data, producers, lower]);
 
-    const partialTxs = useMemo(
-        () =>
-            lower.length >= 4
-                ? recentTxs.filter((t) => t.id.toLowerCase().includes(lower)).slice(0, 20)
-                : [],
-        [recentTxs, lower],
-    );
-
     if (!q) {
         return (
-            <PageHeader title="Search" description="Use the search box (⌘K) to look up blocks, transactions, accounts, or public keys." />
+            <PageHeader title="Search" description="Use the search box (⌘K) to look up blocks, accounts, or public keys." />
         );
     }
 
@@ -112,7 +103,7 @@ export const SearchPage = () => {
                     <SearchX className="text-muted-foreground size-8" />
                     <div className="text-lg font-semibold">
                         {kind === "hash"
-                            ? "No block or transaction with this ID"
+                            ? "No block with this ID"
                             : kind === "account"
                               ? `No account named “${q}”`
                               : kind === "public-key"
@@ -121,7 +112,7 @@ export const SearchPage = () => {
                     </div>
                     <p className="text-muted-foreground max-w-md text-sm">
                         {kind === "hash"
-                            ? "Transaction lookups scan the most recent 20,000 blocks. Older transactions can be found by browsing the block they were included in."
+                            ? "Explorer looks up blocks by their ID. It does not look up transactions."
                             : "Try one of the partial matches below, or refine your search."}
                     </p>
                 </div>
@@ -160,20 +151,6 @@ export const SearchPage = () => {
                 </Panel>
             )}
 
-            {partialTxs.length > 0 && (
-                <Panel title="Recent transactions with matching ID fragment" bodyClassName="p-2">
-                    <ul className="flex flex-col gap-1">
-                        {partialTxs.map((t) => (
-                            <li key={t.id} className="hover:bg-accent/40 flex items-center justify-between rounded-md px-2 py-1.5 font-mono text-xs">
-                                <Link to={`/tx/${t.id}`} className="text-primary hover:underline">
-                                    {t.id}
-                                </Link>
-                                <span className="text-muted-foreground">block {t.blockNum}</span>
-                            </li>
-                        ))}
-                    </ul>
-                </Panel>
-            )}
         </div>
     );
 };

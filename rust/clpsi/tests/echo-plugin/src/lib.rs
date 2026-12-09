@@ -95,6 +95,19 @@ interface! {
         /// if `verify` is empty): the claim (hex) that `verify` checks
         /// against `proof`. The transaction's id.
         fn prove(method: String, arguments: Vec<String>, verify: String, claim: String, proof: String) -> String;
+        /// Attaches one piece of evidence (and no action) to a transaction
+        /// another plugin opened and handed over
+        /// (`SharedTransaction::evidence`): whether the host took it, and
+        /// the host's words if it did not.
+        fn attach(handle: u64, verify: String, claim: String, proof: String) -> (bool, String);
+        /// One transaction of this app's service's action `method` (no
+        /// arguments) with one piece of evidence that is ATTACHED: by the
+        /// plugin of `with` (this same test plugin under another account),
+        /// or by this plugin itself when `with` is empty. With
+        /// `their_method`, the plugin of `with` also adds that action of
+        /// its own service. Whether it was applied, and the transaction's
+        /// id or the words of the failure (the attaching's, if that failed).
+        fn prove_with(with: String, method: String, their_method: String, verify: String, claim: String, proof: String) -> (bool, String);
         /// Asks the host for a service it does not have, as a plugin built
         /// for a newer host would: whether the failure is recognised as
         /// "no such method" (`Error::is_unknown_method`), which is what a
@@ -116,6 +129,15 @@ interface! {
         /// opened: the handle is 0). Whether it went on, and the other
         /// plugin's words if it did not.
         fn peek_assign(to: String, token: u32, name: String) -> (bool, String);
+        /// One request to a host outside the network (`host::outside`),
+        /// from wherever this was called: whether the host made it, and
+        /// then `<status> <content type> <the body as text>`; otherwise
+        /// the host's words.
+        fn outside(host: String, method: String, path: String, content_type: String, body: String) -> (bool, String);
+        /// Has ANOTHER app's plugin (`to`, this same test plugin under
+        /// another account) make the request: a plugin of one app asking
+        /// on a chain of requests another app's page started.
+        fn outside_through(to: String, host: String, path: String) -> (bool, String);
     }
 }
 
@@ -274,6 +296,38 @@ impl ApiHandler for Echo {
         }
         Ok(tx.submit().await?.id)
     }
+    async fn attach(&self, handle: u64, verify: String, claim: String, proof: String) -> Result<(bool, String)> {
+        let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+        let claim = claim
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?))
+            .collect::<Option<Vec<u8>>>()
+            .ok_or_else(|| pcp::Error::new("the claim is hex"))?;
+        match host::join_transaction(handle).evidence(verify, claim, proof.into_bytes()).await {
+            Ok(()) => Ok((true, String::new())),
+            Err(error) => Ok((false, error.message().to_string())),
+        }
+    }
+    async fn prove_with(&self, with: String, method: String, their_method: String, verify: String, claim: String, proof: String) -> Result<(bool, String)> {
+        let tx = host::open_transaction().await?;
+        tx.add(method, psio::to_pssz(&())).await?;
+        let attached = match with.is_empty() {
+            true => self.attach(tx.handle(), verify, claim, proof).await?,
+            false => api::Proxy(Remote::to(&with)).attach(tx.handle(), verify, claim, proof).await?,
+        };
+        if !attached.0 {
+            tx.drop().await?;
+            return Ok((false, format!("not attached: {}", attached.1)));
+        }
+        if !their_method.is_empty() {
+            api::Proxy(Remote::to(&with)).join(tx.handle(), their_method).await?;
+        }
+        match tx.submit().await {
+            Ok(applied) => Ok((true, applied.id)),
+            Err(error) => Ok((false, error.message().to_string())),
+        }
+    }
     async fn ask_newer_host(&self) -> Result<(bool, String)> {
         match Remote::to("host").call_raw("a_service_of_a_newer_host", Vec::new()).await {
             Ok(_) => Ok((false, "the host answered".to_string())),
@@ -308,6 +362,15 @@ impl ApiHandler for Echo {
     async fn shout(&self, text: String, times: u32) -> Result<()> {
         events::api::Proxy(Notify::views()).echoed(text, times);
         Ok(())
+    }
+    async fn outside(&self, host: String, method: String, path: String, content_type: String, body: String) -> Result<(bool, String)> {
+        match host::outside(host, host::OutsideRequest { method, path, content_type, body: body.into_bytes() }).await {
+            Ok(answer) => Ok((true, format!("{} {} {}", answer.status, answer.content_type, String::from_utf8_lossy(&answer.body)))),
+            Err(error) => Ok((false, error.message().to_string())),
+        }
+    }
+    async fn outside_through(&self, to: String, host: String, path: String) -> Result<(bool, String)> {
+        api::Proxy(Remote::to(&to)).outside(host, "GET".to_string(), path, String::new(), String::new()).await
     }
     async fn ask(&self, title: String, choices: Vec<String>) -> Result<String> {
         let index = host::ask(host::Question { title, text: String::new(), choices: choices.clone() }).await?;

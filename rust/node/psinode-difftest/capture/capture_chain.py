@@ -60,6 +60,24 @@ import psio         # noqa: E402
 import struct       # noqa: E402
 from services import transfer_args  # noqa: E402
 
+
+def record_reply(entry, reply):
+    '''Puts what a push was answered (a PushReply as parsed JSON:
+    packages/system/Transact/PUSH-LEVELS.md) in the record of the push:
+    `trace` is its trace, with the error of a transaction that did not reach
+    its level (or only that error, for a reply that has no trace); `level`,
+    `outcome` and `block` are the reply's.'''
+    try:
+        trace = psinode.reply_trace(reply)
+    except psinode.TransactionError as e:
+        trace = e.trace
+    entry['outcome'] = reply['outcome']
+    for name in ('level', 'block'):
+        if reply.get(name) is not None:
+            entry[name] = reply[name]
+    if trace is not None:
+        entry['trace'] = trace
+
 # The token service. A boot with the TestUsers package gives alice and bob 1000000000
 # each of token 1, and each takes what the other sends at once.
 SERVICE = 'tokens'
@@ -384,28 +402,27 @@ class Capture:
         of one that failed. `head` is the node's head block when it was
         pushed. (Transactions the psibase command line pushes are not seen
         here; they are in the blocks.)'''
-        def push(trx, keys=[], wait_for='applied'):
+        def push(trx, keys=[], wait_for='block'):
             head = self.head(node)
             packed = node.pack_signed_transaction(trx, keys)
             with node.post('/push_transaction?wait_for=%s' % wait_for, service='transact',
                            headers={'Content-Type': 'application/octet-stream'}, data=packed) as result:
                 entry = {'node': node.hostname, 'head': head['blockNum'] if head else None,
                          'packed': packed.hex(), 'status': result.status_code}
-                trace = None
+                reply = None
                 try:
-                    trace = result.json()
-                    entry['trace'] = trace
+                    reply = result.json()
+                    record_reply(entry, reply)
                 except Exception:
+                    reply = None
                     entry['text'] = result.text[:4000]
                 after = self.head(node)
                 entry['headAfter'] = after['blockNum'] if after else None
                 self.traces.append(entry)
-                if trace is None:
-                    # Refused before it ran: the node answers with a text.
+                if reply is None:
+                    # Refused before it was accepted: the node answers with a text.
                     raise Exception('HTTP %d: %s' % (result.status_code, result.text[:400]))
-                if trace['error'] is not None:
-                    raise psinode.TransactionError(trace)
-                return trace
+                return psinode.reply_trace(reply)
         node.push_transaction = push
 
     def step(self, name, fn, required=False, fails=False):
@@ -648,27 +665,17 @@ class Capture:
             installed = self.step('install a package', install)
             if installed:
                 self.steps[-1]['package'] = installed
-            # A push returns when the transaction has run on the node's
-            # head state, which can be a block before it is in the chain: a
-            # step that needs the one before it is retried.
-            def retry(fn, tries=5):
-                last = None
-                for _ in range(tries):
-                    try:
-                        return fn()
-                    except psinode.TransactionError as e:
-                        last = e
-                        time.sleep(1.2)
-                raise last
             # TestUsers gave alice and bob token 1. A second token of alice's.
             self.step('alice creates a token',
                       lambda: a.push_action('alice', SERVICE, 'create',
                                             {'precision': 4, 'max_issued': {'value': 1000000000000}}))
 
-            self.step('first transfer', lambda: retry(lambda: a.push_action(
-                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 10000, 'first'))))
-            self.step('bob can send', lambda: retry(lambda: a.push_action(
-                'bob', SERVICE, 'transfer', transfer_args('bob', 'alice', 1, 10000, 'first back'))))
+            # (A push is answered when its block is the head, on both
+            # nodes: the next step sees what the one before it did.)
+            self.step('first transfer', lambda: a.push_action(
+                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 10000, 'first')))
+            self.step('bob can send', lambda: a.push_action(
+                'bob', SERVICE, 'transfer', transfer_args('bob', 'alice', 1, 10000, 'first back')))
         self.transfers(a, self.args.transfers, suffix)
 
     def raw_action(self, a, sender, service, method, data=b'', claims=[], proofs=None, name=None, fails=False):

@@ -245,6 +245,16 @@ namespace psibase::net
                              prods.to_string() + ")");
       }
 
+      // (for the node's light records, ForkDb::onConfirmVerify)
+      void verify_block_confirm(const BlockHeaderState* state, std::span<const char> confirm)
+      {
+         if (state->producers->algorithm != ConsensusAlgorithm::bft)
+            return Base::verify_block_confirm(state, confirm);
+         auto data = psio::from_pssz<BlockConfirm>(confirm);
+         check(data.blockNum == state->blockNum(), "BlockConfirm of another block");
+         verifyIrreversibleSignature(data, state);
+      }
+
       void verifyIrreversibleSignature(const BlockConfirm& commits, const BlockHeaderState* state)
       {
          verifyMsig<CommitMessage>(state->getProdsAuthRevision(), state->blockId(), commits.commits,
@@ -830,9 +840,40 @@ namespace psibase::net
          }
          Checksum256       id    = leader_view.best_message->data->best_prepared();
          BlockHeaderState* state = chain().get_state(id);
+         // A view change whose block this node cannot check (it names no
+         // block, or a committed block whose state is gone) carries no
+         // prepares that could be verified. The view then starts from this
+         // node's last irreversible block, and that is safe when that
+         // block is at least as good as what the leader says it prepared:
+         // the term it names must not be above the irreversible block's.
+         // (The block it names, if any, is at or below that block.) A
+         // producer that signed a commit for a later block holds a pair
+         // above that limit and is not counted. With a higher term the
+         // pair (best_prepared_term, best_prepared) would be an unproven
+         // limit that outranks the view changes of producers holding real
+         // prepares, and the view would start below a block they
+         // committed (gofractally/psibase#2450; the Rust node's
+         // `get_subtree_from_leader`, the same rule). If the irreversible
+         // block's state cannot be had, only 0 passes.
+         auto unproven = [&](const char* what) -> BlockHeaderState*
+         {
+            auto*   root  = chain().get_state(chain().get_block_id(chain().commit_index()));
+            TermNum limit = root ? root->info.header.term : 0;
+            TermNum term  = leader_view.best_message->data->best_prepared_term();
+            if (term > limit)
+            {
+               PSIBASE_LOG(logger, warning)
+                   << "invalid view change: " << what << " in term " << term
+                   << ", above the irreversible block's term " << limit;
+               return nullptr;
+            }
+            return root;
+         };
          if (id == Checksum256{})
          {
-            state = chain().get_state(chain().get_block_id(chain().commit_index()));
+            state = unproven("no block");
+            if (!state)
+               return nullptr;
          }
          else if (state)
          {
@@ -847,7 +888,14 @@ namespace psibase::net
          {
             if (chain().get_block_id(getBlockNum(id)) == id)
             {
-               state = chain().get_state(chain().get_block_id(chain().commit_index()));
+               // The block is committed and its state is gone. An honest
+               // leader that still has the state sends the block's term
+               // and the prepares; one that has dropped it too sends term
+               // 0 (make_view_change). Both are at or below the
+               // irreversible block's term.
+               state = unproven("an irreversible block");
+               if (!state)
+                  return nullptr;
             }
             else
             {

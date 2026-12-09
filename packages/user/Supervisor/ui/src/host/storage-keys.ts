@@ -19,6 +19,10 @@
 //     client plugin subscribed the last time it ran here (subscribed.ts):
 //     the host opens the event socket's connection ahead only then. A
 //     fact about an app's code: no credential, no user, no data.
+//   - `HOST_OUTSIDE_DB` (IndexedDB): the user's list of outside hosts, by
+//     [chain id, user, app, via, host] (outside-store.ts): which app,
+//     through which app's plugin, may contact which host outside the
+//     network. The user's own setting. No credential.
 //   - `HOST_FLOOR_PREFIX`<chain id>:<user> (localStorage; floor-record.ts):
 //     the block of that user's last transaction through the host and the
 //     time its receipt passed, `{ floor, at }`: two numbers. A host started
@@ -42,6 +46,8 @@ export const HOST_VOUCHES_DB = "psibase-client-host-vouches";
 export const HOST_VOUCHES_STORE = "vouches";
 export const HOST_HABITS_DB = "psibase-client-host-habits";
 export const HOST_HABITS_STORE = "subscribed";
+export const HOST_OUTSIDE_DB = "psibase-client-host-outside";
+export const HOST_OUTSIDE_STORE = "allowed";
 /** The start of the name of each user's floor record: `<this><chain id>:<user>` (floor-record.ts). */
 export const HOST_FLOOR_PREFIX = "psibase-client-host-floor:";
 
@@ -205,6 +211,42 @@ const removeHabits = (idb: IDBFactory, app?: string) =>
         }
     });
 
+/** The user's list of outside hosts (outside-store.ts): what involves one app (as the page's or as the plugin's), or all. Never rejects. */
+const removeOutside = (idb: IDBFactory, app?: string) =>
+    new Promise<void>((resolve) => {
+        const failed = (e: unknown) => {
+            console.error("client host: the list of outside hosts could not be emptied:", e);
+            resolve();
+        };
+        try {
+            const open = idb.open(HOST_OUTSIDE_DB, 1);
+            open.onupgradeneeded = () => open.result.createObjectStore(HOST_OUTSIDE_STORE);
+            open.onerror = () => failed(open.error);
+            open.onblocked = () => failed("blocked");
+            open.onsuccess = () => {
+                const db = open.result;
+                db.onversionchange = () => db.close();
+                const tx = db.transaction(HOST_OUTSIDE_STORE, "readwrite");
+                const store = tx.objectStore(HOST_OUTSIDE_STORE);
+                if (app === undefined) store.clear();
+                else {
+                    const cursor = store.openKeyCursor();
+                    cursor.onsuccess = () => {
+                        const at = cursor.result;
+                        if (!at) return;
+                        // [chain id, user, app, via, host]
+                        if (Array.isArray(at.key) && (at.key[2] === app || at.key[3] === app)) store.delete(at.key);
+                        at.continue();
+                    };
+                }
+                tx.oncomplete = () => (db.close(), resolve());
+                tx.onerror = tx.onabort = () => (db.close(), failed(tx.error));
+            };
+        } catch (e) {
+            failed(e);
+        }
+    });
+
 export const clearHostState = async (app?: string): Promise<void> => {
     try {
         globalThis.localStorage?.removeItem(HOST_IDENTITY_KEY);
@@ -231,6 +273,7 @@ export const clearHostState = async (app?: string): Promise<void> => {
     // The host's record of standing permissions goes with the rows that hold their terms.
     await removeVouches(idb, app);
     await removeHabits(idb, app);
+    await removeOutside(idb, app);
     if (app !== undefined) return;
     await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
