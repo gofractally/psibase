@@ -71,11 +71,12 @@ describe("the addresses of the sign-in pages", () => {
     it("are these eight, each spelled once", () => {
         at("https://tokens.psibase.example:8443/history?tab=2#row-5");
         const back = encodeURIComponent("/history?tab=2#row-5");
-        expect(account.links.switchTo("bob")).toBe(`${SIGN_IN}?step=account&switch=bob&app=tokens&path=${back}`);
-        expect(account.links.switchTo()).toBe(`${SIGN_IN}?step=account&app=tokens&path=${back}`);
-        expect(account.links.signIn()).toBe(`${SIGN_IN}?app=tokens&path=${back}`);
-        expect(account.links.signOut()).toBe(`${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F`);
-        expect(account.links.manage()).toBe(`${SIGN_IN}?step=manage&app=tokens&path=${back}`);
+        // (Each address of the sign-in page that a press leads to says so, `asked=1`: sign-in/quiet.ts.)
+        expect(account.links.switchTo("bob")).toBe(`${SIGN_IN}?step=account&switch=bob&app=tokens&path=${back}&asked=1`);
+        expect(account.links.switchTo()).toBe(`${SIGN_IN}?step=account&app=tokens&path=${back}&asked=1`);
+        expect(account.links.signIn()).toBe(`${SIGN_IN}?app=tokens&path=${back}&asked=1`);
+        expect(account.links.signOut()).toBe(`${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F&asked=1`);
+        expect(account.links.manage()).toBe(`${SIGN_IN}?step=manage&app=tokens&path=${back}&asked=1`);
         expect(account.links.profile()).toBe("https://profiles.psibase.example:8443/");
         // The way back to the network's front page (gofractally/psibase#2438).
         expect(account.links.home()).toBe("https://www.psibase.example:8443/");
