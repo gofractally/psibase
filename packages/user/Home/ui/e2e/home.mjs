@@ -549,7 +549,7 @@ await step(p, "a browser that does not say where a request comes from: the app's
 // THE OTHER ORDER, by somebody else in a browser of their own: the walk above opens the Wallet first and the Terminal
 // after it; here the Terminal is the first app the account opens, and the Wallet the second.
 const B = `dl${rand()}`;
-await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet second: under the dock's note the terminal starts nothing, after the one press it is ${B}'s, and the wallet opens beside it`, async () => {
+await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet second: under the dock's note the terminal starts nothing, after the one press it is ${B}'s, the wallet opens beside it, and the Bridge's text screen opens in the terminal`, async () => {
     const q = await person();
     const tab = q.page;
     const home = async () => new URL(tab.url()).host === `home.${root}` && (await tab.evaluate(() => window.__home?.account)) === B;
@@ -599,9 +599,23 @@ await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet seco
     check(!/session is over/.test(after) && !(await tab.locator("#note:not([hidden])").isVisible()), `back at the terminal: ${after.replace(/\s+/g, " ").slice(0, 200)}`);
     const said = q.log.filter((l) => /do not agree on who is signed in/.test(l));
     check(said.length === 0, `the terminal's page said: ${said.join(" | ")}`);
+    // THE BRIDGE'S TEXT SCREEN, in the Terminal in the dock: the bridge is offered there as every app with a text
+    // screen is (Cli apps.ts; it once was not, the terminal's names did not have it), and its number opens it.
+    // (The chain under test has the Bridge installed: the walk's own script installs it beside Home.)
+    const bridgeCard = /(\d)\s+(Bridge|bridge)\b/.exec(after)?.[1];
+    check(bridgeCard, `the terminal offers no bridge: "${after.replace(/\s+/g, " ").slice(0, 300)}"`);
+    await frameOf(tab, "cli").locator("#terminal").click();
+    await tab.keyboard.press(bridgeCard);
+    let bridge = "";
+    for (const until = Date.now() + T; !bridge.split("\n")[0].includes("clpsi  bridge"); ) {
+        if (Date.now() > until) throw new Error(`the bridge's screen did not open in the terminal: "${bridge.replace(/\s+/g, " ").slice(0, 300)}"`);
+        await tab.waitForTimeout(150);
+        bridge = await screen();
+    }
+    check(bridge.split("\n")[0].includes(B) && !/session is over/.test(bridge), `the bridge's screen: ${bridge.replace(/\s+/g, " ").slice(0, 200)}`);
     await tab.screenshot({ path: `${shots}/8-terminal-first.png` }).catch(() => {});
     await q.context.close();
-    return `${asked}; the terminal's first line: ${landing.split("\n")[0].trim().replace(/\s+/g, " ").slice(0, 60)}; ${wallet}`;
+    return `${asked}; the terminal's first line: ${landing.split("\n")[0].trim().replace(/\s+/g, " ").slice(0, 60)}; ${wallet}; the bridge's screen in the terminal: ${bridge.split("\n").slice(0, 4).join(" ").replace(/\s+/g, " ").trim().slice(0, 140)}`;
 }, false);
 
 await done();
