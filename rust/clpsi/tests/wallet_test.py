@@ -1355,7 +1355,7 @@ def c6_shell(alice):
     screen = alice.headless(keys, app=None)
     parts = screen.split('----\n')
     check('Your apps' in parts[0] and 'tokens' in parts[0] and 'signed in as alice' in parts[0], 'no app named: the home screen, with the apps that have a view')
-    check('home' in parts[0].splitlines()[0], 'clpsi\'s bar says home')
+    check('home' in parts[0].splitlines()[0], 'clpsi\'s bar says home: %r' % parts[0].splitlines()[0])
     check('open, live in the background' in parts[1], 'F1: back at home, the wallet stays live behind it')
     bar = parts[2].splitlines()[0]
     check('✉ tokens: You received 3.0000 PSI from prod' in bar, 'what its plugin says in the background is a notice on clpsi\'s frame: ' + bar.strip()[-60:])
