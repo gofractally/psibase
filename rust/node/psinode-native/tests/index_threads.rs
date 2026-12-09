@@ -88,6 +88,8 @@ enum Load {
     /// The standard four, and then one to `idxb` whose value is what
     /// `indexGasStated` says (8 bytes).
     Billed,
+    /// A request to `idxroot` on thread 1 with a value of this many bytes.
+    RootValue(u32),
     /// This many requests, to this thread and service, with this gas.
     Requests(u32, u32, &'static str, u64),
     /// A request to `idxa`, then one to `idxb` whose value is what four
@@ -124,6 +126,7 @@ fn transact(load: Load) -> Vec<u8> {
         Load::Slow => request(1_000_000, 2, "idxslow", (32, 2), (40, 5)),
         Load::Calls => request(second, 3, "idxcall", (32, 2), (40, 5)),
         Load::Fails(len) => request(second, 3, "idxfail", (48, 1), (2048, len)),
+        Load::RootValue(len) => request(0, 1, "idxroot", (32, 2), (2048, len)),
         Load::Requests(_, thread, service, gas) => request(gas, thread, service, (32, 2), (40, 5)),
         Load::Bench(_) => request(1 << 50, 3, "idxbench", (32, 2), (40, 5)),
         Load::SlowIfAction => request(0, 1, "idxroot", (32, 2), (40, 5)),
@@ -156,7 +159,7 @@ fn transact(load: Load) -> Vec<u8> {
         // node that produces stops it, after 1 ms)
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
+    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         if load != Load::Three {
@@ -1304,6 +1307,9 @@ fn an_index_service_cannot_call_another_service() {
 fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     assert_eq!(psibase::ConfigRow::CANNOT_FAIL_INDEX_THREAD, 1);
     assert_eq!(psibase::ConfigRow::default().cannot_fail_events_per_transaction(), 7);
+    // (the owner, 2026-12-09: "1000 is fine. value size of 1024")
+    assert_eq!(psibase::ConfigRow::default().cannot_fail_events_per_block(), 1000);
+    assert_eq!(psibase::ConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE, 1024);
     let second = 1_000_000_000u64;
     let attempt = |name: &str, load: Load| -> Result<(), String> {
         let mut node = Node::new(name, Mode::Threads);
@@ -1322,6 +1328,11 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     let error = attempt("class-gas", Load::Requests(1, 1, "idxroot", 1)).unwrap_err();
     assert!(error.contains("states no gas"), "{error}");
     // Seven a transaction; the eighth fails it, and says the limit
+    // A value of 1,024 bytes and no more; another thread takes more
+    attempt("class-value", Load::RootValue(1024)).unwrap();
+    let error = attempt("class-value-over", Load::RootValue(1025)).unwrap_err();
+    assert!(error.contains("index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE (1024)"), "{error}");
+    attempt("class-value-other", Load::Fails(1025)).unwrap();
     attempt("class-seven", Load::Requests(7, 1, "idxroot", 0)).unwrap();
     let error = attempt("class-eight", Load::Requests(8, 1, "idxroot", 0)).unwrap_err();
     assert!(error.contains("transaction exceeds maxCannotFailEventsPerTransaction (7)"), "{error}");

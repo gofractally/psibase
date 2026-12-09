@@ -175,9 +175,12 @@ impl ConfigRow {
     /// ([`CodeRow::INDEX_CANNOT_FAIL`]): only they are indexed there, and
     /// they nowhere else.
     pub const CANNOT_FAIL_INDEX_THREAD: u32 = 1;
-    /// NOT THE OWNER'S NUMBER: a placeholder until the cost of a merkle
-    /// event is measured.
-    pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK: u32 = 5000;
+    /// The owner's, 2026-12-09: "1000 is fine."
+    pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK: u32 = 1000;
+    /// The most bytes of value an index request to the thread of the
+    /// services that cannot fail may have (the owner, 2026-12-09: "value
+    /// size of 1024"). A request with more fails its transaction.
+    pub const MAX_CANNOT_FAIL_EVENT_VALUE: u32 = 1024;
     /// The owner's, 2026-12-08.
     pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION: u32 = 7;
 

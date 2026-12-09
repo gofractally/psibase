@@ -1481,6 +1481,15 @@ impl Host for NativeFunctions {
             "index request key too long",
         )?;
         check(value.len as usize <= MAX_UI_EVENT_SIZE, "index request value too large")?;
+        // The work of a service that cannot fail is bounded by the number
+        // of its events and by their size: the same on every node.
+        if thread == ConfigRow::CANNOT_FAIL_INDEX_THREAD && value.len > ConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE {
+            return Err(Error::msg(format!(
+                "index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE ({}): the value of an index request to the services that cannot fail",
+                ConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE
+            ))
+            .into());
+        }
         // The thread of the services that cannot fail takes no gas: its
         // events are limited by their number.
         check(

@@ -538,7 +538,7 @@ right. Words in quotation marks are the owner's.
 | 8 | "each indexer service gets a reputation for the variance in its runtime, and variance in its gas usage relative to dry-run estimate. We can track this subjectively, logging it in block summary." For each index service: ns a gas, variance of time, the ratio of real gas to trial gas and its variance. The budget charges the trial estimate widened by the variance, never more than the stated limit at the service's ns a gas (this last reading is the coordinator's, not the owner's words). One log line a block for each active service; shown under `/native/admin/perf` | **BUILT**: the record and the log line. **NOT BUILT**: `/native/admin/perf` (it does not show the index threads' other numbers either) |
 | 9 | A consensus cap on stated event gas for a thread in a block | **OPEN**. The coordinator's proposal. Not confirmed by the owner. Not built |
 | 10 | "* merkle events cannot fail *... they are a special class, a trusted service, with a defined workload." "there is no gas estimate for merkles, and they run without gas metering." | **BUILT** (`CodeRow::INDEX_CANNOT_FAIL`): its events state no gas (`gas` must be 0), run in an engine that counts none, are never marked, and a record that marks one is refused. A trap in one is handled as before |
-| 11 | "as a result there is a consensus budget of number merkle events per block, and all merkle events go to a single thread so that they do not compete with other threads. The problem we face is that the last transaction of a block could flood the merkle index... thus we have a max merkle event emit per transaction... configured by producers, defaulting to 7." | **BUILT** and tested, with a placeholder for the block's limit: [The cannot-fail thread](#the-cannot-fail-thread) |
+| 11 | "as a result there is a consensus budget of number merkle events per block, and all merkle events go to a single thread so that they do not compete with other threads. The problem we face is that the last transaction of a block could flood the merkle index... thus we have a max merkle event emit per transaction... configured by producers, defaulting to 7." | **BUILT** and tested. The block's limit is 1,000 and a value is at most 1,024 bytes ("1000 is fine. value size of 1024", 2026-12-09): [The cannot-fail thread](#the-cannot-fail-thread) |
 | 12 | "failed events go into a simple fail table sorted by blocknum/the event number/data... and they are considered erased after 1 hour.. they can then be dropped." | **BUILT** and tested: the row holds the event's key and value, and is erased one hour of block time after its block. See [The table of failed events](#the-table-of-failed-events) |
 
 ### What is built (steps A and B)
@@ -602,7 +602,7 @@ depends on it. One of the two has to change. The code follows rule 2.
 
 | | |
 |---|---|
-| Every node runs every event | With `gas` as its limit. Marked or not. The producer, a node that follows, a node that replays, and a node that does the work on the chain thread do the same |
+| Every node runs every event (**decided**, the owner, 2026-12-09: "all nodes run the indexers (event processors)"; it is what was built) | With `gas` as its limit. Marked or not. The producer, a node that follows, a node that replays, and a node that does the work on the chain thread do the same |
 | An event fails | By `abortMessage`, by a trap, by a call to another service, by having no such service, or by running out of its gas. Nothing else |
 | The producer | Sets the event's bit when it fails |
 | Any other node | Compares. An event that fails here and is not marked: the block is refused ("event N of the block is not in its record of failed events and failed in index service S here"). An event that is marked and does not fail here: the block is refused ("the block's record of failed events marks event N and index service S indexed it here"). A producer cannot fail an event by its own word. Tested both ways |
@@ -944,7 +944,8 @@ Tests: `the_record_has_these_sizes`, `a_record_expands_to_what_was_packed`,
 
 ### The cannot-fail thread
 
-**BUILT**, for rules 10 and 11. The block's limit is a placeholder.
+**BUILT**, for rules 10 and 11. The owner, 2026-12-09: "1000 is fine.
+value size of 1024, all nodes run the indexers (event processors)".
 
 1. **One thread.** Thread 1 (`ConfigRow::CANNOT_FAIL_INDEX_THREAD`, a
    constant). An `indexEvent` to thread 1 whose target is not a
@@ -967,17 +968,21 @@ Tests: `the_record_has_these_sizes`, `a_record_expands_to_what_was_packed`,
    fails with "transaction exceeds maxCannotFailEventsPerTransaction (7):
    the index requests a transaction may make to the services that cannot
    fail". The number in brackets is the limit in force.
-4. **Limit for a block.** `ConfigRow::maxCannotFailEventsPerBlock`, 5,000
-   when absent. **5,000 is a placeholder and not the owner's number.** A
+4. **Limit for a block.** `ConfigRow::maxCannotFailEventsPerBlock`, 1,000
+   when absent (the owner: "1000 is fine"). A
    producer that meets it puts the transaction off to a later block (as at
    65,535 events), unless the transaction is over the limit alone. A
    block over it is not valid: its transaction fails on the node that
-   follows with "block exceeds maxCannotFailEventsPerBlock (N)". The
-   arithmetic for the default: limit = (time the thread may use in a
-   block) / (cost of one event). psibase-ea is measuring merkle-core at 0,
-   100, 1,000 and 10,000 events a block; the default should come from
-   that. With the stand-in handler here (2.1 to 4.2 us an event) 5,000
-   events use 10 to 21 ms. At most 65,535.
+   follows with "block exceeds maxCannotFailEventsPerBlock (N)". With
+   the stand-in handler here (2.1 to 4.2 us an event) 1,000 events use 2
+   to 4 ms; the merkle service's own cost is psibase-ea's to measure. At
+   most 65,535.
+4a. **Limit for a value.** `ConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE`, 1,024
+   bytes, a constant (the owner: "value size of 1024"). An `indexEvent` to
+   thread 1 with a longer value fails the transaction on every node, in
+   trial runs too, with "index request value exceeds
+   MAX_CANNOT_FAIL_EVENT_VALUE (1024)". Threads 2 and 3 keep the limit of
+   a UI event. Tested at 1,024 and 1,025.
 5. **The row.** `psibase::ConfigRow` (native database, table 7), which
    already holds `maxUiEvents` and `maxHistoryEvents`. Two optional
    members at its end, the way `maxCallDepth` was added: absent means the
