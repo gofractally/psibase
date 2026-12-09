@@ -42,6 +42,10 @@ pub struct Home {
     /// not said.
     pub home_name: String,
     pub home_issuer: String,
+    /// ANOTHER TOKEN OF THE BRIDGE'S HERE HAS THE NAME THIS ONE WOULD
+    /// HAVE (the same name, from the same network): that token's number,
+    /// and this one stays without a name in the ledger. 0: none.
+    pub same_name: u32,
 }
 
 /// What this chain's bridge puts into a transfer of one of this chain's
@@ -252,6 +256,16 @@ mod service {
         WrappedTable::with_service(bridge::SERVICE)
     }
 
+    /// The bridge's other token here that has the ledger name this one
+    /// would have (its network's group, its home name); 0: none.
+    fn same_name(row: &bridge::tables::WrappedRow, home_name: &str) -> u32 {
+        if home_name.is_empty() {
+            return 0;
+        }
+        let Some(group) = bridge::tables::GroupTable::with_service(bridge::SERVICE).get_index_pk().get(&row.homeChain) else { return 0 };
+        psibase::services::tokens::Wrapper::call().getNamed(bridge::SERVICE, group.group, home_name.to_string()).filter(|other| *other != row.token).unwrap_or(0)
+    }
+
     fn home_row(row: &bridge::tables::WrappedRow) -> Home {
         let heard = bridge::tables::HeardTable::with_service(bridge::SERVICE).get_index_pk().get(&row.token);
         Home {
@@ -259,6 +273,7 @@ mod service {
             home_token: row.homeToken,
             token: row.token,
             home_name: heard.as_ref().map(|heard| heard.homeName.clone()).unwrap_or_default(),
+            same_name: same_name(row, heard.as_ref().map(|heard| heard.homeName.as_str()).unwrap_or_default()),
             home_issuer: heard.filter(|heard| heard.homeIssuer.value != 0).map(|heard| heard.homeIssuer.to_string()).unwrap_or_default(),
         }
     }

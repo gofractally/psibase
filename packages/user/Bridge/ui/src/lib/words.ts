@@ -349,7 +349,7 @@ export const sourceWords = (source: { what: string; from: { trustee: string }; n
 
 // ---- what the bridge says of a token (the page the wallet links as its issuer's) ----
 
-type AboutSaid = { token_name: string; bridged: boolean; home_token: number; home_symbol: string; home_issuer: string; unrecallable: boolean; unfreezable: boolean };
+type AboutSaid = { token_name: string; bridged: boolean; home_token: number; home_symbol: string; home_issuer: string; same_name: string; unrecallable: boolean; unfreezable: boolean };
 export const BRIDGE_TITLE = "Bridge";
 export const NO_SUCH_TOKEN = "There is no such token on this network.";
 export const ABOUT_COULD_NOT_BE_READ = "What the bridge knows of this token could not be read. Try again.";
@@ -363,6 +363,11 @@ export const aboutStandsFor = (about: AboutSaid) =>
     about.home_symbol ? `It stands for ${about.home_symbol.toUpperCase()} (token #${about.home_token}) of this network:` : `It stands for token #${about.home_token} of this network:`;
 export const aboutSymbolThere = (about: AboutSaid) => `Its symbol there: ${about.home_symbol ? about.home_symbol.toUpperCase() : NOT_KNOWN_HERE}.`;
 export const aboutIssuerThere = (about: AboutSaid) => `Its issuer there: ${about.home_issuer ? `@${about.home_issuer}` : NOT_KNOWN_HERE}.`;
+/** Why a bridge token has no short name of its own: another from the same network took it first. Empty: nothing to say. */
+export const aboutSameName = (about: AboutSaid) =>
+    about.same_name
+        ? `It has no name of its own here: ${about.same_name} already stands for another token called ${about.home_symbol ? about.home_symbol.toUpperCase() : "the same"} on that network. The two are different tokens: check the number above before you send or accept it.`
+        : "";
 export const aboutHere = (about: AboutSaid) =>
     `On this network it is issued by @bridge. ${about.token_name} is given out here only for the same amount of the original held on that network.`;
 export const aboutBack = (about: AboutSaid) =>

@@ -34,6 +34,8 @@ pub struct Home {
     /// What its home chain calls it, and who issues it there; empty: not said.
     pub home_name: String,
     pub home_issuer: String,
+    /// The bridge's other token here that has the name this one would have; 0: none.
+    pub same_name: u32,
 }
 
 fn home_of(value: &Value) -> Result<Option<Home>> {
@@ -43,7 +45,7 @@ fn home_of(value: &Value) -> Result<Option<Home>> {
     let chain = value["homeChain"].as_str().and_then(logic::chain_id).ok_or_else(|| left_out("a home chain"))?;
     let number = |field: &str| value[field].as_u64().map(|n| n as u32).ok_or_else(|| left_out("a token's number"));
     let text = |field: &str| value[field].as_str().unwrap_or_default().to_string();
-    Ok(Some(Home { chain, home_token: number("homeToken")?, token: number("token")?, home_name: text("homeName"), home_issuer: text("homeIssuer") }))
+    Ok(Some(Home { chain, home_token: number("homeToken")?, token: number("token")?, home_name: text("homeName"), home_issuer: text("homeIssuer"), same_name: value["sameName"].as_u64().unwrap_or(0) as u32 }))
 }
 
 /// What a send needs to know of a token and of the chain it is for.
@@ -58,7 +60,7 @@ pub struct SendFacts {
 }
 
 pub async fn send_facts(token: u32, to_chain: &str) -> Result<SendFacts> {
-    let data = data(format!(r#"query {{ home(localToken: {token}) {{ homeChain homeToken token homeName homeIssuer }} opened(token: {token}) endorsed(chain: "{to_chain}") }}"#)).await?;
+    let data = data(format!(r#"query {{ home(localToken: {token}) {{ homeChain homeToken token homeName homeIssuer sameName }} opened(token: {token}) endorsed(chain: "{to_chain}") }}"#)).await?;
     Ok(SendFacts {
         home: home_of(&data["home"])?,
         opened: data["opened"].as_bool().ok_or_else(|| left_out("whether the token is open"))?,
@@ -68,7 +70,7 @@ pub async fn send_facts(token: u32, to_chain: &str) -> Result<SendFacts> {
 
 /// The home of a local token; none for a token of this chain.
 pub async fn home(token: u32) -> Result<Option<Home>> {
-    home_of(&data(format!("query {{ home(localToken: {token}) {{ homeChain homeToken token homeName homeIssuer }} }}")).await?["home"])
+    home_of(&data(format!("query {{ home(localToken: {token}) {{ homeChain homeToken token homeName homeIssuer sameName }} }}")).await?["home"])
 }
 
 /// What this chain's bridge would say of one of this chain's tokens in a
@@ -80,7 +82,7 @@ pub async fn named(token: u32) -> Result<(String, u64)> {
 }
 
 pub async fn wrapped_tokens() -> Result<Vec<Home>> {
-    let data = data("query { wrappedTokens { homeChain homeToken token homeName homeIssuer } }".to_string()).await?;
+    let data = data("query { wrappedTokens { homeChain homeToken token homeName homeIssuer sameName } }".to_string()).await?;
     let rows = data["wrappedTokens"].as_array().ok_or_else(|| left_out("the wrapped tokens"))?;
     rows.iter().map(|row| home_of(row)?.ok_or_else(|| left_out("a wrapped token"))).collect()
 }

@@ -704,6 +704,9 @@ fn a_wrapped_token_is_named_in_the_ledger_after_its_network_and_its_home_name(_c
     assert_eq!(net.ledger_name(B, w_other), None);
     assert_eq!(net.name(B, w_other), Ok(false));
     assert_eq!(net.ledger_name(B, w_gold), named("open", "GOLD"), "the first keeps its name");
+    // The bridge's own query says which token has the name this one would have; the first has none such.
+    let same = |token: u32| net.query(B, &format!("home(localToken: {token}) {{ sameName }}"))["home"]["sameName"].as_u64();
+    assert_eq!((same(w_other), same(w_gold)), (Some(w_gold as u64), Some(0)));
 
     // 3. NAMED AT THE FIRST RECEIVE, where the network's name is proven
     // before anything arrives; and A SECOND NETWORK OF THE SAME FIRST WORD
