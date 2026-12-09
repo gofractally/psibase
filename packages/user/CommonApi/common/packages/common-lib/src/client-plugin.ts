@@ -636,11 +636,12 @@ const connect = (): ClientPlugin => {
     // parent is the dock is the browser's word (dock.ts); that the dock
     // carries the channel is the dock's own, said from its origin. Of what
     // a page asks of the frame itself, the dock answers `session` and
-    // `accounts` (the dock's account: the one account for every app there);
+    // `accounts` (the dock's account: the one account for every app there)
+    // and carries `network-name` to its frame on this page's channel;
     // `sign-out` and `switch-intent` are the dock's own rounds.
     const dockTarget = async (): Promise<Target | undefined> => {
         const hello = await dock.ready;
-        return hello?.supervisor ? { frame: window.parent, origin: dockOrigin(), answers: ["session", "accounts"] } : undefined;
+        return hello?.supervisor ? { frame: window.parent, origin: dockOrigin(), answers: ["session", "accounts", "network-name"] } : undefined;
     };
     /** The host-only frame; for a page inside another (and only then: a page of its own waits for nothing), the dock's first. */
     const ownFrame = (): Promise<Target | undefined> => (window.parent === window ? hostOnlyFrame() : dockTarget().then((found) => found ?? hostOnlyFrame()));

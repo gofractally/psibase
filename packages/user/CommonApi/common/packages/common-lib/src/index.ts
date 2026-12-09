@@ -22,4 +22,4 @@ export * from "./client-plugin";
 // sign in, switch and sign out.
 export * from "./account";
 // An app's page in the dock (`home.<network>`): packages/user/Supervisor/DOCK-APPS.md.
-export { type DockWindow, dockOrigin } from "./dock";
+export { type DockWindow, dockOrigin, ownsTab } from "./dock";
