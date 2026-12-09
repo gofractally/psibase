@@ -1,7 +1,8 @@
 # What another app may ask the wallet to do, and who decides
 
-A DESIGN NOTE, not built. For review before anything in the wallet
-changes. It follows `.claude/skills/psibase-app/SKILL.md`, "Asking
+A DESIGN NOTE, not built. The owner has decided its two questions
+(sections 2 and 3, 2026-12-08); the build waits for the host's rule for
+shared transactions (see "Order of building"). It follows `.claude/skills/psibase-app/SKILL.md`, "Asking
 another app for something" (the seven steps; "Nobody but O asks about
 O's actions"; the rules for whoever builds either side), and
 `APP-READ-GRANT.md` beside this file for the read grant, which already
@@ -59,40 +60,59 @@ one got used.
   where `to.trustee` is the asking app, `to.kind` is 16 or more (an
   app's escrow has a type of its own).
 
-### 2. A movement toward the user: QUESTION FOR THE OWNER
+### 2. A movement toward the user: THE WALLET ASKS (decided)
 
-`withdraw_from` moves tokens out of what the asking app holds FOR THIS
-USER into the user's own balance. Nothing leaves the user; the app
-that asks is the one giving up custody.
+`withdraw_from` moves tokens out of what the asking app holds for this
+user into the user's own balance. The first draft of this note proposed
+that nobody be asked, since nothing leaves the user. THE OWNER DECIDED
+OTHERWISE: "yes question needed.. the app isn't just holding your
+funds, it may take them at will; thus only trusted apps are allowed to
+transfer without asking every time."
 
-**Recommendation: no question.** The wallet's plugin adds the action
-when all of these hold, and refuses otherwise in fixed words:
+So a movement out of what an app holds for the user goes through the
+request flow like any payment:
 
-- the source is `{<asking app>, <user>, kind >= 16}`: the caller's own
-  holding for the signed-in user, by the broker's stamp, never an
-  argument;
-- the destination is the user's own balance and nothing else;
-- the token exists.
+- `withdraw_from` as a call that adds its action unasked GOES, as
+  `deposit_into` does. The asking app calls `request_payment` with
+  `from = {<the asking app>, <user>, kind >= 16}` and `to` the user's
+  own balance.
+- The wallet's rule for that source: `from.trustee` must be the asking
+  app (the broker's stamp) and `from.beneficiary` the signed-in user;
+  `to` must be the user's own balance. Anything else from an app's
+  holding is refused: an app may ask to bring the user's tokens home,
+  not to move them between its accounts or to somebody else.
+- With no permission: a record, `needs-user`, and the wallet's approval
+  page asks in the wallet's words: "Take <amount> <token> out of your
+  account at @bridge into your balance?" The decision is one-time,
+  consumed by exactly that request.
+- **A trusted app does not ask each time: a standing permission for
+  this direction.** Today a standing permission is refused for any
+  source but the user's balance. It gains a second kind:
 
-It stays a call of its own (not folded into `request_payment`, whose
-standing permissions are refused for any source but the balance), and
-its doc comment says why nobody is asked. The alternative, asking the
-user to approve receiving their own tokens, is a question with no "no"
-a person would mean.
+  | | Outward (exists) | Homeward (new) |
+  |---|---|---|
+  | Scope | asking app, token, destination | asking app, token; the source is that app's holding for the user (kind 16 or more, any tag), the destination the user's balance |
+  | Per transaction | `each` | `each` |
+  | Per period | `total` in any `days` days | the same |
+  | End date | `until` (to build) | `until` |
+  | Kept as | `StandingTo` (app, token, destination) | a row of its own keyed (app, token), so that one never answers for the other |
 
-One limit to state: the wallet cannot know that the app's service will
-let the amount go (the bridge's deposit can be withdrawn by either
-party; another app's escrow may not allow it). The chain refuses then,
-and the app's own action in the same transaction fails with it.
+  The limits bound what the app may bring home unasked, which protects
+  the person from an app choosing WHEN their tokens leave its custody
+  (and whatever follows from that in the app's own rules), not from
+  loss: the tokens arrive in their own balance.
+- It is offered on the approval page only with the rest of section 4
+  (the user's own limits, the end date, the Settings card).
 
-### 3. Accepting a token: QUESTION FOR THE OWNER
+### 3. Accepting a token: THE WALLET ASKS, ONCE PER TOKEN (decided)
+
+The owner: "yes".
 
 `accept_into` makes the user a holder of a token they did not hold. It
 changes what can be sent to them from then on, and a token's name is
 its issuer's claim.
 
-**Recommendation: the wallet asks, once per token**, through the same
-request flow: a request of kind `accept` (who asks, as stamped; the
+The wallet asks, once per token, through the same request flow: a request of kind `accept` (who asks, as stamped; the
 token, with its issuer, symbol and whether the issuer can freeze or
 take it back, read by the wallet itself), `needs-user`, `approve.html`
 shows "Hold <token> in your balance? @bridge asks, to give you what
@@ -107,11 +127,6 @@ to take back but the acceptance, which Settings already shows).
 - The call keeps its name and gains the `needs-user` answer and a
   `back` path, as `request_payment` has.
 
-The alternative is "no question when the same transaction moves that
-token into the user's own balance from the asking app's holding for
-them": simpler, and one fewer stop on a first receive, but it lets an
-app make the user a holder of any token it chooses to hand them.
-
 ### 4. The standing permission on the approval page
 
 The plugin has standing permissions (`decide_standing`, `StandingTo`,
@@ -125,7 +140,7 @@ for, and can be seen and taken back in O's settings"):
 | The skill asks | Today | To build before switching it on |
 |---|---|---|
 | Scoped: asking app, token, destination | Enforced | The page's sentence names the destination ("to your account at @bridge") |
-| Scoped: kind of action | Not a field: always "from my balance to this address" | Nothing: say so in the sentence |
+| Scoped: kind of action | Not a field: always "from my balance to this address" | Two kinds (section 2): outward, and homeward from the asking app's holding; each said in its own sentence |
 | Per transaction | `each` | |
 | In total or per period | `total` in any `days` days (rolling) | |
 | An end date | **None.** A permission lasts until taken back | A field `until` (a date; the page proposes 90 days, the user changes it; required), checked where `each` and `total` are |
@@ -145,17 +160,25 @@ does, "That is not given here: you approve this one payment."
   from an argument or an address.
 - The read grant.
 
-## Order of building (on word)
+## Order of building
 
-1. `withdraw_from` under the rule of section 2, with its tests (the
-   wrong source, another user's holding, a destination that is not the
-   user's balance: each refused).
-2. `accept_into` under the rule of section 3: the request kind, the
-   page's screen for it, tests.
-3. `deposit_into` removed; `request_payment` gains the kind rule; the
-   exchange's and the symbol market's plugins moved over with their
-   tests.
-4. The Settings card and the three fields, then the switch.
+AFTER the host's rule for shared transactions lands (an action added
+to a shared transaction with an explicit approval, once or standing:
+`SharedTransaction::add_allowed`, being built by the host's builder).
+`request_payment`'s two places that add an action switch to it; an
+action added with plain `add` behaves as today.
+
+1. `request_payment` takes a source in the asking app's holding for
+   the user (section 2), one-time approval only; the approval page's
+   sentence for it; tests (another app's holding, another user's, a
+   destination that is not the user's balance: each refused).
+2. `accept_into` as a request of kind `accept` (section 3): the
+   record, the page's screen, tests.
+3. `deposit_into` and `withdraw_from` removed; `request_payment` gains
+   the kind rule; the exchange's, the symbol market's and the bridge's
+   plugins moved over with their tests.
+4. The end date, the user's own limits on the approval page, the
+   homeward standing permission, the Settings card; then the switch.
 
 Each step leaves the wallet's native suite, its page's unit suite and
 `rs-test-Tokens` green.
