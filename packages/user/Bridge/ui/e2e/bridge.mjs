@@ -1777,7 +1777,8 @@ if (process.env.DOCK !== "0") {
         const signIn = tab.locator('[data-testid="check-sign-in"]');
         await untilThere(c, "chain B's window does not show the question and “Sign in”", async () => (await what.isVisible()) && (await flat(what)).startsWith("Can ") && (await signIn.isVisible()), 90000);
         const asks = await flat(what);
-        if (asks !== `Can ${NEW.A} send 2.0000 PSI to ${NEW.B} here?`) throw new Error(`chain B's window asks: ${asks}`);
+        // (By the token's name: what its home network calls it, or, once it has a form on chain B, its name there.)
+        if (!new RegExp(`^Can ${NEW.A} send 2\\.0000 (PSI|bridge\\.[a-z0-9]+\\.PSI) to ${NEW.B} here\\?$`).test(asks)) throw new Error(`chain B's window asks: ${asks}`);
         const from = await flat(tab.locator('[data-testid="check-from"]'));
         if (!/^From [a-z0-9-]+$/.test(from)) throw new Error(`where it would come from reads: ${from}`);
         // SIGN IN THERE: the window leaves for the network's sign-in page and comes back as the account there.
