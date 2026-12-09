@@ -155,44 +155,13 @@ let lastReceipt = null;
 const estimateHas = (selector, label) => page.waitForFunction(([s, l]) => [...document.querySelectorAll(`${s} .estimate-line span`)].some((e) => e.textContent === l), [selector, label], { timeout: 20000 });
 const estimateOf = (selector) => page.evaluate((s) => [...document.querySelectorAll(`${s} .estimate-line`)].map((e) => `${e.children[0].textContent}: ${e.children[1].textContent}`).join("; "), selector);
 
-/** Answers whatever the sign-in page asks until the browser is on `host`. (As Supervisor/ui/e2e/live-apps.mjs does.) */
-const answerSignIn = async (name, host) => {
-    const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
-    const end = Date.now() + 120000;
-    const did = new Set();
-    const once = async (what, run) => {
-        if (did.has(what)) return false;
-        did.add(what);
-        await run();
-        return true;
-    };
-    for (;;) {
-        if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${[...did].join(", ")}; at ${page.url()}`);
-        const at = new URL(page.url());
-        if (at.host === host && !(await visible("#signin"))) {
-            await page.waitForTimeout(500);
-            if (new URL(page.url()).host === host) return;
-        }
-        if (await visible(`#acct-list button:has-text("${name}")`)) {
-            await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
-        } else if ((await visible("#view-welcome:not([hidden]) #start-name")) && !did.has("start")) {
-            await once("start", async () => {
-                await page.fill("#start-name", name);
-                await page.click("#btn-create");
-            });
-        } else if (await visible("#acct-providers button")) {
-            await once("provider", () => page.click("#acct-providers button >> nth=0"));
-        } else if (await visible("#login")) {
-            await once("login", async () => {
-                await page.fill("#login", name);
-                await page.click("#approve");
-            });
-        } else if (await visible("#acct-create:not([disabled])")) {
-            await once("create", () => page.click("#acct-create"));
-        }
-        await page.waitForTimeout(300);
-    }
-};
+/**
+ * Answers whatever the network's sign-in pages ask until the browser is on `host`: the dock's test library's
+ * `carryOn` (packages/user/Home/ui/e2e/lib.mjs, beside this file or named by DOCK_LIB), which follows the
+ * sign-in pages as they are. One place knows those pages.
+ */
+const { carryOn } = await import(process.env.DOCK_LIB ?? new URL("./lib.mjs", import.meta.url).href);
+const answerSignIn = (name, host) => carryOn({ page }, name, async () => new URL(page.url()).host === host, 120000);
 const ready = async () => {
     await page.waitForFunction(() => /\d/.test(document.querySelector("#ticker-price")?.textContent ?? ""), null, { timeout: 60000 });
     await until("#account-name", "@" + A);
