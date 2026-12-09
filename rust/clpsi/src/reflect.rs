@@ -34,6 +34,19 @@ impl Plugin {
         Ok(Plugin { service: service.to_string(), schema, reflect })
     }
 
+    /// An app's client plugin under the driver's broker, for calls made
+    /// as its own view: the one that runs there already (another plugin
+    /// called it), or started now.
+    pub fn join(driver: &mut Driver, service: &str) -> Result<Plugin> {
+        if !driver.broker.has(service) {
+            return Plugin::start(driver, service);
+        }
+        // (Only its schema is read from this instance; it is not added.)
+        let schema = driver.apps.plugin(service)?.start()?.schema()?;
+        let reflect = Reflect::of(service, schema.clone())?;
+        Ok(Plugin { service: service.to_string(), schema, reflect })
+    }
+
     /// Calls a method with its arguments as JSON (an object by parameter
     /// name, or an array in order) and returns the result as JSON.
     pub async fn call(&self, driver: &mut Driver, method: &str, json: &str, events: &mut VecDeque<String>) -> Result<String> {

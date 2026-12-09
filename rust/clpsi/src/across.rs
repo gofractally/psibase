@@ -1,0 +1,744 @@
+//! A send to somebody on ANOTHER network, finished by clpsi itself
+//! (gofractally/psibase#2449).
+//!
+//! The sender carries their own transfer: after the send on the network
+//! it leaves (HERE), the same person, as their own account on the network
+//! it is for (THERE), receives it there. One clpsi does both in one run,
+//! with a session for each network ([`crate::networks`]), a driver for
+//! each, and the bridge's own client plugin on each:
+//!
+//! ```text
+//! here:   bridge.send_to                 (the one-line `clpsi send`; a view sends by itself)
+//! there:  bridge.follows                 how far that network has followed this one
+//! here:   bridge.export                  the transfer, with what shows it was sent (a few seconds after the send)
+//! there:  bridge.receive_given           one transaction, as the person's account there
+//! here:   bridge.arrived                 this device notes it
+//! ```
+//!
+//! WHAT AUTHORISES THE CALLS THERE. Not a plugin and not a view: none has
+//! a call that reaches another network. The person does, through clpsi:
+//! they typed a send to an address on that network (to `clpsi send`, or
+//! into the bridge's view, which then asks the client to `carry`), and
+//! clpsi itself asked them once for that network, naming its address and
+//! the name it has confirmed ([`crate::networks::SentTo`] is the record of
+//! the yes). And THERE, clpsi calls only that network's own `bridge`
+//! plugin (fetched from that network's site), and only `follows` and
+//! `receive_given`; the network sent from, the number and the proof are
+//! clpsi's own (read from the plugin here), never a view's word. A
+//! transaction there that crosses apps is not approved by this.
+//!
+//! NO SILENT FALLBACK. Nobody signed in there: nothing is tried there,
+//! and the person is told so, with the link somebody with an account
+//! there can open.
+
+use crate::apps::{Apps, NodeArgs};
+use crate::config::{Home, Session};
+use crate::driver::{Driver, Unattended};
+use crate::networks::{self, Place, SentTo};
+use crate::reflect;
+use anyhow::{anyhow, bail, Result};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// The app whose plugin sends and receives between networks, on every network.
+pub const BRIDGE: &str = "bridge";
+/// The app whose plugin the bridge's asks a network its id through.
+const RELAY: &str = "relay";
+const WALLET: &str = "tokens";
+
+/// THE RULE FOR THE SOURCE where a terminal is signed in on more than one
+/// network: `false`, the home's own session is the source unless `--from`
+/// names another; `true`, `--from` must be given.
+pub const FROM_IS_REQUIRED_WITH_SEVERAL: bool = false;
+
+/// How long the network sent from is given to be able to show the send:
+/// asked every two seconds.
+const SHOWN_WITHIN: Duration = Duration::from_secs(60);
+
+/// What a driver for a network is made with, besides its session.
+#[derive(Clone)]
+pub struct Setup {
+    pub home: Home,
+    pub dev: HashMap<String, PathBuf>,
+    pub local: bool,
+}
+
+/// One network in this run: the session there, its driver, the bridge's
+/// plugin under it.
+pub struct Side {
+    pub place: Place,
+    pub driver: Driver,
+    bridge: reflect::Plugin,
+}
+
+impl Side {
+    /// `approve`: what the plugins there submit that crosses apps is
+    /// signed without the question (the person said yes to this send).
+    pub async fn open(setup: &Setup, place: &Place, approve: bool) -> Result<Side> {
+        let session = &place.session;
+        let args = NodeArgs {
+            api: session.api.clone().ok_or_else(|| anyhow!("no node"))?,
+            proxy: session.proxy.clone(),
+            cacert: session.cacert.clone(),
+            local: setup.local,
+            token: session.token.clone(),
+        };
+        let node = args.node()?;
+        let chain = match &session.chain {
+            Some(chain) => chain.clone(),
+            None => node.chain_id().await?,
+        };
+        let apps = Apps { engine: crate::wasm::engine()?, dev: setup.dev.clone(), node: args, home: setup.home.clone(), running: Default::default() };
+        let mut driver = Driver::new(apps, node, setup.home.clone(), place.user(), &chain, session.key.clone());
+        driver.terminal(0).unattended = Some(Unattended { approve });
+        let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
+        Ok(Side { place: place.clone(), driver, bridge })
+    }
+
+    /// A call of the bridge's plugin there: its answer, or its refusal as it said it.
+    pub async fn call(&mut self, method: &str, arguments: Value) -> std::result::Result<Value, String> {
+        let answer = self.bridge.call(&mut self.driver, method, &arguments.to_string(), &mut VecDeque::new()).await.map_err(|error| format!("{error:#}"))?;
+        serde_json::from_str(&answer).map_err(|_| format!("{method} answered what is not JSON"))
+    }
+}
+
+/// Whether a refusal is of the kind `kind` (`not-ready: …`), wherever in
+/// the sentence the module that passed it on left it.
+pub fn is_kind(refusal: &str, kind: &str) -> bool {
+    refusal.starts_with(&format!("{kind}: ")) || refusal.contains(&format!(" {kind}: "))
+}
+
+/// A refusal as a person reads it: without the kinds in front
+/// (`chain: `, `not-ready: `), which are for programs.
+pub fn words(refusal: &str) -> &str {
+    let mut text = refusal.trim();
+    while let Some((first, rest)) = text.split_once(": ") {
+        if first.is_empty() || !first.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+            break;
+        }
+        text = rest.trim_start();
+    }
+    text
+}
+
+/// The wallet asks the person something before a send
+/// (`needs-user: tokens <id>: <sentence>`): the request's id and the sentence.
+pub fn wallet_asks(refusal: &str) -> Option<(String, String)> {
+    let marker = format!("needs-user: {WALLET} ");
+    let rest = &refusal[refusal.rfind(&marker)? + marker.len()..];
+    let (id, sentence) = rest.split_once(": ")?;
+    (!id.is_empty() && !id.contains(' ')).then(|| (id.to_string(), sentence.trim().to_string()))
+}
+
+/// What opens a transfer on the network it is for: for somebody with an
+/// account there.
+pub fn link(network: &str, from_chain: &str, seq: u64, body: &str) -> String {
+    format!("https://{BRIDGE}.{network}/receive?from={from_chain}&n={seq}&body={body}")
+}
+
+/// A network as a person is shown it: its address, and beside it the
+/// name it has confirmed on the network sent from (as the web page does).
+pub fn named(network: &str, seen: &Value) -> String {
+    let name = seen["name"].as_str().unwrap_or_default();
+    let mut text = match name.is_empty() {
+        true => format!("{network} (its name is not confirmed here yet)"),
+        false => format!("{network}, which calls itself \"{name}\""),
+    };
+    if seen["same_name"].as_bool() == Some(true) {
+        text.push_str(" (another network known here uses the same name: check the address)");
+    }
+    text
+}
+
+/// How the key of the account THERE is opened where the vault has it
+/// locked: a passphrase given beforehand, the ones clpsi keeps for the
+/// key, and (at a terminal of this process's own) the person's.
+pub struct Unlock {
+    pub given: Option<String>,
+    pub kept: Vec<String>,
+    pub prompt: bool,
+}
+
+impl Unlock {
+    /// For a process that sits at the terminal itself.
+    pub fn own(home: &Home, key: &str) -> Unlock {
+        use std::io::IsTerminal;
+        let given = std::env::var("CLPSI_PASSPHRASE").ok();
+        let kept = if given.is_none() { crate::keep::Keep::locate(home).kept(key) } else { Vec::new() };
+        Unlock { given, kept, prompt: std::io::stdin().is_terminal() }
+    }
+
+    fn open(&self, home: &Home, key: &str) -> bool {
+        let vault = crate::vaultd::VaultClient::new(home);
+        if vault.is_unlocked(key) {
+            return true;
+        }
+        if let Some(given) = &self.given {
+            return vault.unlock(key, given).is_ok();
+        }
+        if crate::keep::unlock_with(&vault, key, &self.kept) {
+            return true;
+        }
+        self.prompt && rpassword::prompt_password(format!("The passphrase of the key `{key}`: ")).is_ok_and(|passphrase| vault.unlock(key, &passphrase).is_ok())
+    }
+}
+
+/// What became of finishing a transfer on the network it is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finished {
+    pub arrived: bool,
+    /// One line for the person: "Arrived on closed.localhost:8843.", or why not.
+    pub text: String,
+    /// What finishes it otherwise: the link, the commands. For a
+    /// terminal's own lines; a view has the link in its own list.
+    pub more: Vec<String>,
+    /// For `--details`: the refusal as the module said it.
+    pub details: Vec<String>,
+}
+
+fn waits(text: String, network: &str, link: &str, details: Vec<String>) -> Finished {
+    let more = vec![format!("It arrives when somebody with an account on {network} opens:"), format!("  {link}")];
+    Finished { arrived: false, text, more, details }
+}
+
+/// Nobody is signed in on `network` in this home: said plainly, nothing tried there.
+pub fn not_signed_in(home: &Home, network: &str, link: &str) -> Finished {
+    let mut finished = waits(format!("You are not signed in on {network} in this terminal, so it waits there."), network, link, Vec::new());
+    finished.more.extend(networks::how_to_sign_in(home, network).lines().skip(1).map(str::to_string));
+    finished
+}
+
+/// RECEIVES, on `network`, transfer `seq` sent from `here`, as the
+/// person's account on `network`. `asked`: called once where the person
+/// has not yet said yes to this for `network` (with the lines to show);
+/// `false` ends it, nothing done there. `said`: a line of progress.
+pub async fn finish(
+    setup: &Setup,
+    here: &mut Side,
+    network: &str,
+    seq: u64,
+    body: &str,
+    unlock: &dyn Fn(&str) -> Unlock,
+    asked: &mut dyn FnMut(Vec<String>) -> bool,
+    said: &mut dyn FnMut(&str),
+) -> Finished {
+    let this = match here.call("this_chain", json!({})).await {
+        Ok(Value::String(this)) => this,
+        other => return Finished { arrived: false, text: "It was sent. This network could not be asked what it is, so it was not finished from here.".to_string(), more: Vec::new(), details: vec![format!("this_chain: {other:?}")] },
+    };
+    let link = link(network, &this, seq, body);
+    // Nobody signed in there: nothing is tried there.
+    let Some(there) = networks::on(&setup.home, network) else { return not_signed_in(&setup.home, network, &link) };
+    let seen = match here.call("meet", json!({ "network": network })).await {
+        Ok(seen) => seen,
+        Err(refusal) => return waits(format!("{network} could not be found from here: {}", words(&refusal)), network, &link, vec![refusal]),
+    };
+    let from = &here.place.address;
+    let yes = SentTo::of(&setup.home);
+    if !yes.has(from, network) {
+        let lines = vec![
+            format!("Finish what you send to {}", named(network, &seen)),
+            format!("as your account {} there?", there.user()),
+            "Each transfer you send there is then delivered by this terminal, with that account.".to_string(),
+        ];
+        if !asked(lines) {
+            return waits(format!("Not finished on {network}: you did not say yes."), network, &link, Vec::new());
+        }
+        if let Err(error) = yes.add(from, network) {
+            crate::dev_log(&format!("the yes for {network} could not be written: {error:#}"));
+        }
+    }
+    let that = seen["chain"].as_str().unwrap_or_default().to_string();
+    let key = there.session.key.clone().unwrap_or_default();
+    if !unlock(&key).open(&setup.home, &key) {
+        let mut finished = waits(format!("Your key for {network} is locked, so it waits there."), network, &link, Vec::new());
+        finished.more.push(format!("To unlock it: clpsi login {} --network {network} --key {key}", there.user()));
+        return finished;
+    }
+    said(&format!("Delivering on {network}…"));
+    // (There: nothing that crosses apps is approved.)
+    let mut there = match Side::open(setup, &there, false).await {
+        Ok(side) => side,
+        Err(error) => return waits(format!("{network} could not be reached, so it waits there."), network, &link, vec![format!("{error:#}")]),
+    };
+    let changes = match there.call("follows", json!({ "from_chain": this })).await {
+        Ok(changes) => changes,
+        Err(refusal) => return waits(format!("{network} cannot hear from this network: {}", words(&refusal)), network, &link, vec![refusal]),
+    };
+    let started = std::time::Instant::now();
+    let proof = loop {
+        match here.call("export", json!({ "to_chain": that, "seq": seq, "changes": changes })).await {
+            Ok(Value::String(proof)) => break proof,
+            Ok(other) => return waits("This network could not show that it was sent.".to_string(), network, &link, vec![format!("export: {other}")]),
+            Err(refusal) if is_kind(&refusal, "not-ready") => {
+                if started.elapsed() >= SHOWN_WITHIN {
+                    return waits("After a minute this network still cannot show that it was sent.".to_string(), network, &link, vec![refusal]);
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Err(refusal) => return waits(format!("This network could not show that it was sent: {}", words(&refusal)), network, &link, vec![refusal]),
+        }
+    };
+    let received = there.call("receive_given", json!({ "from_chain": this, "seq": seq, "body": body, "proof": proof })).await;
+    match received {
+        Ok(received) => {
+            let _ = here.call("arrived", json!({ "to_chain": that, "seq": seq })).await;
+            let details = vec![received["text"].as_str().unwrap_or_default().to_string(), format!("transfer {seq} from {this} to {that}")];
+            Finished { arrived: true, text: format!("Arrived on {network}."), more: Vec::new(), details }
+        }
+        Err(refusal) => waits(format!("It was not received on {network}: {}", words(&refusal)), network, &link, vec![refusal]),
+    }
+}
+
+// ---------------------------------------------------------------------
+// `clpsi send <amount> <token> [to] <name@network>`
+
+pub struct SendArgs {
+    pub amount: String,
+    pub token: String,
+    /// `to bob@closed.localhost`, or the address alone.
+    pub to: Vec<String>,
+    pub days: Option<u16>,
+    pub from: Option<String>,
+    pub yes: bool,
+    pub details: bool,
+}
+
+/// Which session a send leaves from: `--from account@network` names any
+/// signed-in session; without it, the home's own
+/// ([`FROM_IS_REQUIRED_WITH_SEVERAL`] makes it be said where there are several).
+pub fn source(places: &[Place], from: Option<&str>, home: &Home, required_with_several: bool) -> Result<Place> {
+    let listed = || places.iter().map(|place| format!("  --from {}@{}", place.user(), place.address)).collect::<Vec<_>>().join("\n");
+    match from {
+        Some(from) => {
+            let (account, network) = networks::name_at(from).map_err(|error| anyhow!("--from is account@network: {error:#}"))?;
+            match places.iter().find(|place| place.address == network) {
+                Some(place) if place.user() == account => Ok(place.clone()),
+                Some(place) => bail!(
+                    "this terminal is signed in on {network} as {}, not as {account}.\nTo send as {account}: clpsi login {account} --network {network}",
+                    place.user()
+                ),
+                None => bail!("this terminal is not signed in on {network}.\n{}", networks::how_to_sign_in(home, &network)),
+            }
+        }
+        None if required_with_several && places.len() > 1 => bail!("this terminal is signed in on more than one network: say which you send from\n{}", listed()),
+        None => match places.iter().find(|place| place.home) {
+            Some(place) => Ok(place.clone()),
+            None if places.is_empty() => bail!("nobody is signed in: `clpsi login <account>` first"),
+            None => bail!("nobody is signed in on this terminal's own network: say which you send from\n{}", listed()),
+        },
+    }
+}
+
+/// The receiver of a `clpsi send`: `to name@network`, or `name@network`.
+pub fn receiver(words: &[String]) -> Result<(String, String)> {
+    match words {
+        [to, at] if to == "to" => networks::name_at(at),
+        [at] if at != "to" => networks::name_at(at),
+        _ => bail!("who receives it? clpsi send 10 PSI to bob@closed.localhost"),
+    }
+}
+
+/// The first line of every send: where from, where to, what. Before anything is signed.
+pub fn from_to_line(from: &Place, name: &str, network: &str, amount: &str, token: &str) -> String {
+    format!("From {} on {} to {name} on {network}: {amount} {token}", from.user(), from.address)
+}
+
+fn ask(question: &str, yes: bool) -> bool {
+    use std::io::Write;
+    if yes {
+        return true;
+    }
+    print!("{question} [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")
+}
+
+/// `clpsi send`: sends on the source network, then finishes on the other.
+/// `Ok(true)`: it arrived, or it waits there for a reason that was said
+/// plainly beforehand (nobody signed in there).
+pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
+    let (name, network) = receiver(&args.to)?;
+    let from = source(&networks::signed_in(&setup.home), args.from.as_deref(), &setup.home, FROM_IS_REQUIRED_WITH_SEVERAL)?;
+    let token = args.token.trim().to_string();
+    let amount = args.amount.trim().to_string();
+    if network == from.address {
+        bail!("{name}@{network} is on the network you send from: that is an ordinary transfer, and your wallet makes it. Open it with `clpsi {WALLET}`.");
+    }
+    println!("{}", from_to_line(&from, &name, &network, &amount, &token.to_uppercase()));
+    let mut here = Side::open(setup, &from, true).await?;
+    // The person typed this network's address to clpsi itself: asking it
+    // which network it is needs no second question.
+    let asks = format!("{RELAY}.{network}");
+    let list = crate::outside::List::of(&setup.home, &here.driver.chain, &here.driver.user);
+    let listed = list.has(BRIDGE, RELAY, &asks);
+    list.set(BRIDGE, RELAY, &asks, true, crate::driver::now_ms())?;
+    let seen = match here.call("meet", json!({ "network": network })).await {
+        Ok(seen) => seen,
+        Err(refusal) => {
+            // Not a network this one can send to: nothing of it is kept.
+            if !listed {
+                let _ = list.set(BRIDGE, RELAY, &asks, false, crate::driver::now_ms());
+            }
+            if args.details {
+                eprintln!("details: {refusal}");
+            }
+            bail!("{network} could not be found from {}: {}", from.address, words(&refusal));
+        }
+    };
+    let there = networks::on(&setup.home, &network);
+    let yes = SentTo::of(&setup.home);
+    let first = !yes.has(&from.address, &network);
+    if first {
+        println!("You have not sent to {network} from here before. To {}.", named(&network, &seen));
+    }
+    match &there {
+        Some(there) => println!("Your account {} on {network} completes the delivery.", there.user()),
+        None => println!("You are not signed in on {network} in this terminal: it will wait there until somebody with an account there opens its link."),
+    }
+    if !ask("Send?", args.yes) {
+        println!("Nothing was sent.");
+        return Ok(false);
+    }
+    if first {
+        yes.add(&from.address, &network)?;
+    }
+    let to = format!("{name}@{network}");
+    let request = json!({ "token": token, "amount": amount, "to": to, "days": args.days.unwrap_or(7), "from": { "trustee": "", "kind": 0, "tag": "" } });
+    let mut receipt = None;
+    for _ in 0..4 {
+        match here.call("send_to", request.clone()).await {
+            Ok(sent) => {
+                receipt = Some(sent);
+                break;
+            }
+            // A network this device has not kept: the person saw it named, above.
+            Err(refusal) if is_kind(&refusal, "not-met") => {
+                let keep = json!({ "provider": seen["provider"].as_str().unwrap_or(&network), "chain": seen["chain"] });
+                here.call("use_provider", keep).await.map_err(|refusal| anyhow!("{}", words(&refusal)))?;
+            }
+            // The wallet asks: its own sentence, and the decision is made in the wallet's plugin, as its own view's.
+            Err(refusal) if wallet_asks(&refusal).is_some() => {
+                let (id, sentence) = wallet_asks(&refusal).unwrap();
+                println!("Your wallet asks: {sentence}");
+                let allow = ask("Approve?", args.yes);
+                let wallet = reflect::Plugin::join(&mut here.driver, WALLET)?;
+                let decided = wallet.call(&mut here.driver, "decide", &json!({ "id": id, "allow": allow }).to_string(), &mut VecDeque::new()).await;
+                if !allow {
+                    println!("Declined. Nothing was sent.");
+                    return Ok(false);
+                }
+                decided.map_err(|error| anyhow!("the wallet did not take the decision: {}", words(&format!("{error:#}"))))?;
+            }
+            Err(refusal) => {
+                if args.details {
+                    eprintln!("details: {refusal}");
+                }
+                bail!("Nothing was sent: {}", words(&refusal));
+            }
+        }
+    }
+    let Some(receipt) = receipt else { bail!("Nothing was sent: the wallet and the bridge did not come to agree. Try again.") };
+    println!("Sent {amount} {} to {to}.", token.to_uppercase());
+    if args.details {
+        println!("details: transaction {} in block {}", receipt["id"].as_str().unwrap_or_default(), receipt["block"]);
+    }
+    let Some(seq) = receipt["seq"].as_u64() else {
+        println!("Its number could not be read yet, so it was not finished from here: `clpsi {BRIDGE}` shows it under Sent.");
+        return Ok(false);
+    };
+    let path = receipt["link"].as_str().unwrap_or_default();
+    let body = path.split(['?', '&']).find_map(|part| part.strip_prefix("body=")).unwrap_or_default().to_string();
+    let home = setup.home.clone();
+    let finished = finish(
+        setup,
+        &mut here,
+        &network,
+        seq,
+        &body,
+        &|key| Unlock::own(&home, key),
+        // (The yes was given above, for this network, before the send.)
+        &mut |_| true,
+        &mut |line| {
+            if args.details {
+                println!("details: {line}");
+            }
+        },
+    )
+    .await;
+    println!("{}", finished.text);
+    for line in &finished.more {
+        println!("{line}");
+    }
+    if args.details {
+        for line in finished.details.iter().filter(|line| !line.is_empty()) {
+            println!("details: {line}");
+        }
+    }
+    Ok(finished.arrived || there.is_none())
+}
+
+// ---------------------------------------------------------------------
+// A view's `carry`: the same, asked by the bridge's view after its send.
+
+/// Where a `carry`'s answer goes: a view that is a member of the broker,
+/// or one this process runs outside it.
+#[derive(Debug, Clone)]
+pub enum Reply {
+    Member(u64),
+    Outside { seat: crate::views::SeatId, app: String, local: u64 },
+}
+
+/// What a carry's thread says to the driver's loop.
+pub enum Event {
+    /// clpsi's own question for the person at `seat`; `answer` takes the yes or no.
+    Ask { seat: crate::views::SeatId, lines: Vec<String>, answer: std::sync::mpsc::Sender<bool> },
+    Done { reply: Reply, carried: psibase_client_plugin::term::Carried },
+}
+
+/// The questions of carries that are open, by their number.
+#[derive(Default)]
+pub struct Open {
+    next: u64,
+    answers: HashMap<u64, std::sync::mpsc::Sender<bool>>,
+}
+
+fn answer(driver: &mut Driver, reply: Reply, result: std::result::Result<psibase_client_plugin::term::Carried, String>) {
+    let result = result.map(|carried| psio::to_pssz(&carried));
+    match reply {
+        Reply::Member(id) => match result {
+            Ok(bytes) => driver.broker.host_reply(id, psibase_client_plugin::envelope::OK, bytes),
+            Err(why) => driver.broker.host_fail(id, &why),
+        },
+        Reply::Outside { seat, app, local } => driver.answer_view(seat, &app, local, result),
+    }
+}
+
+/// The bridge's view on `seat` asks to have a transfer finished on the
+/// network it was sent to. Answered later ([`event`]).
+pub fn asked(driver: &mut Driver, seat: crate::views::SeatId, app: &str, reply: Reply, body: &[u8]) {
+    if app != BRIDGE {
+        return answer(driver, reply, Err("only the bridge's view asks for a transfer to be finished on another network".to_string()));
+    }
+    let Ok((network, seq, body)) = psio::from_pssz::<(String, u64, String)>(body) else {
+        return answer(driver, reply, Err("carry: bad arguments".to_string()));
+    };
+    if networks::fault(&network).is_some() || driver.user.is_empty() {
+        return answer(driver, reply, Err(format!("`{network}` is not a network's address")));
+    }
+    // Nobody signed in there: said at once; nothing is started, and nothing is tried there.
+    if networks::on(&driver.apps.home, &network).is_none() {
+        let finished = not_signed_in(&driver.apps.home, &network, "");
+        return answer(driver, reply, Ok(psibase_client_plugin::term::Carried { arrived: false, text: finished.text }));
+    }
+    let node = driver.apps.node.clone();
+    let session = Session {
+        api: Some(node.api.clone()),
+        proxy: node.proxy.clone(),
+        cacert: node.cacert.clone(),
+        chain: Some(driver.chain.clone()),
+        user: Some(driver.user.clone()),
+        token: node.token.clone(),
+        key: driver.key.clone(),
+    };
+    let here = Place { address: networks::address_of(&node.api), session, home: true };
+    let setup = Setup { home: driver.apps.home.clone(), dev: driver.apps.dev.clone(), local: node.local };
+    // What THIS terminal gave or lends for the key there, as for a transaction of its own.
+    let key_there = networks::on(&setup.home, &network).and_then(|there| there.session.key).unwrap_or_default();
+    let terminal = driver.terminal(seat);
+    let given = terminal.passphrase.clone();
+    let kept = if given.is_none() { terminal.kept.of(&key_there) } else { Vec::new() };
+    let tx = driver.tx.clone();
+    std::thread::spawn(move || {
+        let send = |event| {
+            let _ = tx.send(crate::driver::Msg::Across(event));
+        };
+        let failed = |text: String| psibase_client_plugin::term::Carried { arrived: false, text };
+        let carried = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Err(error) => failed(format!("It was sent; this terminal could not finish it: {error}")),
+            Ok(runtime) => runtime.block_on(async {
+                let mut side = match Side::open(&setup, &here, false).await {
+                    Ok(side) => side,
+                    Err(error) => return failed(format!("It was sent; this terminal could not finish it: {error:#}")),
+                };
+                let unlock = |key: &str| Unlock { given: given.clone(), kept: if key == key_there { kept.clone() } else { Vec::new() }, prompt: false };
+                let mut asked = |lines: Vec<String>| {
+                    let (answer, answered) = std::sync::mpsc::channel();
+                    send(Event::Ask { seat, lines, answer });
+                    answered.recv().unwrap_or(false)
+                };
+                let finished = finish(&setup, &mut side, &network, seq, &body, &unlock, &mut asked, &mut |_| {}).await;
+                for line in &finished.details {
+                    crate::dev_log(&format!("carry to {network}: {line}"));
+                }
+                // (A view shows one line; the link is in its own list.)
+                let text = match finished.more.iter().find(|line| line.starts_with("To unlock it")) {
+                    Some(how) => format!("{} {how}", finished.text),
+                    None => finished.text,
+                };
+                psibase_client_plugin::term::Carried { arrived: finished.arrived, text }
+            }),
+        };
+        send(Event::Done { reply, carried });
+    });
+}
+
+/// A carry's thread said something: the driver's loop acts on it.
+pub fn event(driver: &mut Driver, event: Event) {
+    match event {
+        Event::Done { reply, carried } => answer(driver, reply, Ok(carried)),
+        Event::Ask { seat, lines, answer } => {
+            // A terminal that left, or one nobody sits at: nobody said yes.
+            if !driver.seats().contains(&seat) || driver.term(seat).unattended.is_some() {
+                let _ = answer.send(driver.term(seat).unattended.as_ref().is_some_and(|unattended| unattended.approve) && driver.seats().contains(&seat));
+                return;
+            }
+            driver.across.next += 1;
+            let id = driver.across.next;
+            driver.across.answers.insert(id, answer);
+            let mut lines = lines;
+            let title = lines.remove(0);
+            driver.ask(Some(seat), crate::driver::Question { app: BRIDGE.to_string(), title, lines, kind: crate::driver::QuestionKind::Across { id } });
+        }
+    }
+}
+
+/// The person answered clpsi's question `id` (anything but yes is no).
+pub fn answered(driver: &mut Driver, id: u64, yes: bool) {
+    if let Some(answer) = driver.across.answers.remove(&id) {
+        let _ = answer.send(yes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver::tests::a_driver;
+    use crate::views::tests::Fake;
+    use psibase_client_plugin::envelope::{Envelope, ERROR, HOST};
+
+    /// `app`'s view on terminal 1 asks the client to carry (its request `number`).
+    fn carries(driver: &mut Driver, view: &Fake, app: &str, number: u64, network: &str) {
+        view.will_say(Envelope {
+            instance: view.instance(),
+            request: number,
+            to: HOST.to_string(),
+            method: "carry".to_string(),
+            body: psio::to_pssz(&(network.to_string(), 7u64, "Qk9EWQ".to_string())),
+            ..Envelope::default()
+        });
+        driver.tell_view(1, app, "poke", vec![]);
+        driver.settle();
+    }
+
+    #[test]
+    fn a_carry_is_the_bridges_view_alone_and_nothing_is_tried_where_nobody_is_signed_in() {
+        let (mut driver, _plugin, _home) = a_driver("carry", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let (shop, bridge) = (Fake::default(), Fake::default());
+        driver.open_view(1, "shop", Box::new(shop.clone()));
+        driver.open_view(1, BRIDGE, Box::new(bridge.clone()));
+        driver.settle();
+        // Another app's view: refused. No view gains a call on another network.
+        carries(&mut driver, &shop, "shop", 5, "closed.localhost:8843");
+        let replies = shop.replies(5);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].0, ERROR);
+        assert!(psio::from_pssz::<String>(&replies[0].1).unwrap().contains("only the bridge's view"));
+        // What is no network's address: refused.
+        carries(&mut driver, &bridge, BRIDGE, 6, "closed.localhost/../x");
+        assert_eq!(bridge.replies(6)[0].0, ERROR);
+        // The bridge's view, a network nobody is signed in on in this home: answered at once, in words, as the view reads it.
+        carries(&mut driver, &bridge, BRIDGE, 7, "closed.localhost:8843");
+        let replies = bridge.replies(7);
+        assert_eq!(replies.len(), 1);
+        assert_ne!(replies[0].0, ERROR);
+        let (arrived, text) = psio::from_pssz::<(bool, String)>(&replies[0].1).unwrap();
+        assert_eq!((arrived, text.as_str()), (false, "You are not signed in on closed.localhost:8843 in this terminal, so it waits there."));
+        assert!(driver.question(1).is_none(), "nobody is asked anything");
+    }
+
+    fn place(address: &str, user: &str, home: bool) -> Place {
+        Place { address: address.to_string(), session: Session { api: Some(networks::api_of(address)), user: Some(user.to_string()), ..Session::default() }, home }
+    }
+
+    fn home() -> Home {
+        Home(std::env::temp_dir().join(format!("clpsi-across-test-{}", std::process::id())))
+    }
+
+    #[test]
+    fn a_refusal_is_read_by_its_kind_and_shown_without_it() {
+        assert!(is_kind("not-ready: this chain cannot show it yet", "not-ready"));
+        assert!(is_kind("plugin: bridge: not-met: closed.localhost was not sent to before", "not-met"));
+        assert!(!is_kind("chain: it is not-ready", "not-ready"));
+        assert_eq!(words("chain: not-ready: This network cannot show it yet"), "This network cannot show it yet");
+        assert_eq!(words("The balance is too low: 3 PSI"), "The balance is too low: 3 PSI");
+        assert_eq!(words("declined: you did not approve"), "you did not approve");
+    }
+
+    #[test]
+    fn the_wallets_question_is_its_id_and_its_sentence() {
+        let refusal = "needs-user: tokens 9f3a01: bridge asks to move 10 PSI out of your balance";
+        assert_eq!(wallet_asks(refusal), Some(("9f3a01".to_string(), "bridge asks to move 10 PSI out of your balance".to_string())));
+        assert_eq!(wallet_asks("needs-user: no-terminal: nobody is here"), None);
+        assert_eq!(wallet_asks("declined: no"), None);
+    }
+
+    #[test]
+    fn the_receiver_is_written_with_or_without_to() {
+        let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let bob = ("bob".to_string(), "closed.localhost:8843".to_string());
+        assert_eq!(receiver(&words("to bob@closed.localhost:8843")).unwrap(), bob);
+        assert_eq!(receiver(&words("bob@closed.localhost:8843")).unwrap(), bob);
+        assert!(receiver(&words("to")).is_err() && receiver(&words("")).is_err() && receiver(&words("to bob")).is_err());
+        assert!(receiver(&words("bob@closed.localhost extra")).is_err());
+    }
+
+    #[test]
+    fn the_source_is_the_homes_session_unless_from_names_another() {
+        let home = home();
+        let places = [place("open.localhost:8841", "alice", true), place("closed.localhost:8843", "alicia", false)];
+        assert_eq!(source(&places, None, &home, false).unwrap().address, "open.localhost:8841");
+        let other = source(&places, Some("alicia@closed.localhost:8843"), &home, false).unwrap();
+        assert_eq!((other.address.as_str(), other.user()), ("closed.localhost:8843", "alicia"));
+        assert_eq!(source(&places, Some("alice@open.localhost:8841"), &home, true).unwrap().user(), "alice");
+        // Not that account there; not signed in there: refused, with what to run.
+        let error = |from: Option<&str>, places: &[Place], required| format!("{:#}", source(places, from, &home, required).err().unwrap());
+        let wrong = error(Some("bob@closed.localhost:8843"), &places, false);
+        assert!(wrong.contains("signed in on closed.localhost:8843 as alicia, not as bob") && wrong.contains("clpsi login bob --network closed.localhost:8843"), "{wrong}");
+        let nowhere = error(Some("alice@third.example"), &places, false);
+        assert!(nowhere.starts_with("this terminal is not signed in on third.example.") && nowhere.contains("clpsi login <account> --network third.example"), "{nowhere}");
+        assert!(error(Some("alice"), &places, false).starts_with("--from is account@network"));
+        // The rule that can be switched on: with several, the source is said.
+        let several = error(None, &places, true);
+        assert!(several.contains("say which you send from") && several.contains("--from alice@open.localhost:8841") && several.contains("--from alicia@closed.localhost:8843"), "{several}");
+        assert_eq!(source(&places[..1], None, &home, true).unwrap().user(), "alice");
+        // Nobody on the home's own network: never a guess.
+        assert!(error(None, &places[1..], false).contains("--from alicia@closed.localhost:8843"));
+        assert!(error(None, &[], false).contains("nobody is signed in"));
+    }
+
+    #[test]
+    fn what_a_person_reads() {
+        let from = place("open.localhost:8841", "alice", true);
+        assert_eq!(from_to_line(&from, "bob", "closed.localhost:8843", "10", "PSI"), "From alice on open.localhost:8841 to bob on closed.localhost:8843: 10 PSI");
+        assert_eq!(named("closed.localhost:8843", &json!({ "name": "closed-network", "same_name": false })), "closed.localhost:8843, which calls itself \"closed-network\"");
+        assert_eq!(named("closed.localhost:8843", &json!({ "name": "" })), "closed.localhost:8843 (its name is not confirmed here yet)");
+        assert!(named("x.example", &json!({ "name": "open-network", "same_name": true })).contains("another network known here uses the same name"));
+        assert_eq!(link("closed.localhost:8843", "ab12", 7, "Qk9EWQ"), "https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ");
+        // Nobody signed in there: said plainly, with the link and the two commands; no word of how it is shown.
+        let waits = not_signed_in(&home(), "closed.localhost:8843", "https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ");
+        assert!(!waits.arrived);
+        assert_eq!(waits.text, "You are not signed in on closed.localhost:8843 in this terminal, so it waits there.");
+        assert_eq!(waits.more[0], "It arrives when somebody with an account on closed.localhost:8843 opens:");
+        assert_eq!(waits.more[1], "  https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ");
+        assert!(waits.more.iter().any(|line| line.contains("clpsi login <account> --network closed.localhost:8843")));
+        let all = format!("{} {}", waits.text, waits.more.join(" ")).to_lowercase();
+        for jargon in ["proof", "provider", "channel", "outside host", "chain"] {
+            assert!(!all.contains(jargon), "{jargon}: {all}");
+        }
+    }
+}

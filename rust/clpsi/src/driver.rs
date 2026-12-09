@@ -161,6 +161,8 @@ pub enum Msg {
     /// The verify services an app's plugin may name in evidence, as the
     /// chain says (or why that could not be read).
     Verifiers { app: String, list: Result<Vec<String>> },
+    /// A transfer being finished on another network ([`crate::across`]).
+    Across(crate::across::Event),
 }
 
 /// An installed package, as the chain's `packages` service records it
@@ -492,6 +494,9 @@ pub enum QuestionKind {
     /// `host.outside` for a host that is not on the user's list: clpsi's
     /// own question. Yes is remembered and the request is made.
     Outside { call: u64, app: String, via: String, host: String, request: host::OutsideRequest },
+    /// clpsi's own question before it finishes transfers on another
+    /// network as the person's account there ([`crate::across`]).
+    Across { id: u64 },
 }
 
 impl Question {
@@ -500,6 +505,7 @@ impl Question {
             QuestionKind::Ask { choices, .. } => choices.clone(),
             QuestionKind::Sign { .. } => vec!["Sign and send".to_string(), "Cancel".to_string()],
             QuestionKind::Outside { .. } => vec!["Allow, and remember".to_string(), "Not now".to_string()],
+            QuestionKind::Across { .. } => vec!["Yes, from now on".to_string(), "Not now".to_string()],
             QuestionKind::Passphrase { .. } | QuestionKind::Pick { .. } | QuestionKind::Save { .. } => vec![],
         }
     }
@@ -512,6 +518,7 @@ impl Question {
     pub fn call(&self) -> u64 {
         match &self.kind {
             QuestionKind::Ask { call, .. } | QuestionKind::Sign { call } | QuestionKind::Passphrase { call } | QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. } | QuestionKind::Outside { call, .. } => *call,
+            QuestionKind::Across { id } => *id,
         }
     }
     pub fn is_secret(&self) -> bool {
@@ -691,9 +698,11 @@ pub struct Driver {
     home: Home,
     pub user: String,
     pub chain: String,
-    key: Option<String>,
+    pub(crate) key: Option<String>,
     vault: VaultClient,
-    tx: mpsc::UnboundedSender<Msg>,
+    pub(crate) tx: mpsc::UnboundedSender<Msg>,
+    /// The questions of transfers being finished on another network ([`crate::across`]).
+    pub(crate) across: crate::across::Open,
     rx: mpsc::UnboundedReceiver<Msg>,
     socket: Option<mpsc::UnboundedSender<events::Command>>,
     subs: HashMap<u32, Sub>,
@@ -956,6 +965,7 @@ impl Driver {
             chain: chain.to_string(),
             key,
             tx,
+            across: Default::default(),
             rx,
             socket: None,
             subs: HashMap::new(),
@@ -1054,6 +1064,14 @@ impl Driver {
         }
     }
 
+    /// Answers a request about the screen that a view run outside the
+    /// broker made earlier ([`crate::across`]).
+    pub(crate) fn answer_view(&mut self, seat: SeatId, app: &str, local: u64, result: std::result::Result<Vec<u8>, String>) {
+        if let Some(views) = self.views.as_mut() {
+            views.answer(seat, app, local, result);
+        }
+    }
+
     /// Carries between the broker and the views this process runs outside
     /// it: replies and events out of the broker to the views, the views'
     /// requests into the broker, their calls about the screen answered
@@ -1068,7 +1086,13 @@ impl Driver {
             }
         }
         let (calls, routed) = views.route(&mut self.broker);
+        let mut carries = Vec::new();
         for (call, local) in calls {
+            if call.method == "carry" && local != 0 {
+                // (Answered later: `views` is put back first.)
+                carries.push((call, local));
+                continue;
+            }
             // The screen of the terminal that view is on, and no other.
             let from = psibase_client_plugin::envelope::view_address(&call.app);
             let result = self.screen(call.seat, &call.app, &from, &call.method, &call.body);
@@ -1080,6 +1104,10 @@ impl Driver {
             crate::dev_log(&line);
         }
         self.views = Some(views);
+        for (call, local) in carries {
+            let reply = crate::across::Reply::Outside { seat: call.seat, app: call.app.clone(), local };
+            crate::across::asked(self, call.seat, &call.app, reply, &call.body);
+        }
         delivered || routed
     }
 
@@ -1256,6 +1284,7 @@ impl Driver {
                 }
             },
             Msg::AppliedAt(applied) => self.last_applied = Some(applied),
+            Msg::Across(event) => crate::across::event(self, event),
             Msg::KeyChecked(still_this_accounts) => {
                 if !still_this_accounts {
                     self.key_replaced();
@@ -1438,6 +1467,9 @@ impl Driver {
     /// A view's only calls to the host: what it shows. (A view that is a
     /// member of the broker; one run outside it never asks the broker.)
     fn screen_call(&mut self, call: HostCall) {
+        if call.method == "carry" && !call.notification {
+            return crate::across::asked(self, 0, &call.app, crate::across::Reply::Member(call.id), &call.body);
+        }
         let result = self.screen(0, &call.app, &call.from, &call.method, &call.body);
         if !call.notification {
             match result {
@@ -2010,7 +2042,7 @@ impl Driver {
     /// Asks the person at `seat`. Nobody's, or a terminal that has left:
     /// the question is refused as the host's own ([`no_terminal`]; nobody
     /// said no), and no other terminal is asked in its place.
-    fn ask(&mut self, seat: Option<SeatId>, question: Question) {
+    pub(crate) fn ask(&mut self, seat: Option<SeatId>, question: Question) {
         let open = self.questions_open();
         match seat.and_then(|seat| self.terminals.get_mut(&seat)) {
             Some(terminal) => {
@@ -2043,6 +2075,7 @@ impl Driver {
 
     fn decide(&mut self, seat: Option<SeatId>, question: Question, answer: Answer) {
         match (question.kind, answer) {
+            (QuestionKind::Across { id }, answer) => crate::across::answered(self, id, matches!(answer, Answer::Choice(0))),
             // Yes: on the list from now on, and the request is made.
             (QuestionKind::Outside { call, app, via, host, request }, Answer::Choice(0)) => {
                 match crate::outside::List::of(&self.home, &self.chain, &self.user).set(&app, &via, &host, true, self.now()) {
