@@ -625,7 +625,8 @@ await step("WITHDRAW from the exchange's own ticket: the percent button is the p
     const was = await tradingBalance(details.quote.symbol);
     const visit = await throughWallet("withdraw", quote(), "12.5");
     const now = await tradingBalance(details.quote.symbol, was);
-    const number = (shown) => Number(shown.replace(/[^\d.]/g, ""));
+    // (The figure is what stands before the token; a token's name may itself hold digits and points: "maker.#3".)
+    const number = (shown) => Number(shown.trim().split(" ")[0].replace(/,/g, ""));
     expect(Math.abs(number(was) - number(now) - 12.5) < 1e-9, `the trading balance went from ${was} to ${now}`);
     return `50% of ${of} = ${half}; declined: "${no}", balance unchanged; ${visit}; trading balance ${was} -> ${now}`;
 });
