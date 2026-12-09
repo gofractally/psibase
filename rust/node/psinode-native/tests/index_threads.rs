@@ -437,6 +437,102 @@ fn slow(db: DbId) -> Vec<u8> {
     .unwrap()
 }
 
+/// For a live node (`psinode/live/index_requests_live.py`): an index
+/// service that makes this many turns of a loop and then stores a row. It
+/// is slow and it does not fail.
+fn spinning(db: DbId, turns: u64) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"
+(module
+  {IMPORTS}
+  (memory (export "memory") 1)
+  (global $opened (mut i32) (i32.const -1))
+  (data (i32.const 16) "s")
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (local $i i64)
+    (if (i32.eq (global.get $opened) (i32.const -1))
+      (then (global.set $opened (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3)))))
+    (loop $turn
+      (local.set $i (i64.add (local.get $i) (i64.const 1)))
+      (br_if $turn (i64.lt_u (local.get $i) (i64.const {turns}))))
+    (call $kvPut (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))))
+"#,
+        db = db as u32,
+    ))
+    .unwrap()
+}
+
+/// For a live node: a service any account calls, whose every action makes
+/// these index requests (gas, thread, service).
+fn emitting(requests: &[(u64, u32, &str)]) -> Vec<u8> {
+    let calls: String = requests
+        .iter()
+        .map(|(gas, thread, service)| {
+            format!(
+                "(drop (call $indexEvent (i64.const {gas}) (i32.const {thread}) (i64.const {}) (i32.const 32) (i32.const 2) (i32.const 40) (i32.const 5) (i32.const 0)))\n",
+                account(service).value as i64
+            )
+        })
+        .collect();
+    wat::parse_str(format!(
+        r#"
+(module
+  {IMPORTS}
+  (memory (export "memory") 1)
+  (data (i32.const 32) "k1")
+  (data (i32.const 40) "hello")
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    {calls}))
+"#
+    ))
+    .unwrap()
+}
+
+/// Writes the services of the live run into the directory
+/// `PSINODE_INDEX_LIVE_WASM` names (`psinode/live/index_requests_live.py`
+/// says what each is for).
+#[test]
+#[ignore]
+fn write_live_services() {
+    let directory = std::path::PathBuf::from(std::env::var("PSINODE_INDEX_LIVE_WASM").expect("PSINODE_INDEX_LIVE_WASM"));
+    let turns: u64 = std::env::var("PSINODE_INDEX_LIVE_TURNS").map_or(700_000_000, |turns| turns.parse().unwrap());
+    // (a turn of its loop is 8 operators)
+    let gas = 9 * turns + 1_000_000;
+    let second = 1_000_000_000u64;
+    for (name, wasm) in [
+        ("idxa", store(DbId::Events3, false)),
+        ("idxb", store(DbId::Events2, false)),
+        // (never ends: it fails when the gas its request stated is gone)
+        ("idxfail", slow(DbId::Events3)),
+        ("idxroot", store(DbId::Events1, true)),
+        ("idxslow", spinning(DbId::Events2, turns)),
+        (
+            "idxemit",
+            emitting(&[(second, 3, "idxa"), (second, 2, "idxb"), (2_000_000, 3, "idxfail"), (0, 1, "idxroot")]),
+        ),
+        ("idxemits", emitting(&[(gas, 2, "idxslow")])),
+        // (eight requests to the thread of the services that cannot fail:
+        // one more than a transaction may make)
+        ("idxemitr", emitting(&[(0, 1, "idxroot"); 8])),
+    ] {
+        std::fs::write(directory.join(format!("{name}.wasm")), wasm).unwrap();
+    }
+    std::fs::write(directory.join("gas"), gas.to_string()).unwrap();
+    // The data of the `setcode::setFlags` of each index service. An
+    // index service opens its `events` database itself (`kvOpen`), which
+    // only a privileged service may; `idxroot` is also one that cannot
+    // fail.
+    use psibase::ServiceWrapper;
+    for name in ["idxa", "idxb", "idxfail", "idxroot", "idxslow"] {
+        let cannot_fail = if name == "idxroot" { CodeRow::INDEX_CANNOT_FAIL } else { 0 };
+        let flags = psibase::services::setcode::Wrapper::pack()
+            .setFlags(account(name), CodeRow::IS_PRIVILEGED | cannot_fail);
+        std::fs::write(directory.join(format!("{name}.setFlags")), psio::hex::to_hex(&flags.rawData)).unwrap();
+    }
+}
+
 /// An index service that writes a row of its own to the table of failed
 /// events (the key is three zero bytes: the table's prefix).
 fn forging(db: DbId) -> Vec<u8> {
@@ -1354,6 +1450,96 @@ fn a_trial_run_measures_index_requests_and_keeps_nothing() {
     assert_eq!(threads.reputation()[&account("idxa")].compared, 2);
     assert_eq!(threads.reputation()[&account("idxb")].compared, 1);
     assert_eq!(threads.reputation()[&account("idxb")].events, 2);
+}
+
+/// A thread that tries transactions (a worker of the run queue) does their
+/// trial runs with the node's memory of them, while the node's index
+/// threads work on an open block with the same `events` databases. The
+/// trial waits for no index thread, and nothing of it is in the block: a
+/// node where no trial ever ran makes the same block.
+#[test]
+fn a_trial_run_beside_an_open_block_neither_waits_nor_is_seen() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    const COUNT: u32 = 30;
+    let mut node = Node::new("beside", Mode::Threads);
+    let mut alone = Node::new("beside-alone", Mode::Threads);
+    let mut follower = Node::new("beside-follower", Mode::Inline);
+    let (genesis, _) = node.produce_genesis(Load::WithSlow);
+    alone.produce_genesis(Load::WithSlow);
+    follower.apply(&genesis).unwrap();
+
+    let trials = Arc::new(AtomicU32::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let handle = node.threads().trial_indexing().expect("index threads that are threads");
+        let database = node.shared.share();
+        // (the state the open block is built on)
+        let revision = node.revision.clone();
+        let (trials, stop) = (trials.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let system_context =
+                Rc::new(SystemContext::new(database.attach().unwrap(), WasmCache::new(16, None).unwrap()));
+            *system_context.index_threads.borrow_mut() = Some(Rc::new(IndexThreads::for_trials(handle)));
+            let writer = system_context.shared_database.create_writer();
+            let mut n = 0;
+            let mut threads_seen = std::collections::BTreeSet::new();
+            while !stop.load(Ordering::Acquire) {
+                n = n % COUNT + 1;
+                let bc = BlockContext::new(&system_context, revision.clone(), writer.clone(), true).unwrap();
+                // (as a block would be begun: were index work begun from
+                // this thread, its requests would go to index threads)
+                bc.keep_ui_events.set(true);
+                bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+                assert!(bc.index_progress(2).is_none(), "a thread that tries transactions has no index threads");
+                *bc.trial_index.borrow_mut() = Some(Vec::new());
+                let (trace, result) = bc.push_transaction(transaction(n), true, true);
+                result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+                let samples = bc.run_trial_index().unwrap();
+                assert_eq!(samples.len(), 5);
+                threads_seen.extend(samples.iter().map(|sample| sample.thread));
+                trials.fetch_add(1, Ordering::AcqRel);
+            }
+            threads_seen
+        })
+    };
+
+    let bc = node.begin();
+    for n in 1..=COUNT {
+        let (trace, result) = bc.push_transaction(transaction(n), true, true);
+        result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    }
+    // Two trials that began after the block's last transaction end while
+    // thread 2 still has the block's slow events to do
+    let seen = trials.load(Ordering::Acquire);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while trials.load(Ordering::Acquire) < seen + 3 {
+        assert!(std::time::Instant::now() < deadline, "the trial runs wait");
+        std::thread::yield_now();
+    }
+    let done = bc.index_progress(2).unwrap();
+    let (block, id) = node.finish(&bc);
+    node.next = COUNT;
+    stop.store(true, Ordering::Release);
+    let threads_seen = worker.join().unwrap();
+    assert_eq!(threads_seen.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
+    let count = record_of(&block).unwrap().0;
+    assert_eq!(count, COUNT * 5);
+    assert!(done < count - 5, "thread 2 had finished ({done} of {count}) before three trial runs had");
+
+    // The block is the block of a node where no trial ran, and its
+    // `events` databases are the same
+    assert_eq!(alone.produce(COUNT).1, id);
+    assert_eq!(alone.events(), node.events());
+    assert_eq!(follower.apply(&block).unwrap(), id);
+    assert_eq!(follower.events(), node.events());
+    // The node remembers the trials of the other thread, and its record
+    // of the services compares the block with them
+    assert!(!node.threads().estimates.is_empty());
+    assert!(node.threads().reputation()[&account("idxslow")].compared > 0);
+    assert!(alone.threads().estimates.is_empty());
+    // What the node shows
+    let perf = node.threads().perf_json();
+    assert!(perf.contains("\"service\":\"idxslow\"") && perf.contains("\"gasRatio\":1.000"), "{perf}");
 }
 
 /// The node that produces a block puts off a transaction from its queue

@@ -546,6 +546,12 @@ impl Estimates {
     pub fn get(&self, key: u64) -> Option<Trial> {
         self.trials.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied()
     }
+    pub fn len(&self) -> usize {
+        self.trials.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     pub fn put(&self, key: u64, trial: Trial) {
         let mut trials = self.trials.lock().unwrap_or_else(|e| e.into_inner());
         if trials.len() >= Self::MOST {
@@ -1142,6 +1148,76 @@ pub struct IndexStats {
     pub transaction_ns: u64,
 }
 
+/// What a node shows of its index threads (`/native/admin/perf`). Written
+/// by the chain thread at each join, read by whichever thread answers.
+#[derive(Debug, Clone, Default)]
+pub struct IndexPerf {
+    pub stats: IndexStats,
+    /// Each index service's record ([`ServiceStats`]).
+    pub services: BTreeMap<AccountNumber, ServiceStats>,
+    /// Transactions put off because an index thread had no time left.
+    pub postponed: u64,
+    /// For each thread, the most time that was ever allowed at one moment
+    /// for requests it had been given and had not finished.
+    pub backlog_high_ns: [u64; NUM_INDEX_THREADS],
+}
+impl IndexPerf {
+    /// The member `indexThreads` of the answer of `/native/admin/perf`.
+    /// Times in nanoseconds unless the name says otherwise.
+    pub fn json(&self, trials: usize) -> String {
+        fn number(value: f64) -> String {
+            if value.is_finite() { format!("{value:.3}") } else { "null".to_string() }
+        }
+        let services: Vec<String> = self
+            .services
+            .iter()
+            .map(|(service, s)| {
+                let ratio = s.gas_ratio();
+                format!(
+                    "{{\"service\":\"{service}\",\"events\":{},\"failed\":{},\"gasUsed\":{},\"ns\":{},\"nsPerGas\":{},\"meanNs\":{},\"deviationNs\":{},\"comparedWithTrial\":{},\"gasRatio\":{},\"gasRatioDeviation\":{}}}",
+                    s.events,
+                    s.failed,
+                    s.gas_used,
+                    s.ns,
+                    s.ns_per_gas().map_or("null".to_string(), number),
+                    number(s.mean_ns()),
+                    number(s.deviation_ns()),
+                    s.compared,
+                    ratio.map_or("null".to_string(), |(mean, _)| number(mean)),
+                    ratio.map_or("null".to_string(), |(_, deviation)| number(deviation)),
+                )
+            })
+            .collect();
+        let st = &self.stats;
+        format!(
+            "{{\"blocks\":{},\"blocksWithWork\":{},\"joinNs\":{},\"joinMaxNs\":{},\"busyNs\":{},\"requests\":{},\"historyEvents\":{},\"failed\":{},\"gasUsed\":{},\"postponed\":{},\"backlogHighNs\":[{}],\"trialsRemembered\":{trials},\"services\":[{}]}}",
+            st.blocks,
+            st.blocks_with_work,
+            st.join_ns,
+            st.join_max_ns,
+            st.busy_ns,
+            st.requests,
+            st.history_events,
+            st.failed,
+            st.gas_used,
+            self.postponed,
+            self.backlog_high_ns.iter().map(u64::to_string).collect::<Vec<_>>().join(","),
+            services.join(","),
+        )
+    }
+}
+
+/// What a thread that tries transactions before they are in a block needs
+/// to run their index requests too ([`IndexThreads::for_trials`]): how the
+/// node makes an index thread's context, the trial runs the node
+/// remembers, and what the node shows of its index threads.
+#[derive(Clone)]
+pub struct TrialIndexing {
+    make: ContextFactory,
+    pub estimates: Arc<Estimates>,
+    pub perf: Arc<Mutex<IndexPerf>>,
+}
+
 /// The index threads of a node: in the chain thread's system context.
 pub struct IndexThreads {
     spawn: Spawn,
@@ -1167,6 +1243,12 @@ pub struct IndexThreads {
     pub postponed: Cell<u64>,
     /// The partition state of trial runs on this thread.
     trial: RefCell<Partition>,
+    /// Trial runs only ([`IndexThreads::for_trials`]): no block's index
+    /// work is begun from this.
+    trial_only: bool,
+    /// What the node shows of all this.
+    pub perf: Arc<Mutex<IndexPerf>>,
+    backlog_high_ns: Cell<[u64; NUM_INDEX_THREADS]>,
 }
 
 impl IndexThreads {
@@ -1183,7 +1265,49 @@ impl IndexThreads {
             reserve: Cell::new(DEFAULT_RESERVE),
             postponed: Cell::new(0),
             trial: RefCell::new(Partition::new()),
+            trial_only: false,
+            perf: Arc::default(),
+            backlog_high_ns: Cell::new([0; NUM_INDEX_THREADS]),
         }
+    }
+    /// What another thread of this node needs to do trial runs. `None`
+    /// where the index work is done on the chain thread (its contexts
+    /// cannot be made on another).
+    pub fn trial_indexing(&self) -> Option<TrialIndexing> {
+        match &self.spawn {
+            Spawn::Threads(make) => Some(TrialIndexing {
+                make: make.clone(),
+                estimates: self.estimates.clone(),
+                perf: self.perf.clone(),
+            }),
+            Spawn::Inline(_) => None,
+        }
+    }
+    /// For a thread that tries transactions and executes no block: trial
+    /// runs ([`IndexThreads::trial`]) with the node's memory of them, and
+    /// nothing else. No index thread is ever started from it.
+    pub fn for_trials(node: TrialIndexing) -> IndexThreads {
+        let mut threads = IndexThreads::new(Spawn::Threads(node.make));
+        threads.estimates = node.estimates;
+        threads.perf = node.perf;
+        threads.trial_only = true;
+        threads
+    }
+    /// Whether this does trial runs only.
+    pub fn trial_only(&self) -> bool {
+        self.trial_only
+    }
+    /// The member `indexThreads` of `/native/admin/perf`.
+    pub fn perf_json(&self) -> String {
+        let perf = self.perf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        perf.json(self.estimates.len())
+    }
+    fn publish_perf(&self) {
+        let mut perf = self.perf.lock().unwrap_or_else(|e| e.into_inner());
+        perf.stats = self.stats.get();
+        perf.services = self.reputation.borrow().clone();
+        perf.postponed = self.postponed.get();
+        perf.backlog_high_ns = self.backlog_high_ns.get();
     }
     /// Each index service's record on this node.
     pub fn reputation(&self) -> BTreeMap<AccountNumber, ServiceStats> {
@@ -1468,6 +1592,9 @@ impl BlockIndex {
             self.admitted[thread].push_back((request.event_num, allowed));
             self.backlog_ns[thread] += allowed;
             self.admissions[thread] += 1;
+            let mut high = self.threads.backlog_high_ns.get();
+            high[thread] = high[thread].max(self.backlog_ns[thread]);
+            self.threads.backlog_high_ns.set(high);
         }
         let stream = self.requests[thread].get_or_insert_with(Stream::new);
         check(stream.writer.push(request), "the block's event log is full")
@@ -1609,12 +1736,14 @@ impl BlockIndex {
             }
             if let Some(invalid) = result.invalid {
                 self.threads.stats.set(stats);
+                self.threads.publish_perf();
                 return Err(Error::msg(invalid));
             }
             joined.roots[result.thread] = result.root;
             joined.revisions[result.thread] = result.revision;
         }
         self.threads.stats.set(stats);
+        self.threads.publish_perf();
         for (service, block) in &active {
             let all = self.threads.reputation.borrow().get(service).copied().unwrap_or_default();
             let ratio = all.gas_ratio().map_or("no trial run".to_string(), |(mean, deviation)| {

@@ -470,7 +470,9 @@ impl BlockContext {
             *self.index.borrow_mut() = None;
             if self.keep_ui_events.get() && !self.is_read_only {
                 let threads = self.system_context.index_threads.borrow().clone();
-                if let Some(threads) = threads {
+                // (a thread that only tries transactions does trial runs
+                // and has no index threads of its own)
+                if let Some(threads) = threads.filter(|threads| !threads.trial_only()) {
                     *self.index.borrow_mut() = Some(crate::index_threads::BlockIndex::begin(
                         &threads,
                         current.header.blockNum,
