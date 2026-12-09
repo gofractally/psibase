@@ -1,0 +1,295 @@
+# Merkle as an index service: scope
+
+gofractally/psibase#2447, #2405. A note to be accepted before anything is
+built. Branch `claude/merkle-index`: the node branch `claude/rs-index-threads`
+at `812d531db` with head `b6e6226882` merged in. The contract is
+`rust/node/psinode-native/INDEX-THREADS.md` on that branch; where this note
+says "the contract" it means that file as it stands at `812d531db`.
+
+The owner's rules this follows: merkle events cannot fail ("a special class,
+a trusted service, with a defined workload"); they run on an index thread of
+their own with no gas and no metering; at most 7 a transaction, 1,000 a
+block, a value of at most 1,024 bytes, a key of 64; event threads "cannot
+call other services, and can only read/write their own database"; "the
+merkle index should be maintaining the tree with every insert, native can
+read the root of the tree and store it in the block header"; "each indexer
+does not get to know what thread it is on, it just sees the 'standard
+database' mapped like other services".
+
+## What I need decided or built by others before I can build
+
+These come first because three of them stop the work.
+
+| # | What | Why it stops or bends the work | Whose |
+|---|---|---|---|
+| A | **The standard database inside an index service is not built** on the node branch (the contract's point 26: "AWAITING THE BUILD"). Today an index service opens database 17 itself and must be privileged | merkle is to use its ordinary tables. Until the node answers `db::open` on an index thread, the handler cannot open anything without the privileged flag and a database number | Rust-node agent |
+| B | **`psitest` does not index** (the contract: "Index requests are numbered; nothing indexes them") | Every chain test that proves anything runs on `psitest`: Merkle's own, Relay's, Bridge's, Branding's, Tokens' proof tests, Explorer's. With merkle as an index service none of them has a leaf, a root or a proof until `psitest` runs the index work (the contract's `inline` mode would do) and `endBlock` | Rust-node agent |
+| C | **The C++ node has none of it**: the three host functions, the databases, the flag, `eventRootService`, `endBlock` | A change of consensus lands in both nodes or not at all. A chain that names a root service cannot be followed by a C++ node | C++ agent |
+| D | **How long a proof is kept has nowhere to travel.** `merkle.emit` takes `days` (1 to 30); `indexEvent` has no such argument and the handler is given none. It cannot go into the value: the leaf is (emitter, key, value) and nothing else | Proposed: ONE life for every merkle event, 30 days. Every caller but two passes 30 or close to it today (table below). The other way is a node change: one more number handed from `indexEvent` to the handler | Owner / coordinator |
+| E | **No SDK call for `indexEvent` and `indexSetRoot`** in `rust/psibase` or the C++ library | Emitters and merkle need them. Small (two imports, two wrappers each side). I can write the Rust ones if `rust/psibase/src` is mine for this; the C++ library is not mine | Say who |
+| F | **Snapshots and state deltas do not carry database 17** (the contract: "Not handled") | merkle's range tree row is in database 17 and feeds the header's root at the next checkpoint block. A node that joins by snapshot starts with it empty, computes another root there and refuses the chain | Rust-node agent, before any chain relies on it |
+| G | **The flag and the root service hold from the next block** | See "At boot" below: an emit in the block that installs merkle fails its transaction | Needs a rule for the first block |
+
+## 1. Every caller of `merkle.emit` on head, and what it becomes
+
+`merkle.emit(thread, key, value, days) -> u32` goes away. An emitter calls
+the node: `indexEvent(gas 0, thread 1, service merkle, key, value, flags 0)`.
+The emitter is the caller, as now. The node refuses a key over 64 bytes, a
+value over 1,024, the 8th in a transaction and the 1,001st in a block.
+
+| Caller | Today | Becomes | Uses the return value |
+|---|---|---|---|
+| Tokens, a proven transfer (`Tokens/service/src/chain.rs`, `prove`) | `emit(0, proof_key, pssz(proven), 30)` | `indexEvent` with the same key and value | No |
+| relay `send`, and the notice of `void` and `notify` (one function, `relay/service/src/lib.rs` `emit`) | `emit(0, message_key, pssz(record), min(days + 8, 30))` | The same key and value. The message's `seq` is relay's own count, not the merkle service's | No |
+| Branding, the name event | `emit(0, "name", pssz(NameEvent), 30)` | The same | No |
+| The Rust SDK's merkle emitter (`#[event(merkle)]`, `psibase_macros`, `events.rs`) | `emit(0, method number as 8 bytes, args, 1)` | The same key and value | No (dropped) |
+| The C++ SDK's merkle emitter (`MerkleEventProxy`, `Actor.hpp`) | `emit(0, method number, args, 1)`, returns the `u32` | The same key and value. ITS RETURN VALUE CHANGES MEANING, see below | **Yes**: it hands the number to its caller |
+| `EmitEvents::emitMerkle` (`psibase_tests`) and `test_event.cpp` | Checks the returned place is 0, then 0 and 1 | The test must stop reading the place from the call | **Yes** |
+| `rly-echo.emitRaw` (Relay's test service) | Returns `emit`'s number | Returns nothing | Yes, in the action's signature only; no test reads it |
+| merkle itself, the range-root leaf | Written in `blockStart`, handed to `events` as the block's first leaf | Written in `endBlock` into its own tree. No emit, no event number, counts against neither cap | - |
+
+**The return value.** Today it is the leaf's place in the block's merkle
+tree. `indexEvent` returns the event's number among ALL index requests of
+the block (every thread), which is not the leaf's place once any other
+index service exists, and is not the place in a checkpoint block either
+way. So nothing may read a place from the call. The place is known to the
+merkle index alone and is asked of `merkle+1` (`events(emitter, key)
+{ block event }`), as every proof already does. The C++ proxy should
+return nothing.
+
+**What an emitter can no longer be told.** `emit` refused a key over 64
+bytes and days outside 1 to 30 with its own words. The node's refusals
+replace them, with the node's words.
+
+## 2. The merkle service
+
+One wasm, account `merkle`, flag `INDEX_CANNOT_FAIL`, named in
+`ConfigRow::eventRootService`. Its tables are ordinary tables; on thread 1
+the node maps them to the thread's database (blocker A).
+
+**`index(emitter, key, value, eventNum, gas, blockNum, blockTime)`**, sender 0:
+
+| Step | |
+|---|---|
+| 1. Drop | Up to two events whose expiry is before `blockTime`, earliest first (`merkle_core::index`, already written and tested on the host): their event row, key row and hash row |
+| 2. Leaf | `sha256(00 ‖ pssz(emitter, key, value))`. The leaf's place is the service's own count for the block, from 0 |
+| 3. Append | To the block's tree, kept in the instance's memory (the instance lives for the block) |
+| 4. Rows | The event (block, place → emitter, key, value, expiry), the key index (emitter, key, block, place), the leaf hash, the block's count, the expiry index. The first event of a range marks the range as holding an event |
+| 5. Root | `indexSetRoot(partition_root(count, root))` after every insert, as the owner said. The form of the root is the one on head: no proof format changes |
+
+- A tombstone (`value` absent) is refused by doing nothing: there is nothing
+  to prove of it.
+- **A new instance in the middle of a block** (after a trap, point 6): the
+  tree is built again from the block's leaf-hash rows before the append.
+  Nothing else is kept in memory only.
+- It reads no status row and calls no service: the block number and time
+  are arguments.
+
+**`endBlock(blockNum, blockTime)`**, sender 0, every block:
+
+| Step | |
+|---|---|
+| 1. In a checkpoint block (its number is a multiple of the range length) whose range held an event that is not a range-root leaf | The range root is computed; the range-root leaf (emitter `merkle`, key the checkpoint's number, value the root) is appended to THIS block's tree as its LAST leaf, its rows are written, and the root is set again |
+| 2. Always | If the block's root is not zero, it goes into the range tree now growing, at the block's place; the row of a block that has a root is kept for `merkle+1` |
+| 3. A block of a range with no event | Reads one row and writes nothing |
+
+**What changes for a proof.** The range-root leaf was the FIRST leaf of its
+checkpoint block (put there at the block's start). It becomes the LAST.
+`merkle+1`'s checkpoint proof names place 0 today
+(`query-service/src/lib.rs`, `EventPath { event: 0, .. }`); it will name the
+place it finds. A proof carries the place, so I expect `relay-core` to
+need no change; to be confirmed when built. The range a checkpoint covers
+is unchanged: the P blocks before it.
+
+**The range length.** `setRange` is a transaction; it writes merkle's table
+in the chain's store, which the index cannot read. So `setRange` makes an
+index request to merkle itself (emitter `merkle`, key `range`), and the
+handler stores the length in its own database and makes no leaf of it. It
+counts as one of the transaction's 7. As now, a range that is growing when
+the length changes is given up.
+
+**What goes away.**
+
+| | Where | Mine |
+|---|---|---|
+| `merkle.emit`, `merkle.blockStart` | `packages/user/Merkle` | Yes |
+| `events.merkleLeaf`, `events.callAtBlockStart`, the `EventMerkleTable` and `BlockStartTable`, the call of `blockStart` from `events.deliver` | `packages/user/Events` (C++) | I added them; say if they are mine to remove |
+| `transact` reading the tree from `events` and writing `eventMerkleRoot` to the status row (`saveEventMerkleRoot`) | `packages/system/Transact` | No. On a chain that names a root service the node ignores it; it should be removed, not left |
+| merkle's `callAtBlockStart` postinstall | `Merkle/service/Cargo.toml` | Yes |
+
+The contract keeps the old path for "a chain that names no root service".
+There are no such chains to keep: I would build the new path only, and
+every boot set names merkle (Merkle is in every set today, through Tokens).
+
+## 3. `merkle+1` and what "as of the head" means
+
+- `merkle+1` reads database 17 under merkle's prefix, read only. merkle's
+  proof tables are write-only tables in the chain's store today; they move.
+  `Db::open` (`packages/system/Db/src/Db.cpp`) gets one line: 17 to 19 may be
+  opened READ ONLY under the same prefix rule as the service database (the
+  first seven bytes of the caller's account, so `merkle+1` reads `merkle`'s
+  rows and nobody else's). Write stays refused there for everyone.
+- **A query reads the index as of the end of its head block H**, the same
+  block as the chain state it reads. So the events of H, H's root in H's
+  header and the paths under it are all there together, and a proof of an
+  event in the head block can be built at once. That is as today.
+- **A transaction reads the index as of the block before its own.** Nothing
+  of ours reads the merkle index in a transaction, and nothing should.
+- A proof is still of use to another chain only from its checkpoint, once
+  that block is irreversible. Unchanged.
+- The node's records `merkle+1` reads (the block log, commits, producer
+  changes) are unchanged.
+
+## 4. At boot
+
+What exists on the node branch: the flag `CodeRow::INDEX_CANNOT_FAIL`
+(bit 4) and `ConfigRow::eventRootService`, both read by the node when a
+block begins, so both hold from the block AFTER the one that sets them.
+Nothing sets either: the package tools do not know the flag, and no
+service writes `eventRootService` (the contract says so).
+
+| Needed | Where | Mine |
+|---|---|---|
+| The package flag name (proposed `indexCannotFail`) in `translate_flags` | `rust/psibase/src/package.rs` | No |
+| `setcode` allowing the flag (`CodeRow` flags in the C++ header, `SetCode`'s check) | `libraries/psibase`, `packages/system/SetCode` | No |
+| `flags = ["indexCannotFail"]` in merkle's package metadata | `Merkle/service/Cargo.toml` | Yes |
+| A privileged action that writes `eventRootService` (the row is written by `virtual-server` today, for the call limits) and merkle's postinstall calling it | `packages/system/VirtualServer`, or a few lines in a service the coordinator names | The action: no. The postinstall: yes |
+
+**The first blocks (blocker G).** An `indexEvent` to thread 1 fails the
+transaction unless the target had the flag when the block began. A boot
+installs merkle and, in later transactions, things that emit: Www's
+postinstall names the network, which emits the name event. If those are in
+the block that installs merkle, the boot fails. Either the boot puts
+merkle's install and its two settings in a block before any emitter's
+postinstall, or the node takes the flag from the block's own state for the
+first block. I need a ruling; I would rather the boot order, since it adds
+no rule to the node.
+
+## 5. The bound
+
+No index service has a hash host call. Measured here, SHA-256 of the
+`sha2` crate compiled to wasm with the services' release profile, in a
+service on the tester's engine (wasmtime, the node's), 2,000 hashes a
+transaction, least of 5, load average 5.3:
+
+| Input | In wasm | Native (my bench, `claude/merkle-bench`) |
+|---|---|---|
+| 65 bytes (two hashes joined: one inner node) | 540 ns | 226 ns |
+| 170 bytes (relay's record as a leaf) | 807 ns | 479 ns |
+| 1,100 bytes (the largest leaf) | 4,384 ns | 2,024 ns (1,065 bytes) |
+
+About 250 ns a 64-byte block in wasm against about 115 native: 2.2 times.
+
+**1,000 events in a block.** NOT MEASURED as a whole: no handler can run
+yet (blockers A and B). Put together from measured parts:
+
+| Per event | wasm hashing | With a native hash call (est.) |
+|---|---|---|
+| Leaf hash, 170 bytes / 1,100 bytes | 0.8 us / 4.4 us | 0.55 us / 2.1 us |
+| Append (one inner hash on average) | 0.55 us | 0.3 us |
+| Root after the insert (about 5 inner hashes at 1,000 leaves, and one for the count) | 3.0 us | 1.6 us |
+| Hashing, an event | 4.4 us / 7.9 us | 2.5 us / 4.0 us |
+| Rows: 5 puts, a read, and up to two drops of 3 rows each (the contract's 140 to 420 ns a call) | 2 to 4 us | the same |
+| The node's own cost an event (the contract's stand-in handler) | 2 to 4 us | the same |
+| **An event** | **8 to 12 us / 12 to 16 us** | **7 to 10 us / 8 to 12 us** |
+| **1,000 events** | **8 to 12 ms / 12 to 16 ms** | **7 to 10 ms / 8 to 12 ms** |
+
+- The native column adds 50 ns a call for crossing into the node (the
+  contract's cheapest host call is 44 ns) and assumes the node's hash is no
+  faster than the `sha2` crate was in my bench.
+- **A host call saves about 2 to 4 ms in a full block.** It is not what
+  bounds the block; rows and the node's own cost an event are as large.
+- **The root after every insert is 3 ms of a full block in wasm.** Setting
+  it once in `endBlock` instead costs 5 hashes a block. The owner allowed
+  either ("I suppose it is probably more efficient to calculate the tree
+  once at the end of the block"). I would set it after every insert as
+  written above, because of what a trap in `endBlock` then leaves (point
+  6), unless the 3 ms matter.
+- The worst late flood is 7 events: about 0.1 ms.
+- An idle chain pays for `endBlock` in every block: 6 to 7 us for the call
+  (the contract's measurement, an `endBlock` that reads two rows and writes
+  one), 28 us with the hand-over to the thread.
+
+## 6. Hazards
+
+**A trap in the handler.** A bug, the same on every node. The event's
+writes are undone, the instance is dropped, an error is logged, no bit is
+set, no row is written anywhere. THE TRANSACTION STANDS and the leaf does
+not exist:
+
+| Who | Sees |
+|---|---|
+| relay, sending | `send` returned a `seq` and the `Sent` count moved. `merkle+1` never lists the record. The message can never be accepted or voided on the other chain, and the sender is told nothing. The carrier reports it as not yet proven, for ever |
+| Tokens | The transfer happened; its proof does not exist |
+| Branding | The name is set; `Emitted` says it was emitted; `publishName` is refused for seven days |
+| The block's tree | The later events of the block take the places after the last good leaf. The root is the one set after the last good insert |
+
+What I can do about it: make the handler unable to trap on any input the
+node lets through (no unwrap on a row, no arithmetic that can overflow, as
+`blockStart` is written today), and have `merkle+1` answer "sent in block
+B, not in the index" from relay's own `Sent` row so that a carrier can say
+what happened. What I cannot do: tell the emitter.
+
+**A trap in `endBlock`.** Its writes are undone and the root stays as last
+set. In a checkpoint block that means no range-root leaf: the whole range's
+events have no checkpoint and cannot be proven to another chain, though
+each has its leaf. In another block it means the block's root is missing
+from the range tree, and the range root at the next checkpoint is of a
+tree with a hole: every proof under it fails. The step is written to be
+unable to fail on any state, as `blockStart` is.
+
+**The 8th event fails the transaction.** Who makes more than one:
+
+| Who | Events a transaction |
+|---|---|
+| relay `send`, `void`, `notify`; Branding; the SDK emitters | 1 an action. A caller that batches 8 sends in one transaction fails |
+| Tokens | 1 a proven transfer. A transfer is proven when its flags ask or when a standing order on the row it leaves says so. No exception for standing orders: a transaction with 8 such transfers fails |
+| Bridge (`Bridge/service/src/chain.rs`) | One relay message for each transfer sent to the other chain; one more if the token movement it makes is itself a proven transfer (not checked here; the bridge builder knows) |
+| Plugins that put several transfers in one transaction | NOT SURVEYED here. The Tokens client plugin, Exchange's and Bridge's build transactions; each needs a cap of 7 proven movements, or one transaction a movement. To be listed before the node change lands |
+| `merkle.setRange` | 1 (the range length, above) |
+
+The failure names the limit ("transaction exceeds
+maxCannotFailEventsPerTransaction (7)"). A plugin should say it in the
+user's words.
+
+**A block at 1,000.** The producer puts the transaction off to a later
+block. A sender sees nothing but a later block; a transaction put off until
+its expiration is dropped, as any transaction that never fits. A chain
+whose blocks are full of proven transfers moves at most 1,000 of them a
+block.
+
+**The value's 1,024 bytes.** relay's record is 129 and Branding's is under
+40. A Tokens `proven` carries the memo and the data: a proven transfer
+with a long memo or data now FAILS where it passed before. Tokens needs
+its own bound on memo plus data for a proven transfer, with its own words.
+Not mine.
+
+**The index is not in the transaction.** Today a merkle event that cannot
+be kept fails its transaction. After this the transaction is applied
+first. That is the design; it is why the handler must not fail.
+
+**Snapshots** (blocker F).
+
+## 7. Order of work, and what lands together
+
+| Step | What | Needs |
+|---|---|---|
+| 1 | The SDK calls (`indexEvent`, `indexSetRoot`) in Rust and C++ | E |
+| 2 | merkle: `index`, `endBlock`, `setRange` through an index request; `emit` and `blockStart` removed. `merkle-core` already has the leaf, the tree, the range tree and the index's drops; the host tests stay | A |
+| 3 | `Db::open`: 17 to 19 read only under the prefix rule. `merkle+1` reads database 17; the checkpoint leaf's place | - |
+| 4 | The flag and the root service at boot | The four rows of point 4, G |
+| 5 | The emitters: relay, Branding, the Rust macro, `rly-echo`; Tokens (one line; say if it is mine), the C++ proxy and `EmitEvents` (not mine) | 1, D |
+| 6 | Tests on `psitest`: Merkle, Relay, Branding, Bridge, Tokens' proofs, Explorer's; new ones: a trap leaves no leaf and the block goes on; the 8th event; a value of 1,025 bytes; the range-root leaf last; the root after a new instance in mid block | B |
+| 7 | Remove `events.merkleLeaf`, `callAtBlockStart`, and transact's root path | The Events and Transact owners |
+| 8 | Live: a pair as in `Relay/live`, a message each way, a name; the cost of a block of 1,000 events measured on the node | All |
+
+**What must land in one piece with the node change**, on both nodes: the
+host functions and `endBlock`, the standard database (A), `psitest` (B),
+merkle (2 to 4), every emitter (5), and the removal in Events and Transact
+(7). An emitter on the old call against a merkle on the new one has no
+leaf; a merkle on the new call against a node without index threads has no
+root. Steps 1 and 3's `Db` line can land before.
+
+**Not in this:** billing a merkle event (it states no gas; what a sender
+pays is `virtual-server`'s), expiry of the table of failed events (merkle
+makes none), sub-blocks.
