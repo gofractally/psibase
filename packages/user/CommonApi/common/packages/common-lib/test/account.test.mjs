@@ -291,7 +291,8 @@ test("when the vault's frame does not answer, the round leaves without a request
     assert.deepEqual(p.went, [], "waited for");
     mock.timers.tick(1);
     await left;
-    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens&path=%2F`]]);
+    // (A press on Sign in says it was asked for: the sign-in page never takes it for a round the page started by itself.)
+    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens&path=%2F&asked=1`]]);
     // An answer that comes after is nothing.
     p.answer(p.frames[0], VAULT, { v: 1, id: p.frames[0].posted[0][0].id, type: "enter/begun", request: "late" });
     await settle();
@@ -499,7 +500,7 @@ quiet("a press while a quiet entry is on its way is the round that leaves", asyn
     p.frames[2].fire("load");
     p.answer(p.frames[2], VAULT, { v: 1, id: p.frames[2].posted[0][0].id, type: "enter/begun", request: "second" });
     await left;
-    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens&path=%2F&enter=second`]]);
+    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens&path=%2F&asked=1&enter=second`]]);
 });
 
 // ---------------------------------------------------------------------

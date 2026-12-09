@@ -113,15 +113,15 @@ await step(p, `${A} signs up, and the dock opens as ${A}: a header with the acco
     await signUpAtWww(p, A);
     await page.goto(`${HOME}/`);
     // Where the browser shares a frame's storage the dock is entered by itself, with nothing asked. Where it keeps
-    // it apart for each top-level page (FRAMES_PARTITIONED: Safari's rule), the dock cannot see that this browser
-    // is signed in: the person presses Sign in. (The sign-in page takes no second unasked round for an app within
-    // a minute of the first, which the dock's quiet try just used: waited out here, and said in the README.)
+    // it apart for each top-level page (FRAMES_PARTITIONED: Safari's rule, and Firefox's), the dock cannot see that
+    // this browser is signed in, and its own quiet try comes back with nobody signed in: the person presses Sign
+    // in. PRESSED AT ONCE, within the minute in which the sign-in page still remembers the quiet try: a press is
+    // never taken for that try (Supervisor sign-in/quiet.ts), so it is not sent back unasked.
     let pressed = false;
     const entered = atHome(A);
     const quiet = await carryOn(p, A, entered, 20000).then(() => true, () => false);
     if (!quiet) {
-        await page.waitForTimeout(62000);
-        await page.goto(`${HOME}/`);
+        await page.waitForSelector('#welcome:not([hidden]) [data-do="sign-in"]', { timeout: T });
         await page.click('#welcome:not([hidden]) [data-do="sign-in"]');
         pressed = true;
         await carryOn(p, A, entered, 90000);
@@ -182,6 +182,13 @@ await step(p, `a second app (${SHOP}, the test's asking app) is put on the chain
     check(await f.evaluate(() => window.lib.dock.framed === true), "the page does not know it is in the dock");
     const inner = page.frames().filter((x) => x.parentFrame() === f).map((x) => new URL(x.url() || "about:blank").host);
     check(inner.length === 0, `the asking app's page made frames of its own: ${inner.join(", ")}`);
+    // Both apps loaded, side by side: the wallet is brought to the front and the asking app again. (The dock's page
+    // was loaded anew at the asking app's address just now, and an app's page is loaded when it is first shown.)
+    await page.click('#dock [data-open="tokens"]');
+    await frameOf(page, "tokens")?.waitForSelector('[data-testid="token-row"]', { timeout: T });
+    check(frameOf(page, "tokens"), "the wallet's frame is not there");
+    await page.click(`#dock [data-open="${SHOP}"]`);
+    check((await f.evaluate(() => window.ready)) === true, "the asking app's page was loaded again by switching");
     // EXACTLY WHAT IS THERE of the supervisor's host, and whose each frame is. The dock's own page holds ONE frame
     // of it, `/host.html`: every app's page here reaches its plugin through that one, and so does the dock's own
     // account module (who has been signed in here), which finds that frame and makes none of its own. Any other
@@ -197,6 +204,7 @@ await step(p, `a second app (${SHOP}, the test's asking app) is put on the chain
     check(made.length === 1 && made[0].id === "iframe-client-host" && made[0].dock === "1" && made[0].ready === "1", `the dock's document has ${JSON.stringify(made)}`);
     const others = ofSupervisor.filter((x) => x.under !== "the dock");
     check(others.every((x) => x.under === "tokens"), `a frame of the supervisor's host under a page that is not the wallet's: ${JSON.stringify(others)}`);
+    // (Step 2 found the wallet's own frame; with the wallet loaded here it is found again, and named.)
     check(!ofSupervisor.some((x) => x.under === SHOP), "the asking app's page made a supervisor frame of its own");
     const state2 = await dockState(page);
     check(state2.open.includes("tokens") && state2.open.includes(SHOP) && state2.active === SHOP, `the dock has ${JSON.stringify(state2)}`);

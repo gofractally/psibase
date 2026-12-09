@@ -563,7 +563,7 @@ const requestInTurn = () => (requests = requests.then(enterRequest));
  * somebody did. A page the browser brings back as it was (Back) may leave
  * again.
  */
-const leave = (address: string, how: { request: boolean; quiet?: boolean }): Promise<void> => {
+const leave = (address: string, how: { request: boolean; quiet?: boolean; asked?: boolean }): Promise<void> => {
     if (!restored) {
         restored = true;
         window.addEventListener("pageshow", (event) => {
@@ -573,7 +573,10 @@ const leave = (address: string, how: { request: boolean; quiet?: boolean }): Pro
     const go = async () => {
         const request = how.request ? await requestInTurn() : undefined;
         if (how.quiet && pressed) return;
-        const to = request ? `${address}&${new URLSearchParams({ enter: request })}` : address;
+        // A PRESS SAYS SO (`asked=1`): the sign-in page never takes it for a round the page started by itself, so it
+        // is never sent back unasked (Supervisor sign-in/quiet.ts).
+        const said = how.asked && !how.quiet ? `${address}${address.includes("?") ? "&" : "?"}asked=1` : address;
+        const to = request ? `${said}&${new URLSearchParams({ enter: request })}` : said;
         // (A quiet round takes this page's place: nothing of it is left in the tab's history.)
         if (how.quiet) window.location.replace(to);
         else window.location.assign(to);
@@ -843,8 +846,8 @@ export const account: Account = {
     off(event, fn) {
         if (event === "change") listeners.delete(fn);
     },
-    signIn: (to) => round("sign-in", () => leave(links.signIn(to?.path), { request: true })),
-    signUp: (to) => round("sign-in", () => leave(links.signIn(to?.path), { request: true })),
+    signIn: (to) => round("sign-in", () => leave(links.signIn(to?.path), { request: true, asked: true })),
+    signUp: (to) => round("sign-in", () => leave(links.signIn(to?.path), { request: true, asked: true })),
     switchTo: (name, to) => round("switch", () => switchHere(name, to)),
     signOut: () => round("sign-out", signOutHere),
     manage: (to) => round("manage", () => leave(links.manage(to?.path), { request: false })),
