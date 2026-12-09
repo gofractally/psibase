@@ -141,7 +141,7 @@ pub fn elsewhere(text: &str) -> Option<(String, String)> {
 /// What the wallet says of a receiver on another network, until its
 /// send hands over to the bridge's own form there.
 pub fn on_another_network(name: &str, network: &str) -> String {
-    format!("{name} is on another network, {network}. Send it with the Bridge app.")
+    format!("{name} is on another network, {network}. Send it with the Bridge app (Enter opens it).")
 }
 
 /// A decimal with its whole part in groups of three: "1,234,567.8900".
