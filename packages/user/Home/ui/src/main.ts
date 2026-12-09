@@ -49,7 +49,9 @@ const CANDIDATES: readonly { app: string; name: string; about: string }[] = [
 type App = (typeof CANDIDATES)[number];
 
 const here = { protocol: location.protocol, host: location.host };
-/** The network's host, without the port: what the header shows. */
+/** The network's name, where it has one (asked of the supervisor once somebody is signed in). */
+let networkName: string | undefined;
+/** The network's host, without the port: what the header shows where the network has no name. */
 const NETWORK = location.hostname.slice(location.hostname.indexOf(".") + 1);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -248,7 +250,7 @@ const draw = () => {
     document.body.dataset.view = active ? "app" : "desktop";
 
     // The header: where this is, and who is signed in (one account for every app here).
-    $("brand").textContent = NETWORK;
+    $("brand").textContent = networkName ?? NETWORK;
     $("me").replaceChildren(mark(who ?? "?", who ?? "?", "avatar"), el("span", { class: "label" }, who ?? "Sign in"));
     $("me").title = who ? `Signed in as ${who}` : "Sign in";
 
@@ -715,6 +717,11 @@ const start = (account_: string | null) => {
         dismiss: (app, request) => {
             if (asking && asking.app === app && asking.request === request) endAsking(false);
         },
+    });
+    void carry.networkName().then((name) => {
+        if (!name) return;
+        networkName = name;
+        draw();
     });
     // The accounts the dock has been open as in this browser: asked for now, to be there when the sheet is opened.
     // (After the one frame is made: the account module speaks to that same frame, and makes none of its own.)

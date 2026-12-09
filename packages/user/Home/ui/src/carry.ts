@@ -56,6 +56,8 @@ export interface Carrier {
     gone(page: PageId): void;
     /** The person closed the approval page for `asked` without deciding. */
     undecided(asked: Asked): void;
+    /** The network's name, as the supervisor says it (its own question of the network, on a channel of the dock's own); undefined: it has none, or could not say. */
+    networkName(): Promise<string | undefined>;
 }
 
 export const carrier = (deps: {
@@ -79,7 +81,18 @@ export const carrier = (deps: {
                 deps.post({ type: REQUEST, channel, action: "close" });
             }
     };
+    /** The dock's own channel to the supervisor (no app's): for the one thing the dock asks for itself. */
+    const OWN = "dock";
+    let named: ((name: string | undefined) => void) | undefined;
+    let naming: Promise<string | undefined> | undefined;
     return {
+        networkName() {
+            return (naming ??= new Promise<string | undefined>((resolve) => {
+                named = resolve;
+                deps.post({ type: REQUEST, channel: OWN, action: "open" });
+                deps.post({ type: REQUEST, channel: OWN, action: "network-name", id: 1 });
+            }));
+        },
         from(page, app, data) {
             const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown; method?: unknown; args?: unknown; as?: unknown } | null;
             if (!m || m.type !== REQUEST) return false;
@@ -113,6 +126,14 @@ export const carrier = (deps: {
         back(data) {
             const m = data as { type?: unknown; channel?: unknown; payload?: { kind?: unknown; app?: unknown; request?: unknown } } | null;
             if (!m || m.type !== MESSAGE || typeof m.channel !== "string" || !m.payload || typeof m.payload.kind !== "string") return;
+            if (m.channel === OWN) {
+                const said = m.payload as { kind?: unknown; ok?: unknown; name?: unknown };
+                if (said.kind === "network-name") {
+                    named?.(said.ok === true && typeof said.name === "string" && said.name.trim() ? said.name.trim().slice(0, 60) : undefined);
+                    named = undefined;
+                }
+                return;
+            }
             const channel = channels.get(m.channel);
             if (!channel) return;
             const { kind, app, request } = m.payload;

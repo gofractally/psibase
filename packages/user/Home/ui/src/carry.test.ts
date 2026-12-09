@@ -130,3 +130,27 @@ describe("another app's plugin needs the person's decision", () => {
         expect(posted).toHaveLength(before);
     });
 });
+
+describe("the network's name, for the dock's header", () => {
+    it("is asked of the supervisor once, on a channel of the dock's own, and is what it says: a name, or nothing", async () => {
+        const { carry, posted, told } = made();
+        const first = carry.networkName();
+        expect(carry.networkName()).toBe(first);
+        expect(posted).toEqual([
+            { type: REQUEST, channel: "dock", action: "open" },
+            { type: REQUEST, channel: "dock", action: "network-name", id: 1 },
+        ]);
+        carry.back(back("dock", { kind: "state", state: {} }));
+        carry.back(back("dock", { kind: "network-name", id: 1, ok: true, name: "  Open Network  ", block: 7 }));
+        expect(await first).toBe("Open Network");
+        expect(told).toEqual([]);
+        const none = made();
+        const asked = none.carry.networkName();
+        none.carry.back(back("dock", { kind: "network-name", id: 1, ok: false, message: "no" }));
+        expect(await asked).toBeUndefined();
+        // No app's page can open or speak on the dock's own channel: a page's channel is always `<app>:<n>:<name>`.
+        const other = made();
+        other.carry.from(1, "tokens", ask("open", {}, "dock"));
+        expect(other.posted[0].channel).toBe("tokens:1:dock");
+    });
+});
