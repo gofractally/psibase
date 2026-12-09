@@ -67,13 +67,31 @@
 // the way to another account. A name in it is only a name: switching to it
 // is `switchTo(name)`, a visit the visitor presses for.
 //
-// Nothing happens when this is imported. The node is asked at the first use
-// of `current`, `ready` or `on`; the supervisor's frame at the first use of
-// `accounts` or `call`.
+// Nothing happens when this is imported in a page of its own. The node is
+// asked at the first use of `current`, `ready` or `on`; the supervisor's
+// frame at the first use of `accounts` or `call`.
 //
-// This file imports nothing as it loads, so that a static page can have it
-// without the rest of the library (it is also served by itself, as
-// `/common/account.js`).
+// IN THE DOCK (a page framed by `home.<network>`; dock.ts says how that is
+// known, and it is never by a message's word) two things differ:
+//   - the dock's part starts as this is imported (it asks the network
+//     nothing: it tells the dock the page's height, route and title);
+//   - A ROUND IS NOT MADE BY THIS PAGE. Signing in, switching, managing and
+//     signing out are visits to the supervisor's sign-in page, which is a
+//     top-level page and refuses to be framed; a frame that went there
+//     would show an empty box. The dock is asked instead (`dock.round`),
+//     and makes the round at the top, where the person sees whose page
+//     asks. This page still holds nothing and changes no session. Who THIS
+//     app's host says is signed in is told to the dock (a name the dock
+//     compares with its own account, to say "not open as you yet").
+//
+// This file imports nothing of the library as it loads, so that a static
+// page can have it without the rest (it is also served by itself, as
+// `/common/account.js`). The one file it carries is `dock.ts`, which
+// imports nothing either: what a page does differently inside the dock.
+
+import { DOCK_APP, type DockRound, dock, returnToDock } from "./dock";
+
+export { DOCK_APP, dock, type DockHello, withDockReturn } from "./dock";
 
 /** The account the host's session is for; null: nobody; undefined: the node could not be asked. */
 type Answer = string | null | undefined;
@@ -219,6 +237,8 @@ export interface Account {
         profile(): string;
         /** The network's front page (`www`): the way back from any app. */
         home(): string;
+        /** The dock (`home`, gofractally/psibase#2444, an experiment): the account's desktop, on a network that has it. */
+        desktop(): string;
     };
 }
 
@@ -281,6 +301,8 @@ const links: Account["links"] = {
     // (gofractally/psibase#2438). THE ONE SPELLING of the way back: an app's
     // page that shows it takes it from here.
     home: () => `${originOf("www")}/`,
+    // `https://home.<root>/`: the dock, where the open apps are.
+    desktop: () => `${originOf(DOCK_APP)}/`,
 };
 
 // ---------------------------------------------------------------------
@@ -337,8 +359,29 @@ const tell = () => {
     }
 };
 
+/** In the dock: who this app's own host says is signed in, for the dock to compare with its account. */
+const tellDock = (answer: string | null) => {
+    if (typeof window === "undefined" || window.top === window) return;
+    void dock.ready.then((hello) => {
+        if (hello) dock.session(answer);
+    });
+};
+
+/** Whether this page is in the dock: known at once where the browser lists the page's ancestors, else when the dock has answered. */
+const inDock = async (): Promise<boolean> => typeof window !== "undefined" && window.top !== window && (dock.framed || !!(await dock.ready));
+
+/**
+ * A round, where this page may make it: for a page of its own, NOW, in the visitor's press (nothing is waited for
+ * first). In the dock, the dock is asked for it and this page stays.
+ */
+const round = (want: DockRound, make: () => Promise<void>): Promise<void> => {
+    if (typeof window === "undefined" || window.top === window) return make();
+    return inDock().then((yes) => (yes ? dock.round(want) : make()));
+};
+
 const take = (answer: Answer): Answer => {
     if (answer === undefined) return answer;
+    tellDock(answer);
     const changed = !known || answer !== current;
     known = true;
     current = answer;
@@ -800,93 +843,15 @@ export const account: Account = {
     off(event, fn) {
         if (event === "change") listeners.delete(fn);
     },
-    signIn: (round) => leave(links.signIn(round?.path), { request: true }),
-    signUp: (round) => leave(links.signIn(round?.path), { request: true }),
-    switchTo: (name, round) => {
-        // A switch needs a click (the owner's rule, 2026-11-30: "a switch
-        // requires a click... still gameable, but better than nothing").
-        // This is the gameable kind: the page's own library refuses to
-        // switch unless the browser says the user has just acted on this
-        // page. An app that wants to cheat can go to the sign-in page's
-        // address itself; nothing on that side can tell a click from a
-        // script, since the sign-in page is reached by a navigation. A
-        // browser that does not report activation is taken at its word.
-        const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
-        if (name && activation && !activation.isActive)
-            return Promise.reject(new Error("An account is switched by its user, with a click."));
-        if (!name) return leave(links.switchTo(undefined, round?.path), { request: true });
-        // IN A WINDOW OF ITS OWN, and this page stays: when it is known as
-        // the visitor presses that this app is entered as another account
-        // (and, where the accounts have been read, that `name` is one of
-        // them), the supervisor's switching page is opened now, in this
-        // press (`byWindow`). No window, or that not known yet: as follows.
-        if (pressed) return pressed;
-        if (couldSwitch(name)) {
-            const inWindow = byWindow(name, round?.path);
-            if (inWindow) return (pressed = inWindow);
-        }
-        // BY A VISIT, IN TWO LOADS, where nothing has to be fetched: this app is
-        // entered as an account now, and `name` is another of the accounts
-        // it has been entered as (`accounts`: the supervisor's frame is
-        // asked now if no page has read the list yet). The supervisor's
-        // switching page does it. In every other case the sign-in page's
-        // round, which that page also falls back to by itself. The request
-        // goes with both: where a framed origin's storage is kept apart,
-        // the switch ends at this app's entering page, which needs it.
-        // (One round at a time, as `leave` has it: a second press while
-        // this one finds out is this one.)
-        return (pressed ??= (async () => {
-            const now = known ? current : await start();
-            if (now && name !== now && !listed) await list();
-            const toSwitchPage = !!now && name !== now && accounts.includes(name);
-            const n = oneUse();
-            // (Said to the supervisor's frame first: the switching page skips its question only for a switch this
-            // page asked that frame for. No answer in time: the visit is made all the same, and the page asks.)
-            if (toSwitchPage) await askedToSwitch(name, n);
-            const address = toSwitchPage ? switchPage(name, round?.path, n) : links.switchTo(name, round?.path);
-            pressed = undefined;
-            return leave(address, { request: true });
-        })());
-    },
-    signOut: () => {
-        // The visitor asked to be signed out here: this tab is not then
-        // entered by itself again (`enterQuietly`).
-        try {
-            window.sessionStorage.setItem(ENTERED_KEY, "1");
-        } catch {
-            // Not kept.
-        }
-        // BY THE SUPERVISOR'S FRAME UNDER THIS PAGE, which knows which
-        // app's page asks (it reads this page's origin), with no visit:
-        // an ADDRESS that logs out is any site's to send a visitor to, so
-        // the sign-in page only asks at it. Done: to this app's FIRST
-        // page, not to where they were (that page may be one a guest
-        // cannot see). Not done (a frame that does not answer it, or could
-        // not, or took too long): the sign-in page, which asks the visitor
-        // and does it on their press. One at a time, as `leave` has it.
-        return (signingOut ??= (async () => {
-            let done = false;
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            try {
-                const { clientPlugin } = await import("./client-plugin");
-                done = await Promise.race([clientPlugin().signOut(), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), SIGN_OUT_WAIT_MS)))]);
-            } catch {
-                done = false;
-            } finally {
-                clearTimeout(timer);
-            }
-            signingOut = undefined;
-            if (!done) return leave(links.signOut(), { request: false });
-            window.location.assign("/");
-            // (As `leave`: nothing more happens on this page.)
-            return new Promise<void>(() => undefined);
-        })());
-    },
-    manage: (round) => leave(links.manage(round?.path), { request: false }),
+    signIn: (to) => round("sign-in", () => leave(links.signIn(to?.path), { request: true })),
+    signUp: (to) => round("sign-in", () => leave(links.signIn(to?.path), { request: true })),
+    switchTo: (name, to) => round("switch", () => switchHere(name, to)),
+    signOut: () => round("sign-out", signOutHere),
+    manage: (to) => round("manage", () => leave(links.manage(to?.path), { request: false })),
     enterQuietly: () =>
-        void start().then((answer) => {
-            // Only for a page the node says nobody is signed in to.
-            if (answer === null) enterIfSignedIn();
+        void start().then(async (answer) => {
+            // Only for a page the node says nobody is signed in to. In the dock the dock has been told (`tellDock`), and says so itself.
+            if (answer === null && !(await inDock())) enterIfSignedIn();
         }),
     call: async (service, method, args) => {
         // WHOM THE PAGE WAS SHOWN, fixed now, before anything is waited
@@ -904,3 +869,92 @@ export const account: Account = {
     callAs: (shown, service, method, args) => callAs(shown, service, method, args),
     links,
 };
+
+const switchHere: Account["switchTo"] = (name, to) => {
+    // A switch needs a click (the owner's rule, 2026-11-30: "a switch
+    // requires a click... still gameable, but better than nothing").
+    // This is the gameable kind: the page's own library refuses to
+    // switch unless the browser says the user has just acted on this
+    // page. An app that wants to cheat can go to the sign-in page's
+    // address itself; nothing on that side can tell a click from a
+    // script, since the sign-in page is reached by a navigation. A
+    // browser that does not report activation is taken at its word.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (name && activation && !activation.isActive)
+        return Promise.reject(new Error("An account is switched by its user, with a click."));
+    if (!name) return leave(links.switchTo(undefined, to?.path), { request: true });
+    // IN A WINDOW OF ITS OWN, and this page stays: when it is known as
+    // the visitor presses that this app is entered as another account
+    // (and, where the accounts have been read, that `name` is one of
+    // them), the supervisor's switching page is opened now, in this
+    // press (`byWindow`). No window, or that not known yet: as follows.
+    if (pressed) return pressed;
+    if (couldSwitch(name)) {
+        const inWindow = byWindow(name, to?.path);
+        if (inWindow) return (pressed = inWindow);
+    }
+    // BY A VISIT, IN TWO LOADS, where nothing has to be fetched: this app is
+    // entered as an account now, and `name` is another of the accounts
+    // it has been entered as (`accounts`: the supervisor's frame is
+    // asked now if no page has read the list yet). The supervisor's
+    // switching page does it. In every other case the sign-in page's
+    // round, which that page also falls back to by itself. The request
+    // goes with both: where a framed origin's storage is kept apart,
+    // the switch ends at this app's entering page, which needs it.
+    // (One round at a time, as `leave` has it: a second press while
+    // this one finds out is this one.)
+    return (pressed ??= (async () => {
+        const now = known ? current : await start();
+        if (now && name !== now && !listed) await list();
+        const toSwitchPage = !!now && name !== now && accounts.includes(name);
+        const n = oneUse();
+        // (Said to the supervisor's frame first: the switching page skips its question only for a switch this
+        // page asked that frame for. No answer in time: the visit is made all the same, and the page asks.)
+        if (toSwitchPage) await askedToSwitch(name, n);
+        const address = toSwitchPage ? switchPage(name, to?.path, n) : links.switchTo(name, to?.path);
+        pressed = undefined;
+        return leave(address, { request: true });
+    })());
+};
+
+const signOutHere = (): Promise<void> => {
+    // The visitor asked to be signed out here: this tab is not then
+    // entered by itself again (`enterQuietly`).
+    try {
+        window.sessionStorage.setItem(ENTERED_KEY, "1");
+    } catch {
+        // Not kept.
+    }
+    // BY THE SUPERVISOR'S FRAME UNDER THIS PAGE, which knows which
+    // app's page asks (it reads this page's origin), with no visit:
+    // an ADDRESS that logs out is any site's to send a visitor to, so
+    // the sign-in page only asks at it. Done: to this app's FIRST
+    // page, not to where they were (that page may be one a guest
+    // cannot see). Not done (a frame that does not answer it, or could
+    // not, or took too long): the sign-in page, which asks the visitor
+    // and does it on their press. One at a time, as `leave` has it.
+    return (signingOut ??= (async () => {
+        let done = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const { clientPlugin } = await import("./client-plugin");
+            done = await Promise.race([clientPlugin().signOut(), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), SIGN_OUT_WAIT_MS)))]);
+        } catch {
+            done = false;
+        } finally {
+            clearTimeout(timer);
+        }
+        signingOut = undefined;
+        if (!done) return leave(links.signOut(), { request: false });
+        window.location.assign("/");
+        // (As `leave`: nothing more happens on this page.)
+        return new Promise<void>(() => undefined);
+    })());
+};
+
+// In a frame, the dock's part: started as this is imported (it asks the network nothing). And the way back to the
+// dock for a page the dock sent through the sign-in page (dock.ts `returnToDock`).
+if (typeof window !== "undefined") {
+    if (window.top !== window) void dock.ready;
+    else returnToDock();
+}

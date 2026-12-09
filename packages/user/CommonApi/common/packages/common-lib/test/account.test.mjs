@@ -15,6 +15,8 @@ register(
         const stand = "data:text/javascript," + encodeURIComponent("export const clientPlugin = () => globalThis.__plugin;");
         export async function resolve(specifier, context, next) {
             if (specifier === "./client-plugin" && context.parentURL?.includes("/src/account.ts")) return { url: stand, shortCircuit: true };
+            // (What a page does differently in the dock, src/dock.ts: the one file the module carries, named as the bundler finds it.)
+            if (specifier === "./dock" && context.parentURL?.includes("/src/account.ts")) return next("./dock.ts", context);
             return next(specifier, context);
         }
     `)}`,

@@ -14,6 +14,12 @@ data = [
 ]
 server = "r-profiles"
 plugins = ["profiles-plugin"]
+postinstall = [
+    # The dock (`home`, gofractally/psibase#2444, an experiment) may frame this
+    # app's pages: the default policy (Sites) with `home.{{root}}` beside
+    # 'self' in `frame-ancestors`, and nothing else changed. A policy is set whole.
+    { sender = "profiles", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
+]
 
 [dependencies]
 psio.workspace = true

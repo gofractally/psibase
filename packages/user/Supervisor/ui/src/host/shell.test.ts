@@ -32,6 +32,14 @@ describe("which app a channel is the view of", () => {
         expect(isShell("cli")).toBe(true);
         for (const other of ["tokens", "", "CLI", "cli ", undefined, null, true]) expect(isShell(other)).toBe(false);
     });
+    // A SPIKE (gofractally/psibase#2444): the dock holds one frame for every app it shows, and names the app.
+    it("the spike: the dock's page too names the app a channel is the view of, and is a mark; a channel of its own is an ordinary page's", () => {
+        expect(viewOf("home", "tokens")).toEqual({ app: "tokens", shell: "home" });
+        expect(viewOf("home", undefined)).toEqual({ app: "home", shell: undefined });
+        expect(isShell("home")).toBe(true);
+        for (const named of ["x-admin", "Tokens", "", 7, null]) expect(viewOf("home", named)).toBeUndefined();
+        for (const origin of ["homes", "home2", "x-home", "www"]) expect(viewOf(origin, "tokens"), origin).toBeUndefined();
+    });
 });
 
 const act = (service: string, method = "act") => ({ service, method, data: Uint8Array.of(1, 2, 3) });
@@ -49,6 +57,13 @@ const check = async (actions: ReturnType<typeof act>[], change: Partial<Claims>,
 };
 
 describe("THE CHECK for the terminal page", () => {
+    it("the spike: for the dock the same check, with the dock as the session; another app's action in the transaction is still refused", async () => {
+        const asked: string[] = [];
+        expect(await check([act("tokens", "transfer")], { shell: "home" }, { home: "alice" }, asked)).toBe("own");
+        expect(asked).toEqual(["home"]);
+        expect(await check([act("tokens")], { shell: "home" }, { tokens: "alice" })).toMatch(/^not-signed-in: home is not entered as alice/);
+        expect(await check([act("tokens"), act("symbol")], { shell: "home" }, { home: "alice" })).not.toBe("own");
+    });
     it("signs the named app's own actions where the TERMINAL PAGE is entered as the user; the named app need not be entered", async () => {
         const asked: string[] = [];
         expect(await check([act("tokens", "transfer")], { shell: "cli" }, { cli: "alice" }, asked)).toBe("own");

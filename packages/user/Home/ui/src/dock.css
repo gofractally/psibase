@@ -1,0 +1,130 @@
+/* The dock (gofractally/psibase#2444). One variable says how thick it is;
+   `data-side` on <body> says where it is; `data-width` how wide the screen. */
+:root {
+    color-scheme: light dark;
+    --thick: 76px;
+    --ink: #e9edf2;
+    --dim: #9aa4b2;
+    --bg: #14181d;
+    --bg2: #232a33;
+    --page: #f6f7f9;
+    --text: #15181c;
+    --soft: #5d6773;
+    --line: #e1e5ea;
+    --card: #fff;
+    --go: #1f6feb;
+}
+@media (prefers-color-scheme: dark) {
+    :root { --page: #0e1116; --text: #e9edf2; --soft: #9aa4b2; --line: #2a313b; --card: #171c23; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--page); color: var(--text); }
+button { font: inherit; cursor: pointer; color: inherit; }
+[hidden] { display: none !important; }
+
+/* ---- the dock ---- */
+#dock { position: fixed; z-index: 30; background: var(--bg); color: var(--ink); display: flex; gap: 6px; align-items: center; }
+#dock button { border: 0; background: none; color: var(--dim); }
+.mark, .avatar { flex: none; width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; font-size: 18px; font-weight: 700; color: #fff; background: hsl(var(--h, 210) 55% 42%); }
+.avatar { border-radius: 50%; }
+.mark.plain, .avatar.plain { background: #39424e; font-weight: 400; }
+.item, .me { position: relative; display: flex; align-items: center; gap: 4px; border-radius: 12px; padding: 6px; font-size: 11px; }
+.item.on { background: var(--bg2); color: #fff !important; }
+.item .x { position: absolute; right: 0; top: 0; width: 18px; height: 18px; border-radius: 50%; background: #4a5563; color: #fff; font-size: 12px; line-height: 18px; text-align: center; display: none; }
+.item:hover .x, .item:focus-within .x { display: block; }
+.label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.sep { background: #2b333d; flex: none; }
+.grow { flex: 1; }
+
+/* left and right: a rail */
+body[data-side="left"] #dock, body[data-side="right"] #dock { top: 0; bottom: 0; width: var(--thick); flex-direction: column; padding: 10px 0; overflow-y: auto; }
+body[data-side="left"] #dock { left: 0; }
+body[data-side="right"] #dock { right: 0; }
+body[data-side="left"] .item, body[data-side="right"] .item, body[data-side="left"] .me, body[data-side="right"] .me { flex-direction: column; width: 64px; }
+body[data-side="left"] .sep, body[data-side="right"] .sep { width: 36px; height: 1px; margin: 4px 0; }
+/* medium: icons only */
+body[data-width="medium"] #dock .label { display: none; }
+/* wide: icons with names */
+body[data-width="wide"][data-side="left"], body[data-width="wide"][data-side="right"] { --thick: 208px; }
+body[data-width="wide"][data-side="left"] #dock, body[data-width="wide"][data-side="right"] #dock { align-items: stretch; padding: 12px; }
+body[data-width="wide"][data-side="left"] .item, body[data-width="wide"][data-side="right"] .item,
+body[data-width="wide"][data-side="left"] .me, body[data-width="wide"][data-side="right"] .me { flex-direction: row; width: auto; gap: 12px; font-size: 14px; text-align: left; }
+body[data-width="wide"][data-side="left"] .sep, body[data-width="wide"][data-side="right"] .sep { width: auto; }
+body[data-width="wide"] #dock .mark, body[data-width="wide"] #dock .avatar { width: 34px; height: 34px; font-size: 16px; }
+body[data-width="wide"] .item .x { top: 12px; right: 8px; }
+
+/* top and bottom: a bar */
+body[data-side="top"], body[data-side="bottom"] { --thick: 60px; }
+body[data-side="top"] #dock, body[data-side="bottom"] #dock { left: 0; right: 0; height: var(--thick); flex-direction: row; padding: 0 10px; overflow-x: auto; }
+body[data-side="top"] #dock { top: 0; }
+body[data-side="bottom"] #dock { bottom: 0; }
+body[data-side="top"] .sep, body[data-side="bottom"] .sep { width: 1px; height: 30px; margin: 0 4px; }
+body[data-width="wide"][data-side="top"] .item, body[data-width="wide"][data-side="bottom"] .item,
+body[data-width="wide"][data-side="top"] .me, body[data-width="wide"][data-side="bottom"] .me { gap: 8px; font-size: 14px; padding: 6px 12px 6px 6px; }
+
+/* narrow: a bar along the bottom, and the dock as a drawer */
+#foot, #shade { display: none; }
+body[data-width="narrow"] { --thick: 62px; }
+body[data-width="narrow"] #dock { left: auto; right: 0; top: 0; bottom: 0; width: 250px; height: auto; flex-direction: column; align-items: stretch; padding: 14px; overflow-y: auto;
+    transform: translateX(100%); transition: transform .2s; z-index: 40; }
+body[data-width="narrow"].drawer #dock { transform: none; box-shadow: -10px 0 40px rgba(0, 0, 0, .35); }
+body[data-width="narrow"] #dock .item, body[data-width="narrow"] #dock .me { flex-direction: row; gap: 12px; font-size: 15px; text-align: left; }
+body[data-width="narrow"] #dock .sep { height: 1px; width: auto; margin: 4px 0; }
+body[data-width="narrow"] #dock .item .x { display: block; top: 14px; right: 8px; }
+body[data-width="narrow"].drawer #shade { display: block; position: fixed; inset: 0; z-index: 35; background: rgba(0, 0, 0, .4); }
+body[data-width="narrow"] #foot { display: flex; position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; height: calc(var(--thick) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
+    background: var(--bg); justify-content: space-around; align-items: center; }
+body[data-width="narrow"] #foot .item { flex-direction: column; width: 68px; border: 0; background: none; color: var(--dim); }
+body[data-width="narrow"] #foot .item .mark { width: 34px; height: 34px; font-size: 16px; }
+body[data-width="narrow"] #foot .item .x { display: none; }
+body[data-signed="out"] #foot { display: none; }
+
+/* ---- the stage ----
+   As large as the window less the dock. An app's frame fills it and the app scrolls inside its frame, as it does
+   in a tab of its own (main.ts, "height", says why the frame is not made as tall as the app's page). */
+html, body { height: 100%; overflow: hidden; }
+#stage { position: fixed; inset: 0; overflow: auto; }
+body[data-side="left"] #stage { left: var(--thick); }
+body[data-side="right"] #stage { right: var(--thick); }
+body[data-side="top"] #stage { top: var(--thick); }
+body[data-side="bottom"] #stage { bottom: var(--thick); }
+body[data-width="narrow"] #stage { bottom: calc(var(--thick) + env(safe-area-inset-bottom)); }
+body[data-signed="out"] #stage { left: 0; right: 0; top: 0; bottom: 0; }
+body[data-view="app"] #stage { overflow: hidden; }
+#stage iframe { display: none; width: 100%; height: 100%; border: 0; background: var(--page); }
+#stage iframe.on { display: block; }
+#welcome, #desktop { max-width: 1040px; margin: 0 auto; padding: 40px 24px; }
+#welcome { text-align: center; padding-top: 18vh; }
+h1 { font-size: 26px; margin: 0 0 18px; }
+#tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+.tile { position: relative; display: block; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); color: inherit; text-decoration: none; }
+.tile:hover { border-color: var(--go); }
+.tile-head { display: flex; gap: 12px; align-items: center; }
+.tile h3 { margin: 0; font-size: 16px; }
+.sub, .about, .hint, small { color: var(--soft); }
+.sub { margin: 0; font-size: 12px; }
+.about { margin: 12px 0 0; }
+.tile-state { position: absolute; right: 14px; top: 12px; font-size: 11px; color: var(--go); font-weight: 600; }
+#note { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 5; width: min(520px, 92%); padding: 14px 16px; border-radius: 14px; background: var(--card); border: 1px solid var(--line);
+    box-shadow: 0 10px 40px rgba(0, 0, 0, .25); display: flex; flex-direction: column; gap: 8px; }
+#note p { margin: 0; font-weight: 600; }
+#note p.hint { font-weight: 400; }
+
+/* ---- sheets the dock draws over everything ---- */
+.veil { position: fixed; inset: 0; z-index: 50; background: rgba(10, 14, 20, .55); display: none; align-items: center; justify-content: center; }
+.veil.on { display: flex; }
+.sheet { background: var(--card); border-radius: 16px; width: min(420px, 92vw); padding: 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, .4); }
+.sheet h2 { margin: 0 0 12px; font-size: 17px; }
+.pick { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: none; margin: 6px 0; text-align: left; }
+.pick small { display: block; }
+.pick.cur { border-color: var(--go); }
+.press { display: inline-block; padding: 9px 16px; border-radius: 10px; border: 1px solid transparent; background: var(--go); color: #fff; text-decoration: none; text-align: center; }
+.press.quiet { background: none; border-color: var(--line); color: inherit; }
+.press.cur { outline: 2px solid var(--go); outline-offset: 2px; }
+.row, .sides { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.sides .press { background: none; border-color: var(--line); color: inherit; }
+.sides .press.cur { background: var(--go); color: #fff; }
+.lead { margin: 0; font-weight: 600; }
+.hint { font-size: 12.5px; margin: 12px 0 0; }
+body[data-signed="out"] #dock { display: none; }

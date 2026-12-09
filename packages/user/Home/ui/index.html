@@ -1,0 +1,37 @@
+<!doctype html>
+<!--
+    The dock (gofractally/psibase#2444, an experiment), served at
+    home.<root>: the account, the apps and the open apps around a stage on
+    which each app's page runs in a frame. `/` is the desktop;
+    `/@<app>/<the app's part of the address>` is an app.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <!-- An app's host is told, by the browser, that the dock asks for its page (the origin only, never the address): the node lets a frame's document through for this host and no other. -->
+        <meta name="referrer" content="strict-origin-when-cross-origin" />
+        <meta name="color-scheme" content="light dark" />
+        <title>Home</title>
+    </head>
+    <body>
+        <nav id="dock" aria-label="Dock"></nav>
+        <div id="shade"></div>
+        <main id="stage">
+            <section id="welcome" hidden>
+                <h1>Your desktop on this network</h1>
+                <p>Sign in to see your apps. One account is signed in for every app here.</p>
+                <button class="press" data-do="sign-in">Sign in</button>
+            </section>
+            <section id="desktop" hidden>
+                <h1 id="hello"></h1>
+                <div id="tiles"></div>
+            </section>
+            <div id="note" hidden></div>
+        </main>
+        <nav id="foot" aria-label="Dock"></nav>
+        <div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>
+        <noscript>The desktop needs scripts to run.</noscript>
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>

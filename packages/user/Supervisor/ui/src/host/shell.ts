@@ -47,8 +47,31 @@
 // Nothing else differs: the token, the key and every other app's data
 // stay where they are for every page.
 
+import { DOCK_APP } from "./origin";
+
 /** The account of the network's terminal page. One name, said here only. */
 export const SHELL_APP = "cli";
+
+// A SPIKE (gofractally/psibase#2444): THE DOCK AS A SECOND HOST OF VIEWS.
+// The dock (`home.<network>`, packages/user/Home) can hold ONE frame of
+// this host for every app it shows, and carry each app's page's requests
+// on a channel it opens as that app's view: it names the app, by the
+// window it made for the app's own origin (Home ui/src/one.ts). That is
+// the terminal page's allowance, for the same reason (the network's own
+// client, at an account no app can take), and WITH THE SAME LIMITS, which
+// are everything written above: the session is the dock's own (who `home`
+// is entered as, which in the dock is the one account for every app);
+// signed unasked are the named app's own actions and the pinned fuel
+// prefix and nothing else; no standing permission, no evidence, never an
+// account-control service's action. What differs from the terminal page:
+// the code that asks is THE APP'S OWN PAGE in a frame, not a wasm view
+// with three imports, so everything the app's page could ask of its own
+// frame today it can ask through the dock, and nothing more, because the
+// dock carries only `open`, `call`, `close` and `network-name`.
+// Off unless the dock is switched to it; the dock is admitted here by name.
+
+/** The pages of the network's own that may name the app a channel is the view of. */
+const SHELLS: ReadonlySet<string> = new Set([SHELL_APP, DOCK_APP]);
 
 const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const isApp = (name: unknown): name is string => typeof name === "string" && name.length <= 10 && APP.test(name) && !name.startsWith("x-");
@@ -56,17 +79,17 @@ const isApp = (name: unknown): name is string => typeof name === "string" && nam
 /**
  * The app a channel is the view of: for a request that names none, the
  * app of the origin that posted, as for every page. For one that names a
- * view: that app, IF the origin's app is `SHELL_APP`; undefined (the
- * request is refused) from every other origin, and for a name that cannot
- * be an app's.
+ * view: that app, IF the origin's app is `SHELL_APP` (or, the spike, the
+ * dock's); undefined (the request is refused) from every other origin,
+ * and for a name that cannot be an app's.
  */
 export const viewOf = (originApp: string, named: unknown): { app: string; shell: string | undefined } | undefined => {
     // (The terminal page's channel that names no view is still the terminal page's: the frame's own answers,
     // and which apps have a terminal view, are asked on it. No plugin's transaction is ever signed for it.)
     if (named === undefined) return { app: originApp, shell: originApp === SHELL_APP ? SHELL_APP : undefined };
-    if (originApp !== SHELL_APP || !isApp(named)) return undefined;
-    return { app: named, shell: SHELL_APP };
+    if (!SHELLS.has(originApp) || !isApp(named)) return undefined;
+    return { app: named, shell: originApp };
 };
 
-/** Whether `shell` (a channel's or a claim's) is the terminal page's mark: only the one name is. */
-export const isShell = (shell: unknown): shell is typeof SHELL_APP => shell === SHELL_APP;
+/** Whether `shell` (a channel's or a claim's) is the mark of a page that may speak for an app it names. */
+export const isShell = (shell: unknown): shell is string => typeof shell === "string" && SHELLS.has(shell);
