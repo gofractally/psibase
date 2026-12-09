@@ -60,6 +60,11 @@ const ADDS_WITHOUT_THE_WORD: &[(&str, &str)] = &[
     ("packages/user/Sites/client-plugin/src/lib.rs", "remove"),
     // relay. Evidence only (`SharedTransaction::evidence`): no action is added.
     ("packages/user/Relay/client-plugin/src/lib.rs", "prove_into"),
+    // relay. As `prove_into`, from bytes the caller was handed instead of fetched: it reads this chain's own relay
+    // queries (the channel, whether the root is held, the producers known), asks nobody outside, and attaches
+    // the claims with their proofs as evidence (`SharedTransaction::evidence`). No action is added, nothing is
+    // submitted; the chain checks every proof.
+    ("packages/user/Relay/client-plugin/src/lib.rs", "prove_from"),
     // The resource app: its own `refresh_res`, in the broker's own transaction for fuel.
     ("packages/system/VirtualServer/client-plugin/src/lib.rs", "top_up"),
 ];
