@@ -1,30 +1,20 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { z } from "zod";
 
+import { zPluginToken } from "@/lib/groups";
 import { activityChanged } from "@/lib/history-merge";
-import {
-    LIVE_AFTER_MS,
-    type LiveMessage,
-    LiveSession,
-    fullRetryDelayMs,
-    retryDelayMs,
-} from "@/lib/live-socket";
-import { type Wallet, zLiveView } from "@/lib/schemas";
+import { retryDelayMs } from "@/lib/live-socket";
+import { FIRST_PAGE, callWallet, callWalletAs, walletPlugin } from "@/lib/plugin";
+import { type TokenInfo, type Wallet, zTokenState } from "@/lib/schemas";
 import { noteWalletTokens } from "@/lib/wallet";
-
-import { callPluginFunction, tokens } from "@shared/lib/plugins";
-import SharedQueryKey from "@shared/lib/query-keys";
-import { supervisor } from "@shared/lib/supervisor";
 
 import { refreshHistoryHead } from "./use-history";
 
-/** The tokens watched whether or not the user holds them: none. */
-const WATCH: number[] = [];
-
 /**
- * `not-live`: the node answered the wallet query and sends no events,
+ * `not-live`: the node answered the wallet's query and sends no events,
  * because it sends them to as many as it allows. The wallet shown is as of
- * that answer; it is asked for again from time to time.
+ * that answer.
  */
 export type LiveStatus = "connecting" | "live" | "reconnecting" | "not-live";
 
@@ -34,30 +24,84 @@ export type LiveWallet = {
     status: LiveStatus;
 };
 
+// WHAT THE WALLET'S CLIENT PLUGIN ANSWERS (its records in snake case, a
+// connection's own members in camel case).
+const page = <T extends z.ZodTypeAny>(node: T) =>
+    z.object({
+        edges: z.array(z.object({ node })),
+        pageInfo: z.object({ hasNextPage: z.boolean() }).passthrough(),
+        block: z.number().int().default(0),
+    });
+
+const zBalances = page(
+    z.object({
+        token: zPluginToken,
+        amount: z.string(),
+        held_for_me: z.string(),
+        held_for_others: z.string(),
+        state: zTokenState,
+        frozen: z.boolean(),
+    }),
+);
+
+const zWaiting = page(
+    z.object({
+        token_id: z.number().int(),
+        creditor: z.string(),
+        debitor: z.string(),
+        amount: z.string(),
+        memo: z.string(),
+        tag: z.string(),
+        frozen: z.boolean(),
+    }),
+);
+
+const zHeld = page(
+    z.object({
+        token_id: z.number().int(),
+        custodian: z.string(),
+        amount: z.string(),
+        kind: z.number().int(),
+        tag: z.string(),
+        withdrawable: z.boolean(),
+        whole_only: z.boolean(),
+        frozen: z.boolean(),
+    }),
+);
+
+const zLiveness = z
+    .object({ state: z.string(), block: z.number().int().default(0) })
+    .passthrough();
+
+/** The plugin's word for how current its tables are, as the page's. */
+const statusOf = (state: string): LiveStatus =>
+    state === "live" || state === "silent"
+        ? "live"
+        : state === "snapshot"
+          ? "not-live"
+          : state === "starting"
+            ? "connecting"
+            : "reconnecting";
+
+/** The plugin's events after which the wallet is read again. */
+const CHANGES = [
+    "synced",
+    "balance_changed",
+    "escrow_changed",
+    "token_changed",
+    "answered",
+];
+
 /**
- * The signed-in user's wallet, kept current without asking again.
+ * The signed-in user's wallet, kept current by the wallet's CLIENT PLUGIN.
  *
- * It asks the plugin for the text of the wallet query (`live.query`) and
- * hands that to the supervisor (`queryOwnService`: the supervisor holds the
- * socket to the node and signs it in as the user; this page opens none).
- * The node answers the query on the socket and then sends this service's
- * events from the block after the answer, so the two are one stream with
- * nothing between them. The answer and its block go to the plugin
- * (`live.open`), and each block of events after it to `live.apply`.
- * Nothing is polled and nothing is refetched after a write. On a reset, on
- * a gap, on `restart`, and whenever the socket closes, it starts again
- * from the beginning, after 1s, 2s, 5s and then every 10s.
- *
- * A node that sends events to as many sockets as it allows still answers
- * the query and then closes the socket, saying so (`closed` with `full`).
- * The wallet it answered is shown, the status is `not-live`, and the query
- * is asked again 30 to 60 seconds later, for as long as that goes on; it
- * is `live` again once events arrive or the socket has stayed open longer
- * than such a node leaves it.
- *
- * The socket is the user's as of when it was opened. The supervisor closes
- * it when it sees another user or none, and this hook asks again whenever
- * `user` changes: both are needed (see `queryOwnService`).
+ * The plugin holds the user's lists and follows the chain's events itself
+ * (one subscription for every view of the wallet, made by the supervisor
+ * the page is given: its own on the wallet's host, the dock's under the
+ * dock). This hook reads the first page of each list AS THE ACCOUNT THE
+ * PAGE SHOWS and reads them again when the plugin says something of the
+ * user's changed. Nothing is polled; this page opens no socket and
+ * reaches no supervisor of its own.
  *
  * Use it once (the layout does) and read the result from `useWallet`.
  */
@@ -76,174 +120,189 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
 
         let disposed = false;
         let attempt = 0;
-        let askedAgain = false;
-        // The node had no place for the socket the last time, and has
-        // not been seen to send this one events since.
-        let notLive = false;
+        let reading = false;
+        let again = false;
+        let status: LiveStatus = "connecting";
+        // The plugin's count of the movements that name the user: what
+        // says that history is to be read again.
+        let since = 0;
+        let moves = 0;
         let timer: ReturnType<typeof setTimeout> | undefined;
-        let liveTimer: ReturnType<typeof setTimeout> | undefined;
-        let endCurrent: (() => void) | undefined;
 
-        const setStatus = (status: LiveStatus) =>
+        const setStatus = (next: LiveStatus) => {
+            status = next;
             setLive((old) => ({
                 user,
                 wallet: old?.user === user ? old.wallet : null,
-                status,
+                // (Not "live" before there is a wallet to show.)
+                status: next === "live" && !shown.current ? "connecting" : next,
             }));
+        };
 
         const show = (wallet: Wallet) => {
             const before = shown.current;
             shown.current = wallet;
-            setLive({ user, wallet, status: notLive ? "not-live" : "live" });
-            // New history is read when, and only when, events moved
-            // something history records. Not "the events of a later
-            // block": a block's events come a transaction at a time, so
-            // the wallet can change twice within one block.
+            setLive({
+                user,
+                wallet,
+                status: status === "connecting" ? "live" : status,
+            });
+            // New history is read when, and only when, something moved
+            // that history records.
             if (before && activityChanged(before, wallet)) {
                 void refreshHistoryHead(queryClient, user, wallet.block);
             }
         };
 
-        /** A plugin answer, refused unless it is this user's wallet. */
-        const check = (answer: unknown) => {
-            const view = zLiveView.parse(answer);
-            if (view.wallet.user !== user) {
-                // Signed in as somebody else since the page asked who.
-                void queryClient.invalidateQueries({
-                    queryKey: SharedQueryKey.currentUser(),
-                });
-                throw new Error("wallet of another account");
-            }
-            // Before anything is drawn from it: tokens are named by the
-            // symbols these details carry.
-            noteWalletTokens(view.wallet.tokens);
-            return view;
+        /** The details of tokens the lists mention and the balances do not carry. */
+        const others = async (
+            ids: readonly number[],
+            known: Map<number, TokenInfo>,
+        ) => {
+            await Promise.all(
+                [...new Set(ids)]
+                    .filter((id) => !known.has(id))
+                    .map(async (id) => {
+                        const token = zPluginToken
+                            .nullish()
+                            .parse(await callWallet("token", { id }));
+                        if (token) known.set(id, token);
+                    }),
+            );
         };
 
-        // A wallet that cannot be shown is tried again, and the reason
-        // is in the console for whoever looks: the page itself only says
-        // that it is trying.
-        const explained = async <T,>(what: string, call: () => Promise<T>) => {
+        const readOnce = async (): Promise<Wallet> => {
+            const [balances, waiting, held] = await Promise.all([
+                callWalletAs(user, "balances", { page: FIRST_PAGE }).then((a) => zBalances.parse(a)),
+                callWalletAs(user, "waiting", { page: FIRST_PAGE }).then((a) => zWaiting.parse(a)),
+                callWalletAs(user, "held_for_me", { page: FIRST_PAGE }).then((a) => zHeld.parse(a)),
+            ]);
+            const tokens = new Map<number, TokenInfo>(
+                balances.edges.map(({ node }) => [node.token.id, node.token]),
+            );
+            await others(
+                [
+                    ...waiting.edges.map(({ node }) => node.token_id),
+                    ...held.edges.map(({ node }) => node.token_id),
+                ],
+                tokens,
+            );
+            return {
+                user,
+                block: Math.max(balances.block, waiting.block, held.block),
+                since,
+                moves,
+                tokens: [...tokens.values()],
+                balances: balances.edges.map(({ node }) => ({
+                    tokenId: node.token.id,
+                    amount: node.amount,
+                    heldForMe: node.held_for_me,
+                    heldForOthers: node.held_for_others,
+                    state: node.state,
+                    frozen: node.frozen,
+                    // (A balance the plugin lists is a row of the user's
+                    // own: the token is accepted.)
+                    accepted: true,
+                })),
+                pending: waiting.edges.map(({ node }) => ({
+                    tokenId: node.token_id,
+                    creditor: node.creditor,
+                    debitor: node.debitor,
+                    amount: node.amount,
+                    memo: node.memo,
+                    tag: node.tag,
+                    frozen: node.frozen,
+                })),
+                heldForMe: held.edges.map(({ node }) => ({
+                    custodian: node.custodian,
+                    account: user,
+                    tokenId: node.token_id,
+                    amount: node.amount,
+                    kind: node.kind,
+                    tag: node.tag,
+                    withdrawable: node.withdrawable,
+                    wholeOnly: node.whole_only,
+                    frozen: node.frozen,
+                })),
+                moreBalances: balances.pageInfo.hasNextPage,
+                morePending: waiting.pageInfo.hasNextPage,
+                moreHeld: held.pageInfo.hasNextPage,
+            };
+        };
+
+        // One read at a time; a change heard during a read is one more
+        // read after it, not a second one beside it.
+        const read = async () => {
+            if (disposed) return;
+            if (reading) {
+                again = true;
+                return;
+            }
+            reading = true;
+            clearTimeout(timer);
             try {
-                return await call();
+                do {
+                    again = false;
+                    const wallet = await readOnce();
+                    if (disposed) return;
+                    // Before anything is drawn from it: tokens are named
+                    // by what these details carry.
+                    noteWalletTokens(wallet.tokens);
+                    attempt = 0;
+                    show(wallet);
+                } while (again);
             } catch (error) {
-                console.warn(`The wallet could not be ${what}:`, error);
-                throw error;
+                // A wallet that cannot be read is tried again, and the
+                // reason is in the console for whoever looks: the page
+                // itself only says that it is trying.
+                console.warn("The wallet could not be read:", error);
+                if (disposed) return;
+                setStatus("reconnecting");
+                timer = setTimeout(() => void read(), retryDelayMs(attempt++));
+            } finally {
+                reading = false;
             }
         };
 
-        const connect = () => {
-            let ended = false;
-            let stop: (() => void) | undefined;
-
-            const session = new LiveSession<Wallet>({
-                open: (answer, block) =>
-                    explained("opened from the node's answer", async () =>
-                        check(
-                            await callPluginFunction(tokens.live.open, [
-                                answer,
-                                block,
-                                WATCH,
-                            ]),
-                        ),
-                    ),
-                apply: (state, block, bodies) =>
-                    explained(`brought up to block ${block}`, async () =>
-                        check(
-                            await callPluginFunction(tokens.live.apply, [
-                                state,
-                                block,
-                                bodies,
-                            ]),
-                        ),
-                    ),
-                onWallet: (wallet) => {
-                    if (ended || disposed) return;
-                    attempt = 0;
-                    askedAgain = false;
-                    show(wallet);
-                },
-                onFail: () => fail(),
-                // The node took back what it had sent. Nothing is wrong
-                // with the connection, so the wallet is asked for again at
-                // once and the page goes on saying it is live, showing
-                // what it has. Once: a second reset before a wallet came
-                // of the first is treated as a failure, with its wait.
-                onReset: () => {
-                    if (ended || disposed) return;
-                    if (askedAgain) return fail();
-                    askedAgain = true;
-                    end();
-                    connect();
-                },
-            });
-
-            const end = () => {
-                ended = true;
-                clearTimeout(liveTimer);
-                session.stop();
-                stop?.();
-            };
-            const fail = () => {
-                if (ended || disposed) return;
-                end();
-                setStatus("reconnecting");
-                timer = setTimeout(connect, retryDelayMs(attempt++));
-            };
-            // The node closed the socket for having no place for it,
-            // after answering if it could. Its answer may still be with
-            // the plugin: that is shown first. Nothing failed, so this is
-            // not counted as an attempt; the node is asked again much
-            // later than after a failure, since at once it would do the
-            // same.
-            const full = () => {
-                if (ended || disposed) return;
-                clearTimeout(liveTimer);
-                notLive = true;
-                void session.settled().then(() => {
-                    if (ended || disposed) return;
-                    end();
-                    setStatus("not-live");
-                    timer = setTimeout(connect, fullRetryDelayMs());
-                });
-            };
-            // This socket is being sent events, or has been left open
-            // longer than a node with no place for it leaves one.
-            const isLive = () => {
-                clearTimeout(liveTimer);
-                if (ended || disposed || !notLive) return;
-                notLive = false;
-                if (shown.current) setStatus("live");
-            };
-            endCurrent = end;
-
-            // The query's text names the user, so it is asked for anew
-            // each time; the supervisor runs it and keeps the page told.
-            callPluginFunction(tokens.live.query, [WATCH]).then((query) => {
-                if (ended) return;
-                stop = supervisor.queryOwnService(query, (message) => {
-                    if (ended) return;
-                    if (message.kind === "closed")
-                        return message.full ? full() : fail();
-                    if (notLive) {
-                        if (message.kind === "events") isLive();
-                        else if (message.kind === "result")
-                            liveTimer = setTimeout(isLive, LIVE_AFTER_MS);
-                    }
-                    const { kind, ...rest } = message;
-                    session.receive({ type: kind, ...rest } as LiveMessage);
-                });
-            }, fail);
+        const hear = (state: unknown) => {
+            const said = zLiveness.safeParse(state);
+            if (!said.success || disposed) return;
+            const next = statusOf(said.data.state);
+            if (next !== status) setStatus(next);
         };
 
         setStatus("connecting");
-        connect();
+        let stops: (() => void)[] = [];
+        try {
+            const plugin = walletPlugin();
+            stops = [
+                ...CHANGES.map((event) => plugin.on(event, () => void read())),
+                plugin.on("history_changed", (args) => {
+                    const said = z
+                        .object({ since: z.number(), moves: z.number() })
+                        .safeParse(args);
+                    if (said.success) ({ since, moves } = said.data);
+                    void read();
+                }),
+                plugin.on("stale", () => {
+                    if (!disposed) setStatus("reconnecting");
+                }),
+                plugin.on("liveness_changed", (args) =>
+                    hear((args as { liveness?: unknown }).liveness),
+                ),
+            ];
+        } catch (error) {
+            console.warn("The wallet's events are not listened to:", error);
+        }
+        void callWalletAs(user, "liveness")
+            .then(hear)
+            .catch(() => undefined);
+        void read();
 
         return () => {
             disposed = true;
             clearTimeout(timer);
-            clearTimeout(liveTimer);
-            endCurrent?.();
+            stops.forEach((stop) => stop());
         };
     }, [user, queryClient]);
 
