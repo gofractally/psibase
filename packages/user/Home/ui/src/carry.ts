@@ -25,6 +25,18 @@
 // take the page away). The dock tells it `undecided` when the person
 // closed that page without deciding.
 //
+// THE TERMINAL PAGE (`cli`) IN THE DOCK. The network's terminal page runs
+// every app's text screen inside itself, and so it names the app each of
+// its channels speaks for. On its own address the supervisor allows that
+// to `cli`'s origin. In the dock, the dock passes the name on for the frame
+// it made for `cli`, and for no other frame, WITH THE MARK `terminal`: the
+// supervisor then holds that channel to the terminal page's narrower rule
+// (an app's own actions only; no approval page is put up for it), under
+// the dock's session. For that frame the dock also carries the terminal
+// page's three own requests (`view-module`: an app's screen file; `views`:
+// which apps have one; `host-answer`: what the person chose in a file
+// chooser) and hands back their answers and the host's questions.
+//
 // Nothing here touches the document: `post` sends to the supervisor's
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
@@ -38,6 +50,10 @@ export const HOST_FRAME_ID = "iframe-client-host";
 
 const CARRIED: ReadonlySet<string> = new Set(["open", "call", "close", "network-name"]);
 const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-name"]);
+/** The network's terminal page: the one app whose frame may name the app a channel speaks for. */
+export const TERMINAL_APP = "cli";
+const CARRIED_FOR_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-answer"]);
+const BACK_TO_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-ask", "present"]);
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const APP = /^[a-z][a-z0-9-]{0,17}$/;
 
@@ -73,7 +89,7 @@ export const carrier = (deps: {
     dismiss(app: string, request: string): void;
 }): Carrier => {
     /** The channel as the supervisor's frame knows it → the page it was opened by and the page's own name for it. */
-    const channels = new Map<string, { page: PageId; app: string; own: string }>();
+    const channels = new Map<string, { page: PageId; app: string; own: string; terminal: boolean }>();
     const closeAll = (page: PageId) => {
         for (const [channel, of] of [...channels])
             if (of.page === page) {
@@ -94,8 +110,9 @@ export const carrier = (deps: {
             }));
         },
         from(page, app, data) {
-            const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown; method?: unknown; args?: unknown; as?: unknown } | null;
+            const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown; method?: unknown; args?: unknown; as?: unknown; view?: unknown; apps?: unknown; ok?: unknown; json?: unknown } | null;
             if (!m || m.type !== REQUEST) return false;
+            const terminal = app === TERMINAL_APP;
             if (typeof m.channel !== "string" || m.channel.length > 64 || typeof m.action !== "string") return true;
             // The dock's own answers: who is signed in here, for every app.
             if ((m.action === "session" || m.action === "accounts") && typeof m.id === "number") {
@@ -104,14 +121,25 @@ export const carrier = (deps: {
                 deps.tell(page, { type: MESSAGE, channel: m.channel, payload });
                 return true;
             }
-            if (!CARRIED.has(m.action)) return true;
+            if (!CARRIED.has(m.action) && !(terminal && CARRIED_FOR_TERMINAL.has(m.action))) return true;
             const channel = `${app}:${page}:${m.channel}`;
             if (m.action === "open") {
                 if (channels.has(channel)) return true;
-                channels.set(channel, { page, app, own: m.channel });
-                // THE APP IS THE DOCK'S WORD: the window this message came from is one the dock made for `app`.
-                deps.post({ type: REQUEST, channel, action: "open", view: app });
+                // THE APP IS THE DOCK'S WORD: the window this message came from is one the dock made for `app`. Only
+                // the terminal page's frame names another (the app whose text screen the channel carries), and its
+                // channels say that they are the terminal page's.
+                const view = terminal && m.view !== undefined ? m.view : app;
+                if (typeof view !== "string" || !APP.test(view)) return true;
+                channels.set(channel, { page, app, own: m.channel, terminal });
+                deps.post({ type: REQUEST, channel, action: "open", view, ...(terminal ? { terminal: true } : {}) });
             } else if (!channels.has(channel)) return true;
+            else if (m.action === "view-module") {
+                if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "view-module", id: m.id });
+            } else if (m.action === "views") {
+                if (typeof m.id === "number" && Array.isArray(m.apps)) deps.post({ type: REQUEST, channel, action: "views", id: m.id, apps: m.apps.filter((a): a is string => typeof a === "string").slice(0, 32) });
+            } else if (m.action === "host-answer") {
+                if (typeof m.id === "number" && typeof m.ok === "boolean" && typeof m.json === "string") deps.post({ type: REQUEST, channel, action: "host-answer", id: m.id, ok: m.ok, json: m.json });
+            }
             else if (m.action === "call") {
                 if (typeof m.id !== "number" || typeof m.method !== "string" || typeof m.args !== "string") return true;
                 deps.post({ type: REQUEST, channel, action: "call", id: m.id, method: m.method, args: m.args, ...(typeof m.as === "string" ? { as: m.as } : {}) });
@@ -140,11 +168,14 @@ export const carrier = (deps: {
             if (kind === "dock-present" || kind === "dock-dismiss") {
                 // Whose page: the supervisor's word (its broker's stamp). Which request: that app's own id, in the form of one.
                 if (typeof app !== "string" || !APP.test(app) || typeof request !== "string" || !ID.test(request)) return;
+                // (Never for the terminal page: a screen there that needs another app's approval is told so, and the
+                // person decides it in that app. The supervisor sends none on such a channel; one that came is dropped.)
+                if (channel.terminal) return;
                 if (kind === "dock-present") deps.present({ app, request, asker: channel.page, askerApp: channel.app, channel: m.channel });
                 else deps.dismiss(app, request);
                 return;
             }
-            if (BACK.has(kind)) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
+            if (BACK.has(kind) || (channel.terminal && BACK_TO_TERMINAL.has(kind))) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
         },
         gone: closeAll,
         undecided(asked) {
