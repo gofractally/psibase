@@ -287,7 +287,7 @@ export class FakePlugin implements BridgePlugin {
             case "about": {
                 // Token 12 is the wrapped token of the tests; 7 a token of this chain; no other exists.
                 const named = String(a.token).toLowerCase();
-                const none = { exists: false, token: 0, token_name: "", bridged: false, home: this.seen(""), home_token: 0, home_symbol: "", home_issuer: "", unrecallable: false, unfreezable: false };
+                const none = { exists: false, token: 0, token_name: "", bridged: false, home: this.seen(""), home_token: 0, home_symbol: "", home_issuer: "", same_name: "", unrecallable: false, unfreezable: false };
                 if (named === "12") return done({ ...none, exists: true, token: 12, token_name: "#12", bridged: true, home: this.seen(THERE), home_token: 7, unrecallable: true, unfreezable: true, ...this.aboutMore });
                 if (named === "7" || named === "cfe") return done({ ...none, exists: true, token: 7, token_name: "CFE", unrecallable: true });
                 return done(none);

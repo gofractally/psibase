@@ -59,6 +59,9 @@ const state = {
 };
 let toastTimer, previousDepth = new Map(), previousChartSignature = '', previousTapeSignature = '';
 const key = v => String(v ?? '');
+// THE (i) BESIDE A SYMBOL: where a token is shown by its registered symbol, the wallet says what stands beside it
+// on request (the issuer's name of the token: `Token.note`, the wallet's word). Nothing where the wallet gives none.
+const tokenNote = t => t?.note ? ` <button type="button" class="info" aria-label="About this token" data-tip="${esc(t.note)}: the name its issuer gave it.">i</button>` : '';
 const live = () => state.m && key(state.m.id) === key(state.market) ? state.m : null;
 const coin = t => `<span class="coin ${t.symbol === 'BTC' ? 'coin-btc' : t.symbol === 'USD' ? 'coin-usd' : 'coin-other'}">${t.symbol === 'BTC' ? '₿' : t.symbol === 'USD' ? '$' : esc(t.symbol.replace('#', '').slice(0, 1))}</span>`;
 // Every draft the plugin is asked about or sent is made here: its four texts
@@ -631,7 +634,7 @@ function renderBalances() {
   const ids = assetTokens();
   $('#balances').innerHTML = ids.map(id => {
     const t = token(id), held = state.funds.get(key(id)), reserved = state.reserved.get(key(id)), wallet = walletBalances.get(key(id));
-    return `<tr><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}</strong><small>${t.issuer ? `from ${account(t.issuer)}` : ''}</small></div></div></td><td>${wallet ? esc(wallet) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`}</td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
+    return `<tr><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}${tokenNote(t)}</strong><small>${t.issuer ? `from ${account(t.issuer)}` : ''}</small></div></div></td><td>${wallet ? esc(wallet) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`}</td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
   }).join('') || '<tr><td colspan="5">No assets yet: open a market, or find a token by its number.</td></tr>';
   $('#asset-page-note').textContent = `${ids.length} assets shown: the tokens of the markets this page has read, and those you looked up. Reserved is of the open market${live() ? ` (${live().pair})` : ''}.`;
   for (const id of ids) if (!walletBalances.has(key(id))) walletBalance(id).then(text => { if (text && $('#account-dialog').open) renderBalances(); });
@@ -683,7 +686,7 @@ function renderAccountView() {
   const ids = assetTokens();
   $('#account-balances').innerHTML = !state.user ? '<tr><td colspan="5">Sign in to see what the exchange holds for you.</td></tr>' : ids.map(id => {
     const t = token(id), held = state.funds.get(key(id)), reserved = state.reserved.get(key(id));
-    return `<tr data-account-token="${esc(id)}"${asked === key(id) ? ' class="asked-for"' : ''}><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}</strong><small>${t.issuer ? `from ${account(t.issuer)}` : ''}</small></div></div></td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><a data-wallet-account href="${esc(walletAccount(id))}">this account in your wallet ↗</a></td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
+    return `<tr data-account-token="${esc(id)}"${asked === key(id) ? ' class="asked-for"' : ''}><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}${tokenNote(t)}</strong><small>${t.issuer ? `from ${account(t.issuer)}` : ''}</small></div></div></td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><a data-wallet-account href="${esc(walletAccount(id))}">this account in your wallet ↗</a></td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
   }).join('') || '<tr><td colspan="5">No trading balance yet: open a market, then deposit.</td></tr>';
   $('#account-balances-note').innerHTML = `${account(thisApp(), { app: true })} holds these for you in the token ledger ${account('tokens', { app: true })}, which is your wallet. Reserved is of the open market${live() ? ` (${esc(live().pair)})` : ''}.`;
   renderHistory();

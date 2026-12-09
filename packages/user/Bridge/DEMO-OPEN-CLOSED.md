@@ -2,81 +2,124 @@
 
 Two networks run on this machine:
 
-| | Address | It calls itself |
+| | Home page | It calls itself |
 |---|---|---|
-| open | https://open.localhost:8841 | open-net |
-| closed | https://closed.localhost:8843 | closed-net |
+| open | https://home.open.localhost:8841/ | open-net |
+| closed | https://home.closed.localhost:8843/ | closed-net |
 
-Use **Chrome or Firefox**. Safari does not open names under
-`.localhost` the way this needs.
+**Use Chrome.** Firefox works with the caveats listed at the end. Safari
+is not supported here: it does not open names under `.localhost` the way
+this needs, and nothing below was run on it.
 
-Start them (once; they keep running):
+Start them:
 
 ```
 packages/user/Bridge/live/open-closed.sh <build-dir>
 ```
 
-It prints the two addresses and the process ids, and writes them to
-`<build-dir>/demo/open-closed/RUNNING`. Stop a network with
-`kill <pid>`.
+It prints the addresses and the process ids, and writes them to a file
+named `RUNNING` in the directory it booted into. Stop a network with
+`kill <pid>`. Started again, it never writes into a directory that
+exists: see "Starting again" at the end.
 
 There are three ways to send. Each ends with the tokens on the other
 network.
 
-## 1. In the browser
+## 1. In the browser, from the home page
+
+Every network has one home page with its apps in a list on the left (the
+dock). An app runs beside the list; the address bar stays on the home
+page.
 
 1. **Make an account on each network.** Open
-   https://bridge.open.localhost:8841/ and press **Sign in**; make an
+   https://home.open.localhost:8841/ and press **Sign in**; make an
    account (say `alice`). Do the same at
-   https://bridge.closed.localhost:8843/ (the same name, or another:
-   it is the account that receives, or that finishes your own transfer
-   there).
-2. **Get something to send.** A new account is sent 100 PSI, which
-   waits in the wallet: open https://tokens.open.localhost:8841/ and
-   accept it.
-3. **Send.** On https://bridge.open.localhost:8841/ choose PSI, type an
-   amount, and in **To** type `bob@closed.localhost:8843`. Press
-   **Send**.
+   https://home.closed.localhost:8843/, with the same name or another.
+   Each network has its own accounts: the one on closed receives there,
+   or delivers your own transfer there.
+2. **Get something to send.** In the list on open, press **Wallet**. The
+   first time an app is opened the home page says that it has not been
+   opened as you on this device, and one press takes you through
+   "Continue as" and back. A new account is sent 100 PSI, which waits in
+   the wallet: accept it.
+3. **Open the Bridge** from the list. The first time, press **Let the
+   bridge see your balances**: the wallet's own page comes up on top, and
+   **Approve** there lets the bridge list what you can send.
+4. **Send.** Choose PSI, type an amount, and in **To** type
+   `bob@closed.localhost:8843`. Press **Send**.
    - The first time you send to a network, the page shows its name and
-     asks you to **Continue**. A window of closed.localhost opens: sign
-     in there if you have an account on it (or press **Answer without
-     an account**), and press **Answer it**. Back on the first page,
-     press **Send**.
-   - Your wallet asks you to approve the payment. Approve; you are
-     brought back.
-   - The page says **Sent**, and a few seconds later **Delivered on
-     closed.localhost:8843 by** the account you are signed in as on
-     closed.localhost. Nothing more to press, as long as the other
-     network's window is still open and you are signed in there.
-   - Each network has its own accounts. The window of closed.localhost
-     says who you are there ("You are other111 on closed.localhost:8843.
-     This account will deliver the transfer here."): that account, not
-     your account on open.localhost, delivers the transfer and pays the
-     little it costs there. The tokens go to the receiver you named,
-     whoever delivers.
-4. **On the other network** open
-   https://bridge.closed.localhost:8843/ as the receiver: the tokens
-   are under **Arrived for you**. **Take into balance** asks the wallet
-   twice the first time (to hold this token, then to move it) and once
-   after that.
-5. **Send some back.** Under **More**, **Tokens from other networks**,
+     asks you to **Continue**.
+   - A bar at the top of the home page says **Bridge wants to open
+     bridge.closed.localhost:8843 in a new window**. Press **Open**.
+     (A page inside the home page cannot open a window itself: the home
+     page asks you, so that nothing opens unasked.)
+   - The window of closed.localhost says who asks, what is asked, and
+     who you are there: "You are other111 on closed.localhost:8843. This
+     account will deliver the transfer here." Sign in there if you are
+     not (or press **Answer without an account**), and press **Answer
+     it** the first time. Leave the window open.
+   - Back on the home page of open the wallet's page comes up on top:
+     **Approve** the payment.
+   - The bridge says **Sent**, and a few seconds later **Delivered on
+     closed.localhost:8843 by** the account you are signed in as there.
+     That account, not your account on open, delivers the transfer and
+     pays the little it costs there. The tokens go to the receiver you
+     named, whoever delivers.
+5. **On the other network**, as the receiver, open
+   https://home.closed.localhost:8843/ and the **Bridge**: the tokens
+   are under **Arrived for you**. **Take into balance** brings the
+   wallet's page up on top (twice the first time for a token you have
+   not held before: to hold it, then to move it).
+6. **Send some back.** Under **More**, **Tokens from other networks**,
    press **Send back**, type the amount and `alice@open.localhost:8841`,
    and send as before. The original tokens are released on open.
 
-The second send to the same network is two presses: **Send**, and the
-wallet's **Approve**.
+The second send to the same network is three presses: **Send**, **Open**
+in the home page's bar (if the window was closed), and the wallet's
+**Approve**.
 
-**Under the home page's dock** (https://home.open.localhost:8841/, when
-the dock is on this build) the same pages run framed, and the other
-network's window is opened from the dock's own bar on your press. Until
-the dock is on this build, use the addresses above.
+### What the tokens are called
+
+PSI of open, once it is on closed, is `bridge.open.PSI` there: the
+bridge is its issuer on closed, `open` is the first word of what the
+network it came from calls itself, and `PSI` is what that network calls
+the token. PSI of closed is `bridge.closed.PSI` on open. In the wallet,
+the token's page has a link, "The issuer's terms for this token", which
+opens the bridge's page saying which token of which network it stands
+for, and who issues it there.
+
+A token whose home network gives it no name is shown by its issuer and
+number (`bridge.#5`) until it has one. If two tokens of one network have
+the same name, the second to arrive keeps its number, and the bridge's
+page about it says so.
+
+### A symbol of your own, and the exchange
+
+Both are apps in the home page's list. Whatever needs your tokens brings
+the wallet's own page up on top, as the bridge does.
+
+- **Symbols.** Under **Get a symbol** type a name (say `GOLD`) and press
+  **Check**: the page says whether it is free and what it costs. Choose
+  **Keep it for later** (or **Put it on one of my tokens** and type the
+  token's number), then press **Buy GOLD for … PSI**. The wallet's page
+  comes up on top: **Approve**. A symbol you kept is under **Your
+  symbols**, with **Put on a token**.
+- **A token to put it on.** In the **Wallet**, **Create a token**. Until
+  it has a symbol it is shown by your name for it or by its number.
+- **Exchange.** On the right, **Place an order** has four tabs: **Spot**,
+  **Margin**, **Deposit**, **Withdraw**. **Deposit** moves tokens from
+  your wallet to your trading balance at the exchange (the wallet's page
+  comes up on top to approve it); **Spot** then places an order against
+  the market shown; **Withdraw** brings a balance back. **Your account**
+  at the top lists your trading balances and what you did.
 
 ### What to know
 
-- A token that came from another network is the bridge's token on this
-  one. In the wallet, its page has a link, "The issuer's terms for this
-  token", which opens the bridge's page saying which token of which
-  network it stands for.
+- The same pages work without the home page, each at its own address
+  (https://bridge.open.localhost:8841/,
+  https://tokens.open.localhost:8841/). There the bridge opens the other
+  network's window itself, and the wallet's question takes you to the
+  wallet's page and back.
 - If you close the other network's window before a transfer arrived, the
   transfer's row under **Sent** has a button, **Finish on
   closed.localhost:8843**.
@@ -86,92 +129,142 @@ the dock is on this build, use the addresses above.
 - A transfer that does not arrive within the days you gave it (7 unless
   you change it) can be cancelled on the other network and then taken
   back here.
+- In your wallet's history a transfer reads `to closed-net` where you
+  sent it and `from open-net` where it arrived, one entry each.
 
-## 2. The terminal views, in the browser's terminal app
+## 2. The terminal views, in the browser's Terminal app
 
-The bridge has a terminal view (keyboard only). In the browser it runs
-in the terminal app, https://cli.open.localhost:8841/ (from the dock:
-the terminal app, then `bridge`).
+Every app has a text screen (keyboard only). In the browser they run in
+the **Terminal** app, in the home page's list. Open it, then `bridge`.
 
-What it does there today:
+What the bridge's screen does there today:
 
 - **Send to a network you have sent to before** (from the page, say):
   type the token, the amount and `bob@closed.localhost:8843`, press
   Enter. It sends, and says `It is on its way. Finish it on the
-  bridge's page:` with the page's address. The view cannot open the
+  bridge's page:` with the page's address. A text screen cannot open the
   other network's window, so the transfer is finished on the page: open
-  that address and press **Finish on closed.localhost:8843** on the
+  the Bridge and press **Finish on closed.localhost:8843** on the
   transfer's row. One press.
 - **Send to a network for the first time:** it sends nothing and shows
   the bridge's page's address with the form already filled
   (`…/?to=bob%40closed.localhost%3A8843&token=PSI&amount=10`). Open it:
   the form is filled, and **Send** goes on as in the first way. The
-  address is shown as text: copy it, or press it where the terminal app
-  makes it pressable.
-- Everything else in the view (what arrived, taking it into the
+  address is shown as text: copy it.
+- A send that needs the wallet's approval is told so on the text screen
+  and is not shown the approval there: send from the Bridge's page instead.
+- Everything else on the screen (what arrived, taking it into the
   balance, what you sent, taking back) works as in a real terminal.
 
 ## 3. In a real terminal
 
-The terminal client `clpsi` is signed in on one network for each home
-directory it keeps. To send and have it arrive, sign in on both, each
-with its own home (the second is your account on closed: you need one
-to receive there):
+The terminal client is `clpsi`. One home directory has one network of
+its own (the one `clpsi login` signed in on first: open, here) and may be
+signed in on others beside it. A network is named as it stands after the
+`@`: `closed.localhost:8843`.
 
 ```
-export CLPSI=<build-dir>/clpsi-target/release/clpsi
-export CLPSI_ARGS="--cacert $HOME/.psibase-dev-ca/ca.pem"
-CLPSI_HOME=~/.clpsi-open   $CLPSI $CLPSI_ARGS -a https://open.localhost:8841   login alice
-CLPSI_HOME=~/.clpsi-closed $CLPSI $CLPSI_ARGS -a https://closed.localhost:8843 login alice
+clpsi key import <file> --name alice-closed
+clpsi login alice --network closed.localhost:8843 --key alice-closed
+clpsi send 10 PSI to bob@closed.localhost:8843
 ```
+
+The first line it prints is always where from, where to and what, before
+anything is signed:
+
+```
+From alice on open.localhost:8841 to bob on closed.localhost:8843: 10 PSI
+```
+
+It asks once, sends on open, then receives the transfer on closed as
+your own account there, in the same run, and ends `Arrived on
+closed.localhost:8843.` No other program is involved. If nobody is
+signed in on the other network it is sent all the same, says so, and
+prints the link somebody with an account there opens.
+
+The other way: `clpsi send 10 PSI to bob@open.localhost:8841 --from
+alice@closed.localhost:8843`. `clpsi whoami` lists every network you are
+signed in on.
+
+The bridge's full-screen view (`clpsi bridge`: one **To** field,
+`name@network`) does the same after its own send and says where it
+arrived.
 
 (An account made in the browser has a passkey, not a key the terminal
 holds: for the terminal make an account with a key, `clpsi key
 generate`, and create it with that key.)
 
-Once, before the first send to a network, let the bridge ask that
-network which network it is:
-
-```
-CLPSI_HOME=~/.clpsi-open $CLPSI $CLPSI_ARGS outside allow bridge relay.closed.localhost:8843
-```
-
-Then:
-
-```
-CLPSI_HOME_HERE=~/.clpsi-open CLPSI_HOME_THERE=~/.clpsi-closed \
-    packages/user/Bridge/live/send.sh 10 PSI bob@closed.localhost:8843
-```
-
-It asks before the first send to a network ("You have not sent to
-closed.localhost:8843 before. It calls itself closed-net.") and shows
-the wallet's question, then prints `Sent 10 PSI to
-bob@closed.localhost:8843.` and `Arrived on closed.localhost:8843.`
-(about two seconds on this machine). It sends on open and then receives
-the transfer on closed as your account there: no other program is
-involved.
-
-Without `CLPSI_HOME_THERE` (or signed out there) it sends, says that
-this terminal is not signed in on the other network, and prints the link
-with which somebody with an account there receives it.
-
-`send.sh` is a script around `clpsi` because the terminal client knows
-one network at a time. A terminal client that is signed in on several
-networks at once, with `clpsi send 10 PSI to bob@closed.localhost`, is
-being built; when it is here the bridge's full-screen view (`clpsi
-bridge`: one **To** field, `name@network`) finishes the transfer itself
-and says `Arrived`. Until then the view sends and says `It is on its
-way`, and `send.sh` or the page finishes it.
+Fallback, for a build whose `clpsi` has no `send`: two home directories
+and a script, `CLPSI_HOME_HERE=~/.clpsi-open
+CLPSI_HOME_THERE=~/.clpsi-closed packages/user/Bridge/live/send.sh 10
+PSI bob@closed.localhost:8843`.
 
 ## What is not done yet
 
-- The token that arrives is shown by its number (`#3`, "wrapped #3")
-  until the wallet's token names are in: then it reads
-  `bridge.open.PSI` on closed and `bridge.closed.PSI` on open (the
-  bridge takes the first word of what a network calls itself).
+In the order a person meets it.
+
+On the home page (the dock):
+
+- The first time each app is opened, the home page says "<App> has not
+  been opened as <you> on this device yet", and one press takes you
+  through "Continue as" and back. Once per app, per account, per
+  browser.
+- An app shows a coloured letter in the list until it was opened once in
+  this browser; some apps always do.
+- The other network's window opens as a separate browser window, after
+  the home page's own question each time.
+- The answer after a payment reads "paid" with no transaction number.
+- An app in the list cannot be closed.
+- A text screen in the Terminal that needs the wallet's approval is told
+  so and is not shown the approval there.
+
+Waiting on the wallet's next version (the demo is started again once more
+when it is in):
+
+- The Wallet's own page inside the home page in Firefox (see below).
+- The wording of the wallet's history and of its question ("Wallet needs
+  your OK: …" in place of "… asks to …: that is yours to decide").
+
+In the bridge:
+
 - "Confirm its name" under **More** needs a setting a browser page
   cannot ask for yet. The demo's networks have confirmed each other's
   names already.
-- The demo does not run the carrier program. With `CARRIER=1` the
-  start script runs it both ways: it then delivers what nobody
-  finished. Nothing above needs it.
+- A network is written with its port (`closed.localhost:8843`) wherever
+  it is named, because that is its address on this machine.
+- Sending from the Terminal app's text screen is finished on the
+  Bridge's page (see the second way).
+- The demo does not run the carrier program. With `CARRIER=1` the start
+  script runs it both ways: it then delivers what nobody finished.
+  Nothing above needs it.
+
+In Firefox:
+
+- The Wallet's own page stays empty inside the home page. (The wallet's
+  approval page, and everything that asks the wallet, still work.) Open
+  the wallet at its own address there.
+- The home page shows "Welcome" and Sign in although you are signed in
+  to the network: press Sign in once.
+- The other network's window could send the home page's tab to another
+  address. Whatever that window says is advice: what happened is read
+  from the network itself.
+
+Safari and phones: not run.
+
+## Starting again
+
+`open-closed.sh` never writes into a directory that exists. If a pair it
+booted earlier is running on the two ports, it stops that pair by its
+process ids, leaves its directory as it is on disk (the accounts and
+transfers made on it stay there), and boots the new pair into a new
+directory beside it (`open-closed-2`, `open-closed-3`, …). At the end it
+prints the command that brings the old pair back:
+
+```
+kill <the new pair's two pids>
+packages/user/Bridge/live/open-closed.sh <build-dir> --resume <the old directory>
+```
+
+`--resume` boots nothing: it starts the two nodes on the files that are
+there. It uses the node program of the build as it is now, which may be
+newer than the one those files were written with.

@@ -21,6 +21,7 @@ import {
     aboutIssuerThere,
     aboutNotBridged,
     aboutPowers,
+    aboutSameName,
     aboutStandsFor,
     aboutSymbolThere,
     aboutTitle,
@@ -77,6 +78,7 @@ export const AboutPage = ({ plugin, token }: { plugin: BridgePlugin; token: stri
                         </p>
                         <p className="text-sm" data-testid="about-symbol-there">{aboutSymbolThere(about)}</p>
                         <p className="text-sm" data-testid="about-issuer-there">{aboutIssuerThere(about)}</p>
+                        {aboutSameName(about) && <p className="text-sm font-medium" data-testid="about-same-name">{aboutSameName(about)}</p>}
                         <p className="text-sm" data-testid="about-here">{aboutHere(about)}</p>
                         <p className="text-sm" data-testid="about-back">{aboutBack(about)}</p>
                         <p className="text-sm" data-testid="about-powers">{aboutPowers(about)}</p>

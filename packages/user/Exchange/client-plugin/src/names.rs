@@ -23,14 +23,23 @@ interface! {
 }
 
 thread_local! {
-    /// The wallet's label of each token asked about; `None`: the wallet
-    /// was asked and had no answer (it is not asked again this session).
-    static NAMES: RefCell<BTreeMap<u32, Option<String>>> = const { RefCell::new(BTreeMap::new()) };
+    /// The wallet's label of each token asked about, and the note the
+    /// wallet says stands beside it on request (its (i)); `None`: the
+    /// wallet was asked and had no answer (it is not asked again this
+    /// session).
+    static NAMES: RefCell<BTreeMap<u32, Option<(String, String)>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// The wallet's label of `id`, where it was learned.
 pub fn known(id: u32) -> Option<String> {
-    NAMES.with(|n| n.borrow().get(&id).cloned().flatten())
+    NAMES.with(|n| n.borrow().get(&id).cloned().flatten()).map(|(label, _)| label)
+}
+
+/// What the wallet says stands beside the label of `id` on request: the
+/// issuer's name of the token where the label is a symbol. Empty where
+/// the wallet gives none, or was not asked.
+pub fn note(id: u32) -> String {
+    NAMES.with(|n| n.borrow().get(&id).cloned().flatten()).map_or(String::new(), |(_, note)| note)
 }
 
 /// The numbers of the tokens a read's answer carries: every object that
@@ -64,7 +73,7 @@ pub async fn learn(ids: Vec<u32>) {
             continue;
         }
         let label = match wallet::Proxy(Remote::new("tokens")).token(id).await {
-            Ok(Some(info)) => Some(info.label()),
+            Ok(Some(info)) => Some((info.label(), info.label_note().to_string())),
             _ => None,
         };
         NAMES.with(|n| n.borrow_mut().insert(id, label));
