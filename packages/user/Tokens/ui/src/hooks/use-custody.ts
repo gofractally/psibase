@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import QueryKey from "@/lib/query-keys";
 import { zCustody } from "@/lib/schemas";
 
-import { callPluginFunction, tokens } from "@shared/lib/plugins";
+import { callWalletAs, camel } from "@/lib/plugin";
 
 /**
  * Whether `custodian` would take the user's deposit of a token in its
@@ -27,10 +27,12 @@ export const useCustody = (
         gcTime: 0,
         queryFn: async () =>
             zCustody.parse(
-                await callPluginFunction(tokens.queries.custody, [
-                    tokenId!,
-                    custodian,
-                    kind,
-                ]),
+                camel(
+                    await callWalletAs(user, "custody", {
+                        token: tokenId!,
+                        custodian,
+                        kind,
+                    }),
+                ),
             ),
     });

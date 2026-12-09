@@ -32,3 +32,21 @@ export const callWalletAs = (user: string, method: string, args: object = {}) =>
 
 /** The first page of a list the plugin answers as a connection. */
 export const FIRST_PAGE = { first: 100, after: null, last: null, before: null };
+
+/**
+ * A record as the plugin writes it (members in snake case) with its
+ * members named as the pages' schemas name them (camel case), all the
+ * way down. A connection's own members are camel case already.
+ */
+export const camel = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(camel);
+    if (value === null || typeof value !== "object") return value;
+    // (Bytes and the like are not records.)
+    if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+    return Object.fromEntries(
+        Object.entries(value).map(([key, member]) => [
+            key.replace(/_([a-z0-9])/g, (_, letter: string) => letter.toUpperCase()),
+            camel(member),
+        ]),
+    );
+};

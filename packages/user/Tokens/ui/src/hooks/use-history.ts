@@ -9,20 +9,43 @@ import { mergeHead, readUntilAt } from "@/lib/history-merge";
 import QueryKey from "@/lib/query-keys";
 import { type ActivityPage, zActivityPage } from "@/lib/schemas";
 
-import { callPluginFunction, tokens } from "@shared/lib/plugins";
+import { z } from "zod";
+
+import { callWalletAs, camel } from "@/lib/plugin";
 
 import { nameTokens } from "./use-tokens";
 
 export const HISTORY_PAGE_SIZE = 25;
 
-const fetchPage = async (tokenId: number, after: string) => {
-    const page = zActivityPage.parse(
-        await callPluginFunction(tokens.queries.history, [
-            tokenId,
-            HISTORY_PAGE_SIZE,
-            after,
-        ]),
+/** A page of the user's history, as the plugin answers a list. */
+const zHistory = z.object({
+    edges: z.array(z.object({ node: z.unknown(), cursor: z.string() })),
+    pageInfo: z
+        .object({ hasNextPage: z.boolean(), endCursor: z.string() })
+        .passthrough(),
+    block: z.number().int().default(0),
+});
+
+const fetchPage = async (user: string, tokenId: number, after: string) => {
+    const answer = zHistory.parse(
+        await callWalletAs(user, "history", {
+            token: tokenId,
+            page: {
+                first: HISTORY_PAGE_SIZE,
+                after: after || null,
+                last: null,
+                before: null,
+            },
+        }),
     );
+    const page = zActivityPage.parse({
+        items: answer.edges.map((edge) => ({
+            ...(camel(edge.node) as object),
+            cursor: edge.cursor,
+        })),
+        next: answer.pageInfo.hasNextPage ? answer.pageInfo.endCursor : "",
+        block: answer.block,
+    });
     // An entry may be of a token the wallet no longer mentions.
     await nameTokens(page.items.map((item) => item.tokenId));
     return page;
@@ -43,7 +66,7 @@ export const useHistory = (user: string, tokenId: number, enabled = true) => {
         queryKey: QueryKey.history(user, tokenId),
         enabled,
         queryFn: async ({ pageParam }) => {
-            const page = await fetchPage(tokenId, pageParam);
+            const page = await fetchPage(user, tokenId, pageParam);
             // A list that is first read just after the wallet was told of
             // a movement can be a block short like any other: it is read
             // again once this answer is in place.
@@ -87,7 +110,7 @@ async function refreshOnce(
         // Not loaded yet: its own first read sees to it (`useHistory`).
         if (query.state.data === undefined) continue;
         try {
-            const fresh = await fetchPage(key[2] as number, "");
+            const fresh = await fetchPage(user, key[2] as number, "");
             queryClient.setQueryData<InfiniteData<ActivityPage, string>>(
                 key,
                 (old) => mergeHead(old, fresh),
