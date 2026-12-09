@@ -24,9 +24,10 @@ trades, a stop), and checks, through `clpsi call` and the headless terminal:
       (spot, limit/cancel/settle, stops, margin, lending, liquidity,
       liquidate/process/renew, create_market, settle_all) one that succeeds
       and one the service refuses in its own words
-  X7  funds: a deposit and a withdrawal, each ONE transaction made of the
-      wallet's plugin's transfer (deposit_into / withdraw_from) and shown to
-      the user because it crosses apps; the trading balance before and
+  X7  funds: a deposit and a withdrawal, each ASKED of the wallet's plugin
+      (request_payment): refused `needs-user` with the wallet's request
+      until the user approved it in the wallet, then ONE transaction of the
+      wallet's transfer; a decline sends nothing; the trading balance before and
       after; the user's wallet balance asked of the wallet's plugin, which
       the user allows for one account and refuses for another
 
@@ -495,6 +496,44 @@ def x4_view(alice, market, base, quote):
     check('▸ %d' % market in frames[2], 'Esc goes back to the markets')
 
 
+NEEDS_USER = re.compile(r'needs-user: tokens ([0-9a-f]{32}): ')
+
+
+def asked_of_the_wallet(user, method, args):
+    """A deposit or a withdrawal as `clpsi call` makes it, where the wallet
+    has to ask first: the call fails `needs-user` with the id of the
+    wallet's request, and nothing is sent. The id, and what was said."""
+    asked = user.clpsi('call', 'exchange', method, json.dumps(args), ok=False)
+    found = NEEDS_USER.search(asked.stderr)
+    return (found.group(1) if asked.returncode != 0 and found else None), asked.stderr.strip()
+
+
+def decide(user, request, allow):
+    """The user's decision, in the wallet (its own plugin, its own session)."""
+    wallet = user.session('tokens')
+    wallet.call('decide', {'id': request, 'allow': allow})
+    wallet.close()
+
+
+def moved(user, method, args):
+    """Asked, approved in the wallet, asked again the same: the result and
+    the block of the ONE transaction."""
+    request, said = asked_of_the_wallet(user, method, args)
+    if request is None:
+        raise AssertionError('exchange %s: the wallet was to ask first: %s' % (method, said))
+    decide(user, request, True)
+    return user.call_applied('exchange', method, args)
+
+
+def refused_after_approval(user, method, args, words, what):
+    """A movement the user approved and the chain then refuses, in its words."""
+    request, said = asked_of_the_wallet(user, method, args)
+    if request is not None:
+        decide(user, request, True)
+        said = user.clpsi('call', 'exchange', method, json.dumps(args), ok=False).stderr
+    check(words in said, '%s: refused in words ("%s")' % (what, words))
+
+
 def refused(user, method, args, words, what, yes=False):
     """A command the service (or the token service) refuses, in its words."""
     result = user.clpsi('call', 'exchange', method, json.dumps(args), *(['--yes'] if yes else []), ok=False)
@@ -632,17 +671,26 @@ def x7_funds(alice, bob, base, quote):
     print('X7  deposit, withdraw, and the wallet\'s balance')
     held = lambda at=0: alice.call('exchange', 'funds', {'tokens': [base]}, at_least=at)[0]['held']  # noqa: E731
     before = held()
-    # A deposit crosses apps (the wallet's plugin adds the transfer): the
-    # user is shown the transaction. Without their yes it is not sent.
-    asked = alice.clpsi('call', 'exchange', 'deposit', json.dumps({'token': base, 'amount': 12_345, 'memo': 'to trade'}), ok=False)
-    check(asked.returncode != 0 and held() == before, 'a deposit is not sent without the user\'s approval: %s' % asked.stderr.strip()[-70:])
-    receipt, block = alice.call_applied('exchange', 'deposit', {'token': base, 'amount': 12_345, 'memo': 'to trade'}, yes=True)
-    check(held(block) == before + 12_345 and receipt['block'] == block,
-          'deposit: ONE transaction (the wallet\'s deposit_into), applied in block %d; her trading balance is 12,345 units more' % block)
-    receipt, block = alice.call_applied('exchange', 'withdraw', {'token': base, 'amount': 2_345, 'memo': 'back'}, yes=True)
-    check(held(block) == before + 10_000, 'withdraw: ONE transaction (the wallet\'s withdraw_from); her trading balance is 2,345 units less')
-    refused(alice, 'withdraw', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a withdrawal of more than is held (the token service\'s words)', yes=True)
-    refused(alice, 'deposit', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a deposit of more than her wallet has', yes=True)
+    # A deposit is the wallet's transfer, and the wallet decides: asked
+    # with nothing approved, the call fails needs-user with the wallet's
+    # request and nothing is sent; `--yes` to the client changes nothing
+    # (the client is not who is asked).
+    deposit = {'token': base, 'amount': 12_345, 'memo': 'to trade'}
+    request, said = asked_of_the_wallet(alice, 'deposit', deposit)
+    check(request is not None and held() == before, 'a deposit is not sent before the user approved it in the wallet: %s' % said[-70:])
+    yes = alice.clpsi('call', 'exchange', 'deposit', json.dumps(deposit), '--yes', ok=False)
+    check(yes.returncode != 0 and request in yes.stderr and held() == before, 'saying yes to the client approves nothing: the same request waits')
+    decide(alice, request, False)
+    declined = alice.clpsi('call', 'exchange', 'deposit', json.dumps(deposit), ok=False)
+    check(declined.returncode != 0 and 'You declined it in your wallet. Nothing was moved.' in declined.stderr and held() == before,
+          'declined in the wallet: the exchange says so and sends nothing')
+    receipt, block = moved(alice, 'deposit', deposit)
+    check(held(block) == before + 12_345,
+          'deposit: approved in the wallet, then ONE transaction (the wallet\'s transfer, added by the wallet), applied in block %d; her trading balance is 12,345 units more' % block)
+    receipt, block = moved(alice, 'withdraw', {'token': base, 'amount': 2_345, 'memo': 'back'})
+    check(held(block) == before + 10_000, 'withdraw: asked of the wallet the same way (out of what the exchange holds for her, into her balance); her trading balance is 2,345 units less')
+    refused_after_approval(alice, 'withdraw', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a withdrawal of more than is held')
+    refused_after_approval(alice, 'deposit', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a deposit of more than her wallet has')
     refused(alice, 'deposit', {'token': 9999, 'amount': 5, 'memo': ''}, 'there is no token 9999', 'a deposit of a token that does not exist', yes=True)
     # The wallet balance is the wallet's to tell, under the read grant the
     # user gives the exchange in the wallet (Tokens/APP-READ-GRANT.md). A
@@ -802,19 +850,19 @@ def x8_tickets(alice, market, base, quote):
     check('Opening price' in frames[0] and '65,000' in frames[0] and block > 0, 'create-market ticket (n): the opening price of its reserves shown, then applied in block %d' % block)
     check(len(alice.call('exchange', 'markets', {'page': {'first': 20}}, at_least=block)['edges']) == listed + 1, 'and there is one market more')
 
-    # ---- deposit and withdraw: through the wallet's plugin; the client asks ----
+    # ---- deposit and withdraw: asked of the wallet, which asks the user in ITS view ----
     before = held()
-    screen = alice.headless(book + '5 until:trading_balances d until:Token_number text:1.5 until:You_deposit dump Enter wait:4000 dump')
+    screen = alice.headless(book + '5 until:trading_balances d until:Token_number text:1.5 until:You_deposit dump Enter until:asks_the_wallet_to_move_your_tokens dump')
     frames = screen.split('----')
-    show('a deposit nobody approved', frames[1])
-    check('the transfer is the wallet\'s' in frames[0] and 'applied' not in frames[1] and 'Token number' in frames[1] and held() == before,
-          'deposit ticket (d): it says the transfer is the wallet\'s; without the user\'s yes to the client nothing is sent and the ticket stays')
-    screen = alice.headless(book + '5 until:trading_balances d until:Token_number text:1.5 until:You_deposit Enter until:Deposit:_applied wait:1500 dump', yes=True)
+    show('a deposit: the wallet\'s approval screen has come to the front', frames[1])
+    check('Approved in' in frames[0] and 'your wallet' in frames[0] and 'asks the wallet to move your tokens' in frames[1] and '@exchange' in frames[1] and held() == before,
+          'deposit ticket (d): it says the wallet approves it; sent, the WALLET\'s screen asks (naming @exchange) and nothing has moved')
+    screen = alice.headless(book + '5 until:trading_balances d until:Token_number text:1.5 until:You_deposit Enter until:asks_the_wallet_to_move_your_tokens a until:Deposit:_applied wait:1500 dump')
     block = applied_block(screen, 'Deposit')
     after = held(block)
-    check(block > 0 and after[quote] == before[quote] + 15_000, 'approved: ONE transaction, applied in block %d; her trading balance is 1.5 more' % block)
+    check(block > 0 and after[quote] == before[quote] + 15_000, 'approved with one key in the wallet\'s screen: back in the exchange, ONE transaction, applied in block %d; her trading balance is 1.5 more' % block)
     check('{:,}'.format(after[quote] // 10_000) in screen.split('----')[0], 'and the Funds screen shows the new balance with no key pressed (read at that block by the plugin)')
-    screen = alice.headless(book + '5 until:trading_balances w until:Token_number text:0.5 until:You_withdraw Enter until:Withdraw:_applied', yes=True)
+    screen = alice.headless(book + '5 until:trading_balances w until:Token_number text:0.5 until:You_withdraw Enter until:asks_the_wallet_to_move_your_tokens a until:Withdraw:_applied')
     block = applied_block(screen, 'Withdraw')
     check(block > 0 and held(block)[quote] == after[quote] - 5_000, 'withdraw ticket (w): applied in block %d; her trading balance is 0.5 less' % block)
 
@@ -935,8 +983,8 @@ def x10_history(alice, bob, market, base, quote):
     # A deposit and a withdrawal are her own transfers in the token ledger:
     # the exchange is not told of them, and they are in the WALLET's history.
     top = page(alice, 1)['edges'][0]['cursor']
-    do('deposit', {'token': base, 'amount': 1_111, 'memo': 'history'}, yes=True)
-    _, block = do('withdraw', {'token': base, 'amount': 1_111, 'memo': 'history'}, yes=True)
+    moved(alice, 'deposit', {'token': base, 'amount': 1_111, 'memo': 'history'})
+    _, block = moved(alice, 'withdraw', {'token': base, 'amount': 1_111, 'memo': 'history'})
     check(alice.call('exchange', 'history', {'market': 0, 'page': {'first': 1}}, at_least=block)['edges'][0]['cursor'] == top,
           'a deposit and a withdrawal add no row here: they are the wallet\'s record (the exchange is not told of them)')
     wallet = alice.call('tokens', 'history', {'token': base, 'page': {'first': 4}}, at_least=block)

@@ -24,7 +24,8 @@
 //! are in a token's smallest unit and prices in ticks, as the service
 //! takes them. A deposit and a withdrawal move funds between the user's
 //! wallet and what the exchange holds for them: the wallet's plugin adds
-//! that transfer, so the user is shown the transaction (it crosses apps).
+//! that transfer when the user allowed it: the wallet decides, and asks them in
+//! its own view where it must (its `request_payment`).
 
 use psibase_client_plugin::{interface, Connection, Page};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -736,10 +737,11 @@ interface! {
         // ---- commands: one transaction each, for the signed-in user ----
         /// Moves `amount` of the user's wallet balance into what the
         /// exchange holds for them (and first has the exchange offer the
-        /// token, where it has not yet). The user is shown the transaction.
+        /// token, where it has not yet). The wallet asks the user where it
+        /// must: until they decided this fails `needs-user`, as the wallet said it.
         fn deposit(token: u32, amount: u64, memo: String) -> Receipt;
         /// Moves `amount` of what the exchange holds for the user back to
-        /// their wallet balance. The user is shown the transaction.
+        /// their wallet balance. Asked of the wallet as a deposit is.
         fn withdraw(token: u32, amount: u64, memo: String) -> Receipt;
         /// A new market, funded from the user's trading balances.
         fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, base_lot: u64, quote_tick: u64) -> Receipt;
