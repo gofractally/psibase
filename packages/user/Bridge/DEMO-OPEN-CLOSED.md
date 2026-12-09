@@ -95,26 +95,31 @@ number (`bridge.#5`) until it has one. If two tokens of one network have
 the same name, the second to arrive keeps its number, and the bridge's
 page about it says so.
 
-### A symbol of your own, and the exchange
+### A token and a symbol of your own, and the exchange
 
-Both are apps in the home page's list. Whatever needs your tokens brings
-the wallet's own page up on top, as the bridge does.
+All three are in the home page's list. Whatever needs your tokens, or
+needs to see them, brings the wallet's own page up on top, as the bridge
+does.
 
-- **Symbols.** Under **Get a symbol** type a name (say `GOLD`) and press
-  **Check**: the page says whether it is free and what it costs. Choose
-  **Keep it for later** (or **Put it on one of my tokens** and type the
-  token's number), then press **Buy GOLD for … PSI**. The wallet's page
-  comes up on top: **Approve**. A symbol you kept is under **Your
+- **A token of your own.** In the **Wallet**, **Issue**, **Create a
+  token**: give it a name (1 to 6 letters and digits, say `GOLD`; it
+  cannot be changed later) and press **Create token**. It is listed as
+  `<your account>.GOLD`.
+- **Symbols.** Under **Get a symbol** type a name and press **Check**:
+  the page says whether it is available and what it costs (5 PSI here).
+  Choose **Put it on one of my tokens** and press **Choose from my
+  tokens** (the wallet asks once whether Symbols may see your tokens),
+  pick your token, then press **Buy … for 5 PSI** and approve on the
+  wallet's page. It answers "… is yours. `<your account>.GOLD` is now
+  called …". Or choose **Keep it for later**: it is then under **Your
   symbols**, with **Put on a token**.
-- **A token to put it on.** In the **Wallet**, **Create a token**. Until
-  it has a symbol it is shown by your name for it or by its number.
-- **Exchange.** A new network has no market yet ("No market yet"), and
-  until there is one the **Deposit** tab lists no token to deposit. Start
-  with **+ Create market** (two tokens and some of each). On the right
-  the ticket has four tabs: **Spot**, **Margin**, **Deposit**,
-  **Withdraw**; what moves your tokens is approved on the wallet's page,
-  which comes up on top. **Your account** at the top lists your trading
-  balances.
+- **Exchange.** A new network has no market ("Nobody has made a market
+  here yet"). On the right, the ticket has four tabs: **Spot**,
+  **Margin**, **Deposit**, **Withdraw**. Under **Deposit** press **Show
+  the tokens in my wallet** (the wallet asks once), choose PSI, type an
+  amount and press **Deposit**; approve on the wallet's page. It answers
+  "Deposit: applied in block …" and the amount is your trading balance.
+  A trade needs a market: **+ Create market**, with two tokens.
 
 ### What to know
 
@@ -132,16 +137,22 @@ the wallet's own page up on top, as the bridge does.
 - A transfer that does not arrive within the days you gave it (7 unless
   you change it) can be cancelled on the other network and then taken
   back here.
-- In your wallet's history a transfer reads `to closed-net` where you
-  sent it and `from open-net` where it arrived, one entry each.
+- In the wallet's **Activity** on the receiving network a transfer is
+  one entry, "bridge now holds 10.0000 for you · from open-net", and
+  once you took it, "Taken into your balance from bridge · received
+  from open-net".
+- You can also start in the **Wallet**: in its **Send** form type
+  `bobbydemo@closed.localhost:8843` in **To**. It says that the account
+  is on another network and that the bridge takes it there; **Continue**
+  opens the Bridge with the form filled.
 
 ## 2. The terminal views, in the browser's Terminal app
 
 Every app has a text screen (keyboard only). In the browser they run in
 the **Terminal** app, in the home page's list. It opens on a list of
 your apps, each with a line of what you have there (the Wallet's line is
-your PSI balance); the arrow keys and Enter, or an app's number, open
-its screen.
+your PSI balance). An app's number, or the arrow keys and Enter, opens
+its screen: the Bridge is in the list. Esc goes back.
 
 What the bridge's screen does there today:
 
@@ -224,13 +235,6 @@ On the home page (the dock):
 - A text screen in the Terminal that needs the wallet's approval is told
   so and is not shown the approval there.
 
-Waiting on the wallet's next version (the demo is started again once more
-when it is in):
-
-- The Wallet's own page inside the home page in Firefox (see below).
-- The wording of the wallet's history and of its question ("Wallet needs
-  your OK: …" in place of "… asks to …: that is yours to decide").
-
 In the bridge:
 
 - "Confirm its name" under **More** needs a setting a browser page
@@ -246,9 +250,6 @@ In the bridge:
 
 In Firefox:
 
-- The Wallet's own page stays empty inside the home page. (The wallet's
-  approval page, and everything that asks the wallet, still work.) Open
-  the wallet at its own address there.
 - The home page shows "Welcome" and Sign in although you are signed in
   to the network: press Sign in once.
 - The other network's window could send the home page's tab to another
