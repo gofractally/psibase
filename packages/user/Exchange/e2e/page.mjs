@@ -122,7 +122,17 @@ const chainSays = (sender, service, method, data) => {
 };
 const curl = (...args) => execFileSync("curl", ["-sS", "--cacert", path.join(process.env.PSIBASE_CA ?? path.join(os.homedir(), ".psibase-dev-ca"), "ca.pem"), "--resolve", `x-http.${root}:127.0.0.1`, "--resolve", `exchange.${root}:127.0.0.1`, ...args], { stdio: ["pipe", "pipe", "pipe"] }).toString();
 /** Whether the NODE refuses every request with no session (its identity gate): a setting of the node, not of any app. */
-const gateRequired = () => JSON.parse(curl(`https://x-http.${root}/identity_gate`)).required === true;
+// (A node that does not let this script read or set its gate answers "Not authorized": the gate is then taken to be
+// on, as tools/page-load/boot-chain.sh leaves it, and the step that turns it off is not run.)
+let gateIsOurs = true;
+const gateRequired = () => {
+    try {
+        return JSON.parse(curl(`https://x-http.${root}/identity_gate`)).required === true;
+    } catch {
+        gateIsOurs = false;
+        return true;
+    }
+};
 const gateAtStart = gateRequired();
 const plugin = (method, args) => page.evaluate(async ([m, a]) => (await import("/common/common-lib.js")).clientPlugin().call(m, a), [method, args ?? {}]);
 const exchange = (sender, method, data) => ({ sender, service: "exchange", method, data });
@@ -204,7 +214,10 @@ await step("FAST PATH: exactly one frame, the host-only /host.html; no legacy bu
     const legacy = requests.filter((u) => /\/assets\/(main|supervisor|legacy-start)-/.test(u) || (/\/plugin\.wasm/.test(u) && !/client-plugin/.test(u)));
     expect(legacy.length === 0, `the legacy supervisor or a legacy plugin was loaded: ${legacy.slice(0, 3).join(" ")}`);
     const own = requests.filter((u) => new URL(u).host === `exchange.${root}`).map((u) => new URL(u).pathname);
-    const files = ["/", "/style.css", "/common/common-lib.js", "/src/app.js", "/src/draw.js", "/src/charts.js", "/src/links.js"];
+    // (`/common/whoami` is the LIBRARY's question, of the page's own host: who its session is for. The page takes the
+    // account from common-lib's `account`, as every page that runs in the dock does; it is not a request of the
+    // exchange's service.)
+    const files = ["/", "/style.css", "/common/common-lib.js", "/src/app.js", "/src/draw.js", "/src/charts.js", "/src/links.js", "/common/whoami"];
     const asked = own.filter((p) => !files.includes(p));
     expect(asked.length === 0, `the page itself asked its service for ${asked.join(" ")}`);
     expect((await page.evaluate(() => document.querySelector('meta[name="psibase-plugins"]')?.content)) === "host-only", "index.html does not say host-only");
@@ -772,7 +785,8 @@ await step("STALLED: with the test chain's node paused the line says so within s
 // The node's identity gate, off and back to what it was: the test chain's own setting (on since the chain's boot: tools/page-load/boot-chain.sh).
 const gate = (required) => curl("-X", "PUT", `https://x-http.${root}/identity_gate`, "-H", "Content-Type: application/json", "-d", JSON.stringify({ required }), "-o", "/dev/null");
 
-await step("WITHOUT the node's gate, a signed-out visitor on a new device: the page loads, says Sign in (top bar and ticket), shows no account's data, and one click goes to the sign-in page", async () => {
+if (!gateIsOurs) console.log("NOTE the step WITHOUT the node's gate was not run: this node does not let the script set its identity gate");
+else await step("WITHOUT the node's gate, a signed-out visitor on a new device: the page loads, says Sign in (top bar and ticket), shows no account's data, and one click goes to the sign-in page", async () => {
     gate(false);
     const fresh = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     try {
