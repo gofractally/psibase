@@ -1,4 +1,4 @@
-# Relay as channels, updateAuth and post: design note (revision 6)
+# Relay as channels, updateAuth and post: design note (revision 7)
 
 gofractally/psibase#2448. A NOTE ONLY: nothing here is built. Branch
 `claude/relay-channel-design`, from head `5c351c479a`, written against
@@ -129,9 +129,9 @@ it names one message, and a carrier finds a message by its number.
 | A crash-tolerant set | DECIDED: allowed. There are no commits; the proof is the block's own signature by its producer over the id, as head checks for a change out of such a set (`check_change`). The channel is MARKED as resting on one producer's word, from creation, for good |
 | If a channel holds this set now | It is returned. Nothing is created |
 | `changes` given, from an EXISTING channel | The changes of producers from that channel's held set to the starting set. That channel is then ADVANCED and returned, and nothing is created (the same as `updateAuth`) |
-| `changes` given, from an OLDER set that no channel holds | PROPOSED: the channel is created AT THE OLDER SET, already advanced to the set that signed the recent block. The retired set signs nothing new: each change was signed when it happened, and the recency is the current set's. This is the rescue for a message addressed to a channel nobody made in time. FOR SUCH A CHANNEL THE STARTING-BLOCK RULE DOES NOT APPLY: it exists to post a message emitted before any recent block, and what it may post is bounded by its kept sets with their change-end times |
-| Otherwise | A channel is created. It stores its starting set, its exact starting block (number, id, time), and the set as held. For good |
-| What a channel cannot do | Prove anything before its starting block (the channel created at an older set excepted, as said) |
+| `changes` given, from an OLDER set that no channel holds | PROPOSED: the channel is created AT THE OLDER SET, already advanced to the set that signed the recent block. The retired set signs nothing new: each change was signed when it happened, and the recency is the current set's. This is the rescue for a message addressed to a channel nobody made in time. What it may post is bounded, like any channel's, by its sets with their end times |
+| Otherwise | A channel is created. It stores its starting set, the time of its starting block (when its held term is known to have begun), and the set as held. For good |
+| What a channel can post | Whatever is proven under a set on its list, inside that set's window. NOT "nothing before its starting block": that guards no honest case (a message of the same term from before the starting block is a true message of the same producers), and it would block a filled-in term's messages on a channel first created after it. The owner's "if not genesis this channel cannot prove old message" is then a consequence, not a check: a channel cannot post under sets it has never been given. The starting block's TIME is kept only as when the held term is known to have begun |
 | The chain | Not named. The line of sets is the chain, as far as relay knows |
 
 ### `updateAuth(channel, changes)` [claim and proof with the transaction]
@@ -139,8 +139,10 @@ it names one message, and a carrier finds a message by its number.
 | | |
 |---|---|
 | The claim | A new kind, `RelayClaim::Auth`: a chain of changes of producers, naming each set in order with the time each change ended. `verify-rly` checks each change as head does (`check_change`: made final by the set before it; out of a crash-tolerant set, one block signature) |
-| relay checks | The chain BEGINS AT A SET ON THE CHANNEL'S LIST (the set held, or any set it keeps). It need not begin at the set held: after a change of producers many clients send the same update at once, and all but the first would otherwise fail whole |
-| Stores | Every set of the chain that is not on the list is added, with the time its change ended. If the chain reaches or passes the set held, what remains beyond it is applied and its last set becomes the set held. A chain that only fills in sets between two already on the list adds them and moves nothing else. A set stays on the list while the end of its change is inside the window, then is dropped. DECIDED: "channel keeps all producer sets that are valid within the window of considering messages... not just the head" |
+| relay checks | The chain BEGINS AT A SET ON THE CHANNEL'S LIST (the set held, or any set it keeps), and it ENDS AT A SET ON THE LIST OR PASSES THE SET HELD; otherwise it is refused (a chain that stops at a set the channel does not know cannot say when that set was replaced). It need not begin at the set held: after a change of producers many clients send the same update at once, and all but the first would otherwise fail whole |
+| Stores | Every set of the chain that is not on the list is added, with the time its change ended. AN ADVANCE: a change out of the set held that ended AFTER the channel's held term began (below) moves the channel on, and the last set of the chain becomes the set held. A FILL-IN: everything else adds sets and moves nothing. A set stays on the list while the end of its term is inside the window, then is dropped. DECIDED: "channel keeps all producer sets that are valid within the window of considering messages... not just the head" |
+| When the held term began | Kept with the channel: the end time of the change that brought it to the set it holds, or the time of its starting block if it has not moved since it was created |
+| The time kept for a set | The end of its term: when it was replaced. For a set that has been in office more than once, the LATEST end ever proven for that H. A fill-in never lowers it |
 | A change out of a crash-tolerant set | DECIDED: followed, and the channel marked for good |
 | **Linking** | If a set the update adds or reaches is the STARTING set of a younger channel, the younger is nullified in favour of this one: see [Linking](#linking-a-change-that-reaches-a-younger-channel) |
 | Who | Anyone |
@@ -168,13 +170,22 @@ anybody may truthfully prove the change k3 → k4 from it. The channel
 then never held k2, and every message emitted under k2 could be neither
 posted nor voided.
 
-**What closes it, PROPOSED: the rule of `updateAuth` above.** A chain of
-changes that begins and ends at sets already on the list (k1 → k2 → k3,
-which begins and ends at the same H) is accepted and ADDS k2, with the
-time its change ended. An honest carrier that holds a message emitted
-under k2 gives that chain with it, and the message is postable or
-voidable inside its window. Nothing is stranded, and no native change is
-needed.
+**What closes it, PROPOSED: the rules of `updateAuth` above.** A chain
+of changes that begins and ends at sets already on the list (k1 → k2 →
+k3, which begins and ends at the same H) is accepted as a FILL-IN and
+adds k2, with the time its term ended. An honest carrier that holds a
+message emitted under k2 gives that chain with it, and the message is
+postable or voidable inside its window, also after the channel has gone
+on to k4. Nothing is stranded, and no native change is needed.
+
+Three rules keep it right; each is a way to strand funds or to turn a
+channel back if left out:
+
+| Rule | Without it |
+|---|---|
+| One list entry for an H, whose time is the LATEST end ever proven for it | The set recurs with two end times (t1 when k1 was replaced, t3 when k3 was). Kept at t1, k3's messages fall out of the window as soon as the channel is at k4: neither postable nor voidable. The same rule holds for a chain's own table when a set is replaced a second time |
+| A change out of the set held that ENDED before the channel's held term began is a fill-in, never an advance | With the channel holding H as k3, the true change k1 → k2 "begins at the set held and passes it": the channel would go BACKWARDS to k2 and send with a stale view, and anyone could repeat it |
+| A chain ends at a set on the list, or passes the set held | k1 → k2 alone, offered to a channel at k5, would add k2 with no time for when k2 was replaced |
 
 - **Channel ids and "holds this set now"** stay by H. A channel created
   in the first term and a creation in the third are the same channel: it
@@ -394,8 +405,9 @@ of `createChannel`, and it then extends instead of creating.
 A message names the chain it is for by that chain's own set (the view),
 and names channels by starting sets; both are checked against a table of
 every `Consensus` this chain has had: by hash, with the time it was
-replaced. It records the CURRENT set whenever that differs from the last
-row, whatever is pending.
+replaced (for a set in office more than once: the latest time, and none
+while it is in office again). It records the CURRENT set whenever that
+differs from the last row, whatever is pending.
 
 **Who writes it, from the code.** Not an objective end-of-block callback
 (one that fails aborts the block, so relay would hold every chain's
@@ -536,6 +548,22 @@ word. Marked here, none dropped.
 | 11 | Whether the model below is built before the services |
 | 12 | A set that recurs: filled in by a chain of changes between sets on the list (proposed), or a native rule that a chain never installs a `Consensus` it has had |
 
+**Decision 12, weighed.** FIVE rules in this note exist only because a
+set can recur: the fill-in (a chain accepted between two sets already on
+the list); one list entry for an H with the latest end time; the same in
+a chain's own table; the moment a channel's held term began, by which an
+advance is told from a fill-in; and that a chain must end at a set on the
+list. Each was found by a review as a way to strand funds or turn a
+channel back, and the model needs a world of its own for them (a chain
+with three terms, the first and third the same set and of different
+lengths, a message in each). The native alternative is ONE rule in both
+nodes: a chain never installs a `Consensus` whose hash is in its own
+table. With it every H names one term, all five go, and a term is its H.
+Its cost is that producers cannot return to an exact earlier set (the
+same producers with the same keys and the same services): they would
+have to differ in something, and a `Consensus` has no spare member to
+differ by today.
+
 ## Order of building
 
 | Step | What | Lands alone? |
@@ -564,7 +592,7 @@ functions, as the merkle service runs `merkle_core::handler`.
 | Adversaries | Several channels on either side, merged in both directions and on both chains at once; a rescue channel created under channels in use; many clients sending the same update; creation one step ahead and two steps ahead; lazy and missing `updateAuth`; merges in every order; posts reordered, replayed and tried on every chain and channel; voids anywhere; notices replayed; clocks apart by the margin; changes pending; BFT, crash-tolerant, BFT. And, if those rules are kept: false channels and retired keys, with the leaked-key condition in ABSOLUTE terms (keys that leak later than life + void window + margin after their set was replaced change nothing on a channel that has been advanced) |
 | Safety | For each asset and lane: locked at the origin = wrapped on the lane + in flight; no message taken twice, on two channels or two chains; none both taken and refunded |
 | Liveness | At the end of any run, an honest carrier with every proof and enough time brings every unit in flight to wrapped or refunded. (Most faults found were stuck funds, which safety alone does not see) |
-| How | Exhaustive search of a small world (three chains, two sets each and one chain with three terms of which the first and third are the same set, two messages, sequences and bodies from a set of two), since most faults are six to eight exact steps; and seeded random walks. Each fault of the reviews as a fixed scenario that fails on the rule as it was |
+| How | Exhaustive search of a small world (three chains, two sets each and one chain with three terms of which the first and third are the same set and of different lengths, with a message in each of the three, two messages, sequences and bodies from a set of two), since most faults are six to eight exact steps; and seeded random walks. Each fault of the reviews as a fixed scenario that fails on the rule as it was |
 | The table writer | Modelled block by block, with changes pending |
 | Does not prove | `verify-rly`'s byte checks, the host, the browser |
 | Cost | ESTIMATED: about 4,000 lines (rules 600, proof layer 400, table writer 150, adversaries and walks 600, exhaustive explorer 500, invariants 400, scenarios 1,000, bridge adapter 300), plus the merge. Not known until tried: how deep the exhaustive search goes in a tolerable time, and how much of the bridge's core runs with no chain |
@@ -594,8 +622,8 @@ functions, as the merkle service runs `merkle_core::handler`.
   tokens on that channel's lanes cannot go home.
 - **A message neither taken nor voided before the void window ends is
   lost.** As on head.
-- A channel proves nothing before its starting block (except one created
-  at an older set with the changes given).
+- A channel posts only under sets it has been given: created late and
+  never filled in, it cannot post an old message.
 - A crash-tolerant chain sends nothing and nothing of it can be posted.
 
 ## What this note did not establish
@@ -616,4 +644,5 @@ functions, as the merkle service runs `merkle_core::handler`.
 | 3 | `27f41b9b7f`, `bbd929c103` | Its second review (eleven points): the lane as a pair; the window's clock; one hash; `transact` as the table's writer; the owner's decisions on the window and on crash-tolerant sets; the index of sets; the model proposed |
 | 4 | `723e661e3a`, `52e55bcc45` | Only a current set may be registered (a recent block); its third review: `send` takes the lane and relay stamps the rest; worst lateness; creation matched on the set held now; a fuller model |
 | 5 | `817a8d33c0` | False chains out of scope; a change that links to an existing channel nullifies the newer one, as a merge; the client's rule; the rules marked by what they guard; no chain id anywhere, on the stated requirement that producers do not share keys between chains; the fourth review (`send` on a crash-tolerant chain, the older-set channel and its starting block, a fresh proof on a first sign-in); rewritten as one read |
-| 6 | this | The fifth review, worked in: a set that recurs (a chain of changes between sets on the list fills in what a channel missed); `updateAuth` from any set on the list; a merge that moves nothing and is transitive, with the older taking the younger's sets where the younger is ahead; the notice's `fromStart` as addressed; the younger cannot be simply dead while a channel may be created at an older set |
+| 6 | `79dc9b969e` | The fifth review, worked in: a set that recurs (a chain of changes between sets on the list fills in what a channel missed); `updateAuth` from any set on the list; a merge that moves nothing and is transitive, with the older taking the younger's sets where the younger is ahead; the notice's `fromStart` as addressed; the younger cannot be simply dead while a channel may be created at an older set |
+| 7 | this | The sixth review: for a set that recurs, the latest end time kept, a change that ended before the held term began is a fill-in and never an advance, and a chain must end on the list or pass the set held; "nothing before its starting block" dropped as a rule; the count of rules a recurring set costs, against the native alternative |
