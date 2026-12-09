@@ -371,6 +371,23 @@ interface! {
         /// number: its body is rebuilt from the transfers this device
         /// sent. Then `take_back`.
         fn receive(from_chain: String, seq: u64, body: String) -> Received;
+        /// AS `receive`, WITH THE PROOF GIVEN: `proof` is what the sending
+        /// chain's page got from `export` and handed to this chain's
+        /// window (base64 as a body's). Nobody outside is asked: the
+        /// relay app's plugin attaches what it was given, and this chain
+        /// checks all of it.
+        fn receive_given(from_chain: String, seq: u64, body: String, proof: String) -> Received;
+        /// ON THE RECEIVING CHAIN: how many changes of `from_chain`'s
+        /// producers this chain has followed on the channel the bridge
+        /// receives on: what the sending page's `export` is given, so
+        /// that the proof starts where this chain is.
+        fn follows(from_chain: String) -> u32;
+        /// ON THE SENDING CHAIN: transfer `seq` to `to_chain` with its
+        /// whole proof, for the other chain's window (base64 as a
+        /// body's). `changes`: the other chain's `follows`. Kind
+        /// `not-ready`: this chain cannot prove it yet (a few seconds
+        /// after the send).
+        fn export(to_chain: String, seq: u64, changes: u32) -> String;
         /// Asks the relay app to VOID a transfer from `from_chain` that
         /// expired here unreceived: the relay app's own transaction. The
         /// chain then sends its sender a notice.

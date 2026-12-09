@@ -71,6 +71,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
 import { claimWelcome } from "../../../Tokens/ui/e2e/welcome.mjs";
 
 const need = (name, what) => {
@@ -944,10 +945,11 @@ else
 /** B's transfer was received on chain B from chain B's window (“Post receipt?”), not by the carrier. */
 let postedThere = false;
 if (sentFromPage)
-    await step("2p", "“Post receipt” on the transfer's row brings chain B's window back and hands it the transfer; there “Post receipt?” is pressed (again, until chain A can prove the transfer) and the transfer is received on chain B in one transaction; A's page says what the window said", a, async (page) => {
+    await step("2p", "“Post receipt” on the transfer's row brings chain B's window back and hands it the transfer, then its proof (exported on chain A, from where chain B's channel is); there “Post receipt?” is pressed and the transfer is received on chain B in one transaction, with no outside host entered on chain B; the window says it is posted and A's page says what the window said", a, async (page) => {
         const row = sentRow(page, linkAB);
         const button = row.locator('[data-testid="post-receipt"]');
         if ((await flat(button)) !== "Post receipt") throw new Error(`the row's button reads: ${await flat(button).catch(() => "nothing")}`);
+        const started = Date.now();
         const tab = await checkWindow(a, "B", () => button.click());
         const what = tab.locator('[data-testid="post-what"]');
         await untilThere(a, "the window does not show the transfer it was handed", async () => (await what.isVisible()) && / for /.test(await flat(what)));
@@ -955,42 +957,67 @@ if (sentFromPage)
         if (!new RegExp(`^[\\d.,]+ .+ for ${NAME.B}$`).test(shown)) throw new Error(`the window shows: ${shown}`);
         const from = await flat(tab.locator('[data-testid="post-from"]'));
         if (!/^Sent as number \d+\. From: /.test(from) || from.includes(idA.slice(0, 8))) throw new Error(`under it the window says: ${from}`);
-        const handed = await said(row, 30000);
-        if (handed.text !== `Go to the window of ${rootB} and press “Post receipt?”.`) throw new Error(`A's page says: ${handed.text}`);
         const go = tab.locator('[data-testid="post-receipt"]');
         if ((await flat(go)) !== "Post receipt?") throw new Error(`the window's button reads: ${await flat(go)}`);
         const result = tab.locator('[data-testid="post-said"]');
-        let last = "";
-        let presses = 0;
-        const refusals = new Set();
-        for (const end = Date.now() + WAIT; ; ) {
-            await untilThere(a, "the window's button stays disabled", () => go.isEnabled(), 60000);
-            await go.click();
-            presses++;
-            await untilThere(a, "pressed, the window says nothing", async () => ((last = await flat(result)), last !== "" && last !== "Posting…" && (await go.isEnabled())), 180000);
-            if ((await result.getAttribute("class")) === "good") break;
-            refusals.add(last);
-            // THE STATED LIMIT: the relay app on chain B may not reach chain A's host until the person allows it, and a page cannot ask.
-            if (await tab.locator('[data-testid="post-do"]').isVisible()) {
-                const todo = await flat(tab.locator('[data-testid="post-do"]'));
+        // UNTIL THE PROOF IS IN HAND the window's button cannot be pressed, and both pages say what is waited for.
+        const waits = new Set();
+        let handed;
+        let ownHosts = "";
+        await until(a, "A's page did not hand the proof over", async () => {
+            handed = await said(row, 2000).catch(() => null);
+            if (handed && handed.text !== `Go to the window of ${rootB} and press “Post receipt?”.`) waits.add(`A: ${handed.text}`);
+            const there = await flat(result).catch(() => "");
+            if (there) waits.add(`window: ${there}`);
+            if (handed?.bad && /not on your list of outside hosts/.test(handed.text) && !ownHosts) {
+                // THE WART (reported): to export its proof the relay app asks chain A's OWN two hosts through the
+                // person's list of outside hosts. A page cannot ask, and nobody should have to list their own
+                // chain: the two entries are written here as a developer writes them, and the press repeated.
+                ownHosts = handed.text;
+                const frame = page.frames().find((f) => f.url().startsWith(`https://supervisor.${rootA}/host.html`));
+                if (!frame) throw new Error("the page has no host frame to write the developer's entries in");
+                for (const host of [`relay.${rootA}`, `merkle.${rootA}`]) await frame.evaluate(([user, host]) => globalThis.outsideHosts.set(user, "bridge", "relay", host, true), [NAME.A, host]);
                 await page.bringToFront();
-                const told = await said(row, 30000);
-                if (told.text !== `${rootB}'s page says it was not received. Its window says why.` || !told.bad) throw new Error(`A's page says: ${told.text}`);
-                return `STATED LIMIT (a page cannot ask to allow another chain's hosts): the window says “${last}” and “${todo}”; A's page: “${told.text}”; ${await windowShot(a, "post-limit")}`;
+                await button.click();
+                return false;
             }
-            if (Date.now() > end) throw new Error(`after ${presses} presses in ${WAIT / 1000} s the window still says: ${last}`);
-            await tab.waitForTimeout(3000);
-        }
-        if (last !== `Posted. ${NAME.B}'s wallet here shows it as held for them by the bridge.` && last !== "It was received here already.") throw new Error(`the window says: ${last}`);
+            if (handed?.bad) throw new Error("refused");
+            return !!handed && handed.text === `Go to the window of ${rootB} and press “Post receipt?”.`;
+        }, WAIT).catch((e) => {
+            throw new Error(`${e.message}; A's page says: ${handed?.text ?? "nothing"}; the window says: ${[...waits].join(" | ")}`);
+        });
+        await untilThere(a, "with the proof handed over the window's button stays disabled", () => go.isEnabled(), 30000);
+        const ready = Date.now() - started;
+        await windowShot(a, "post-ready");
+        await go.click();
+        let last = "";
+        await untilThere(a, "pressed, the window says nothing", async () => ((last = await flat(result)), last !== "" && last !== "Posting…" && !last.startsWith("Waiting for ")), 180000);
+        if ((await result.getAttribute("class")) !== "good" || last !== `Posted. ${NAME.B}'s wallet here shows it as held for them by the bridge.`) throw new Error(`the window says: ${last}${(await tab.locator('[data-testid="post-do"]').isVisible()) ? ` and: ${await flat(tab.locator('[data-testid="post-do"]'))}` : ""}`);
         postedThere = true;
         const shot = await windowShot(a, "posted");
         await page.bringToFront();
         let told;
         await until(a, "A's page does not say what the window said", async () => ((told = await said(row, 2000).catch(() => null)), !!told && told.text === `${rootB}'s page says it was received there.`), 30000);
-        return `window: “${shown}”, “${from}”; pressed ${presses} time(s)${refusals.size ? `, before it was provable it said: ${[...refusals].map((r) => `“${r}”`).join(", ")}` : ""}; then “${last}”; A's page: “${told.text}”; ${shot}; ${await snap(a, "posted")}`;
+        // NOTHING WAS ENTERED ON CHAIN B for chain A: its bridge was given the proof.
+        const provider = (await askPlugin({ ...a, page: tab }, "provider", { chain: idA })).replace(/^answered /, "");
+        if (provider !== '""') throw new Error(`a provider of chain A is entered on chain B for this person: ${provider}`);
+        return `${ownHosts ? `STATED LIMIT ON CHAIN A, got round as a developer does (its own two hosts written to the outside-host list): A's page first said “${ownHosts.slice(0, 160)}…”; ` : ""}window: “${shown}”, “${from}”; meanwhile: ${[...waits].map((w) => `“${w}”`).join(", ") || "nothing"}; the proof was in the window's hand ${ready} ms after the press on A's page; then “${last}”; A's page: “${told.text}”; no provider of chain A entered on chain B; ${shot}; ${await snap(a, "posted")}`;
     });
 
-await step("3", "BEFORE IT IS CARRIED, B opens the page by the link: the transfer is under “Waiting for you”, with what the link says; Receive answers the relay app's sentence and what to do (the stated limit)", b, async (page) => {
+if (postedThere)
+    await step("2w", `${NAME.B}'s WALLET on chain B shows it: the token's screen lists what the bridge holds for them`, b, async (page) => {
+        const token = (await ask(rootB, "bridge", `wrapped(homeChain: "${idA}", homeToken: ${PSI_A})`)).wrapped;
+        if (token === null || token === undefined) throw new Error("chain B's bridge knows no token for what arrived");
+        await page.goto(`https://tokens.${rootB}/token/${token}`);
+        const held = heldFor(page.locator("main"), "bridge");
+        await until(b, "the wallet shows nothing held by the bridge for them", () => held.first().isVisible(), 60000);
+        const figure = (await held.first().locator('[data-testid="address-amount"], [data-testid="token-balance"]').first().innerText()).trim();
+        if (!figure.startsWith(Number(AMOUNT).toFixed(0))) throw new Error(`the wallet shows ${figure} held by the bridge, and ${AMOUNT} was sent`);
+        return `held for ${NAME.B} by @bridge: ${figure} of token ${token}; ${await snap(b, "wallet-held")}`;
+    });
+
+// (Received from chain B's window already: there is nothing left waiting to look at.)
+if (!postedThere) await step("3", "BEFORE IT IS CARRIED, B opens the page by the link: the transfer is under “Waiting for you”, with what the link says; Receive answers the relay app's sentence and what to do (the stated limit)", b, async (page) => {
     await page.goto(`${b.app}${linkAB}`);
     await drawnFor(b);
     const row = part(page, "waiting-row").first();
@@ -1018,7 +1045,7 @@ await step("3", "BEFORE IT IS CARRIED, B opens the page by the link: the transfe
     return `the page says: “${note.text.slice(0, 140)}”${help ? ", with the two hosts to allow" : ""} (the stated limit); ${shot}; ${await snap(b, "receive-limit")}`;
 });
 
-await step("3b", "B's page with a transfer waiting: each section on a desk and at 390 px", b, async () => {
+if (!postedThere) await step("3b", "B's page with a transfer waiting: each section on a desk and at 390 px", b, async () => {
     await part(b.page, "waiting-row").first().waitFor({ timeout: T });
     return sections(b, "waiting");
 });

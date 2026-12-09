@@ -60,8 +60,13 @@ describe("the other chain's window", () => {
         const p = played();
         p.other.open("chainb.example");
         const done: Posted[] = [];
-        p.other.post({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null }, (posted) => done.push(posted));
+        const wanted: number[] = [];
+        p.other.post({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null }, (posted) => done.push(posted), (want) => wanted.push(want.changes));
         expect(p.sent.length).toBe(1);
+        // The window asks for the proof, saying where its chain is.
+        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "want", id, changes: 4 });
+        expect(wanted).toEqual([4]);
+        expect(done).toEqual([]);
         // How a press there went is heard each time: too early first, then received.
         p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: false });
         p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: true });

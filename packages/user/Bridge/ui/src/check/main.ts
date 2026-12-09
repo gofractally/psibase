@@ -7,7 +7,7 @@
 // (pure, tested); this file draws and calls this chain's own plugin.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
-import { type Answer, type Ask, type Heard, type Post, type Posted, providerOfSite, readMessage } from "@/lib/talk";
+import { type Answer, type Ask, type Heard, type Post, type Posted, type Want, providerOfSite, readMessage } from "@/lib/talk";
 
 import {
     ALREADY,
@@ -15,7 +15,6 @@ import {
     NOTHING_ASKED,
     NO_OPENER,
     POSTING,
-    POST_SIGN_IN,
     askView,
     askWhat,
     fromWords,
@@ -24,6 +23,7 @@ import {
     plainWords,
     postFrom,
     postWhat,
+    postView,
     posted,
 } from "./words";
 
@@ -31,9 +31,8 @@ type Methods = {
     asked: { args: { from_chain: string; body: string }; result: Asked };
     known_site: { args: { site: string }; result: boolean };
     know_site: { args: { site: string }; result: null };
-    provider: { args: { chain: string }; result: string };
-    set_provider: { args: { chain: string; root: string }; result: null };
-    receive: { args: { from_chain: string; seq: number; body: string }; result: { text: string; taken: boolean } };
+    follows: { args: { from_chain: string }; result: number };
+    receive_given: { args: { from_chain: string; seq: number; body: string; proof: string }; result: { text: string; taken: boolean } };
 };
 type Events = { transfers_changed: Record<string, never> };
 
@@ -70,10 +69,12 @@ let known = false;
 let busy = false;
 /** Why this chain's bridge could not be asked about what is in hand. */
 let failed = "";
+/** The receipt's line holds what is waited for, not what a press said. */
+let waitNote = false;
 const opener = (): Window | null => (window.opener && window.opener !== window ? (window.opener as Window) : null);
 
 /** A message to the page that opened this window: to the origin that asked, and no other. */
-const tell = (message: Heard | Answer | Posted) => {
+const tell = (message: Heard | Answer | Want | Posted) => {
     if (held.site) opener()?.postMessage(message, held.site);
 };
 
@@ -106,13 +107,15 @@ const draw = () => {
     if (held.post) {
         $("post-what").textContent = seen ? postWhat(seen) : failed || "…";
         $("post-from").textContent = seen ? postFrom(seen, held.post.seq) : "";
-        const signedOut = !state.user && state.status !== "starting";
-        ($("post-go") as HTMLButtonElement).disabled = busy || !state.user;
-        show("post-signin", signedOut);
-        if (signedOut) {
+        const view = postView({ starting: state.status === "starting", signedIn: !!state.user, proof: !!held.post.proof, site: siteName() });
+        ($("post-go") as HTMLButtonElement).disabled = busy || !view.go;
+        show("post-signin", view.signIn);
+        // (What a press said stays until the next press; before one, what is waited for.)
+        if (view.note || waitNote) {
             $("post-said").className = "note";
-            $("post-said").textContent = POST_SIGN_IN;
-        } else if ($("post-said").textContent === POST_SIGN_IN) $("post-said").textContent = "";
+            $("post-said").textContent = view.note;
+        }
+        waitNote = !!view.note;
     }
 };
 
@@ -160,32 +163,34 @@ const answer = async () => {
 
 /**
  * RECEIVES the transfer on this chain: one transaction, the bridge's own
- * `receive`, the relay app's plugin attaching the proof.
+ * `receive`, with the proof the sending page handed over, attached by
+ * the relay app's plugin as it was given. Nobody outside is asked.
  *
- * THE ONE PLACE THAT DECIDES HOW THE PROOF IS HAD. Today the relay app's
- * plugin here fetches it from the sending chain's provider (set, where
- * none is, from the site that opened this window). When that plugin can
- * attach a proof it is GIVEN, `post.proof` (fetched by the sender on the
- * sending chain) is handed to it here instead, and nothing else changes.
+ * THE ONE PLACE THAT DECIDES HOW THE PROOF IS HAD.
  */
-const receiveIt = async (post: Post, site: string) => {
-    const provider = providerOfSite(site);
-    if (provider && !(await plugin.call("provider", { chain: post.fromChain }))) {
-        await plugin.call("set_provider", { chain: post.fromChain, root: provider });
+const receiveIt = async (post: Post) => plugin.call("receive_given", { from_chain: post.fromChain, seq: Number(post.seq), body: post.body, proof: post.proof ?? "" });
+
+/** Tells the sending page where this chain is, so that the proof it exports starts there. */
+const wantProof = async (post: Post) => {
+    try {
+        tell({ bridge: 1, type: "want", id: post.id, changes: await plugin.call("follows", { from_chain: post.fromChain }) });
+    } catch (error) {
+        failed = plainWords(error);
+        draw();
     }
-    return plugin.call("receive", { from_chain: post.fromChain, seq: Number(post.seq), body: post.body });
 };
 
 const postReceipt = async () => {
     const post = held.post;
-    if (!post || !held.site || busy || !state.user) return;
+    if (!post || !post.proof || !held.site || busy || !state.user) return;
     busy = true;
+    waitNote = false;
     $("post-said").className = "note";
     $("post-said").textContent = POSTING;
     show("post-do", false);
     draw();
     try {
-        const done = await receiveIt(post, held.site);
+        const done = await receiveIt(post);
         const already = done.text.startsWith(ALREADY);
         $("post-said").className = "good";
         $("post-said").textContent = already ? ALREADY : seen ? posted(seen) : done.text;
@@ -232,11 +237,17 @@ window.addEventListener("message", (event: MessageEvent) => {
         if (fresh) {
             held.post = message;
             seen = null;
-            $("post-said").textContent = "";
+            waitNote = true;
+        } else if (message.proof && held.post) {
+            // (The same transfer again, now with its proof.)
+            held.post = { ...held.post, proof: message.proof };
         }
         keep();
         tell({ bridge: 1, type: "heard", id: message.id });
         if (fresh) void read();
+        else draw();
+        // WITHOUT ITS PROOF: the sending page is told where this chain is, and posts again with it.
+        if (!held.post?.proof) void wantProof(message);
     }
 });
 

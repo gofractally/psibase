@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Windows } from "@/lib/other";
 import { STATE } from "@/lib/plugin";
-import { FakePlugin, HERE, SAID, THERE, THIRD, deposit, linkOf, progress, waiting } from "@/test/fake-plugin";
+import { FakePlugin, HERE, PROOF, SAID, THERE, THIRD, deposit, linkOf, progress, waiting } from "@/test/fake-plugin";
 
 import { App } from "./app";
 
@@ -86,7 +86,7 @@ const show = async (plugin: FakePlugin, address = "/", framed = false) => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root!.render(<App plugin={plugin} framed={framed} windows={win.windows} leave={(to) => left.push(to)} tellHost={(message, origin) => told.push([message, origin])} />));
+    await act(async () => root!.render(<App plugin={plugin} framed={framed} windows={win.windows} pause={() => Promise.resolve()} leave={(to) => left.push(to)} tellHost={(message, origin) => told.push([message, origin])} />));
     await settle();
 };
 const again = async () => {
@@ -409,8 +409,8 @@ describe("send to another chain", () => {
         expect(said).toHaveLength(2);
         expect(said[0][1]).toBe(false);
         expect(said[0][0]).toContain("10 CFE is locked here. bob receives 10 wrapped CFE");
-        // The window that checked is still open: it was handed the transfer.
-        expect(said[1]).toEqual(["Go to the window of chain-b.example and press “Post receipt?”.", false]);
+        // The window that checked is still open: it is handed the transfer, its proof to follow.
+        expect(said[1]).toEqual(["This chain is getting ready to show the other that it was sent: about 2 seconds after a send.", false]);
         // THE LINK, whole, and "Copy link".
         const receipt = one("send-receipt");
         expect(words(one("link", receipt))).toBe(linkOf(HERE, 0));
@@ -613,7 +613,7 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(one("check-button")).toBeTruthy();
         expect(win.posted).toEqual([]);
     });
-    it("SENT, the window still open is handed the transfer, and what it says of the receipt is shown", async () => {
+    it("SENT, the window still open is handed the transfer; told where that chain is, this page exports the proof and hands it over; what the window says of the receipt is shown", async () => {
         const plugin = new FakePlugin("alice");
         await show(plugin);
         await fill();
@@ -621,9 +621,58 @@ describe("where a transfer goes: the other chain's window", () => {
         const post = win.last("post")!;
         expect(post[1]).toBe(SITE);
         expect(post[0]).toMatchObject({ bridge: 1, type: "post", fromChain: HERE, seq: "0", body: SAID, proof: null });
+        expect(notes(section("send"))[1]).toEqual(["This chain is getting ready to show the other that it was sent: about 2 seconds after a send.", false]);
+        expect(plugin.made("export")).toEqual([]);
+        await win.say({ bridge: 1, type: "heard", id: post[0].id });
+        // THE WINDOW SAYS WHERE ITS CHAIN IS: the proof is exported from there, and posted with the same id.
+        await win.say({ bridge: 1, type: "want", id: post[0].id, changes: 3 });
+        expect(plugin.made("export")).toEqual([{ to_chain: THERE, seq: 0, changes: 3 }]);
+        const again = win.last("post")!;
+        expect(again[1]).toBe(SITE);
+        expect(again[0]).toEqual({ ...post[0], proof: PROOF });
+        expect(notes(section("send"))[1]).toEqual(["Go to the window of chain-b.example and press “Post receipt?”.", false]);
+        // (Asked again while it is being handed over: exported once.)
+        await win.say({ bridge: 1, type: "want", id: post[0].id, changes: 3 });
+        expect(plugin.made("export")).toHaveLength(1);
         await win.say({ bridge: 1, type: "heard", id: post[0].id });
         await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: true });
         expect(notes(section("send"))[1]).toEqual(["chain-b.example's page says it was received there.", false]);
+        // This chain's own address was kept already: nothing is entered for it.
+        expect(plugin.made("set_provider")).toEqual([]);
+    });
+    it("a proof this chain cannot give yet is asked for again until it can; after a minute it says so and what to press", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.notReady = 2;
+        await show(plugin);
+        await fill();
+        await sendThrough();
+        const post = win.last("post")!;
+        await win.say({ bridge: 1, type: "want", id: post[0].id, changes: 0 });
+        expect(plugin.made("export")).toHaveLength(3);
+        expect(win.last("post")![0].proof).toBe(PROOF);
+        expect(notes(section("send"))[1]).toEqual(["Go to the window of chain-b.example and press “Post receipt?”.", false]);
+        // It never can: said, with what to press; nothing more is posted.
+        plugin.notReady = 1000;
+        await press(one("post-receipt", all("sent-row")[0]));
+        const later = win.last("post")!;
+        expect(later[0].proof).toBeNull();
+        await win.say({ bridge: 1, type: "want", id: later[0].id, changes: 0 });
+        expect(notes(all("sent-row")[0])).toEqual([["After 60 seconds this chain still cannot show the other that it was sent. Press “Post receipt” on the transfer below to try again.", true]]);
+        expect(win.last("post")![0].proof).toBeNull();
+        // Another refusal of the plugin is said as it is.
+        plugin.notReady = 0;
+        plugin.refuse.export = "that message has not been sent";
+        await press(one("post-receipt", all("sent-row")[0]));
+        await win.say({ bridge: 1, type: "want", id: win.last("post")![0].id, changes: 0 });
+        expect(notes(all("sent-row")[0])).toEqual([["that message has not been sent", true]]);
+    });
+    it("keeps this chain's own address for its proofs where none is kept: it is this page's, and nobody is asked to enter it", async () => {
+        const plugin = new FakePlugin("alice");
+        delete plugin.providers[HERE];
+        await show(plugin);
+        await fill();
+        await sendThrough();
+        expect(plugin.made("set_provider")).toEqual([{ chain: HERE, root: "chain-a.example" }]);
     });
     it("SENT AND THE WINDOW CLOSED: nothing is opened without a press; “Post receipt” on the row opens it again and hands it over", async () => {
         const plugin = new FakePlugin("alice");
@@ -643,7 +692,7 @@ describe("where a transfer goes: the other chain's window", () => {
         await press(one("post-receipt", row));
         expect(win.opened).toEqual([`${SITE}/check.html`, `${SITE}/check.html`]);
         expect(win.last("post")![0]).toMatchObject({ fromChain: HERE, seq: "0", body: SAID, proof: null });
-        expect(notes(row)).toEqual([["Go to the window of chain-b.example and press “Post receipt?”.", false]]);
+        expect(notes(row)).toEqual([["This chain is getting ready to show the other that it was sent: about 2 seconds after a send.", false]]);
         const post = win.last("post")!;
         await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: false });
         expect(notes(all("sent-row")[0])).toEqual([["chain-b.example's page says it was not received. Its window says why.", true]]);

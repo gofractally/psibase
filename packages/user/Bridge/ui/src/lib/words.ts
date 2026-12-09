@@ -321,7 +321,9 @@ export const namedChain = (provider: string) => `${provider} says yes, and that 
 export const SEND_TO_IT = "Send to it";
 export const otherChainNow = (provider: string) =>
     `${provider} now names another chain than the one this device has used it for. Nothing was sent.`;
+export const SHOWING = "This chain is getting ready to show the other that it was sent: about 2 seconds after a send.";
 export const handedOver = (provider: string) => `Go to the window of ${provider} and press “Post receipt?”.`;
+export const cannotShowYet = (waited: number) => `After ${waited} seconds this chain still cannot show the other that it was sent. Press “Post receipt” on the transfer below to try again.`;
 export const POST_RECEIPT = "Post receipt";
 export const postedSaid = (ok: boolean, provider: string) =>
     ok ? `${provider}'s page says it was received there.` : `${provider}'s page says it was not received. Its window says why.`;

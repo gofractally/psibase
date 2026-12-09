@@ -160,6 +160,8 @@ export type Methods = {
     /** One other chain, as it is shown. */
     /** This chain's id, hex. */
     this_chain: { args: Record<string, never>; result: string };
+    /** The sending chain: the transfer with its whole proof, from where the other chain is (`changes`). */
+    export: { args: { to_chain: string; seq: number; changes: number }; result: string };
     /** The transfer as it would be sent: its body, as a link carries one. Nothing is signed. */
     preview: { args: { token: string; amount: string; receiver: string }; result: string };
     /** The providers this device has sent to, each with its chain; and keeping one. */

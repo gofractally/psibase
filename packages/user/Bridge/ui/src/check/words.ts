@@ -61,6 +61,20 @@ export const askView = (now: { starting: boolean; signedIn: boolean; known: bool
 export const postWhat = (asked: Asked): string => `${asked.amount} ${asked.token_name} for ${asked.receiver}`;
 export const postFrom = (asked: Asked, seq: string): string => `Sent as number ${seq}. ${fromWords(asked.from)}`;
 export const POSTING = "Posting…";
+export const waitingProof = (site: string) => `Waiting for ${site} to show that it was sent: about 2 seconds after a send.`;
+
+/**
+ * WHAT THE RECEIPT'S PART OF THE WINDOW SHOWS before a press. The button
+ * works only with somebody signed in AND the proof in hand (the sending
+ * page hands it over; this chain asks nobody outside for it).
+ */
+export type PostView = { go: boolean; signIn: boolean; note: string };
+export const postView = (now: { starting: boolean; signedIn: boolean; proof: boolean; site: string }): PostView => {
+    if (now.starting) return { go: false, signIn: false, note: "" };
+    if (!now.signedIn) return { go: false, signIn: true, note: POST_SIGN_IN };
+    if (!now.proof) return { go: false, signIn: false, note: waitingProof(now.site) };
+    return { go: true, signIn: false, note: "" };
+};
 export const posted = (asked: Asked): string => `Posted. ${asked.receiver}'s wallet here shows it as held for them by the bridge.`;
 export const ALREADY = "It was received here already.";
 

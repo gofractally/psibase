@@ -28,6 +28,9 @@ export const THIRD = "cc".repeat(32);
 /** What a link says of a transfer, as the plugin carries it. */
 export const SAID = "AD6qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcAAAACAMqaOwAAAADoAwAAAAAAAAAAAAAAOkA-AFjMNI4AAAAAA";
 
+/** A transfer's proof as `export` hands it over. */
+export const PROOF = "UFJPT0Y";
+
 export const linkOf = (from: string, seq: number) => `/receive?from=${from}&n=${seq}&body=${SAID}`;
 
 export const progress = (seq: number, state: string, more: Partial<Progress> = {}): Progress => ({
@@ -85,11 +88,14 @@ export class FakePlugin implements BridgePlugin {
     waitingRows: Waiting[] = [];
     sentRows: Progress[] = [];
     held: Holdings = { wrapped: [], locked: [] };
-    providers: Record<string, string> = {};
+    /** Where each chain is reached. This chain's own address is kept already, unless a test takes it away. */
+    providers: Record<string, string> = { [HERE]: "chain-a.example" };
     /** The providers this device has sent to, each with its chain. */
     used: UsedProvider[] = [];
     /** This chain's id, as the plugin answers it. */
     chainId = HERE;
+    /** How many times `export` still answers that the transfer cannot be proven yet. */
+    notReady = 0;
     /** What each chain has proven of its name, and what the relay app could not say of one. */
     names: Record<string, { name: string; name_time: number; same_name?: boolean }> = {};
     problems: Record<string, string> = {};
@@ -117,6 +123,7 @@ export class FakePlugin implements BridgePlugin {
     /** The calls that are not the reads of a load. */
     acts() {
         const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain"];
+        // (This chain's own address, kept so that its proofs can be asked for: not what a test of a press is about.)
         return this.calls.filter((call) => !reads.includes(call.method));
     }
 
@@ -261,6 +268,13 @@ export class FakePlugin implements BridgePlugin {
             }
             case "this_chain":
                 return done(this.chainId);
+            case "export":
+                this.own();
+                if (this.notReady > 0) {
+                    this.notReady--;
+                    throw new Error("not-ready: that message's block 12 is not proven final yet");
+                }
+                return done(PROOF);
             case "preview":
                 this.own();
                 return done(SAID);

@@ -292,6 +292,14 @@ mod service {
             Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).map(|channel| hex(&channel)))
         }
 
+        /// How many changes of that chain's producers this chain has
+        /// followed on that channel: where a proof handed over by the
+        /// sending chain's page must start. Null: no such channel.
+        async fn follows(&self, chain: String) -> async_graphql::Result<Option<u32>> {
+            let Some(channel) = relay::Wrapper::call().endorsed(chain_of(&chain)?) else { return Ok(None) };
+            Ok(relay::Wrapper::call().channel(channel).map(|row| row.changes))
+        }
+
         /// THE BODY OF A MESSAGE THE BRIDGE SENT (hex), by the chain it is
         /// for (hex) and its number (decimal text). Null: the bridge sent
         /// no such message, or this node no longer has its `sent` event

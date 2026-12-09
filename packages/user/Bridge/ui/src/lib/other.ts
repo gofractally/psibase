@@ -3,7 +3,7 @@
 // provider the person is sending to. It is opened only on a press; it is
 // posted to only at that provider's bridge's origin; only messages from
 // that window AND that origin are read. What it answers is advice.
-import { type Answer, type Ask, type Message, type Post, type Posted, bridgeOrigin, checkAddress, readMessage } from "./talk";
+import { type Answer, type Ask, type Message, type Post, type Posted, type Want, bridgeOrigin, checkAddress, readMessage } from "./talk";
 
 /** A window that was opened, as far as this page uses one. */
 export type Peer = { postMessage(message: unknown, origin: string): void; readonly closed: boolean; focus?(): void };
@@ -30,8 +30,8 @@ export type Other = {
     isOpen(provider: string): boolean;
     /** Asks until heard; the answer comes to `answered`, once. */
     ask(ask: Ask, answered: (answer: Answer) => void): void;
-    /** Hands the transfer over until heard; `posted` comes each time the window says how a press there went. */
-    post(post: Post, posted: (posted: Posted) => void): void;
+    /** Hands the transfer over until heard; `wanted` when the window asks for its proof; `posted` each time the window says how a press there went. */
+    post(post: Post, posted: (posted: Posted) => void, wanted?: (want: Want) => void): void;
     /** Stops everything; the window is left as it is. */
     stop(): void;
 };
@@ -65,6 +65,10 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
             const on = waiting.on;
             waiting = null;
             on(message);
+        } else if (message.type === "want") {
+            // (The window asks for the proof: the caller posts again, the same id, with it.)
+            quiet();
+            waiting.on(message);
         } else if (message.type === "posted") {
             // (Each time: pressed too early there, it is pressed again later.)
             quiet();
@@ -94,7 +98,11 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
         },
         isOpen: (to) => !!peer && !peer.closed && provider === to,
         ask: (ask, answered) => say(ask, (message) => message.type === "answer" && answered(message)),
-        post: (post, posted) => say(post, (message) => message.type === "posted" && posted(message)),
+        post: (post, posted, wanted) =>
+            say(post, (message) => {
+                if (message.type === "posted") posted(message);
+                else if (message.type === "want") wanted?.(message);
+            }),
         stop() {
             quiet();
             waiting = null;

@@ -11,7 +11,7 @@ import { type Bridge, useBridge } from "@/hooks/use-bridge";
 import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, keepDraft, needOf, takeDraft } from "@/lib/ask";
 import { type Other, type Windows, browserWindows, otherWindow } from "@/lib/other";
 import { type BridgePlugin, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
-import { type Ask, type Post, newId, readMessage, receiverAt } from "@/lib/talk";
+import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
 import {
     CANNOT_ASK_YET,
     APPROVED_NOT_SIGNED,
@@ -68,9 +68,11 @@ import {
     NOT_READABLE,
     POST_RECEIPT,
     SEND_TO_IT,
+    SHOWING,
     TO_FORM,
     VALIDATE,
     WHERE_TITLE,
+    cannotShowYet,
     firstTime,
     handedOver,
     namedChain,
@@ -100,6 +102,9 @@ type Said = {
     need?: Need;
 };
 
+/** A proof is asked for again this often, and for this long, while this chain cannot give it yet. */
+const RETRY_SECONDS = 2;
+const MAX_WAIT_SECONDS = 60;
 const DAYS_REFUSED = "a transfer is given 1 to 22 days to be received";
 
 /** A sentence after a press: green, or the refusal in red; and what to do where a host is not allowed. */
@@ -179,7 +184,10 @@ export const App = ({
     framed = window.top !== window,
     tellHost = (message: NeedsPerson, origin: string) => window.parent.postMessage(message, origin),
     windows = browserWindows,
+    pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms)),
 }: {
+    /** Waiting between two tries (a test does not wait). */
+    pause?: (ms: number) => Promise<void>;
     /** How the other chain's window is opened and heard (`lib/other.ts`): the browser's, or a test's. */
     windows?: Windows;
     plugin: BridgePlugin;
@@ -336,7 +344,7 @@ export const App = ({
     const [going, setGoing] = useState<Going | null>(null);
 
     /** Hands a sent transfer to the other chain's window, which then offers "Post receipt?". */
-    const handOver = async (key: string, provider: string, link: string) => {
+    const handOver = async (key: string, provider: string, chain: string, link: string) => {
         const parts = linkParts(link);
         const window_ = other.current;
         if (!parts || !window_) return;
@@ -344,15 +352,38 @@ export const App = ({
         let here: string;
         try {
             here = await plugin.call("this_chain", {});
+            // THIS CHAIN'S OWN PROOFS are asked of this chain's own address, which is this page's: nobody is asked to enter it.
+            if (!(await plugin.call("provider", { chain: here }))) await plugin.call("set_provider", { chain: here, root: window.location.host.replace(/^bridge\./, "") });
         } catch (error) {
             return say(key, { text: why(error), bad: true });
         }
         const handed: Post = { bridge: 1, type: "post", id: newId(), fromChain: here, seq: String(parts.seq), body: parts.body, proof: null };
         if (!readMessage(handed)) return say(key, { text: NOT_READABLE, bad: true });
-        say(key, { text: handedOver(provider), bad: false });
-        window_.post(handed, (posted) => {
-            say(key, { text: postedSaid(posted.ok, provider), bad: !posted.ok });
+        say(key, { text: SHOWING, bad: false });
+        const posted = (answer: Posted) => {
+            say(key, { text: postedSaid(answer.ok, provider), bad: !answer.ok });
             void bridge.read();
+        };
+        let exporting = false;
+        window_.post(handed, posted, async (want) => {
+            // THE WINDOW SAYS WHERE ITS CHAIN IS: the proof is exported from there and handed over.
+            if (exporting) return;
+            exporting = true;
+            for (let waited = 0; ; waited += RETRY_SECONDS) {
+                try {
+                    const proof = await plugin.call("export", { to_chain: chain, seq: parts.seq, changes: want.changes });
+                    const withProof: Post = { ...handed, proof };
+                    if (!readMessage(withProof)) return say(key, { text: NOT_READABLE, bad: true });
+                    if (!window_.isOpen(provider)) return say(key, { text: NO_WINDOW, bad: true });
+                    say(key, { text: handedOver(provider), bad: false });
+                    return window_.post(withProof, posted);
+                } catch (error) {
+                    // (Not provable yet: a few seconds after the send.)
+                    if (!String((error as Error)?.message ?? error).startsWith("not-ready:")) return say(key, { text: why(error), bad: true, allow: notAllowed(error) ? here : undefined });
+                    if (waited >= MAX_WAIT_SECONDS) return say(key, { text: cannotShowYet(waited), bad: true });
+                    await pause(RETRY_SECONDS * 1000);
+                }
+            }
         });
     };
 
@@ -374,7 +405,7 @@ export const App = ({
         });
         // THE CHECK WINDOW IS STILL OPEN: it is handed the transfer, and offers "Post receipt?".
         const provider = draft.provider;
-        if (sentLink && provider && other.current?.isOpen(provider)) await handOver("send-post", provider, sentLink);
+        if (sentLink && provider && other.current?.isOpen(provider)) await handOver("send-post", provider, draft.chain.toLowerCase(), sentLink);
         // THE WALLET NEEDS THE PERSON: what was entered is kept for when they are back.
         if (asked.current.send && user) keepDraft(user, { ...draft, again });
     };
@@ -774,7 +805,7 @@ export const App = ({
                                             data={{ "data-chain": row.to_chain, "data-seq": String(row.seq), "data-state": row.state }}
                                             buttons={
                                                 row.state === STATE.sent && !row.expired && row.has_body ? (
-                                                    <Button size="sm" variant="outline" disabled={busy[key]} data-testid="post-receipt" onClick={() => (providerOfChain(row.to_chain) ? void handOver(key, providerOfChain(row.to_chain), row.link) : say(key, { text: NO_PROVIDER_KEPT, bad: true }))}>
+                                                    <Button size="sm" variant="outline" disabled={busy[key]} data-testid="post-receipt" onClick={() => (providerOfChain(row.to_chain) ? void handOver(key, providerOfChain(row.to_chain), row.to_chain, row.link) : say(key, { text: NO_PROVIDER_KEPT, bad: true }))}>
                                                         {POST_RECEIPT}
                                                     </Button>
                                                 ) : row.state === STATE.canTakeBack && row.has_body ? (

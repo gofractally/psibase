@@ -319,6 +319,194 @@ fn first_arrival(body: &[u8], units: u64) -> String {
 }
 
 /// The body a caller gave as text. Empty text: none given.
+/// RECEIVE, however the proof is had. `proof` None: the relay app's
+/// plugin fetches it from the sending chain's provider. Some: the bytes
+/// the sending chain's page handed over, attached as given.
+async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<Vec<u8>>) -> Result<Received> {
+    let user = mine()?;
+
+    let from = chain_of(&from_chain)?;
+    if from == here()? {
+        return Err(Error::new("that is this chain: a transfer arrives from another chain"));
+    }
+    let from_chain = logic::hex(&from);
+    let given = (from_chain.clone(), seq);
+    let mut body = body_given(&body)?;
+    if body.is_empty() {
+        body = Table::<Given>::new().get(&given).await?.map(|row| row.body).unwrap_or_default();
+    }
+
+    // WHAT THE RELAY APP SAYS OF IT, before anything is opened. On
+    // this chain it knows whether it was received or voided; with a
+    // provider of the sending chain, how far it is and who sent it.
+    // (With the proof in hand nobody outside need be reachable: where the
+    // relay app cannot say how far it is, the proof decides.)
+    let carried = match the_carrier().carried(from_chain.clone(), here_hex()?, seq).await {
+        Ok(carried) => carried,
+        Err(_) if proof.is_some() => carrier::Carried::default(),
+        Err(error) => return Err(error),
+    };
+    match carried.state.as_str() {
+        state::RECEIVED => {
+            Table::<Given>::new().erase(&given).await?;
+            emit().transfers_changed();
+            return Ok(Received { text: "It was received here already. What arrived for you and is not yet in your balance shows under “Received, not yet in your balance”.".to_string(), taken: false });
+        }
+        state::VOIDED => return Err(Error::new("It was not received in time and was voided here. Its sender takes it back on the chain it was sent from.")),
+        state::EXPIRED => return Err(Error::new(EXPIRED)),
+        state::LOST => return Err(Error::new(LOST)),
+        state::NOT_SENT => return Err(Error::new("That chain knows no such transfer.")),
+        state::WAITING if proof.is_none() => return Err(Error::new("It was sent only a moment ago. It can be received shortly: try again.")),
+        _ => {}
+    }
+    // A transfer with no link is not received; a notice (the relay
+    // app's own message) needs none: it is rebuilt below.
+    let may_be_notice = carried.from_service.is_empty() || carried.from_service == carrier::SERVICE;
+    if body.is_empty() && !may_be_notice {
+        return Err(Error::new(NO_LINK_TO_RECEIVE));
+    }
+
+    // THE FIRST TRANSACTION: the bridge's `receive`, alone, with the
+    // proof. The relay app's plugin fetches the proof from the
+    // sending chain and attaches it; where it cannot, its sentence is
+    // the answer, unchanged.
+    // (A FIRST TRANSFER FROM A CHAIN needs nothing more: where the
+    // bridge has declared no channel yet, the relay app proves for
+    // the channel this chain's producers endorsed, and the bridge's
+    // `receive` declares it before it accepts.)
+    let tx = host::open_transaction().await?;
+    let asked = match proof {
+        Some(proof) => the_carrier().prove_from(tx.handle(), proof, None).await,
+        None => the_carrier().prove_into(tx.handle(), from_chain.clone(), seq, None).await,
+    };
+    let answer = match asked {
+        Ok(answer) => answer,
+        Err(error) => {
+            tx.drop().await?;
+            // (The relay app's own kinds of failure are not ones the
+            // plugin library reads out of a failure: the kind is the
+            // text's first word.)
+            return Err(match error.text().starts_with(&format!("{}: ", carrier::failure::NO_CHANNEL)) {
+                true => Error::new(NO_CHANNEL),
+                false => error,
+            });
+        }
+    };
+    match answer.state.as_str() {
+        state::EXPIRED => {
+            tx.drop().await?;
+            return Err(Error::new(EXPIRED));
+        }
+        state::LOST => {
+            tx.drop().await?;
+            return Err(Error::new(LOST));
+        }
+        state::READY => {}
+        other => {
+            tx.drop().await?;
+            return Err(Error::new(format!("The relay app cannot prove that transfer now: it says it is “{other}”.")));
+        }
+    }
+    let Some(proven) = logic::proven(&answer.channel, answer.checkpoint.as_deref(), &answer.events, &answer.record) else {
+        tx.drop().await?;
+        return Err(Error::new("the relay app's answer is not a proof's claims"));
+    };
+    let record = &proven.record;
+    let from_service = record.fromService.to_string();
+    let notice = from_service == carrier::SERVICE;
+    let mut voided = None;
+    if notice && body.is_empty() {
+        // A notice's body is rebuilt from the transfer it is of.
+        if let Some((row, rebuilt)) = notice_of(&from_chain, &record.bodyHash).await? {
+            body = rebuilt;
+            voided = Some(row);
+        }
+    }
+    // What the service will check, checked before anything is signed.
+    let refusal = if body.is_empty() {
+        Some(match notice {
+            true => "That is the other chain's notice that a transfer sent from here was not received there in time. This device did not send that transfer, so it cannot pass the notice on; the device that sent it can.".to_string(),
+            false => NO_LINK_TO_RECEIVE.to_string(),
+        })
+    } else if psibase::sha256(&body) != record.bodyHash {
+        Some("This link is not that transfer's: it may be the link of another transfer.".to_string())
+    } else {
+        None
+    };
+    if let Some(why) = refusal {
+        tx.drop().await?;
+        return Err(Error::new(why));
+    }
+    // A NOTICE TOLD AGAIN (the other chain sends one as often as it
+    // is asked): this chain knows already, and nothing is signed.
+    if notice {
+        if let Some(told) = bridge_core::payload::unpack_voided(&body) {
+            if let Some(void) = query::void_of(&proven.channel, told.seq).await? {
+                tx.drop().await?;
+                Table::<Given>::new().erase(&given).await?;
+                let then = match (void.refunded, voided.is_some()) {
+                    (true, _) => "It was taken back.",
+                    (false, true) => "Take it back under “On its way”.",
+                    (false, false) => "Its sender takes it back.",
+                };
+                return Ok(Received { text: format!("This chain knows already that transfer number {} was not received on the other chain in time. {then}", told.seq), taken: false });
+            }
+        }
+    }
+    let judged = query::judged(&from_chain, &from_service, &body).await?;
+    let refusal = match judged.would.as_str() {
+        WOULD_RECEIVE | WOULD_RECORD => None,
+        WOULD_NOT_HEAR => Some(NO_CHANNEL.to_string()),
+        _ => Some(format!("The bridge would refuse it: {}.", judged.why)),
+    };
+    if let Some(why) = refusal {
+        tx.drop().await?;
+        return Err(Error::new(why));
+    }
+    let action = logic::receive(&proven, &body);
+    tx.add(action.method, action.data).await?;
+    tx.submit().await.map_err(plain)?;
+    Table::<Given>::new().erase(&given).await?;
+    emit().transfers_changed();
+
+    if notice {
+        let text = match voided {
+            Some(row) => format!("This chain now knows: your transfer number {} was not received on the other chain in time. Take it back under “On its way”.", row.seq),
+            None => "This chain now knows: a transfer was not received on the other chain in time. Its sender takes it back.".to_string(),
+        };
+        return Ok(Received { text, taken: false });
+    }
+
+    let said = &judged.said;
+    let units = said.units.unwrap_or(0);
+    // The token here: a wrapped token's first arrival has just made it.
+    let token = match said.token {
+        Some(token) => Some(token),
+        None => query::wrapped(&said.home_chain, said.home_token).await?,
+    };
+    let (name, amount) = match token {
+        Some(token) => shown(token, said.wrapped, units).await?,
+        None => ("wrapped token".to_string(), first_arrival(&body, units)),
+    };
+    if said.receiver != user.to_string() {
+        return Ok(Received { text: format!("Received: {amount} {name} is waiting for {}, who takes it into their balance.", said.receiver), taken: false });
+    }
+    // THE SECOND TRANSACTION: out of the deposit into the balance.
+    let second = async {
+        let Some(token) = token else {
+            return Err(Error::new("the wrapped token the bridge made is not shown yet"));
+        };
+        let tx = host::open_transaction().await?;
+        into_balance(&tx, token, units).await?;
+        tx.submit().await.map_err(plain)?;
+        Ok(())
+    };
+    Ok(match second.await {
+        Ok(()) => Received { text: format!("Received: {amount} {name} is in your balance."), taken: true },
+        Err(error) => Received { text: format!("Received, not yet in your balance. Taking it into your balance was refused: {}. It shows under “Received, not yet in your balance”.", error.text()), taken: false },
+    })
+}
+
 fn body_given(text: &str) -> Result<Vec<u8>> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
@@ -660,177 +848,28 @@ impl ApiHandler for Bridge {
     }
 
     async fn receive(&self, from_chain: String, seq: u64, body: String) -> Result<Received> {
-        let user = mine()?;
-        let from = chain_of(&from_chain)?;
-        if from == here()? {
-            return Err(Error::new("that is this chain: a transfer arrives from another chain"));
-        }
-        let from_chain = logic::hex(&from);
-        let given = (from_chain.clone(), seq);
-        let mut body = body_given(&body)?;
-        if body.is_empty() {
-            body = Table::<Given>::new().get(&given).await?.map(|row| row.body).unwrap_or_default();
-        }
+        receive_with(from_chain, seq, body, None).await
+    }
 
-        // WHAT THE RELAY APP SAYS OF IT, before anything is opened. On
-        // this chain it knows whether it was received or voided; with a
-        // provider of the sending chain, how far it is and who sent it.
-        let carried = the_carrier().carried(from_chain.clone(), here_hex()?, seq).await?;
-        match carried.state.as_str() {
-            state::RECEIVED => {
-                Table::<Given>::new().erase(&given).await?;
-                emit().transfers_changed();
-                return Ok(Received { text: "It was received here already. What arrived for you and is not yet in your balance shows under “Received, not yet in your balance”.".to_string(), taken: false });
-            }
-            state::VOIDED => return Err(Error::new("It was not received in time and was voided here. Its sender takes it back on the chain it was sent from.")),
-            state::EXPIRED => return Err(Error::new(EXPIRED)),
-            state::LOST => return Err(Error::new(LOST)),
-            state::NOT_SENT => return Err(Error::new("That chain knows no such transfer.")),
-            state::WAITING => return Err(Error::new("It was sent only a moment ago. It can be received shortly: try again.")),
-            _ => {}
-        }
-        // A transfer with no link is not received; a notice (the relay
-        // app's own message) needs none: it is rebuilt below.
-        let may_be_notice = carried.from_service.is_empty() || carried.from_service == carrier::SERVICE;
-        if body.is_empty() && !may_be_notice {
-            return Err(Error::new(NO_LINK_TO_RECEIVE));
-        }
+    async fn receive_given(&self, from_chain: String, seq: u64, body: String, proof: String) -> Result<Received> {
+        let Some(proof) = logic::proof_of(&proof) else {
+            return Err(Error::new("what was handed over is not a transfer's proof"));
+        };
+        receive_with(from_chain, seq, body, Some(proof)).await
+    }
 
-        // THE FIRST TRANSACTION: the bridge's `receive`, alone, with the
-        // proof. The relay app's plugin fetches the proof from the
-        // sending chain and attaches it; where it cannot, its sentence is
-        // the answer, unchanged.
-        // (A FIRST TRANSFER FROM A CHAIN needs nothing more: where the
-        // bridge has declared no channel yet, the relay app proves for
-        // the channel this chain's producers endorsed, and the bridge's
-        // `receive` declares it before it accepts.)
-        let tx = host::open_transaction().await?;
-        let answer = match the_carrier().prove_into(tx.handle(), from_chain.clone(), seq, None).await {
-            Ok(answer) => answer,
-            Err(error) => {
-                tx.drop().await?;
-                // (The relay app's own kinds of failure are not ones the
-                // plugin library reads out of a failure: the kind is the
-                // text's first word.)
-                return Err(match error.text().starts_with(&format!("{}: ", carrier::failure::NO_CHANNEL)) {
-                    true => Error::new(NO_CHANNEL),
-                    false => error,
-                });
-            }
-        };
-        match answer.state.as_str() {
-            state::EXPIRED => {
-                tx.drop().await?;
-                return Err(Error::new(EXPIRED));
-            }
-            state::LOST => {
-                tx.drop().await?;
-                return Err(Error::new(LOST));
-            }
-            state::READY => {}
-            other => {
-                tx.drop().await?;
-                return Err(Error::new(format!("The relay app cannot prove that transfer now: it says it is “{other}”.")));
-            }
-        }
-        let Some(proven) = logic::proven(&answer.channel, answer.checkpoint.as_deref(), &answer.events, &answer.record) else {
-            tx.drop().await?;
-            return Err(Error::new("the relay app's answer is not a proof's claims"));
-        };
-        let record = &proven.record;
-        let from_service = record.fromService.to_string();
-        let notice = from_service == carrier::SERVICE;
-        let mut voided = None;
-        if notice && body.is_empty() {
-            // A notice's body is rebuilt from the transfer it is of.
-            if let Some((row, rebuilt)) = notice_of(&from_chain, &record.bodyHash).await? {
-                body = rebuilt;
-                voided = Some(row);
-            }
-        }
-        // What the service will check, checked before anything is signed.
-        let refusal = if body.is_empty() {
-            Some(match notice {
-                true => "That is the other chain's notice that a transfer sent from here was not received there in time. This device did not send that transfer, so it cannot pass the notice on; the device that sent it can.".to_string(),
-                false => NO_LINK_TO_RECEIVE.to_string(),
-            })
-        } else if psibase::sha256(&body) != record.bodyHash {
-            Some("This link is not that transfer's: it may be the link of another transfer.".to_string())
-        } else {
-            None
-        };
-        if let Some(why) = refusal {
-            tx.drop().await?;
-            return Err(Error::new(why));
-        }
-        // A NOTICE TOLD AGAIN (the other chain sends one as often as it
-        // is asked): this chain knows already, and nothing is signed.
-        if notice {
-            if let Some(told) = bridge_core::payload::unpack_voided(&body) {
-                if let Some(void) = query::void_of(&proven.channel, told.seq).await? {
-                    tx.drop().await?;
-                    Table::<Given>::new().erase(&given).await?;
-                    let then = match (void.refunded, voided.is_some()) {
-                        (true, _) => "It was taken back.",
-                        (false, true) => "Take it back under “On its way”.",
-                        (false, false) => "Its sender takes it back.",
-                    };
-                    return Ok(Received { text: format!("This chain knows already that transfer number {} was not received on the other chain in time. {then}", told.seq), taken: false });
-                }
-            }
-        }
-        let judged = query::judged(&from_chain, &from_service, &body).await?;
-        let refusal = match judged.would.as_str() {
-            WOULD_RECEIVE | WOULD_RECORD => None,
-            WOULD_NOT_HEAR => Some(NO_CHANNEL.to_string()),
-            _ => Some(format!("The bridge would refuse it: {}.", judged.why)),
-        };
-        if let Some(why) = refusal {
-            tx.drop().await?;
-            return Err(Error::new(why));
-        }
-        let action = logic::receive(&proven, &body);
-        tx.add(action.method, action.data).await?;
-        tx.submit().await.map_err(plain)?;
-        Table::<Given>::new().erase(&given).await?;
-        emit().transfers_changed();
+    async fn follows(&self, from_chain: String) -> Result<u32> {
+        own()?;
+        let from = logic::hex(&chain_of(&from_chain)?);
+        query::follows(&from).await?.ok_or_else(|| Error::new(NO_CHANNEL))
+    }
 
-        if notice {
-            let text = match voided {
-                Some(row) => format!("This chain now knows: your transfer number {} was not received on the other chain in time. Take it back under “On its way”.", row.seq),
-                None => "This chain now knows: a transfer was not received on the other chain in time. Its sender takes it back.".to_string(),
-            };
-            return Ok(Received { text, taken: false });
-        }
-
-        let said = &judged.said;
-        let units = said.units.unwrap_or(0);
-        // The token here: a wrapped token's first arrival has just made it.
-        let token = match said.token {
-            Some(token) => Some(token),
-            None => query::wrapped(&said.home_chain, said.home_token).await?,
-        };
-        let (name, amount) = match token {
-            Some(token) => shown(token, said.wrapped, units).await?,
-            None => ("wrapped token".to_string(), first_arrival(&body, units)),
-        };
-        if said.receiver != user.to_string() {
-            return Ok(Received { text: format!("Received: {amount} {name} is waiting for {}, who takes it into their balance.", said.receiver), taken: false });
-        }
-        // THE SECOND TRANSACTION: out of the deposit into the balance.
-        let second = async {
-            let Some(token) = token else {
-                return Err(Error::new("the wrapped token the bridge made is not shown yet"));
-            };
-            let tx = host::open_transaction().await?;
-            into_balance(&tx, token, units).await?;
-            tx.submit().await.map_err(plain)?;
-            Ok(())
-        };
-        Ok(match second.await {
-            Ok(()) => Received { text: format!("Received: {amount} {name} is in your balance."), taken: true },
-            Err(error) => Received { text: format!("Received, not yet in your balance. Taking it into your balance was refused: {}. It shows under “Received, not yet in your balance”.", error.text()), taken: false },
-        })
+    async fn export(&self, to_chain: String, seq: u64, changes: u32) -> Result<String> {
+        mine()?;
+        let to = logic::hex(&chain_of(&to_chain)?);
+        // The relay app's plugin on this chain: the message with its
+        // whole proof. Its failures are the answer, unchanged.
+        Ok(logic::body_text(&the_carrier().export_proof(to, seq, changes).await?))
     }
 
     async fn void(&self, from_chain: String, seq: u64) -> Result<()> {

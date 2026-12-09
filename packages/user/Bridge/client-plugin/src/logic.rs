@@ -147,8 +147,18 @@ pub fn body_text(body: &[u8]) -> String {
 
 /// And back. None: it is not that, or is longer than a body can be.
 pub fn body_of(text: &str) -> Option<Vec<u8>> {
+    bytes_of(text, 2800)
+}
+
+/// A transfer's proof as one page hands it to another: the same letters.
+/// None: not that, or more than relay's 32 KiB.
+pub fn proof_of(text: &str) -> Option<Vec<u8>> {
+    bytes_of(text, 32 * 1024 * 4 / 3 + 4).filter(|bytes| !bytes.is_empty() && bytes.len() <= 32 * 1024)
+}
+
+fn bytes_of(text: &str, most: usize) -> Option<Vec<u8>> {
     let text = text.trim();
-    if text.len() > 2800 || text.len() % 4 == 1 {
+    if text.len() > most || text.len() % 4 == 1 {
         return None;
     }
     let mut out = Vec::with_capacity(text.len() * 3 / 4);

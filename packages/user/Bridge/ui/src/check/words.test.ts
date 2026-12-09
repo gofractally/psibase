@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type Asked, answerWords, askView, askWhat, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
+import { type Asked, answerWords, askView, askWhat, postView, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
 
 const from = { chain: "aa".repeat(32), name: "alphanet", name_time: 1796688000, same_name: false, provider: "chaina.example", problem: "" };
 const asked: Asked = { ok: true, why: "", token_name: "wrapped CFE", amount: "10.00", receiver: "bob", sender: "alice", from, here: "bb".repeat(32) };
@@ -62,5 +62,19 @@ describe("the check window's words", () => {
         });
         const no = { ...asked, ok: false, why: "bob is not an account here" };
         expect(askView({ ...now, signedIn: false, answered: false, seen: no })).toEqual({ ...nothing, note: "No: bob is not an account here. bridge.chaina.example was told no, and not why.", kind: "bad" });
+    });
+
+    it("lets the receipt be posted only with somebody signed in and the proof in hand, and says which is missing", () => {
+        const now = { starting: false, signedIn: true, proof: true, site: "bridge.chaina.example" };
+        expect(postView(now)).toEqual({ go: true, signIn: false, note: "" });
+        expect(postView({ ...now, starting: true })).toEqual({ go: false, signIn: false, note: "" });
+        expect(postView({ ...now, proof: false })).toEqual({ go: false, signIn: false, note: "Waiting for bridge.chaina.example to show that it was sent: about 2 seconds after a send." });
+        // Nobody signed in: that first, whether or not the proof is here.
+        expect(postView({ ...now, signedIn: false })).toEqual({
+            go: false,
+            signIn: true,
+            note: "Sign in to post the receipt: it is posted as you, on this chain. Anyone with an account here can post it. Until someone does, it is not received.",
+        });
+        expect(postView({ ...now, signedIn: false, proof: false }).signIn).toBe(true);
     });
 });

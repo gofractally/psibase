@@ -161,6 +161,13 @@ pub async fn channel(chain: &str) -> Result<Option<[u8; 32]>> {
     }
 }
 
+/// How many changes of a chain's producers this chain has followed on the
+/// channel the bridge receives on. None: there is no such channel.
+pub async fn follows(chain: &str) -> Result<Option<u32>> {
+    let data = data(format!(r#"query {{ follows(chain: "{chain}") }}"#)).await?;
+    Ok(data["follows"].as_u64().map(|changes| changes as u32))
+}
+
 /// The local token that stands for a token of another chain, if one has arrived.
 pub async fn wrapped(home_chain: &str, home_token: u32) -> Result<Option<u32>> {
     let data = data(format!(r#"query {{ wrapped(homeChain: "{home_chain}", homeToken: {home_token}) }}"#)).await?;

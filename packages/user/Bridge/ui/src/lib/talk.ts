@@ -22,15 +22,21 @@ export type Heard = { bridge: 1; type: "heard"; id: string };
 export type Answer = { bridge: 1; type: "answer"; id: string; ok: boolean; chain: string };
 /**
  * Sending page to window: the transfer that was sent, to be received.
- * `proof`: the proof of it, fetched on the sending chain by the sender,
- * for the window to attach as it was given (base64 as a body's); null
- * until the relay app's plugin can hand one over, and then the window's
- * chain fetches it itself.
+ * `proof`: the proof of it, exported on the sending chain by the sender,
+ * for the window to attach as it was given (base64 as a body's). Null
+ * the first time: the window answers `want`, and the sending page posts
+ * again, the same id, with the proof.
  */
 export type Post = { bridge: 1; type: "post"; id: string; fromChain: string; seq: string; body: string; proof: string | null };
+/**
+ * Window to sending page, for a transfer handed over without its proof:
+ * how many changes of the sending chain's producers the window's chain
+ * has followed, so that the proof the sender exports starts there.
+ */
+export type Want = { bridge: 1; type: "want"; id: string; changes: number };
 /** Window to sending page: it was posted, or not. Advice. */
 export type Posted = { bridge: 1; type: "posted"; id: string; ok: boolean };
-export type Message = Ask | Heard | Answer | Post | Posted;
+export type Message = Ask | Heard | Answer | Post | Want | Posted;
 
 const keys = (value: object, ...names: string[]) => Object.keys(value).length === names.length && names.every((name) => name in value);
 
@@ -56,6 +62,10 @@ export const readMessage = (data: unknown): Message | null => {
                 body(m.body) &&
                 (m.proof === null || (typeof m.proof === "string" && /^[A-Za-z0-9_-]{1,400000}$/.test(m.proof)))
                 ? { bridge: 1, type: "post", id: m.id, fromChain: m.fromChain, seq: m.seq, body: m.body, proof: m.proof }
+                : null;
+        case "want":
+            return keys(m, "bridge", "type", "id", "changes") && typeof m.changes === "number" && Number.isInteger(m.changes) && m.changes >= 0 && m.changes <= 0xffffffff
+                ? { bridge: 1, type: "want", id: m.id, changes: m.changes }
                 : null;
         case "posted":
             return keys(m, "bridge", "type", "id", "ok") && typeof m.ok === "boolean" ? { bridge: 1, type: "posted", id: m.id, ok: m.ok } : null;
