@@ -297,6 +297,15 @@ pub enum RelayClaim {
     Checkpoint(CheckpointClaim),
     Events(EventsClaim),
     Descent(DescentClaim),
+    /// THE EVENT ROOT OF ONE FINAL BLOCK (`RECENT-PROOF.md`): the claim
+    /// is a checkpoint's, with the block's number as `checkpoint` and the
+    /// block's own event root as `rangeRoot`. Proven by a [`BlockProof`].
+    Block(CheckpointClaim),
+    /// THESE LEAVES LIE UNDER THE EVENT ROOT OF ONE BLOCK: the claim is
+    /// an events claim, with the block's number as `checkpoint` and its
+    /// event root as `rangeRoot`. Proven by an [`EventsProof`] with no
+    /// path in a range.
+    BlockEvents(EventsClaim),
 }
 
 impl RelayClaim {
@@ -339,6 +348,7 @@ pub enum RelayProof {
     Checkpoint(CheckpointProof),
     Events(EventsProof),
     Descent(DescentProof),
+    Block(BlockProof),
 }
 
 /// The place of one leaf in its block (relay.md `EventPath`). `count` is
@@ -430,6 +440,27 @@ pub struct CheckpointProof {
     /// must hash to its `fromConsensus`. Absent when the proof follows no
     /// change: a change is checked against the producers before it, and a
     /// claim holds only their hash.
+    pub from: Option<Vec<u8>>,
+}
+
+/// CLAIM PROOF for a [`RelayClaim::Block`]: that a block is final and
+/// what its header carries. A [`CheckpointProof`] less the range-root
+/// leaf's place: the claim's root is the header's own event root.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct BlockProof {
+    /// Since the claim's `fromConsensus`.
+    pub changes: Vec<ProducerChange>,
+    /// The pssz bytes of the sending chain's `JointConsensus`, as the
+    /// last header names it.
+    pub consensus: Vec<u8>,
+    /// The block to its finality point: each header's bytes, packed
+    /// without `authCode`. One header when the block's own commits are
+    /// given; more when the producers committed a later block.
+    #[psio(max = 255)]
+    pub headers: Vec<Vec<u8>>,
+    /// The producers' commits of the last header.
+    pub confirm: BlockConfirm,
+    /// As a [`CheckpointProof`]'s.
     pub from: Option<Vec<u8>>,
 }
 
@@ -611,38 +642,37 @@ pub fn read_consensus(bytes: &[u8]) -> Result<(Checksum256, psibase::JointConsen
     Ok((psibase::sha256(bytes), consensus))
 }
 
-/// CHECKS A CHECKPOINT PROOF AGAINST ITS CLAIM (relay.md, the table
-/// "`verify-relay` checks, for a `CheckpointClaim`"), all but the
-/// signatures, which it returns for the caller to check, each with the
-/// verify service its key names. `Err` says why not, in words for a
-/// person.
-///
-/// What holds when this returns `Ok` and every signature verifies: from
-/// the consensus `claim.fromConsensus`, by `claim.changes` changes of
-/// producers each made final by the set before it, the chain reached the
-/// consensus `claim.toConsensus`; a deciding share of that consensus's
-/// producers committed a block that descends from block
-/// `claim.checkpoint` through the headers given; and the leaf (emitter
-/// `merkle`, key `claim.checkpoint`, value `claim.rangeRoot`) is under
-/// the event root of block `claim.checkpoint`.
-pub fn check_checkpoint(claim: &CheckpointClaim, proof: &CheckpointProof) -> Result<Vec<SignatureCheck>, &'static str> {
+/// THE PART A CHECKPOINT AND A BLOCK HAVE IN COMMON: from the consensus
+/// `claim.fromConsensus`, by `claim.changes` changes of producers, the
+/// chain reached `claim.toConsensus`; and a deciding share of that
+/// consensus's producers committed a block that descends from block
+/// `claim.checkpoint` through the headers given. Returns the signatures
+/// to check and the first header: block `claim.checkpoint`'s.
+fn check_final(
+    claim: &CheckpointClaim,
+    changes: &[ProducerChange],
+    from: &Option<Vec<u8>>,
+    consensus: &[u8],
+    headers: &[Vec<u8>],
+    confirm: &BlockConfirm,
+) -> Result<(Vec<SignatureCheck>, HeaderRead), &'static str> {
     let mut checks = Vec::new();
 
     // The producer changes, in order, from fromConsensus.
-    if proof.changes.len() != claim.changes as usize {
+    if changes.len() != claim.changes as usize {
         return Err("the proof has not the number of producer changes the claim names");
     }
     let mut held = claim.fromConsensus;
-    if proof.changes.is_empty() != proof.from.is_none() {
+    if changes.is_empty() != from.is_none() {
         return Err("the proof carries the consensus it starts from when it follows a change, and only then");
     }
-    if let Some(from) = &proof.from {
+    if let Some(from) = from {
         let (state, from) = read_consensus(from)?;
         if state != claim.fromConsensus || from.next.is_some() {
             return Err("the consensus the proof starts from is not the one the claim names");
         }
         let mut current = from.current;
-        for change in &proof.changes {
+        for change in changes {
             current = check_change(&current, change, &mut checks)?;
         }
         held = settled(&current);
@@ -655,20 +685,21 @@ pub fn check_checkpoint(claim: &CheckpointClaim, proof: &CheckpointProof) -> Res
     if held != claim.toConsensus {
         return Err("the producer changes do not lead to the consensus the claim names");
     }
-    let (state, consensus) = read_consensus(&proof.consensus)?;
+    let (state, consensus) = read_consensus(consensus)?;
     if settled(&consensus.current) != claim.toConsensus {
         return Err("the consensus given is not the one the claim names");
     }
 
     // The headers: each names the one before; the first is the checkpoint
     // block.
-    if proof.headers.is_empty() {
+    if headers.is_empty() {
         return Err("the proof has no header");
     }
-    let mut headers = Vec::with_capacity(proof.headers.len());
-    for bytes in &proof.headers {
-        headers.push(read_header(bytes).ok_or("a header of the proof is not a block header")?);
+    let mut read = Vec::with_capacity(headers.len());
+    for bytes in headers {
+        read.push(read_header(bytes).ok_or("a header of the proof is not a block header")?);
     }
+    let headers = read;
     let first = &headers[0];
     if first.blockNum != claim.checkpoint {
         return Err("the proof's first header is not the checkpoint block");
@@ -684,10 +715,30 @@ pub fn check_checkpoint(claim: &CheckpointClaim, proof: &CheckpointProof) -> Res
     if last.consensusState != state {
         return Err("the last header names another consensus than the one given");
     }
-    checks.extend(check_confirm(&consensus, last, &proof.confirm)?);
+    checks.extend(check_confirm(&consensus, last, confirm)?);
     if checks.len() > MAX_SIGNATURES {
         return Err("the proof asks for more signatures to be checked than one proof may");
     }
+    let first = headers.into_iter().next().unwrap();
+    Ok((checks, first))
+}
+
+/// CHECKS A CHECKPOINT PROOF AGAINST ITS CLAIM (relay.md, the table
+/// "`verify-relay` checks, for a `CheckpointClaim`"), all but the
+/// signatures, which it returns for the caller to check, each with the
+/// verify service its key names. `Err` says why not, in words for a
+/// person.
+///
+/// What holds when this returns `Ok` and every signature verifies: from
+/// the consensus `claim.fromConsensus`, by `claim.changes` changes of
+/// producers each made final by the set before it, the chain reached the
+/// consensus `claim.toConsensus`; a deciding share of that consensus's
+/// producers committed a block that descends from block
+/// `claim.checkpoint` through the headers given; and the leaf (emitter
+/// `merkle`, key `claim.checkpoint`, value `claim.rangeRoot`) is under
+/// the event root of block `claim.checkpoint`.
+pub fn check_checkpoint(claim: &CheckpointClaim, proof: &CheckpointProof) -> Result<Vec<SignatureCheck>, &'static str> {
+    let (checks, first) = check_final(claim, &proof.changes, &proof.from, &proof.consensus, &proof.headers, &proof.confirm)?;
 
     // The range root: the leaf with emitter merkle, key checkpoint and
     // value rangeRoot is under the event root of the first header.
@@ -702,6 +753,49 @@ pub fn check_checkpoint(claim: &CheckpointClaim, proof: &CheckpointProof) -> Res
         return Err("the range-root leaf is not under the event root of the checkpoint block");
     }
     Ok(checks)
+}
+
+/// CHECKS A BLOCK PROOF AGAINST ITS CLAIM (`RelayClaim::Block`), all
+/// but the signatures, as [`check_checkpoint`].
+///
+/// What holds when this returns `Ok` and every signature verifies: what
+/// [`check_checkpoint`] says of the consensus and of block
+/// `claim.checkpoint` being final; and that block's header carries the
+/// event root `claim.rangeRoot`, which is not zero.
+pub fn check_block(claim: &CheckpointClaim, proof: &BlockProof) -> Result<Vec<SignatureCheck>, &'static str> {
+    let (checks, first) = check_final(claim, &proof.changes, &proof.from, &proof.consensus, &proof.headers, &proof.confirm)?;
+    if first.eventMerkleRoot != claim.rangeRoot || first.eventMerkleRoot == [0u8; 32] {
+        return Err("the block's header does not carry the event root the claim names");
+    }
+    Ok(checks)
+}
+
+/// CHECKS AN EVENTS PROOF AGAINST A CLAIM OF ONE BLOCK
+/// (`RelayClaim::BlockEvents`). Hashes only.
+///
+/// What holds when this returns `Ok`: every hash of `claim.leaves` is a
+/// leaf of an event tree whose root is `claim.rangeRoot`. The proof has
+/// no path in a range, and names the claim's block.
+pub fn check_block_events(claim: &EventsClaim, proof: &EventsProof) -> Result<(), &'static str> {
+    if claim.leaves.is_empty() {
+        return Err("the claim names no leaf");
+    }
+    if claim.leaves.len() != proof.paths.len() {
+        return Err("the proof has not one path for each leaf claimed");
+    }
+    if !proof.siblings.is_empty() || proof.block != claim.checkpoint {
+        return Err("a proof of one block's events has no path in a range and names that block");
+    }
+    for (leaf, path) in claim.leaves.iter().zip(&proof.paths) {
+        let root = proof.partitionRoots.get(path.partition as usize).ok_or("a path names a partition the block has not")?;
+        if partition_root_of(*leaf, path) != Some(*root) {
+            return Err("a leaf claimed is not under its partition's root by its path");
+        }
+    }
+    if event_root(&proof.partitionRoots) != Some(claim.rangeRoot) {
+        return Err("the leaves are not under the event root the claim names");
+    }
+    Ok(())
 }
 
 /// CHECKS AN EVENTS PROOF AGAINST ITS CLAIM (relay.md, the table

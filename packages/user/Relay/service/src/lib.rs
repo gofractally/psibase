@@ -35,6 +35,11 @@ pub use relay_core::{ChainId, ChannelId, Record, Voided, CLOCK_MARGIN, MAX_DAYS,
 /// voided, which is the proof's 30 days.
 pub const CHECKPOINT_LIFE: i64 = PROOF_DAYS as i64 * 86_400;
 
+/// How long the event root of one block is kept: a day. It serves the
+/// other messages of the same block, which come with it; an older
+/// message is proven by its checkpoint.
+pub const BLOCK_ROOT_LIFE: i64 = 86_400;
+
 /// How many expired records are dropped for each record written.
 pub const DROPPED_FOR_ONE: usize = 2;
 
@@ -130,6 +135,33 @@ pub mod tables {
         }
     }
 
+    /// THE EVENT ROOT OF ONE FINAL BLOCK of a channel's chain, proven by
+    /// that block's own finality (`RECENT-PROOF.md`), kept so that the
+    /// next message of the same block needs no second proof of it. Beside
+    /// the checkpoints and apart from them: a block that is a checkpoint
+    /// has a range root there and its own event root here. Dropped once
+    /// `drop` has passed, two for each one saved.
+    #[table(name = "BlockRootTable", index = 6)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct BlockRoot {
+        pub channel: ChannelId,
+        pub block: u32,
+        pub eventRoot: Checksum256,
+        /// Seconds since 1970: when it was saved, and `BLOCK_ROOT_LIFE`.
+        pub drop: i64,
+    }
+    impl BlockRoot {
+        #[primary_key]
+        fn pk(&self) -> (ChannelId, u32) {
+            (self.channel, self.block)
+        }
+
+        #[secondary_key(1)]
+        fn by_drop(&self) -> (i64, ChannelId, u32) {
+            (self.drop, self.channel, self.block)
+        }
+    }
+
     /// A MESSAGE THAT HAS BEEN PROCESSED: accepted, or voided. UNDER THE
     /// CHANNEL IT WAS PROCESSED ON, which is the one channel it counts
     /// on: the declared channel of the service it is for. What any other
@@ -198,7 +230,7 @@ pub mod tables {
 #[allow(non_snake_case)]
 pub mod service {
     use crate::tables::*;
-    use crate::{CHECKPOINT_LIFE, DROPPED_FOR_ONE};
+    use crate::{BLOCK_ROOT_LIFE, CHECKPOINT_LIFE, DROPPED_FOR_ONE};
     use psibase::services::{merkle, producers, transact};
     use psibase::*;
     use relay_core::{channel_id, message_key, message_leaf, ChainId, ChannelId, CheckpointClaim, DescentClaim, EventsClaim, Record, RelayClaim, Voided, CLOCK_MARGIN, MAX_DAYS, PROOF_DAYS, RELAY, VOID_WINDOW};
@@ -463,15 +495,25 @@ pub mod service {
         if claim.chain != row.chain {
             abort_message("the checkpoint claim is of another chain than the channel's");
         }
-        let proven = claim.clone();
-        if !carried(&RelayClaim::Checkpoint(claim)) {
+        // WHICH ROOT THE CLAIM IS OF is what the transaction carries it
+        // as: a checkpoint's range root, or one block's own event root.
+        let by_block = if carried(&RelayClaim::Checkpoint(claim.clone())) {
+            false
+        } else if carried(&RelayClaim::Block(claim.clone())) {
+            true
+        } else {
             abort_message("the transaction carries no checkpoint claim that is the one given");
-        }
-        let claim = proven;
+        };
         let held = CheckpointTable::read_write();
-        if let Some(saved) = held.get_index_pk().get(&(channel, claim.checkpoint)) {
-            if saved.rangeRoot != claim.rangeRoot {
-                abort_message("another range root is held for that checkpoint");
+        let blocks = BlockRootTable::read_write();
+        let saved = if by_block {
+            blocks.get_index_pk().get(&(channel, claim.checkpoint)).map(|saved| saved.eventRoot)
+        } else {
+            held.get_index_pk().get(&(channel, claim.checkpoint)).map(|saved| saved.rangeRoot)
+        };
+        if let Some(saved) = saved {
+            if saved != claim.rangeRoot {
+                abort_message(if by_block { "another event root is held for that block" } else { "another range root is held for that checkpoint" });
             }
             return;
         }
@@ -489,6 +531,14 @@ pub mod service {
             table.put(&row).unwrap();
         } else if claim.toConsensus != row.consensus {
             abort_message("a checkpoint that followed no change of producers must end at the consensus it starts from");
+        }
+        if by_block {
+            let passed: Vec<BlockRoot> = blocks.get_index_by_drop().range((i64::MIN, [0u8; 32], 0)..(now + 1, [0u8; 32], 0)).take(DROPPED_FOR_ONE).collect();
+            for old in passed {
+                blocks.erase(&(old.channel, old.block));
+            }
+            blocks.put(&BlockRoot { channel, block: claim.checkpoint, eventRoot: claim.rangeRoot, drop: now + BLOCK_ROOT_LIFE }).unwrap();
+            return;
         }
         let passed: Vec<Checkpoint> = held.get_index_by_drop().range((i64::MIN, [0u8; 32], 0)..(now + 1, [0u8; 32], 0)).take(DROPPED_FOR_ONE).collect();
         for old in passed {
@@ -509,14 +559,24 @@ pub mod service {
         if events.chain != row.chain {
             abort_message("the events claim is of another chain than the channel's");
         }
-        let Some(saved) = CheckpointTable::read().get_index_pk().get(&(channel, events.checkpoint)) else {
-            abort_message("that checkpoint is not held on the channel: give its claim");
-        };
-        if events.rangeRoot != saved.rangeRoot {
-            abort_message("the events claim names another range root than the one held for that checkpoint");
-        }
         let leaves = events.leaves.clone();
-        if !carried(&RelayClaim::Events(events)) {
+        // Under a checkpoint's range root, or under one block's own event
+        // root: by what the transaction carries the claim as.
+        if carried(&RelayClaim::Events(events.clone())) {
+            let Some(saved) = CheckpointTable::read().get_index_pk().get(&(channel, events.checkpoint)) else {
+                abort_message("that checkpoint is not held on the channel: give its claim");
+            };
+            if events.rangeRoot != saved.rangeRoot {
+                abort_message("the events claim names another range root than the one held for that checkpoint");
+            }
+        } else if carried(&RelayClaim::BlockEvents(events.clone())) {
+            let Some(saved) = BlockRootTable::read().get_index_pk().get(&(channel, events.checkpoint)) else {
+                abort_message("that block's event root is not held on the channel: give its claim");
+            };
+            if events.rangeRoot != saved.eventRoot {
+                abort_message("the events claim names another event root than the one held for that block");
+            }
+        } else {
             abort_message("the transaction carries no events claim that is the one given");
         }
         leaves

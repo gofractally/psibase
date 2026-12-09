@@ -118,15 +118,24 @@ async fn fetch(from_chain: &str, seq: u64, for_service: Option<&str>, channel: O
     if seq >= other::sent(&root, &from, &here).await? {
         return Err(Error::of(failure::NOT_READY, "that message has not been sent"));
     }
-    let known = other::proven(&root, &from, &here, seq, listens.as_ref().map_or(0, |(_, changes)| *changes)).await?;
-    let (Some(message), Some((events, piece)), true) = (known.message.clone(), known.events.clone(), known.ready()) else {
-        return Err(Error::of(
-            failure::NOT_READY,
-            match known.checkpoint {
-                0 => "that message cannot be proven yet".to_string(),
-                block => format!("that message can be proven once block {block} of its chain is final (now: {})", known.irreversible),
-            },
-        ));
+    let followed = listens.as_ref().map_or(0, |(_, changes)| *changes);
+    let known = other::proven(&root, &from, &here, seq, followed).await?;
+    // BY ITS CHECKPOINT once that is final; UNTIL THEN BY ITS OWN BLOCK,
+    // as soon as the sending chain's producers have committed it
+    // (RECENT-PROOF.md).
+    let by_block = if known.ready() { None } else { other::by_block(&root, &from, &here, seq, followed).await? };
+    let message = match (&known.message, &by_block) {
+        (Some(message), _) if known.ready() => message.clone(),
+        (_, Some(by)) => by.message.clone(),
+        _ => {
+            return Err(Error::of(
+                failure::NOT_READY,
+                match known.checkpoint {
+                    0 => "that message cannot be proven yet".to_string(),
+                    block => format!("that message can be proven once block {block} of its chain is final (now: {})", known.irreversible),
+                },
+            ))
+        }
     };
     let service = message.toService.to_string();
     let (channel, changes) = match (listens, for_service) {
@@ -137,12 +146,33 @@ async fn fetch(from_chain: &str, seq: u64, for_service: Option<&str>, channel: O
     let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
     let mut evidence = Vec::new();
     let mut checkpoint = None;
-    if !query::has_checkpoint(&from, &channel, known.checkpoint).await? {
-        let (claim, piece) = other::checkpoint(&root, &from, known.checkpoint, changes).await?;
-        checkpoint = Some(claim);
-        evidence.push(piece);
+    let events;
+    match by_block {
+        None => {
+            let (claim, piece) = known.events.clone().ok_or_else(|| Error::of(failure::NOT_READY, "that message cannot be proven yet"))?;
+            if !query::has_checkpoint(&from, &channel, known.checkpoint).await? {
+                let (claim, piece) = other::checkpoint(&root, &from, known.checkpoint, changes).await?;
+                checkpoint = Some(claim);
+                evidence.push(piece);
+            }
+            evidence.push(piece);
+            events = claim;
+        }
+        Some(by) => {
+            if !query::has_block_root(&from, &channel, by.block).await? {
+                // (Asked again if the channel has followed other changes
+                // than the count the first question assumed.)
+                let of_block = if changes == followed { by.of_block.clone() } else { other::by_block(&root, &from, &here, seq, changes).await?.and_then(|again| again.of_block) };
+                let Some((claim, piece)) = of_block else {
+                    return Err(Error::of(failure::NOT_READY, format!("that message's block {} is not proven final yet: {}", by.block, by.why)));
+                };
+                checkpoint = Some(claim);
+                evidence.push(piece);
+            }
+            evidence.push(by.events.1.clone());
+            events = by.events.0.clone();
+        }
     }
-    evidence.push(piece);
     let state = by_the_clock(message.expires).await?;
     Ok(Fetched { state, channel_id, checkpoint, events, message, evidence })
 }

@@ -3,7 +3,7 @@
 //! and a page of another chain read them.
 
 use psibase::Table;
-use relay::tables::{ChainTable, Channel, CheckpointTable, ListenTable, ProcessedTable, SentTable, VoidedTable};
+use relay::tables::{BlockRootTable, ChainTable, Channel, CheckpointTable, ListenTable, ProcessedTable, SentTable, VoidedTable};
 use relay_core::{hex, unhex32, ChainId};
 
 /// A registered channel, as a query shows it. Hashes are hex.
@@ -183,6 +183,13 @@ mod service {
         async fn has_checkpoint(&self, chain: String, number: u32, channel: Option<String>) -> async_graphql::Result<bool> {
             let row = picked(&chain, &channel)?;
             Ok(CheckpointTable::with_service(relay::SERVICE).get_index_pk().get(&(row.channel, number)).is_some())
+        }
+
+        /// Whether that block's own event root is held (it was proven
+        /// by the block's finality, not by a checkpoint).
+        async fn has_block_root(&self, chain: String, number: u32, channel: Option<String>) -> async_graphql::Result<bool> {
+            let row = picked(&chain, &channel)?;
+            Ok(BlockRootTable::with_service(relay::SERVICE).get_index_pk().get(&(row.channel, number)).is_some())
         }
 
         /// One message on a channel (hex), by its number (decimal text):

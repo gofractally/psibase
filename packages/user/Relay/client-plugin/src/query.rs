@@ -102,6 +102,11 @@ pub async fn has_checkpoint(chain: &str, channel: &str, number: u32) -> Result<b
     data(format!(r#"query {{ hasCheckpoint(chain: "{chain}", number: {number}, channel: "{channel}") }}"#)).await?["hasCheckpoint"].as_bool().ok_or_else(|| left_out("whether the checkpoint is held"))
 }
 
+/// Whether the channel holds that block's own event root.
+pub async fn has_block_root(chain: &str, channel: &str, number: u32) -> Result<bool> {
+    data(format!(r#"query {{ hasBlockRoot(chain: "{chain}", number: {number}, channel: "{channel}") }}"#)).await?["hasBlockRoot"].as_bool().ok_or_else(|| left_out("whether a block's event root is held"))
+}
+
 /// This chain's block time, and how long after its expiry a message can
 /// be voided: seconds.
 pub async fn times() -> Result<(i64, i64)> {
