@@ -26,6 +26,7 @@
 //     does not load those for the wallet yet;
 //   - standing permissions (allowing one, taking one back): they are kept
 //     by the legacy plugin on this device and make no transaction.
+import { thisApp } from "./host";
 import { account } from "@psibase/common-lib";
 
 export type Command<P extends unknown[]> = {
@@ -318,7 +319,6 @@ export const commands = {
 };
 
 /** This page's app, as its host names it: the wallet, whatever it is installed as. */
-const thisApp = () => window.location.hostname.split(".")[0];
 
 // A command answers when its transaction was APPLIED, and names the block
 // it is in. What the pages read (the legacy plugin's queries) is the chain
