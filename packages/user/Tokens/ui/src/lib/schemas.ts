@@ -330,8 +330,8 @@ export const zStandingPayment = z.object({
 export const zStandingPermission = z.object({
     app: z.string(),
     tokenId: z.number(),
-    symbol: z.string(),
-    precision: z.number(),
+    /** What the token is called, as the plugin says it. */
+    token: z.string().default(""),
     each: z.string(),
     total: z.string(),
     days: z.number(),
