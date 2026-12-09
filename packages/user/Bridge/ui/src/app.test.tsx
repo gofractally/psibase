@@ -939,6 +939,16 @@ describe("a narrow screen", () => {
         expect(words(said ?? null)).toContain(THERE);
         expect(said?.getAttribute("class")).toContain("[overflow-wrap:anywhere]");
     });
+    it("breaks such a word wherever it is said: the whole page does, not one kind of sentence", async () => {
+        // (Seen on a phone's width in a waiting row's own line: “Not known: … the provider entered for chain <64 digits>; …”, 166 px too wide.)
+        const plugin = full("alice");
+        plugin.waitingRows = [waiting(42, STATE.unknown, { problem: `relay.chain-b.example is not on your list of outside hosts for bridge through relay. It is a host of the provider entered for chain ${THERE}; relay asks two hosts` })];
+        await show(plugin);
+        expect(words(one("waiting-note"))).toContain(THERE);
+        expect(one("bridge")?.getAttribute("class")).toContain("[overflow-wrap:anywhere]");
+        // Nothing inside turns it off again.
+        expect(document.querySelector('main [class*="overflow-wrap:normal"], main [class*="break-normal"]')).toBeNull();
+    });
     it("loses no button: nothing is hidden by width, cut off, or kept from wrapping", async () => {
         const plugin = full("alice");
         plugin.refuse.receive = "not-allowed: relay.chain-b.example is not on your list of outside hosts for bridge";

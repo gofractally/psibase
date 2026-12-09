@@ -367,7 +367,8 @@ export const App = ({
                 ) : null}
             </header>
 
-            <main className="mx-auto w-full max-w-3xl space-y-4 p-3 sm:p-6" data-testid="bridge" data-loaded={bridge.loaded ? "true" : "false"}>
+            {/* EVERY SENTENCE BREAKS WHERE IT MUST: another app's words may hold a chain's 64 digits as one word, anywhere on the page. */}
+            <main className="mx-auto w-full max-w-3xl space-y-4 p-3 [overflow-wrap:anywhere] sm:p-6" data-testid="bridge" data-loaded={bridge.loaded ? "true" : "false"}>
                 <Quiet>{INTRO}</Quiet>
                 {user === "" && (
                     <p className="flex flex-wrap items-center gap-3 text-sm" data-testid="signed-out">
