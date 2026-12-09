@@ -203,6 +203,28 @@ pub mod tables {
         }
     }
 
+    /// THE NAME A TOKEN'S ISSUER GAVE IT (`tokens_core::name`): at most
+    /// 6 characters, with a group of at most 12 that the issuer chose
+    /// (empty for none). Public. A row of its own, so that the record
+    /// every transfer reads is no larger for it: `setName` reads and
+    /// writes it, queries read it, and no other action touches it.
+    #[table(name = "NameTable", index = 10)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct NameRow {
+        #[primary_key]
+        pub token: u32,
+        pub issuer: AccountNumber,
+        pub group: String,
+        pub name: String,
+    }
+    impl NameRow {
+        /// Unique for the issuer: from a name to its token.
+        #[secondary_key(1)]
+        fn by_name(&self) -> (AccountNumber, String, String) {
+            (self.issuer, self.group.clone(), self.name.clone())
+        }
+    }
+
     /// A TOKEN'S TOTALS, which the transfer rule reads and writes only
     /// where funds leave unissued (a mint) or arrive at retired (a
     /// burn): a row of their own, so that the record every transfer

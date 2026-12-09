@@ -1667,7 +1667,7 @@ fn what_is_listed_and_what_can_be_sent_is_the_plugins_to_say() {
     sent();
     let rows: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(0u32, Page::first(10)))).unwrap();
     let listed: Vec<(u32, &str, bool)> = rows.edges.iter().map(|e| (e.node.token.id, e.node.token_name.as_str(), e.node.spendable)).collect();
-    assert_eq!(listed, [(1, "CFE", true), (2, "Token #2", false)]);
+    assert_eq!(listed, [(1, "CFE", true), (2, "alice.#2", false)]);
     assert_eq!(rows.edges[1].node.shown.detail, "Goes straight into your balance");
     assert!(rows.edges[1].node.shown.actions.is_empty(), "nothing to send of what there is none of");
     let home: api::Home = call("home", psio::to_pssz(&())).unwrap();
@@ -1837,7 +1837,7 @@ fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_b
     broker::reply(plugin, submit.request, ERROR, psio::to_pssz(&"unknown-outcome: the connection was lost".to_string()));
     let failure = psibase_client_plugin::Error::new(failure_of(&sent(), 80));
     assert_eq!(failure.kind(), "unknown-outcome");
-    assert_eq!(failure.text(), "The token has its symbol, Token #1 is now CAT; it is not known whether it was applied. Look at the token's activity before trying again.");
+    assert_eq!(failure.text(), "The token has its symbol, alice.#1 is now CAT; it is not known whether it was applied. Look at the token's activity before trying again.");
 
     // APPLIED, the only way to a receipt: with the block the node named, or with none.
     let submit = one(place(90, &draft), "submit");
@@ -1876,7 +1876,7 @@ fn two_commands_in_flight_each_keep_their_own_words() {
     broker::reply(plugin, first.request, OK, applied_in(41));
     assert_eq!(text(&sent(), 71), "Sent 5.0000 PSI to @bob: applied in block 41");
     broker::reply(plugin, second.request, OK, applied_in(42));
-    assert_eq!(text(&sent(), 72), "The token has its symbol, Token #1 is now CAT: applied in block 42");
+    assert_eq!(text(&sent(), 72), "The token has its symbol, alice.#1 is now CAT: applied in block 42");
 }
 
 #[test]
@@ -2036,7 +2036,7 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
     let reply = out.into_iter().find(|e| e.in_reply_to == Some(905)).expect("the groups");
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let g: api::Groups = psio::from_pssz(&reply.body).unwrap();
-    assert_eq!((g.title.as_str(), g.block, g.accepted), ("PSI · Token #1", 77, true));
+    assert_eq!((g.title.as_str(), g.block, g.accepted), ("PSI · alice.#1", 77, true));
     assert_eq!((g.yours.total.as_str(), g.held_for_you.total.as_str(), g.held_by_you.total.as_str()), ("100.0000", "17.5000", "2.0000"));
     assert_eq!(g.held_for_you.rows.iter().map(|r| (r.party.as_str(), r.name.as_str())).collect::<Vec<_>>(), [("bob", "Payment · waiting"), ("exchange", "Holding · type 16")]);
     assert_eq!(g.held_for_you.rows[0].actions[0].label, "Claim");

@@ -25,6 +25,8 @@ pub const PSI: u64 = 1_0000;
 pub const PRECISION: u8 = 4;
 /// The most PSI that may ever be issued. All of it is issued at boot.
 pub const MAX_ISSUED: u64 = 1_000_000_000 * PSI;
+/// What this service, the token's issuer, calls it (`tokens.setName`).
+pub const TOKEN_NAME: &str = "PSI";
 /// The token's symbol.
 pub const SYMBOL: psibase::AccountNumber = psibase::account!("psi");
 
@@ -119,7 +121,17 @@ pub mod service {
         let table = ConfigTable::read_write();
         assert!(table.get_index_pk().get(&()).is_none(), "the default token already exists");
 
-        let token = Tokens::call().create(Precision::new(PRECISION).unwrap(), MAX_ISSUED.into());
+        // (With its issuer's name of it, "PSI": the network's token is
+        // `genesis.PSI` beside its symbol, and by itself on a chain that
+        // took the symbol off.)
+        let token = Tokens::call().createNamed(
+            Precision::new(PRECISION).unwrap(),
+            MAX_ISSUED.into(),
+            0,
+            0,
+            String::new(),
+            crate::TOKEN_NAME.to_string(),
+        );
         // (This service is the token's issuer from here on, for good:
         // the issuer of a token is the account that created it.)
         Tokens::call().mint(token, MAX_ISSUED.into(), "initial issue".into());

@@ -135,7 +135,11 @@ fn token_info(details: logic::TokenDetails) -> types::TokenInfo {
     types::TokenInfo {
         id: details.id,
         precision: details.precision,
+        label: if details.symbol.is_empty() { details.issuer_name.clone() } else { details.symbol.to_ascii_uppercase() },
         symbol: details.symbol,
+        name: details.name,
+        group: details.group,
+        issuer_name: details.issuer_name,
         issuer: details.issuer,
         unrecallable: details.unrecallable,
         unfreezable: details.unfreezable,
@@ -873,6 +877,18 @@ impl Queries for TokensPlugin {
             logic::TokenName::Symbol(symbol) => {
                 let json = server::post_graphql_get_json(&logic::token_by_symbol_query(&symbol))?;
                 logic::token_by_symbol_from_json(&json)?
+            }
+            named => {
+                let mut found = None;
+                for reading in [Some(named.clone()), logic::other_reading(&named)].into_iter().flatten() {
+                    let logic::TokenName::Issued { issuer, group, name } = reading else { continue };
+                    let json = server::post_graphql_get_json(&logic::token_by_name_query(&issuer, &group, &name))?;
+                    found = logic::token_by_name_from_json(&json)?;
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                found
             }
         };
         Ok(found.map(|(id, info)| token_info(logic::token_details(id, &info))))
