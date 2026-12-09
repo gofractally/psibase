@@ -101,6 +101,14 @@ export const framedByDock = (w: Pick<Window, "parent" | "location"> & { self?: u
  */
 export const DOCK_RETURN = "dock-return";
 
+/**
+ * WHETHER THIS PAGE MAY TAKE THE TAB SOMEWHERE WITHOUT A PRESS (to be entered again at the sign-in page, say): only
+ * a page of its own. A framed page never does: in the dock the dock is told who the app's host says is signed in
+ * (`dock.session`) and shows the one press for it; under any other parent the sign-in page refuses to be framed,
+ * and the frame would be left an empty box.
+ */
+export const ownsTab = (w: { top?: unknown } = window): boolean => w.top === w;
+
 /** An app's address with the mark: where the dock asks the sign-in page to bring the visitor back to. */
 export const withDockReturn = (path: string): string => {
     const at = path.indexOf("#");

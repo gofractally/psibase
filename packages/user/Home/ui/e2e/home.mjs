@@ -563,14 +563,20 @@ await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet seco
     await tab.waitForSelector('#dock [data-open="cli"]', { timeout: T });
     const asked = await openFor(q, B, "cli", () => window.__cli?.ready === true, terminalWaits(q, B));
     check(asked !== "nothing was asked", "the dock did not ask before the terminal was opened as this account");
-    const f = frameOf(tab, "cli");
+    const loads = () => q.navigations.filter((n) => !n.top && new URL(n.url || "about:blank").host === `cli.${root}`).length;
+    const screen = () => frameOf(tab, "cli")?.evaluate(() => window.__cli?.text() ?? "").catch(() => "") ?? "";
     const end = Date.now() + T;
     let landing = "";
-    while (!(landing.split("\n")[0].includes(B) && /Wallet/.test(landing))) {
-        if (Date.now() > end) throw new Error(`the terminal does not show its landing screen as ${B}:\n${landing}`);
+    // (Its first screen lists the apps by their accounts for somebody who has used none yet: the wallet is "tokens" there.)
+    while (!(landing.split("\n")[0].includes(B) && /Your apps/.test(landing) && /\d\s+(Wallet|tokens)/.test(landing))) {
+        if (Date.now() > end) {
+            await tab.screenshot({ path: `${shots}/fail-terminal-first.png` }).catch(() => {});
+            throw new Error(`the terminal does not show its landing screen as ${B}: "${landing.replace(/\s+/g, " ").slice(0, 200)}"; its frame was loaded ${loads()} times; the dock: ${JSON.stringify(await dockState(tab).catch(() => null))}; ${q.log.slice(-8).join(" | ")}`);
+        }
         await tab.waitForTimeout(150);
-        landing = await f.evaluate(() => window.__cli?.text() ?? "").catch(() => "");
+        landing = await screen();
     }
+    const loaded = loads();
     // The Wallet second. (Where frames' storage is kept apart its own page does not come up yet, as in the step above: said, not failed.)
     let wallet = "the wallet's page is up beside it";
     try {
@@ -582,8 +588,9 @@ await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet seco
     const state = await dockState(tab);
     check(state.active === "tokens" && state.open.includes("cli") && state.open.includes("tokens"), `the dock: ${JSON.stringify(state)}`);
     // The terminal is as it was: still this account's, and it did not start again.
-    const after = await f.evaluate(() => window.__cli?.text() ?? "");
+    const after = await screen();
     check(after.split("\n")[0].includes(B) && !/session is over/.test(after), `the terminal after the wallet was opened:\n${after}`);
+    check(loads() === loaded, `the terminal's page was loaded again when the wallet was opened (${loads() - loaded} times)`);
     const said = q.log.filter((l) => /do not agree on who is signed in/.test(l));
     check(said.length === 0, `the terminal's page said: ${said.join(" | ")}`);
     await tab.screenshot({ path: `${shots}/8-terminal-first.png` }).catch(() => {});
