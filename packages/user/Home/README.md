@@ -89,11 +89,27 @@ Each with the alternative that was not taken.
 14. **Apps are shown by a coloured letter**, not their own icons. No app
     publishes an icon the dock could read without asking that app's host.
 
+15. **The Terminal (`cli`) is one of the apps in the dock, and keeps its own
+    supervisor frame.** It runs other apps' text screens inside its page and
+    names the app each one speaks for, under the narrower rule the supervisor
+    has for the network's terminal page (an app's own actions only). Carried
+    through the dock's one supervisor as an ordinary app, every one of those
+    screens would be taken for `cli` itself; carried with the dock's word for
+    each named app, they would get the dock's wider rule. So for now its
+    plugin calls are its own frame's, as the terminal page's, under `cli`'s
+    own session, and a screen that needs another app's approval is answered
+    with that app's refusal, as in a tab: the dock's approval page is not
+    shown for it. Alternative, not built: the dock carries the terminal's
+    channels with a second mark ("the terminal page, in the dock") that keeps
+    the narrower rule, and carries its three own requests (a view's file,
+    which apps have views, a file chooser's answer).
+
 ## Not done
 
 - The wallet's page still makes a supervisor frame of its own for the parts
-  of it that use the older supervisor. It works in the dock where the browser
-  shares a frame's storage; its builder is moving it.
+  of it that use the older supervisor, and the Terminal's page makes one by
+  design for now (decision 15). Every other frame of the supervisor's host on
+  the tab is the dock's one. The walk asserts exactly that.
 - Safari, iOS and Firefox have not been run. `ui/e2e/home.mjs` runs in
   Chromium, and in Chromium with frames' storage kept apart per top-level
   page (the suites' Safari switch).

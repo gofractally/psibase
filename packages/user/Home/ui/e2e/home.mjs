@@ -340,4 +340,33 @@ await step(p, "a WINDOW of another network: the app asks, the dock asks the pers
     return `the bar: "${said}"; the window's opener is not the dock's page, and its try at sending the tab away gave ${hello.seen.sentTheTabAway}`;
 });
 
+await step(p, "the Terminal, from the dock: every app's text screen in a page, framed like any app; the wallet's screen opens in it and shows the account's PSI", async () => {
+    const asked = await open("cli", () => window.__cli?.ready === true);
+    const f = frameOf(page, "cli");
+    const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
+    const until = async (ok, why) => {
+        const end = Date.now() + T;
+        for (;;) {
+            const text = await screen().catch(() => "");
+            if (ok(text)) return text;
+            if (Date.now() > end) throw new Error(`the terminal does not show ${why}:\n${text}`);
+            await page.waitForTimeout(150);
+        }
+    };
+    const landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
+    // The wallet's card: its number is the key that opens it.
+    const card = /(\d)\s+Wallet/.exec(landing)?.[1];
+    check(card, `no card for the wallet on the landing screen:\n${landing}`);
+    await f.locator("#terminal").click();
+    await page.keyboard.press(card);
+    const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && /PSI\s+\d+\.\d{4}/.test(t), "the wallet's screen with the PSI balance");
+    const line = wallet.split("\n").find((l) => /PSI\s+\d+\.\d{4}/.test(l)).trim().replace(/\s+/g, " ");
+    check(new URL(page.url()).host === `home.${root}` && (await dockState(page)).active === "cli", "the terminal is not in front in the dock");
+    // WHOSE SUPERVISOR: the terminal's page still makes a frame of the supervisor's host of its own (it speaks to it
+    // with its own copy of the link, as the network's terminal page): said here, as the wallet's is.
+    const own = page.frames().filter((x) => x.parentFrame() === f).map((x) => `${new URL(x.url()).host.split(".")[0]}${new URL(x.url()).pathname}`);
+    await shot("6-terminal");
+    return `${asked}; the wallet's screen: "${line}"; frames of the terminal page's own: ${own.join(", ") || "none"}`;
+});
+
 await done();
