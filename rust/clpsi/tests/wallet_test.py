@@ -1301,14 +1301,15 @@ def c5_terminal(alice, bob, token):
     # The Issuer screen; a second token; a symbol with its price first,
     # and clpsi's question with the arguments decoded.
     screen = alice.headless('until:PSI 5 until:CAT dump')
-    check('CAT' in screen and 'RECALLABLE' in screen and 'yours' in screen, 'Issuer: the tokens alice owns')
+    check('CAT' in screen and 'RECALLABLE' in screen and 'HOLDERS' in screen, 'Issuer: the tokens alice issues')
     # (A name nobody has: a run with --from comes here more than once.)
     import random
     dog = 'd' + ''.join(random.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(4))
     DOG = dog.upper()
-    keys = ('until:PSI 5 until:CAT n text:0 Tab text:1000 Enter until:Token_created PageDown '
-            'y text:%s Enter Enter until:%s_costs dump Enter until:Sign_this_transaction dump colours Enter until:%s_is_on_Token'
-            % (dog, DOG, DOG))
+    # (The form of a new token asks its name first: what its issuer calls it.)
+    keys = ('until:PSI 5 until:CAT n text:n%s Tab text:0 Tab text:1000 Enter until:Token_created PageDown '
+            'y text:%s Enter Enter until:%s_costs dump Enter until:Sign_this_transaction dump colours Enter until:%s_is_on_alice'
+            % (dog, dog, DOG, DOG))
     screen = alice.headless(keys, size='110x40')
     parts = screen.split('----\n')
     check('%s costs 5.0000 PSI now' % DOG in parts[0] and 'Enter: Buy' in parts[0], 'buying a symbol shows its price first')
@@ -1320,7 +1321,7 @@ def c5_terminal(alice, bob, token):
           'and its arguments DECODED by the service\'s schema, not "method and size"')
     colours = parts[2].splitlines()
     check(colours[-1].startswith('####') and any('#' in line for line in colours[5:-1]), 'in clpsi\'s reserved colour')
-    check(DOG + ' is on alice.' in parts[3], 'Enter signs: bought (the token by its issuer\'s name of it)')
+    check(DOG + ' is on alice.N' + DOG in parts[3], 'Enter signs: bought (the token by its issuer\'s name of it)')
 
     # An icon from a file the user names: the client reads it for the view.
     icon = '/tmp/clpsitesticon.png'

@@ -353,8 +353,9 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
             ])
         })
         .collect();
+    // (A token's name is its issuer's name of it, whole: "bridge.closed.PSI".)
     let widths = [
-        Constraint::Length(10),
+        Constraint::Length(20),
         Constraint::Length(6),
         Constraint::Length(18),
         Constraint::Length(18),
