@@ -6,8 +6,8 @@
 #     closed   https://closed.localhost:8843
 #
 # each with the wallet, the bridge, the symbol app and the exchange (the
-# default packages, with Merkle, Relay and Bridge), named "open-network"
-# and "closed-network" (a network's name is an account's name: eight
+# default packages, with Merkle, Relay and Bridge), named "open-net"
+# and "closed-net" (a network's name is an account's name: eight
 # characters or more; the bridge calls their tokens by the first word,
 # "open" and "closed") so that each proves the other's name, each registered on the
 # other and endorsed by the other's producers (the bridge on head uses
@@ -50,7 +50,7 @@ CARRY=${CARRY:-$BUILD/carrier-target/aarch64-apple-darwin/release/carry}
 
 mkdir -p "$(dirname "$WORK")"
 echo "== booting the two networks (a few minutes)"
-HOST_A=$OPEN PORT_A=$PORT_OPEN NAME_A=open-network HOST_B=$CLOSED PORT_B=$PORT_CLOSED NAME_B=closed-network CARRY=$CARRY \
+HOST_A=$OPEN PORT_A=$PORT_OPEN NAME_A=open-net HOST_B=$CLOSED PORT_B=$PORT_CLOSED NAME_B=closed-net CARRY=$CARRY \
     "$HERE/two-chains.sh" "$BUILD" "$WORK" > "$WORK.boot.log" 2>&1 || { tail -5 "$WORK.boot.log" >&2; echo "the boot failed; see $WORK.boot.log" >&2; exit 1; }
 mv "$WORK.boot.log" "$WORK/boot.log"
 grep '^chain ' "$WORK/boot.log"

@@ -78,7 +78,8 @@ for attempt in 1 2 3 4; do
             seen=$(call "$HERE_HOME" meet "{\"network\":\"$NETWORK\"}") || { echo "$seen" | tail -1 >&2; exit 1; }
             seen=$(echo "$seen" | json_of)
             name=$(echo "$seen" | field name)
-            echo "You have not sent to $NETWORK before. ${name:+It calls itself $name.}${name:-Its name is not confirmed here yet.}"
+            if [ -n "$name" ]; then called="It calls itself $name."; else called="Its name is not confirmed here yet."; fi
+            echo "You have not sent to $NETWORK before. $called"
             ask "Send to $NETWORK?" || { echo "Nothing was sent."; exit 1; }
             call "$HERE_HOME" use_provider "{\"provider\":\"$NETWORK\",\"chain\":\"$(echo "$seen" | field chain)\"}" > /dev/null
             ;;
@@ -98,7 +99,8 @@ receipt=$(echo "$out" | json_of) || { echo "the send's answer could not be read:
 SEQ=$(echo "$receipt" | field seq)
 LINK=$(echo "$receipt" | field link)
 BODY=$(printf '%s' "$LINK" | sed -n 's/.*[?&]body=\([A-Za-z0-9_-]*\).*/\1/p')
-echo "Sent $AMOUNT $TOKEN to $TO."
+case "$TOKEN" in *[!0-9]*) SHOWN=$TOKEN ;; *) SHOWN="#$TOKEN" ;; esac
+echo "Sent $AMOUNT $SHOWN to $TO."
 
 # ---- 2. receive it on the other network, as yourself ----
 waits() { echo "It arrives when somebody with an account on $NETWORK opens it there:"; echo "  https://bridge.$NETWORK$LINK"; }

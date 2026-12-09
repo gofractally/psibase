@@ -169,6 +169,25 @@ if [ "$CHAINS" = "a b" ]; then
         local host=${1#https://}; host=${host%/}
         curl -sS --cacert "$CA/ca.pem" "https://relay.$host/graphql" -H 'Content-Type: application/graphql' -d 'query { chains { channel } }' | python3 -c "import json,sys;print(len(json.load(sys.stdin)['data']['chains']))" 2>/dev/null || echo 0
     }
+    # A NAMED CHAIN IS REGISTERED ONLY ONCE ITS NAME CAN BE PROVEN (its
+    # name's checkpoint is irreversible): the registration then proves the
+    # name in the same transaction, and the channel is not left unnamed.
+    name_provable() { # host:port
+        local at=$1
+        for _ in $(seq 1 90); do
+            if curl -sS --cacert "$CA/ca.pem" "https://merkle.$at/graphql" -H 'Content-Type: application/graphql' \
+                -d 'query { identity { irreversible range } events(emitter: "branding", key: "6e616d65") { block } }' | python3 -c "
+import json,sys
+d=json.load(sys.stdin)['data']
+blocks=[e['block'] for e in d['events']]
+r=d['identity']['range']
+sys.exit(0 if blocks and d['identity']['irreversible'] >= (max(blocks)//r + 1)*r + 1 else 1)" 2>/dev/null; then return 0; fi
+            sleep 2
+        done
+        echo "the name of $at did not become provable: it is registered unnamed" >&2
+    }
+    [ -z "${NAME_A:-}" ] || name_provable "$HOST_A:$PORT_A"
+    [ -z "${NAME_B:-}" ] || name_provable "$HOST_B:$PORT_B"
     # (A chain is proven from a checkpoint: the carrier is asked until the
     # other chain holds the channel.)
     for _ in $(seq 1 40); do
