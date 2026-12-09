@@ -165,7 +165,12 @@ def main():
         run(home)
         print('%d checks passed' % checks + (', %d skipped' % skipped if skipped else ''))
     finally:
-        home.stop()
+        if keep:
+            # (With --keep the home stays too, with clpsi's own log: for looking into a failure.)
+            subprocess.run([CLPSI, 'vault', 'stop'], env=home.env, capture_output=True)
+            print('the home of this run: ' + home.dir)
+        else:
+            home.stop()
         if booted and not keep:
             stop()
 
@@ -318,13 +323,13 @@ def view(home, alice, bob, here, there):
     # A network not said yes to from the VIEW's side: forget the yes of the sends above, so that clpsi's own question is seen.
     os.remove(home.dir + '/home/networks/sent-to.json')
     to = '%s@%s' % (bob, there)
-    keys = ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:3', 'Tab', 'text:' + to, 'Enter', 'until:a_approve_once', 'a', 'until:Finish_what_you_send', 'dump', 'Enter', 'until:Arrived_on', 'dump'])
+    keys = ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:3', 'Tab', 'text:' + to, 'Enter', 'until:a_approve_once', 'a', 'until:Finish_what_you_send', 'dump', 'Enter', 'until:Arrived_on_' + there, 'dump'])
     code, shown = home.run('open', 'bridge', '--headless', '--size', '120x40', '--keys', keys, timeout=300)
     check('Finish what you send to %s, which calls itself "closed' % there in shown and 'as your account %s there?' % alice in shown,
           'the view\'s send: clpsi itself asks, once, naming the address and the confirmed name', shown[-6000:])
     check('Arrived on %s.' % there in shown, 'and the view shows: Arrived on %s.' % there, shown[-6000:])
     code, shown = home.run('open', 'bridge', '--headless', '--size', '120x40', '--keys',
-                           ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:1', 'Tab', 'text:' + to, 'Enter', 'until:a_approve_once', 'a', 'until:Arrived_on', 'dump']), timeout=300)
+                           ' '.join(['until:send', 's', 'until:Enter_send', 'text:PSI', 'Tab', 'text:1', 'Tab', 'text:' + to, 'Enter', 'until:a_approve_once', 'a', 'until:Arrived_on_' + there, 'dump']), timeout=300)
     check('Arrived on %s.' % there in shown and 'Finish what you send' not in shown, 'a second send from the view arrives with no question', shown[-6000:])
 
 
