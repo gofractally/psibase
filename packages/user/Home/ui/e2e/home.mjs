@@ -459,17 +459,24 @@ await step(p, "ON AN APP'S OWN HOST (not in the dock): the same request is refus
 });
 
 await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with a link that opens the app in its own tab (no button that leads back to the same thing)", async () => {
-    // The Referer is taken off the request for the Files app's frame, as a browser setting, an extension or a proxy
-    // would: the node then cannot tell that the dock asks, and refuses.
+    // WHAT THE NODE DOES with a frame's document asked for by a page of this network that does not say which page:
+    // asked here directly, with the browser's own labels for such a request and no Referer; and with the dock's
+    // Referer, for comparison.
     const files = originOf("ipfs");
+    const asFrame = { "sec-fetch-site": "same-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" };
+    const unsaid = await context.request.get(`${files}/`, { headers: asFrame, maxRedirects: 0 });
+    const said = await context.request.get(`${files}/`, { headers: { ...asFrame, referer: `${HOME}/` }, maxRedirects: 0 });
+    check(unsaid.status() === 403 && (await unsaid.text()).includes("a page may not ask another app's host"), `with no Referer the node answered ${unsaid.status()}`);
+    check(said.status() !== 403, `with the dock's Referer the node answered ${said.status()}`);
+    // IN THE BROWSER the same answer is given to the Files app's frame here (a browser does not let a test take
+    // one header off a request it makes, so the node's own refusal, as just read, is what the frame is answered).
+    const refusal = { status: unsaid.status(), contentType: "application/json", body: await unsaid.text() };
     let stripped = 0;
     await context.route(`${files}/**`, (route) => {
         const request = route.request();
         if (!request.isNavigationRequest() || request.frame().parentFrame() === null) return route.continue();
-        const headers = { ...request.headers() };
-        delete headers.referer;
         stripped++;
-        return route.continue({ headers });
+        return route.fulfill(refusal);
     });
     await page.click('#dock [data-open="ipfs"]');
     const note = page.locator("#note:not([hidden])");
@@ -482,16 +489,16 @@ await step(p, "a browser that does not say where a request comes from: the app's
     }
     // Back in the dock with the app still refused: the round was not what it lacked, and the dock says what is.
     await page.waitForFunction(() => /cannot open here/.test(document.getElementById("note")?.textContent ?? ""), null, { timeout: T });
-    const said = (await note.innerText()).replace(/\s+/g, " ");
-    check(said.includes("Your browser is set not to tell sites where a request comes from, so Files cannot open here."), `the dock says: ${said}`);
+    const words = (await note.innerText()).replace(/\s+/g, " ");
+    check(words.includes("Your browser is set not to tell sites where a request comes from, so Files cannot open here."), `the dock says: ${words}`);
     const link = note.locator("a");
     check((await link.innerText()) === "Open Files in its own tab" && (await link.getAttribute("href"))?.startsWith(`${files}/`) && (await link.getAttribute("target")) === "_blank", `the link: ${await link.evaluate((a) => a.outerHTML)}`);
     check((await note.locator("button").count()) === 0, "the note still has a button that leads back to the same thing");
-    check(stripped > 0, "no request for the frame's document had its Referer taken off");
+    check(stripped > 0, "the frame's document was never asked for");
     const refused = await frameOf(page, "ipfs")?.evaluate(() => document.body?.innerText ?? "").catch(() => "");
     await context.unroute(`${files}/**`);
     await shot("7-no-referer");
-    return `"${said}"; the frame holds the node's refusal: ${String(refused).slice(0, 90)}`;
+    return `the node: 403 with no Referer, ${said.status()} with the dock's; the dock: "${words}"; the frame holds the node's refusal: ${String(refused).slice(0, 90)}`;
 });
 
 await done();
