@@ -15,8 +15,10 @@ Code: `src/index_threads.rs` (the log, the record, the threads, the join),
 `write_revision`), `src/db.rs` and `src/db_mode.rs` (the databases and who
 may read and write them), `src/native_functions.rs` (`index_event`,
 `index_set_root`), `src/event_indexer.rs` (`index_stream`). Tests:
-`tests/index_threads.rs`, the tests in `src/index_threads.rs`, and
-`../psinode/live/index_threads_live.py`.
+`tests/index_threads.rs`, the tests in `src/index_threads.rs`,
+`../psinode/live/index_threads_live.py` (the history index) and
+`../psinode/live/index_requests_live.py` (index requests, a producer and a
+node that follows).
 
 ## Consensus: what changed and what did not
 
@@ -24,7 +26,7 @@ may read and write them), `src/native_functions.rs` (`index_event`,
 |---|---|
 | A block that makes no index request | Has the same bytes, the same header and the same id as before. Nothing an existing service does is changed |
 | Order of closing a block | Changed in the node, with no effect on bytes: the index threads are joined first, then the header is computed |
-| New, in the Rust node only | The two host functions, the three databases, the record of failed events inside a block, one code row flag. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
+| New, in the Rust node only | The three host functions (`indexEvent`, `indexSetRoot`, `indexGasStated`), the three databases, the record of failed events inside a block, one code row flag. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
 | Off unless a node is told | The index threads' root in the header (`IndexThreads::root_in_header`). Nothing sets it |
 
 ## The databases
@@ -491,10 +493,11 @@ a node that follows (PB-E15).
 |---|---|
 | `indexEvent(gas: u64, thread: u32, service: u64, key: ptr, keyLen: u32, value: ptr, valueLen: u32, flags: u32) -> u32` | Wasm type `(i64 i32 i64 i32 i32 i32 i32 i32) -> i32`. Transaction and trial run only |
 | `indexSetRoot(root: ptr, len: u32)` | Wasm type `(i32 i32) -> ()`. On an index thread, by a service that cannot fail |
+| `indexGasStated() -> u64` | Wasm type `() -> i64`. In a transaction, by a privileged service. The gas the transaction's `indexEvent` calls have stated so far |
 | `kvOpen(17 \| 18 \| 19, prefix, mode)` | Read anywhere but a proof. Write on that database's index thread only. As for every database, the caller must be privileged or hold a handle another service exported |
 | Action `index` on the index service | Arguments above. Sender 0 |
 | `CodeRow::INDEX_CANNOT_FAIL` | `1 << 4` in the code row's flags |
-| Admission | A module that imports `indexEvent` or `indexSetRoot` is admitted (`psizam::admission::INDEX_HOST_FUNCTIONS`, a table of its own after the two the C++ derives) |
+| Admission | A module that imports `indexEvent`, `indexSetRoot` or `indexGasStated` is admitted (`psizam::admission::INDEX_HOST_FUNCTIONS`, a table of its own after the two the C++ derives) |
 
 ## Failure, forks, restart, catch-up
 
@@ -529,8 +532,8 @@ right. Words in quotation marks are the owner's.
 | 2a | The block's record of failed events stays. "Producer always logs the failed index (either fail list, bitset, or success list depending on size)". Every node runs every event and compares | **BUILT** as a check in both directions. The form: **BUILT** as one coder with two meanings, and no record when nothing failed, see [The record's form](#the-records-form) |
 | 3 | "the producers wall clock stop still remains, it cancels the active transaction and any events it emitted, indexers cannot see any events until a transaction is committed." | **BUILT** and tested: a transaction that the producer's clock stops after it made three index requests leaves nothing on any index thread |
 | 4 | "event processing threads cannot call other services, and can only read/write their own database." | **BUILT**: a call out of an index service fails the event ("an index service cannot call another service"). Tested |
-| 5 | "the virtual server needs to charge based on estimate gas when indexEvent(gas...) so the total cost of gas is billed like CPU." "the user is always billed the upper estimate." | **NOT BUILT**. Where the hand-over is, and what the node must add, is in [Billing](#billing-where-the-hand-over-is-step-e-not-built) |
-| 6 | The node's trial run of a transaction also runs its events, one after another on one worker, and records for each transaction and thread the gas used and the time | **BUILT** in the node's library and tested; on a running node it does not happen yet. See [Trial runs, records and the budget](#trial-runs-records-and-the-budget-steps-c-and-d) |
+| 5 | "the virtual server needs to charge based on estimate gas when indexEvent(gas...) so the total cost of gas is billed like CPU." "the user is always billed the upper estimate." | **The node side is BUILT** (`indexGasStated`); the service side and the C++ twin are not. See [Billing](#billing-where-the-hand-over-is-step-e-the-node-side-is-built-the-service-side-is-not) |
+| 6 | The node's trial run of a transaction also runs its events, one after another on one worker, and records for each transaction and thread the gas used and the time | **BUILT** and tested, and seen on a live node: every thread that tries transactions runs them. See [Trial runs, records and the budget](#trial-runs-records-and-the-budget-steps-c-and-d) |
 | 7 | The producer's budget for an index thread: time to the block's deadline, less a reserve (50 ms, configurable), less what is already admitted. A transaction whose events do not fit on every thread it uses is put off to the next block; nothing is recorded. The thread publishes real gas and time; the chain thread takes back the difference. "the producer still maintains its own subjective measure of gas per sec, per service and uses estimated wallclock remaining to soft-fail transaction that might blow past the limit regardless of the objective gas left." "basic principle, the producer attempts to use its own metrics to determine if it should 'soft abort' a transaction, the user is always billed the upper estimate." | **BUILT** and tested, and wired into the producer's loop. See the same section |
 | 8 | "each indexer service gets a reputation for the variance in its runtime, and variance in its gas usage relative to dry-run estimate. We can track this subjectively, logging it in block summary." For each index service: ns a gas, variance of time, the ratio of real gas to trial gas and its variance. The budget charges the trial estimate widened by the variance, never more than the stated limit at the service's ns a gas (this last reading is the coordinator's, not the owner's words). One log line a block for each active service; shown under `/native/admin/perf` | **BUILT**: the record and the log line. **NOT BUILT**: `/native/admin/perf` (it does not show the index threads' other numbers either) |
 | 9 | A consensus cap on stated event gas for a thread in a block | **OPEN**. The coordinator's proposal. Not confirmed by the owner. Not built |
@@ -699,25 +702,83 @@ gas, Y us an event (deviation Z us), gas against the trial run R
 - The producer's loop tells the block its deadline before each
   transaction (`producer.rs`, from the block timer).
 
+**Trial runs on a running node** (`IndexThreads::trial_indexing`,
+`IndexThreads::for_trials`; `psinode-http/src/threads.rs`,
+`psinode/src/http.rs`). BUILT.
+
+- Every thread that tries a transaction before it is in a block (the HTTP
+  threads and the workers of the run queue) has an `IndexThreads` of its
+  own that does trial runs and nothing else. It starts no index thread.
+- All of them share the node's memory of trial runs (`Estimates`), so the
+  producer's budget finds what any of them measured.
+- A trial needs contexts of its own (one for each engine: counted and not
+  counted). A thread makes them the first time it runs a trial, with the
+  factory the node's index threads use. So each such thread compiles its
+  own copy of an index service the first time it meets it (from the
+  node's shared directory of compiled code when it is there).
+- A trial and the real index thread can work at the same moment on the
+  same `events` database. The trial reads the state of the block before
+  and throws its writes away. It waits for no index thread, and nothing
+  of it reaches the block.
+- Only index threads that are threads (`PSINODE_INDEX_THREADS=threads`)
+  give trial runs to other threads. With `inline` the chain thread's
+  contexts cannot be made elsewhere, and there are none.
+
+**A transaction that never fits** (coordinator, 2026-12-08: no new rule).
+
+- It is put off like any transaction that does not fit a block: the
+  producer keeps it (`deferred_transactions`) and tries it again at the
+  start of the next block (`retry_deferred_transactions`).
+- It does not hold back those behind it. The producer's loop goes on to
+  the next transaction in the same block.
+- It leaves the queue when its own expiration passes: the transaction
+  service refuses it then, as it refuses any expired transaction.
+- Until then it costs the producer one more execution of the transaction
+  in every block. Nothing bounds that but the expiration.
+- **A first request can look as if it never fits.** With no trial run and
+  no record of the service, the time allowed is the stated gas at 0.3 ns a
+  gas. A request that states more than about 3,000,000,000 gas is then
+  allowed more than a whole block of one second and is put off. It gets in
+  once a trial run of it exists (normally before the producer first sees
+  it) or the service has a record. On a node with
+  `PSINODE_INDEX_THREADS=inline` there are no trial runs, so such a
+  request waits for the service's record, which only another, smaller
+  request can begin.
+
+**What the node shows** (`GET /native/admin/perf`, member `indexThreads`;
+`IndexPerf`). BUILT. The member is not in the C++ node's answer. It is
+absent on a node without index threads. Written by the chain thread at
+every join. Times in nanoseconds.
+
+| Member | Meaning |
+|---|---|
+| `blocks`, `blocksWithWork` | blocks joined; those with an event of either sort |
+| `joinNs`, `joinMaxNs` | time the chain thread waited at the join, total and the longest |
+| `busyNs` | time the index threads worked, all together |
+| `requests`, `historyEvents`, `failed`, `gasUsed` | counts since the node started |
+| `postponed` | transactions put off because an index thread had no time left |
+| `backlogHighNs` | for each of the 4 threads, the most time ever allowed at one moment for requests it had not finished |
+| `trialsRemembered` | trial runs in the node's memory |
+| `services` | one record for each index service |
+
+A service's record: `service`, `events`, `failed`, `gasUsed`, `ns`,
+`nsPerGas` (null when it used no gas), `meanNs`, `deviationNs`,
+`comparedWithTrial` (events that had a trial run), `gasRatio` and
+`gasRatioDeviation` (gas in the block divided by gas in the trial; null
+without a trial).
+
 **What is not done.**
 
-- **On a running node no trial run of index requests happens yet.** The
-  hook is in the speculative run (`run_queue.rs`), but the threads that do
-  speculative runs have no `IndexThreads`. They need one each (it can run
-  inline) sharing the node's `Estimates`. Until then the budget uses the
-  service's record, or the stated gas.
-- A trial run while the same thread's real index thread is working was not
-  tested (two writers of one `events` database, one of which keeps
-  nothing).
-- A transaction that could never fit (its stated gas at the dearest rate
-  is more than a whole block) is put off every time. The producer's queue
-  needs a rule to drop it. Not built.
 - The record is not stored: it starts empty when the node starts.
+- `postponed` counts each time a transaction is put off, not each
+  transaction: one that is put off in three blocks counts three.
 
 Tests: `a_trial_run_measures_index_requests_and_keeps_nothing`,
-`a_producer_puts_off_what_an_index_thread_has_no_time_for`.
+`a_trial_run_beside_an_open_block_neither_waits_nor_is_seen`,
+`a_producer_puts_off_what_an_index_thread_has_no_time_for`,
+`a_transaction_put_off_does_not_hold_back_the_next`.
 
-### Billing: where the hand-over is (step E, NOT BUILT)
+### Billing: where the hand-over is (step E: the node side is BUILT, the service side is not)
 
 **How CPU is billed today.** The node does not push a number. The
 transaction service pulls it:
@@ -732,21 +793,28 @@ transaction service pulls it:
 3. `Transact` gives the number to `VirtualServer::useCpuSys(sender, ns)`,
    then calls `VirtualServer::finishTx`.
 
-**What the node must add for event gas** (one number a transaction, as
-psibase-ea asked):
+**What the node has for event gas** (one number a transaction, as
+psibase-ea asked). BUILT on the node side.
 
-- The sum of the gas stated in the transaction's `indexEvent` calls so
-  far (threads 2 and 3; thread 1 states none). The chain thread already
-  sees every request; it needs one counter that begins at zero with each
-  transaction.
-- A way for `Transact` to read it at the same place it reads the CPU
-  time. Proposed: a host function `indexGasStated() -> u64`, for a
-  privileged service. Unlike the CPU time it is the same on every node, so
-  it needs no subjective service in between: `Transact` can call it and
-  pass it to `VirtualServer` next to `useCpuSys`.
-- A new host function is a change to which modules are admitted, so it
-  needs its C++ twin before any service imports it.
-- Not built: the counter, the host function, the service side.
+- The node keeps the sum of the gas stated in the transaction's
+  `indexEvent` calls so far (`BlockContext::index_gas_stated`). It begins
+  at zero with each transaction. Thread 1 states none, so only threads 2
+  and 3 add to it. It is the stated gas (the upper estimate the user is
+  always billed), not what the events use.
+- `indexGasStated() -> u64` reads it. Only a privileged service may call
+  it, and only in a transaction. An index service is refused it.
+- Unlike the CPU time it is the same on every node. So it needs no
+  subjective service in between: `Transact` can call it where it calls
+  `CpuLimit::getCpuTime()` and pass it to `VirtualServer` next to
+  `useCpuSys`.
+- **It changes which modules a node admits.** A node without the function
+  refuses a service that imports it. The C++ node needs the same function
+  with the same count before any service imports it. Nothing in
+  `packages/` imports it.
+- Not built: the service side (`Transact`, `VirtualServer`), and the C++
+  twin.
+
+Test: `the_gas_a_transaction_states_can_be_read`.
 
 ### Host calls: what an index service may call and what it costs
 
@@ -831,7 +899,11 @@ just before; one run; a small database in memory):
      reads are cold has a slower record and fewer of its requests are
      admitted. Gas then bounds time only for warm reads.
   Recommendation: 2 now, with the number in 1 measured on real storage
-  before the constants are final. The owner decides.
+  before the constants are final.
+- **Decided (coordinator, 2026-12-08): way 2.** The constants stay. The
+  producer's time budget carries cold reads. **This is provisional**: it
+  waits for a measurement of a cold read on real storage. None has been
+  made.
 
 ### The record's form
 
@@ -1257,6 +1329,69 @@ fresh producer boots the 71 packages of the dev chain in each of `off`,
 boot takes the same 21 to 23 s. Run again at 4b8d0168b (with the bound that is now removed):
 the same. This is the only live run of `x-index` on thread 0.
 
+**A live node with index requests** (2026-12-09, load average 5.7 / 5.1 /
+8.4 at the start, 7.2 / 6.0 / 8.2 at the end).
+`../psinode/live/index_requests_live.py`; release build; the services of
+the 6 December C++ build.
+
+- No package makes an index request yet. So the run deploys test services
+  written by the ignored test `write_live_services`: `idxa` and `idxfail`
+  on thread 3, `idxb` and `idxslow` on thread 2, `idxroot` (cannot fail)
+  on thread 1, and three services whose every action makes requests.
+- A producer and one node that follows it.
+- 40 transactions that each ask `idxa`, `idxb`, `idxfail`, `idxroot`: all
+  applied, in one block. `idxfail` never ends and ran out of its 2,000,000
+  gas 40 times. Nothing else failed.
+- One transaction with 8 requests to thread 1: refused with
+  "transaction exceeds maxCannotFailEventsPerTransaction (7)".
+- 6 transactions at once that each ask `idxslow` (about 270 ms of work,
+  5,600,005,520 gas used of 6,301,000,000 stated): all applied, 2 in block
+  53, 3 in block 54, 1 in block 55. The producer put a transaction off 5
+  times (`postponed`: 5). The most time allowed at once on thread 2 was
+  852 ms.
+- Every event in a block had a trial run from another thread, and used
+  exactly the gas of its trial (`gasRatio` 1.000, deviation 0.000, for
+  all four services that count gas).
+- Time for a gas as the node measured it: `idxa` 0.74, `idxb` 0.74 (short
+  events: mostly the fixed cost of an event), `idxfail` 0.29 (an empty
+  loop), `idxslow` 0.049 (a counting loop).
+- The join: 56 blocks, 15 ms waited in all, the longest 1.1 ms.
+- The node that follows logged no error. After both were stopped they were
+  at the same head (block 60, the same id), and their three `events`
+  databases held the same rows (41, 42 and 81).
+- The table of failed events held 40 rows, all in `events3`, one for each
+  failed event. Each has the time of block 40, a whole second, which is
+  the block's time and not the node's clock.
+- **Not checked live: that a failed row is gone after an hour.** The run
+  lasts a minute. The rule is tested with block times 59 and 61 minutes
+  apart (`a_failed_event_is_read_for_an_hour`).
+- **What the first try showed.** An index service that is not privileged
+  cannot open its `events` database: `kvOpen` is for privileged services
+  only, so every event failed with "service may not open databases" (the
+  same on both nodes; 126 failed rows; the cannot-fail service's failures
+  were logged as errors). The run gives each index service the privileged
+  flag with `setcode::setFlags`. See point 18 below: an ordinary index
+  service needs a way to get a handle on its own rows before any is
+  deployed.
+- **What is missing for the transfer load** (`index_threads_live.py`
+  without `--boot-only`): services built from this branch. The token
+  service of the only build I may use has no `transfer` action with the
+  arguments `psibase-load` and `tps_bench.py` send, and the accounts of
+  the load get their resources by such a transfer. A cmake build of this
+  branch's `packages/` (a build tree of my own) is all it needs. I did
+  not make one in this round.
+
+**Memory of the tests** (2026-12-08). The full run of
+`tests/index_threads.rs` once ended with "Cannot allocate memory". It was
+the tests, not a leak in the node.
+
+- Every open store keeps about 145 MB resident whatever size it is asked
+  for (a test with two nodes: 290 MB; all tests at once: 3.9 GB; one at a
+  time: 0.7 GB).
+- The process's own memory stays under 30 MB through a run.
+- The test file now lets 4 tests hold stores at a time (`Turn`). The peak
+  is 1.2 GB.
+
 ## Where the page could not be built as written, was silent, or I chose
 
 1. **PB-S-O11, a service's put to `writeOnly` on the chain thread: not
@@ -1356,6 +1491,23 @@ the same. This is the only live run of `x-index` on thread 0.
 20. **The failed-events row has `blockTime`**, which the owner's and the
     coordinator's lists of its members do not name. It is what the hour is
     counted from.
+
+21. **An index service on a live chain must be privileged today** (seen
+    in the live run). It opens its `events` database with `kvOpen`, which
+    only a privileged service may call. The pages do not say how an
+    ordinary index service gets its handle. Until they do, deploying one
+    means giving it the privileged flag.
+22. **A transaction that never fits** has no rule of its own (coordinator,
+    2026-12-08). Its expiration removes it. Until then the producer runs
+    it once in every block.
+23. **`indexGasStated`** is the name and form I chose for step E's
+    hand-over. The pages do not name it.
+24. **The member `indexThreads` of `/native/admin/perf`** is not in the
+    C++ node's answer. Its members are mine.
+25. **Each thread that tries transactions has its own contexts for trial
+    runs**, and so its own compiled copy of each index service. With many
+    such threads and many index services that is memory and compile time
+    the pages do not count.
 
 ### Settled for now: two events that count gas differently (PB-E13)
 
