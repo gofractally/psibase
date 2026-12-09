@@ -130,7 +130,7 @@ pub mod service {
             0,
             0,
             String::new(),
-            TOKEN_NAME.to_string(),
+            crate::TOKEN_NAME.to_string(),
         );
         // (This service is the token's issuer from here on, for good:
         // the issuer of a token is the account that created it.)
