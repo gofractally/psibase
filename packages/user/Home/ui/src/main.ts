@@ -96,7 +96,7 @@ const heights = new Map<string, number>();
 /** app → who the app's own host says it is entered as, where it differs from the dock's account. */
 const others = new Map<string, string | null>();
 /** The apps whose page, in its frame, has said hello since it last loaded. */
-const greeted = new Set<string>();
+const greeted = new Map<string, number>();
 /**
  * How long a frame's document may be loaded without a word before the dock says the app is not open as this
  * account. A host that has no session for the visitor answers a page load by sending it to the sign-in page,
@@ -151,9 +151,10 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.src = `${originOf(app, here)}${path}`;
     pages.set(nextPage++, { app, frame });
     frame.addEventListener("load", () => {
-        greeted.delete(app);
+        // (A page says hello as its script starts, which is BEFORE its `load`: a hello just heard is this document's.)
+        const loadedAt = Date.now();
         setTimeout(() => {
-            if (frames.get(app) !== frame || greeted.has(app) || others.has(app)) return;
+            if (frames.get(app) !== frame || (greeted.get(app) ?? 0) > loadedAt - 10_000 || others.has(app)) return;
             others.set(app, null);
             if (app === active) draw();
         }, HELLO_WAIT_MS);
@@ -402,7 +403,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     }
     switch (m.type) {
         case "hello":
-            greeted.add(app);
+            greeted.set(app, Date.now());
             // (Said before the wait ran out for a slow page: the page is there after all. Who it runs as, it says next.)
             if (others.get(app) === null) {
                 others.delete(app);
