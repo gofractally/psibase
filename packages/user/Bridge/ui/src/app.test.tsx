@@ -478,6 +478,23 @@ describe("send to another chain", () => {
     });
 });
 
+describe("a link from another app", () => {
+    it("fills the form with who receives it, the token and the amount, sends nothing, and leaves the page's own address", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin, `/?to=bob%40${PROVIDER}&token=cfe&amount=2.5`);
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(["send-token", "send-amount", "send-to"].map((id) => (one(id) as HTMLInputElement).value)).toEqual(["cfe", "2.5", `bob@${PROVIDER}`]);
+        expect(plugin.acts()).toEqual([]);
+        expect(notes(section("send"))).toEqual([]);
+        expect(one("where")).toBeNull();
+    });
+    it("is not read where the wallet returned the person, and fills nothing where it carries nothing", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin, "/?other=1");
+        expect((one("send-to") as HTMLInputElement).value).toBe("");
+    });
+});
+
 describe("where a transfer goes: the other chain's window", () => {
     const fill = async (to = `bob@${PROVIDER}`) => {
         await type(one("send-token"), "cfe");
@@ -642,6 +659,12 @@ describe("where a transfer goes: the other chain's window", () => {
         await win.say({ bridge: 1, type: "heard", id: post[0].id });
         await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: true });
         expect(notes(section("send"))[1]).toEqual(["Arrived on chain-b.example.", false]);
+        // ITS WORD IS KEPT on this device: the row says so, says whose word it is under Details, and has no button left.
+        expect(plugin.made("arrived")).toEqual([{ to_chain: THERE, seq: 0 }]);
+        const row = all("sent-row")[0];
+        expect(words(one("sent-note", row))).toBe("Arrived on chain-b.example.");
+        expect(words(one("as-reported", row))).toBe("As chain-b.example's page reported.");
+        expect(one("post-receipt", row)).toBeNull();
         // THIS CHAIN'S OWN PROOF is the relay app's to read here: no address of this chain is entered for it.
         expect(plugin.made("set_provider")).toEqual([]);
         expect(plugin.made("provider").filter((asked) => asked.chain === HERE)).toEqual([]);

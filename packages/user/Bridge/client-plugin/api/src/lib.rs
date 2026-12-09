@@ -119,6 +119,11 @@ pub struct Progress {
     /// That time has passed by this device's clock. Not received by
     /// then, it can be voided on the other chain and then taken back.
     pub expired: bool,
+    /// THE OTHER NETWORK'S PAGE SAID IT ARRIVED THERE (its word, kept on
+    /// this device when that page reported it; this network is not told
+    /// on chain). A view says "Arrived", and that it is as that page
+    /// reported.
+    pub arrived: bool,
 }
 
 /// A transfer from another chain to this one: the chain and the number
@@ -508,6 +513,10 @@ interface! {
         /// provider is where that chain is reached.
         fn used_providers() -> Vec<UsedProvider>;
         fn use_provider(provider: String, chain: String);
+        /// Notes, on this device, that the other network's page reported
+        /// that transfer `seq` to `to_chain` arrived there
+        /// (`Progress::arrived`). Only for a transfer sent from this device.
+        fn arrived(to_chain: String, seq: u64);
         /// A NETWORK BY ITS ADDRESS, for a client with no second window
         /// (the terminal): which chain it is, as this chain shows it
         /// ([`ChainSeen`]: the name it has proven here; its address). One

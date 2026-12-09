@@ -2396,6 +2396,22 @@ fn take_back_gives_a_voided_transfer_back_into_what_the_bridge_holds_with_the_br
     assert_eq!(host.call_on("shop", "shop/view", "take_back", psio::to_pssz(&(there(), 0u64))), Err("this is for the Bridge app's own view".to_string()));
 }
 
+#[test]
+fn what_the_other_networks_page_reported_is_kept_on_the_device_and_shown_as_its_word() {
+    let mut host = Host::start();
+    host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
+    assert!(!host.sent()[0].arrived, "never told: on its way");
+    let applied = host.applied.len();
+    host.view("arrived", psio::to_pssz(&(there(), 0u64))).unwrap();
+    assert!(host.sent()[0].arrived);
+    assert_eq!(host.status(&there(), 0).unwrap().state, state::SENT, "what this network itself knows is unchanged");
+    assert_eq!(host.applied.len(), applied, "nothing is signed: it is the device's note");
+    // Said again: nothing more. A transfer this device did not send: refused.
+    host.view("arrived", psio::to_pssz(&(there(), 0u64))).unwrap();
+    assert_eq!(host.view("arrived", psio::to_pssz(&(there(), 5u64))), Err("no transfer number 5 to that network was sent from this device".to_string()));
+    assert_eq!(host.call_on("shop", "shop/view", "arrived", psio::to_pssz(&(there(), 0u64))), Err("this is for the Bridge app's own view".to_string()));
+}
+
 // ---- a client with no second window: a network by its address ----
 
 #[test]

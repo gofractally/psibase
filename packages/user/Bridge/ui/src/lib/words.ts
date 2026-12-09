@@ -132,9 +132,11 @@ export const steps = (row: Progress): [string, string][] => {
 };
 
 /** What this chain knows of a transfer sent from here. */
-export const sentState = (row: Progress): string => {
+export const sentState = (row: Progress, provider = ""): string => {
     switch (row.state) {
         case STATE.sent:
+            // (The other network's page said so, and this device kept its word: this network itself is not told.)
+            if (row.arrived) return `Arrived on ${provider || OTHER_NETWORK}.`;
             return "On its way. It arrives when it is opened on the other network.";
         case STATE.canTakeBack:
             return row.has_body
@@ -385,3 +387,5 @@ export const TITLES = {
 };
 export const CANCEL_TRANSFER = "Cancel transfer";
 export const VALID_DAYS = "Valid for (days)";
+/** Under a transfer's Details, where "Arrived" is the other network's page's word. */
+export const asReported = (provider: string) => `As ${provider || OTHER_NETWORK}'s page reported.`;

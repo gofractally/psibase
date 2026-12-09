@@ -65,6 +65,20 @@ export const backToTake = (where: { pathname: string; search: string }): number 
     return where.pathname === "/" && found ? Number(found[1]) : null;
 };
 
+/**
+ * WHAT ANOTHER APP'S LINK HANDS THE FORM (the wallet's "send it with the
+ * bridge"): `/?to=<name@network>&token=<number or symbol>&amount=<amount>`.
+ * It only fills the form; nothing is sent without the person's press.
+ * Null: the address carries none of it.
+ */
+export const handedOver = (where: { pathname: string; search: string }): { to: string; token: string; amount: string } | null => {
+    const asked = new URLSearchParams(where.search);
+    if (where.pathname !== "/" || asked.has("back")) return null;
+    const short = (name: string, most: number) => (asked.get(name) ?? "").trim().slice(0, most);
+    const [to, token, amount] = [short("to", 300), short("token", 32), short("amount", 40)];
+    return to || token || amount ? { to, token, amount } : null;
+};
+
 // ---- framed: the host shows the other app ----
 
 /** The trusted page that frames apps (the home page with its dock). */

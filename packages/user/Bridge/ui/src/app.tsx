@@ -8,7 +8,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useStat
 import { ChainName } from "@/components/chain-name";
 
 import { type Bridge, useBridge } from "@/hooks/use-bridge";
-import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, backToTake, keepDraft, needOf, takeDraft } from "@/lib/ask";
+import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, backToTake, handedOver as handedOverForm, keepDraft, needOf, takeDraft } from "@/lib/ask";
 import { type Other, type Windows, browserWindows, otherWindow } from "@/lib/other";
 import { type BridgePlugin, OWN_BALANCE, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
@@ -48,6 +48,7 @@ import {
     TRYING_AGAIN,
     VOIDED,
     allowCommand,
+    asReported,
     hostCannotConfirm,
     hostsToAllow,
     linkParts,
@@ -376,7 +377,9 @@ export const App = ({
         say(key, { text: SHOWING, bad: false });
         const posted = (answer: Posted) => {
             say(key, { text: postedSaid(answer.ok, provider), bad: !answer.ok });
-            void bridge.read();
+            // ITS WORD IS KEPT on this device: the transfer's row says "Arrived" from now on.
+            const noted = answer.ok ? plugin.call("arrived", { to_chain: chain, seq: parts.seq }).catch(() => null) : Promise.resolve(null);
+            void noted.then(() => bridge.read());
         };
         let exporting = false;
         window_.post(handed, posted, async (want) => {
@@ -455,6 +458,13 @@ export const App = ({
         if (taking !== null) {
             window.history.replaceState(null, "", "/");
             void press("received", null, async () => (await plugin.call("take", { token: taking })).text);
+            return;
+        }
+        // ANOTHER APP'S LINK (the wallet's "send it with the bridge"): the form is filled, and nothing more.
+        const handed = handedOverForm(window.location);
+        if (handed) {
+            window.history.replaceState(null, "", "/");
+            setForm((was) => ({ ...was, to: handed.to || was.to, token: handed.token || was.token, amount: handed.amount || was.amount }));
             return;
         }
         if (!backToSend(window.location)) return;
@@ -780,7 +790,7 @@ export const App = ({
                                             testid="sent-row"
                                             data={{ "data-chain": row.to_chain, "data-seq": String(row.seq), "data-state": row.state }}
                                             buttons={
-                                                row.state === STATE.sent && !row.expired && row.has_body ? (
+                                                row.state === STATE.sent && !row.expired && row.has_body && !row.arrived ? (
                                                     <Button size="sm" variant="outline" disabled={busy[key]} data-testid="post-receipt" onClick={() => (providerOfChain(row.to_chain) ? void handOver(key, providerOfChain(row.to_chain), row.to_chain, row.link) : say(key, { text: NO_PROVIDER_KEPT, bad: true }))}>
                                                         {finishOn(providerOfChain(row.to_chain) || OTHER_NETWORK)}
                                                     </Button>
@@ -795,7 +805,7 @@ export const App = ({
                                                 {row.amount} {row.token_name} to {row.receiver}
                                                 {providerOfChain(row.to_chain) ? `@${providerOfChain(row.to_chain)}` : ""}
                                             </p>
-                                            <p data-testid="sent-note">{sentState(row)}</p>
+                                            <p data-testid="sent-note">{sentState(row, providerOfChain(row.to_chain))}</p>
                                             <details className="text-muted-foreground" data-testid="sent-details">
                                                 <summary className="cursor-pointer">{DETAILS}</summary>
                                                 <div className="space-y-1 pt-1">
@@ -811,6 +821,7 @@ export const App = ({
                                                             </li>
                                                         ))}
                                                     </ol>
+                                                    {row.arrived && row.state === STATE.sent && <p data-testid="as-reported">{asReported(providerOfChain(row.to_chain))}</p>}
                                                     {untilWhen(row) && <p data-testid="until-when">{untilWhen(row)}</p>}
                                                     {row.state === STATE.sent && (
                                                         <>

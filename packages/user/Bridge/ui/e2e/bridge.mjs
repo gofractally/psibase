@@ -1052,6 +1052,13 @@ if (sentFromPage)
         if (!new RegExp(`^[\\d.,]+ .+ for ${NAME.B}$`).test(shown)) throw new Error(`the window shows: ${shown}`);
         // NO PRESS was made on either page since the wallet's approval: the row's button was never used.
         postedThere = true;
+        // THE ROW SAYS SO from now on (the other page's word, kept on this device), and offers no button.
+        const row = sentRow(page, linkAB);
+        let rowSays = "";
+        await until(a, "the transfer's row does not say that it arrived", async () => ((rowSays = await flat(row.locator('[data-testid="sent-note"]'))), rowSays === `Arrived on ${rootB}.`), 30000).catch((e) => {
+            throw new Error(`${e.message}; it says: ${rowSays}`);
+        });
+        if (await row.locator('[data-testid="post-receipt"]').count()) throw new Error("the row of a transfer that arrived still offers a button");
         const shot = await windowShot(a, "arrived");
         await page.bringToFront();
         const waits = seen;

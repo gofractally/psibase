@@ -55,6 +55,9 @@ pub struct Sent {
     pub body: Vec<u8>,
     /// The days it was given to be received.
     pub days: u16,
+    /// (Added later: a trailing optional.) The other network's page said
+    /// it arrived there: its word, kept on this device, nothing on chain.
+    pub arrived: Option<bool>,
 }
 table!(Sent, persistent, (String, u64), |row| (row.to_chain.clone(), row.seq));
 
@@ -283,6 +286,7 @@ async fn progress(row: &Sent) -> Result<Progress> {
         locked: row.locked,
         link: logic::link(&chain, row.seq, &row.body),
         has_body: !row.body.is_empty(),
+        arrived: row.arrived == Some(true),
         ..Progress::default()
     };
     if row.days > 0 {
@@ -790,7 +794,7 @@ impl ApiHandler for Bridge {
         match found {
             Some((seq, body)) => {
                 receipt.link = logic::link(&here_hex()?, seq, &body);
-                Table::<Sent>::new().put(&Sent { to_chain, seq, token: info.id, units, receiver: receiver_name, locked: !wrapped, sent_at: pcp::now_ms() / 1000, body, days }).await?;
+                Table::<Sent>::new().put(&Sent { to_chain, seq, token: info.id, units, receiver: receiver_name, locked: !wrapped, sent_at: pcp::now_ms() / 1000, body, days, arrived: None }).await?;
                 text.push_str(&format!(" It is on its way, as number {seq}, and can be received there for {days} {}.", if days == 1 { "day" } else { "days" }));
                 if !receipt.link.ends_with('=') {
                     text.push_str(" Keep the link: it is what the transfer is received with.");
@@ -1083,6 +1087,20 @@ impl ApiHandler for Bridge {
         the_carrier().set_provider(chain.clone(), provider.clone()).await?;
         Table::<Used>::new().put(&Used { provider, chain, since: pcp::now_ms() / 1000 }).await?;
         emit().transfers_changed();
+        Ok(())
+    }
+
+    async fn arrived(&self, to_chain: String, seq: u64) -> Result<()> {
+        mine()?;
+        let to_chain = logic::hex(&chain_of(&to_chain)?);
+        let table = Table::<Sent>::new();
+        let Some(row) = table.get(&(to_chain, seq)).await? else {
+            return Err(Error::new(format!("no transfer number {seq} to that network was sent from this device")));
+        };
+        if row.arrived != Some(true) {
+            table.put(&Sent { arrived: Some(true), ..row }).await?;
+            emit().transfers_changed();
+        }
         Ok(())
     }
 
