@@ -164,11 +164,14 @@ await step(p, "the button: the WALLET'S page comes up on top, asking whether the
     await page.waitForTimeout(1500);
     await f.locator("#approve").click();
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });
-    await exchange.waitForSelector("#funds-form-token option", { timeout: T });
+    await exchange.waitForSelector("#funds-form-token option", { state: "attached", timeout: T });
     const options = await exchange.evaluate(() => [...document.querySelectorAll("#funds-form-token option")].map((o) => o.textContent.trim()));
     // (How the wallet calls the network's token, asked of the exchange's plugin, which asks the wallet.)
     const psi = await exchange.evaluate(async () => (await (await import("/common/common-lib.js")).clientPlugin().call("token", { id: 1 })).symbol);
-    check(options.length >= 1 && options.some((o) => o.startsWith(psi)), `the Deposit tab lists ${JSON.stringify(options)}; the wallet calls the network's token "${psi}"`);
+    check(options.length >= 1 && options.includes(psi), `the Deposit tab lists ${JSON.stringify(options)}; the wallet calls the network's token "${psi}"`);
+    // No token is shown by a bare number, and nothing of a market that is not there.
+    check(options.every((o) => !/#\d/.test(o) || o === psi), `a token is listed by its number: ${JSON.stringify(options)}`);
+    check(!/\bBTC\b|\bUSD\b/.test(await everything()), `the page names a pair that is not there: ${(await everything()).slice(0, 300)}`);
     check(tops().length === before && new URL(page.url()).host === `home.${root}`, `the tab navigated: ${tops().slice(before).join(", ")}`);
     check(!/token 0\b|there is no token/i.test(await everything()), `the page says: ${(await everything()).slice(0, 400)}`);
     await shot("3-deposit-listed");

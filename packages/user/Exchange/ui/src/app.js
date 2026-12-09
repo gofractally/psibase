@@ -275,6 +275,10 @@ function render() {
   const m = live();
   if (!m) {
     // NOBODY HAS MADE A MARKET YET: a finished page that says what to do first, in the order it is done.
+    // (Nothing of a market that is not there: no pair's names, no coin, no figures.)
+    document.querySelectorAll('.base-symbol,.quote-symbol').forEach(el => { el.textContent = ''; });
+    const coinMark = $('.pair-select>.coin'); if (coinMark) coinMark.hidden = true;
+    if ($('#pair-subtitle')) $('#pair-subtitle').textContent = 'Nobody has made a market here yet';
     $('#depth-chart').innerHTML = `<div class="chart-empty" data-first-time>${FIRST_MARKET.chart}</div>`;
     $('#orders-content').innerHTML = empty(FIRST_MARKET.heading, FIRST_MARKET.steps);
     if (!$('#ticket-content').innerHTML) $('#ticket-content').innerHTML = empty(FIRST_MARKET.heading, FIRST_MARKET.ticket);
@@ -540,7 +544,7 @@ async function renderTicket({ level = null, keep = true } = {}) {
     const deposit = state.ticket === 'deposit';
     await putForm(place, 'funds-form', form, { keep, tokens, ids: { estimate: 'funds-estimate', available: deposit ? '' : 'funds-available' },
       submit: `<button class="button primary" type="submit" id="funds-send">${deposit ? 'Deposit' : 'Withdraw'}</button>`,
-      more: `${deposit ? '<div class="available-row"><span>Wallet balance</span><strong id="wallet-balance">—</strong></div>' : ''}<div id="funds-need" hidden></div><p class="help-inline" id="funds-how">${deposit ? 'Moves tokens from your wallet into your trading balance here, ready to trade. Your wallet asks you to approve it.' : 'Moves tokens from your trading balance back into your wallet. Your wallet asks you to approve it.'}</p>` });
+      more: `${deposit ? '<div class="available-row"><span>Wallet balance</span><strong id="wallet-balance">—</strong></div>' : ''}<div id="funds-need" hidden></div><p class="help-inline" id="funds-how">Your wallet asks you to approve it.</p>` });
     if (deposit) showWalletBalance(Number(state.fundsToken));
   } else if (state.ticket === 'margin') {
     await putForm(place, 'margin-form', form, { keep, ids: { estimate: 'order-estimate', available: 'ticket-available' },
