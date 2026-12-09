@@ -32,7 +32,7 @@ fn all_endorsed(chains: usize) -> World {
 }
 
 fn lock(home: usize, token: Tid, amount: Amount, receiver: Account, sender: Option<Account>) -> Vec<u8> {
-    payload::pack(&BridgePayload::Lock(Lock { token: TokenRef { home: chain_id(home), token }, precision: 2, maxIssued: SUPPLY, amount, receiver, sender })).unwrap()
+    payload::pack(&BridgePayload::Lock(Lock { token: TokenRef { home: chain_id(home), token }, precision: 2, maxIssued: SUPPLY, amount, receiver, name: payload::NO_NAME, issuer: ISSUER, sender })).unwrap()
 }
 
 fn ret(home: usize, token: Tid, amount: Amount, receiver: Account, sender: Option<Account>) -> Vec<u8> {
@@ -53,7 +53,7 @@ fn return_bytes(home: usize, token: Tid, amount: Amount, receiver: Account) -> V
 fn lock_rebuilt(home: &Node, token: Tid, amount: Amount, receiver: Account, sender: Account) -> Vec<u8> {
     use tokens_core::ledger::Ledger;
     let info = home.l.token(token).unwrap();
-    payload::pack(&BridgePayload::Lock(Lock { token: TokenRef { home: home.id, token }, precision: info.precision, maxIssued: info.max_issued, amount, receiver, sender: Some(sender) })).unwrap()
+    payload::pack(&BridgePayload::Lock(Lock { token: TokenRef { home: home.id, token }, precision: info.precision, maxIssued: info.max_issued, amount, receiver, name: payload::NO_NAME, issuer: ISSUER, sender: Some(sender) })).unwrap()
 }
 
 /// A Return's: the home chain, the home token, the amount, the receiver, the sender.
@@ -125,7 +125,7 @@ fn to_a_foreign_chain_and_back() {
     assert_eq!((sent.from_service, sent.to_service, sent.expires), (BRIDGE, BRIDGE, w.nodes[A].now + DAY));
     assert_eq!(sent.body_hash, hash(&sent.body));
     assert!(matches!(w.nodes[A].events.last(), Some(Event::Sent { seq: 0, body, .. }) if *body == sent.body));
-    assert_eq!(payload::unpack(&sent.body), Some(BridgePayload::Lock(Lock { token: TokenRef { home: chain_id(A), token: t }, precision: 2, maxIssued: SUPPLY, amount: 1000, receiver: BOB, sender: Some(ALICE) })));
+    assert_eq!(payload::unpack(&sent.body), Some(BridgePayload::Lock(Lock { token: TokenRef { home: chain_id(A), token: t }, precision: 2, maxIssued: SUPPLY, amount: 1000, receiver: BOB, name: payload::NO_NAME, issuer: ISSUER, sender: Some(ALICE) })));
 
     // Carried to B: the bridge's `receive`, in the carrier's transaction.
     // Into bob's deposit, not his balance.
@@ -402,7 +402,7 @@ fn the_other_refusals_of_a_forged_transfer_each_with_its_words() {
     w.carry_all(A, B);
     let on_b = channel_id(B, A, 0);
     let lock_with = |change: &dyn Fn(&mut Lock)| {
-        let mut lock = Lock { token: TokenRef { home: chain_id(A), token: t }, precision: 2, maxIssued: SUPPLY, amount: 5, receiver: BOB, sender: Some(ALICE) };
+        let mut lock = Lock { token: TokenRef { home: chain_id(A), token: t }, precision: 2, maxIssued: SUPPLY, amount: 5, receiver: BOB, name: payload::NO_NAME, issuer: ISSUER, sender: Some(ALICE) };
         change(&mut lock);
         payload::pack(&BridgePayload::Lock(lock)).unwrap()
     };
@@ -1497,13 +1497,104 @@ fn a_refund_of_a_transfer_this_bridge_could_not_have_sent_there_is_refused() {
     assert_eq!(w.nodes[A].l.at(wu, &deposit(BRIDGE, BOB)), 7);
 }
 
+// ---- names ----
+
+/// The name the model's token ledger holds for a wrapped token on `on`.
+fn named(w: &World, on: usize, token: Tid) -> Option<(&str, &str)> {
+    w.nodes[on].names.get(&token).map(|(group, name)| (group.as_str(), name.as_str()))
+}
+
+#[test]
+fn a_lock_carries_the_home_tokens_name_and_issuer_as_the_bridge_read_them_and_the_wrapped_token_is_named_from_them() {
+    let mut w = all_endorsed(3);
+    let t = w.home_token(A);
+    w.nodes[A].symbols.insert(t, "PSI".to_string());
+    // B has proven what A calls itself; C has not.
+    w.nodes[B].network_names.insert(chain_id(A), "Open".to_string());
+    w.nodes[A].deposit_and_send(ALICE, t, 1000, &chain_id(B), BOB).unwrap();
+    let Some(BridgePayload::Lock(lock)) = payload::unpack(&w.nodes[A].outbox[0].body) else { panic!("a Lock") };
+    assert_eq!((payload::name_text(&lock.name).as_deref(), lock.issuer), (Some("PSI"), ISSUER));
+    assert_eq!(w.receive(A, 0, B), Ok(Outcome::Applied));
+    let wt = w.wrapped_on(B, A, t).unwrap();
+    // NAMED AT ITS FIRST ARRIVAL: the group is the network's confirmed name as the ledger takes it.
+    assert_eq!(named(&w, B, wt), Some(("open", "PSI")));
+    assert_eq!(w.nodes[B].heard[&wt], Heard { name: payload::name_bytes("PSI"), issuer: ISSUER });
+    // A second arrival changes nothing (a name is given once).
+    w.nodes[A].deposit_and_send(ALICE, t, 5, &chain_id(B), BOB).unwrap();
+    assert_eq!(w.receive(A, 1, B), Ok(Outcome::Applied));
+    assert_eq!(named(&w, B, wt), Some(("open", "PSI")));
+    w.check();
+
+    // THE NETWORK'S NAME NOT PROVEN YET (on C): received all the same, unnamed; named later by anyone, once it is.
+    w.nodes[A].deposit_and_send(ALICE, t, 7, &chain_id(C), BOB).unwrap();
+    assert_eq!(w.receive(A, 2, C), Ok(Outcome::Applied));
+    let wc = w.wrapped_on(C, A, t).unwrap();
+    assert_eq!(named(&w, C, wc), None);
+    assert_eq!(w.nodes[C].tx(|n| name(n, wc)), Ok(false));
+    w.nodes[C].network_names.insert(chain_id(A), "open-network".to_string());
+    assert_eq!(w.nodes[C].tx(|n| name(n, wc)), Ok(true));
+    assert_eq!(named(&w, C, wc), Some(("open", "PSI")), "the first word of the network's name");
+    // A token the bridge did not make is not named by it.
+    assert_eq!(w.nodes[A].tx(|n| name(n, t)), Err(Error::NotWrapped));
+    w.check();
+}
+
+#[test]
+fn two_networks_of_one_name_get_groups_apart_and_two_tokens_of_one_name_from_one_network_leave_the_second_unnamed() {
+    let mut w = all_endorsed(3);
+    // A and B both call themselves "open", as C has proven of each; each has a token called PSI.
+    let (ta, tb) = (w.home_token(A), w.home_token(B));
+    w.nodes[A].symbols.insert(ta, "PSI".to_string());
+    w.nodes[B].symbols.insert(tb, "PSI".to_string());
+    w.nodes[C].network_names.insert(chain_id(A), "open".to_string());
+    w.nodes[C].network_names.insert(chain_id(B), "open".to_string());
+    w.nodes[A].deposit_and_send(ALICE, ta, 10, &chain_id(C), BOB).unwrap();
+    w.nodes[B].deposit_and_send(ALICE, tb, 10, &chain_id(C), BOB).unwrap();
+    assert_eq!(w.receive(A, 0, C), Ok(Outcome::Applied));
+    assert_eq!(w.receive(B, 0, C), Ok(Outcome::Applied));
+    let (wa, wb) = (w.wrapped_on(C, A, ta).unwrap(), w.wrapped_on(C, B, tb).unwrap());
+    assert_eq!((named(&w, C, wa), named(&w, C, wb)), (Some(("open", "PSI")), Some(("open2", "PSI"))));
+    // A SECOND TOKEN OF A called PSI too (an issuer's name there, say): received, and left unnamed here.
+    let ta2 = w.home_token(A);
+    w.nodes[A].symbols.insert(ta2, "PSI".to_string());
+    w.nodes[A].deposit_and_send(ALICE, ta2, 10, &chain_id(C), BOB).unwrap();
+    assert_eq!(w.receive(A, 1, C), Ok(Outcome::Applied));
+    let wa2 = w.wrapped_on(C, A, ta2).unwrap();
+    assert_eq!(named(&w, C, wa2), None);
+    assert_eq!(w.nodes[C].tx(|n| name(n, wa2)), Ok(false));
+    // A TOKEN WITH NO NAME AT HOME, or one that is no name by the ledger's rule: unnamed, and nothing fails.
+    let ta3 = w.home_token(A);
+    w.nodes[A].symbols.insert(ta3, "toolong7".to_string());
+    w.nodes[A].deposit_and_send(ALICE, ta3, 10, &chain_id(C), BOB).unwrap();
+    let Some(BridgePayload::Lock(lock)) = payload::unpack(&w.nodes[A].outbox[2].body) else { panic!("a Lock") };
+    assert_eq!(lock.name, payload::NO_NAME);
+    assert_eq!(w.receive(A, 2, C), Ok(Outcome::Applied));
+    assert_eq!(named(&w, C, w.wrapped_on(C, A, ta3).unwrap()), None);
+    w.check();
+}
+
+#[test]
+fn a_name_is_the_ledgers_and_a_group_is_a_networks_name_cut_to_its_letters() {
+    for (text, is) in [("PSI", true), ("A", true), ("USD2", true), ("ABCDEF", true), ("ABCDEFG", false), ("", false), ("psi", false), ("1AB", false), ("A-B", false), ("A B", false)] {
+        assert_eq!(payload::is_name(text), is, "{text}");
+        assert_eq!(payload::name_text(&payload::name_bytes(text)).as_deref(), is.then_some(text), "{text}");
+    }
+    // Bytes that are no name: something after a zero, a small letter.
+    assert_eq!(payload::name_text(b"A\0B\0\0\0"), None);
+    assert_eq!(payload::name_text(b"psi\0\0\0"), None);
+    assert_eq!(payload::name_text(&payload::NO_NAME), None);
+    for (network, group) in [("open", "open"), ("Closed", "closed"), ("open-network", "open"), ("closed-network", "closed"), ("open.localhost", "open"), ("averyveryverylongname", "averyveryver"), ("42 Net2 x", "net2"), ("", ""), ("***", ""), ("7", "")] {
+        assert_eq!(group_from(network), group, "{network}");
+    }
+}
+
 // ---- the bytes ----
 
 #[test]
 fn the_bodies_bytes() {
     let token = TokenRef { home: [0xaa; 32], token: 7 };
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let lock = |sender| BridgePayload::Lock(Lock { token, precision: 4, maxIssued: 1_000_000, amount: 10_0000, receiver: 0x0102030405060708, sender });
+    let lock = |sender| BridgePayload::Lock(Lock { token, precision: 4, maxIssued: 1_000_000, amount: 10_0000, receiver: 0x0102030405060708, name: payload::name_bytes("PSI"), issuer: 0x2122232425262728, sender });
     let ret = |sender| BridgePayload::Return(Return { token, amount: 4_0000, receiver: 0x0102030405060708, sender });
     let all = [("a Lock", lock(Some(0x1112131415161718))), ("a Return", ret(Some(0x1112131415161718))), ("a Lock with no sender", lock(None)), ("a Return with no sender", ret(None))];
     for (what, p) in &all {
@@ -1545,11 +1636,11 @@ fn the_bodies_bytes() {
 /// What the bodies were BEFORE `sender` was added (pinned then): an
 /// absent trailing optional adds nothing to them, and the old bytes are
 /// read as a message with no sender.
-const LOCK_BEFORE_SENDER: &str = "003daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a0860100000000000807060504030201";
+const LOCK_BEFORE_SENDER: &str = "004baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a08601000000000008070605040302015053490000002827262524232221";
 const RETURN_BEFORE_SENDER: &str = "0134aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07000000409c0000000000000807060504030201";
 // The alternative's number, the record's fixed size in one byte, the
 // members in order; a sender that is there: its offset, then its number.
-const LOCK_WITH_SENDER: &str = "003eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a08601000000000008070605040302013e1817161514131211";
+const LOCK_WITH_SENDER: &str = "004caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa070000000440420f0000000000a086010000000000080706050403020150534900000028272625242322214c1817161514131211";
 const RETURN_WITH_SENDER: &str = "0135aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07000000409c0000000000000807060504030201351817161514131211";
 // The number, the 32 bytes of the hash.
 const NOTICE: &str = "2a00000000000000bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

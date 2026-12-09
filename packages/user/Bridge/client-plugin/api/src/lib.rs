@@ -119,6 +119,11 @@ pub struct Progress {
     /// That time has passed by this device's clock. Not received by
     /// then, it can be voided on the other chain and then taken back.
     pub expired: bool,
+    /// THE OTHER NETWORK'S PAGE SAID IT ARRIVED THERE (its word, kept on
+    /// this device when that page reported it; this network is not told
+    /// on chain). A view says "Arrived", and that it is as that page
+    /// reported.
+    pub arrived: bool,
 }
 
 /// A transfer from another chain to this one: the chain and the number
@@ -218,6 +223,9 @@ pub struct Source {
     /// It is taken out whole or not at all.
     pub whole_only: bool,
 }
+
+/// The kind of the failure of `send_to` for a network not kept yet.
+pub const NOT_MET: &str = "not-met";
 
 /// Where the wallet returns the user after deciding about a `take` of
 /// `token`: a path on the bridge's own site.
@@ -505,6 +513,25 @@ interface! {
         /// provider is where that chain is reached.
         fn used_providers() -> Vec<UsedProvider>;
         fn use_provider(provider: String, chain: String);
+        /// Notes, on this device, that the other network's page reported
+        /// that transfer `seq` to `to_chain` arrived there
+        /// (`Progress::arrived`). Only for a transfer sent from this device.
+        fn arrived(to_chain: String, seq: u64);
+        /// A NETWORK BY ITS ADDRESS, for a client with no second window
+        /// (the terminal): which chain it is, as this chain shows it
+        /// ([`ChainSeen`]: the name it has proven here; its address). One
+        /// sent to before is answered from what was kept. Another is
+        /// ASKED ITS OWN ID (one request to `relay.<address>`, under the
+        /// user's list of outside hosts), and answered only if this chain
+        /// has a way to hear from that chain: the id is believed for
+        /// nothing but finding that. Nothing is kept: `use_provider` keeps
+        /// it once the user has seen it named.
+        fn meet(network: String) -> ChainSeen;
+        /// `send` to `name@network`, for a network kept with
+        /// `use_provider` (sent to before, or seen with `meet` and
+        /// confirmed). One not kept is refused with the kind `not-met`:
+        /// nobody sends to a network they have not seen named.
+        fn send_to(token: String, amount: String, to: String, days: u16, from: PaidFrom) -> SendReceipt;
         /// The sites (origins of other chains' bridge pages) this device
         /// has answered in the check window before; and noting one.
         fn known_site(site: String) -> bool;

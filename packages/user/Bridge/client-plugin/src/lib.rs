@@ -55,6 +55,9 @@ pub struct Sent {
     pub body: Vec<u8>,
     /// The days it was given to be received.
     pub days: u16,
+    /// (Added later: a trailing optional.) The other network's page said
+    /// it arrived there: its word, kept on this device, nothing on chain.
+    pub arrived: Option<bool>,
 }
 table!(Sent, persistent, (String, u64), |row| (row.to_chain.clone(), row.seq));
 
@@ -94,7 +97,7 @@ fn provider_of(text: &str) -> Result<String> {
     let fine = !host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')) && !host.starts_with('.') && !host.ends_with('.');
     match fine {
         true => Ok(host),
-        false => Err(Error::new("a provider is a host's name, as in example.org or example.org:8443")),
+        false => Err(Error::new("a network's address is a host's name, as in closed.localhost or example.org:8443")),
     }
 }
 
@@ -283,6 +286,7 @@ async fn progress(row: &Sent) -> Result<Progress> {
         locked: row.locked,
         link: logic::link(&chain, row.seq, &row.body),
         has_body: !row.body.is_empty(),
+        arrived: row.arrived == Some(true),
         ..Progress::default()
     };
     if row.days > 0 {
@@ -790,7 +794,7 @@ impl ApiHandler for Bridge {
         match found {
             Some((seq, body)) => {
                 receipt.link = logic::link(&here_hex()?, seq, &body);
-                Table::<Sent>::new().put(&Sent { to_chain, seq, token: info.id, units, receiver: receiver_name, locked: !wrapped, sent_at: pcp::now_ms() / 1000, body, days }).await?;
+                Table::<Sent>::new().put(&Sent { to_chain, seq, token: info.id, units, receiver: receiver_name, locked: !wrapped, sent_at: pcp::now_ms() / 1000, body, days, arrived: None }).await?;
                 text.push_str(&format!(" It is on its way, as number {seq}, and can be received there for {days} {}.", if days == 1 { "day" } else { "days" }));
                 if !receipt.link.ends_with('=') {
                     text.push_str(" Keep the link: it is what the transfer is received with.");
@@ -1013,7 +1017,11 @@ impl ApiHandler for Bridge {
                     return Err(Error::new(bridge_core::Error::Cancellable.message()));
                 }
                 let most = tokens_core::decimal::parse(&info.max_issued, info.precision).ok_or_else(|| Error::new("the token's maximum could not be read"))?;
-                bridge_core::BridgePayload::Lock(bridge_core::Lock { token: bridge_core::TokenRef { home: here()?, token: info.id }, precision: info.precision, maxIssued: most, amount: units, receiver: to.value, sender: Some(user.value) })
+                {
+                    // (As the service fills them: the token's name here and its issuer, read by the bridge itself.)
+                    let (name, issuer) = query::named(info.id).await?;
+                    bridge_core::BridgePayload::Lock(bridge_core::Lock { token: bridge_core::TokenRef { home: here()?, token: info.id }, precision: info.precision, maxIssued: most, amount: units, receiver: to.value, name: bridge_core::payload::name_bytes(&name), issuer, sender: Some(user.value) })
+                }
             }
         };
         let body = bridge_core::payload::pack(&payload).ok_or_else(|| Error::new(bridge_core::Error::PayloadTooLong.message()))?;
@@ -1086,6 +1094,63 @@ impl ApiHandler for Bridge {
         Ok(())
     }
 
+    async fn arrived(&self, to_chain: String, seq: u64) -> Result<()> {
+        mine()?;
+        let to_chain = logic::hex(&chain_of(&to_chain)?);
+        let table = Table::<Sent>::new();
+        let Some(row) = table.get(&(to_chain, seq)).await? else {
+            return Err(Error::new(format!("no transfer number {seq} to that network was sent from this device")));
+        };
+        if row.arrived != Some(true) {
+            table.put(&Sent { arrived: Some(true), ..row }).await?;
+            emit().transfers_changed();
+        }
+        Ok(())
+    }
+
+    async fn meet(&self, network: String) -> Result<ChainSeen> {
+        mine()?;
+        let provider = provider_of(&network)?;
+        let chain = match Table::<Used>::new().get(&provider).await? {
+            Some(kept) => kept.chain,
+            None => {
+                // The network says which chain it is. Its word is used
+                // for nothing but to find what THIS chain has of it.
+                let request = host::OutsideRequest { method: "POST".to_string(), path: "/graphql".to_string(), content_type: "application/graphql".to_string(), body: b"query { chainId }".to_vec() };
+                let at = format!("relay.{provider}");
+                let answer = host::outside(at.clone(), request).await?;
+                let said = (answer.status == 200).then(|| serde_json::from_slice::<serde_json::Value>(&answer.body).ok()).flatten();
+                let id = said.as_ref().and_then(|json| json["data"]["chainId"].as_str()).and_then(logic::chain_id);
+                let Some(id) = id else {
+                    return Err(Error::new(format!("{provider} did not say which network it is: check the address")));
+                };
+                if id == here()? {
+                    return Err(Error::new(format!("{provider} is this network: a transfer goes to another")));
+                }
+                let chain = logic::hex(&id);
+                if query::channel(&chain).await?.is_none() {
+                    return Err(Error::new(format!("This network has no connection to {provider} yet: nothing can be sent there.")));
+                }
+                chain
+            }
+        };
+        let mut seen = chain_seen(&chain).await?;
+        seen.provider = provider;
+        Ok(seen)
+    }
+
+    async fn send_to(&self, token: String, amount: String, to: String, days: u16, from: api::PaidFrom) -> Result<SendReceipt> {
+        mine()?;
+        let (receiver, network) = match to.trim().split_once('@') {
+            Some((receiver, network)) if !receiver.trim().is_empty() && !network.contains('@') => (receiver.trim().to_lowercase(), provider_of(network)?),
+            _ => return Err(Error::new("write who receives it as name@network, as in bob@closed.localhost")),
+        };
+        let Some(kept) = Table::<Used>::new().get(&network).await? else {
+            return Err(Error::of(api::NOT_MET, format!("You have not sent to {network} before. Look at it first (meet {network}), then send.")));
+        };
+        self.send(token, amount, kept.chain, receiver, days, from).await
+    }
+
     async fn known_site(&self, site: String) -> Result<bool> {
         own()?;
         if host::user().is_empty() {
@@ -1132,6 +1197,8 @@ impl ApiHandler for Bridge {
             about.bridged = true;
             about.home = chain_seen(&logic::hex(&home.chain)).await?;
             about.home_token = home.home_token;
+            about.home_symbol = home.home_name.clone();
+            about.home_issuer = home.home_issuer.clone();
         }
         Ok(about)
     }
