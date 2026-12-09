@@ -250,6 +250,46 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
         const reply = shop.got.at(-1) as Extract<Payload, { kind: "reply"; ok: false }>;
         return { h, shop, reply };
     };
+    it("ONE OUTCOME carries both, the reply first and the `present` after it, as the broker hands them out: the hop is offered all the same", () => {
+        // (What the broker does: the plugin's `present` is a host call of the same pump that answers the asking
+        // call with its `needs-user`. A host that answered the reply before it looked at the host calls offered no
+        // hop, and the page showed the raw refusal with no button.)
+        const h = made();
+        const shop = h.page("shop");
+        h.inner.open.set(5, { channel: shop.channel, id: 1 });
+        const both = {
+            log: [],
+            outside: [{ to: "shop/view", inReplyTo: 5, method: "error", json: JSON.stringify(refusal) }],
+            hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, confirm: false }],
+            error: null,
+            request: 0,
+        } as unknown as Outcome;
+        h.inner.process(both);
+        const reply = shop.got.find((p) => p.kind === "reply") as Extract<Payload, { kind: "reply"; ok: false }>;
+        expect(reply.message).toBe(refusal);
+        expect(reply.needsUser?.app).toBe("tokens");
+        expect(reply.needsUser?.hop).toMatch(/^[0-9a-f]{32}$/);
+        // And the hop leads where it should.
+        h.host.proceed(shop.channel, reply.needsUser!.hop);
+        expect(shop.got.at(-1)).toEqual({ kind: "go", app: "tokens", path: `/approve.html?request=${ID}&user=alice` });
+        // The `present` itself was still carried out in its turn (the hint to open pages of the asked app), once,
+        // and left nothing behind for a request that is over.
+        expect((h.inner as unknown as { refused: Map<number, unknown> }).refused.size).toBe(0);
+    });
+    it("in one outcome, only a `present` that was not shown is noted: one handed out to be answered, one for the app's own page, one for a request that is not open, are not", () => {
+        const h = made();
+        const shop = h.page("shop");
+        h.inner.open.set(5, { channel: shop.channel, id: 1 });
+        const outcome = (call: object) =>
+            ({ log: [], outside: [{ to: "shop/view", inReplyTo: 5, method: "error", json: JSON.stringify(refusal) }], hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, confirm: false, ...call }], error: null, request: 0 }) as unknown as Outcome;
+        for (const call of [{ origin: "tokens" }, { root: 99 }, { method: "dismiss" }, { json: "not json" }, { json: JSON.stringify(presentation("a b")) }]) {
+            h.inner.open.set(5, { channel: shop.channel, id: 1 });
+            shop.got.length = 0;
+            h.inner.process(outcome(call));
+            const reply = shop.got.find((p) => p.kind === "reply") as { needsUser?: unknown };
+            expect(reply.needsUser, JSON.stringify(call)).toBeUndefined();
+        }
+    });
     it("the refusal carries the owning app (the broker's stamp) and a token; nothing of the request's id or of an address", () => {
         const { reply } = asking();
         expect(reply.ok).toBe(false);

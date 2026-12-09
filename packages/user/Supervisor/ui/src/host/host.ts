@@ -653,6 +653,12 @@ export class ClientHost {
 
     private process(outcome: Outcome) {
         for (const line of outcome.log) this.deps.log(`[broker] ${line}`);
+        // BEFORE THIS OUTCOME'S REPLIES ARE ANSWERED: which requests ended because another app's plugin asked for
+        // its view and was not shown. The broker hands out that plugin's `present` (a notification) and the asking
+        // call's `needs-user` refusal IN THE SAME OUTCOME, the host call after the reply; the reply is what offers
+        // the page the hop to that app's approval page, so what it needs is noted first. Nothing else of a host
+        // call is done out of its turn: each is still carried out below, after the replies, as before.
+        for (const call of outcome.hostCalls) this.noteRefused(call);
         for (const message of outcome.outside) {
             const app = message.to.split("/")[0];
             if (message.inReplyTo !== null) {
@@ -738,6 +744,23 @@ export class ClientHost {
     }
 
     // ---------------------------------------------- the host's services
+
+    /**
+     * ANOTHER APP'S PLUGIN asked for its view on a chain this host will not show it for (a `present` that is a
+     * notification, for a request of another app's page): noted by the request at the root, for the hop the
+     * refusal then offers (`process`, `offer`). The app is the broker's stamp; the request is that plugin's own id
+     * for its record, taken only in the form of one. Nothing is noted for a request that is no longer open.
+     */
+    private noteRefused(call: HostCall) {
+        if (call.method !== "present" || !call.notification || call.origin === call.app || !this.open.has(call.root)) return;
+        let request: unknown;
+        try {
+            request = (JSON.parse(call.json) as { request?: unknown } | null)?.request;
+        } catch {
+            return;
+        }
+        if (typeof request === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(request)) this.refused.set(call.root, { app: call.app, request });
+    }
 
     private hostCall(call: HostCall) {
         const id = call.id;
@@ -1006,9 +1029,10 @@ export class ClientHost {
                     return this.reply(id, "ok", null);
                 }
                 if (call.origin !== call.app) {
-                    // (Noted for the page that asked: when its call ends in this plugin's `needs-user`, it is
-                    // offered the hop to this app's approval page: `process`, `proceed`.)
-                    if (this.open.has(call.root) && /^[A-Za-z0-9_-]{1,64}$/.test(String(args.request))) this.refused.set(call.root, { app: call.app, request: String(args.request) });
+                    // (Noted for the page that asked, when its call ends in this plugin's `needs-user`: `noteRefused`,
+                    // which `process` runs before it answers the same outcome's replies. Here too, for a `present`
+                    // that comes in an outcome of its own, ahead of the refusal.)
+                    this.noteRefused(call);
                     // ANOTHER APP'S PAGE STARTED THIS, and the user is looking at that page:
                     // NOT PRESENTED, always, whether or not a page of the asked app is open.
                     // The plugin's `present` fails, its `needs-user` with the request's id is
