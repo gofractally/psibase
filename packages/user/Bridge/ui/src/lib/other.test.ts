@@ -104,6 +104,18 @@ describe("the other chain's window", () => {
         expect(found).toBe(1);
     });
 
+    it("tells the page when the window it opened says it is a new one, once", () => {
+        const p = played();
+        let fresh = 0;
+        p.other.open("chainb.example", () => fresh++);
+        // From another origin: nothing.
+        p.say(p.peer, "https://bridge.evil.example", { bridge: 1, type: "fresh", id });
+        expect(fresh).toBe(0);
+        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "fresh", id });
+        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "fresh", id });
+        expect(fresh).toBe(1);
+    });
+
     it("says so when the browser opened no window", () => {
         const other = otherWindow({ open: () => null, onMessage: () => () => {} }, () => () => {});
         expect(other.open("chainb.example")).toBe(false);

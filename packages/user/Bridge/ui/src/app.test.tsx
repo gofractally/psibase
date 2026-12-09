@@ -601,6 +601,25 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(one("where")).toBeNull();
         expect(plugin.acts()).toEqual([{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }]);
     });
+    it("a NEW window, where this tab had opened one of that network before: the person is told the earlier one may still be open", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        await fill();
+        // The first window of this network from this tab says it is new: nothing to say.
+        await submit(section("send"));
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "fresh", id: "0123456789abcdef01234567" });
+        expect(notes(section("send")).map((note) => note[0])).toEqual(["Waiting for chain-b.example."]);
+        // The page is loaded again in the same tab (it was elsewhere meanwhile); the browser opens a new window, which says so.
+        await again();
+        win = played();
+        await show(new FakePlugin("alice"));
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "fresh", id: "0123456789abcdef01234567" });
+        expect(notes(section("send"))).toContainEqual(["An earlier window of chain-b.example may still be open: you can close it.", false]);
+    });
     it("NO: said, with where the reason is, and nothing is sent", async () => {
         const plugin = new FakePlugin("alice");
         await show(plugin);

@@ -7,7 +7,7 @@
 // (pure, tested); this file draws and calls this chain's own plugin.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
-import { type Answer, type Ask, type Heard, type Here, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage } from "@/lib/talk";
+import { type Answer, type Ask, type Fresh, type Heard, type Here, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage } from "@/lib/talk";
 
 import {
     ALREADY,
@@ -62,6 +62,9 @@ const kept = (): Held => {
     }
     return { site: null, ask: null, post: null, answered: null };
 };
+const window_id = newId();
+/** This window held nothing from before: it is a new one, not an earlier one brought forward. Said to its opener once. */
+let isNew = sessionStorage.getItem(KEY) === null;
 const held = kept();
 const keep = () => sessionStorage.setItem(KEY, JSON.stringify(held));
 
@@ -80,7 +83,7 @@ let wantFailed = "";
 const opener = (): Window | null => (window.opener && window.opener !== window ? (window.opener as Window) : null);
 
 /** A message to the page that opened this window: to the origin that asked, and no other. */
-const tell = (message: Heard | Answer | Want | Posted | Here) => {
+const tell = (message: Heard | Answer | Want | Posted | Here | Fresh) => {
     if (held.site) opener()?.postMessage(message, held.site);
 };
 
@@ -276,6 +279,12 @@ window.addEventListener("message", (event: MessageEvent) => {
     }
     const message = readMessage(event.data);
     if (!message) return;
+    if (isNew && (message.type === "ask" || message.type === "post")) {
+        // (To the site that asks, once it is known: a page that had a window of this network open before says so.)
+        isNew = false;
+        held.site = event.origin;
+        tell({ bridge: 1, type: "fresh", id: window_id });
+    }
     if (message.type === "ask") {
         const fresh = !held.ask || held.ask.id !== message.id;
         held.site = event.origin;
@@ -320,7 +329,6 @@ $("post-go").addEventListener("click", () => void postReceipt());
 
 // "HERE", to the page that opened this window, while it is open: a sending page that came back from the
 // wallet is a new document and gets this window back from the message's source.
-const window_id = newId();
 window.setInterval(() => tell({ bridge: 1, type: "here", id: window_id }), 1000);
 
 plugin.onState((next) => {

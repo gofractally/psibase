@@ -78,6 +78,7 @@ import {
     VALIDATE,
     WHERE_TITLE,
     cannotShowYet,
+    earlierWindow,
     finishOn,
     firstTime,
     handedOver,
@@ -512,7 +513,14 @@ export const App = ({
     const check = async (going: Going | null) => {
         const window_ = other.current;
         if (!going || !window_) return;
-        if (!window_.open(going.provider)) return say("send", { text: NO_WINDOW, bad: true });
+        // (A window of this network was opened from this tab before: if the browser now opens a new one
+        // instead of bringing that one forward, the new one says so, and the person is told of the old.)
+        const flag = `bridge:window:${going.provider}`;
+        const before = window.sessionStorage.getItem(flag) !== null;
+        const provider = going.provider;
+        say("send-window", null);
+        if (!window_.open(provider, () => before && say("send-window", { text: earlierWindow(provider), bad: false }))) return say("send", { text: NO_WINDOW, bad: true });
+        window.sessionStorage.setItem(flag, "1");
         let here: string;
         try {
             here = await plugin.call("this_chain", {});
@@ -732,6 +740,7 @@ export const App = ({
                         )}
                         <Note said={said.send} provider={going?.provider} decide={decide("send")} typed />
                         <Note said={said["send-post"]} />
+                        <Note said={said["send-window"]} />
                         {receipt && (
                             <details className="text-sm" data-testid="send-receipt">
                                 <summary className="text-muted-foreground cursor-pointer">{DETAILS}</summary>

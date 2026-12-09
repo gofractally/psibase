@@ -41,9 +41,16 @@ export type Want = { bridge: 1; type: "want"; id: string; changes: number };
  * back from this message's source. It says nothing else.
  */
 export type Here = { bridge: 1; type: "here"; id: string };
+/**
+ * Window to the page that opened it, once: "this is a NEW window" (it
+ * held nothing from before). A page that had a window of this network
+ * open earlier in the same tab then knows the browser did not bring
+ * that one forward, and says that it may still be open.
+ */
+export type Fresh = { bridge: 1; type: "fresh"; id: string };
 /** Window to sending page: it was posted, or not. Advice. */
 export type Posted = { bridge: 1; type: "posted"; id: string; ok: boolean };
-export type Message = Ask | Heard | Answer | Post | Want | Posted | Here;
+export type Message = Ask | Heard | Answer | Post | Want | Posted | Here | Fresh;
 
 const keys = (value: object, ...names: string[]) => Object.keys(value).length === names.length && names.every((name) => name in value);
 
@@ -61,6 +68,8 @@ export const readMessage = (data: unknown): Message | null => {
             return keys(m, "bridge", "type", "id") ? { bridge: 1, type: "heard", id: m.id } : null;
         case "here":
             return keys(m, "bridge", "type", "id") ? { bridge: 1, type: "here", id: m.id } : null;
+        case "fresh":
+            return keys(m, "bridge", "type", "id") ? { bridge: 1, type: "fresh", id: m.id } : null;
         case "answer":
             return keys(m, "bridge", "type", "id", "ok", "chain") && typeof m.ok === "boolean" && chain(m.chain) ? { bridge: 1, type: "answer", id: m.id, ok: m.ok, chain: m.chain } : null;
         case "post":

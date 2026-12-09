@@ -389,3 +389,4 @@ export const CANCEL_TRANSFER = "Cancel transfer";
 export const VALID_DAYS = "Valid for (days)";
 /** Under a transfer's Details, where "Arrived" is the other network's page's word. */
 export const asReported = (provider: string) => `As ${provider || OTHER_NETWORK}'s page reported.`;
+export const earlierWindow = (provider: string) => `An earlier window of ${provider} may still be open: you can close it.`;

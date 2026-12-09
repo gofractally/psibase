@@ -24,8 +24,12 @@ export const browserWindows: Windows = {
 };
 
 export type Other = {
-    /** Opens (or brings forward) the provider's check window. False: the browser opened none. */
-    open(provider: string): boolean;
+    /**
+     * Opens (or brings forward) the provider's check window. False: the
+     * browser opened none. `fresh`: called if the window then says it is
+     * a NEW one (the browser brought no earlier window forward).
+     */
+    open(provider: string, fresh?: () => void): boolean;
     /**
      * A window of that provider that THIS DOCUMENT did not open (the page
      * came back from the wallet; the window is still there): when it says
@@ -54,6 +58,7 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
     let repeating: (() => void) | null = null;
     let waiting: { id: string; heard: boolean; on: (message: Message) => void } | null = null;
     let expected: (() => void) | null = null;
+    let onFresh: (() => void) | null = null;
     const origin = () => bridgeOrigin(provider);
     const quiet = () => {
         repeating?.();
@@ -72,6 +77,11 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
         // Only the window this page opened, and only at the origin it was opened at.
         if (!peer || from !== peer || at !== origin()) return;
         const message = readMessage(data);
+        if (message?.type === "fresh") {
+            const said = onFresh;
+            onFresh = null;
+            return said?.();
+        }
         if (!message || !waiting || message.id !== waiting.id) return;
         if (message.type === "heard") {
             waiting.heard = true;
@@ -101,7 +111,7 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
         repeating = every(once, REPEAT_MS);
     };
     return {
-        open(to) {
+        open(to, fresh) {
             if (peer && !peer.closed && provider === to) {
                 peer.focus?.();
                 return true;
@@ -109,6 +119,7 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
             quiet();
             waiting = null;
             expected = null;
+            onFresh = fresh ?? null;
             provider = to;
             peer = windows.open(checkAddress(to));
             return !!peer;
