@@ -1,9 +1,8 @@
-# Relay as channels, updateAuth and post: design note
+# Relay as channels, updateAuth and post: design note (revision 2)
 
 gofractally/psibase#2448. A NOTE ONLY: nothing here is built. Branch
 `claude/relay-channel-design`, from head `5c351c479a`. Written against the
-code on head (`packages/user/Relay`, `packages/user/Merkle`) so that the
-owner can review the shape before any of it is built.
+code on head (`packages/user/Relay`, `packages/user/Merkle`).
 
 The owner's words this is built on:
 
@@ -19,257 +18,304 @@ The owner's words this is built on:
 - "post must carry the sending service... not only that sending service
   and whom it is on behalf of. and message contains the receiving service
   and who it is on behalf of"
-- The submitter's action is first and pays; the post needs only its claim.
-  A sending-side proxy that would emit arbitrary transactions is rejected:
-  it emits exactly one message type.
 
-Where a line below is my proposal and not the owner's word or a ruling
-passed to me, it says PROPOSED.
+PROPOSED marks a line that is mine and not the owner's word or a ruling.
+
+## Revision 2: the design book's review of `421076ea8a`
+
+Ten faults were raised (A to J). Each is answered here in short and in the
+section it changes; **[R2]** marks every changed place below.
+
+| | Fault | Answer | What changed |
+|---|---|---|---|
+| A | One message taken on channel X and voided on channel Y of the same true line | ACCEPTED. `listen` was what stopped it on head and the first note put nothing in its place | The envelope names the ONE channel it counts on, `toChannel`: the receiving chain's channel of the sender. `post`, `take` and `void` are refused on any other. The sending relay checks the id against its own history |
+| B | A notice that skips the view check can be posted on a third chain and refund what was accepted | ACCEPTED, and the fix as proposed is NOT ENOUGH: a void of the original that skips the view check lets a third chain C void a message meant for B and send a true notice home. So nothing skips the IDENTITY check; only the staleness bound is skipped, and only by the void of the original | The notice has the full view check. The void of an original requires its view to be in this chain's own table at ANY age. The sending service counts a notice only on the channel it sent to |
+| C | A change of producers strands every message in flight | ACCEPTED. ESTABLISHED FROM THE CODE: an old leaf is NOT reachable from a block the current set committed (below). So retired sets' hashes must be kept for a time, which reopens retired keys for that time | A channel keeps the sets it has held, each with the time it was replaced, for a window that is the owner's number; `post` and `void` take a claim under any of them |
+| D | The same producers on two chains give the same channel; nothing in a proof says which chain | ACCEPTED | The sending relay stamps its own chain id in the envelope, and the channel id is `hash(chain id, starting set)`: head's own formula (`relay_core::channel_id`) |
+| E | Voided entries dropped at the end of the void window, yet the notice must be re-emittable | ACCEPTED | A voided entry is kept for good, as head keeps `VoidedTable`. What bounds it otherwise is the owner's |
+| F | Sequence counted for each destination label but received by channel; a second post of another leaf | ACCEPTED | One counter for each sending relay. A second post is a no-op only for the SAME leaf; another leaf under the same number fails |
+| G | The view's change count cannot agree between a late-start channel and a late-installed relay | ACCEPTED | The view is the consensus hash alone. The receiver's table is keyed by hash with the time it was replaced, settled states only. How relay sees every change: from the code, below |
+| H | Refusing a change out of a crash-tolerant set kills a channel when a chain goes BFT, crash-tolerant, BFT | ACCEPTED: my proposal was wrong for that case | Put to the owner as two options, with what each costs |
+| I | `setName` cannot work on a late-start channel; a caller-given label | ACCEPTED | No caller-given label is stored. A name needs a Branding event emitted after the channel's start |
+| J | The order, who pays, the browser's two-app rule, the bytes of a post, a lookup | PARTLY DISPUTED: with [post, receive] as two actions of two apps the host's rule as landed does NOT admit it without a false word. The note gives the form that needs no host change | Below, "In a browser" |
 
 ## The shape in one table
 
 | | On head | In this design |
 |---|---|---|
-| What a channel is | `hash(chain id, the consensus it was registered with)`, with a proof that those producers descend from the chain's first block | A LINE OF PRODUCERS: a starting set and every change since. No chain id in what it is |
-| Who says a channel is the chain | The producers of the receiving chain may endorse one (`endorse`); a service declares one (`listen`) | Nobody. A service, an app and a user deal with a CHANNEL. A chain id is a label |
-| Bringing producers current | Inside a checkpoint claim (`changes`), taken by `accept` or `checkpoint` | Its own call: `updateAuth` |
-| Proving a message | `accept` in the receiving service's action: proof and consumption are one step | `post` (anyone, with the proof) puts the message on record; the receiving service takes it in its own action, then or later |
-| What is proven against | A checkpoint's range root, or one block's root (`RECENT-PROOF.md`), cached | The producer set the channel now holds |
+| What a channel is | `hash(chain id, the consensus it was registered with)`, with a proof that those producers descend from the chain's first block | A LINE OF PRODUCERS of a chain that calls itself by an id: a starting set and every change since. **[R2]** the id is head's `hash(chain id, starting set)`; the descent proof is optional |
+| Who says a channel is the chain | The receiving chain's producers may endorse one; a service declares one (`listen`) | Nobody. **[R2]** but a MESSAGE names the one channel it counts on |
+| Bringing producers current | Inside a checkpoint claim, taken by `accept` or `checkpoint` | Its own call: `updateAuth` |
+| Proving a message | `accept` in the receiving service's action | `post` puts it on record; the receiving service takes it |
+| What is proven against | A checkpoint's or a block's root, cached | A set the channel holds or has lately held **[R2]** |
 
 ## The calls
 
-### `createChannel(channel, initialProducers)`
+### `createChannel(chainId, initialProducers)`
 
 | | |
 |---|---|
-| Arguments | The starting producer set: the sending chain's `Consensus` (its producers, their keys, its algorithm), as bytes. PROPOSED: `channel` is not chosen by the caller but IS `hash(initialProducers)`, so two people who start from the same set get the same channel and a name cannot be squatted. A label (a chain id, a name) may be given and is stored as a label only |
-| Checks | The set is well formed; its keys name verify services this chain has (`require_verifiers` on head); PROPOSED: it is not crash-tolerant (point 7). NO PROOF: nothing can be checked about a set one is simply told. That is the meaning of "need not be genesis" |
-| Stores | The channel: its starting set's hash, the set now held (the same, to begin), a count of changes followed (0), the label. For good |
-| What it cannot do | "If not genesis this channel cannot prove old message": a message in a block before the starting set took office is under producers the channel never held |
-| Replaces | `register(chainId, DescentClaim)`. The descent proof (first block, every change since) is no longer required. It can remain as an OPTION for whoever wants a channel that provably starts at a chain's first block; then the label "chain id X" is proven and not merely stated. PROPOSED: keep `DescentClaim` in `verify-rly` for that and mark the channel `descentProven`, as head does |
-| What is lost without descent | On head a false set cannot register under the real chain's id: the descent ties producers to the id. Here it can call itself anything. Only keying by channel contains that: nothing of value may be found by chain id or by label (ruling 1) |
+| Arguments | The chain id the line calls itself by, and the starting set (the sending chain's `Consensus`, as bytes). **[R2]** the channel is `hash(chainId, hash(initialProducers))`: head's `channel_id`. No name or label is given or stored |
+| Checks | The set is well formed; its keys name verify services this chain has (`require_verifiers` on head). NO PROOF: nothing can be checked about a set, or an id, that one is simply told |
+| Stores | The channel: its chain id, its starting set's hash, the set now held, the sets lately held (below). For good |
+| The chain id | **[R2]** A label that is also part of the id. A false set may claim any chain id: it then has a channel of its own that touches no other (as on head, where two sets under one id are two channels). What the id buys: two TRUE chains with the same producers (a test network and the main one; a chain started again) get different channels, and a message of one cannot be posted as the other's, because the sending relay stamps its own chain id in the envelope and `post` requires it to be the channel's |
+| With a descent proof | PROPOSED, optional: `DescentClaim` as on head; the channel is marked `descentProven` and its chain id is then proven, not stated |
+| Finding one | **[R2]** A query "the channel of chain id X that holds the set H now, or has lately" (on `claude/relay-recent-proof`: `channel_with`), so that a page ADVANCES an existing channel with `updateAuth` instead of creating a second one from a later set |
 
 ### `updateAuth(channel, newProducers)` [claim and proof with the transaction]
 
 | | |
 |---|---|
-| Arguments | The channel; the claim: from the set the channel holds, by N changes, to a new set (the first three members of today's `CheckpointClaim`: `fromConsensus`, `toConsensus`, `changes`) |
-| Checks, in `verify-rly` | Each change is made final by the set before it: `check_change` on head, unchanged (a BFT set: the commits of a deciding share of the old set and of the new, on a block of the change). In `relay`: the claim starts from exactly the set held |
-| Stores | The set now held and the count; PROPOSED: nothing of the old set but its hash is needed, and that only if old messages are to stay provable (below) |
-| Who | Anyone: it is checked |
-| Replaces | The producer-change half of `checkpoint(channel, claim)` and of every `accept` |
-| Claim kind | A new `RelayClaim::Auth` (PROPOSED name): the change part of `check_checkpoint` (`check_final`'s first half on `claude/relay-recent-proof`) with no block and no root |
+| Arguments | The channel; the claim: from the set the channel holds, by N changes, to a new set |
+| Checks | In `verify-rly`: each change is made final by the set before it (`check_change` on head, unchanged). In `relay`: the claim starts from exactly the set NOW held (never from a retired one) |
+| Stores | The new set as held. **[R2]** the set it replaces goes to the channel's list of sets lately held, with this chain's time of replacement |
+| Who | Anyone |
+| Claim kind | A new `RelayClaim::Auth`: the change part of today's checkpoint check |
 
-**Retired keys (ruling 6).** A set that has left office can still sign.
-What `updateAuth` must refuse, and what head's `check_change` already
-refuses: a change not signed by the set HELD (so a retired set cannot move
-a channel that has passed it); a change that does not start from the held
-set's exact hash. What it cannot refuse: a channel that was NEVER advanced
-past a set still holds that set, and whoever holds a deciding share of
-that set's keys, however old, can prove a change to producers of their
-own choosing, and then post anything. So:
+**Retired keys.** `updateAuth` starts only from the set now held, so a
+retired set can never move a channel that has passed it. **[R2]** but a
+retired set can still have MESSAGES posted for as long as its hash stays
+on the channel's list (fault C): that is the window in which leaked keys
+of a retired set can forge a message on that channel. It is bounded to
+that channel and to that window. The duty to advance a channel after a
+change, and what a channel that was never advanced can lose (everything
+keyed by that channel), are as in revision 1.
 
-- **The duty to advance.** After a change of producers on the sending
-  chain, a channel is safe again only once somebody has posted that
-  change. A carrier, a wallet or the receiving service should do it with
-  the first transaction after the change; `post` of a message under the
-  new set forces it anyway (the proof cannot be checked otherwise).
-- **What a channel resting on a leaked set can lose:** everything keyed by
-  THAT channel on this chain, and nothing else. A false line is another
-  line; it cannot touch a channel that has moved on, because it does not
-  start from that channel's held set.
-- PROPOSED: a channel shows when its set was last confirmed (the time of
-  the last `updateAuth` or `post`), so that an app can refuse to act on a
-  channel that has rested too long. The number is the owner's.
+### Fault C, established from the code: an old leaf and the current set
+
+A leaf is under its block's event root. That root is a leaf of the range
+tree whose root is written as a leaf in the checkpoint block that ends the
+range (`merkle.blockStart` on head; `merkle_core::handler::end_block` on
+`claude/merkle-index`). A proof of the leaf therefore ends in ONE block:
+the leaf's own, or its range's checkpoint block (at most one range length
+later: 128 blocks by default), plus at most 254 headers to a block that
+has commits (`CheckpointProof::headers`).
+
+- Those commits are of the set in office AT THAT BLOCK. Nothing later
+  commits to it in a way a short proof can use: a later range does not
+  hold an earlier range's root unless every range between had an event of
+  its own (a range-root leaf alone does not make the next range's leaf:
+  tested on head), and even then the path grows by one range tree for
+  every range, about 20,000 of them in 30 days.
+- So a message sent under set k is provable only by set k's commits, or
+  by set k+1's if its block or checkpoint fell within the last few hundred
+  blocks before the change. **After a change of producers a message in
+  flight cannot be posted on a channel that keeps only the current set.**
+
+**[R2]** Therefore a channel keeps the hashes of the sets it has held,
+each with the time it was replaced, and `post` and `void` accept a claim
+under the set now held OR under one replaced less than W ago. To carry
+every message through its life and its void, W is message life plus void
+window plus clock margin: 22 + 7 + 1 = 30 days on head's numbers. That is
+also how long a retired set's leaked keys can forge on the channel. The
+owner's number (decision 4). The alternative is W = 0 and the stated loss:
+every message in flight at a change must be sent again and the first one
+voided... which cannot be done either, since its void needs its proof. So
+W cannot be 0; it can only be shorter than a message's life, at the price
+of messages that neither arrive nor return.
 
 ### `post(channel, message)` [merkle proof with the transaction]
 
 | | |
 |---|---|
-| Arguments | The channel; the message (the envelope below); the body is NOT an argument of post: post puts the envelope on record, with the body's hash in it |
-| The claim | "This envelope's leaf is in a final block of the line of producers the channel holds." One claim kind, PROPOSED `RelayClaim::Posted { producers: hash of the set, leaf }`: its proof is the block's header, the commits of that set for it (or for a later block with the headers between), and the leaf's path to the header's event root. This is `check_block` plus `check_block_events` of `claude/relay-recent-proof` folded into one claim whose subject is the leaf, not a root. FOR AN OLD MESSAGE the proof is instead the checkpoint's: the range root's leaf and the block's place in the range (`check_checkpoint` plus `check_events` on head) under the same claim |
-| Checks, in `relay` | The claim's producer set is the set the channel holds ("post asserts the claim made that this merkle is tied to this producer set"); the leaf is the envelope's; the envelope's view of THIS chain is this chain's own history (below); it has not expired |
-| A proof authorises exactly one post (ruling 5) | The claim names the leaf. It fixes the envelope's bytes. Nothing else consults the proof and nothing is cached from it: there is no table of checkpoints or block roots any more, so nothing a later call could lean on |
-| A second post of the same sequence (ruling 3) | Succeeds and does nothing. Whoever posts first, the result is the same record; a front-runner gains nothing and costs the honest poster nothing but the fee of a transaction that did nothing |
-| Stores | The posted entry under (channel, sequence): the envelope, and whether it has been taken. Kept until the void window after its expiry ends (ruling 3), then dropped, two for each one written as head does (`DROPPED_FOR_ONE`) |
-| Who pays | "The submitter's action is first and pays." A transaction is billed to the sender of its first action. So the submitter's own action comes first (its receiving service's take, or any action of its own) and `post` follows it; `post` needs nothing of its caller but the claim. PROPOSED: `post` therefore has no sender check at all |
-| Replaces | The proving half of `accept`, `void` and `setName`; `checkpoint`; the checkpoint and block-root tables |
+| Arguments | The channel; the envelope. The body is not an argument |
+| The claim | One kind, `RelayClaim::Posted { producers, leaf }`: "this leaf is in a final block of the set `producers`". Proven by the block or by its checkpoint, as in revision 1 |
+| Checks, in `relay` | `producers` is the set the channel holds, **[R2]** or one it replaced less than W ago; the leaf is the envelope's; **[R2]** the envelope's `fromChain` is the channel's chain id (D) and its `toChannel` is this channel (A); its view is in this chain's own table and not staler than the bound (G); it has not expired |
+| One proof, one post | The claim names the leaf. Nothing is cached from it |
+| A second post | **[R2]** Of the SAME leaf: succeeds and does nothing. Of ANOTHER leaf under the same sequence: fails ("another message is posted under that number"). With one counter for each sending relay (F) an honest line never makes two; a second one is a false line, and the first posted stands |
+| Stores | Under (channel, sequence): the envelope and whether it was taken. Dropped when the void window after its expiry has ended, **[R2]** unless it was voided: then it is kept for good (E) |
+| Who | Anyone; no sender check |
 
-**Taking a posted message.** The receiving service, in its own action,
-asks `relay.take(channel, sequence)` (PROPOSED name) and is given the
-envelope, once. In the same transaction as the post or in a later one,
-until the message expires. Relay checks that the caller is the envelope's
-receiving service. The body comes to the service as an argument of its
-own action and it checks the body against the envelope's hash, as
-receiving services do on head (`rly-echo.receive`, the bridge's
-`receive`). This replaces `accept`'s consuming half and `listen`: a
-service no longer declares one channel for a chain; it decides, message
-by message or by its own table, which channels it deals with.
+**Taking.** `take(channel, sequence)` (PROPOSED name), called by the
+envelope's receiving service in its own action, once, until expiry.
 
-### The message (ruling 2)
-
-On head `Record` is `{fromChain, toChain, seq, fromService, toService,
-expires, bodyHash}` (129 bytes packed). The envelope becomes:
+### The message
 
 | Member | Who sets it | |
 |---|---|---|
-| Sending service | The sending chain's `relay`, from its caller | Stamped, never stated: as `fromService` on head |
-| On behalf of whom there | The sending service states it | "post must carry the sending service... and whom it is on behalf of" |
-| Receiving service | The sending service | As `toService` |
-| On behalf of whom here | The sending service | "message contains the receiving service and who it is on behalf of" |
-| Sequence | The sending `relay` | PROPOSED: counted for each destination label as on head (`SentTable`, by `toChain`), since the sending chain has no channel for the receiver's view of it |
-| Expiry | The sending `relay`, from its own block time and the days asked | As on head |
-| Body hash | The sending service | The body travels beside the message, as on head |
-| The sender's view of the RECEIVING chain: its producer-change count, and the full hash of its consensus at that count | The sending `relay`, from the channel the sending chain holds for the receiving chain | NEW. See below |
+| `fromChain` **[R2]** | The sending relay: its own chain id | Stamped. Must be the channel's (D) |
+| `toChannel` **[R2]** | The sending service names it; the sending relay CHECKS it | The receiving chain's channel of this chain: `hash(this chain's id, a starting set)`. The relay requires that starting set to be one of this chain's own settled consensus hashes (its table, G). The one channel the message can be posted, taken or voided on (A) |
+| The view of the receiving chain **[R2]** | The sending relay, from the channel it holds of the receiver | The receiver's consensus hash as the sender holds it. NO COUNT (G) |
+| Sending service | The sending relay, from its caller | Stamped |
+| On behalf of whom there | The sending service | |
+| Receiving service; on behalf of whom here | The sending service | |
+| Sequence **[R2]** | The sending relay | ONE COUNTER for the relay, whatever the destination (F) |
+| Expiry | The sending relay | As on head |
+| Body hash | The sending service | The body travels beside |
 
-`fromChain` and `toChain` go: a chain id is a label. What ties a message
-to its destination is the view.
+**Why both `toChannel` and the view.** `toChannel` is made of the
+SENDER's id and set: it says which of the receiver's channels the message
+counts on, and a third chain may have a channel with the same id. The
+view is the RECEIVER's own consensus hash: only the chain it was sent to
+has it in its table. Together: one chain, one channel.
 
-**The view, and why.** With no chain id, a message proven on a channel
-says only "this line of producers emitted it". It must also say WHOM IT
-WAS FOR, or a message meant for one chain could be posted on another that
-holds a channel of the same sender. The sender names the receiver the only
-way it can: by the receiver's own line as the sender holds it (count of
-changes and the hash of the consensus at that count).
+**The receiver's table (G).** [R2] Keyed by consensus hash; each row has
+the time the state was replaced (none for the current one). Only settled
+states (no change pending in them). `post` requires the view to be the
+current state, or one replaced less than the staleness bound ago
+(decision 5).
 
-- `post` refuses a view that is not this chain's own history: this chain
-  keeps ONE HASH FOR EACH CHANGE OF PRODUCERS IT HAS MADE, by count, and
-  the view must equal the hash at its count. NEW STATE on every chain: 32
-  bytes a change of producers, for good. Who writes it: PROPOSED the
-  `relay` service at each change it sees in the status row (it reads the
-  status row on head already); a chain that installs relay late starts its
-  list where it is.
-- A block reference was considered and set aside: the sender's view of the
-  receiver can be older than the receiver keeps block ids.
-- How stale a view may be (the sender has not followed the receiver's last
-  K changes) is the owner's number (the list at the end).
-- The sending chain therefore needs a channel OF the receiving chain to
-  send to it at all. Sending is to a channel, not to a chain id.
+**How relay sees every change, from the code.** A state that begins and
+ends between two calls of relay must not be missed, or a message carrying
+it can never be posted nor voided.
 
-### Void (ruling 4)
+- On head the one block-start hook is `events.callAtBlockStart`, which
+  only the `merkle` account may ask for (`Events::callAtBlockStart`
+  checks the sender), and it goes away with `claude/merkle-index`.
+- What head has for any service: `transact.addCallback(onBlock,
+  objective, action)` (`Transact.hpp`: "onBlock runs at the end of every
+  block"; an objective callback is run by `transact` and aborts the block
+  if it fails). PROPOSED: relay registers one, reads the status row and
+  writes a row only when the settled consensus changed. Cost: one call a
+  block on every chain; a row of about 40 bytes a change of producers,
+  for good. NOT RUN: read in the header only.
+- A chain that installs relay late starts its table at the state then in
+  force. Messages carrying an earlier view cannot be posted there; that
+  is the same as "this channel cannot prove old message", on the other
+  side.
 
-A message that expired without being taken is voided on the receiving
-chain, and the sender is told, by the same mechanism: a notice is a
-message.
+### Void and the notice (faults B and E)
 
 | | |
 |---|---|
-| The call | `void(channel, sequence)` on the receiving chain, after expiry and inside the void window. It needs the ORIGINAL record's proof if the message was never posted: so `void` takes what `post` takes when there is no posted entry, and nothing when there is one |
-| What it does | Marks the entry voided (it can no longer be taken) and emits a notice home: an envelope whose sending service is `relay`, whose body names the sequence and the body hash voided (`Voided` on head, 40 bytes) |
-| The notice | Posted on the sending chain like any message. It is RE-EMITTABLE (`notify` on head: the same notice again, a new sequence) because it can itself expire in transit. It is NOT itself voidable: a notice of a notice would never end. It SKIPS THE VIEW CHECK: it must get home even if the home chain has changed producers more often than the voiding chain has followed |
-| Who may void | On head: anyone, once the message has expired. PROPOSED: unchanged. It is checked, it can only happen after expiry, and it only returns to the sender what the sender is owed |
-| Replaces | `void` and `notify` on head, with the same windows (`VOID_WINDOW` 7 days, `CLOCK_MARGIN` 1 day, `MAX_DAYS` 22) until the owner changes them |
+| `void(channel, sequence)` | After expiry, inside the void window, on the message's `toChannel` only. If the message was never posted it takes the original's envelope and proof as `post` does |
+| What the void of an original checks **[R2]** | Everything `post` checks EXCEPT the staleness bound: the view must be in this chain's own table at any age. (An original may have gone unposted exactly because its view was stale. But a view that this chain never had is another chain's message, and voiding it would send a true notice home for a message that the right chain may have accepted.) |
+| The notice **[R2]** | An envelope from `relay`, with `toChannel` and the view as any message, and the FULL check when it is posted at home. If the home chain has changed producers since: `updateAuth` the voiding chain's channel of home and `notify` again, which emits the notice anew with the current view |
+| The notice counts on one channel **[R2]** | The sending service matches a notice to what it sent by (the channel it arrived on, sequence, body hash), and that channel must be the one it sent to. A notice from any other chain, however true, matches nothing |
+| Not voidable; re-emittable | As before |
+| Kept **[R2]** | A voided entry is kept FOR GOOD (head's `VoidedTable`: sequence and body hash, about 50 bytes), so that the notice can always be emitted again. A bound on that is the owner's (decision 8) |
+| Who | Anyone, as on head |
 
-### What goes
+### The first change out of a crash-tolerant set (fault H)
 
-| On head | Becomes |
-|---|---|
-| `register(chainId, DescentClaim)` | `createChannel` (descent optional) |
-| `checkpoint(channel, claim)` | `updateAuth` for the producers; nothing for roots (none are cached) |
-| `accept(channel, checkpoint?, events, record)` | `post` (anyone) and `take` (the receiving service) |
-| `listen(fromChain, channel)`, `listening` | Gone. A service keeps its own channels |
-| `endorse(channel)`, `endorsed` | Gone: no producer endorsement anywhere (ruling 1) |
-| `void`, `notify` | Kept, as above |
-| `setName(channel, ...)` | PROPOSED: stays, as a call that takes a `Posted` claim of the Branding service's merkle leaf. (A name is not a relay message: a message has a receiver, and a name is for anyone.) It is a label and shown as one |
-| `CheckpointTable`, `BlockRootTable` | Gone |
-| `ListenTable` | Gone |
-| `ProcessedTable`, `VoidedTable` | The posted entries (one table: posted, taken, voided) |
+Head's fact (`core/src/change.rs`): out of a crash-tolerant set there are
+no commits; the proof of the change is ONE producer's block signature.
 
-### `verify-rly` claim kinds
+- `createChannel` from a BFT set avoids the link that every chain has at
+  its start.
+- **[R2]** Refusing every change out of a crash-tolerant set, as revision
+  1 proposed, ENDS a channel whose chain goes BFT, crash-tolerant, BFT.
+  The choice is the owner's (decision 6):
 
-| On head (and `claude/relay-recent-proof`) | Here |
-|---|---|
-| `Checkpoint`, `Events`, `Block`, `BlockEvents` | ONE: `Posted` (a leaf, under the producers named, by a block or by a checkpoint) |
-| `Descent` | Kept, optional (a channel that starts at the first block) |
-| The changes inside `Checkpoint` / `Block` | Their own: `Auth` |
+| Option | What it does | What it costs |
+|---|---|---|
+| 1. Allow the one-signature link, marked | `updateAuth` follows BFT → crash-tolerant → BFT; the channel is marked (head's `anyOneProducer`) from then on, and apps may refuse marked channels | While a chain is crash-tolerant nothing of it can be posted anyway. When it returns to BFT, one producer of the crash-tolerant set could have signed a false change: the mark says so |
+| 2. Refuse the change INTO a crash-tolerant set | The channel ENDS there: it can still post what the BFT sets it held signed, for W; nothing after | A chain that returns to BFT needs a NEW channel from its new set, and everything keyed by the old one (wrapped tokens) stays on a channel that can no longer receive. Nothing rests on one signature |
 
-The checks themselves are head's: `check_change`, `check_confirm`, the
-header walk, the two paths. What changes is what a claim SAYS, so that one
-claim is one post and nothing is cached. The cost: signatures are checked
-for every post, where a cached checkpoint let a whole range ride on one
-check. With messages proven by their own block (the default since
-`claude/relay-recent-proof`) that is already the common case. PROPOSED:
-accept that cost; a batch `post` of several leaves of one block under one
-claim can come later.
+### `setName` (fault I)
 
-## The first change out of a crash-tolerant set (ruling 7)
+**[R2]** No label is given by a caller and none is stored at creation. A
+name is proven from the Branding service's merkle event as on head, under
+a `Posted` claim. On a channel that starts late the event must be emitted
+AFTER the channel's start: Branding's `publishName` (on head) emits again
+when seven days have passed or the producers have changed since its last
+emission, so a late-start channel may wait up to seven days for a name.
+PROPOSED: accept that; a channel with no name shows its chain id and the
+provider's address.
 
-From `core/src/change.rs` on head: while the outgoing set is
-crash-tolerant there are no commits; the proof of the change is the block
-signature of its last block by one producer of that set. "Every chain
-begins crash-tolerant, so every chain's first change rests on one
-signature of a producer of its first set."
+## In a browser (fault J)
 
-- A channel that starts at the first block (descent) carries that link for
-  good: head marks it `anyOneProducer`.
-- `createChannel` from a later BFT set never contains the link: the
-  channel begins where every change is committed by a deciding share.
-  That is a real gain of "need not be genesis".
-- PROPOSED: `createChannel` REFUSES a crash-tolerant starting set, and
-  `updateAuth` refuses a change out of a crash-tolerant set. A
-  crash-tolerant set has no commits, so no message under it can be posted
-  anyway (head proves only BFT blocks); a channel that starts there can do
-  nothing until it has followed a change that rests on one signature. The
-  only thing refused is that one weak link. If the owner wants channels
-  from the first block, the refusal is lifted for a channel made with a
-  `DescentClaim`, and the mark stays.
+**The order and who pays.** The transaction is `[post, receive]`. A
+transaction is billed to the sender of its first action, and `post` has no
+sender check, so the submitter sends it and pays; there is no separate
+paying action.
+
+**The host's rule as landed** (`packages/user/Supervisor/SHARED-TRANSACTION.md`
+at `dbdd8d895f`): a shared transaction is signed with no question when
+every action that is not the opener's own was added with
+`add_allowed(method, data, how)`, and `how` is `Once` (a one-time approval
+the user gave in the owning app's view) or `Standing` (a standing
+permission). A third way, "the owning app's stated rule allows it without
+asking", "is not decided and not built"; a browser REFUSES an action added
+without the word.
+
+- **So `[relay.post, bridge.receive]` as two actions is NOT admitted
+  today** unless relay's plugin says `Once` or `Standing`, which would be
+  false: nobody was asked, and nobody should be, since `post` spends
+  nothing of the user's and is checked on chain. It needs the third way
+  (a host change, the host builder's): `Allowed::Rule` for an action the
+  owning app's source names as needing no approval.
+- **The form that needs no host change. PROPOSED.** The receiving
+  service's own action calls `relay.post` and `relay.take` INSIDE itself:
+  the bridge's `receive(channel, envelope, body)` is the ONE action of
+  the transaction, and relay's plugin attaches the proof as evidence
+  exactly as `prove_into` and `prove_from` do today ("attached evidence
+  adds no action, so it needs no question"). `post` is still a public
+  action for a carrier or anyone to call by itself; a posted message is
+  then taken by a `receive` with no proof. The submitter pays either way.
+  This keeps today's browser path and today's one-app transaction.
+
+**The bytes of a post, paid by each submitter.** Measured on a live
+one-producer pair (`RECENT-PROOF.md`): the finality part (header, the
+consensus, one commit) 713 bytes; the leaf's claim and path 105 + 68; the
+envelope 129 on head (more with the new members: about 129 + 32 + 32 + 8
++ 8).
+
+- Formula, ESTIMATED from the encodings with that one measured point:
+  finality ≈ 570 + 145 n bytes for n producers (each producer is in the
+  consensus given, about 70 bytes, and has one commit, about 75 with its
+  signature); during a pending change both sets' commits; plus one header
+  (about 190 bytes) for each block between the message's block and the
+  one committed; plus 32 bytes for each level of the leaf's path.
+- 13 producers: about 2.5 kB a post. NOT MEASURED for more than one.
+- `updateAuth` carries the same for each change followed.
+
+## What goes, and the claim kinds
+
+As revision 1: `register` (as required), `checkpoint`, `accept`, `listen`,
+`endorse` and the checkpoint, block-root and listen tables go;
+`Checkpoint`, `Events`, `Block`, `BlockEvents` become one `Posted`;
+changes become `Auth`; `Descent` optional. **[R2]** new state: the
+channel's list of sets lately held (C); this chain's table of its own
+settled consensus hashes (G); voided entries for good (E); one send
+counter (F).
 
 ## What the bridge must change
 
-Stated from the bridge's interface on head
-(`Bridge/service/src/lib.rs`: `send(token, amount, toChain, receiver,
-days)`, `receive(channel, checkpoint?, events, record, body)`); its
-internals are the bridge builder's and were not read for this note.
-
 | | |
 |---|---|
-| Keying | Everything it holds for another chain is keyed by CHANNEL (the coordinator states it already is). Nothing may be found by chain id or label: a wrapped token is "token T of channel C" |
-| Sending | `send` names a channel, not a chain id. The bridge is the sending service; "on behalf of whom" is the user who sends; the receiving service is the bridge there and "on behalf of whom here" is the receiver. The trustee and beneficiary of the owner's earlier ruling are these two pairs |
-| Receiving | `receive` no longer carries a proof. It takes a posted message (`relay.take(channel, sequence)`) and the body, checks the body's hash, and acts. The submitter's transaction is: its own first action (which pays), `post`, then the bridge's `receive`; or `receive` alone if somebody posted already |
-| The plugin | `prove_into` / `prove_from` attach the proof for `post` instead of for the bridge's action, and add the `post` action: relay's plugin now authors a relay action in the shared transaction, which the bridge's plugin does not do today. This is the one place the app-to-app pattern is touched: a relay action in a transaction the bridge's page started |
-| Voids | Unchanged in meaning: a notice arrives as a posted message for the bridge, which returns the funds |
+| Keying | By channel (the coordinator states it is). **[R2]** a notice is matched by the channel it arrived on, which must be the channel sent to |
+| Sending | `send` names the receiver's channel here (for the view) and the `toChannel` there; the bridge states the two on-behalf-of accounts |
+| Receiving | **[R2]** `receive(channel, envelope, body)` calls `relay.post` and `relay.take` itself when the proof is with the transaction, or `take` alone when somebody posted already. One action; the plugin path of today |
+| The plugin | `prove_into` / `prove_from` unchanged in kind: they attach evidence. **[R2]** revision 1's "relay's plugin authors a `post` action" is withdrawn for the browser |
 
 ## Decisions still the owner's
 
 | # | | On head today |
 |---|---|---|
-| 1 | The void window | 7 days (`VOID_WINDOW`) |
-| 2 | The clock margin between two chains | 1 day (`CLOCK_MARGIN`) |
-| 3 | The life of a message | 1 to 22 days (`MAX_DAYS`), set by the sender |
-| 4 | How stale the sender's view of the receiver may be: how many of the receiver's producer changes behind, or how long after a change an old view is still taken | None (new) |
-| 5 | Whether `channel` is the hash of the starting set (proposed) or a name the creator chooses | Head: a hash of chain id and consensus |
-| 6 | Whether `createChannel` refuses a crash-tolerant starting set (proposed: yes) | Head registers from the first block and marks `anyOneProducer` |
-| 7 | Whether the descent proof stays as an option, to make a label "chain id" a proven one | Head requires it |
-| 8 | Whether an old message (its block's commits no longer kept) must stay provable on a channel, which needs the range checkpoint path under `Posted`; or only recent ones | Head: 30 days, by checkpoint |
-| 9 | How long after its last `updateAuth` or `post` a channel is to be shown as resting, and whether anything refuses on it | None (new) |
-| 10 | Who may void (proposed: anyone, as on head) | Anyone |
-| 11 | Where the list of this chain's own consensus hashes is kept and who writes it (proposed: relay, from the status row) | None (new) |
-| 12 | Whether `setName` stays (a label proven from Branding's event) | Built on head |
+| 1 | The void window | 7 days |
+| 2 | The clock margin | 1 day |
+| 3 | The life of a message | 1 to 22 days |
+| 4 | **[R2]** W: how long a channel accepts posts under a set it has replaced (30 days carries every message; it is also how long a retired set's leaked keys can forge on that channel) | None (new) |
+| 5 | How stale the sender's view of the receiver may be at `post` (time since that state was replaced) | None (new) |
+| 6 | **[R2]** Crash-tolerant sets: allow the one-signature link marked, or end the channel at the change into one | Head follows it and marks `anyOneProducer` |
+| 7 | Whether the descent proof stays as an option | Head requires it |
+| 8 | **[R2]** Whether voided entries are kept for good (proposed) or bounded | For good |
+| 9 | How long a channel may rest before it is shown as resting | None (new) |
+| 10 | Who may void (proposed: anyone) | Anyone |
+| 11 | **[R2]** How relay sees every change of this chain's producers: an objective `onBlock` callback (one call a block), or something of the node's | The merkle-only block-start hook |
+| 12 | **[R2]** In a browser: the receiving service calls `post` inside its own action (no host change), or the host gains a third `Allowed` | Evidence only |
+| 13 | A late-start channel waits up to seven days for a name | - |
 
-## Order of building, and what can land separately
+## Order of building
 
 | Step | What | Lands alone? |
 |---|---|---|
-| 1 | `verify-rly`: `Auth` and `Posted` beside the kinds on head; nothing uses them yet | Yes |
-| 2 | This chain's own list of consensus hashes by change count (relay, read-only query) | Yes |
-| 3 | The envelope: the new members, emitted by the sending relay; `send` to a channel | No: it changes the leaf, so it lands with 4 to 6 and the bridge |
-| 4 | `createChannel`, `updateAuth` | With 3 |
-| 5 | `post`, `take`, the posted table; `void` and the notice on it | With 3 |
-| 6 | `merkle+1`'s answer for `post` (one claim for one leaf); the carrier; relay's plugin (`prove_into`, `prove_from`, `export_proof` author the `post`) | With 3 |
-| 7 | The bridge: keying, `send` to a channel, `receive` taking a posted message | With 3; the bridge builder's |
-| 8 | Removal: `register` as required, `checkpoint`, `accept`, `listen`, `endorse`, the two root tables | With 3: no old path is kept (no existing chains) |
-| 9 | The design book (relay.md): channels, the view, post and take | After the owner's review |
-
-Steps 1 and 2 can be built and tested before the rest is decided. Steps 3
-to 8 are one landing, on both sides of the bridge, because the leaf
-changes.
+| 1 | `verify-rly`: `Auth` and `Posted` | Yes |
+| 2 | This chain's table of its own settled consensus hashes, and the callback that keeps it | Yes |
+| 3 | The envelope (`fromChain`, `toChannel`, the view, the on-behalf-of pair, one counter) | No: the leaf changes |
+| 4 | `createChannel`, `updateAuth`, the list of sets lately held | With 3 |
+| 5 | `post`, `take`, the posted table; `void`, the notice, voided for good | With 3 |
+| 6 | `merkle+1`, the carrier, relay's plugin | With 3 |
+| 7 | The bridge | With 3; the bridge builder's |
+| 8 | Removal of what goes | With 3 |
+| 9 | The design book | After the owner's review |
 
 ## What this note did not establish
 
-- The bridge's internals (read only at its interface).
-- What `post` costs in signatures checked for a real producer count: not
-  measured for more than one producer (`RECENT-PROOF.md`).
-- Whether the status row gives relay everything it needs to keep the list
-  of this chain's own consensus hashes at every change (it reads
-  `consensus` there today; a change that begins and ends between two calls
-  of relay would be missed unless something calls relay each block).
+- The bridge's internals (its interface only).
+- The cost of a post for more than one producer (estimated above).
+- `transact`'s objective `onBlock` callback in use: read in the header,
+  not run; what it costs a block is not measured.
+- Whether W shorter than a message's life is acceptable to anybody: it
+  leaves messages that neither arrive nor return.
