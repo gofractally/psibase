@@ -378,6 +378,9 @@ const ownBox = (href: string, origin: string): Promise<DockWindow> =>
         window.addEventListener("message", hear);
         head.append(name, shut);
         box.append(head, frame);
+        // The first thing that page is told, by this page itself (its origin is this app's own): which app asks.
+        const app = window.location.host.slice(0, window.location.host.indexOf("."));
+        frame.addEventListener("load", () => frame.contentWindow?.postMessage({ dock: DOCK_PROTOCOL, type: "from", app }, origin), { once: true });
         frame.addEventListener("load", () => resolve({ post: (data) => frame.contentWindow?.postMessage(data, origin), onMessage: (handler) => (handlers.add(handler), () => void handlers.delete(handler)), close, closed }), { once: true });
         frame.src = href;
         document.body.append(box);

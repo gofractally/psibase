@@ -412,7 +412,16 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // A channel belongs to the window and origin that opened it.
         const key = `${event.origin} ${request.channel}`;
         const post = (payload: Payload) =>
-            from.postMessage({ type: CLIENT_PLUGIN_MESSAGE, channel: request.channel, payload }, event.origin);
+            from.postMessage(
+                {
+                    type: CLIENT_PLUGIN_MESSAGE,
+                    channel: request.channel,
+                    // WHERE A PAGE GOES NEXT (host.ts `go`): the address is made HERE, from the app's name the host
+                    // gave and this network's own scheme and host; the page is handed a whole address of this network.
+                    payload: payload.kind === "go" ? { kind: "go", to: `${new URL(siblingUrl(null, payload.app, "/")).origin}${payload.path}` } : payload,
+                },
+                event.origin,
+            );
         if (request.action === "open") {
             if (pages.has(key)) return;
             // WHICH APP'S VIEW THE CHANNEL IS: the origin's own app; or, for the network's terminal page ONLY,
@@ -505,6 +514,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 return post(request.action === "views" ? { kind: "views", id: request.id, apps: [] } : { kind: "view-module", id: request.id, ok: false, message: "only the network's terminal page runs an app's terminal view" });
             if (request.action === "views") page.host.views(page.channel, request.id, request.apps);
             else page.host.viewModule(page.channel, request.id);
+            return;
+        }
+        if (request.action === "proceed") {
+            page.host?.proceed(page.channel, request.hop);
             return;
         }
         if (request.action === "undecided") {

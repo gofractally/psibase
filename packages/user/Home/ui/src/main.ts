@@ -582,7 +582,12 @@ const endAsking = (undecided: boolean) => {
 //      named by its host. Not a new window: a window the dock opened could
 //      send THIS tab somewhere else (it holds the opener), and a frame
 //      cannot (its sandbox has no leave to navigate the top).
-//   3. MESSAGES PASS THROUGH THE DOCK, origins checked both ways: what the
+//   3. THE DOCK TELLS THAT PAGE WHICH APP ASKED, first, in a message of
+//      its own (`{ dock: 1, type: "from", app }`): every message that page
+//      gets comes from the dock's origin, so the dock's word is how it
+//      knows which app of this network it is talking to.
+//   4. MESSAGES PASS THROUGH THE DOCK, unchanged, origins checked both
+//      ways, and ONLY BETWEEN THAT PAGE AND THE APP THAT ASKED FOR IT: what the
 //      app sends is posted to that frame AT THAT ORIGIN ONLY; what arrives
 //      is taken only from that frame's window with that origin, as the
 //      browser reports them, and handed to the app that asked, and to no
@@ -631,7 +636,17 @@ const openOutside = () => {
     $("outside-host").textContent = new URL(want.href).host;
     $("outside-why").textContent = `Opened for ${appOf(want.app)?.name ?? want.app}`;
     $("outside-body").replaceChildren(frame);
-    frame.addEventListener("load", () => tell(want.app, { type: "window-opened", id: want.id }), { once: true });
+    frame.addEventListener(
+        "load",
+        () => {
+            // THE FIRST THING THAT PAGE IS TOLD, AND THE DOCK'S OWN WORD: which app of this network asked for it.
+            // Every message it gets comes from the dock's origin (the dock is its parent), so this is how it knows
+            // which app it is talking to; the app's own messages follow, unchanged.
+            frame.contentWindow?.postMessage({ dock: 1, type: "from", app: want.app }, want.origin);
+            tell(want.app, { type: "window-opened", id: want.id });
+        },
+        { once: true },
+    );
     draw();
 };
 

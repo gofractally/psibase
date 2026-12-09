@@ -108,6 +108,8 @@ export type ClientPluginRequest = {
      * request was shown on; from any other page it does nothing.
      */
     | { action: "undecided"; app: string; request: string }
+    /** The person pressed: the page asks to go where its refusal pointed (`needsUser.hop`, as the frame gave it). */
+    | { action: "proceed"; hop: string }
     | { action: "close" }
     | { action: "session"; id: number }
     | { action: "network-name"; id: number }
@@ -127,7 +129,11 @@ export type ClientPluginPayload =
           source: "plugin" | "host";
           code?: ClientPluginErrorCode;
           message: string;
+          /** The call ended in another app's `needs-user`: that app (the supervisor's word) and a token to `proceed` with. */
+          needsUser?: { app: string; hop: string };
       }
+    /** WHERE THIS PAGE GOES NEXT, at the supervisor's word (a top-level page only): an address of this network. */
+    | { kind: "go"; to: string }
     | { kind: "event"; session: number; name: string; json: string }
     | {
           kind: "present";
@@ -180,6 +186,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             typeof data.id === "number") ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
+        (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||
         (data.action === "call" &&
             typeof data.id === "number" &&
             typeof data.method === "string" &&

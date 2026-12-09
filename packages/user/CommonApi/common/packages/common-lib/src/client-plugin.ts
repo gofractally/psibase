@@ -198,11 +198,34 @@ export class ClientPluginError extends Error {
         message: string,
         /** Set when `source` is "host". */
         readonly code?: ClientPluginErrorCode,
+        /**
+         * Set when the call ended because ANOTHER APP needs the person's decision first, on a page of its own:
+         * see `needsUser`. Never set in the dock, where that app's page is shown and the call waits.
+         */
+        readonly needs?: { app: string; hop: string },
     ) {
         super(message);
         this.name = "ClientPluginError";
     }
 }
+
+/**
+ * ANOTHER APP NEEDS THE PERSON'S DECISION before what this page asked can be done, and this page is at the top of
+ * its own host (packages/user/Supervisor/DOCK-APPS.md, section 5). `app`: whose decision it is, by the
+ * supervisor's word. `sentence`: that app's own words for what is asked, to show beside ONE button. `hop`: what
+ * the button hands to `plugin.proceed`. Null for every other failure.
+ *
+ * The page never builds the address and never reads an id out of the message: the supervisor says where to go,
+ * after the person pressed.
+ */
+export type NeedsUser = { app: string; sentence: string; hop: string };
+export const needsUser = (error: unknown): NeedsUser | null => {
+    const e = error as Partial<ClientPluginError> | null;
+    if (!e || e.name !== "ClientPluginError" || !e.needs || typeof e.message !== "string") return null;
+    // `needs-user: <app> <id>: <the app's sentence>`: only the sentence is shown.
+    const at = e.message.indexOf(": ", "needs-user: ".length);
+    return { app: e.needs.app, hop: e.needs.hop, sentence: at < 0 ? e.message : e.message.slice(at + 2) };
+};
 
 /** A plugin's methods: for each, its arguments by name and its result. */
 export type MethodMap = Record<string, { args: object; result: unknown }>;
@@ -220,6 +243,12 @@ export interface ClientPlugin<
     M extends MethodMap = MethodMap,
     E extends EventMap = EventMap,
 > {
+    /**
+     * THE PERSON PRESSED the one button shown for a `needsUser` refusal: the supervisor is asked where to go, and
+     * this page goes there (another app's approval page). Call it from the press. Nothing happens in the dock,
+     * where no such refusal is given.
+     */
+    proceed(need: { hop: string }): void;
     /** One request; its result, or a `ClientPluginError` thrown. */
     call<K extends keyof M & string>(
         method: K,
@@ -355,6 +384,11 @@ const connect = (): ClientPlugin => {
     };
     let lastId = 0;
     const waiting = new Map<number, Waiting>();
+    /** This page asked the supervisor to proceed to another app's approval page: a `go` is expected. */
+    let proceeding = false;
+    /** When a call of this page's was last answered: for a little while after, a `go` back to the asking app is expected. */
+    let answeredAt = 0;
+    const GO_AFTER_ANSWER_MS = 10_000;
     const handlers = new Map<string, Set<(args: any) => void>>();
     const stateHandlers = new Set<(state: ClientPluginState) => void>();
     const sessionHandlers = new Set<(state: ClientPluginState) => void>();
@@ -436,8 +470,29 @@ const connect = (): ClientPlugin => {
                         payload.source,
                         payload.message,
                         payload.code,
+                        payload.needsUser && typeof payload.needsUser.app === "string" && typeof payload.needsUser.hop === "string" ? payload.needsUser : undefined,
                     ),
                 );
+            answeredAt = Date.now();
+        } else if (payload.kind === "go") {
+            // THE SUPERVISOR SAYS WHERE THIS PAGE GOES NEXT (to another app's approval page after the person
+            // pressed, or back to the app that asked after they decided). It came from the supervisor's frame at
+            // the supervisor's origin (`onMessage`, above: nothing else is heard). Followed only by a page at
+            // the top of its own host, only while one is expected (this page asked to proceed, or a call of its
+            // own was just answered), and only to an app's host of this network.
+            if (window.top !== window) return;
+            const expected = proceeding || Date.now() - answeredAt < GO_AFTER_ANSWER_MS;
+            proceeding = false;
+            if (!expected || typeof payload.to !== "string") return;
+            let to: URL;
+            try {
+                to = new URL(payload.to);
+            } catch {
+                return;
+            }
+            const root = window.location.host.slice(window.location.host.indexOf(".") + 1);
+            if (to.protocol !== window.location.protocol || !to.host.endsWith(`.${root}`) || to.host.slice(0, -root.length - 1).includes(".")) return;
+            window.location.assign(to.href);
         } else if (payload.kind === "event") {
             if (payload.session !== state.session) return;
             const args = JSON.parse(payload.json);
@@ -595,7 +650,8 @@ const connect = (): ClientPlugin => {
             | { action: "network-name"; id: number }
             | { action: "accounts"; id: number }
             | { action: "sign-out"; id: number }
-            | { action: "switch-intent"; id: number; account: string; n: string },
+            | { action: "switch-intent"; id: number; account: string; n: string }
+            | { action: "proceed"; hop: string },
     ) =>
         target!.frame.postMessage(
             { type: CLIENT_PLUGIN_REQUEST, channel, ...request },
@@ -676,6 +732,11 @@ const connect = (): ClientPlugin => {
         },
         onSession: (handler) => listen(sessionHandlers, handler),
         onPresent: (handler) => listen(presentHandlers, handler),
+        proceed: (need) => {
+            if (!need || typeof need.hop !== "string") return;
+            proceeding = true;
+            post({ action: "proceed", hop: need.hop });
+        },
         session: async () => {
             const answer = await ask<
                 | { user: string | null; accounts: string[]; unavailable?: undefined }
