@@ -1243,7 +1243,7 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
         args.compression_level,
     )?;
 
-    let mut schemas = get_schemas(&packages);
+    let schemas = get_schemas(&packages);
     let mut afmt = ActionFormatter::with_schemas(schemas, NullSchemaFetcher);
 
     let num_transactions: usize = groups.iter().map(|group| group.1.len()).sum();
