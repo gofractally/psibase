@@ -16,7 +16,39 @@ read the root of the tree and store it in the block header"; "each indexer
 does not get to know what thread it is on, it just sees the 'standard
 database' mapped like other services".
 
-## What I need decided or built by others before I can build
+## Where it stands (2026-12-08)
+
+The note is accepted. Rulings and answers since it was written:
+
+| # | Was | Now |
+|---|---|---|
+| A | The standard database inside an index service is not built | The Rust-node agent is building it; hash and prefix vectors to follow. THE SERVICE IS NOT SWITCHED until it is there |
+| B | `psitest` does not index | The Rust `psitest` will run index work inline at the join, run `endBlock`, take the header's root from the root service and enforce the caps: next after A. The C++ tester is part of the C++ twin. NOT SWITCHED until then |
+| C | The C++ node has none of it | Nothing lands on head before the C++ twin |
+| D | How long a proof is kept | ONE LIFE FOR EVERY MERKLE EVENT, 30 DAYS. No number in `indexEvent`; `days` is dropped from every emitter at the switch. relay still adds 8 days to a message's own days as the bound its rule checks against 30 (a message lives at most 22 days, so its void can be proven inside the 30) |
+| E | No SDK call | The Rust-node agent writes the native wrappers in `rust/psibase` (`indexEvent`, `indexSetRoot`, the `index` and `endBlock` entry shapes); the service macro on top is mine; the C++ wrappers come with the twin |
+| F | Snapshots do not carry database 17 | Snapshots will carry 17 to 19 on the node branch; state deltas when it meets header v2 |
+| G | The first blocks | BOOT ORDER, not a node rule: merkle installed, flagged and named as `eventRootService` in a block before anything emits. The flag is declared in the package manifest and applied by `setcode`'s privileged path (the node agent adds the flag to `package.rs`). `eventRootService` is written by an action in `virtual-server` through the producers' staged path: OURS. The member is the row's optional trailing member, `eventRootService: Option<AccountNumber>` in pssz |
+| | `emit`'s return value | Nothing reads a place from the call. The C++ `MerkleEventProxy` and the `EmitEvents` test are changed at the switch |
+| | The range-root leaf last in its checkpoint block | Accepted. `relay-core` to be confirmed when built |
+| | `setRange` | An index request from merkle to itself, no leaf, one of the 7: accepted |
+| | The old path | Not kept: only the new one is built |
+| | Removal in Events and Transact | Ours, in the same landing |
+| | Tokens' value | A receipt's memo is at most 80 bytes and its data 256: no new bound. Tested: the largest receipt is 466 bytes (`Tokens/service/src/tests.rs`, `the_largest_receipt_is_under_1024_bytes`) |
+
+**Built so far, and only this:** the handler as code with no chain in it,
+`core/src/handler.rs`, behind a trait for where it runs (`Host`: the rows
+of `index::Store`, and `set_root`), with tests on the host. Point 2 below
+describes it; its measured cost is in point 5. No service is switched and
+no node file is touched.
+
+**The emitters' call is in one place each already**, so the switch is one
+line in each: relay (`relay/service/src/lib.rs`, `emit`), Branding
+(`emit_name`), Tokens (`chain.rs`, `prove`), the Rust macro
+(`service_macro/events.rs`), the C++ proxy (`Actor.hpp`,
+`MerkleEventProxy::call`), `rly-echo.emitRaw`.
+
+## What had to be decided or built by others (as first written)
 
 These come first because three of them stop the work.
 
@@ -77,6 +109,23 @@ the node maps them to the thread's database (blocker A).
 | 4. Rows | The event (block, place → emitter, key, value, expiry), the key index (emitter, key, block, place), the leaf hash, the block's count, the expiry index. The first event of a range marks the range as holding an event |
 | 5. Root | `indexSetRoot(partition_root(count, root))` after every insert, as the owner said. The form of the root is the one on head: no proof format changes |
 
+- **As built** (`core/src/handler.rs`): the rows are the index's three
+  (event, key index, queue of expiries) and the handler's six (leaf hash,
+  the block's count, the range length, a range that is growing by its
+  checkpoint, a block's root, a checkpoint's range root). An insert
+  writes six rows; a drop removes four, and six for a block's last event
+  (its count and its root go with it); a range-root leaf's drop takes its
+  checkpoint's range root too. At most seven removals an event dropped.
+- **Two ranges can be growing at once**, which the note as first written
+  did not say: an event in a checkpoint block is of the NEXT range and
+  comes before that block's `endBlock`, which ends the range before. So a
+  growing range is kept by its checkpoint.
+- **A block's root is dropped with the block's last event.** A path in
+  the range tree needs the roots of the range's other blocks, which
+  expire up to one range length of seconds earlier. So in the last
+  seconds of its 30 days (at most the range length in seconds) an event's
+  proof may no longer be built. Stated, not fixed: keeping them longer
+  costs a removal of unbounded size at a checkpoint leaf's drop.
 - A tombstone (`value` absent) is refused by doing nothing: there is nothing
   to prove of it.
 - **A new instance in the middle of a block** (after a trap, point 6): the
@@ -180,7 +229,28 @@ transaction, least of 5, load average 5.3:
 
 About 250 ns a 64-byte block in wasm against about 115 native: 2.2 times.
 
-**1,000 events in a block.** NOT MEASURED as a whole: no handler can run
+**1,000 events in a block, the handler as a whole, on the host.**
+`core/src/handler.rs`, `a_block_of_1000_events` (native, speed profile, an
+ordered map in memory as the store, an index that already holds 2,000
+older events; least of 9 rounds; load average 11.6 to 14.3, so NOT a clean
+number):
+
+| Value | Nothing expired | Two expired events dropped an insert |
+|---|---|---|
+| 129 bytes (relay's record), key 41 | 2.65 ms: 2.7 us an event | 3.72 ms: 3.7 us an event |
+| 1,024 bytes (the largest), key 41 | 4.25 ms: 4.2 us an event | 5.46 ms: 5.5 us an event |
+
+- This is the leaf hash, the append, the root after every insert, six row
+  writes an event (and eight removals with the drops), and the root
+  reported 1,000 times. It has no node in it: no call into wasm, no
+  database of the node's.
+- The dearest single event of a block: 5.0 to 10.6 us across the four
+  cases. In one run by place: the 1st 2.4 us, the 512th (it closes nine
+  subtrees) 3.5 us, the 1,000th 3.2 us, the dearest 6.5 us.
+- The end of the block: about 4 us.
+
+**The same block in wasm on the node.** NOT MEASURED as a whole: no handler can run
+
 yet (blockers A and B). Put together from measured parts:
 
 | Per event | wasm hashing | With a native hash call (est.) |
@@ -245,8 +315,27 @@ unable to fail on any state, as `blockStart` is.
 | relay `send`, `void`, `notify`; Branding; the SDK emitters | 1 an action. A caller that batches 8 sends in one transaction fails |
 | Tokens | 1 a proven transfer. A transfer is proven when its flags ask or when a standing order on the row it leaves says so. No exception for standing orders: a transaction with 8 such transfers fails |
 | Bridge (`Bridge/service/src/chain.rs`) | One relay message for each transfer sent to the other chain; one more if the token movement it makes is itself a proven transfer (not checked here; the bridge builder knows) |
-| Plugins that put several transfers in one transaction | NOT SURVEYED here. The Tokens client plugin, Exchange's and Bridge's build transactions; each needs a cap of 7 proven movements, or one transaction a movement. To be listed before the node change lands |
+| Plugins, surveyed on head (the next table) | |
 | `merkle.setRange` | 1 (the range length, above) |
+
+**Which plugin on head can put more than 7 into one transaction.** Looked
+at: every `plugin` and `client-plugin` under `packages/user` for the
+transfer flag that asks for a proof, for relay sends, and for a
+transaction built in a loop.
+
+| Plugin | What it builds | More than 7? |
+|---|---|---|
+| Every plugin | NONE sets the transfer flag that asks for a proof. A transfer is proven on head only through a standing order on the row it leaves | - |
+| Relay (`relay.carrier`) | `prove_into`, `void`, `notify`, `set_name`: one relay action a transaction. `void` and `notify` emit one notice | No |
+| Bridge (`Bridge/client-plugin`, `send_actions`) | At most three actions: open, the transfer into the deposit, the bridge's send (one relay message). The transfer is proven too if the user's row has a standing order | No: 2 at most |
+| Tokens client plugin (`commands`) | One command of a fixed few actions in one transaction; no list of transfers | No |
+| Tokens legacy plugin, Escrow, Invite, Symbol | One transfer a call | No |
+| **Exchange (`Exchange/client-plugin/src/act.rs`, `settle_all`)** | UP TO 16 settle or claim actions in one transaction (`CLAIM_ROWS`), each paying out of the exchange's own address | **YES, if the row the exchange pays from has a standing order**: each payout is then a proven transfer and the 8th fails the whole transaction. With no standing order there, none is emitted |
+
+So one place: Exchange's collect-all, and only when the paying row has a
+standing order. Its remedy is a batch of 7, or the exchange's rows never
+taking a standing order. Not mine; for the Exchange's builder. A service
+that an app calls in a loop of its own is not covered by this survey.
 
 The failure names the limit ("transaction exceeds
 maxCannotFailEventsPerTransaction (7)"). A plugin should say it in the

@@ -1518,6 +1518,36 @@ fn merkle_events(trace: &TransactionTrace) -> usize {
     trace.action_traces.iter().map(count).sum()
 }
 
+/// THE LARGEST RECEIPT IS UNDER 1,024 BYTES: the most a merkle event's
+/// value may be once the merkle service is an index service
+/// (gofractally/psibase#2447). A memo is at most `MAX_MEMO` bytes, the
+/// data `MAX_DATA`, and a tag is 32 hex digits; nothing else in the
+/// record varies in length.
+#[psibase::test_case(packages("Tokens"))]
+fn the_largest_receipt_is_under_1024_bytes(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let widest = AccountNumber::new(u64::MAX);
+    let event = crate::service::psio_merkle_events::args::proven {
+        token_id: u32::MAX,
+        a: widest,
+        b: widest,
+        c: widest,
+        d: widest,
+        from_kind: u8::MAX,
+        to_kind: u8::MAX,
+        from_tag: crate::tag_text(u128::MAX),
+        to_tag: crate::tag_text(u128::MAX),
+        amount: u64::MAX.into(),
+        memo: "m".repeat(tokens_core::MAX_MEMO),
+        data: vec![0xff; tokens_core::MAX_DATA],
+    };
+    let size = psio::to_pssz(&event).len();
+    println!("the largest receipt: {size} bytes");
+    assert!(size < 1024, "{size}");
+    // And its key is within a merkle event's 64.
+    assert!(crate::proof_key(u32::MAX, u64::MAX, u64::MAX).len() <= 64);
+    Ok(())
+}
+
 /// A MERKLE EVENT ON THE CHAIN: emitted for a transfer that asks, for
 /// one that sets a standing order, and for every transfer out of a row
 /// with a standing order; and for no other.
