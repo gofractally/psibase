@@ -197,6 +197,9 @@ impl Host {
             let key = (quoted(query, "channel: \""), number(query, "number: ") as u32);
             fields.push(format!(r#""hasCheckpoint":{}"#, self.checkpoints.contains(&key)));
         }
+        if query.contains("knownSet(") {
+            fields.push(format!(r#""knownSet":{{"consensus":"{}","changes":3}}"#, hex(&id(0x55))));
+        }
         if query.contains("hasBlockRoot(") {
             let key = (quoted(query, "channel: \""), number(query, "number: ") as u32);
             fields.push(format!(r#""hasBlockRoot":{}"#, self.block_roots.contains(&key)));
@@ -397,6 +400,9 @@ impl Host {
     }
     fn prove_on(&mut self, app: &str, from: &str, seq: u64, channel: Option<&str>) -> Result<Proven, String> {
         self.call(app, "prove_into", psio::to_pssz(&(Self::TX, from.to_string(), seq, channel.map(str::to_string)))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn prove_from(&mut self, app: &str, proof: &[u8]) -> Result<Proven, String> {
+        self.call(app, "prove_from", psio::to_pssz(&(Self::TX, proof.to_vec(), None::<String>))).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
     fn void(&mut self, app: &str, from: &str, seq: u64) -> Result<(), String> {
         self.call(app, "void", psio::to_pssz(&(from.to_string(), seq))).map(|_| ())
@@ -741,6 +747,90 @@ fn prove_into_uses_the_messages_own_block_until_its_checkpoint_is_final() {
     let checkpoint: CheckpointClaim = psio::from_pssz(&proven.checkpoint.unwrap()).unwrap();
     assert_eq!(checkpoint.checkpoint, 128);
     assert!(!host.asked.iter().any(|(_, _, path)| path.contains("blockProofs(")));
+}
+
+/// A message with its whole proof as the sending chain's page hands it
+/// over: by its own block, from the consensus `from`.
+fn handed(record: &Record, from: [u8; 32]) -> relay_core::MessageProof {
+    let leaf = relay_core::message_leaf(&record.toChain, record.seq, &psio::to_pssz(record));
+    let events = EventsClaim { chain: record.fromChain, checkpoint: 101, rangeRoot: id(0x66), leaves: vec![leaf] };
+    let of_block = CheckpointClaim { chain: record.fromChain, fromConsensus: from, toConsensus: from, changes: 0, checkpoint: 101, rangeRoot: id(0x66) };
+    relay_core::MessageProof {
+        record: record.clone(),
+        root: ClaimProof { claim: RelayClaim::Block(of_block), proof: RelayProof::Block(Default::default()) },
+        events: ClaimProof { claim: RelayClaim::BlockEvents(events), proof: RelayProof::Events(EventsProof::default()) },
+    }
+}
+
+/// THE PROOF HANDED OVER AS BYTES (the bridge's flow: fetched on the
+/// sending chain, passed to this chain's page): `prove_from` attaches it
+/// and answers the same four arguments, and ASKS NOBODY OUTSIDE. What the
+/// bytes say is read first: another chain's claims, another message, a
+/// message for another service or another chain, too many bytes, a proof
+/// from another consensus: each refused in words, nothing attached.
+#[test]
+fn prove_from_takes_the_proof_as_bytes_and_asks_nobody_outside() {
+    // No provider entered and no host allowed: none is needed.
+    let mut host = Host::start("alice");
+    let sent = message(0, "bridge", b"at once");
+    let good = handed(&sent, id(0x55));
+    let proven = host.prove_from("bridge", &psio::to_pssz(&good)).unwrap();
+    assert_eq!((proven.state.as_str(), hex(&proven.channel)), (state::READY, channel()));
+    let of_block: CheckpointClaim = psio::from_pssz(&proven.checkpoint.clone().unwrap()).unwrap();
+    let events: EventsClaim = psio::from_pssz(&proven.events).unwrap();
+    assert_eq!((of_block.checkpoint, events.checkpoint, psio::from_pssz::<Record>(&proven.record).unwrap()), (101, 101, sent.clone()));
+    let evidence: Vec<Evidence> = host.attached.iter().flat_map(|(_, pieces)| pieces.clone()).collect();
+    assert_eq!(evidence.len(), 2);
+    assert_eq!((evidence[0].claim.clone(), evidence[1].claim.clone()), (good.root.claim.digest().to_vec(), good.events.claim.digest().to_vec()));
+    assert!(host.attached.iter().all(|(tx, _)| *tx == Host::TX));
+    assert_eq!(host.asked.len(), 0, "nobody outside was asked");
+
+    // The block's root held here: one piece, no root claim.
+    host.attached.clear();
+    host.block_roots.push((channel(), 101));
+    assert!(host.prove_from("bridge", &psio::to_pssz(&good)).unwrap().checkpoint.is_none());
+    assert_eq!(host.attached.len(), 1);
+    host.block_roots.clear();
+    host.attached.clear();
+
+    // REFUSED, each in words:
+    let refused = |host: &mut Host, app: &str, bytes: Vec<u8>, why: &str| {
+        let said = host.prove_from(app, &bytes).unwrap_err();
+        assert!(said.contains(why), "{said}\nexpected: {why}");
+    };
+    refused(&mut host, "bridge", vec![0u8; 32 * 1024 + 1], "at most 32 KiB");
+    refused(&mut host, "bridge", b"not a proof".to_vec(), "not a message with its proof");
+    refused(&mut host, "wallet", psio::to_pssz(&good), "that message is not for wallet");
+    // For another chain than this one.
+    let mut elsewhere = sent.clone();
+    elsewhere.toChain = id(0xcc);
+    refused(&mut host, "bridge", psio::to_pssz(&handed(&elsewhere, id(0x55))), "that message is not for this chain");
+    // Claims about another chain than the message's.
+    let mut lying = good.clone();
+    if let RelayClaim::Block(claim) = &mut lying.root.claim {
+        claim.chain = id(0xcc);
+    }
+    refused(&mut host, "bridge", psio::to_pssz(&lying), "about another chain than the message's");
+    // Another message's leaf.
+    let mut other = handed(&message(1, "bridge", b"another"), id(0x55));
+    other.record = sent.clone();
+    refused(&mut host, "bridge", psio::to_pssz(&other), "the proof is not of that message");
+    // A root that is not the one its events are under.
+    let mut mixed = good.clone();
+    if let RelayClaim::Block(claim) = &mut mixed.root.claim {
+        claim.rangeRoot = id(0x67);
+    }
+    refused(&mut host, "bridge", psio::to_pssz(&mixed), "the proof is not of that message");
+    // A checkpoint claim beside a claim of one block's events.
+    let mut kinds = good.clone();
+    if let RelayClaim::Block(claim) = kinds.root.claim.clone() {
+        kinds.root.claim = RelayClaim::Checkpoint(claim);
+    }
+    refused(&mut host, "bridge", psio::to_pssz(&kinds), "not of the root its events are under");
+    // From another consensus than this chain holds for the channel.
+    let said = host.prove_from("bridge", &psio::to_pssz(&handed(&sent, id(0x56)))).unwrap_err();
+    assert_eq!(said, "not-ready: the proof starts from another consensus than this chain holds for the channel: ask for it again with 3 changes known");
+    assert_eq!((host.attached.len(), host.asked.len(), host.submitted.len()), (0, 0, 0));
 }
 
 /// A PROVIDER'S ANSWERS ARE NOT TRUSTED: one that is another chain, that

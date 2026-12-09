@@ -313,6 +313,101 @@ impl ApiHandler for Relay {
         })
     }
 
+    async fn export_proof(&self, to_chain: String, seq: u64, changes_known: u32) -> Result<Vec<u8>> {
+        use relay_core::{ClaimProof, MessageProof};
+        let to = chain_of(&to_chain)?;
+        let here = query::chain_id().await?;
+        if to == here {
+            return Err(Error::new("a message goes from one chain to another"));
+        }
+        if seq >= query::sent(&to).await? {
+            return Err(Error::of(failure::NOT_READY, "that message has not been sent"));
+        }
+        // This chain's own proofs are its merkle service's to give, which
+        // this plugin reaches as it reaches any chain's: by a provider.
+        let root = provider_of(&here).await?.ok_or_else(|| no_provider(&here))?;
+        let unpack = |piece: &other::Evidence| psio::from_pssz::<ClaimProof>(&piece.proof).map_err(|_| Error::new("a proof that cannot be read"));
+        let known = other::proven(&root, &here, &to, seq, changes_known).await?;
+        let proof = match (known.message.clone(), known.events.clone(), known.ready()) {
+            (Some(record), Some((_, events)), true) => {
+                let (_, of_checkpoint) = other::checkpoint(&root, &here, known.checkpoint, changes_known).await?;
+                MessageProof { record, root: unpack(&of_checkpoint)?, events: unpack(&events)? }
+            }
+            _ => {
+                let Some(by) = other::by_block(&root, &here, &to, seq, changes_known).await? else {
+                    return Err(Error::of(failure::NOT_READY, "that message cannot be proven yet"));
+                };
+                let Some((_, of_block)) = &by.of_block else {
+                    return Err(Error::of(failure::NOT_READY, format!("that message's block {} is not proven final yet: {}", by.block, by.why)));
+                };
+                MessageProof { record: by.message.clone(), root: unpack(of_block)?, events: unpack(&by.events.1)? }
+            }
+        };
+        Ok(psio::to_pssz(&proof))
+    }
+
+    async fn prove_from(&self, tx: u64, proof: Vec<u8>, channel: Option<String>) -> Result<Proven> {
+        use relay_core::{message_leaf, ClaimProof, MessageProof, RelayClaim, MAX_MESSAGE_PROOF, VERIFY_RELAY};
+        if proof.len() > MAX_MESSAGE_PROOF {
+            return Err(Error::new("a message's proof is at most 32 KiB"));
+        }
+        let Ok(given) = psio::from_pssz::<MessageProof>(&proof) else {
+            return Err(Error::new("those bytes are not a message with its proof"));
+        };
+        let message = given.record.clone();
+        let here = query::chain_id().await?;
+        let from = relay_core::hex(&message.fromChain);
+        if relay_core::hex(&message.toChain) != here || from == here {
+            return Err(Error::new("that message is not for this chain"));
+        }
+        let service = message.toService.to_string();
+        let wanted = caller()?;
+        if wanted != service {
+            return Err(Error::new(format!("that message is not for {wanted}")));
+        }
+        let (channel, _) = query::channel_for(&service, &from, channel.as_deref()).await.map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
+        let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
+        // WHAT THE BYTES CLAIM, read before anything is attached: the
+        // message's leaf under a root of its own chain, and that root.
+        let (events, by_block) = match &given.events.claim {
+            RelayClaim::Events(claim) => (claim.clone(), false),
+            RelayClaim::BlockEvents(claim) => (claim.clone(), true),
+            _ => return Err(Error::new("the proof's second claim is not of events")),
+        };
+        let of_root = match (&given.root.claim, by_block) {
+            (RelayClaim::Checkpoint(claim), false) | (RelayClaim::Block(claim), true) => claim.clone(),
+            _ => return Err(Error::new("the proof's first claim is not of the root its events are under")),
+        };
+        if events.chain != message.fromChain || of_root.chain != message.fromChain {
+            return Err(Error::new("the proof's claims are about another chain than the message's"));
+        }
+        if !events.leaves.contains(&message_leaf(&message.toChain, message.seq, &psio::to_pssz(&message))) || of_root.checkpoint != events.checkpoint || of_root.rangeRoot != events.rangeRoot {
+            return Err(Error::new("the proof is not of that message"));
+        }
+        let piece = |part: &ClaimProof| host::Evidence { verify_service: VERIFY_RELAY.to_string(), claim: part.claim.digest().to_vec(), proof: ClaimProof::pack(&part.claim, &part.proof) };
+        let held = match by_block {
+            true => query::has_block_root(&from, &channel, events.checkpoint).await?,
+            false => query::has_checkpoint(&from, &channel, events.checkpoint).await?,
+        };
+        let mut evidence = Vec::new();
+        let mut checkpoint = None;
+        if !held {
+            let (consensus, changes) = query::known_set(&from, &channel).await?;
+            if relay_core::hex(&of_root.fromConsensus) != consensus {
+                return Err(Error::of(failure::NOT_READY, format!("the proof starts from another consensus than this chain holds for the channel: ask for it again with {changes} changes known")));
+            }
+            evidence.push(piece(&given.root));
+            checkpoint = Some(of_root);
+        }
+        evidence.push(piece(&given.events));
+        let joined = host::join_transaction(tx);
+        for piece in &evidence {
+            joined.evidence(piece.verify_service.clone(), piece.claim.clone(), piece.proof.clone()).await?;
+        }
+        let state = by_the_clock(message.expires).await?;
+        Ok(Proven { state: state.to_string(), channel: channel_id.to_vec(), checkpoint: checkpoint.as_ref().map(|claim| psio::to_pssz(claim)), events: psio::to_pssz(&events), record: psio::to_pssz(&message) })
+    }
+
     async fn void(&self, from_chain: String, seq: u64) -> Result<()> {
         let fetched = fetch(&from_chain, seq, None, None).await?;
         match fetched.state {

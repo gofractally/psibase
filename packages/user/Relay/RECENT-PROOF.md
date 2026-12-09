@@ -1,190 +1,130 @@
-# A message proven by its own block: what is established
+# A message proven by its own block
 
 gofractally/psibase#2448; the design book's relay.md, RL-O47. Branch
-`claude/relay-recent-proof`, from head `807b2ca139`.
+`claude/relay-recent-proof`.
 
 The owner: "doesn't each block have N/M sigs within ~2 seconds... we only
 need to store historical proofs every 128 blocks w/ merkel.. a 2 minute
-delay would hurt user flow". So a recent message is to be provable as soon
-as its block has its producers' commits, and the checkpoint of a range is
-how an old message stays provable.
+delay would hurt user flow", and "you do need to get the block proofs asap
+so the sender doesn't have to wait and get distracted and forget to post
+the proof".
 
-**STOPPED on the owner's word ("don't build any more till we figure this
-out").** What is on this branch is WORK IN PROGRESS and must not be
-landed as it is. This note says what was established from the code and
-from the runs made before the stop, and what was not.
+**A recent message is proven by its own block**: the block's header, the
+producers' commits of that block (or of a later one, with the headers
+between), and the leaf's path to the header's event root. **The
+checkpoint of a range** is how an older message stays provable, and the
+cheap way for a carrier in no hurry.
 
-| Mark | Means |
+## The numbers (2026-12-08, one machine, load average about 6)
+
+A pair of one-producer BFT chains, one block a second, range length 8,
+`live/recent.sh`: a message is sent on A (`psibase push`), then the
+carrier is run again and again until `rly-echo` on B has received it.
+Wall-clock, from just before the send is pushed / from when that push
+returned, to the receive applied on B.
+
+| Proven by | Carrier asks | From the push | From the push's return | Messages |
+|---|---|---|---|---|
+| Its own block | The producer | 3.85 to 3.97 s | 2.00 to 2.04 s | 6 |
+| Its own block | A node of A that does not produce | 3.57 to 3.96 s | 2.00 to 2.02 s | 5 |
+| Its checkpoint (range 8) | The producer | 4.90 to 7.97 s | 2.98 to 6.02 s | 6 |
+| Its checkpoint (range 8) | The node that does not produce | 4.94 to 7.96 s | 3.03 to 6.01 s | 5 |
+
+- About 1.9 s of every row is the send's own push returning. What is left
+  for the proof by block, 2.0 s, is the block becoming final on A, the
+  carrier's questions, and its transaction being applied on B.
+- By checkpoint the wait depends on where in the range the message fell;
+  with the default range of 128 blocks it is up to 128 s more. By block it
+  does not depend on the range at all.
+- **A carrier that asks a node that does not produce is served as soon**
+  on a one-producer chain: the follower had the commits in the same
+  second. No node change is needed for that case.
+- **NOT RUN: a chain of several producers.** So it is not shown here how
+  soon a node that only receives blocks holds a commit record on such a
+  chain (the node's own notes: only for a block whose confirm a later
+  block carried), nor what the proof costs to verify for more than one
+  producer.
+
+**Sizes**, on that pair, one producer:
+
+| | Bytes |
 |---|---|
-| ESTABLISHED (code) | Read in the code on head, with the place named |
-| ESTABLISHED (run) | Shown by a test that ran and passed |
-| WRITTEN, NOT RUN | Code or a test exists on this branch and compiles; it has never run |
-| NOT ESTABLISHED | Not looked at, or not measured |
+| The record | 129 |
+| Claim of the message's leaf / its proof (by block) | 105 / 68 |
+| Claim of the block's root / its proof, for a channel that has followed the chain's changes | 138 / 713 |
+| The same, for a channel that has followed none of this chain's 2 changes | 138 / 3,065 |
+| By checkpoint: leaf proof / checkpoint proof (2 changes carried) | 164 / 3,116 |
 
-## What ran and what did not
+A whole message with its proof by block is about 1.2 kB for a channel that
+is current. Each further producer adds one commit (a signature and a name)
+to the root's proof; the largest set run here is one.
 
-| | |
+## What is built
+
+| Part | |
 |---|---|
-| Host tests after the last change | relay-core 15 of 15; relay's client plugin 13 of 13 (one new: the plugin proves by the message's block until the checkpoint is final) |
-| Type-checked for wasm | `relay`, `r-relay`, `verify-relay`, `r-merkle`, `relay-testing`; the carrier for this machine |
-| The five chain tests of the proof by block (`test-service/echo/src/tests.rs`, the last section) | WRITTEN, NOT RUN: the tree build they needed was stopped |
-| Any `t-*` or `rs-test-*` entry | NOT RUN on this branch |
-| A live pair, any timing | NOT RUN. No chain of mine was started for this |
+| `relay-core`, `verify-rly` | Two claim kinds. `RelayClaim::Block(CheckpointClaim)`: the block's number as `checkpoint`, its own event root as `rangeRoot`; proven by a `BlockProof` (a `CheckpointProof` less the range-root leaf's place); checked by `check_block`, which shares the producers and finality steps with a checkpoint (`check_final`). `RelayClaim::BlockEvents(EventsClaim)`: proven by an `EventsProof` with no path in a range (`check_block_events`) |
+| `relay` | `BlockRootTable` (channel, block) → event root, beside the checkpoints, kept ONE DAY (`BLOCK_ROOT_LIFE`). `accept`, `void`, `setName`, `checkpoint` and every receiving service's action are UNCHANGED in signature: which root a claim is of is read from the kind the transaction carries it as |
+| `relay+1` | `hasBlockRoot(chain, number, channel)` |
+| `merkle+1` | `blockProofs(relay, keys, changesKnown, blocksHeld)`: the shape of `proofs`, with a block where that has a checkpoint |
+| The carrier | By the checkpoint once it is final on the sending chain, by the message's own block until then. `--wait-checkpoint`: by the checkpoint only. It says which ("proven by its own block N") |
+| relay's client plugin | `prove_into`, `void`: the same rule, with no change in what they answer. So a caller of `prove_into` (the bridge's plugin) gets the block proof with no change on its side: the four arguments are the same, `checkpoint` holding the block's claim. New: `export_proof(to_chain, seq, changes_known)` on the sending chain and `prove_from(tx, proof, channel)` on the receiving chain, for a proof handed from one page to the other (below) |
 
-## 1. Form: a checkpoint of one block
+**Why two new claim kinds** (RL-O47, "what is claimed"): `verify-rly` must
+know which rule ties the root to the header (the range-root leaf, or the
+header's own event root); and a checkpoint block has BOTH a range root and
+an event root of its own, which cannot be held under one key.
 
-**ESTABLISHED (code).** What `verify-rly` checks for a `CheckpointClaim`
-today (`core/src/lib.rs`, `check_checkpoint`):
+## The review's six points
 
-| Step | |
-|---|---|
-| The producers | From the consensus the claim names as `fromConsensus` (relay requires it to be the one the CHANNEL holds, `service/src/lib.rs` `take_checkpoint`), each change of producers since, each made final by the set before it (`check_change`), to `toConsensus` |
-| Finality | A list of headers, the first being block `checkpoint`, each naming the one before; and the `BlockConfirm` of the LAST header: the commits of a deciding share of the consensus that header names, and of the incoming set too while a change is pending (`check_confirm`) |
-| The root | The leaf (emitter `merkle`, key the checkpoint's number, value `rangeRoot`) is under the event root of the FIRST header |
+| # | | |
+|---|---|---|
+| 1 | Form | A checkpoint of one block, as above. Tested: accepted before its checkpoint exists; the root held so the next message of the block carries no root claim; accepted once whichever proof comes first, in both orders; a block root and a range root not taken for each other, in the proof or in what relay holds; a block with no merkle event not provable |
+| 2 | The producers at that block | As a checkpoint: from the consensus the channel holds, every change since. TESTED WITH A CHANGE PENDING at the message's block: the proof carries both sets' commits, one set's alone is refused, the channel's held consensus does not move; and after the change the next block is proven with the change followed. RL-O34 (a pending change that is replaced) applies as it does to a checkpoint and is not touched |
+| 3 | A block with no commits of its own | Headers N..M and the commits of M. `merkle+1` takes the first commit record at or after N; the bound on M - N is 254 (the proof's list holds 255 headers). Tested with M = N + 2: a header left out and the wrong block's commits are refused |
+| 4 | Cost | Signatures are checked once for each block proven; a checkpoint has them checked once for a range. The verify cost for more than one producer is NOT MEASURED. The checkpoint stays the cheap path and the carrier takes it whenever it is final |
+| 5 | Hand-over | The carrier and the plugin: the checkpoint once final, the block until then. On the node, native database 96 does NOT hold a commit record for every final block (a producer: each block committed directly; a node that only receives blocks: where a later block carried it; never for a block made final by a later commit), kept 30 days by default. On a one-producer chain both nodes had it within the second (the table above) |
+| 6 | What is signed | The `BlockConfirm`'s commits, by a deciding share, and by the incoming set too during a change. Not the header's block signature. A crash-tolerant chain has no commits and nothing provable |
 
-So everything but the last row is already a proof that an arbitrary block
-is final. **The same check does NOT work for an arbitrary block with no
-service change**: the last row demands the range-root leaf, which only a
-checkpoint block has; and `check_events` demands a path in a range of at
-least two blocks that ends before the checkpoint.
+## A proof handed from the sending chain's page to the receiving chain's
 
-**Is a new claim kind needed only to say which root it is?** Yes, and for
-one more reason:
+The bridge's flow: the signed-in sender fetches the proof on chain A and
+the page hands it to a page of chain B, which attaches it without reaching
+out to A.
 
-- `verify-rly` must know which of the two last steps to apply: "the header's
-  event root IS the claim's root" in place of the range-root leaf.
-- **A block can be both.** A checkpoint block N has a range root (of the
-  range before it) and an event root of its own. Under one key (channel, N)
-  relay would hold one and refuse the other ("another range root is held
-  for that checkpoint"). So the root of one block is kept apart from the
-  checkpoints.
+| Call | On | |
+|---|---|---|
+| `export_proof(to_chain, seq, changes_known) -> bytes` | A | The pssz of `relay_core::MessageProof`: the record, the claim of its leaf with its proof, the claim of the root with its proof (by block while recent, by checkpoint after). `changes_known`: what B's channel has followed (`chains { changes }` on B); the proof starts there |
+| `prove_from(tx, proof, channel) -> Proven` | B | As `prove_into`, from the bytes. Asks nobody outside. At most 32 KiB (`MAX_MESSAGE_PROOF`). Reads the claims first: about the message's chain, of that message's leaf, the root the events are under, the message for the calling app's service and for this chain. Leaves the root's claim out when B holds the root. `not-ready` when the proof starts from another consensus than B's channel holds, with the count to ask again with |
 
-**WRITTEN, NOT RUN** on this branch, as that form:
-
-| | |
-|---|---|
-| `RelayClaim::Block(CheckpointClaim)` | The same struct: `checkpoint` is the block, `rangeRoot` its event root. Proven by a `BlockProof`: a `CheckpointProof` less the leaf's place. `check_block` shares the consensus and finality steps with `check_checkpoint` (`check_final`) |
-| `RelayClaim::BlockEvents(EventsClaim)` | The same struct. Proven by an `EventsProof` with no path in a range (`check_block_events`) |
-| relay | A table `BlockRootTable` (channel, block) beside the checkpoints, kept one day. `accept`, `void`, `setName`, `checkpoint` and every receiving service's action are UNCHANGED in signature: which root a claim is of is read from the kind the transaction carries it as |
-| `merkle+1` | `blockProofs(relay, keys, changesKnown, blocksHeld)`, the shape of `proofs` |
-| relay+1 | `hasBlockRoot(chain, number, channel)` |
-
-## 2. The producers at that block
-
-**ESTABLISHED (code).** The claim starts from the consensus the channel
-holds and carries every change since, exactly as a checkpoint claim does;
-relay then takes `toConsensus` as held. During a pending change the
-consensus stays the one before the change, the confirm must carry both
-sets' commits (`nextCommits`), and the channel's held consensus does not
-move (`check_checkpoint`'s own comment, and `check_confirm`).
-
-**A change pending at a recent block: WRITTEN, NOT RUN.** The test
-`a_block_is_proven_while_a_change_of_producers_is_pending` sends a message
-in the block of a change, proves it with both sets' commits, requires a
-proof with one set's commits to be refused, and proves the next message
-with the change followed. It needed a way to leave a change pending in the
-test harness (`relay-testing`, `begin_change`), also written and not run.
-The questions of RL-O34 on a change that is replaced are not touched.
-
-## 3. A block with no commits of its own
-
-**ESTABLISHED (code).** The proof form already allows it: headers N..M and
-the commits of M (`CheckpointProof::headers`, at most 255). `merkle+1`
-already builds it for a checkpoint: it takes the first confirm row at or
-after the block and the headers between, and gives up when that is 255 or
-more blocks on (`Merkle/query-service/src/lib.rs`, `checkpoint_proven`).
-So the bound on M - N is 254, set by the proof's list, not by the node.
-
-**Which blocks have a confirm row on a node** (the node's own notes,
-`rust/node/psinode-native/LIGHT-RECORDS.md`, "Which blocks have a row",
-and `fork_db_light_records.rs`):
-
-| Node | Has a row for |
-|---|---|
-| A producer, or a node that is sent the commit messages | Each block a deciding share committed directly |
-| A node that only receives blocks | Each block whose confirm a later block carried |
-| Any node | NOT a block that became irreversible because a later block was committed |
-| A crash-tolerant chain | None |
-
-**NOT ESTABLISHED:** how far apart confirm rows are in practice on a node
-that only receives blocks, and so whether such a node can always reach one
-within 254 blocks. Not measured.
-
-**WRITTEN, NOT RUN:** the test `a_block_is_proven_by_the_commits_of_a_later_block`
-(three headers, a header left out refused, the wrong block's commits
-refused).
-
-## 4. Cost, and the time from a send to a postable proof
-
-**NOT ESTABLISHED. Nothing was measured.** No pair was run, with one
-producer or more. There is no number here.
-
-What the code says of the cost, unmeasured: a proof by block has the
-signatures of a producer set checked once for each BLOCK proven (the
-block's root is then held a day, so other messages of that block are
-accepted on hashes); a checkpoint has them checked once for a RANGE. The
-checkpoint stays the cheap path, and the carrier as written uses it
-whenever it is final (`--wait-checkpoint` to use nothing else).
-
-## 5. The hand-over
-
-**ESTABLISHED (code), the node's side.** Native database 96 does NOT hold
-a `BlockConfirm` for every final block: only for the blocks of point 3's
-table. A row is kept `confirm-retention`, 30 days by default, by the time
-of the newest irreversible block; kept for good when a producer change
-record names it, and while a change is pending from its start
-(`fork_db_light_records.rs`, `prune_confirms`; `DEFAULT_CONFIRM_RETENTION_SECS`).
-`merkle+1` reads it only in a query, as it does for checkpoints today.
-
-**ESTABLISHED (code), what a proof by block needs from one node:** the
-message's event and its block's leaf hashes (the merkle service, 30 days),
-the headers N..M (the block log), a confirm at some M within 254 blocks,
-and the node's record of producer changes. All four are read by
-`merkle+1` today for a checkpoint. **Nothing was found missing in the
-Rust node for the form above**; that is from reading, not from a run.
-
-**WRITTEN, NOT RUN, the rule in the carrier and the plugin:** by the
-checkpoint as soon as it is final on the sending chain; until then by the
-message's own block as soon as the node can prove it final. Both prove the
-same leaf; the record of a message processed lets it be accepted once,
-whichever came first (the test `a_message_is_accepted_on_the_proof_of_its_own_block`
-checks both orders, not run).
-
-## 6. What is signed
-
-**ESTABLISHED (code).** Finality rests on the `BlockConfirm`'s commits, not
-on the header's block signature. A commit is a signature over
-`sha256(byte 39 ‖ pssz(CommitMessage{block_id, producer, signer}))` with
-the producer's key (`core/src/lib.rs`, `commit_signing_hash`,
-`check_confirm`). The header's own signature (database `blockProof`) is
-used in one place only: a change of producers out of a crash-tolerant set,
-where one producer's word is all there is (`check_change`; INTERFACE.md,
-"A change of producers").
-
-| Chain | Has |
-|---|---|
-| BFT, several producers | Commits of a deciding share for the blocks of point 3's table |
-| BFT, one producer | The node's notes say a single producer commits its own block and stores the confirm just after (`record_late_confirm`): a row for every block. NOT CHECKED on a live chain here |
-| Crash-tolerant | No commits. No block and no checkpoint of it can be proven; relay proves only a BFT chain, as today |
+- Nothing in the bytes is trusted: B's `verify-rly` checks every proof and
+  `relay` every claim against what it holds.
+- **`export_proof` asks chain A's own `merkle+1` through a provider entered
+  for chain A itself** (A's own root host, on the user's list of outside
+  hosts for relay): the plugin's host gives a plugin its OWN service's
+  queries only, and the proofs are another service's. A host call for a
+  public query of another service on the same chain would remove that
+  step. Not asked for here, only named.
+- `prove_from` is tested in the played host (14 plugin tests pass) and
+  has NOT run against a chain.
+- `export_proof` ran on the live pair from the terminal client, as
+  relay's own seat on chain A: for a message just sent it answered 61 ms
+  after the send's push returned, 1,193 bytes (by block, one producer,
+  changes known 2); twelve seconds later the same call answered the
+  proof by checkpoint. It has no test in the played host.
 
 ## Whether every header carries the event root
 
-**ESTABLISHED (code, and a test that passes on head).** Yes: `transact`
-writes the block's event root into every header
-(`Transact.cpp`, `saveEventMerkleRoot`), zero for a block with no merkle
-event; an existing test on head reads a non-checkpoint block's non-zero
-root from its header. With the merkle service as an index service
+Yes: `transact` writes the block's event root into every header, zero for
+a block with no merkle event. With the merkle service as an index service
 (`claude/merkle-index`) the header's root is the last value the service
-reports in the block, still one root a block. The range-root leaf moves
-from first to last in a checkpoint block, which touches the checkpoint
-proof's place and nothing here.
+reports in the block: still one root a block, and nothing here changes.
 
-## What is not decided, for whoever takes this up
+## What is not done
 
-- Whether the block's root is kept a day, or not kept at all (then every
-  message proven by block carries the block claim).
-- The plugin's words when a block cannot be proven final yet.
-- RL-O34 (a pending change that is replaced) applies to a block as to a
-  checkpoint and is more likely to be met.
-- Nothing here was run on a chain: the first step for anybody continuing
-  is the five chain tests, then a live pair with a clock.
+- A chain of several producers: not run, live or for cost.
+- `prove_from` against a chain, and the two calls end to end from one
+  page to another.
+- The block's root is kept a day; whether to keep it at all is a choice
+  (without it every message proven by block carries the block claim).
+- RL-O34 on a block.

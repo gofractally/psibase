@@ -248,8 +248,13 @@ impl TestChain {
                 continue;
             };
             let mut ended = number;
-            while self.header(ended).commitNum < number {
+            while ended <= head && self.header(ended).commitNum < number {
                 ended += 1;
+            }
+            if ended > head {
+                // Still pending at the head: it has no end yet.
+                changes.push(Change { started: number, ended: u32::MAX, from: current, to });
+                break;
             }
             changes.push(Change { started: number, ended, from: current, to: to.clone() });
             current = to;

@@ -880,7 +880,7 @@ fn state_holds_claims_and_no_proof(_chain: psibase::Chain) -> Result<(), psibase
                     parts += 1;
                 }
             }
-            RelayProof::Descent(_) => {}
+            RelayProof::Descent(_) | RelayProof::Block(_) => {}
         }
     }
     assert!(parts >= 4, "the proofs had parts to look for");
@@ -1584,6 +1584,7 @@ fn a_block_root_and_a_range_root_are_not_taken_for_each_other(_chain: psibase::C
     // A message in the block before a checkpoint, and one IN the
     // checkpoint block: that block then has a range root (of the range
     // before it) and an event root of its own.
+    a.produce_to(a.checkpoint_after(a.head()));
     a.produce_to(a.checkpoint_after(a.head()) - 2);
     let before = send(&a, &b.id, b"before the checkpoint");
     let within = send(&a, &b.id, b"in the checkpoint block");

@@ -342,6 +342,26 @@ impl ClaimProof {
     }
 }
 
+/// ONE MESSAGE WITH ITS WHOLE PROOF, as bytes that may be handed from the
+/// sending chain's page to the receiving chain's (the pssz of this):
+/// the record, the claim of its leaf with its proof, and the claim of the
+/// root that leaf is under with its proof (a block's own event root while
+/// the message is recent, its checkpoint's range root after). Nothing in
+/// it is trusted by whoever takes it: the receiving chain's `verify-rly`
+/// checks each claim against its proof, and `relay` the claims against
+/// what it holds.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct MessageProof {
+    pub record: Record,
+    /// `RelayClaim::Checkpoint` or `RelayClaim::Block`, with its proof.
+    pub root: ClaimProof,
+    /// `RelayClaim::Events` or `RelayClaim::BlockEvents`, with its proof.
+    pub events: ClaimProof,
+}
+
+/// The most bytes a [`MessageProof`] may be when it is handed over.
+pub const MAX_MESSAGE_PROOF: usize = 32 * 1024;
+
 /// THE PROOF OF A CLAIM, by kind: the second member of a [`ClaimProof`].
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub enum RelayProof {
