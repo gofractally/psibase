@@ -44,9 +44,16 @@ network.
      press **Send**.
    - Your wallet asks you to approve the payment. Approve; you are
      brought back.
-   - The page says **Sent**, and a few seconds later **Arrived on
-     closed.localhost:8843**. Nothing more to press, as long as the
-     other network's window is still open and you are signed in there.
+   - The page says **Sent**, and a few seconds later **Delivered on
+     closed.localhost:8843 by** the account you are signed in as on
+     closed.localhost. Nothing more to press, as long as the other
+     network's window is still open and you are signed in there.
+   - Each network has its own accounts. The window of closed.localhost
+     says who you are there ("You are other111 on closed.localhost:8843.
+     This account will deliver the transfer here."): that account, not
+     your account on open.localhost, delivers the transfer and pays the
+     little it costs there. The tokens go to the receiver you named,
+     whoever delivers.
 4. **On the other network** open
    https://bridge.closed.localhost:8843/ as the receiver: the tokens
    are under **Arrived for you**. **Take into balance** asks the wallet

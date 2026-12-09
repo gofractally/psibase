@@ -99,8 +99,8 @@ fn connection<T>(rows: Vec<T>) -> Connection<T> {
 }
 
 const NOT_SIGNED_IN: &str = "not-signed-in: sign in first";
-const SENT_TEXT: &str = "10.00 CFE is locked here. bob receives 10.00 wrapped CFE on the other chain, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with.";
-const RECEIVED_TEXT: &str = "Received: 10.00 wrapped #12 is in your balance.";
+const SENT_TEXT: &str = "10.00 CFE is locked here. bob receives 10.00 CFE on the other chain, which can be sent back at any time. It is on its way, as number 0, and can be received there for 7 days. Keep the link: it is what the transfer is received with.";
+const RECEIVED_TEXT: &str = "Received: 10.00 #12 is in your balance.";
 const TAKEN_BACK_TEXT: &str = "Taken back: 10.00 CFE is in your balance again.";
 
 impl Played {
@@ -231,7 +231,7 @@ impl Played {
                     Some(why) => refused(why),
                     None => {
                         self.deposits.retain(|deposit| deposit.token != a.token);
-                        (OK, psio::to_pssz(&api::Receipt { id: "beef".to_string(), block: 13, text: "10.00 wrapped #12 is in your balance.".to_string() }))
+                        (OK, psio::to_pssz(&api::Receipt { id: "beef".to_string(), block: 13, text: "10.00 #12 is in your balance.".to_string() }))
                     }
                 }
             }
@@ -370,6 +370,7 @@ fn progress(seq: u64, state: &str) -> api::Progress {
         expires: 0,
         expired: false,
         arrived: false,
+        arrived_by: String::new(),
     }
 }
 
@@ -383,7 +384,7 @@ fn waiting(seq: u64, state: &str) -> api::Waiting {
         kept: true,
         has_body: true,
         token: 12,
-        token_name: "wrapped #12".to_string(),
+        token_name: "#12".to_string(),
         amount: "10.00".to_string(),
         units: 1000,
         receiver: "bob".to_string(),
@@ -392,14 +393,14 @@ fn waiting(seq: u64, state: &str) -> api::Waiting {
 }
 
 fn deposit() -> api::Deposit {
-    api::Deposit { token: 12, token_name: "wrapped #12".to_string(), amount: "10.00".to_string(), units: 1000 }
+    api::Deposit { token: 12, token_name: "#12".to_string(), amount: "10.00".to_string(), units: 1000 }
 }
 
 fn holdings() -> api::Holdings {
     api::Holdings {
         wrapped: vec![
-            api::WrappedToken { token: 12, token_name: "wrapped #12".to_string(), home_chain: there(), home_token: 3 },
-            api::WrappedToken { token: 8, token_name: "wrapped TEA".to_string(), home_chain: "cc".repeat(32), home_token: 1 },
+            api::WrappedToken { token: 12, token_name: "#12".to_string(), home_chain: there(), home_token: 3 },
+            api::WrappedToken { token: 8, token_name: "TEA".to_string(), home_chain: "cc".repeat(32), home_token: 1 },
         ],
         locked: vec![api::Locked { token: 7, token_name: "CFE".to_string(), chain: there(), amount: "1240.00".to_string(), units: 124_000 }],
     }
@@ -441,7 +442,7 @@ fn it_opens_on_the_menu_when_nothing_arrived_with_received_first() {
 fn it_opens_on_what_was_received_when_something_is_in_a_deposit() {
     let played = Played { deposits: vec![deposit()], waiting: vec![waiting(4, state::READY)], ..Default::default() }.open();
     assert!(played.screen.starts_with("Received, not yet in your balance"), "{}", played.screen);
-    assert_eq!(played.row_with("Enter take into balance"), "▸ 10.00 wrapped #12 Enter take into balance");
+    assert_eq!(played.row_with("Enter take into balance"), "▸ 10.00 #12 Enter take into balance");
     assert_eq!(played.hint, "Enter take or receive   l open a link   p address   v cancel   f forget   r read again   Esc back");
 }
 
@@ -452,7 +453,7 @@ fn nobody_signed_in_sees_what_is_here_and_is_told_to_sign_in() {
     assert_eq!(played.row_with("  h   "), "h Tokens from other networks, and what is held here 2 tokens");
     // The wrapped tokens are shown to anybody.
     let screen = played.key("h").to_string();
-    assert!(screen.contains("wrapped #12") && screen.contains("wrapped TEA"), "{screen}");
+    assert!(screen.contains("#12") && screen.contains("TEA"), "{screen}");
 }
 
 // ---- send ----
@@ -611,7 +612,7 @@ fn on_its_way_says_of_each_transfer_what_this_chain_knows_and_what_can_be_done()
     let mut unknown = progress(5, state::UNKNOWN);
     unknown.problem = "no provider of that chain is entered".to_string();
     let mut home = progress(6, state::SENT);
-    (home.locked, home.token_name) = (false, "wrapped #12".to_string());
+    (home.locked, home.token_name) = (false, "#12".to_string());
     let rows = vec![progress(0, state::SENT), progress(1, state::CAN_TAKE_BACK), no_link, progress(3, state::TAKEN_BACK), progress(4, state::NOT_SENT), unknown, home];
     let mut played = Played { sent: rows, ..Default::default() }.open();
     let screen = played.key("o").to_string();
@@ -629,7 +630,7 @@ fn on_its_way_says_of_each_transfer_what_this_chain_knows_and_what_can_be_done()
     ];
     for (at, (two, sentence, link)) in expected.into_iter().enumerate() {
         let screen = played.screen.clone();
-        assert_eq!(played.row_with("▸"), format!("▸ 10.00 {} to bob number {at}", if at == 6 { "wrapped #12" } else { "CFE" }));
+        assert_eq!(played.row_with("▸"), format!("▸ 10.00 {} to bob number {at}", if at == 6 { "#12" } else { "CFE" }));
         assert_eq!(steps(&screen), two, "transfer {at}:\n{screen}");
         // (A sentence is laid out by the screen's width: it may take two rows.)
         assert!(words(&screen).contains(sentence), "transfer {at}:\n{screen}");
@@ -708,7 +709,7 @@ fn a_waiting_transfer_shows_what_its_link_says_and_how_far_it_is_on_the_row_belo
     for (row, sentence) in cases {
         played.waiting = vec![row.clone()];
         let screen = played.key("r").to_string();
-        assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob number 0", "{screen}");
+        assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 0", "{screen}");
         assert_eq!(played.rows_below("▸", 2), sentence, "{}:\n{screen}", row.state);
         assert_eq!(played.row_below("▸"), "From: name not confirmed yet · address not known", "{screen}");
     }
@@ -738,17 +739,17 @@ fn enter_takes_what_arrived_or_receives_with_the_kept_link_and_v_voids_and_f_for
     // (It opened here: something arrived.) The deposit first: Enter takes it.
     played.key("Enter");
     assert_eq!(played.asked(), [said("take", "12")]);
-    assert_eq!(played.green, "10.00 wrapped #12 is in your balance.");
+    assert_eq!(played.green, "10.00 #12 is in your balance.");
     assert!(played.screen.contains("  Nothing."), "{}", played.screen);
     // THE TRANSFER: Enter receives it, by its chain and number, WITH NO
     // BODY: the plugin has the link's.
-    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob number 4");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 4");
     played.key("Enter");
     assert_eq!(played.asked(), [said("receive", &format!("{}|4|", there()))]);
     assert_eq!((played.green.as_str(), played.red.as_str()), (RECEIVED_TEXT, ""));
     assert!(!played.screen.contains("…   number 4"), "it is off the list: {}", played.screen);
     // v VOIDS the expired one: the plugin is asked, with the chain and the number.
-    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob number 5");
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 5");
     played.key("v");
     assert_eq!(played.asked(), [said("void", &format!("{}|5", there()))]);
     assert_eq!(played.green, "Cancelled. The network it came from is told, and its sender can then take it back there.");
@@ -828,7 +829,7 @@ fn l_opens_one_field_for_a_pasted_link_and_the_transfer_is_kept_and_selected() {
     played.key("Enter");
     // KEPT: the plugin is given the three parts, the body as the link has it.
     assert_eq!(played.asked(), [said("add_link", &format!("{}|9|{BODY}", there()))]);
-    assert_eq!(played.row_with("▸"), "▸ 10.00 wrapped #12 for bob number 9", "the new one is selected:\n{}", played.screen);
+    assert_eq!(played.row_with("▸"), "▸ 10.00 #12 for bob number 9", "the new one is selected:\n{}", played.screen);
     assert!(!played.screen.contains("Open a transfer by its link"));
     assert_eq!((played.red.as_str(), played.green.as_str()), ("", ""));
     assert!(played.hint.starts_with("Enter take or receive   l open a link"), "{}", played.hint);
@@ -893,7 +894,7 @@ fn a_link_opened_with_nobody_signed_in_is_shown_and_not_kept() {
     let screen = played.key("Enter").to_string();
     // The plugin refuses to keep it for nobody, and is asked to show it.
     assert_eq!(played.asked(), [said("add_link", &format!("{}|9|{BODY}", there())), said("transfer", &format!("{}|9|{BODY}", there()))]);
-    assert_eq!(played.row_with("number 9"), "▸ 10.00 wrapped #12 for bob number 9", "{screen}");
+    assert_eq!(played.row_with("number 9"), "▸ 10.00 #12 for bob number 9", "{screen}");
     assert_eq!(played.rows_below("number 9", 2), "Ready: Enter receives it.");
     assert_eq!(played.green, "Sign in to keep it in this list, and to receive it.");
     // f takes it off the screen: nothing was kept, so the plugin is not asked.
@@ -1153,8 +1154,8 @@ fn wrapped_tokens_and_what_is_locked_are_shown_and_a_wrapped_token_is_sent_back_
     let mut played = Played { holdings: holdings(), ..Default::default() }.open();
     let screen = played.key("h").to_string();
     assert!(screen.starts_with("Tokens from other networks"), "{screen}");
-    assert_eq!(played.row_with("▸"), "▸ wrapped #12 token 3 at home b send back");
-    assert_eq!(played.row_with("wrapped TEA"), "wrapped TEA token 1 at home b send back");
+    assert_eq!(played.row_with("▸"), "▸ #12 token 3 at home b send back");
+    assert_eq!(played.row_with("TEA"), "TEA token 1 at home b send back");
     assert_eq!(played.row_below("Held here for other networks"), "CFE 1240.00");
     assert_eq!(played.rows_below("Held here for other networks", 2), "For: name not confirmed yet · address not known");
     assert_eq!(played.row_below("▸"), "Home: name not confirmed yet · address not known");
@@ -1188,7 +1189,7 @@ fn the_view_reads_again_when_the_plugin_says_something_changed_and_on_r() {
     client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
     played.serve();
     assert_eq!(played.loads, 2);
-    assert!(played.screen.contains("10.00 wrapped #12   Enter take into balance"), "{}", played.screen);
+    assert!(played.screen.contains("10.00 #12   Enter take into balance"), "{}", played.screen);
     played.waiting.push(waiting(3, state::READY));
     played.key("r");
     assert_eq!(played.loads, 3);

@@ -48,8 +48,14 @@ export type Here = { bridge: 1; type: "here"; id: string };
  * that one forward, and says that it may still be open.
  */
 export type Fresh = { bridge: 1; type: "fresh"; id: string };
-/** Window to sending page: it was posted, or not. Advice. */
-export type Posted = { bridge: 1; type: "posted"; id: string; ok: boolean };
+/**
+ * Window to sending page: it was posted, or not. Advice. `by`: the
+ * account of the window's network that delivered it (whoever is signed
+ * in there, which need not be the sender's account); empty where this
+ * press delivered nothing.
+ */
+export type Posted = { bridge: 1; type: "posted"; id: string; ok: boolean; by: string };
+const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 export type Message = Ask | Heard | Answer | Post | Want | Posted | Here | Fresh;
 
 const keys = (value: object, ...names: string[]) => Object.keys(value).length === names.length && names.every((name) => name in value);
@@ -86,7 +92,9 @@ export const readMessage = (data: unknown): Message | null => {
                 ? { bridge: 1, type: "want", id: m.id, changes: m.changes }
                 : null;
         case "posted":
-            return keys(m, "bridge", "type", "id", "ok") && typeof m.ok === "boolean" ? { bridge: 1, type: "posted", id: m.id, ok: m.ok } : null;
+            return keys(m, "bridge", "type", "id", "ok", "by") && typeof m.ok === "boolean" && typeof m.by === "string" && (m.by === "" || ACCOUNT.test(m.by))
+                ? { bridge: 1, type: "posted", id: m.id, ok: m.ok, by: m.by }
+                : null;
         default:
             return null;
     }

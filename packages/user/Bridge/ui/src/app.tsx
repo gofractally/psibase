@@ -8,8 +8,10 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useStat
 import { ChainName } from "@/components/chain-name";
 
 import { type Bridge, useBridge } from "@/hooks/use-bridge";
-import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, backToTake, handedOver as handedOverForm, keepDraft, needOf, takeDraft } from "@/lib/ask";
-import { type Other, type Windows, browserWindows, otherWindow } from "@/lib/other";
+import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
+
+import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, takeDraft } from "@/lib/ask";
+import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
 import { type BridgePlugin, OWN_BALANCE, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
 import {
@@ -22,7 +24,6 @@ import {
     DETAILS,
     FORGOTTEN,
     FROM,
-    HOST_WAS_ASKED,
     HOW_IT_COMES_BACK,
     INTRO,
     KEEP_THE_LINK,
@@ -88,6 +89,8 @@ import {
     notItsHome,
     otherChainNow,
     postedSaid,
+    openInBar,
+    windowGone,
     saysNo,
     sentTo,
     sourceWords,
@@ -110,7 +113,7 @@ type Said = {
     /** The call failed because a host is not on the person's list: of this chain's provider. */
     allow?: string;
     /** The call ended because another app (the wallet) needs the person to decide: its request. */
-    need?: Need;
+    need?: NeedsUser;
 };
 
 const samePlace = (a: PaidFrom, b: PaidFrom) => a.trustee === b.trustee && a.kind === b.kind && a.tag === b.tag;
@@ -120,7 +123,7 @@ const MAX_WAIT_SECONDS = 60;
 const DAYS_REFUSED = "a transfer is given 1 to 22 days to be received";
 
 /** A sentence after a press: green, or the refusal in red; and what to do where a host is not allowed. */
-const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider?: string; decide?: (need: Need) => void; /** The person typed what is asked about (a send's form). */ typed?: boolean }) => {
+const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider?: string; decide?: (need: NeedsUser) => void; /** The person typed what is asked about (a send's form). */ typed?: boolean }) => {
     if (!said || !said.text) return null;
     return (
         <div className="space-y-2 text-sm" data-testid="note" data-bad={said.bad ? "true" : "false"}>
@@ -130,9 +133,9 @@ const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider
             </p>
             {/* ANOTHER APP NEEDS THE PERSON (lib/ask.ts): its own sentence above, and the one way there. */}
             {said.need && decide && (
-                <div className="bg-muted/50 space-y-2 rounded-md border p-3" data-testid="needs-you" data-app={said.need.app} data-request={said.need.id}>
+                <div className="bg-muted/50 space-y-2 rounded-md border p-3" data-testid="needs-you" data-app={said.need.app}>
                     <p>{youComeBack(typed)}</p>
-                    <Button type="button" size="sm" data-testid="decide-in-wallet" onClick={() => decide(said.need as Need)}>
+                    <Button type="button" size="sm" data-testid="decide-in-wallet" onClick={() => decide(said.need as NeedsUser)}>
                         {DECIDE_IN_WALLET}
                     </Button>
                 </div>
@@ -190,12 +193,13 @@ const Link = ({ link, onCopy }: { link: string; onCopy: () => void }) => (
     </div>
 );
 
+/** UNDER THE DOCK a frame opens no window: the dock asks the person, opens it, and passes the messages. (One for the page: not made anew on each drawing.) */
+const underTheDock = dockWindows((address) => dock.window(address));
+
 export const App = ({
     plugin,
-    leave = (address: string) => window.location.assign(address),
     framed = window.top !== window,
-    tellHost = (message: NeedsPerson, origin: string) => window.parent.postMessage(message, origin),
-    windows = browserWindows,
+    windows = framed ? underTheDock : browserWindows,
     pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms)),
 }: {
     /** Waiting between two tries (a test does not wait). */
@@ -203,12 +207,8 @@ export const App = ({
     /** How the other chain's window is opened and heard (`lib/other.ts`): the browser's, or a test's. */
     windows?: Windows;
     plugin: BridgePlugin;
-    /** Leaves this page for another address (the wallet's approval page). Never called when the page is framed. */
-    leave?: (address: string) => void;
-    /** The page is not the top window: it runs as a frame of the home page (the dock), and does not navigate itself. */
+    /** The page is not the top window: it runs as a frame of the home page (the dock). */
     framed?: boolean;
-    /** What a framed page says to its host (`lib/ask.ts` `askHost`). */
-    tellHost?: (message: NeedsPerson, origin: string) => void;
 }) => {
     const bridge: Bridge = useBridge(plugin);
     const { user, deposits, waiting, shown, sent, holdings, chains, providers, seen, tokens } = bridge;
@@ -229,22 +229,12 @@ export const App = ({
     const asked = useRef<Record<string, boolean>>({});
 
     /**
-     * THE ONE WAY TO THE APP THAT NEEDS THE PERSON. As the top window: its
-     * own approval page, in this tab (it brings the person back). FRAMED:
-     * no navigation; the host is told, and shows that app on top.
+     * THE ONE WAY TO THE APP THAT NEEDS THE PERSON, on a page of its own
+     * host: the library is handed the need and goes (it brings the person
+     * back). In the dock no call ends this way: the dock shows that app's
+     * page on top and the call waits.
      */
-    const decide = useCallback(
-        (key: string) => (need: Need) => {
-            if (!user) return;
-            if (framed) {
-                askHost(need, user, window.location, tellHost);
-                say(key, { text: HOST_WAS_ASKED, bad: false, need });
-                return;
-            }
-            leave(approvalPage(need, user, window.location));
-        },
-        [framed, leave, tellHost, user, say],
-    );
+    const decide = useCallback((need: NeedsUser) => plugin.proceed(need), [plugin]);
 
     /**
      * A press: one call of the plugin. What it answers is said in green
@@ -263,9 +253,9 @@ export const App = ({
                 say(doneAt, { text: await run(), bad: false });
                 done = true;
             } catch (error) {
-                const need = needOf(error);
+                const need = needsUser(error);
                 // ANOTHER APP NEEDS THE PERSON: not a refusal. Its own sentence, and the button (`Note`).
-                if (need) say(key, { text: need.words, bad: false, need });
+                if (need) say(key, { text: need.sentence, bad: false, need });
                 // THE BROWSER HOST cannot sign a transaction two apps add to yet: said plainly.
                 else if (hostCannotConfirm(error)) say(key, { text: key === "send" ? APPROVED_NOT_SIGNED : NOT_SIGNED, bad: true });
                 else say(key, { text: why(error), bad: true, allow: notAllowed(error) && chain !== null ? chain : undefined });
@@ -377,9 +367,9 @@ export const App = ({
         if (!readMessage(handed)) return say(key, { text: NOT_READABLE, bad: true });
         say(key, { text: SHOWING, bad: false });
         const posted = (answer: Posted) => {
-            say(key, { text: postedSaid(answer.ok, provider), bad: !answer.ok });
+            say(key, { text: postedSaid(answer.ok, provider, answer.by), bad: !answer.ok });
             // ITS WORD IS KEPT on this device: the transfer's row says "Arrived" from now on.
-            const noted = answer.ok ? plugin.call("arrived", { to_chain: chain, seq: parts.seq }).catch(() => null) : Promise.resolve(null);
+            const noted = answer.ok ? plugin.call("arrived", { to_chain: chain, seq: parts.seq, by: answer.by }).catch(() => null) : Promise.resolve(null);
             void noted.then(() => bridge.read());
         };
         let exporting = false;
@@ -519,7 +509,12 @@ export const App = ({
         const before = window.sessionStorage.getItem(flag) !== null;
         const provider = going.provider;
         say("send-window", null);
-        if (!window_.open(provider, () => before && say("send-window", { text: earlierWindow(provider), bad: false }))) return say("send", { text: NO_WINDOW, bad: true });
+        const gone = () => {
+            // (Under the dock: the person said "Not now" in its bar, or the browser opened nothing.)
+            setGoing(going);
+            say("send", { text: windowGone(provider), bad: true });
+        };
+        if (!window_.open(provider, () => before && say("send-window", { text: earlierWindow(provider), bad: false }), gone)) return say("send", { text: NO_WINDOW, bad: true });
         window.sessionStorage.setItem(flag, "1");
         let here: string;
         try {
@@ -532,7 +527,7 @@ export const App = ({
         // (What the window would not read is not sent: the person would wait for nothing.)
         if (!readMessage(question)) return say("send", { text: NOT_READABLE, bad: true });
         setGoing(asking);
-        say("send", { text: waitingAnswer(going.provider), bad: false });
+        say("send", { text: framed ? `${openInBar(going.provider)} ${waitingAnswer(going.provider)}` : waitingAnswer(going.provider), bad: false });
         window_.ask(question, (answer) => {
             // ADVICE, from the origin this page opened and no other.
             if (!answer.ok) {
@@ -593,13 +588,14 @@ export const App = ({
             <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
                 <h1 className="text-base font-semibold">Bridge</h1>
                 <span className="ml-auto" />
+                {/* (The dock draws the account itself: what is marked is hidden there, DOCK-APPS.md section 3.) */}
                 {user ? (
-                    <>
+                    <span className="flex items-center gap-3" data-dock-hide>
                         <span className="text-muted-foreground text-sm" data-testid="whoami">{user}</span>
                         <AccountMenu />
-                    </>
+                    </span>
                 ) : user === "" ? (
-                    <Button size="sm" variant="outline" onClick={() => signIn()} data-testid="header-sign-in">
+                    <Button size="sm" variant="outline" onClick={() => signIn()} data-testid="header-sign-in" data-dock-hide>
                         Sign in
                     </Button>
                 ) : null}
@@ -638,7 +634,7 @@ export const App = ({
                                     </Button>
                                 </div>
                             )}
-                            <Note said={said.balances} decide={decide("balances")} />
+                            <Note said={said.balances} decide={decide} />
                             {tokens && tokens.length > 0 && (
                                 <fieldset className="space-y-2">
                                     <legend className="text-sm font-medium">Token</legend>
@@ -738,7 +734,7 @@ export const App = ({
                                 )}
                             </div>
                         )}
-                        <Note said={said.send} provider={going?.provider} decide={decide("send")} typed />
+                        <Note said={said.send} provider={going?.provider} decide={decide} typed />
                         <Note said={said["send-post"]} />
                         <Note said={said["send-window"]} />
                         {receipt && (
@@ -779,7 +775,7 @@ export const App = ({
                                 })}
                             </ul>
                         )}
-                        <Note said={said.received} decide={decide("received")} />
+                        <Note said={said.received} decide={decide} />
                     </Section>
                 )}
 
@@ -830,7 +826,7 @@ export const App = ({
                                                             </li>
                                                         ))}
                                                     </ol>
-                                                    {row.arrived && row.state === STATE.sent && <p data-testid="as-reported">{asReported(providerOfChain(row.to_chain))}</p>}
+                                                    {row.arrived && row.state === STATE.sent && <p data-testid="as-reported">{asReported(providerOfChain(row.to_chain), row.arrived_by)}</p>}
                                                     {untilWhen(row) && <p data-testid="until-when">{untilWhen(row)}</p>}
                                                     {row.state === STATE.sent && (
                                                         <>

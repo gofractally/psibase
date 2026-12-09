@@ -1053,6 +1053,65 @@ fn a_voided_return_is_refunded_by_minting_what_the_pool_has_since_given_to_other
     w.check();
 }
 
+/// What a person's history shows of a token: the bridge's transfers into
+/// or out of that person's holding, as (amount, memo).
+fn history_of(n: &Node, token: Tid, account: Account) -> Vec<(Amount, String)> {
+    let holding = deposit(BRIDGE, account);
+    n.moved.iter().filter(|m| m.0 == token && (m.1 == holding || m.2 == holding)).map(|m| (m.3, m.4.clone())).collect()
+}
+
+#[test]
+fn what_arrives_is_one_movement_of_the_whole_amount_named_by_the_network_it_is_from() {
+    let mut w = all_endorsed(2);
+    w.nodes[B].network_names.insert(chain_id(A), "open-net".to_string());
+    let t = w.home_token(A);
+    // 1. Nothing in the pool: all 400 is issued, INTO THE POOL, and given
+    // out of it as one transfer.
+    w.nodes[A].deposit_and_send(ALICE, t, 400, &chain_id(B), BOB).unwrap();
+    w.carry_all(A, B);
+    let wt = w.wrapped_on(B, A, t).unwrap();
+    assert_eq!(history_of(&w.nodes[B], wt, BOB), vec![(400, "from open-net".to_string())]);
+    w.check();
+    // 2. Bob sends 400 home (the pool has 400), then 700 arrives for Carol:
+    // 400 OF THE POOL AND 300 ISSUED, and her history has ONE entry of 700.
+    let carol = USERS[2];
+    w.nodes[B].tx(|n| send(n, BOB, wt, 400, &chain_id(A), ALICE, 2)).unwrap();
+    assert_eq!(history_of(&w.nodes[B], wt, BOB).last().unwrap(), &(400, "to open-net".to_string()));
+    w.nodes[A].deposit_and_send(ALICE, t, 700, &chain_id(B), carol).unwrap();
+    assert_eq!(w.receive(A, 1, B), Ok(Outcome::Applied));
+    assert_eq!(history_of(&w.nodes[B], wt, carol), vec![(700, "from open-net".to_string())]);
+    assert_eq!((w.nodes[B].l.at(wt, &pool(BRIDGE)), w.nodes[B].l.at(wt, &Addr::own(BRIDGE)), issued(&w.nodes[B], wt)), (0, 0, 700));
+    // What the bridge issued went bridge -> pool, and nowhere else.
+    let own = Addr::own(BRIDGE);
+    assert!(w.nodes[B].moved.iter().filter(|m| m.1 == own).all(|m| m.2 == pool(BRIDGE) && m.4 == memo::ISSUED));
+    w.check();
+    // 3. The Return is voided at home: Bob's refund is one movement too
+    // (the pool has nothing: all of it issued into the pool first).
+    let body = w.nodes[B].outbox[0].body.clone();
+    w.pass(2 * DAY);
+    let notice = w.void(B, 0, A).unwrap();
+    assert_eq!(w.receive(A, notice, B), Ok(Outcome::Voided));
+    assert_eq!(w.nodes[B].refund(&channel_id(B, A, 0), 0, &body), Ok(Outcome::Refunded));
+    assert_eq!(history_of(&w.nodes[B], wt, BOB).last().unwrap(), &(400, "returned: not received on open-net in time".to_string()));
+    assert_eq!(history_of(&w.nodes[B], wt, BOB).len(), 3);
+    w.check();
+}
+
+#[test]
+fn a_memo_names_no_network_where_none_is_confirmed_and_cuts_a_long_name_never_its_words() {
+    assert_eq!(memo::from(""), "from another network");
+    assert_eq!(memo::to(""), "to another network");
+    assert_eq!(memo::returned(""), "returned: not received on another network in time");
+    let long = "n".repeat(200);
+    for text in [memo::from(&long), memo::to(&long), memo::returned(&long)] {
+        assert_eq!(text.len(), memo::MOST);
+    }
+    assert!(memo::from(&long).starts_with("from n"));
+    assert!(memo::returned(&long).starts_with("returned: not received on n") && memo::returned(&long).ends_with("n in time"));
+    // Cut on a whole character.
+    assert!(memo::from(&"é".repeat(60)).len() <= memo::MOST);
+}
+
 #[test]
 fn two_notices_of_one_void_record_once_and_one_refund_pays() {
     let mut w = all_endorsed(2);

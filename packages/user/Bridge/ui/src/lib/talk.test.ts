@@ -12,7 +12,11 @@ describe("the messages between the two pages", () => {
         expect(readMessage({ bridge: 1, type: "answer", id, ok: true, chain })).toEqual({ bridge: 1, type: "answer", id, ok: true, chain });
         expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null })).toEqual({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null });
         expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: "AAEC" })?.type).toBe("post");
-        expect(readMessage({ bridge: 1, type: "posted", id, ok: false })).toEqual({ bridge: 1, type: "posted", id, ok: false });
+        expect(readMessage({ bridge: 1, type: "posted", id, ok: false, by: "" })).toEqual({ bridge: 1, type: "posted", id, ok: false, by: "" });
+        // WHO DELIVERED IT: an account's name, or nothing. Anything else is not read.
+        expect(readMessage({ bridge: 1, type: "posted", id, ok: true, by: "other111" })).toEqual({ bridge: 1, type: "posted", id, ok: true, by: "other111" });
+        expect(readMessage({ bridge: 1, type: "posted", id, ok: true, by: "Other 111" })).toBeNull();
+        expect(readMessage({ bridge: 1, type: "posted", id, ok: true })).toBeNull();
         expect(readMessage({ bridge: 1, type: "want", id, changes: 3 })).toEqual({ bridge: 1, type: "want", id, changes: 3 });
         expect(readMessage({ bridge: 1, type: "here", id })).toEqual({ bridge: 1, type: "here", id });
         expect(readMessage({ bridge: 1, type: "fresh", id })).toEqual({ bridge: 1, type: "fresh", id });
