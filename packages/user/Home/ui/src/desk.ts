@@ -121,5 +121,26 @@ export const said = (title: unknown): string =>
 export const whyNotShown = (signs: { saidWhoAsked: boolean | undefined; entered: boolean }): "not-opened" | "no-referer" =>
     signs.saidWhoAsked === false || signs.entered ? "no-referer" : "not-opened";
 
+/**
+ * AN APP'S OWN ICON, as its page told the dock: taken only if it is an image carried in the address itself (`data:`,
+ * an SVG or a PNG) and of modest size. It is shown as an image (`<img>`), which runs nothing an SVG may hold and
+ * loads nothing from anywhere. Anything else: undefined, and the app keeps its letter.
+ */
+export const MAX_ICON = 8192;
+export const isIcon = (icon: unknown): icon is string => typeof icon === "string" && icon.length <= MAX_ICON && /^data:image\/(svg\+xml|png)[;,]/.test(icon);
+
+/** Where the icons the apps told are kept, for every account of this browser (an app's icon is the app's, not an account's). */
+export const ICONS_KEY = "home.icons.v1";
+export const readIcons = (text: string | null): Record<string, string> => {
+    const icons: Record<string, string> = {};
+    try {
+        const raw = JSON.parse(text ?? "null") as Record<string, unknown> | null;
+        if (raw && typeof raw === "object") for (const [app, icon] of Object.entries(raw)) if (isApp(app) && isIcon(icon)) icons[app] = icon;
+    } catch {
+        // None kept.
+    }
+    return icons;
+};
+
 /** The width classes of the dock: narrow (a bottom bar and a drawer), medium (icons), wide (icons with names). */
 export const widthClass = (width: number): "narrow" | "medium" | "wide" => (width <= 700 ? "narrow" : width >= 1400 ? "wide" : "medium");

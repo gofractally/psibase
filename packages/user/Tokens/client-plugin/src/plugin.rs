@@ -160,7 +160,7 @@ async fn known_token(id: u32) -> Result<api::TokenInfo> {
 }
 
 fn label(tokens: &BTreeMap<u32, api::TokenInfo>, id: u32) -> String {
-    tokens.get(&id).map(|t| t.label()).unwrap_or_else(|| format!("#{id}"))
+    tokens.get(&id).map(|t| t.label()).unwrap_or_else(|| show::unknown_token(id))
 }
 
 /// The details of the tokens a page mentions.
@@ -1513,6 +1513,18 @@ impl ApiHandler for Tokens {
                 Ok(logic::token_by_symbol_from_json(&answer)?
                     .map(|(id, info)| state::token_info(&logic::token_details(id, &info))))
             }
+            named => {
+                // (The issuer's name of it; `a.b.NAME` is tried as a's
+                // token b/NAME and then as the account a.b's NAME.)
+                for reading in [Some(named.clone()), logic::other_reading(&named)].into_iter().flatten() {
+                    let logic::TokenName::Issued { issuer, group, name } = reading else { continue };
+                    let answer = host::query(logic::token_by_name_query(&issuer, &group, &name)).await?;
+                    if let Some((id, info)) = logic::token_by_name_from_json(&answer)? {
+                        return Ok(Some(state::token_info(&logic::token_details(id, &info))));
+                    }
+                }
+                Ok(None)
+            }
         }
     }
 
@@ -1606,7 +1618,7 @@ impl ApiHandler for Tokens {
         let incoming: Vec<&logic::PendingLine> = shown.pending.iter().filter(|p| p.debitor == user).collect();
         // The newest transfer that needs a decision.
         let name = incoming.last().map(|newest| {
-            shown.tokens.iter().find(|t| t.id == newest.token_id).map_or_else(|| show::token_name(newest.token_id, ""), |t| show::token_name(t.id, &t.symbol))
+            shown.tokens.iter().find(|t| t.id == newest.token_id).map_or_else(|| show::unknown_token(newest.token_id), show::name_of_details)
         });
         let newest = incoming.last().zip(name.as_ref()).map(|(newest, name)| show::Newest {
             creditor: &newest.creditor,
@@ -1748,7 +1760,7 @@ impl ApiHandler for Tokens {
         let shown = state::shown().unwrap_or_default();
         let tokens = tokens_of(rows.nodes().map(|t| t.token_id)).await?;
         Ok(rows.map(|transfer| {
-            let name = tokens.get(&transfer.token_id).map_or_else(|| show::token_name(transfer.token_id, ""), show::name_of);
+            let name = tokens.get(&transfer.token_id).map_or_else(|| show::unknown_token(transfer.token_id), show::name_of);
             // Accepting a token for the first time is agreeing to its
             // terms. The ledger keeps no record of a first time: said for
             // a token the user holds none of and has said nothing about.
@@ -1784,7 +1796,7 @@ impl ApiHandler for Tokens {
         let keeper_type = || ticket::keeper_type(&d.type_text).ok_or_else(|| Error::new(ticket::NOT_A_TYPE));
         let token_name = match d.token {
             0 => String::new(),
-            id => token(id).await?.map_or_else(|| show::token_name(id, ""), |t| show::name_of(&t)),
+            id => token(id).await?.map_or_else(|| show::unknown_token(id), |t| show::name_of(&t)),
         };
         match d.kind.as_str() {
             kind::SEND => self.send(d.token, account, d.amount, d.memo, d.require_ack).await,
@@ -1803,7 +1815,7 @@ impl ApiHandler for Tokens {
             }
             kind::CREATE => {
                 let precision = d.option.trim().parse().map_err(|_| Error::new("Decimals: a number from 0 to 8."))?;
-                self.create(precision, d.second).await
+                self.create_named(d.name, precision, d.second, false, 0).await
             }
             kind::MINT => self.mint(d.token, d.amount, d.memo).await,
             kind::TAKE => self.take(d.token, ticket::issuers_address(&d), d.amount, d.memo, d.option.trim() != "keep").await,
@@ -2404,6 +2416,40 @@ impl ApiHandler for Tokens {
         receipt
     }
 
+    async fn create_named(&self, name: String, precision: u8, max_issued: String, issuer_sees_all: bool, may_proxy: u8) -> Result<Receipt> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let name = show::issuer_token_name(&name).ok_or_else(|| Error::new(show::NOT_A_TOKEN_NAME))?;
+        logic::check_precision(precision)?;
+        if may_proxy & !15 != 0 {
+            return Err(Error::new("what a token may route to its issuer is some of: transfers, who may hold it, set-up, balances"));
+        }
+        let units = units_of(&max_issued, precision)?;
+        let places = psibase::services::token_types::Precision::new(precision)
+            .map_err(|_| Error::from(crate::errors::ErrorType::BadPrecision))?;
+        // (A token that may be proxied lets its issuer see all: the
+        // service takes no other combination.)
+        let settings = if issuer_sees_all || may_proxy != 0 { tokens_core::token_flag::ISSUER_SEES_ALL } else { 0 };
+        let action = Service::pack().createNamed(places, Quantity::new(units), settings, may_proxy, String::new(), name.clone());
+        let called = format!("{me}.{name}");
+        let sees = if settings != 0 { "; you can see every balance and transfer of it" } else { "" };
+        let did = done(
+            format!("{called} created with {precision} decimals, at most {}{sees}", show::grouped(&show::from_units(units, precision))),
+            &[],
+        );
+        command(did, format!("create the token {called}: {precision} decimals, at most {}", max_issued.trim()), action).await
+    }
+
+    async fn set_issuer_name(&self, token: u32, name: String) -> Result<Receipt> {
+        own_view_only()?;
+        let me = signed_in()?;
+        let info = known_token(token).await?;
+        let name = show::issuer_token_name(&name).ok_or_else(|| Error::new(show::NOT_A_TOKEN_NAME))?;
+        let called = format!("{me}.{name}");
+        let did = done(format!("{} is now called {called}", info.issuer_name), &[]);
+        command(did, format!("name {} {called}, for good", info.label()), Service::pack().setName(token, String::new(), name)).await
+    }
+
     async fn create_proxied(&self, precision: u8, max_issued: String, may_proxy: u8) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
@@ -2698,7 +2744,7 @@ impl ApiHandler for Tokens {
         );
         let what = format!("buy the symbol {} for {}, for at most {} {}", quote.symbol, info.label(), max_price.trim(), sold_for.label());
         let symbol_name = quote.symbol.clone();
-        let did = done(format!("{} is on {}", symbol_name.to_uppercase(), show::token_name(token, "")), &[]);
+        let did = done(format!("{} is on {}", symbol_name.to_uppercase(), info.issuer_name), &[]);
         let receipt = command_across(did, what, |tx| async move {
             add(&tx, pay).await?;
             symbol().buy_for(tx.handle(), token, symbol_name, max.to_string()).await?;
@@ -2712,7 +2758,7 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        let did = done(format!("The token has its symbol, {} is now {}", show::token_name(token, ""), symbol_name.trim().to_uppercase()), &[]);
+        let did = done(format!("The token has its symbol, {} is now {}", info.issuer_name, symbol_name.trim().to_uppercase()), &[]);
         let receipt = command_across(did, format!("put the symbol {} on {}", symbol_name.trim(), info.label()), |tx| async move {
             symbol().assign(tx.handle(), token, symbol_name).await?;
             Ok(tx)
@@ -2725,7 +2771,7 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        let did = done(format!("The symbol is off {}; you hold it again", show::token_name(token, "")), &[]);
+        let did = done(format!("The symbol is off {}; you hold it again", info.issuer_name), &[]);
         let receipt = command_across(did, format!("take the symbol off {}", info.label()), |tx| async move {
             symbol().unassign(tx.handle(), token).await?;
             Ok(tx)

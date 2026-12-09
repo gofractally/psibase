@@ -15,6 +15,7 @@
 //! in no row.
 
 use crate::events::{Audience, Event};
+use crate::name::TokenName;
 use crate::{kind, orders, terms, Account, Amount, Hash, Holder, Tid};
 use core::ops::Bound;
 
@@ -262,6 +263,14 @@ pub trait Ledger {
     fn set_totals(&mut self, token: Tid, totals: Option<&Totals>);
     fn icon(&self, token: Tid) -> Option<Hash>;
     fn set_icon(&mut self, token: Tid, hash: Option<Hash>);
+    /// The name the token's issuer gave it. Read by `SetName`, by
+    /// sweeping the token's record and by queries; by no transfer.
+    fn name(&self, token: Tid) -> Option<TokenName>;
+    /// The token `issuer` gave this name to.
+    fn named(&self, issuer: Account, name: &TokenName) -> Option<Tid>;
+    /// Writes the token's name, with its issuer (the name is unique for
+    /// the issuer); `None` removes it.
+    fn set_name(&mut self, token: Tid, issuer: Account, name: Option<&TokenName>);
     /// The row of an address. `None`: no such row. Never asked for
     /// unissued or retired, which are the token's.
     fn row(&self, token: Tid, addr: &Addr) -> Option<Row>;

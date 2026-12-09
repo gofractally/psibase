@@ -68,6 +68,20 @@ pub struct TokenInfo {
     pub precision: u8,
     /// Its symbol, lower case; empty for none.
     pub symbol: String,
+    /// The name its issuer gave it ("PSI") and the group ("open"), each
+    /// empty for none.
+    pub name: String,
+    pub group: String,
+    /// THE ISSUER'S NAME OF THE TOKEN, whole: "bridge.open.PSI",
+    /// "alice.GOLD", or "alice.#7" while its issuer has not named it.
+    /// Shown as the token's name where it has no symbol, and beside the
+    /// symbol on request where it has one.
+    pub issuer_name: String,
+    /// WHAT THE TOKEN IS CALLED, as the plugin worked it out by the one
+    /// rule ([`TokenInfo::label`]): a view shows this and decides
+    /// nothing. Where it is a symbol, `issuer_name` stands beside it on
+    /// request.
+    pub label: String,
     /// The issuer gave up its right to transfer from any address.
     pub unrecallable: bool,
     pub issued: String,
@@ -104,12 +118,27 @@ pub struct TokenInfo {
 }
 
 impl TokenInfo {
-    /// How the token is called: "PSI", or "#7" for one without a symbol.
+    /// HOW THE TOKEN IS CALLED, the one rule for every view: the symbol
+    /// this chain registered for it ("PSI"), or else its issuer's name
+    /// of it ("bridge.open.PSI"). ("#7": a token nothing is known of.)
     pub fn label(&self) -> String {
-        if self.symbol.is_empty() {
-            format!("#{}", self.id)
-        } else {
+        if !self.symbol.is_empty() {
             self.symbol.to_ascii_uppercase()
+        } else if !self.issuer_name.is_empty() {
+            self.issuer_name.clone()
+        } else {
+            format!("#{}", self.id)
+        }
+    }
+
+    /// What stands beside the label on request (the (i)): the issuer's
+    /// name of the token where the label is a symbol; nothing where the
+    /// label already is that name.
+    pub fn label_note(&self) -> &str {
+        if self.symbol.is_empty() {
+            ""
+        } else {
+            &self.issuer_name
         }
     }
 }
@@ -1736,6 +1765,18 @@ interface! {
         /// `create`, saying whether the issuer may read every balance and
         /// transfer of the token: given here or never, and never taken off.
         fn create_with(precision: u8, max_issued: String, issuer_sees_all: bool) -> Receipt;
+        /// A NEW TOKEN WITH ITS NAME: `name` is what the user, its issuer,
+        /// calls it (1 to 6 letters and digits, a letter first; written
+        /// in capitals, and unlike the name of every other token the
+        /// user issues). The token is then called `<user>.<name>`
+        /// wherever no symbol of this chain is on it. Given here it is
+        /// there from the start; it is never changed. `may_proxy` as
+        /// `create_proxied` (0: the token is never run by its issuer's
+        /// contract).
+        fn create_named(name: String, precision: u8, max_issued: String, issuer_sees_all: bool, may_proxy: u8) -> Receipt;
+        /// The user, a token's issuer, names a token it created without
+        /// one: once, never changed (`create_named` for what a name is).
+        fn set_issuer_name(token: u32, name: String) -> Receipt;
         /// `create`, for a token its issuer's own service may come to
         /// run: `may_proxy` (`proxy::*` bits, not 0) are the groups of
         /// its actions the issuer may route there, given here or never.
