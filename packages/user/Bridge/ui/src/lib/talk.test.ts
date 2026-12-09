@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+
+import { bridgeOrigin, checkAddress, newId, providerOf, providerOfSite, readMessage, receiverAt } from "./talk";
+
+const chain = "ab".repeat(32);
+const id = "0123456789abcdef01234567";
+
+describe("the messages between the two pages", () => {
+    it("reads each of the five shapes and gives back only what the shape has", () => {
+        expect(readMessage({ bridge: 1, type: "ask", id, fromChain: chain, body: "AD4_-x" })).toEqual({ bridge: 1, type: "ask", id, fromChain: chain, body: "AD4_-x" });
+        expect(readMessage({ bridge: 1, type: "heard", id })).toEqual({ bridge: 1, type: "heard", id });
+        expect(readMessage({ bridge: 1, type: "answer", id, ok: true, chain })).toEqual({ bridge: 1, type: "answer", id, ok: true, chain });
+        expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null })).toEqual({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: null });
+        expect(readMessage({ bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: "AAEC" })?.type).toBe("post");
+        expect(readMessage({ bridge: 1, type: "posted", id, ok: false })).toEqual({ bridge: 1, type: "posted", id, ok: false });
+    });
+
+    it("reads nothing else", () => {
+        const good = { bridge: 1, type: "answer", id, ok: true, chain };
+        for (const bad of [
+            null,
+            "answer",
+            [good],
+            { ...good, bridge: 2 },
+            { ...good, type: "yes" },
+            { ...good, id: "short" },
+            { ...good, id: "has a space in it" },
+            { ...good, ok: "yes" },
+            { ...good, chain: "AB".repeat(32) },
+            { ...good, chain: chain.slice(2) },
+            // A reason, or anything more than the shape, is not a yes or no.
+            { ...good, why: "its receiver is not an account here" },
+            { bridge: 1, type: "answer", id, ok: true },
+            { bridge: 1, type: "ask", id, fromChain: chain, body: "" },
+            { bridge: 1, type: "ask", id, fromChain: chain, body: "not base64!" },
+            { bridge: 1, type: "post", id, fromChain: chain, seq: 7, body: "AD4", proof: null },
+            { bridge: 1, type: "post", id, fromChain: chain, seq: "-1", body: "AD4", proof: null },
+            { bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4" },
+            { bridge: 1, type: "post", id, fromChain: chain, seq: "7", body: "AD4", proof: 3 },
+        ]) {
+            expect(readMessage(bad), JSON.stringify(bad)).toBeNull();
+        }
+    });
+
+    it("makes ids the other side reads", () => {
+        const made = newId();
+        expect(made).toMatch(/^[0-9a-f]{24}$/);
+        expect(readMessage({ bridge: 1, type: "heard", id: made })).not.toBeNull();
+        expect(newId()).not.toBe(made);
+    });
+});
+
+describe("a receiver at a provider", () => {
+    it("takes an account and a host's name", () => {
+        expect(receiverAt("bob@chainb.example")).toEqual({ receiver: "bob", provider: "chainb.example" });
+        expect(receiverAt("  Bob @ ChainB.Example:8443 ")).toEqual({ receiver: "bob", provider: "chainb.example:8443" });
+    });
+
+    it("takes nothing else", () => {
+        for (const bad of ["bob", "bob@", "@chainb.example", "bob@chain b", "bob@https://chainb.example", "bob@chainb.example/x", "bob@a@b", "9bob@chainb.example", "bob@chainb..example", "bob@.example"]) {
+            expect(receiverAt(bad), bad).toBeNull();
+        }
+        expect(providerOf("chainb.example")).toBe("chainb.example");
+        expect(providerOf("chainb.example:99999")).toBe("chainb.example:99999");
+        expect(providerOf("chainb.example:")).toBeNull();
+    });
+
+    it("knows the bridge's site of a provider, and a provider from a bridge's site only", () => {
+        expect(bridgeOrigin("chainb.example:8443")).toBe("https://bridge.chainb.example:8443");
+        expect(checkAddress("chainb.example")).toBe("https://bridge.chainb.example/check.html");
+        expect(providerOfSite("https://bridge.chaina.example:8835")).toBe("chaina.example:8835");
+        for (const other of ["http://bridge.chaina.example", "https://tokens.chaina.example", "https://chaina.example", "https://bridge.chaina.example/path", "https://evil.example/https://bridge.chaina.example"]) {
+            expect(providerOfSite(other), other).toBeNull();
+        }
+    });
+});

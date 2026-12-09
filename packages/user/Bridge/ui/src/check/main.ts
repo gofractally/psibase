@@ -1,0 +1,243 @@
+// The bridge's check window: see check.html and LANDING-FLOW.md.
+//
+// It is opened by the bridge's page of ANOTHER chain and talks to that
+// page by window messages (../lib/talk.ts). Who asks is the origin the
+// browser puts on a message from the window that opened this one; no
+// word of a message says it. The words and rules are in ./words.ts
+// (pure, tested); this file draws and calls this chain's own plugin.
+import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
+
+import { type Answer, type Ask, type Heard, type Post, type Posted, providerOfSite, readMessage } from "@/lib/talk";
+
+import {
+    ALREADY,
+    type Asked,
+    FIRST_TIME,
+    NOTHING_ASKED,
+    NO_OPENER,
+    POSTING,
+    SIGN_IN_FIRST,
+    answerWords,
+    askWhat,
+    fromWords,
+    hostsToAllow,
+    isNotAllowed,
+    plainWords,
+    postFrom,
+    postWhat,
+    posted,
+} from "./words";
+
+type Methods = {
+    asked: { args: { from_chain: string; body: string }; result: Asked };
+    known_site: { args: { site: string }; result: boolean };
+    know_site: { args: { site: string }; result: null };
+    provider: { args: { chain: string }; result: string };
+    set_provider: { args: { chain: string; root: string }; result: null };
+    receive: { args: { from_chain: string; seq: number; body: string }; result: { text: string; taken: boolean } };
+};
+type Events = { transfers_changed: Record<string, never> };
+
+const plugin = clientPlugin<Methods, Events>();
+const $ = <T extends HTMLElement>(name: string) => document.getElementById(name) as T;
+const show = (name: string, on: boolean) => {
+    $(name).hidden = !on;
+};
+
+/**
+ * What this window holds of the exchange. Kept for this tab only, so that
+ * signing in (which leaves this document and comes back) loses nothing:
+ * the site that asked, as the browser named it, and what it asked.
+ */
+type Held = { site: string | null; ask: Ask | null; post: Post | null; answered: boolean | null };
+const KEY = "bridge:check";
+const kept = (): Held => {
+    try {
+        const held = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as Held | null;
+        if (held && (held.site === null || providerOfSite(held.site))) {
+            return { site: held.site, ask: held.ask ? (readMessage(held.ask) as Ask | null) : null, post: held.post ? (readMessage(held.post) as Post | null) : null, answered: held.answered ?? null };
+        }
+    } catch {
+        // Nothing kept, or not ours: start with nothing.
+    }
+    return { site: null, ask: null, post: null, answered: null };
+};
+const held = kept();
+const keep = () => sessionStorage.setItem(KEY, JSON.stringify(held));
+
+let state: ClientPluginState = plugin.state();
+let seen: Asked | null = null;
+let known = false;
+let busy = false;
+const opener = (): Window | null => (window.opener && window.opener !== window ? (window.opener as Window) : null);
+
+/** A message to the page that opened this window: to the origin that asked, and no other. */
+const tell = (message: Heard | Answer | Posted) => {
+    if (held.site) opener()?.postMessage(message, held.site);
+};
+
+const siteName = () => (held.site ?? "").replace(/^https:\/\//, "");
+
+const draw = () => {
+    $("who").textContent = state.status === "starting" ? "Connecting" : state.user ? `@${state.user}` : "Not signed in";
+    const nothing = !held.ask && !held.post;
+    show("idle", nothing);
+    $("idle-text").textContent = opener() ? NOTHING_ASKED : NO_OPENER;
+    show("ask", !!held.ask && !held.post);
+    show("post", !!held.post);
+    if (held.ask && !held.post) {
+        $("ask-site").textContent = siteName();
+        $("ask-what").textContent = seen ? askWhat(seen) : "…";
+        $("ask-from").textContent = seen ? fromWords(seen.from) : "";
+        const signedIn = !!state.user;
+        const answered = held.answered !== null;
+        show("ask-signin", !signedIn && state.status !== "starting");
+        show("ask-first", signedIn && !answered && !known && !!seen);
+        $("ask-first").textContent = signedIn ? FIRST_TIME : "";
+        show("ask-yes", signedIn && !answered && !known && !!seen);
+        ($("ask-yes") as HTMLButtonElement).disabled = busy;
+        const said = $("ask-answer");
+        said.hidden = !(answered && seen) && signedIn;
+        said.className = answered && seen && !seen.ok ? "bad" : answered ? "good" : "note";
+        said.textContent = !signedIn ? SIGN_IN_FIRST : answered && seen ? answerWords(seen, siteName()) : "";
+    }
+    if (held.post) {
+        $("post-what").textContent = seen ? postWhat(seen) : "…";
+        $("post-from").textContent = seen ? postFrom(seen, held.post.seq) : "";
+        ($("post-go") as HTMLButtonElement).disabled = busy || !state.user;
+        if (!state.user && state.status !== "starting") $("post-said").textContent = SIGN_IN_FIRST;
+    }
+};
+
+/** Reads what this chain's bridge says of the body in hand, and answers a known site at once. */
+const read = async () => {
+    const about = held.post ?? held.ask;
+    if (!about || state.status === "starting") return draw();
+    try {
+        seen = await plugin.call("asked", { from_chain: about.fromChain, body: about.body });
+        known = held.site && state.user ? await plugin.call("known_site", { site: held.site }) : false;
+    } catch (error) {
+        seen = null;
+        $("ask-what").textContent = plainWords(error);
+        return;
+    }
+    draw();
+    // A site answered before is answered without a press; a new one waits for the press.
+    if (held.ask && !held.post && held.answered === null && known && state.user) void answer();
+};
+
+const answer = async () => {
+    if (!held.ask || !seen || !held.site || !state.user || busy) return;
+    busy = true;
+    draw();
+    try {
+        await plugin.call("know_site", { site: held.site });
+        known = true;
+        held.answered = seen.ok;
+        keep();
+        // Yes or no, and this chain's id. The reason is said here, not there.
+        tell({ bridge: 1, type: "answer", id: held.ask.id, ok: seen.ok, chain: seen.here });
+    } catch (error) {
+        $("ask-answer").hidden = false;
+        $("ask-answer").className = "bad";
+        $("ask-answer").textContent = plainWords(error);
+    }
+    busy = false;
+    draw();
+};
+
+/**
+ * RECEIVES the transfer on this chain: one transaction, the bridge's own
+ * `receive`, the relay app's plugin attaching the proof.
+ *
+ * THE ONE PLACE THAT DECIDES HOW THE PROOF IS HAD. Today the relay app's
+ * plugin here fetches it from the sending chain's provider (set, where
+ * none is, from the site that opened this window). When that plugin can
+ * attach a proof it is GIVEN, `post.proof` (fetched by the sender on the
+ * sending chain) is handed to it here instead, and nothing else changes.
+ */
+const receiveIt = async (post: Post, site: string) => {
+    const provider = providerOfSite(site);
+    if (provider && !(await plugin.call("provider", { chain: post.fromChain }))) {
+        await plugin.call("set_provider", { chain: post.fromChain, root: provider });
+    }
+    return plugin.call("receive", { from_chain: post.fromChain, seq: Number(post.seq), body: post.body });
+};
+
+const postReceipt = async () => {
+    const post = held.post;
+    if (!post || !held.site || busy || !state.user) return;
+    busy = true;
+    $("post-said").className = "note";
+    $("post-said").textContent = POSTING;
+    show("post-do", false);
+    draw();
+    try {
+        const done = await receiveIt(post, held.site);
+        const already = done.text.startsWith(ALREADY);
+        $("post-said").className = "good";
+        $("post-said").textContent = already ? ALREADY : seen ? posted(seen) : done.text;
+        tell({ bridge: 1, type: "posted", id: post.id, ok: true });
+    } catch (error) {
+        $("post-said").className = "bad";
+        $("post-said").textContent = plainWords(error);
+        const provider = providerOfSite(held.site);
+        if (isNotAllowed(error) && provider) {
+            $("post-do").textContent = hostsToAllow(provider);
+            show("post-do", true);
+        }
+        tell({ bridge: 1, type: "posted", id: post.id, ok: false });
+    }
+    busy = false;
+    draw();
+};
+
+window.addEventListener("message", (event: MessageEvent) => {
+    // Only the window that opened this one, and only another chain's bridge.
+    if (!opener() || event.source !== opener()) return;
+    if (!providerOfSite(event.origin) || event.origin === window.location.origin) return;
+    // One site for the life of this window: the first that asked.
+    if (held.site && held.site !== event.origin) return;
+    const message = readMessage(event.data);
+    if (!message) return;
+    if (message.type === "ask") {
+        const fresh = !held.ask || held.ask.id !== message.id;
+        held.site = event.origin;
+        if (fresh) {
+            held.ask = message;
+            held.post = null;
+            held.answered = null;
+            seen = null;
+        }
+        keep();
+        tell({ bridge: 1, type: "heard", id: message.id });
+        // (Asked again after it was answered: the answer again.)
+        if (!fresh && held.answered !== null && seen) tell({ bridge: 1, type: "answer", id: message.id, ok: held.answered, chain: seen.here });
+        if (fresh) void read();
+    } else if (message.type === "post") {
+        const fresh = !held.post || held.post.id !== message.id || held.post.seq !== message.seq;
+        held.site = event.origin;
+        if (fresh) {
+            held.post = message;
+            seen = null;
+            $("post-said").textContent = "";
+        }
+        keep();
+        tell({ bridge: 1, type: "heard", id: message.id });
+        if (fresh) void read();
+    }
+});
+
+$("ask-yes").addEventListener("click", () => void answer());
+$("ask-signin").addEventListener("click", () => void account.signIn());
+$("post-go").addEventListener("click", () => void postReceipt());
+
+plugin.onState((next) => {
+    const user = state.user;
+    const starting = state.status === "starting";
+    state = next;
+    if ((starting && next.status !== "starting") || next.user !== user) void read();
+    else draw();
+});
+draw();
+void read();

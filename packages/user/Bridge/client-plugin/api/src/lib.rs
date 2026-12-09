@@ -180,6 +180,8 @@ pub struct Asked {
     pub sender: String,
     /// The chain it would come from, as it is shown.
     pub from: ChainSeen,
+    /// THIS chain's id, hex: what the window names in its answer.
+    pub here: String,
 }
 
 /// A provider this device has sent to, and the chain it was for.

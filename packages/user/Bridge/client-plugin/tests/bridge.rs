@@ -2396,7 +2396,7 @@ fn what_another_chains_page_asks_is_judged_here_and_said_as_it_reads() {
     let asked = host.asked(&there(), &text(&body)).unwrap();
     assert_eq!((asked.ok, asked.why.as_str(), asked.amount.as_str(), asked.receiver.as_str(), asked.sender.as_str()), (true, "", "10.00", "bob", "carol"));
     assert_eq!(asked.token_name, "wrapped token", "it has no wrapped token here yet");
-    assert_eq!(asked.from.chain, there());
+    assert_eq!((asked.from.chain.as_str(), asked.here.as_str()), (there().as_str(), here().as_str()));
     // What this chain would refuse: its own words, and not ok.
     host.would_refuse.insert(logic::hex(&body), reason::NO_ACCOUNT);
     let asked = host.asked(&there(), &text(&body)).unwrap();

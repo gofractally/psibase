@@ -1,0 +1,37 @@
+import { describe, expect, it } from "vitest";
+
+import { type Asked, answerWords, askWhat, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
+
+const from = { chain: "aa".repeat(32), name: "alphanet", name_time: 1796688000, same_name: false, provider: "chaina.example", problem: "" };
+const asked: Asked = { ok: true, why: "", token_name: "wrapped CFE", amount: "10.00", receiver: "bob", sender: "alice", from, here: "bb".repeat(32) };
+
+describe("the check window's words", () => {
+    it("says what is asked, and from where, never by a chain's id alone", () => {
+        expect(askWhat(asked)).toBe("Can alice send 10.00 wrapped CFE to bob here?");
+        expect(fromWords(from)).toBe("From: calls itself alphanet, as of 2026-12-08 · chaina.example");
+        expect(fromWords({ ...from, name: "", name_time: 0, provider: "" })).toBe("From: name not proven yet · no provider entered");
+        expect(fromWords({ ...from, same_name: true })).toBe("From: chaina.example · id aaaaaaaa… · calls itself alphanet, as of 2026-12-08 (another chain here uses the same name)");
+        expect(fromWords(from)).not.toContain("aaaaaaaa");
+    });
+
+    it("answers yes or no, and keeps the reason in the window", () => {
+        expect(answerWords(asked, "bridge.chaina.example")).toBe("Yes: bob can receive it here. Go back to bridge.chaina.example to send.");
+        expect(answerWords({ ...asked, ok: false, why: "its receiver is not an account here" }, "bridge.chaina.example")).toBe(
+            "No: its receiver is not an account here. bridge.chaina.example was told no, and not why.",
+        );
+    });
+
+    it("says what is posted and what the receiver will see", () => {
+        expect(postWhat(asked)).toBe("10.00 wrapped CFE for bob");
+        expect(postFrom(asked, "7")).toBe("Sent as number 7. From: calls itself alphanet, as of 2026-12-08 · chaina.example");
+        expect(posted(asked)).toBe("Posted. bob's wallet here shows it as held for them by the bridge.");
+    });
+
+    it("names the two hosts to allow, and shows a refusal without its kind", () => {
+        expect(hostsToAllow("chaina.example:8835")).toContain("relay.chaina.example:8835 and merkle.chaina.example:8835");
+        expect(plainWords(new Error("not-allowed: relay.x is not on your list"))).toBe("relay.x is not on your list");
+        expect(plainWords(new Error("its receiver is not an account here"))).toBe("its receiver is not an account here");
+        expect(isNotAllowed(new Error("not-allowed: x"))).toBe(true);
+        expect(isNotAllowed(new Error("no-provider: x"))).toBe(false);
+    });
+});

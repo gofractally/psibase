@@ -957,6 +957,7 @@ impl ApiHandler for Bridge {
             receiver: judged.said.receiver.clone(),
             sender: sender.map(|s| AccountNumber::new(s).to_string()).unwrap_or_default(),
             from: chain_seen(&from_chain).await?,
+            here: host::chain(),
         })
     }
 
