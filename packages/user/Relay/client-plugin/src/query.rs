@@ -102,6 +102,18 @@ pub async fn has_checkpoint(chain: &str, channel: &str, number: u32) -> Result<b
     data(format!(r#"query {{ hasCheckpoint(chain: "{chain}", number: {number}, channel: "{channel}") }}"#)).await?["hasCheckpoint"].as_bool().ok_or_else(|| left_out("whether the checkpoint is held"))
 }
 
+/// The consensus held on a channel (hex), and the changes followed.
+pub async fn known_set(chain: &str, channel: &str) -> Result<(String, u32)> {
+    let data = data(format!(r#"query {{ knownSet(chain: "{chain}", channel: "{channel}") {{ consensus changes }} }}"#)).await?;
+    let set = &data["knownSet"];
+    Ok((set["consensus"].as_str().ok_or_else(|| left_out("the consensus held"))?.to_lowercase(), set["changes"].as_u64().unwrap_or(0) as u32))
+}
+
+/// Whether the channel holds that block's own event root.
+pub async fn has_block_root(chain: &str, channel: &str, number: u32) -> Result<bool> {
+    data(format!(r#"query {{ hasBlockRoot(chain: "{chain}", number: {number}, channel: "{channel}") }}"#)).await?["hasBlockRoot"].as_bool().ok_or_else(|| left_out("whether a block's event root is held"))
+}
+
 /// This chain's block time, and how long after its expiry a message can
 /// be voided: seconds.
 pub async fn times() -> Result<(i64, i64)> {

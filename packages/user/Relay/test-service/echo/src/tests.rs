@@ -13,7 +13,7 @@
 
 use psibase::*;
 use relay_core::{message_leaf, ChainId, ChannelId, CheckpointClaim, EventsClaim, Record, RelayClaim, RelayProof, Voided, VOID_WINDOW};
-use relay_testing::{receivable, register, Receivable, TestChain, RANGE};
+use relay_testing::{receivable, receivable_by_block, register, Receivable, TestChain, RANGE};
 
 const ALICE: AccountNumber = account!("alice");
 const ECHO: AccountNumber = account!("rly-echo");
@@ -880,7 +880,7 @@ fn state_holds_claims_and_no_proof(_chain: psibase::Chain) -> Result<(), psibase
                     parts += 1;
                 }
             }
-            RelayProof::Descent(_) => {}
+            RelayProof::Descent(_) | RelayProof::Block(_) => {}
         }
     }
     assert!(parts >= 4, "the proofs had parts to look for");
@@ -1478,5 +1478,206 @@ fn two_channels_with_one_name_are_both_reported(_chain: psibase::Chain) -> Resul
     // A's name proven on C's channel: it is not C's chain's. The proof
     // brings its checkpoint, and that is what is refused first.
     refused(b.post(&of_a.proofs, vec![naming(c_on_b, &of_a)]), "the checkpoint claim is of another chain than the channel's");
+    Ok(())
+}
+
+
+// ---------------------------------------------------------------------------
+// A message proven by its own block (RECENT-PROOF.md)
+// ---------------------------------------------------------------------------
+
+fn has_block_root(on: &TestChain, of: &ChainId, number: u32) -> bool {
+    on.query(relay::SERVICE, &format!("hasBlockRoot(chain: \"{}\", number: {number})", relay_core::hex(of)))["hasBlockRoot"].as_bool().unwrap()
+}
+
+/// Posts rly-echo's `receive` for a message proven by its own block.
+fn receive_by_block(from: &TestChain, to: &TestChain, channel: ChannelId, seq: u64, after: u32) -> Result<bool, psibase::Error> {
+    let got = receivable_by_block(from, to, channel, seq, after).expect("the message's block is produced");
+    let trace = to.post(&got.proofs, vec![receiving(from, channel, &got)]);
+    let answered = answer_of(&trace, ECHO, "receive").and_then(|bytes| psio::from_pssz::<bool>(&bytes).ok());
+    trace.ok()?;
+    Ok(answered.expect("receive answers"))
+}
+
+// A MESSAGE IS ACCEPTED ON THE PROOF OF ITS OWN BLOCK, before the
+// checkpoint after it exists: the block's header, the producers' commits
+// of that block, and the leaf's path to the header's event root. The
+// receiving action and its arguments are what they are for a checkpoint.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn a_message_is_accepted_on_the_proof_of_its_own_block(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    let a_on_b = heard(&b, &a);
+    a.produce_to(a.checkpoint_after(a.head()));
+    let seq = send(&a, &b.id, b"at once");
+    let block = block_of(&a, &b.id, seq);
+    let checkpoint = a.checkpoint_after(block);
+    assert!(a.head() < checkpoint, "the checkpoint after the message's block is not produced");
+    assert!(receivable(&a, &b, a_on_b, seq).is_none(), "nothing by a checkpoint yet");
+
+    assert!(receive_by_block(&a, &b, a_on_b, seq, 0)?);
+    assert_eq!(received(&b).last().unwrap().body, b"at once".to_vec());
+    assert_eq!(held(&b, a_on_b, seq), (true, false));
+    // What was kept: the block's own event root, and no checkpoint.
+    assert!(has_block_root(&b, &a.id, block));
+    assert!(!has_checkpoint(&b, &a.id, checkpoint) && !has_checkpoint(&b, &a.id, block));
+    // The block's root is held: its claim is not needed again.
+    let again = receivable_by_block(&a, &b, a_on_b, seq, 0).unwrap();
+    assert!(again.checkpoint.is_none() && again.proofs.len() == 1);
+    assert!(!receive_by_block(&a, &b, a_on_b, seq, 0)?, "processed already");
+
+    // LATER, BY ITS CHECKPOINT: the same leaf. It is accepted once,
+    // whichever proof came first.
+    a.produce_to(checkpoint);
+    assert!(!receive(&a, &b, a_on_b, seq)?);
+    assert!(has_checkpoint(&b, &a.id, checkpoint));
+    assert_eq!(received(&b).len(), 1);
+
+    // And the other order: by the checkpoint first, then by the block.
+    let seq = send(&a, &b.id, b"in no hurry");
+    a.produce_to(a.checkpoint_after(a.head()));
+    assert!(receive(&a, &b, a_on_b, seq)?);
+    assert!(!receive_by_block(&a, &b, a_on_b, seq, 0)?);
+    assert_eq!(received(&b).len(), 2);
+    Ok(())
+}
+
+// THE PRODUCERS COMMITTED A LATER BLOCK: the proof is that block's
+// commits and the headers back to the message's block, each naming the
+// one before. A header that is not of that line is refused.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn a_block_is_proven_by_the_commits_of_a_later_block(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    let a_on_b = heard(&b, &a);
+    a.produce_to(a.checkpoint_after(a.head()));
+    let seq = send(&a, &b.id, b"three blocks on");
+    let block = block_of(&a, &b.id, seq);
+    assert!(receivable_by_block(&a, &b, a_on_b, seq, 2).is_none(), "the later block is not produced");
+    a.produce_to(block + 2);
+    assert!(a.head() < a.checkpoint_after(block));
+
+    let got = receivable_by_block(&a, &b, a_on_b, seq, 2).unwrap();
+    let (RelayClaim::Block(claim), RelayProof::Block(proof)) = got.proofs[0].clone() else { panic!("a block claim first") };
+    assert_eq!((proof.headers.len(), proof.confirm.blockNum, claim.checkpoint), (3, block + 2, block));
+    // A header left out: the line is broken.
+    let mut broken = proof.clone();
+    broken.headers.remove(1);
+    refused(b.post(&[(RelayClaim::Block(claim.clone()), RelayProof::Block(broken)), got.proofs[1].clone()], vec![receiving(&a, a_on_b, &got)]), "the proof's headers are not a chain");
+    // The commits of the block itself given for the later one.
+    let mut other = proof.clone();
+    other.confirm = a.confirm(block);
+    assert!(b.post(&[(RelayClaim::Block(claim.clone()), RelayProof::Block(other)), got.proofs[1].clone()], vec![receiving(&a, a_on_b, &got)]).ok().is_err());
+    assert_eq!(held(&b, a_on_b, seq), (false, false));
+
+    b.post(&got.proofs, vec![receiving(&a, a_on_b, &got)]).ok()?;
+    assert_eq!(held(&b, a_on_b, seq), (true, false));
+    assert!(has_block_root(&b, &a.id, block));
+    Ok(())
+}
+
+// WHICH ROOT A CLAIM IS OF is its kind, and one kind is not taken for the
+// other: a block's event root is not a checkpoint's range root, in the
+// proof or in what relay holds.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn a_block_root_and_a_range_root_are_not_taken_for_each_other(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    let a_on_b = heard(&b, &a);
+    // A message in the block before a checkpoint, and one IN the
+    // checkpoint block: that block then has a range root (of the range
+    // before it) and an event root of its own.
+    a.produce_to(a.checkpoint_after(a.head()));
+    a.produce_to(a.checkpoint_after(a.head()) - 2);
+    let before = send(&a, &b.id, b"before the checkpoint");
+    let within = send(&a, &b.id, b"in the checkpoint block");
+    let checkpoint = block_of(&a, &b.id, within);
+    assert_eq!((checkpoint % RANGE, block_of(&a, &b.id, before)), (0, checkpoint - 1));
+
+    let by_block = receivable_by_block(&a, &b, a_on_b, within, 0).unwrap();
+    let (RelayClaim::Block(claim), RelayProof::Block(proof)) = by_block.proofs[0].clone() else { panic!("a block claim first") };
+    let events = by_block.proofs[1].clone();
+    let act = || vec![receiving(&a, a_on_b, &by_block)];
+    // The block claim carried as a checkpoint claim: no proof fits it.
+    let (_, checkpoint_proof) = a.checkpoint(checkpoint, &b.consensus_held(&a_on_b));
+    refused(b.post(&[(RelayClaim::Checkpoint(claim.clone()), RelayProof::Checkpoint(checkpoint_proof)), events.clone()], act()), "the range-root leaf is not under");
+    refused(b.post(&[(RelayClaim::Checkpoint(claim.clone()), RelayProof::Block(proof.clone())), events.clone()], act()), "the claim proof is not of the claim's kind");
+    // A block claim that names another root than its header's.
+    let mut wrong = claim.clone();
+    wrong.rangeRoot = [7u8; 32];
+    refused(b.post(&[(RelayClaim::Block(wrong), RelayProof::Block(proof.clone())), events.clone()], act()), "the block's header does not carry the event root the claim names");
+    // The events of the block, with no root of the block held.
+    refused(b.post(&[events.clone()], vec![crate::Wrapper::pack_from(ALICE).receive(a_on_b, None, by_block.events.clone(), by_block.record.clone(), b"in the checkpoint block".to_vec())]), "that block's event root is not held on the channel");
+
+    // The message before, by the checkpoint: relay now holds the RANGE
+    // root under the checkpoint's number.
+    assert!(receive(&a, &b, a_on_b, before)?);
+    assert!(has_checkpoint(&b, &a.id, checkpoint) && !has_block_root(&b, &a.id, checkpoint));
+    // The block's events are still not provable from it: another root.
+    refused(b.post(&[events.clone()], vec![crate::Wrapper::pack_from(ALICE).receive(a_on_b, None, by_block.events.clone(), by_block.record.clone(), b"in the checkpoint block".to_vec())]), "that block's event root is not held on the channel");
+    // By its own block: both roots are held under the one number.
+    b.post(&by_block.proofs, act()).ok()?;
+    assert!(has_checkpoint(&b, &a.id, checkpoint) && has_block_root(&b, &a.id, checkpoint));
+    assert_eq!((held(&b, a_on_b, before), held(&b, a_on_b, within)), ((true, false), (true, false)));
+    Ok(())
+}
+
+// A BLOCK WITH NO MERKLE EVENT has nothing to prove: its event root is
+// zero, and a claim of it is refused.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn a_block_with_no_event_is_not_proven(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    let a_on_b = heard(&b, &a);
+    a.produce_to(a.checkpoint_after(a.head()) + 1);
+    let quiet = a.head();
+    assert_eq!(a.header(quiet).eventMerkleRoot, [0u8; 32]);
+    let (claim, proof) = a.block(quiet, quiet, &b.consensus_held(&a_on_b));
+    refused(
+        b.post(&[(RelayClaim::Block(claim.clone()), RelayProof::Block(proof))], vec![relay::Wrapper::pack_from(ALICE).checkpoint(a_on_b, claim)]),
+        "the block's header does not carry the event root the claim names",
+    );
+    Ok(())
+}
+
+// A CHANGE OF PRODUCERS PENDING AT THE MESSAGE'S BLOCK, which is where a
+// recent block is likeliest to be: the block is committed by the set in
+// office and by the incoming set, the proof carries both, and the
+// channel's held consensus stays the one before the change. A proof
+// with the commits of one set only is refused. After the change has
+// ended, a message's block is proven with the change followed.
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn a_block_is_proven_while_a_change_of_producers_is_pending(_chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, b) = two_chains();
+    let a_on_b = heard(&b, &a);
+    let held_before = b.consensus_held(&a_on_b);
+    a.produce_to(a.checkpoint_after(a.head()));
+    a.begin_change(11);
+    let seq = send(&a, &b.id, b"during the change");
+    let block = block_of(&a, &b.id, seq);
+    let joint = a.consensus_at(block);
+    assert!(joint.next.is_some(), "the message's block {block} is not in the change");
+
+    let got = receivable_by_block(&a, &b, a_on_b, seq, 0).unwrap();
+    let (RelayClaim::Block(claim), RelayProof::Block(proof)) = got.proofs[0].clone() else { panic!("a block claim first") };
+    assert_eq!((claim.changes, claim.fromConsensus, claim.toConsensus), (0, held_before, held_before));
+    assert!(proof.confirm.nextCommits.is_some());
+    // Without the incoming set's commits.
+    let mut one_set = proof.clone();
+    one_set.confirm.nextCommits = None;
+    assert!(b.post(&[(RelayClaim::Block(claim.clone()), RelayProof::Block(one_set)), got.proofs[1].clone()], vec![receiving(&a, a_on_b, &got)]).ok().is_err());
+    b.post(&got.proofs, vec![receiving(&a, a_on_b, &got)]).ok()?;
+    assert_eq!(held(&b, a_on_b, seq), (true, false));
+    assert_eq!(b.consensus_held(&a_on_b), held_before, "a block inside a change does not move the consensus held");
+
+    // The change ends; the next message's block is under the new set, and
+    // its proof follows the change.
+    a.settle();
+    let seq = send(&a, &b.id, b"after the change");
+    let block = block_of(&a, &b.id, seq);
+    assert!(a.consensus_at(block).next.is_none());
+    let got = receivable_by_block(&a, &b, a_on_b, seq, 0).unwrap();
+    let RelayClaim::Block(claim) = got.proofs[0].0.clone() else { panic!("a block claim first") };
+    assert_eq!(claim.changes, 1);
+    b.post(&got.proofs, vec![receiving(&a, a_on_b, &got)]).ok()?;
+    assert_ne!(b.consensus_held(&a_on_b), held_before);
+    assert_eq!(b.consensus_held(&a_on_b), claim.toConsensus);
+    assert_eq!(received(&b).len(), 2);
     Ok(())
 }

@@ -204,6 +204,28 @@ interface! {
         /// caller's one transaction. The chain refuses an accept on any
         /// channel but the service's declared one.
         fn prove_into(tx: u64, from_chain: String, seq: u64, channel: Option<String>) -> Proven;
+        /// ON THE SENDING CHAIN: message `seq` to `to_chain` WITH ITS
+        /// WHOLE PROOF, as bytes a page may pass to a page of the
+        /// receiving chain (the pssz of `relay_core::MessageProof`): by
+        /// the message's own block while its checkpoint is not final, by
+        /// its checkpoint after. `changes_known`: the changes of this
+        /// chain's producers the receiving chain's channel has followed
+        /// (its `chains { changes }`); the proof starts from there. The
+        /// proofs are asked of the provider the user entered FOR THIS
+        /// CHAIN ITSELF (its own root host). `not-ready`: not sent, or
+        /// its block is not proven final yet.
+        fn export_proof(to_chain: String, seq: u64, changes_known: u32) -> Vec<u8>;
+        /// As `prove_into`, FROM BYTES handed over instead of fetched:
+        /// `proof` is what `export_proof` gave on the sending chain, at
+        /// most 32 KiB. NOBODY OUTSIDE IS ASKED. Nothing in the bytes is
+        /// trusted: the claims must be about the message's chain and its
+        /// leaf, the message for the calling app's service and for this
+        /// chain, and the chain checks every proof. The root's claim is
+        /// left out of what is attached when this chain holds that root.
+        /// `not-ready`: the proof starts from another consensus than
+        /// this chain holds for the channel (ask for it again with the
+        /// channel's count of changes).
+        fn prove_from(tx: u64, proof: Vec<u8>, channel: Option<String>) -> Proven;
         /// VOIDS message `seq` from `from_chain`, which expired
         /// unaccepted on the chain the caller is on: relay's own action,
         /// in relay's own transaction, with its proof. Anyone may ask,

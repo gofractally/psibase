@@ -140,8 +140,8 @@ fn claim_of(given: &Value, chain: &ChainId, at: &str) -> Result<(RelayClaim, Evi
     let claim = psio::from_pssz::<RelayClaim>(&bytes_of(&given["claim"], at, "the claim")?).map_err(|_| left_out(at, "a claim that can be read"))?;
     let proof = psio::from_pssz::<RelayProof>(&bytes_of(&given["proof"], at, "the proof")?).map_err(|_| left_out(at, "a proof that can be read"))?;
     let of = match &claim {
-        RelayClaim::Checkpoint(claim) => claim.chain,
-        RelayClaim::Events(claim) => claim.chain,
+        RelayClaim::Checkpoint(claim) | RelayClaim::Block(claim) => claim.chain,
+        RelayClaim::Events(claim) | RelayClaim::BlockEvents(claim) => claim.chain,
         RelayClaim::Descent(claim) => claim.chain,
     };
     if of != *chain {
@@ -194,6 +194,61 @@ pub async fn proven(root: &str, chain: &str, here: &str, seq: u64, changes: u32)
         out.checkpoint = waiting["checkpoint"].as_u64().unwrap_or(0) as u32;
     }
     Ok(out)
+}
+
+/// A message proven by its own block (`RECENT-PROOF.md`).
+#[derive(Debug, Clone)]
+pub struct ByBlock {
+    pub message: Record,
+    /// The message's block.
+    pub block: u32,
+    /// That the message's leaf is under the block's event root.
+    pub events: (EventsClaim, Evidence),
+    /// That the block is final and carries that root: absent when the
+    /// provider's node cannot prove it yet, and then `why`.
+    pub of_block: Option<(CheckpointClaim, Evidence)>,
+    pub why: String,
+}
+
+/// Message `seq` from `chain` to `here`, PROVEN BY ITS OWN BLOCK, as
+/// `chain`'s merkle service has it: what is carried while the checkpoint
+/// after the message is not final. `None`: the provider has no such
+/// message, or keeps nothing of its block. `changes`: the changes of
+/// producers this chain has followed.
+pub async fn by_block(root: &str, chain: &str, here: &str, seq: u64, changes: u32) -> Result<Option<ByBlock>> {
+    let at = merkle_host(root);
+    let (from, to) = (unhex32(chain).ok_or_else(|| Error::new("a chain id is 64 hex digits"))?, unhex32(here).ok_or_else(|| Error::new("a chain id is 64 hex digits"))?);
+    let key = hex(&message_key(&to, seq));
+    let data = ask(
+        &at,
+        chain,
+        &format!(r#"blockProofs(relay: "relay", keys: ["{key}"], changesKnown: {changes}, blocksHeld: []) {{ found {{ key value }} proven {{ block claim proof }} checkpoints {{ number claim proof }} checkpointsWaiting {{ why }} }}"#),
+    )
+    .await?;
+    let by = &data["blockProofs"];
+    let (Some(found), Some(proven)) = (by["found"].get(0), by["proven"].get(0)) else {
+        return Ok(None);
+    };
+    let message = psio::from_pssz::<Record>(&bytes_of(&found["value"], &at, "the message's record")?).map_err(|_| left_out(&at, "a record that can be read"))?;
+    if message.fromChain != from || message.toChain != to || message.seq != seq {
+        return Err(Error::new(format!("{at} gave another message than the one asked for")));
+    }
+    let block = proven["block"].as_u64().unwrap_or(0) as u32;
+    let (RelayClaim::BlockEvents(events), piece) = claim_of(proven, &from, &at)? else {
+        return Err(left_out(&at, "a claim of one block's events"));
+    };
+    if events.checkpoint != block {
+        return Err(left_out(&at, "the events of the message's block"));
+    }
+    let of_block = match by["checkpoints"].get(0) {
+        Some(given) => match claim_of(given, &from, &at)? {
+            (RelayClaim::Block(read), evidence) if read.checkpoint == block => Some((read, evidence)),
+            _ => return Err(left_out(&at, "the block asked for")),
+        },
+        None => None,
+    };
+    let why = by["checkpointsWaiting"][0]["why"].as_str().unwrap_or_default().to_string();
+    Ok(Some(ByBlock { message, block, events: (events, piece), of_block, why }))
 }
 
 /// The proof of checkpoint `number` of `chain`, from the consensus this
