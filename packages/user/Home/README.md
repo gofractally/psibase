@@ -210,6 +210,24 @@ second is a decision:
    nothing; what is given up is that the node itself keeps other apps from
    framing an app that forgot its policy. That is the owner's to decide.
 
+## What a person will notice is unfinished
+
+For someone using the dock on the two-network demo, in the order they meet
+it, each with what it needs.
+
+| What they notice | Why | What it needs |
+|---|---|---|
+| The first time each app is opened, the dock says "<App> has not been opened as <you> on this device yet" and one press takes them through "Continue as" and back. Once per app, per account, per browser | The node serves an app's files only to a visitor with a session at that app's host | The owner's decision on the http service serving a frame of the dock on the dock's session ("For decision", above); then a change to that system service on both nodes |
+| In Firefox, the Wallet's own page stays empty in the dock. (The wallet's approval page and everything that asks the wallet still work.) | The wallet's page still uses the older supervisor in a frame of its own, which has no session where the browser keeps a frame's storage apart | The wallet's builder moving its page to `clientPlugin()` only |
+| In Firefox, the dock shows "Welcome" and Sign in although they are signed in to the network, and they press Sign in once | The dock cannot see the network's sign-in where frames' storage is kept apart | Nothing planned: one press |
+| An app shows a coloured letter until it was opened once in this browser; some apps always do | The dock shows the icon an app's page carries in itself and asks no host for one. Wallet, Exchange, Symbols, Files, Contacts and Favor carry none | Each app's builder adding an icon to its page (`<link rel="icon" href="data:image/svg+xml,…">`) |
+| A text screen in the Terminal that needs the wallet's approval is told so and not shown the approval there | The Terminal's screens are held to a narrower rule than an app's page (decision 15) | The owner's decision whether a text screen may have the wider rule |
+| A window of another network opens as a separate browser window, after the dock's own question each time | That page must be signed in on its own network, which a frame cannot be; the dock asks so that nothing opens unasked | Nothing planned. Remembering a yes per app and host is possible |
+| In Firefox, that window could send the dock's tab to another address | Measured: Firefox lets a window navigate the top of the page that opened it, also when a frame opened it | Accepted (DOCK-APPS.md section 7); nothing planned |
+| The answer after a payment reads "paid" with no transaction id | The browser's key store hands back the block, not the id | The key store's side returning the id (Supervisor) |
+| Safari: nothing here is verified | The demo's `.localhost` names rule Safari out; no run on Safari itself | A run by hand on a network under a name Safari accepts |
+| An app in the list cannot be closed or unloaded | Left out on purpose (decision 3) | A decision; small |
+
 ## Not done
 
 - The wallet's page still makes a supervisor frame of its own for the parts
