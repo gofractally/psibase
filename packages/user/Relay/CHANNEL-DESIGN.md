@@ -35,7 +35,7 @@ section it changes; **[R2]** marks every changed place below.
 | E | Voided entries dropped at the end of the void window, yet the notice must be re-emittable | ACCEPTED | A voided entry is kept for good, as head keeps `VoidedTable`. What bounds it otherwise is the owner's |
 | F | Sequence counted for each destination label but received by channel; a second post of another leaf | ACCEPTED | One counter for each sending relay. A second post is a no-op only for the SAME leaf; another leaf under the same number fails |
 | G | The view's change count cannot agree between a late-start channel and a late-installed relay | ACCEPTED | The view is the consensus hash alone. The receiver's table is keyed by hash with the time it was replaced, settled states only. How relay sees every change: from the code, below |
-| H | Refusing a change out of a crash-tolerant set kills a channel when a chain goes BFT, crash-tolerant, BFT | ACCEPTED: my proposal was wrong for that case | Put to the owner as two options, with what each costs |
+| H | Refusing a change out of a crash-tolerant set kills a channel when a chain goes BFT, crash-tolerant, BFT | ACCEPTED: my proposal was wrong for that case | DECIDED by the owner [R3]: allowed, and the channel marked |
 | I | `setName` cannot work on a late-start channel; a caller-given label | ACCEPTED | No caller-given label is stored. A name needs a Branding event emitted after the channel's start |
 | J | The order, who pays, the browser's two-app rule, the bytes of a post, a lookup | PARTLY DISPUTED: with [post, receive] as two actions of two apps the host's rule as landed does NOT admit it without a false word. The note gives the form that needs no host change | Below, "In a browser" |
 
@@ -58,6 +58,26 @@ right.
 | 9 | Several true channels holding the same set: which does a page choose | ACCEPTED as a gap | A rule, PROPOSED, below. Choosing differently is another wrapped token, not a loss |
 | 10 | A `toChannel` that does not exist on the receiving chain | PARTLY DISPUTED from the code: it can be created and advanced later, within the same time any message has | Below |
 | 11 | Within W, leaked retired keys can post a false leaf under a sequence before the true one | ACCEPTED | Named in the stated bound: on that channel a true message in flight can be made unreceivable AND unrefundable |
+
+**DECIDED BY THE OWNER since revision 2 [R3]:**
+
+- **Fault C.** "channel keeps all producer sets that are valid within the
+  window of considering messages... not just the head." So a channel
+  keeps every set it has held that is still inside the window, and `post`
+  and `void` take a claim under any of them. THE WINDOW is the time in
+  which a message may still be posted or voided: message life plus void
+  window plus clock margin, COUNTED FROM THE END OF THE CHANGE ON THE
+  OTHER CHAIN (the time of the block that ended it, which `updateAuth`
+  proves; point 3). **That is also how long a retired set's leaked keys
+  remain usable on that channel.** The three numbers stay the owner's;
+  W is no longer a number of its own.
+- **Fault H.** "allow the one-signature link and mark the channel as
+  resting on one producer's word... yes". `updateAuth` accepts a change
+  out of a crash-tolerant set on that set's one block signature and MARKS
+  the channel (head's `anyOneProducer`), for good. `createChannel` may
+  start from a crash-tolerant set and carries the mark from creation.
+  THE MARK IS IN EVERY ANSWER THAT NAMES THE CHANNEL, so that a page can
+  say it before a send. The refusal option is removed.
 
 **Point 2: the lane.** If A holds two channels of B (started at B's sets
 j and j+1, both now holding B's current set), a lock on A through either
@@ -218,6 +238,11 @@ has commits (`CheckpointProof::headers`).
   blocks before the change. **After a change of producers a message in
   flight cannot be posted on a channel that keeps only the current set.**
 
+**DECIDED [R3]** (the owner: "channel keeps all producer sets that are
+valid within the window of considering messages... not just the head";
+the window and its clock are as stated under Revision 3; what follows is
+revision 2's reasoning, kept for the record, with W now that window.)
+
 **[R2]** Therefore a channel keeps the hashes of the sets it has held,
 each with the time it was replaced, and `post` and `void` accept a claim
 under the set now held OR under one replaced less than W ago. To carry
@@ -304,21 +329,26 @@ it can never be posted nor voided.
 | Kept **[R2]** | A voided entry is kept FOR GOOD (head's `VoidedTable`: sequence and body hash, about 50 bytes), so that the notice can always be emitted again. A bound on that is the owner's (decision 8) |
 | Who | Anyone, as on head |
 
-### The first change out of a crash-tolerant set (fault H)
+### A crash-tolerant set (fault H): DECIDED [R3]
 
 Head's fact (`core/src/change.rs`): out of a crash-tolerant set there are
 no commits; the proof of the change is ONE producer's block signature.
 
-- `createChannel` from a BFT set avoids the link that every chain has at
-  its start.
-- **[R2]** Refusing every change out of a crash-tolerant set, as revision
-  1 proposed, ENDS a channel whose chain goes BFT, crash-tolerant, BFT.
-  The choice is the owner's (decision 6):
-
-| Option | What it does | What it costs |
-|---|---|---|
-| 1. Allow the one-signature link, marked | `updateAuth` follows BFT → crash-tolerant → BFT; the channel is marked (head's `anyOneProducer`) from then on, and apps may refuse marked channels | While a chain is crash-tolerant nothing of it can be posted anyway. When it returns to BFT, one producer of the crash-tolerant set could have signed a false change: the mark says so |
-| 2. Refuse the change INTO a crash-tolerant set | The channel ENDS there: it can still post what the BFT sets it held signed, for W; nothing after | A chain that returns to BFT needs a NEW channel from its new set, and everything keyed by the old one (wrapped tokens) stays on a channel that can no longer receive. Nothing rests on one signature |
+- **Decided:** the link is allowed and marked. `updateAuth` follows a
+  change out of a crash-tolerant set on that one signature and marks the
+  channel as resting on one producer's word (head's `anyOneProducer`),
+  permanently. `createChannel` may start from a crash-tolerant set, and
+  such a channel carries the mark from creation.
+- The mark is in every answer that names the channel (relay's queries,
+  the plugin's `described`, what a message taken hands the receiving
+  service), so a page says it before a send and a service may refuse
+  marked channels.
+- While a chain is crash-tolerant nothing of it can be posted (there are
+  no commits to prove a block final). A channel therefore follows BFT,
+  crash-tolerant, BFT and receives again, marked.
+- `createChannel` from a BFT set still avoids the link every chain has at
+  its start: such a channel is unmarked until its chain passes through a
+  crash-tolerant set.
 
 ### `setName` (fault I)
 
@@ -404,9 +434,9 @@ counter (F).
 | 1 | The void window | 7 days |
 | 2 | The clock margin | 1 day |
 | 3 | The life of a message | 1 to 22 days |
-| 4 | **[R2]** W: how long a channel accepts posts under a set it has replaced (30 days carries every message; it is also how long a retired set's leaked keys can forge on that channel, and lock its unposted true messages). **[R3]** counted from the time of the block that ended the change, plus the clock margin | None (new) |
+| 4 | DECIDED [R3]: a channel keeps every set still inside the window in which a message may be posted or voided (life + void window + margin, from the end of the change on the other chain). That is how long a retired set's leaked keys remain usable on that channel. The three numbers are decisions 1 to 3 | None (new) |
 | 5 | How stale the sender's view of the receiver may be at `post`. **[R3]** not shorter than message life plus margin (23 days on head's numbers), or a message in flight when the receiver changes producers is lost. It is also how long a mint forged on a resting channel can be sent home | None (new) |
-| 6 | **[R2]** Crash-tolerant sets: allow the one-signature link marked, or end the channel at the change into one | Head follows it and marks `anyOneProducer` |
+| 6 | DECIDED [R3]: the one-signature link is allowed and the channel marked for good; `createChannel` may start from a crash-tolerant set, marked; the mark is in every answer that names the channel | Head follows it and marks `anyOneProducer` |
 | 7 | Whether the descent proof stays as an option | Head requires it |
 | 8 | **[R2]** Whether voided entries are kept for good (proposed) or bounded | For good |
 | 9 | How long a channel may rest before it is shown as resting | None (new) |
