@@ -414,6 +414,10 @@ await step(p, "the Terminal, from the dock: every app's text screen in a page, t
     check(!own.some((x) => x.startsWith("supervisor")), `the terminal's page made frames of its own: ${own.join(", ")}`);
     const docks = page.frames().filter((x) => x.parentFrame() === page.mainFrame() && new URL(x.url() || "about:blank").host === `supervisor.${root}`);
     check(docks.length === 1 && new URL(docks[0].url()).pathname === "/host.html", `the dock's page holds ${docks.length} frames of the supervisor's host`);
+    // The terminal's page carries an icon of its own, and told the dock: its entry in the list shows it now, in place of the letter.
+    await page.waitForSelector('#dock [data-open="cli"] img.mark.icon', { timeout: T });
+    const icon = await page.locator('#dock [data-open="cli"] img.mark.icon').getAttribute("src");
+    check(icon?.startsWith("data:image/svg+xml,"), `the Terminal's entry shows ${String(icon).slice(0, 40)}`);
     await shot("6-terminal");
     return `${asked}; the wallet's screen: "${line}"; the terminal's page has no supervisor frame of its own`;
 });
