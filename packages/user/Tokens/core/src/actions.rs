@@ -15,6 +15,7 @@
 //! first (its issuer and settings), then the rows of its addresses.
 
 use crate::events::{Audience, Event};
+use crate::name::TokenName;
 use crate::ledger::{claimable, Addr, Ask, IconType, Ledger, Reply, Row, Token, Totals};
 use crate::{
     flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Hash, Holder, Result, State, Tid,
@@ -122,6 +123,10 @@ pub enum Action {
     /// The symbol on a token; 0 for none. The symbol service only: it
     /// owns symbols and says which token each is on.
     SetSymbol { token: Tid, symbol: Account },
+    /// THE ISSUER'S NAME OF ITS TOKEN (`crate::name`): given once, by
+    /// the issuer, at any time after the token is created; unique for
+    /// the issuer; never changed. Never proxied.
+    SetName { token: Tid, name: TokenName },
     /// ISSUER OVERRIDES. The groups of actions (`proxy` bits) routed to
     /// the issuer's service from now on; within what the token may proxy.
     /// Issuer only.
@@ -179,6 +184,7 @@ pub fn execute<L: Ledger>(l: &mut L, _service: Account, sender: Account, action:
         Action::SetIcon { token, hash, kind } => set_icon(l, sender, *token, hash, *kind),
         Action::RemoveIcon { token } => remove_icon(l, sender, *token),
         Action::SetSymbol { token, symbol } => set_symbol(l, sender, *token, *symbol),
+        Action::SetName { token, name } => set_name(l, sender, *token, name),
         Action::SetProxies { token, proxies } => set_proxies(l, sender, *token, *proxies, 0),
         Action::GiveUpProxy { token, bits } => set_proxies(l, sender, *token, 0, *bits),
         Action::IssuerEvent { token, from, to, amount, memo, data } => {
@@ -1094,6 +1100,16 @@ fn set_symbol<L: Ledger>(l: &mut L, sender: Account, token: Tid, symbol: Account
     Ok(None)
 }
 
+fn set_name<L: Ledger>(l: &mut L, sender: Account, token: Tid, name: &TokenName) -> Result<Option<Tid>> {
+    let t = get_token(l, token)?;
+    require_owner(&t, sender)?;
+    require(l.name(token).is_none(), Error::Named)?;
+    require(l.named(sender, name).is_none(), Error::NameTaken)?;
+    l.set_name(token, sender, Some(name));
+    l.emit(Audience::Public, Event::NameSet { token, name: *name });
+    Ok(None)
+}
+
 // ---- issuer overrides ----
 
 /// WHAT THE TOKEN PROXIES, and giving the right up. `proxies` is set
@@ -1280,6 +1296,10 @@ fn sweep<L: Ledger>(l: &mut L, sender: Account, token: Tid, items: &[SweepItem])
                 if l.icon(token).is_some() {
                     l.unlink_icon(token);
                     l.set_icon(token, None);
+                }
+                // (Its name is the issuer's to give again.)
+                if l.name(token).is_some() {
+                    l.set_name(token, t.issuer, None);
                 }
                 l.remove_token(token);
                 l.set_totals(token, None);

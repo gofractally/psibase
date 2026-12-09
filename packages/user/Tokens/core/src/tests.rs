@@ -665,3 +665,65 @@ fn query_plus_events_is_the_next_query() {
         assert!(n >= 300, "funds {way} only {n} times: {counts:?}");
     }
 }
+#[test]
+fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
+    use crate::actions::SweepItem;
+    use crate::name::TokenName;
+    let (mut l, t) = world();
+    let name = |group: &str, name: &str| TokenName::parse(group, name).unwrap();
+    let psi = name("", "PSI");
+    // Only the token's issuer names it; a token that is not there has none.
+    for sender in [BOB, SERVICE, SYMBOLS] {
+        assert_eq!(l.push(sender, &Action::SetName { token: t, name: psi }), Err(Error::NotOwner));
+    }
+    assert_eq!(l.push(ALICE, &Action::SetName { token: 99, name: psi }), Err(Error::TokenNotFound));
+    l.take_events();
+
+    let mut holder = snapshot(&l, ALICE, 0, &BTreeSet::new());
+    let mut public = snapshot(&l, 0, 0, &BTreeSet::from([t]));
+    assert_eq!(holder.tokens[&t].name, None);
+
+    l.push(ALICE, &Action::SetName { token: t, name: psi }).unwrap();
+    assert_eq!((l.name(t), l.named(ALICE, &psi)), (Some(psi), Some(t)));
+    let emitted = l.take_events();
+    assert_eq!(emitted, vec![(Audience::Public, Event::NameSet { token: t, name: psi })]);
+    for view in [&mut holder, &mut public] {
+        deliver(view, 1, &emitted, &l);
+        assert_eq!(view.tokens[&t].name, Some(psi));
+        assert_eq!(*view, View { since: view.since, moves: view.moves, ..snapshot(&l, view.me, 1, &view.watched) });
+    }
+
+    // Given once: not changed, not given again, the same or another.
+    for again in [psi, name("", "GOLD"), name("open", "PSI")] {
+        assert_eq!(l.push(ALICE, &Action::SetName { token: t, name: again }), Err(Error::Named));
+    }
+
+    // No two tokens of one issuer alike; the group tells them apart (a
+    // bridge's PSI of one network and its PSI of another); another
+    // issuer's names are its own.
+    let second = token(&mut l, ALICE, 0);
+    let third = token(&mut l, ALICE, 0);
+    let bobs = token(&mut l, BOB, 0);
+    assert_eq!(l.push(ALICE, &Action::SetName { token: second, name: psi }), Err(Error::NameTaken));
+    l.push(ALICE, &Action::SetName { token: second, name: name("open", "PSI") }).unwrap();
+    assert_eq!(l.push(ALICE, &Action::SetName { token: third, name: name("open", "PSI") }), Err(Error::NameTaken));
+    l.push(ALICE, &Action::SetName { token: third, name: name("closed", "PSI") }).unwrap();
+    l.push(BOB, &Action::SetName { token: bobs, name: psi }).unwrap();
+    assert_eq!((l.named(ALICE, &psi), l.named(BOB, &psi)), (Some(t), Some(bobs)));
+    assert_eq!(l.named(ALICE, &name("closed", "PSI")), Some(third));
+
+    // A cancelled token is not named; swept, its name is the issuer's to
+    // give again.
+    let fourth = token(&mut l, BOB, 0);
+    l.push(BOB, &Action::Cancel { token: fourth, days: 0 }).unwrap();
+    assert_eq!(l.push(BOB, &Action::SetName { token: fourth, name: name("", "GOLD") }), Err(Error::Cancelled));
+    l.push(BOB, &Action::Cancel { token: bobs, days: 0 }).unwrap();
+    let items: Vec<SweepItem> =
+        l.rows_of(bobs).into_iter().map(|(addr, _)| SweepItem::Row(addr)).chain([SweepItem::Record]).collect();
+    l.push(BOB, &Action::Sweep { token: bobs, items }).unwrap();
+    assert_eq!((l.name(bobs), l.named(BOB, &psi)), (None, None));
+    let fifth = token(&mut l, BOB, 0);
+    l.push(BOB, &Action::SetName { token: fifth, name: psi }).unwrap();
+    assert_eq!(l.named(BOB, &psi), Some(fifth));
+    l.check(t);
+}

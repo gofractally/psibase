@@ -28,6 +28,7 @@
 //! there is more.
 
 use crate::events::Event;
+use crate::name::TokenName;
 use crate::ledger::{claimable, held_key, mine_key, Addr, LedgerRead, Row, RowKey, Slice};
 use crate::wire::{Reader, Writer};
 use crate::{terms, Account, Amount, Hash, State, Tid};
@@ -53,6 +54,8 @@ pub struct TokenInfo {
     pub icon: Option<Hash>,
     /// The symbol on the token, as an account number; 0 for none.
     pub symbol: Account,
+    /// The name the token's issuer gave it, if it has.
+    pub name: Option<TokenName>,
 }
 
 /// The reader's own figures for one token, summed from the rows the view
@@ -136,6 +139,7 @@ fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
         max_issued: t.max_issued,
         icon: l.icon(id),
         symbol: t.symbol,
+        name: l.name(id),
     })
 }
 
@@ -392,6 +396,11 @@ impl View {
                     t.symbol = *symbol;
                 }
             }
+            Event::NameSet { token, name } => {
+                if let Some(t) = self.tokens.get_mut(token) {
+                    t.name = Some(*name);
+                }
+            }
             Event::ProxiesSet { token, proxies, may_proxy } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.proxies = *proxies;
@@ -467,6 +476,8 @@ impl View {
                 None => w.u8(0),
             };
             w.u64(t.symbol);
+            let (group, name) = t.name.map_or((0, 0), |n| n.numbers());
+            w.u128(group).u64(name);
         }
         w.u32(self.watched.len() as u32);
         for id in &self.watched {
@@ -515,6 +526,10 @@ impl View {
                     _ => return None,
                 },
                 symbol: r.u64()?,
+                name: match (r.u128()?, r.u64()?) {
+                    (0, 0) => None,
+                    (group, name) => Some(TokenName::from_numbers(group, name)?),
+                },
             };
             v.tokens.insert(id, info);
         }
