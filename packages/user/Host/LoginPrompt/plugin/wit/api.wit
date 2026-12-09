@@ -53,8 +53,8 @@ interface api {
 
     /// Logs the specified account into the active app with a login claim from the
     ///   account's auth service, connecting it to the app if not already connected.
-    /// The account must already be on this device. If login fails, the account is
-    ///   not connected.
+    /// The account must already be on this device. A failed login does not connect
+    ///   the account, and leaves any existing connection in place.
     /// If there is currently an active invite, calling this will automatically accept it.
     login: func(account: string) -> result<_, error>;
 
