@@ -1397,11 +1397,17 @@ pub const FAILED_INDEX_EVENT_TABLE: NativeTable = 0;
 /// node: it decides what a service reads.
 pub const FAILED_INDEX_EVENT_LIFETIME: i64 = 3_600_000_000;
 
-pub fn failed_index_event_prefix() -> (NativeTable, NativeIndex) {
-    (FAILED_INDEX_EVENT_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+/// The table is under account 0 (8 zero bytes): the rows of an `events`
+/// database are each under the account of the index service that wrote
+/// them, and no service has account 0.
+pub fn failed_index_event_prefix() -> (AccountNumber, NativeTable, NativeIndex) {
+    (AccountNumber::new(0), FAILED_INDEX_EVENT_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
 }
-pub fn failed_index_event_key(blockNum: BlockNum, eventNum: u32) -> (NativeTable, NativeIndex, BlockNum, u32) {
-    (FAILED_INDEX_EVENT_TABLE, NATIVE_TABLE_PRIMARY_INDEX, blockNum, eventNum)
+pub fn failed_index_event_key(
+    blockNum: BlockNum,
+    eventNum: u32,
+) -> (AccountNumber, NativeTable, NativeIndex, BlockNum, u32) {
+    (AccountNumber::new(0), FAILED_INDEX_EVENT_TABLE, NATIVE_TABLE_PRIMARY_INDEX, blockNum, eventNum)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -1427,7 +1433,7 @@ impl FailedIndexEventRow {
     pub fn is_erased(&self, now: crate::BlockTime) -> bool {
         now.ticks() - self.blockTime.ticks() > FAILED_INDEX_EVENT_LIFETIME
     }
-    pub fn key(&self) -> (NativeTable, NativeIndex, BlockNum, u32) {
+    pub fn key(&self) -> (AccountNumber, NativeTable, NativeIndex, BlockNum, u32) {
         failed_index_event_key(self.blockNum, self.eventNum)
     }
 }

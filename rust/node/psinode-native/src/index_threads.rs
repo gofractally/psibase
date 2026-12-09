@@ -32,7 +32,7 @@ use crate::error::{check, Error, Result};
 use crate::system_context::SystemContext;
 use crate::transaction_context::TransactionContext;
 use psibase as nt;
-use psibase::{AccountNumber, Action, BlockNum, BlockTime, Checksum256, CodeRow, DbId, MethodNumber, SignedTransaction};
+use psibase::{AccountNumber, Action, BlockNum, BlockTime, Checksum256, DbId, MethodNumber, SignedTransaction};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::MaybeUninit;

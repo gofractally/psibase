@@ -66,14 +66,18 @@ pub enum DbId {
     #[doc(hidden)]
     PrevAuthServices,
 
-    /// The `events` database of index thread 1 (index threads prototype,
-    /// `rust/node/psinode-native/INDEX-THREADS.md`). Written only by the
-    /// index services that run on that thread; read by everything else
-    /// as the block before left it. `events0` is [`DbId::WriteOnly`].
+    /// The `events` database of index thread 1
+    /// (`rust/node/psinode-native/INDEX-THREADS.md`). Written only by the
+    /// index services that run on that thread, which see it as their
+    /// standard database and never by this number; read by everything
+    /// else, by this number, as the block before left it.
     ///
-    /// The numbers 17 to 19 are provisional: [`DbId::events`] and
-    /// [`DbId::events_thread`] are the one place that maps a thread to
-    /// its database.
+    /// The number of the database of thread `t` in `indexEvent(gas, t,
+    /// ...)` is `16 + t`, for `t` from 1 to 3 (the owner, 2026-12-09:
+    /// "mapped to fixed indexes that can be opened by thread number").
+    /// [`DbId::events`] and [`DbId::events_thread`] are the one place
+    /// that maps a thread to its database. Thread 0 is the history index
+    /// and its database is [`DbId::WriteOnly`]; 16 is not a database.
     Events1 = EVENTS_BASE + 1,
     /// The `events` database of index thread 2.
     Events2,

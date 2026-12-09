@@ -17,7 +17,7 @@ use crate::bucket_set::{
     call_flags, Bucket, BucketSet, KvMode,
 };
 use crate::db::{Database, DatabaseCallbacks, KvResult};
-use crate::db_mode::{check_db_access, check_open, get_db_write, DbMode, OpenRefused};
+use crate::db_mode::{check_db_access, check_open, get_db_write, standard_open_allowed, DbMode, OpenRefused};
 use crate::error::{check, Error, Result};
 use crate::execution_context::{ExecutionContext, CALLER_SUDO, IS_LOCAL};
 use crate::transaction_context::TransactionContext;
@@ -641,11 +641,12 @@ fn call_impl(
     flags_raw: u64,
 ) -> Result<u32> {
     // An index service is alone with its database: its gas is counted in
-    // its own instance, and what it stores depends on nothing else.
-    check(
-        db_mode_of(tc).index.is_none(),
-        "an index service cannot call another service",
-    )?;
+    // its own instance, and what it stores depends on nothing else. The
+    // one call it makes is the one every service's library makes for its
+    // standard database, and the node answers that itself.
+    if let Some(thread) = db_mode_of(tc).index {
+        return standard_open(cx, tc, data, flags_raw, thread);
+    }
     let remaining_stack = cx.stack_remaining();
     check(
         remaining_stack >= psibase::VMOptions::STACK_USAGE_FOR_CALL,
@@ -750,6 +751,57 @@ fn call_impl(
         return Ok((-(size as i32) - 1) as u32);
     }
     Ok(host.set_result(retval))
+}
+
+/// On an index thread: the call `db::open(service, prefix, mode)` that an
+/// ordinary service's library makes for its standard database, answered by
+/// the node. The owner, 2026-12-09: "each indexer does not get to know
+/// what thread it is on, it just sees the 'standard database' mapped like
+/// other services, only native knows that it mapped a different dedicated
+/// db".
+///
+/// The handle it gives is of the thread's `events` database, under the
+/// prefix the service asked for, by `db`'s own rule
+/// (`standard_open_allowed`). The service takes it with `importHandles`,
+/// as after any call to `db::open`. Every other call fails the event: to
+/// another service, to another action of `db`, as another sender, with
+/// flags, or for any database but `service` (`writeOnly`, `native`, the
+/// block log, an `events` database by its number: all refused).
+fn standard_open(
+    cx: &mut HostContext<'_, NativeFunctions>,
+    tc: &Rc<TransactionContext>,
+    data: Span,
+    flags_raw: u64,
+    thread: u8,
+) -> Result<u32> {
+    const REFUSED: &str = "an index service cannot call another service";
+    charge_bytes(cx, data.len as usize)?;
+    let (memory, host) = cx.memory_and_host();
+    let data = memory.slice(data).map_err(|e| Error::msg(e.to_string()))?;
+    check(strict::<Action>(data), "call: invalid data format")?;
+    let act: Action = psio::from_pssz_trusted(data);
+    check(
+        act.service == psibase::services::db::SERVICE && act.method == psibase::MethodNumber::from("open"),
+        REFUSED,
+    )?;
+    check(flags_raw == call_flags::NONE, REFUSED)?;
+    let caller = host.code.codeNum;
+    check(act.sender == caller, "service is not authorized to call as another sender")?;
+    let (db, prefix, mode): (u32, Vec<u8>, u8) = psio::from_pssz(&act.rawData)
+        .map_err(|_| Error::msg("invalid argument encoding for open"))?;
+    if db != DbId::Service as u32 {
+        return Err(Error::msg(format!("{caller} cannot open db {db}: an index service has its standard database only")));
+    }
+    check(prefix.len() <= tc.config.borrow().maxKeySize as usize, "key is too big")?;
+    standard_open_allowed(caller, &prefix, u32::from(mode)).map_err(Error::msg)?;
+    let db = DbId::events(u32::from(thread)).expect("an index thread");
+    let mode = KvMode::from_u32(u32::from(mode)).expect("the rule accepted the mode");
+    // As `db` would leave it: one exported handle, the caller's to import
+    tc.exported_handles.borrow_mut().clear();
+    let mut imported = tc.imported_handles.borrow_mut();
+    imported.clear();
+    imported.push(Bucket { db, prefix, mode });
+    Ok(host.set_result(psio::to_pssz(&0u32)))
 }
 
 fn kv_put_impl(

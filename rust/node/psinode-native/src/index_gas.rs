@@ -40,8 +40,12 @@ pub const RULES: &[(&str, Rule)] = &[
     ("setRetval", Rule::Charged(HOST_CALL)),
     ("writeConsole", Rule::Charged(HOST_CALL)),
     ("abortMessage", Rule::Charged(0)),
-    // Its own database
-    ("kvOpen", Rule::Charged(HOST_CALL)),
+    // Its own database: the standard database of a service, opened as
+    // every service's library opens it (a call to `db::open`, which the
+    // node answers here, then `importHandles`). No other call is answered.
+    ("call", Rule::Charged(HOST_CALL)),
+    ("importHandles", Rule::Charged(HOST_CALL)),
+    ("kvOpenAt", Rule::Charged(HOST_CALL)),
     ("kvClose", Rule::Charged(HOST_CALL)),
     ("kvPut", Rule::Charged(DATABASE_CALL)),
     ("kvRemove", Rule::Charged(DATABASE_CALL)),
@@ -53,10 +57,9 @@ pub const RULES: &[(&str, Rule)] = &[
     ("indexSetRoot", Rule::Charged(HOST_CALL)),
     // Everything else: other services, the clock, chance, this node's own
     // limits and stores, the network, and the events a transaction makes
-    ("call", Rule::Refused),
+    // (no database by its number, whatever the service's flags)
+    ("kvOpen", Rule::Refused),
     ("exportHandles", Rule::Refused),
-    ("importHandles", Rule::Refused),
-    ("kvOpenAt", Rule::Refused),
     ("kvGetStorageUsage", Rule::Refused),
     ("clockTimeGet", Rule::Refused),
     ("getRandom", Rule::Refused),
