@@ -121,6 +121,18 @@ This is the owner's flow for one app asking another to act for the user (decided
 6. `O`'s view returns the user to `A` at the return address in the RECORD (in a browser a navigation back; in the terminal `host.dismiss`).
 7. `A` asks again through the supervisor, the same request. `O`'s plugin now finds the permission, adds its action to the transaction `A` is building, and answers yes. `A` adds its own actions and submits ONE transaction: the transfer and what it pays for are applied together or not at all.
 
+**Under the home dock (the default experience; the owner, 2026-12-08).** Apps run as frames of the trusted page `home.<root>`, with the dock on the left; an app on a host of its own is an opt-out that needs a compelling reason. The flow above is the same, and steps 3, 4 and 6 lose their redirects: when `O`'s plugin answers `needs-user`, HOME loads `O`'s frame on top of `A`'s, `O` asks in its own interface, and home takes it away again; `A` then asks again (step 7). The owner's words: "in root home.app then home just loads token iframe on top and there are no redirects through bridge and back." So a framed page never navigates itself for this: it reports the refusal upward and its host decides how `O`'s interface is shown.
+
+**Nobody but `O` asks about `O`'s actions.** Not the supervisor, not home, not `A`. The owner: "home screen cannot ask the question, it can only bring up the tokens interface so tokens can ask the question." Home's part is to show whose interface is speaking (it draws the app's name) and to switch. Do not design a supervisor-drawn or home-drawn "A wants to do <O's action>" prompt.
+
+**Three mistakes this section exists to stop (each was made on the bridge, 2026-12-08):**
+
+- "The host cannot confirm another app's action, so a confirmation page of the supervisor is needed." No: `O`'s plugin holds the permission, and `O`'s own approval view asks for it.
+- "Then do it as two transactions: one on `O`'s page (a deposit), one on `A`'s." No: get the permission first, then ONE transaction that both plugins add to. Funds must not be parked between two presses.
+- Building `O`'s action, or anything of the whole transaction, in `A`'s plugin or page. `A` only ever sends `O`'s plugin a message.
+
+**A proof travels the same way.** When `A`'s transaction needs evidence that only `O` can stand behind (the relay's proof of a message from another chain), `A` hands its open transaction to `O`'s plugin, which attaches the evidence for its OWN package's verify service (`SharedTransaction::evidence`, the host's `tx_prove`) and returns what `A` must put in its own action. Attached evidence adds no action, so it needs no question; it cannot share a transaction with another app's ACTION until the host signs a one-time approval.
+
 **The owning app may be signed in as somebody else, or as nobody.** Each app is entered as a user of its own on a device, so arriving at `O`'s view proves nothing about who is using it there. A request belongs to the user `A` was running as when it was made, and it is reviewed and decided AS THAT USER or not at all:
 
 - The address names the user the request was made as (`user=<account>`). It is a HINT and nothing more: `O`'s view checks that it has the form of an account name, compares it with the user it is entered as, and never shows or does anything else on the strength of it.
@@ -166,7 +178,7 @@ This is the owner's flow for one app asking another to act for the user (decided
 
 **Changing a deployed service.** Never renumber a table, reorder its keys, or change a stored record's layout without a migration action. Ask before changing an action's signature: every mirror, plugin and UI that uses it changes with it.
 
-**Using another app.** Import its plugin in your plugin's `impl.wit` and `Cargo.toml`, call it from your plugin, and return a typed result of your own. Expect a permission prompt the first time, which abandons the call; the UI must make repeating the action natural.
+**Using another app.** Import its plugin in your plugin's `impl.wit` and `Cargo.toml`, call it from your plugin, and return a typed result of your own. Expect a permission prompt the first time, which abandons the call; the UI must make repeating the action natural. Before you design any step that crosses apps, check it against "Asking another app for something" above, step by step, and say in your plan which plugin decides and where the user is at each step.
 
 **When the pattern does not cover something** (a local development loop for the UI, run-time plugin linking, WebSockets, delivering events to a page): say so and ask. Do not invent a mechanism, and do not reach around the plugin with a direct fetch.
 
