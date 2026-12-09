@@ -86,7 +86,8 @@ const Note = ({ said, provider, decide }: { said?: Said; provider?: string; deci
     if (!said || !said.text) return null;
     return (
         <div className="space-y-2 text-sm" data-testid="note" data-bad={said.bad ? "true" : "false"}>
-            <p role={said.bad ? "alert" : "status"} className={said.bad ? "text-destructive" : said.need ? "" : "text-emerald-700 dark:text-emerald-400"}>
+            {/* (Another app's sentence may hold a word as long as a chain's id: it breaks where it must, never widening the page.) */}
+            <p role={said.bad ? "alert" : "status"} className={`[overflow-wrap:anywhere] ${said.bad ? "text-destructive" : said.need ? "" : "text-emerald-700 dark:text-emerald-400"}`}>
                 {said.text}
             </p>
             {/* ANOTHER APP NEEDS THE PERSON (lib/ask.ts): its own sentence above, and the one way there. */}

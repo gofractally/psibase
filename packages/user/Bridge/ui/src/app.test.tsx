@@ -929,6 +929,16 @@ describe("the words on the page", () => {
 });
 
 describe("a narrow screen", () => {
+    it("breaks a sentence that holds a word as long as a chain's id, under whatever was pressed", async () => {
+        // (Seen on a phone's width: the relay app's refusal names a chain by its 64 digits, and the page grew 162 px wider.)
+        const plugin = full("alice");
+        plugin.refuse.receive = `no-provider: no provider of chain ${THERE} is entered: enter the host of a network that runs it`;
+        await show(plugin);
+        await press(one("receive"));
+        const said = one("note", section("waiting"))?.querySelector("p");
+        expect(words(said ?? null)).toContain(THERE);
+        expect(said?.getAttribute("class")).toContain("[overflow-wrap:anywhere]");
+    });
     it("loses no button: nothing is hidden by width, cut off, or kept from wrapping", async () => {
         const plugin = full("alice");
         plugin.refuse.receive = "not-allowed: relay.chain-b.example is not on your list of outside hosts for bridge";

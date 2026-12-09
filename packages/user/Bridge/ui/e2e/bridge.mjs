@@ -624,7 +624,7 @@ await step("1e", "A lets the bridge see their balances: the wallet's own sentenc
     const allow = asked.allow;
     const shot = asked.shots;
     console.log(`     the bridge's page said: “${asked.note}”; the wallet asked: “${asked.question.slice(0, 260)}”; and then: “${decided.slice(0, 200)}”`);
-    await send.locator('[data-testid="ask-balances"]').click();
+    // (Granted: the page lists the tokens as it loads, and the line with its button is gone.)
     const choices = send.locator('[data-testid="token-choice"]');
     await until(a, "the person's tokens were not listed after the wallet let the bridge see them", async () => (await choices.count()) > 0, 60000);
     if (await line.count()) throw new Error("the line about balances is still there");
@@ -841,7 +841,13 @@ await step("6b", "a chain is shown by what it calls itself and its provider, nev
         return `already proven: ${before}`;
     }
     if (!before.includes("name not proven yet")) throw new Error(`“Prove its name” is offered beside: ${before}`);
+    // WHERE THAT CHAIN IS REACHED is entered first, as a person would: without it the relay app has nobody to ask.
+    await row.locator('[data-testid="provider-field"]').fill(rootA);
+    await row.locator('[data-testid="keep-provider"]').click();
+    const kept = await said(row, 60000);
+    if (kept.bad || kept.text !== `Kept: that chain is reached through ${rootA}.`) throw new Error(`entering where the chain is reached was answered: ${kept.text}`);
     await prove.click();
+    await until(b, "the press was not answered", async () => (await said(row, 2000).catch(() => kept)).text !== kept.text, 180000);
     const note = await said(row, 180000);
     const shot = await snap(b, "prove-name");
     if (!note.bad) {
