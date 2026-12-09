@@ -1818,6 +1818,15 @@ the tests, not a leak in the node.
     `events3` enter a delta as numbers 3 to 5 (`2 + thread`).
 30. **No package can name a root service.** The live run uses a test-only
     privileged service to write `eventRootService`.
+32. **`rust/psibase/tests/psio_twins.rs` fails on this branch, at `DbId`
+    only.** Rust declares `events1` to `events3` (17, 18, 19); the C++
+    `DbId` in `libraries/psibase` does not, so the two schemas differ. The
+    test has no list of expected differences, and I did not weaken it. It
+    passes when the C++ `DbId` gains the three values (the C++ twin) and
+    `rust-twins.json` is written again. With the `DbId` schema line left
+    out by hand (not committed), every other type in the file passes.
+    `IndexConfigRow` is not in the C++ fixture, so the test does not see
+    it until C++ declares it.
 31. **The tester (`psitest`) does not index.** A service test that makes
     an index request sees it numbered and nothing more. Next step.
 
