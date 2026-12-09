@@ -95,7 +95,16 @@ export type ClientPluginRequest = {
      * `view`: ONLY THE NETWORK'S TERMINAL PAGE (the account `cli`) names the app this channel is the view of;
      * the supervisor's frame refuses an `open` that names one from any other origin (Supervisor host/shell.ts).
      */
-    | { action: "open"; view?: string }
+    | {
+          action: "open";
+          view?: string;
+          /**
+           * THE DOCK ONLY (gofractally/psibase#2444): this channel is for the network's TERMINAL PAGE, which the
+           * dock runs in a frame: the view it names is held to the terminal page's narrower rule (an app's own
+           * actions only), under the dock's session. From any other origin it means nothing.
+           */
+          terminal?: boolean;
+      }
     /** The terminal page's answer to a `host-ask` of the same `id` (`json`: the answer, or why not). From no other page. */
     | { action: "host-answer"; id: number; ok: boolean; json: string }
     /** The terminal page asks for its channel's app's terminal view and plugin schema (`view-module`), or which of `apps` have a view (`views`). */
@@ -174,7 +183,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
     !!data &&
     data.type === CLIENT_PLUGIN_REQUEST &&
     typeof data.channel === "string" &&
-    ((data.action === "open" && (data.view === undefined || typeof data.view === "string")) ||
+    ((data.action === "open" && (data.view === undefined || typeof data.view === "string") && (data.terminal === undefined || typeof data.terminal === "boolean")) ||
         data.action === "close" ||
         (data.action === "view-module" && typeof data.id === "number") ||
         (data.action === "views" && typeof data.id === "number" && Array.isArray(data.apps) && data.apps.every((a: unknown) => typeof a === "string")) ||

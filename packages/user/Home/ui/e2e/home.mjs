@@ -374,16 +374,8 @@ await step(p, "a WINDOW of another network: the app asks, the dock asks the pers
     return `the bar: "${said}"; the window's opener is not the dock's page, and its try at sending the tab away gave ${hello.seen.sentTheTabAway}`;
 });
 
-await step(p, "the Terminal, from the dock: every app's text screen in a page, framed like any app; the wallet's screen opens in it and shows the account's PSI", async () => {
-    // (As the wallet's own page: the terminal's page keeps a supervisor frame of its own, which where frames'
-    // storage is kept apart has no session under the dock. Reported there, not failed.)
-    let asked;
-    try {
-        asked = await open("cli", () => window.__cli?.ready === true);
-    } catch (e) {
-        if (!PARTITIONED) throw e;
-        return "NOT UP in this mode: the terminal's page uses a supervisor frame of its own";
-    }
+await step(p, "the Terminal, from the dock: every app's text screen in a page, through the dock's one supervisor like any app; the wallet's screen opens in it and shows the account's PSI", async () => {
+    const asked = await open("cli", () => window.__cli?.ready === true);
     const f = frameOf(page, "cli");
     const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
     const until = async (ok, why) => {
@@ -395,13 +387,7 @@ await step(p, "the Terminal, from the dock: every app's text screen in a page, f
             await page.waitForTimeout(150);
         }
     };
-    let landing;
-    try {
-        landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
-    } catch (e) {
-        if (!PARTITIONED) throw e;
-        return "NOT SIGNED IN in this mode: the terminal's page uses a supervisor frame of its own, which has no session under the dock here";
-    }
+    const landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
     // The wallet's card: its number is the key that opens it.
     const card = /(\d)\s+Wallet/.exec(landing)?.[1];
     check(card, `no card for the wallet on the landing screen:\n${landing}`);
@@ -410,11 +396,109 @@ await step(p, "the Terminal, from the dock: every app's text screen in a page, f
     const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && /PSI\s+\d+\.\d{4}/.test(t), "the wallet's screen with the PSI balance");
     const line = wallet.split("\n").find((l) => /PSI\s+\d+\.\d{4}/.test(l)).trim().replace(/\s+/g, " ");
     check(new URL(page.url()).host === `home.${root}` && (await dockState(page)).active === "cli", "the terminal is not in front in the dock");
-    // WHOSE SUPERVISOR: the terminal's page still makes a frame of the supervisor's host of its own (it speaks to it
-    // with its own copy of the link, as the network's terminal page): said here, as the wallet's is.
-    const own = page.frames().filter((x) => x.parentFrame() === f).map((x) => `${new URL(x.url()).host.split(".")[0]}${new URL(x.url()).pathname}`);
+    // WHOSE SUPERVISOR: the dock's one. The terminal's page makes no frame of the supervisor's host of its own; the
+    // dock carries its channels, marked as the terminal page's, and the dock's page still holds exactly one such frame.
+    const own = page.frames().filter((x) => x.parentFrame() === f).map((x) => `${new URL(x.url() || "about:blank").host.split(".")[0]}${new URL(x.url() || "about:blank").pathname}`);
+    check(!own.some((x) => x.startsWith("supervisor")), `the terminal's page made frames of its own: ${own.join(", ")}`);
+    const docks = page.frames().filter((x) => x.parentFrame() === page.mainFrame() && new URL(x.url() || "about:blank").host === `supervisor.${root}`);
+    check(docks.length === 1 && new URL(docks[0].url()).pathname === "/host.html", `the dock's page holds ${docks.length} frames of the supervisor's host`);
     await shot("6-terminal");
-    return `${asked}; the wallet's screen: "${line}"; frames of the terminal page's own: ${own.join(", ") || "none"}`;
+    return `${asked}; the wallet's screen: "${line}"; the terminal's page has no supervisor frame of its own`;
+});
+
+await step(p, "ON AN APP'S OWN HOST (not in the dock): the same request is refused with a hop, the page shows the wallet's sentence and ONE button, the press takes the tab to the wallet's approval page, and after Approve the person is back and the same call is paid", async () => {
+    if (PARTITIONED)
+        return "NOT RUN in this mode: on pages of their own the request the wallet's plugin recorded under the asking app's page is not in the store the wallet's own page sees (gofractally/psibase#2376); the dock is the path there";
+    const tab = await context.newPage();
+    const q = { page: tab, log: [], navigations: [] };
+    tab.on("console", (m) => q.log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
+    try {
+        // The asking app is opened as the account at its own address, as any app is (the network's own round).
+        await tab.goto(`${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ step: "account", app: SHOP, path: HARNESS })}`);
+        const atShop = async () => new URL(tab.url()).host === `${SHOP}.${root}` && new URL(tab.url()).pathname === HARNESS && (await tab.evaluate(() => window.ready === true).catch(() => false));
+        await carryOn(q, A, atShop, 90000);
+        const state = await tab.evaluate(() => new Promise((resolve) => { let stop = () => undefined; stop = window.plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } }); }));
+        check(state.status === "live" && state.user === A, `the asking app's plugin, at its own address, is ${JSON.stringify(state)}`);
+        const back = `${HARNESS}?from=approve`;
+        const from = pushes.length;
+        // What a page does with the library (DOCK-APPS.md, section 5): the call, `needsUser`, the sentence and one button.
+        const need = await tab.evaluate(async (args) => {
+            try {
+                return { paid: await window.plugin.call("shop_buy", args) };
+            } catch (e) {
+                const need = window.lib.needsUser(e);
+                if (!need) return { raw: String(e?.message ?? e), needs: e?.needs ?? null };
+                window.need = need;
+                const button = document.createElement("button");
+                button.id = "decide";
+                button.textContent = "Decide in your wallet";
+                button.onclick = () => window.plugin.proceed(window.need);
+                document.body.append(document.createTextNode(need.sentence), button);
+                return { app: need.app, sentence: need.sentence, hop: need.hop };
+            }
+        }, { ...buy("own host"), back });
+        check(need.app === "tokens" && /^[0-9a-f]{32}$/.test(need.hop ?? "") && need.sentence, `the refusal gave no hop: ${JSON.stringify(need)}`);
+        check(!/needs-user|[0-9a-f]{32}/.test(need.sentence) && need.sentence.includes("0.2500"), `the sentence a person is shown: ${need.sentence}`);
+        check(new URL(tab.url()).host === `${SHOP}.${root}` && pushes.length === from, "the page left, or something was pushed, before the person pressed");
+        // The press: the supervisor says where to go, and the library goes there.
+        await Promise.all([tab.waitForURL((u) => u.host === `tokens.${root}` && u.pathname === "/approve.html", { timeout: T }), tab.click("#decide")]);
+        const at = new URL(tab.url());
+        check(/^[0-9a-f]{32}$/.test(at.searchParams.get("request") ?? "") && at.searchParams.get("user") === A && [...at.searchParams.keys()].length === 2, `the wallet's approval page was opened at ${tab.url()}`);
+        check(at.searchParams.get("request") !== need.hop, "the hop the page held is the request's id");
+        await tab.getByTestId("approve-yes").waitFor({ timeout: T });
+        await tab.waitForTimeout(1500);
+        await Promise.all([tab.waitForURL((u) => u.host === `${SHOP}.${root}` && u.pathname === HARNESS && u.search === "?from=approve", { timeout: T }), tab.getByTestId("approve-yes").click()]);
+        await tab.waitForFunction(() => window.ready === true, null, { timeout: T });
+        // Back at the asking app: the same call, asked again, is paid: one transaction.
+        const again = await tab.evaluate((args) => window.plugin.call("shop_buy", args).then((value) => ({ ok: true, value }), (e) => ({ ok: false, error: String(e?.message ?? e) })), { ...buy("own host"), back });
+        check(again.ok && String(again.value).startsWith("paid") && pushes.length === from + 1, `asked again: ${JSON.stringify(again)}; pushed ${pushes.length - from}`);
+        return `the page was shown "${need.sentence.slice(0, 80)}" and one button; the press led to ${at.host}${at.pathname}; back at the asking app the same call answered ${JSON.stringify(again.value)}`;
+    } finally {
+        await tab.close().catch(() => undefined);
+    }
+});
+
+await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with a link that opens the app in its own tab (no button that leads back to the same thing)", async () => {
+    // WHAT THE NODE DOES with a frame's document asked for by a page of this network that does not say which page:
+    // asked here directly, with the browser's own labels for such a request and no Referer; and with the dock's
+    // Referer, for comparison.
+    const files = originOf("ipfs");
+    const asFrame = { "sec-fetch-site": "same-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" };
+    const unsaid = await context.request.get(`${files}/`, { headers: asFrame, maxRedirects: 0 });
+    const said = await context.request.get(`${files}/`, { headers: { ...asFrame, referer: `${HOME}/` }, maxRedirects: 0 });
+    check(unsaid.status() === 403 && (await unsaid.text()).includes("a page may not ask another app's host"), `with no Referer the node answered ${unsaid.status()}`);
+    check(said.status() !== 403, `with the dock's Referer the node answered ${said.status()}`);
+    // IN THE BROWSER the same answer is given to the Files app's frame here (a browser does not let a test take
+    // one header off a request it makes, so the node's own refusal, as just read, is what the frame is answered).
+    const refusal = { status: unsaid.status(), contentType: "application/json", body: await unsaid.text() };
+    let stripped = 0;
+    await context.route(`${files}/**`, (route) => {
+        const request = route.request();
+        if (!request.isNavigationRequest() || request.frame().parentFrame() === null) return route.continue();
+        stripped++;
+        return route.fulfill(refusal);
+    });
+    await page.click('#dock [data-open="ipfs"]');
+    const note = page.locator("#note:not([hidden])");
+    await note.waitFor({ timeout: T });
+    // First the dock can only take it for an app that was never opened as this account: one press, a round, and back.
+    const connect = page.locator('#note:not([hidden]) [data-do="connect"]');
+    if (await connect.isVisible().catch(() => false)) {
+        await connect.click();
+        await carryOn(p, A, async () => new URL(page.url()).host === `home.${root}`, 60000);
+    }
+    // Back in the dock with the app still refused: the round was not what it lacked, and the dock says what is.
+    await page.waitForFunction(() => /cannot open here/.test(document.getElementById("note")?.textContent ?? ""), null, { timeout: T });
+    const words = (await note.innerText()).replace(/\s+/g, " ");
+    check(words.includes("Your browser is set not to tell sites where a request comes from, so Files cannot open here."), `the dock says: ${words}`);
+    const link = note.locator("a");
+    check((await link.innerText()) === "Open Files in its own tab" && (await link.getAttribute("href"))?.startsWith(`${files}/`) && (await link.getAttribute("target")) === "_blank", `the link: ${await link.evaluate((a) => a.outerHTML)}`);
+    check((await note.locator("button").count()) === 0, "the note still has a button that leads back to the same thing");
+    check(stripped > 0, "the frame's document was never asked for");
+    const refused = await frameOf(page, "ipfs")?.evaluate(() => document.body?.innerText ?? "").catch(() => "");
+    await context.unroute(`${files}/**`);
+    await shot("7-no-referer");
+    return `the node: 403 with no Referer, ${said.status()} with the dock's; the dock: "${words}"; the frame holds the node's refusal: ${String(refused).slice(0, 90)}`;
 });
 
 await done();

@@ -262,6 +262,12 @@ export type Claims = {
      * page's origin's app is `page`, as for every other page.
      */
     shell?: string;
+    /**
+     * Set only with `shell` = the dock: the page is THE NETWORK'S TERMINAL PAGE, run by the dock in a frame, and
+     * `page` is the app whose terminal view it carries. The session is the dock's; what is signed is what the
+     * terminal page has signed at its own address (the named app's own actions, the pinned fuel prefix, nothing else).
+     */
+    terminal?: boolean;
 };
 
 /** The user's own auto-fill setting on the chain (the resource service's `userResources` and `getBillingConfig`). */
@@ -441,7 +447,9 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         // the dock may (a standing permission, a transaction several apps' plugins built, evidence), under the
         // dock's one session for every app. The terminal page stays narrower. Neither sends an account-control
         // service's action.
-        const dock = shell === DOCK_APP;
+        // (THE TERMINAL PAGE RUNNING IN THE DOCK, `terminal`: the dock's session, and the terminal page's narrower rule.)
+        if (claims.terminal !== undefined && (claims.terminal !== true || shell !== DOCK_APP)) return no("only the dock says that a page it runs is the terminal page");
+        const dock = shell === DOCK_APP && claims.terminal !== true;
         if (shell !== undefined) {
             if (!dock && under !== undefined) return no("a standing permission is not used from the terminal page");
             if (!dock && joined.length > 0) return no("a transaction that several apps' plugins built is sent from the app's own page, not from the terminal page");
@@ -716,6 +724,8 @@ export type HostTransaction = {
     fuel: number;
     /** The broker's `joined`: see `Claims`. Absent: none. */
     joined?: Joined[];
+    /** See `Claims.terminal`: said by the frame that made the channel for the dock. */
+    terminal?: boolean;
     /** The plugin that submitted. */
     opener: string;
     /** The broker's `evidence` (the plugin's `submit_with`). Absent: none. */
@@ -747,6 +757,7 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             ...(request.joined?.length ? { joined: request.joined } : {}),
             evidence: request.evidence,
             ...(shell !== undefined ? { shell } : {}),
+            ...(request.terminal === true ? { terminal: true } : {}),
         },
         stores,
     );

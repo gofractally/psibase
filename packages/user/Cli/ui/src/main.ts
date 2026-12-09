@@ -8,7 +8,7 @@
 // Everything a person sees is composed by `cli-host.wasm`, which is
 // clpsi's own screen code; every app's screen is drawn by that app's own
 // `/cli.view.wasm`, the file clpsi runs.
-import { account } from "@psibase/common-lib/account";
+import { account, dock } from "@psibase/common-lib/account";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -69,9 +69,12 @@ const start = async () => {
     const hooks = { text: shown, cols: () => term.cols, ready: false, views: {} as Record<string, string>, flushed: Promise.resolve() };
     (window as unknown as { __cli: typeof hooks }).__cli = hooks;
 
+    // IN THE DOCK the supervisor is the dock's one frame, and this page reaches it through the dock (link.ts).
+    // Whether this page is in the dock, and whether the dock carries, is the page library's to say (dock.ts).
+    const hello = await dock.ready;
     const [who, link, wasm] = await Promise.all([
         account.ready,
-        connect().catch((e) => e as Error),
+        connect(document, window, window.location, hello?.supervisor === true).catch((e) => e as Error),
         fetch("/cli-host.wasm").then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`cli-host.wasm: ${r.status}`)))),
     ]);
     // Nobody is signed in to this app, and the browser is signed in to the network: entered with no question (the page loads again).
