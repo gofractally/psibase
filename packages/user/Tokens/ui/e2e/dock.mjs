@@ -83,6 +83,35 @@ await step(p, "in the frame, the Issue page asks a new token's name and says how
     return "the create form says the token will be shown as <account>.GOLD";
 });
 
+await step(p, "the Terminal, from the dock: the wallet's text screen shows PSI, and its token facts say the issuer's name of it", async () => {
+    const asked = await open("cli", () => window.__cli?.ready === true);
+    const f = frameOf(page, "cli");
+    const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
+    const until = async (ok, why) => {
+        const end = Date.now() + T;
+        for (;;) {
+            const text = await screen().catch(() => "");
+            if (ok(text)) return text;
+            if (Date.now() > end) throw new Error(`the terminal does not show ${why}:\n${text}`);
+            await page.waitForTimeout(150);
+        }
+    };
+    const landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
+    const card = /(\d)\s+Wallet/.exec(landing)?.[1];
+    check(card, `no card for the wallet on the landing screen:\n${landing}`);
+    await f.locator("#terminal").click();
+    await page.keyboard.press(card);
+    const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && /PSI/.test(t), "the wallet's screen with PSI");
+    // PSI's own screen, and its facts under i: the issuer's name of it.
+    await page.keyboard.press("Enter");
+    await until((t) => /PSI · genesis\.PSI/.test(t), "the token's screen headed PSI · genesis.PSI");
+    await page.keyboard.press("i");
+    const facts = await until((t) => /name\s+genesis\.PSI/.test(t), "the token's facts with its issuer's name of it");
+    await shot("dock-terminal-wallet");
+    await page.keyboard.press("Escape");
+    return `${asked}; the facts say: "${facts.split("\n").find((l) => /name\s+genesis\.PSI/.test(l)).trim().replace(/\s+/g, " ")}"; first line of the wallet: ${wallet.split("\n")[0].trim().slice(0, 60)}`;
+}, false);
+
 /** Answers the dock's own question ("<App> has not been opened as <account> on this device yet"), if it is asking. */
 const answerDock = async () => {
     const connect = page.locator('#note:not([hidden]) [data-do="connect"]');
@@ -132,52 +161,35 @@ await step(p, "in the frame, a send to bob@other-net.example is handed to the br
         check(to.host === `bridge.${root}` && to.pathname === "/" && to.searchParams.get("to") === "bob@other-net.example" && to.searchParams.get("token") === "1" && to.searchParams.get("amount") === "10.0000", `the link is ${href}`);
         check(!(await f.locator("#send-memo").count()), "the memo is still offered for a send the bridge makes");
         await shot("dock-wallet-send-elsewhere");
+        // What the wallet's frame asks of the dock for that press is heard at the dock's page.
+        await page.evaluate(() => {
+            window.__asked = [];
+            window.addEventListener("message", (e) => {
+                if (e.data && e.data.dock === 1 && (e.data.type === "open-app" || e.data.type === "open-link")) window.__asked.push({ type: e.data.type, app: e.data.app, path: e.data.path, href: e.data.href });
+            });
+        });
         await link.click({ timeout: SHORT });
         return words;
     });
-    // The dock shows the Bridge app (asking once whether it may be opened as this account), at that address.
+    // No page navigated: the frame asked the dock for the Bridge app at that address, and the dock shows it
+    // (asking once whether it may be opened as this account). What the bridge's page does with the address is its own.
     const end = Date.now() + T;
     let asked = false;
+    let heard;
     for (;;) {
+        heard = (await page.evaluate(() => window.__asked ?? []).catch(() => []))[0] ?? heard;
         const state = await dockState(page).catch(() => ({}));
-        const b = frameOf(page, "bridge");
-        if (state.active === "bridge" && b && new URL(b.url()).searchParams.get("to") === "bob@other-net.example") break;
+        if (heard && state.active === "bridge" && frameOf(page, "bridge")) break;
         if (await answerDock()) asked = true;
-        if (Date.now() > end) throw new Error(`the dock did not open the bridge with the address: active ${state.active}, bridge frame ${b?.url()}, the dock's page ${page.url()}`);
+        if (Date.now() > end) throw new Error(`the dock did not open the bridge: asked ${JSON.stringify(heard)}, active ${state.active}, the dock's page ${page.url()}`);
         await page.waitForTimeout(200);
     }
+    check(heard.type === "open-app" && heard.app === "bridge", `the frame asked the dock for ${JSON.stringify(heard)}`);
+    const want = new URLSearchParams(heard.path.replace(/^\/\?/, ""));
+    check(heard.path.startsWith("/?") && want.get("to") === "bob@other-net.example" && want.get("token") === "1" && want.get("amount") === "10.0000", `the address asked for is ${heard.path}`);
     check(new URL(page.url()).host === `home.${root}`, "the top page is not the dock's");
     await shot("dock-bridge-from-wallet");
-    return `the wallet said: "${said}"; ${asked ? "the dock asked once to open Bridge as the account; " : ""}the dock opened ${frameOf(page, "bridge").url()}`;
-}, false);
-
-await step(p, "the Terminal, from the dock: the wallet's text screen shows PSI, and its token facts say the issuer's name of it", async () => {
-    const asked = await open("cli", () => window.__cli?.ready === true);
-    const f = frameOf(page, "cli");
-    const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
-    const until = async (ok, why) => {
-        const end = Date.now() + T;
-        for (;;) {
-            const text = await screen().catch(() => "");
-            if (ok(text)) return text;
-            if (Date.now() > end) throw new Error(`the terminal does not show ${why}:\n${text}`);
-            await page.waitForTimeout(150);
-        }
-    };
-    const landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
-    const card = /(\d)\s+Wallet/.exec(landing)?.[1];
-    check(card, `no card for the wallet on the landing screen:\n${landing}`);
-    await f.locator("#terminal").click();
-    await page.keyboard.press(card);
-    const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && /PSI/.test(t), "the wallet's screen with PSI");
-    // PSI's own screen, and its facts under i: the issuer's name of it.
-    await page.keyboard.press("Enter");
-    await until((t) => /PSI · genesis\.PSI/.test(t), "the token's screen headed PSI · genesis.PSI");
-    await page.keyboard.press("i");
-    const facts = await until((t) => /name\s+genesis\.PSI/.test(t), "the token's facts with its issuer's name of it");
-    await shot("dock-terminal-wallet");
-    await page.keyboard.press("Escape");
-    return `${asked}; the facts say: "${facts.split("\n").find((l) => /name\s+genesis\.PSI/.test(l)).trim().replace(/\s+/g, " ")}"; first line of the wallet: ${wallet.split("\n")[0].trim().slice(0, 60)}`;
+    return `the wallet said: "${said}"; the frame asked the dock to open bridge at ${heard.path}; ${asked ? "the dock asked once to open Bridge as the account; " : ""}Bridge is in front`;
 }, false);
 
 await done();
