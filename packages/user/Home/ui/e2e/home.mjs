@@ -112,27 +112,20 @@ const open = async (app, up) => {
 await step(p, `${A} signs up, and the dock opens as ${A}: a header with the account, the installed apps in the dock by name, no frame yet`, async () => {
     await signUpAtWww(p, A);
     await page.goto(`${HOME}/`);
-    // Where the browser shares a frame's storage the dock is entered by itself. Where it keeps it apart for each
-    // top-level page, the dock cannot see that this browser is signed in: the person presses Sign in, once.
+    // Where the browser shares a frame's storage the dock is entered by itself, with nothing asked. Where it keeps
+    // it apart for each top-level page (FRAMES_PARTITIONED: Safari's rule), the dock cannot see that this browser
+    // is signed in: the person presses Sign in. (The sign-in page takes no second unasked round for an app within
+    // a minute of the first, which the dock's quiet try just used: waited out here, and said in the README.)
     let pressed = false;
     const entered = atHome(A);
-    await carryOn(
-        p,
-        A,
-        async () => {
-            if (await entered()) return true;
-            const signIn = page.locator('#welcome:not([hidden]) [data-do="sign-in"]');
-            if (!pressed && new URL(page.url()).host === `home.${root}` && (await signIn.isVisible().catch(() => false))) {
-                await page.waitForTimeout(3500);
-                if (!(await entered()) && (await signIn.isVisible().catch(() => false))) {
-                    pressed = true;
-                    await signIn.click();
-                }
-            }
-            return false;
-        },
-        120000,
-    );
+    const quiet = await carryOn(p, A, entered, 20000).then(() => true, () => false);
+    if (!quiet) {
+        await page.waitForTimeout(62000);
+        await page.goto(`${HOME}/`);
+        await page.click('#welcome:not([hidden]) [data-do="sign-in"]');
+        pressed = true;
+        await carryOn(p, A, entered, 90000);
+    }
     await page.waitForSelector('#dock [data-open="tokens"]', { timeout: T });
     const names = await page.locator("#dock .item .label").allInnerTexts();
     check(names[0] === "Home" && names.includes("Wallet"), `the dock lists ${names.join(", ")}`);
@@ -236,7 +229,7 @@ await step(p, "the shop asks the wallet for a payment nothing covers: THE WALLET
     await startBuying("dock one");
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     const said = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
-    check(/^Wallet\b/.test(said) && said.includes("asked for this"), `the dock's bar over it says: ${said}`);
+    check(/\bWallet\b/.test(said) && said.includes(`${SHOP} asked for this`), `the dock's bar over it says: ${said}`);
     const f = approval();
     check(f, "the page on top is not the wallet's approval page");
     const url = new URL(f.url());

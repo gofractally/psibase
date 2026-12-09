@@ -113,6 +113,11 @@ Each with the alternative that was not taken.
   of it that use the older supervisor, and the Terminal's page makes one by
   design for now (decision 15). Every other frame of the supervisor's host on
   the tab is the dock's one. The walk asserts exactly that.
+- Where the browser keeps a frame's storage apart for each top-level page, the
+  dock is not entered by itself: the person presses Sign in. A press within a
+  minute of the dock's own quiet try is answered with nothing (the sign-in
+  page takes one unasked round per app a minute); the walk waits it out. A
+  person who presses at once has to press again later. Not fixed here.
 - Safari, iOS and Firefox have not been run. `ui/e2e/home.mjs` runs in
   Chromium, and in Chromium with frames' storage kept apart per top-level
   page (the suites' Safari switch).
