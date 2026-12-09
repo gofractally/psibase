@@ -144,6 +144,56 @@ CURRENT on the sending chain (or left office less than R ago).
   shown, by a proof, that the channel exists on the receiving chain
   before the first send on a lane.
 
+### The third review, of `27f41b9b7f` [R4]
+
+It concedes point 10 and accepts the answer on point 6. Four faults, all
+ACCEPTED, and six additions to the model.
+
+| | Fault | What changed |
+|---|---|---|
+| 1 | `toChain` named by the service: a wrong id makes a message neither postable nor voidable | `toChain` is STAMPED by the sending relay: the chain id of the channel whose view it uses. No service names it |
+| 2 | The page's rule can pick a channel that once rested long, whose lanes hold forged mints that new senders' locks then pay out | relay keeps each channel's WORST LATENESS for good: at every `updateAuth`, this chain's time less the time the change ended there (both known: the block's time here, the header's time in the proof), the largest ever seen. It is in every answer that names the channel, beside the one-producer mark. A page prefers channels whose worst lateness is inside the window, and says the number otherwise. This replaces revision 3's yes-or-no mark for a channel that rested |
+| 3 | The index matched on a set ONCE held cannot tell a channel that went on along the true line from one that left it by a forged change | The index is matched on the set a channel holds NOW, for each chain id. Reconciled with the owner's two rules below |
+| 4 | The pair rule rested on the service | `send` takes THE LANE as one argument (this chain's channel of the other, and the starting set of the other's channel of this chain), and relay stamps the view, `fromStart`, `toChannel` and `toChain` from it. A service cannot mix them |
+
+**The index and the current-set rule together (fault 3).**
+
+- Each channel keeps its own line: every set it has held, with the time
+  each change ended (it needs that for the window). That is "the hash of
+  every producer set change", kept.
+- `createChannel` proves a CURRENT set S (a recent block). So the only
+  question at creation is: does a channel of this chain id hold S NOW?
+  If yes it is returned and nothing is created ("will see that it
+  already exists").
+- If a channel of that chain id holds an EARLIER set, the right act is
+  to advance it to S and use it. relay cannot tell "earlier on the same
+  line" from "on another line" without the proof of the changes between,
+  and it must not refuse creation on the strength of a channel that may
+  be a false line (anybody could then block a chain's registration with
+  a false channel under its id). So: `createChannel` takes, optionally,
+  the changes from an existing channel's held set to S; with them the
+  existing channel is ADVANCED and returned and nothing is created.
+  Without them a new channel is created. The page's rule is to give
+  them whenever the lookup shows a channel of that chain id whose worst
+  lateness is inside the window.
+- A lookup by a set ONCE held is not offered: it is the question fault 3
+  shows cannot be answered safely.
+- **The case that stays** (the one-step-ahead race): Y is created at S
+  while X still holds the set before. When X is advanced to S, two
+  channels hold S now. The lookup then answers both, the one with its
+  worst lateness inside the window first, then the older. Funds are safe
+  by the lane, not by the lookup.
+
+**`send`, after fault 4.** `send(lane, receiving service, on behalf of
+whom here, on behalf of whom there, body hash, days)`, where `lane` is
+(this chain's channel of the other chain, the starting set of the other
+chain's channel of this chain). relay requires that starting set in this
+chain's own table and stamps: `fromChain` (its own id), `toChain` (the
+channel's chain id), the view (the set the channel holds now),
+`fromStart` (the channel's starting set), `toChannel` (`hash(its own
+chain id, the starting set given)`), the sending service, the sequence
+and the expiry.
+
 ## Revision 3: the design book's second review, of `22e0434296`
 
 Eleven points and a request. **[R3]** marks what they changed; where a
@@ -410,9 +460,9 @@ envelope's receiving service in its own action, once, until expiry.
 | Member | Who sets it | |
 |---|---|---|
 | `fromChain` **[R2]** | The sending relay: its own chain id | Stamped. Must be the channel's (D) |
-| `toChain` **[R3]** | The sending service names it | The receiving chain's id. `post` requires this chain's own (point 8) |
+| `toChain` **[R3]** **[R4]** | The sending relay, from the channel whose view it uses | The receiving chain's id. Stamped, never named by a service (third review, fault 1). `post` requires this chain's own |
 | `fromStart` **[R3]** | The sending relay | The starting set of the sender's own channel of the receiver, the one whose view it used. With `toChannel` it is the LANE (points 1 and 2) |
-| `toChannel` **[R2]** | The sending service names it; the sending relay CHECKS it | The receiving chain's channel of this chain: `hash(this chain's id, a starting set)`. The relay requires that starting set to be one of this chain's own settled consensus hashes (its table, G). The one channel the message can be posted, taken or voided on (A) |
+| `toChannel` **[R2]** | The sending service names it; the sending relay CHECKS it | The receiving chain's channel of this chain: `hash(this chain's id, a starting set)`. The relay requires that starting set to be one of this chain's own settled consensus hashes (its table, G). The one channel the message can be posted, taken or voided on (A). **[R4]** made by the relay from the lane `send` is given: no service states it |
 | The view of the receiving chain **[R2]** | The sending relay, from the channel it holds of the receiver | The receiver's consensus hash as the sender holds it. NO COUNT (G) |
 | Sending service | The sending relay, from its caller | Stamped |
 | On behalf of whom there | The sending service | |
@@ -615,6 +665,34 @@ as pure code and run against adversaries before any service exists.
 | How it is run | Seeded random walks, thousands of steps, the seed printed on a failure so that it replays; and each of the faults A to J and 1 to 11 written first as a fixed scenario that must FAIL on the rule as it was and pass on the rule as it is. As the bridge's core model is run today |
 | What it does not prove | The proofs themselves (`verify-rly`: signatures, headers, paths): in the model a claim is true or false by the adversary's power (which keys it holds), not by bytes. That part is head's code, unchanged and tested. Nor the host and the browser |
 | What it costs to build first | The rules are about ten functions and five tables; the value service a hundred lines; the adversary and the invariant are the larger half. My estimate: on the order of 1,500 lines of Rust and its scenarios, built before steps 3 to 8 of the order above and replacing none of them: step 5's service code becomes a thin layer over it. Steps 1 and 2 do not wait for it. Every later change to a rule is then made in the model first |
+
+### The model, after the third review [R4]
+
+As first described it would have missed about half of the faults found:
+those were STUCK funds, which "every unit is accounted for" does not see,
+and faults of the proof layer, which it abstracted away. Added:
+
+| | Added | Why |
+|---|---|---|
+| a | A LIVENESS invariant beside safety: at the end of any run, an honest carrier that holds every proof and has enough time brings every unit in flight to wrapped or refunded | C, E, the swallowed message of F, G, H, review-2 point 4 and point 10 were all funds that could go nowhere |
+| b | The proof layer is modelled, not assumed: for each block, which set's keys prove it and at what time by the sender's clock; a proof is what an adversary can build from the keys it holds and the blocks that exist | C and review-2 point 3 came from exactly that |
+| c | The leaked-key condition in ABSOLUTE terms, not by the rule's own window: keys that leak later than life + void window + margin after their set was replaced, by the sending chain's clock, change nothing on a channel that has been advanced | Stated by the rule's own window, the invariant would pass whatever the window was |
+| d | EXHAUSTIVE search of a small world beside the random walks: three chains, two producer sets each, two messages, sequences and body hashes from a set of two | Most faults are six to eight exact steps; B and F need a sequence and a body that match across chains, which random draws do not produce |
+| e | The writer of a chain's own table of its consensus modelled block by block, with changes pending and a change beginning in the first block of a new consensus | G and review-2 point 5 |
+| f | The BRIDGE's own core run over the model, not a stand-in for it | Review-2 point 2 was a fault in how the bridge keys, not in relay |
+
+**The cost, estimated again.** Relay's rules as pure functions (about 600
+lines); the proof layer (400); the table writer (150); the adversary and
+the random walks (600); the exhaustive explorer with its state hashing
+and bounds (500); the two invariants (400); a fixed scenario for each of
+the roughly 25 faults of three reviews (1,000); the adapter that runs the
+bridge's core over it (300, and it needs the bridge's core to be callable
+with no chain, which is its builder's to confirm). ABOUT 4,000 LINES,
+against the 1,500 first said. Two things are not known until it is tried
+and are not estimated: how deep the exhaustive search can go in a
+tolerable time in that small world, and how much of the bridge's core
+runs unchanged over it. The order is unchanged: before steps 3 to 8,
+replacing none of them; steps 1 and 2 do not wait.
 
 ## What this note did not establish
 
