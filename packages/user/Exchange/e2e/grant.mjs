@@ -2,8 +2,9 @@
 // Tokens/APP-READ-GRANT.md, LIVE-CHECKLIST.md steps 7 to 12): the
 // exchange's page calls the exchange's client plugin, which calls the
 // WALLET's client plugin (tokens), a plugin that no page has opened. A new
-// person signs up with a virtual passkey, is asked on the wallet's approval
-// page, says no, has the wallet forget that, says yes, and the exchange
+// person signs up with a virtual passkey, is shown the wallet's sentence and
+// one button on the exchange's page, goes to the wallet's approval page in
+// the same tab, says no, has the wallet forget that, says yes, and the exchange
 // shows what the grant gives; then revokes it in the wallet's Settings.
 //
 // THE SAFETY RULE is held here in the browser too: every request the
@@ -429,6 +430,8 @@ await step("D2", "a TRANSACTION from the exchange's own page (what a deposit of 
 
 let reached = false;
 const ASK = "Let the exchange read your balances to show your markets";
+/** How a token is called on the exchange's page: the exchange's plugin's word for it, which is the wallet's label. */
+const called = async (id) => (await plugin("token", { id })).value.symbol;
 await step("G2", "THE CALL ARRIVES: the exchange's plugin asks the wallet's plugin, which no page has opened, for the person's balance of PSI, and the WALLET answers that the exchange has no grant (`not-granted: …`)", async () => {
     await open(NOT);
     const got = await plugin("wallet_balance", { token: PSI });
@@ -447,7 +450,7 @@ await step("G3", "no grant: ONE line under the open market's name asks, with its
     must(line.includes("Your markets first, and what your wallet holds beside a deposit: on this device only.") && line.includes(ASK), `the line reads: ${line}`);
     must((await page.locator("#access-line [data-grant]").count()) === 1, "the line has not one button");
     const said = await ticket();
-    must(said.includes(`The exchange cannot see whether you accepted #${t1}'s terms.`), `the ticket reads: ${said.slice(0, 300)}`);
+    must(said.includes(`The exchange cannot see whether you accepted ${await called(t1)}'s terms.`), `the ticket reads: ${said.slice(0, 300)}`);
     must((await page.locator("#ticket-content form input").count()) > 0, "the ticket has nothing to fill in");
     const access = await plugin("access");
     must(access.ok && access.value.state === "none", `access: ${JSON.stringify(access)}`);
@@ -457,12 +460,27 @@ await step("G3", "no grant: ONE line under the open market's name asks, with its
 // ---------------------------------------------------------------------
 // The wallet's approval page
 
-/** Presses the line's button; the wallet's approval page opens in another tab: that tab. */
+/**
+ * Presses the line's button. The wallet must ask, so the exchange's page shows THE WALLET'S SENTENCE and ONE button
+ * in the line (the library's `needsUser`); that press takes THIS tab to the wallet's approval page (the library's
+ * `proceed`: the page builds no address and opens no window). The page, now the wallet's, and what the line said.
+ */
+let lineSaid = "";
 const pressForApproval = async () => {
-    const [tab] = await Promise.all([context.waitForEvent("page", { timeout: T }), page.click("#access-line [data-grant]")]);
-    await equip(tab).catch(() => {});
-    await tab.waitForLoadState("domcontentloaded");
-    return tab;
+    await page.click("#access-line [data-grant]");
+    await page.waitForSelector("#access-line .need-user [data-proceed]", { timeout: T });
+    const need = await page.evaluate(() => ({ sentence: document.querySelector("#access-line .need-user p").textContent.trim(), buttons: [...document.querySelectorAll("#access-line button")].map((b) => b.textContent.trim()), all: document.querySelector("#access-line").textContent }));
+    must(need.sentence.length > 10 && need.buttons.length === 1 && need.buttons[0] === "Continue in your wallet", `the line shows "${need.sentence}" and the buttons ${JSON.stringify(need.buttons)}`);
+    must(!/[0-9a-f]{32}/.test(need.all) && !need.all.includes("needs-user"), `the line shows the request's id or the failure's kind: ${need.all}`);
+    lineSaid = need.sentence;
+    await page.click("#access-line [data-proceed]");
+    await page.waitForFunction((w) => location.origin === w && location.pathname === "/approve.html", WALLET, { timeout: T });
+    return page;
+};
+/** Decided on the wallet's page (a read grant names no way back): the person returns to the exchange themselves. */
+const backToExchange = async () => {
+    await page.goto(HOME);
+    await page.waitForFunction(() => /\d/.test(document.querySelector("#ticker-price")?.textContent ?? ""), null, { timeout: T });
 };
 /** The approval page drawn with its question: what it says. */
 const question = async (tab) => {
@@ -474,19 +492,19 @@ const question = async (tab) => {
 };
 const decided = (tab, words) => tab.waitForFunction((w) => !document.querySelector("#other")?.hidden && (document.querySelector("#other")?.textContent ?? "").includes(w), words, { timeout: T });
 
-await step("G4", "the button opens the wallet's approval page in another tab; it names @exchange and what it would read, and offers to allow or decline; the exchange's page says to decide there", async () => {
+await step("G4", "the button shows the wallet's sentence and one button in the line; that press goes to the wallet's approval page in this tab; it names @exchange and what it would read, and offers to allow or decline", async () => {
     const tab = await pressForApproval();
     const said = await question(tab);
     must(said.includes("@exchange") && said.includes("your balances") && said.includes("which tokens you have accepted or rejected"), `the question reads: ${said}`);
     must((await tab.locator("#approve").innerText()).replace(/\s+/g, " ").trim() === "Let @exchange read these", `the button reads: ${await tab.locator("#approve").innerText()}`);
     must(await visible("#decline", tab), "there is no Decline");
-    must((await toast()).includes("Decide in your wallet"), `the exchange's page says: ${await toast()}`);
+    must(lineSaid.length > 10, `the exchange's line said: ${lineSaid}`);
     const file = await snap("approval", tab);
     // REFUSED.
     await tab.click("#decline");
     await decided(tab, "You said no");
-    await tab.close();
-    return `${said.slice(0, 200)}; ${file}`;
+    await backToExchange();
+    return `the line: "${lineSaid}" [Continue in your wallet]; the wallet: ${said.slice(0, 200)}; ${file}`;
 });
 
 await step("G5", "REFUSED: back at the exchange the button is pressed again; the line goes for the visit, no tab opens and every ticket still works; after a reload the line is back and the wallet answers \"refused\" without asking", async () => {
@@ -496,7 +514,7 @@ await step("G5", "REFUSED: back at the exchange the button is pressed again; the
     await page.click("#access-line [data-grant]");
     await page.waitForFunction(() => document.querySelector("#access-line")?.hidden === true, null, { timeout: T });
     must((await page.locator("#ticket-content form input").count()) > 0, "the ticket has nothing to fill in");
-    must((await ticket()).includes(`The exchange cannot see whether you accepted #${t1}'s terms.`), `the ticket reads: ${(await ticket()).slice(0, 300)}`);
+    must((await ticket()).includes(`The exchange cannot see whether you accepted ${await called(t1)}'s terms.`), `the ticket reads: ${(await ticket()).slice(0, 300)}`);
     await open(NOT);
     await page.waitForFunction(() => { const el = document.querySelector("#access-line"); return el && !el.hidden; }, null, { timeout: T });
     await page.click("#access-line [data-grant]");
@@ -547,7 +565,7 @@ await step("G7", "asked again (the wallet forgot the refusal): the approval page
     const said = await text("#other", tab);
     must(said.includes("@exchange can now read, on this device: your balances; which tokens you have accepted or rejected."), said);
     const file = await snap("allowed", tab);
-    await tab.close();
+    await backToExchange();
     return `${said.slice(0, 160)}; ${file}`;
 });
 
@@ -603,7 +621,7 @@ await step("G10", "THE ACCEPTANCE GATE reads through the grant: a market of a to
     await open(NOT);
     await until("#ticket-content", "terms to trade it");
     const said = await ticket();
-    must(said.includes(`Accept #${t1}'s terms to trade it.`) || said.includes(`Accept #${t2}'s terms to trade it.`), `the ticket reads: ${said.slice(0, 300)}`);
+    must(said.includes(`Accept ${await called(t1)}'s terms to trade it.`) || said.includes(`Accept ${await called(t2)}'s terms to trade it.`), `the ticket reads: ${said.slice(0, 300)}`);
     must((await page.locator("#ticket-content form input").count()) === 0, "a held-back ticket has something to fill in");
     const link = await page.locator("#ticket-content .form-link a").getAttribute("href");
     must(new RegExp(`^https://${MAKER}\\.${root.replace(/\./g, "\\.")}/token/(${t1}|${t2})/terms$`).test(link ?? ""), `the terms' link is ${link}`);

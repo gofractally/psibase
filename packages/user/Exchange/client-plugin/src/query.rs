@@ -241,6 +241,7 @@ pub fn token_of(v: &Value) -> Token {
         proxied: may_proxy & 1 != 0,
         symbol: shown,
         issuer,
+        note: crate::names::note(id),
     }
 }
 
