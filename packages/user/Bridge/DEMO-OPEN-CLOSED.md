@@ -138,8 +138,10 @@ What the bridge's screen does there today:
 
 ## 3. In a real terminal
 
-The terminal client is `clpsi`. One home directory holds your sign-ins
-on several networks:
+The terminal client is `clpsi`. One home directory has one network of
+its own (the one `clpsi login` signed in on first: open, here) and may be
+signed in on others beside it. A network is named as it stands after the
+`@`: `closed.localhost:8843`.
 
 ```
 clpsi key import <file> --name alice-closed
@@ -147,22 +149,35 @@ clpsi login alice --network closed.localhost:8843 --key alice-closed
 clpsi send 10 PSI to bob@closed.localhost:8843
 ```
 
-It sends on the network you are on, then delivers the transfer on the
-other one as your account there, and says where it arrived. No other
-program is involved.
+The first line it prints is always where from, where to and what, before
+anything is signed:
+
+```
+From alice on open.localhost:8841 to bob on closed.localhost:8843: 10 PSI
+```
+
+It asks once, sends on open, then receives the transfer on closed as
+your own account there, in the same run, and ends `Arrived on
+closed.localhost:8843.` No other program is involved. If nobody is
+signed in on the other network it is sent all the same, says so, and
+prints the link somebody with an account there opens.
+
+The other way: `clpsi send 10 PSI to bob@open.localhost:8841 --from
+alice@closed.localhost:8843`. `clpsi whoami` lists every network you are
+signed in on.
+
+The bridge's full-screen view (`clpsi bridge`: one **To** field,
+`name@network`) does the same after its own send and says where it
+arrived.
 
 (An account made in the browser has a passkey, not a key the terminal
 holds: for the terminal make an account with a key, `clpsi key
 generate`, and create it with that key.)
 
-If your build's `clpsi` has no `send` yet (it comes with the terminal
-client that knows several networks), the same is done with two home
-directories and a script:
-
-```
-CLPSI_HOME_HERE=~/.clpsi-open CLPSI_HOME_THERE=~/.clpsi-closed \
-    packages/user/Bridge/live/send.sh 10 PSI bob@closed.localhost:8843
-```
+Fallback, for a build whose `clpsi` has no `send`: two home directories
+and a script, `CLPSI_HOME_HERE=~/.clpsi-open
+CLPSI_HOME_THERE=~/.clpsi-closed packages/user/Bridge/live/send.sh 10
+PSI bob@closed.localhost:8843`.
 
 ## What is not done yet
 
