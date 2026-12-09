@@ -377,7 +377,7 @@ if (!claimed) await finish(1);
 // D1: a deposit, as a person makes one: the exchange's ticket leads to the
 // wallet's /deposit page, the person confirms there, and is brought back.
 
-await step("D1", "a DEPOSIT as a person makes it: the Deposit ticket of PSI with an amount leads to the wallet's /deposit page, which shows it filled in; confirmed there, the wallet says it is done and leads back; the exchange shows the trading balance", async () => {
+await step("D1", "a DEPOSIT as a person makes it: the Deposit ticket of PSI with an amount is SENT from the exchange's page; the wallet must ask, so the page shows the wallet's sentence and one button; approved on the wallet's approval page, the wallet leads back and the same deposit goes through by itself; the exchange shows the trading balance", async () => {
     await open(YOURS);
     await page.click('[data-ticket="deposit"]');
     await page.waitForSelector('#ticket-content form[data-kind="deposit"]', { timeout: T });
@@ -386,30 +386,30 @@ await step("D1", "a DEPOSIT as a person makes it: the Deposit ticket of PSI with
     else await page.fill('#ticket-content form input[name="token"]', String(PSI));
     await page.waitForTimeout(800);
     await page.fill('#ticket-content form input[name="amount"]', "5");
-    await page.waitForTimeout(1200);
+    await page.waitForFunction(() => { const b = document.querySelector('#ticket-content form [type="submit"]'); return b && !b.disabled; }, null, { timeout: T });
     const before = await snap("deposit-ticket");
-    await page.click("#ticket-content #funds-link, #ticket-content form [type=submit]");
-    await page.waitForURL((u) => u.host === `tokens.${root}` && u.pathname === "/deposit", { timeout: 60000 });
+    // No address of the wallet's carries an amount: the ticket is sent like any other.
+    must((await page.locator('a[href*="/deposit?"], a[href*="amount="]').count()) === 0, "the page links to the wallet with an amount in the address");
+    await page.click('#ticket-content form [type="submit"]');
+    await page.waitForSelector("#funds-need .need-user [data-proceed]", { timeout: 60000 });
+    const need = await page.evaluate(() => ({ sentence: document.querySelector("#funds-need .need-user p").textContent.trim(), buttons: [...document.querySelectorAll("#funds-need button")].map((b) => b.textContent.trim()) }));
+    must(need.sentence.length > 10 && need.buttons.length === 1 && need.buttons[0] === "Continue in your wallet", `the page shows "${need.sentence}" and ${JSON.stringify(need.buttons)}`);
+    await page.click("#funds-need [data-proceed]");
+    await page.waitForURL((u) => u.host === `tokens.${root}` && u.pathname === "/approve.html", { timeout: 60000 });
     const there = new URL(page.url());
-    must(there.searchParams.get("custodian") === "exchange" && there.searchParams.get("kind") === "16" && there.searchParams.get("token") === String(PSI) && there.searchParams.get("amount") === "5", `the wallet was opened at ${page.url()}`);
-    const confirm = page.getByRole("button", { name: /^Deposit .* with exchange$/ });
-    await throughPrompts(page, async () => (await confirm.isVisible()) || (await visible('[data-testid="custody-problem"]')), 90000);
-    const problem = async () => ((await visible('[data-testid="custody-problem"]')) ? (await page.locator('[data-testid="custody-problem"]').first().innerText()).replace(/\s+/g, " ") : "");
-    must(!(await problem()), `the wallet's page says: ${await problem()}`);
-    await page.waitForFunction(() => [...document.querySelectorAll('button[type="submit"]')].some((b) => /^Deposit .* with exchange$/.test(b.textContent.trim()) && !b.disabled), null, { timeout: T });
-    const shown = await snap("wallet-deposit");
-    await confirm.click();
-    await throughPrompts(page, async () => (await visible('[data-testid="custody-done"]')) || (await visible('[data-testid="custody-problem"]')) || new URL(page.url()).host === `exchange.${root}`, 90000);
-    must(!(await problem()), `confirmed, the wallet's page says: ${await problem()}`);
-    const done = await snap("wallet-deposited");
-    if (new URL(page.url()).host !== `exchange.${root}`) {
-        await page.click('[data-testid="custody-back"]');
-        await page.waitForURL((u) => u.host === `exchange.${root}`, { timeout: 60000 });
-    }
+    must([...there.searchParams.keys()].sort().join(",") === "request,user" && there.searchParams.get("user") === A, `the wallet's approval page was entered at ${page.url()}`);
+    await throughPrompts(page, async () => (await visible("#decide")) && (await visible("#approve")), 90000);
+    const shown = await snap("wallet-approval");
+    await page.waitForFunction(() => !document.querySelector("#approve").disabled, null, { timeout: T });
+    await page.click("#approve");
+    await page.waitForURL((u) => u.host === `exchange.${root}`, { timeout: 60000 });
+    // Back: the same ticket is sent again with no press, and its receipt is on the page.
+    await page.waitForFunction(() => { const t = document.querySelector("#toast"); return t && !t.hidden && t.className !== "pending" && /^Deposit: applied/.test(t.textContent); }, null, { timeout: 60000 });
+    const done = await text("#toast");
     await until("#account-name", "@" + A, 60000);
     const held = await plugin("funds", { tokens: [PSI] });
     must(held.ok && JSON.stringify(held.value).includes("50000"), `the exchange's plugin says of the trading balance: ${JSON.stringify(held).slice(0, 300)}`);
-    return `${before}; ${shown}; ${done}; back at ${page.url()}`;
+    return `${before}; the page: "${need.sentence}" [Continue in your wallet]; ${shown}; back, by itself: "${done}"`;
 });
 
 await step("D2", "a TRANSACTION from the exchange's own page (what a deposit of a token the exchange does not hold yet begins with): the exchange's plugin's `offer` of a new token is signed for the person and applied", async () => {
@@ -569,8 +569,12 @@ await step("G7", "asked again (the wallet forgot the refusal): the approval page
     return `${said.slice(0, 160)}; ${file}`;
 });
 
-await step("G8", "back at the exchange the button is pressed again: the line goes, and the list of markets leads with \"Your market\" (the market of PSI, which the person holds), ahead of an older market they have nothing of", async () => {
-    await page.click("#access-line [data-grant]");
+await step("G8", "back at the exchange the line is gone (its button pressed where it still shows), and the list of markets leads with \"Your market\" (the market of PSI, which the person holds), ahead of an older market they have nothing of", async () => {
+    // (The person came back by loading the exchange's page: it asked the plugin, which asked the wallet, and the
+    // grant is there. Where the line still shows, its button is pressed, as before.)
+    await page.waitForFunction(() => document.querySelector("#market-select")?.options.length > 0, null, { timeout: T });
+    await page.waitForTimeout(1500);
+    if (await page.locator("#access-line [data-grant]").isVisible().catch(() => false)) await page.click("#access-line [data-grant]");
     await page.waitForFunction(() => document.querySelector("#access-line")?.hidden === true, null, { timeout: T });
     const access = await plugin("access");
     must(access.ok && access.value.state === "granted", `access: ${JSON.stringify(access)}`);
