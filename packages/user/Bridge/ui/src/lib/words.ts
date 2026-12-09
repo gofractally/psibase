@@ -316,6 +316,9 @@ export const noAccount = (provider: string) =>
     `No account on ${provider}? You can still send: its window answers without one. It then arrives when someone with an account there opens it.`;
 export const waitingAnswer = (provider: string) => `Waiting for ${provider}.`;
 export const saysNo = (provider: string) => `${provider} cannot take this. Its window says why. Nothing was sent.`;
+/** Under the dock: the dock asks before it opens the window; and where the person said no, or closed it. */
+export const openInBar = (provider: string) => `Press “Open” in the bar at the top to open ${provider}'s window.`;
+export const windowGone = (provider: string) => `${provider}'s window was not opened. Press again when you want it.`;
 export const NO_WINDOW = "Your browser blocked the window. Allow pop-ups for this page, then press again.";
 export const namedChain = (provider: string) => `${provider} can take it. This is the network you are sending to:`;
 export const SEND_TO_IT = "Send";

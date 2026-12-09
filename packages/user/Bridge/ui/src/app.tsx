@@ -88,6 +88,8 @@ import {
     notItsHome,
     otherChainNow,
     postedSaid,
+    openInBar,
+    windowGone,
     saysNo,
     sentTo,
     sourceWords,
@@ -519,7 +521,12 @@ export const App = ({
         const before = window.sessionStorage.getItem(flag) !== null;
         const provider = going.provider;
         say("send-window", null);
-        if (!window_.open(provider, () => before && say("send-window", { text: earlierWindow(provider), bad: false }))) return say("send", { text: NO_WINDOW, bad: true });
+        const gone = () => {
+            // (Under the dock: the person said "Not now" in its bar, or the browser opened nothing.)
+            setGoing(going);
+            say("send", { text: windowGone(provider), bad: true });
+        };
+        if (!window_.open(provider, () => before && say("send-window", { text: earlierWindow(provider), bad: false }), gone)) return say("send", { text: NO_WINDOW, bad: true });
         window.sessionStorage.setItem(flag, "1");
         let here: string;
         try {
@@ -532,7 +539,7 @@ export const App = ({
         // (What the window would not read is not sent: the person would wait for nothing.)
         if (!readMessage(question)) return say("send", { text: NOT_READABLE, bad: true });
         setGoing(asking);
-        say("send", { text: waitingAnswer(going.provider), bad: false });
+        say("send", { text: framed ? `${openInBar(going.provider)} ${waitingAnswer(going.provider)}` : waitingAnswer(going.provider), bad: false });
         window_.ask(question, (answer) => {
             // ADVICE, from the origin this page opened and no other.
             if (!answer.ok) {
@@ -593,13 +600,14 @@ export const App = ({
             <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
                 <h1 className="text-base font-semibold">Bridge</h1>
                 <span className="ml-auto" />
+                {/* (The dock draws the account itself: what is marked is hidden there, DOCK-APPS.md section 3.) */}
                 {user ? (
-                    <>
+                    <span className="flex items-center gap-3" data-dock-hide>
                         <span className="text-muted-foreground text-sm" data-testid="whoami">{user}</span>
                         <AccountMenu />
-                    </>
+                    </span>
                 ) : user === "" ? (
-                    <Button size="sm" variant="outline" onClick={() => signIn()} data-testid="header-sign-in">
+                    <Button size="sm" variant="outline" onClick={() => signIn()} data-testid="header-sign-in" data-dock-hide>
                         Sign in
                     </Button>
                 ) : null}

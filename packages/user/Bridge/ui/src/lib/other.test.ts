@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type Peer, type Windows, otherWindow } from "./other";
+import { type Peer, type Windows, otherWindow, type DockWindow, dockWindows } from "./other";
 import type { Answer, Posted } from "./talk";
 
 const chain = "ab".repeat(32);
@@ -120,5 +120,61 @@ describe("the other chain's window", () => {
         const other = otherWindow({ open: () => null, onMessage: () => () => {} }, () => () => {});
         expect(other.open("chainb.example")).toBe(false);
         expect(other.isOpen("chainb.example")).toBe(false);
+    });
+
+    describe("under the dock: the dock opens the window and passes the messages", () => {
+        /** The dock library's window, played: what the page posted into it, and a way to speak and to close as it. */
+        const docked = () => {
+            const posted: unknown[] = [];
+            const asked: string[] = [];
+            const handlers = new Set<(data: unknown) => void>();
+            let close: () => void = () => undefined;
+            let answer: { resolve(w: DockWindow): void; reject(e: Error): void } | null = null;
+            const made: DockWindow = { post: (data) => posted.push(data), onMessage: (handler) => (handlers.add(handler), () => void handlers.delete(handler)), close: () => close(), closed: new Promise<void>((done) => (close = done)) };
+            const windows = dockWindows((address) => (asked.push(address), new Promise<DockWindow>((resolve, reject) => (answer = { resolve, reject }))));
+            let tick: () => void = () => undefined;
+            const other = otherWindow(windows, (run) => ((tick = run), () => (tick = () => undefined)));
+            return { other, posted, asked, say: (data: unknown) => handlers.forEach((handler) => handler(data)), tick: () => tick(), open: async () => (answer!.resolve(made), await Promise.resolve()), refuse: async () => (answer!.reject(new Error("Not now")), await Promise.resolve(), await Promise.resolve()), close: async () => (close(), await Promise.resolve(), await Promise.resolve()) };
+        };
+        const ask = { bridge: 1 as const, type: "ask" as const, id, fromChain: chain, body: "AD4" };
+
+        it("asks the dock for the check window's address; what is said before the person pressed Open goes nowhere, and is repeated once the window is there", async () => {
+            const d = docked();
+            expect(d.other.open("chainb.example")).toBe(true);
+            expect(d.asked).toEqual(["https://bridge.chainb.example/check.html"]);
+            const answers: boolean[] = [];
+            d.other.ask(ask, (answer) => answers.push(answer.ok));
+            expect(d.posted).toEqual([]);
+            await d.open();
+            d.tick();
+            expect(d.posted).toEqual([ask]);
+            // Heard and answered through the dock: read as that window's, at the address's own origin.
+            d.say({ bridge: 1, type: "heard", id });
+            d.say({ bridge: 1, type: "answer", id, ok: true, chain });
+            expect(answers).toEqual([true]);
+            // A message that is none of the shapes is not read, as on a page of its own.
+            d.say({ dock: 1, type: "from", app: "bridge" });
+            expect(answers).toEqual([true]);
+        });
+
+        it("a window the person declined, or closed, is not open: the page is told, and nothing more is posted", async () => {
+            const d = docked();
+            let gone = 0;
+            d.other.open("chainb.example", undefined, () => gone++);
+            await d.refuse();
+            expect(gone).toBe(1);
+            expect(d.other.isOpen("chainb.example")).toBe(false);
+            // Asked for again on another press, opened, then closed by the person.
+            d.other.open("chainb.example", undefined, () => gone++);
+            expect(d.asked).toHaveLength(2);
+            await d.open();
+            expect(d.other.isOpen("chainb.example")).toBe(true);
+            await d.close();
+            expect(d.other.isOpen("chainb.example")).toBe(false);
+            d.other.ask(ask, () => undefined);
+            d.tick();
+            expect(d.posted).toEqual([]);
+            expect(gone).toBe(1);
+        });
     });
 });

@@ -341,7 +341,13 @@ $("post-go").addEventListener("click", () => void postReceipt());
 
 // "HERE", to the page that opened this window, while it is open: a sending page that came back from the
 // wallet is a new document and gets this window back from the message's source.
-window.setInterval(() => tell({ bridge: 1, type: "here", id: window_id }), 1000);
+// IT SPEAKS FIRST (DOCK-APPS.md section 7): before any site has asked, the same word goes to whoever opened this
+// window, whose origin is not known yet. It carries nothing but this window's own random id; the dock answers it
+// with which app asks, and only then is anything read.
+const hereMessage = (): Here => ({ bridge: 1, type: "here", id: window_id });
+const sayHere = () => (held.site ? tell(hereMessage()) : opener()?.postMessage(hereMessage(), "*"));
+sayHere();
+window.setInterval(sayHere, 1000);
 
 plugin.onState((next) => {
     const user = state.user;
