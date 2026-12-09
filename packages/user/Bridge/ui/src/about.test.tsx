@@ -70,6 +70,16 @@ describe("what the bridge says of a token", () => {
         expect(words("about-issuer-there")).toBe("Its issuer there: @symbol.");
         expect(words("about-back")).toContain("and get PSI on that network");
         expect(words("about-powers")).toBe("Its issuer here can freeze what you hold.");
+        // (It has its name here: nothing is said of another token.)
+        expect(there("about-same-name")).toBe(false);
+    });
+    it("LEFT WITHOUT A NAME because another token of that name from the same network is here already: says so, names that token, and that the two differ", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.aboutMore = { home_symbol: "gold", home_issuer: "issuer", same_name: "bridge.open.GOLD" };
+        await show(plugin, "12");
+        expect(words("about-same-name")).toBe(
+            "It has no name of its own here: bridge.open.GOLD already stands for another token called GOLD on that network. The two are different tokens: check the number above before you send or accept it.",
+        );
     });
     it("a token of this chain is said not to be one, and a name that is no token is said so", async () => {
         const plugin = new FakePlugin("");

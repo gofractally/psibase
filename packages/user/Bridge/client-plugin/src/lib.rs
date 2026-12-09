@@ -1203,6 +1203,9 @@ impl ApiHandler for Bridge {
             about.home_token = home.home_token;
             about.home_symbol = home.home_name.clone();
             about.home_issuer = home.home_issuer.clone();
+            if home.same_name != 0 {
+                about.same_name = shown(home.same_name, 0).await?.0;
+            }
         }
         Ok(about)
     }
