@@ -1449,7 +1449,7 @@ fn a_transfer_from_another_chain_is_shown_with_how_far_it_is_and_what_its_body_s
     // amount is written with the decimal places the transfer itself says
     // the token has (two).
     let first = host.transfer(&there(), 9, &text(&lock(0xbb, 4, 700, "bob", "carol"))).unwrap();
-    assert_eq!((first.token, first.token_name.as_str(), first.amount.as_str(), first.units), (0, "token", "7.00", 700));
+    assert_eq!((first.token, first.token_name.as_str(), first.amount.as_str(), first.units), (0, "unnamed token", "7.00", 700));
     // WHAT THE BRIDGE WOULD REFUSE NOW is said, in the service's words.
     let to_nobody = lock(0xbb, 3, 5, "nobody", "carol");
     host.would_refuse.insert(logic::hex(&to_nobody), reason::NO_ACCOUNT);
@@ -1593,7 +1593,7 @@ fn a_wrapped_tokens_first_arrival_is_the_same_one_transaction_and_it_is_held_for
     host.arriving(&there(), 0, &body);
     // No wrapped token of it is here: before, the page can name none.
     let before = host.transfer(&there(), 0, &text(&body)).unwrap();
-    assert_eq!((before.token, before.token_name.as_str()), (0, "token"));
+    assert_eq!((before.token, before.token_name.as_str()), (0, "unnamed token"));
     // The receive makes it (number 12).
     let proof = host.proof_of(&there(), 0);
     let received = host.receive(&there(), 0, &text(&body)).unwrap();
@@ -2788,7 +2788,11 @@ fn what_another_chains_page_asks_is_judged_here_and_said_as_it_reads() {
     let body = lock(0xbb, 3, 1000, "bob", "carol");
     let asked = host.asked(&there(), &text(&body)).unwrap();
     assert_eq!((asked.ok, asked.why.as_str(), asked.amount.as_str(), asked.receiver.as_str(), asked.sender.as_str()), (true, "", "10.00", "bob", "carol"));
-    assert_eq!(asked.token_name, "token", "it has no wrapped token here yet");
+    assert_eq!(asked.token_name, "unnamed token", "it has no form here yet, and the transfer names none");
+    // THE TRANSFER SAYS WHAT ITS HOME NETWORK CALLS THE TOKEN: that is its name in the question, before it has a form here.
+    let named = Lock { token: TokenRef { home: [0xbb; 32], token: 4 }, precision: 4, maxIssued: 1_000_000_000, amount: 100_000, receiver: account("bob").value, name: payload::name_bytes("PSI"), issuer: 0, sender: Some(account("carol").value) };
+    let asked_named = host.asked(&there(), &text(&payload::pack(&BridgePayload::Lock(named)).unwrap())).unwrap();
+    assert_eq!((asked_named.token_name.as_str(), asked_named.amount.as_str()), ("PSI", "10.0000"));
     assert_eq!((asked.from.chain.as_str(), asked.here.as_str()), (there().as_str(), here().as_str()));
     // What this chain would refuse: its own words, and not ok.
     host.would_refuse.insert(logic::hex(&body), reason::NO_ACCOUNT);

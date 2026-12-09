@@ -7,7 +7,7 @@
 // (pure, tested); this file draws and calls this chain's own plugin.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
-import { type Answer, type Ask, type Fresh, type Heard, type Here, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage } from "@/lib/talk";
+import { type Answer, type Fresh, type Heard, type Here, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage } from "@/lib/talk";
 
 import {
     ALREADY,
@@ -18,6 +18,7 @@ import {
     byItself,
     askView,
     askWhat,
+    fromNote,
     fromWords,
     hostsToAllow,
     isNotAllowed,
@@ -26,6 +27,8 @@ import {
     postWhat,
     postView,
     posted,
+    type Held,
+    readHeld,
     tooManyByItself,
     whoDelivers,
 } from "./words";
@@ -50,19 +53,8 @@ const show = (name: string, on: boolean) => {
  * signing in (which leaves this document and comes back) loses nothing:
  * the site that asked, as the browser named it, and what it asked.
  */
-type Held = { site: string | null; ask: Ask | null; post: Post | null; answered: boolean | null };
 const KEY = "bridge:check";
-const kept = (): Held => {
-    try {
-        const held = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as Held | null;
-        if (held && (held.site === null || askerOfSite(held.site))) {
-            return { site: held.site, ask: held.ask ? (readMessage(held.ask) as Ask | null) : null, post: held.post ? (readMessage(held.post) as Post | null) : null, answered: held.answered ?? null };
-        }
-    } catch {
-        // Nothing kept, or not ours: start with nothing.
-    }
-    return { site: null, ask: null, post: null, answered: null };
-};
+const kept = (): Held => readHeld(sessionStorage.getItem(KEY));
 const window_id = newId();
 /** This window held nothing from before: it is a new one, not an earlier one brought forward. Said to its opener once. */
 let isNew = sessionStorage.getItem(KEY) === null;
@@ -101,8 +93,8 @@ const siteName = () => {
 /** This network and the one that asks, as a person knows them: by their addresses. */
 const thisNetwork = () => providerOfSite(window.location.origin) ?? window.location.host;
 const otherNetwork = () => (held.site ? askerOfSite(held.site)?.network : null) ?? "the other network";
-/** Under the dock: the app the other network's home page said the messages are from. Only its bridge is heard. */
-let dockApp = "";
+// (Under the dock, the app the other network's home page said the messages are from is `held.app`: kept with the
+// rest, because the dock says it ONCE, to the first document of this window, and signing in here loads another.)
 
 const draw = () => {
     $("who").textContent = state.status === "starting" ? "Connecting" : state.user ? `@${state.user}` : "Not signed in";
@@ -121,6 +113,11 @@ const draw = () => {
         $("ask-site").textContent = siteName();
         $("ask-what").textContent = seen ? askWhat(seen) : failed || "…";
         $("ask-from").textContent = seen ? fromWords(seen.from) : "";
+        // (Behind the (i): when the name was confirmed. Shown on a press, and it stays.)
+        const more = seen ? fromNote(seen.from) : "";
+        show("ask-from-info", !!more);
+        $("ask-from-note").textContent = more;
+        if (!more) show("ask-from-note", false);
         const view = askView({ starting: state.status === "starting", signedIn: !!state.user, known, answered: held.answered, seen, site: siteName(), user: state.user ?? "" });
         show("ask-signin", view.signIn);
         show("ask-without", view.without);
@@ -284,10 +281,11 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (asker.through === "home") {
         const from = dockFrom(event.data);
         if (from !== null) {
-            dockApp = from;
+            held.app = from;
+            keep();
             return;
         }
-        if (dockApp !== "bridge") return;
+        if (held.app !== "bridge") return;
     }
     const message = readMessage(event.data);
     if (!message) return;
@@ -333,6 +331,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     }
 });
 
+$("ask-from-info").addEventListener("click", () => show("ask-from-note", $("ask-from-note").hidden));
 $("ask-yes").addEventListener("click", () => void answer());
 $("ask-signin").addEventListener("click", () => void account.signIn());
 $("ask-without").addEventListener("click", () => void answer());

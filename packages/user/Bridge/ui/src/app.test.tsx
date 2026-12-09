@@ -14,7 +14,11 @@ import { FakePlugin, HERE, PROOF, SAID, THERE, THIRD, deposit, linkOf, progress,
 import { App } from "./app";
 
 // The account menu is the host's, not this app's.
-vi.mock("@shared/components/account-menu", () => ({ AccountMenu: () => null }));
+vi.mock("@shared/components/account-menu", async () => {
+    const { createElement } = await import("react");
+    // (A mark where the shared menu would be mounted: its hooks are what a framed page must not run.)
+    return { AccountMenu: () => createElement("i", { "data-testid": "account-menu" }) };
+});
 vi.mock("@shared/hooks/use-connect-account", () => ({ useConnectAccount: () => ({ mutate: () => {} }) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -27,6 +31,8 @@ const settle = async () => {
 };
 /** Where the library was sent (the hops the page handed to `proceed`: the wallet's pages), in the order it was. */
 let left: string[] = [];
+/** What a framed page asked the dock to show: (app, path), in order. */
+let opened: string[][] = [];
 /** The page's own address in these tests: the bridge's host of a network. */
 const ORIGIN = "https://bridge.chain-a.example";
 /** The provider of the other chain in these tests, and its bridge's site. */
@@ -87,7 +93,7 @@ const show = async (plugin: FakePlugin, address = "/", framed = false) => {
     root = createRoot(host);
     // (Where the page hands a need back to the library, the hop is where the library would go.)
     plugin.proceeded = left;
-    await act(async () => root!.render(<App plugin={plugin} framed={framed} windows={win.windows} pause={() => Promise.resolve()} />));
+    await act(async () => root!.render(<App plugin={plugin} framed={framed} windows={win.windows} pause={() => Promise.resolve()} openApp={(app, path) => opened.push([app, path])} />));
     await settle();
 };
 const again = async () => {
@@ -151,6 +157,7 @@ beforeEach(() => {
     document.body.innerHTML = "";
     copied = [];
     left = [];
+    opened = [];
     win = played();
     window.sessionStorage.clear();
     Object.defineProperty(globalThis.navigator, "clipboard", {
@@ -383,6 +390,73 @@ describe("a link", () => {
         const plugin = new FakePlugin("bob");
         await show(plugin, `/?from=${THERE}&n=9`);
         expect(plugin.acts()).toEqual([]);
+    });
+});
+
+describe("after a no to seeing the balances", () => {
+    const refusedOnce = async (framed: boolean) => {
+        const plugin = new FakePlugin("alice");
+        plugin.granted = false;
+        plugin.answer = "refused";
+        await show(plugin, "/", framed);
+        await press(one("ask-balances"));
+        return plugin;
+    };
+    it("says how to change it, by the wallet's own screen, with a link there; the button now reads “Ask again”", async () => {
+        await refusedOnce(false);
+        expect(words(one("said-no"))).toBe(
+            "You said no to this. To allow it, open Wallet, Settings, and under “Apps that can read your balances” press Forget next to bridge. Then ask again here. Open Wallet's Settings",
+        );
+        // ON ITS OWN HOST a plain link to the wallet's Settings on this network.
+        const link = one("wallet-settings") as HTMLAnchorElement;
+        expect(link.getAttribute("href")).toBe("https://tokens.chain-a.example/settings");
+        expect(words(one("ask-balances"))).toBe("Ask again");
+        expect(opened).toEqual([]);
+    });
+    it("IN THE DOCK the link asks the dock for the wallet's Settings and nothing navigates; allowed after that, the line is gone", async () => {
+        const plugin = await refusedOnce(true);
+        await press(one("wallet-settings"));
+        expect(opened).toEqual([["tokens", "/settings"]]);
+        // The person had the wallet forget it and asks again: granted.
+        plugin.answer = "granted";
+        await press(one("ask-balances"));
+        expect(one("said-no")).toBeNull();
+        expect(one("balances-not-seen")).toBeNull();
+    });
+    it("before any answer there is no such line", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.granted = false;
+        await show(plugin);
+        expect(one("said-no")).toBeNull();
+        expect(words(one("ask-balances"))).toBe("Let the bridge see your balances");
+    });
+});
+
+describe("another app's link names the token by its name", () => {
+    it("with the balances seen, the token handed over by its name is the one chosen in the list", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.tokens = [
+            { token: 7, token_name: "CFE", balance: "100.00", can_send: true, why: "", home_chain: "" },
+            { token: 8, token_name: "TEA", balance: "3.00", can_send: true, why: "", home_chain: "" },
+        ];
+        await show(plugin, "/?to=bob%40chain-b.example&token=cfe&amount=2");
+        const chosenOnes = all("token-choice", section("send")).filter((row) => (row.querySelector("input") as HTMLInputElement).checked);
+        expect(chosenOnes.map((row) => row.dataset.token)).toEqual(["7"]);
+        expect((one("send-amount") as HTMLInputElement).value).toBe("2");
+    });
+});
+
+describe("in the dock the page does not mount the account menu", () => {
+    it("ON ITS OWN HOST the shared account menu is there; FRAMED it is not mounted at all (its watch of this host's session would send the frame to the sign-in page)", async () => {
+        await show(new FakePlugin("alice"));
+        expect(one("account-menu")).toBeTruthy();
+        expect(words(one("whoami"))).toBe("alice");
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        await show(new FakePlugin("alice"), "/", true);
+        expect(one("account-menu")).toBeNull();
+        // (Who is signed in is still known to the page; the dock hides the name it shows itself.)
+        expect(words(one("whoami"))).toBe("alice");
     });
 });
 

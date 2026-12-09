@@ -220,6 +220,16 @@ export const NOT_SIGNED = `T${CANNOT_SIGN_FOR_TWO_APPS.slice(1)}`;
 export const CANNOT_SEE_BALANCES = "The bridge cannot see your balances yet.";
 export const LET_IT_SEE = "Let the bridge see your balances";
 export const NOT_LET = "You did not let the bridge see your balances: name the token by its symbol or its number.";
+/**
+ * AFTER A NO, the wallet does not put the bridge before the person again
+ * until they have it forget the answer: the button here would do nothing.
+ * So the way to change it is said, by the wallet's own screen and words
+ * (Wallet, Settings, the card "Apps that can read your balances", Forget).
+ */
+export const SAID_NO = "You said no to this. To allow it, open Wallet, Settings, and under “Apps that can read your balances” press Forget next to bridge. Then ask again here.";
+export const OPEN_WALLET_SETTINGS = "Open Wallet's Settings";
+export const WALLET_SETTINGS_PATH = "/settings";
+export const ASK_AGAIN = "Ask again";
 export const NOTHING_TO_SEND = "You hold no token here. Name one by its symbol or its number if that is wrong.";
 /** A token of the send form: its name, and what the person has of it. */
 export const youHave = (name: string, balance: string) => `${name}   you have ${balance}`;

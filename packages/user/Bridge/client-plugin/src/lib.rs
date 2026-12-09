@@ -322,6 +322,17 @@ fn first_arrival(body: &[u8], units: u64) -> String {
     }
 }
 
+/// What a token that has no form here yet is called: what its home
+/// network calls it, as the transfer itself says ("PSI"); "unnamed token"
+/// where the transfer names none (it reads after an amount).
+fn first_name(body: &[u8]) -> String {
+    const UNNAMED: &str = "unnamed token";
+    match bridge_core::payload::unpack(body) {
+        Some(bridge_core::BridgePayload::Lock(lock)) => bridge_core::payload::name_text(&lock.name).unwrap_or_else(|| UNNAMED.to_string()),
+        _ => UNNAMED.to_string(),
+    }
+}
+
 /// The body a caller gave as text. Empty text: none given.
 /// RECEIVE, however the proof is had. `proof` None: the relay app's
 /// plugin fetches it from the sending chain's provider. Some: the bytes
@@ -490,7 +501,7 @@ async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<
     };
     let (name, amount) = match token {
         Some(token) => shown(token, units).await?,
-        None => ("token".to_string(), first_arrival(&body, units)),
+        None => (first_name(&body), first_arrival(&body, units)),
     };
     if said.receiver != user.to_string() {
         return Ok(Received { text: format!("Received: {amount} {name} is waiting for {}, who takes it into their balance.", said.receiver), taken: false });
@@ -538,7 +549,7 @@ async fn waiting_of(from_chain: &str, seq: u64, body: Vec<u8>) -> Result<Waiting
         (waiting.token_name, waiting.amount) = match judged.said.token {
             Some(token) => shown(token, units).await?,
             // No wrapped token yet: the amount with the decimal places the transfer names.
-            None => ("token".to_string(), first_arrival(&body, units)),
+            None => (first_name(&body), first_arrival(&body, units)),
         };
         waiting.token = judged.said.token.unwrap_or(0);
         waiting.units = units;
@@ -1045,7 +1056,7 @@ impl ApiHandler for Bridge {
         let units = judged.said.units.unwrap_or(0);
         let (token_name, amount) = match judged.said.token {
             Some(token) => shown(token, units).await?,
-            None => ("token".to_string(), first_arrival(&body, units)),
+            None => (first_name(&body), first_arrival(&body, units)),
         };
         let sender = match bridge_core::payload::unpack(&body) {
             Some(bridge_core::BridgePayload::Lock(lock)) => lock.sender,
