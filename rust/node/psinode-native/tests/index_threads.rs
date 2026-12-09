@@ -1255,6 +1255,131 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     assert!(error.contains("block exceeds maxCannotFailEventsPerBlock (7)"), "{error}");
 }
 
+/// The trial run of a transaction runs its index requests too, on the
+/// thread that does the trial, and keeps nothing of what they write. What
+/// each used is remembered: the same request in a block is compared with
+/// it, in the record the node keeps of each index service.
+#[test]
+fn a_trial_run_measures_index_requests_and_keeps_nothing() {
+    let mut node = Node::new("trial", Mode::Threads);
+    node.produce_genesis(Load::Standard);
+    let before = node.events();
+
+    // The trial: a block that is never closed, whose index requests go to
+    // no index thread
+    let bc = BlockContext::new(&node.system_context, node.revision.clone(), node.writer.clone(), true).unwrap();
+    bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+    *bc.trial_index.borrow_mut() = Some(Vec::new());
+    let (trace, result) = bc.push_transaction(transaction(1), true, true);
+    result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    let samples = bc.run_trial_index().unwrap();
+    drop(bc);
+    let by = |name: &str| *samples.iter().find(|sample| sample.service == account(name)).unwrap();
+    assert_eq!(samples.len(), 4);
+    assert!(!by("idxa").failed && by("idxa").gas_used > 0 && by("idxa").ns > 0);
+    assert!(by("idxfail").failed);
+    // (the thread of the services that cannot fail counts no gas)
+    assert_eq!((by("idxroot").thread, by("idxroot").gas_used), (1, 0));
+    assert_eq!(by("idxb").thread, 2);
+    // Nothing was stored, and no record of the services was made
+    assert_eq!(node.events(), before);
+    assert!(node.threads().reputation().is_empty());
+    let threads = node.threads();
+    assert_eq!(threads.estimates.get(by("idxa").key).unwrap().gas_used, by("idxa").gas_used);
+
+    // The same transaction in a block: the same requests, the same gas
+    node.produce(1);
+    let reputation = threads.reputation();
+    let a = reputation[&account("idxa")];
+    assert_eq!((a.events, a.failed, a.gas_used), (1, 0, by("idxa").gas_used));
+    assert_eq!(a.gas_ratio(), Some((1.0, 0.0)));
+    assert!(a.ns_per_gas().unwrap() > 0.0);
+    assert_eq!(reputation[&account("idxfail")].failed, 1);
+    // A request that had no trial run is not compared: `idxb`'s value is
+    // what its transaction read, which is another in the next block
+    assert_eq!(reputation[&account("idxb")].compared, 1);
+    node.produce(1);
+    assert_eq!(threads.reputation()[&account("idxa")].compared, 2);
+    assert_eq!(threads.reputation()[&account("idxb")].compared, 1);
+    assert_eq!(threads.reputation()[&account("idxb")].events, 2);
+}
+
+/// The node that produces a block puts off a transaction from its queue
+/// when an index thread cannot be expected to finish the transaction's
+/// requests before the block must be closed. It is the node's own
+/// judgement: nothing is recorded, and a node that follows applies
+/// whatever the block holds.
+#[test]
+fn a_producer_puts_off_what_an_index_thread_has_no_time_for() {
+    use psinode_native::index_threads::{IndexRequest, DEFAULT_NS_PER_GAS};
+    use std::time::{Duration, Instant};
+    const GAS: u64 = 20_000_000;
+    let mut producer = Node::new("budget", Mode::Threads);
+    let mut follower = Node::new("budget-follower", Mode::Threads);
+    let (genesis_block, _) = producer.produce_genesis(Load::Requests(1, 2, "idxslow", GAS));
+    follower.apply(&genesis_block).unwrap();
+    let threads = producer.threads();
+    threads.reserve.set(Duration::from_millis(10));
+    let request = IndexRequest {
+        event_num: 0,
+        trx_num: 0,
+        emitter: psibase::TRANSACTION_SERVICE,
+        service: account("idxslow"),
+        gas: GAS,
+        key: b"k1".to_vec(),
+        value: Some(b"hello".to_vec()),
+    };
+    // Nothing is known of the service: its stated gas at the dearest rate
+    let ceiling = (GAS as f64 * DEFAULT_NS_PER_GAS) as u64;
+    assert_eq!(threads.estimate_ns(&request), ceiling);
+
+    // Time for it: taken. The time allowed is the thread's backlog until
+    // the thread has done the work, and then it is given back.
+    let bc = producer.begin();
+    bc.set_index_deadline(Instant::now() + Duration::from_secs(600));
+    bc.defer_uncompiled_code.set(true);
+    let (trace, result) = bc.push_transaction(transaction(1), true, true);
+    result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    let waiting = Instant::now() + Duration::from_secs(60);
+    while bc.index_backlog_ns(2).unwrap() != 0 {
+        assert!(Instant::now() < waiting, "the thread's backlog was not given back");
+        std::thread::yield_now();
+    }
+    // No time for it (the block must be closed within the reserve): put
+    // off, and not in the block
+    bc.set_index_deadline(Instant::now() + Duration::from_millis(5));
+    let (_, result) = bc.push_transaction(transaction(2), true, true);
+    assert!(matches!(result.unwrap_err(), psinode_native::error::Error::Deferred(_)));
+    assert_eq!(threads.postponed.get(), 1);
+    assert_eq!(bc.index_backlog_ns(2), Some(0));
+    // Not from the queue (a node's own transaction, a block applied):
+    // never put off
+    bc.defer_uncompiled_code.set(false);
+    let (trace, result) = bc.push_transaction(transaction(3), true, true);
+    result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    let (block, id) = producer.finish(&bc);
+    assert_eq!(block.transactions.len(), 2);
+    assert_eq!(follower.apply(&block).unwrap(), id);
+    // The transaction that was put off is taken in the next block
+    let bc = producer.begin();
+    bc.set_index_deadline(Instant::now() + Duration::from_secs(600));
+    bc.defer_uncompiled_code.set(true);
+    let (trace, result) = bc.push_transaction(transaction(2), true, true);
+    result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    bc.defer_uncompiled_code.set(false);
+    let (block, id) = producer.finish(&bc);
+    assert_eq!(follower.apply(&block).unwrap(), id);
+
+    // Now the service has a record: what is allowed for its next request
+    // is what its events took, and never more than its stated gas at its
+    // own rate
+    let stats = threads.reputation()[&account("idxslow")];
+    assert_eq!((stats.events, stats.failed), (3, 3));
+    let allowed = threads.estimate_ns(&request);
+    let own_ceiling = (GAS as f64 * stats.ns_per_gas().unwrap()) as u64;
+    assert!(allowed <= own_ceiling && allowed as f64 >= stats.mean_ns() * 0.99, "{allowed} {own_ceiling}");
+}
+
 /// What a service is (one that cannot fail, or not) is what it was when
 /// the block began, for the transaction that makes the request and for
 /// the thread that indexes it alike: a flag set or taken away in a block

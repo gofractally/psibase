@@ -529,10 +529,10 @@ right. Words in quotation marks are the owner's.
 | 2a | The block's record of failed events stays. "Producer always logs the failed index (either fail list, bitset, or success list depending on size)". Every node runs every event and compares | **BUILT** as a check in both directions. The form: **BUILT** as one coder with two meanings, and no record when nothing failed, see [The record's form](#the-records-form) |
 | 3 | "the producers wall clock stop still remains, it cancels the active transaction and any events it emitted, indexers cannot see any events until a transaction is committed." | **BUILT** and tested: a transaction that the producer's clock stops after it made three index requests leaves nothing on any index thread |
 | 4 | "event processing threads cannot call other services, and can only read/write their own database." | **BUILT**: a call out of an index service fails the event ("an index service cannot call another service"). Tested |
-| 5 | "the virtual server needs to charge based on estimate gas when indexEvent(gas...) so the total cost of gas is billed like CPU." "the user is always billed the upper estimate." | **NOT BUILT**. Step E. Not yet looked at: where the node hands the virtual server a transaction's CPU figure |
-| 6 | The node's trial run of a transaction also runs its events, one after another on one worker, and records for each transaction and thread the gas used and the time | **NOT BUILT** (step C) |
-| 7 | The producer's budget for an index thread: time to the block's deadline, less a reserve (50 ms, configurable), less what is already admitted. A transaction whose events do not fit on every thread it uses is put off to the next block; nothing is recorded. The thread publishes real gas and time; the chain thread takes back the difference. "the producer still maintains its own subjective measure of gas per sec, per service and uses estimated wallclock remaining to soft-fail transaction that might blow past the limit regardless of the objective gas left." "basic principle, the producer attempts to use its own metrics to determine if it should 'soft abort' a transaction, the user is always billed the upper estimate." | **NOT BUILT** (step D). The thread already counts gas used (`IndexStats::gas_used`) |
-| 8 | "each indexer service gets a reputation for the variance in its runtime, and variance in its gas usage relative to dry-run estimate. We can track this subjectively, logging it in block summary." For each index service: ns a gas, variance of time, the ratio of real gas to trial gas and its variance. The budget charges the trial estimate widened by the variance, never more than the stated limit at the service's ns a gas (this last reading is the coordinator's, not the owner's words). One log line a block for each active service; shown under `/native/admin/perf` | **NOT BUILT** (step C) |
+| 5 | "the virtual server needs to charge based on estimate gas when indexEvent(gas...) so the total cost of gas is billed like CPU." "the user is always billed the upper estimate." | **NOT BUILT**. Where the hand-over is, and what the node must add, is in [Billing](#billing-where-the-hand-over-is-step-e-not-built) |
+| 6 | The node's trial run of a transaction also runs its events, one after another on one worker, and records for each transaction and thread the gas used and the time | **BUILT** in the node's library and tested; on a running node it does not happen yet. See [Trial runs, records and the budget](#trial-runs-records-and-the-budget-steps-c-and-d) |
+| 7 | The producer's budget for an index thread: time to the block's deadline, less a reserve (50 ms, configurable), less what is already admitted. A transaction whose events do not fit on every thread it uses is put off to the next block; nothing is recorded. The thread publishes real gas and time; the chain thread takes back the difference. "the producer still maintains its own subjective measure of gas per sec, per service and uses estimated wallclock remaining to soft-fail transaction that might blow past the limit regardless of the objective gas left." "basic principle, the producer attempts to use its own metrics to determine if it should 'soft abort' a transaction, the user is always billed the upper estimate." | **BUILT** and tested, and wired into the producer's loop. See the same section |
+| 8 | "each indexer service gets a reputation for the variance in its runtime, and variance in its gas usage relative to dry-run estimate. We can track this subjectively, logging it in block summary." For each index service: ns a gas, variance of time, the ratio of real gas to trial gas and its variance. The budget charges the trial estimate widened by the variance, never more than the stated limit at the service's ns a gas (this last reading is the coordinator's, not the owner's words). One log line a block for each active service; shown under `/native/admin/perf` | **BUILT**: the record and the log line. **NOT BUILT**: `/native/admin/perf` (it does not show the index threads' other numbers either) |
 | 9 | A consensus cap on stated event gas for a thread in a block | **OPEN**. The coordinator's proposal. Not confirmed by the owner. Not built |
 | 10 | "* merkle events cannot fail *... they are a special class, a trusted service, with a defined workload." "there is no gas estimate for merkles, and they run without gas metering." | **BUILT** (`CodeRow::INDEX_CANNOT_FAIL`): its events state no gas (`gas` must be 0), run in an engine that counts none, are never marked, and a record that marks one is refused. A trap in one is handled as before |
 | 11 | "as a result there is a consensus budget of number merkle events per block, and all merkle events go to a single thread so that they do not compete with other threads. The problem we face is that the last transaction of a block could flood the merkle index... thus we have a max merkle event emit per transaction... configured by producers, defaulting to 7." | **BUILT** and tested, with a placeholder for the block's limit: [The cannot-fail thread](#the-cannot-fail-thread) |
@@ -621,6 +621,132 @@ transaction the producer's clock stops), `a_failed_event_is_read_for_an_hour`,
 `a_host_call_is_paid_in_gas`, `a_failure_of_the_node_is_not_the_events`.
 In the engine crate: `gas_is_a_count_of_operators`, `gas_vectors`, and the
 ignored `measure_gas`. Ignored here: `measure_host_calls`.
+
+### Trial runs, records and the budget (steps C and D)
+
+Everything in this section is this node's own: its clock, its
+measurements, its judgement. Nothing of it is in a block and no node
+checks another's.
+
+**A sample.** For every index event an index thread measures the gas it
+used and the time it took (`Sample`). The join hands them to the chain
+thread.
+
+**The record of an index service** (`ServiceStats`, the owner's
+"reputation"; `IndexThreads::reputation`). For each index service, since
+the node started:
+
+- events, failed events, gas used, time;
+- time for one gas (time / gas);
+- the mean and the standard deviation of an event's time;
+- for events that had a trial run: the mean and the standard deviation of
+  (gas used in the block / gas used in the trial run).
+
+One log line a block for each service that had events in it (level info):
+`Block N: index service S: E events (F failed), G gas, T us; so far X ns a
+gas, Y us an event (deviation Z us), gas against the trial run R
+(deviation D, C events)`.
+
+**The trial run** (`IndexThreads::trial`, `BlockContext::trial_index`,
+`BlockContext::run_trial_index`).
+
+- A block context that is a trial keeps the index requests its
+  transaction makes instead of handing them to a thread.
+- After the transaction, they are run one after another on the same
+  thread, each as its index thread would run it (the same engine, the same
+  gas, the same host rules), on the parent block's state.
+- Nothing they write is kept.
+- What each used (gas, time) is remembered under a key made from the
+  request itself: emitter, service, gas, key, value (`event_key`). The
+  same request in a block finds it by that key. So no transaction id is
+  needed, and a request whose value differs between trial and block is
+  simply not compared. At most 131,072 are remembered; then the node
+  forgets them all and begins again.
+- A trial sees each thread's database as the parent block left it, not as
+  earlier transactions of the block being built will leave it. It is an
+  estimate.
+
+**The budget** (`BlockIndex::emit`, `IndexThreads::estimate_ns`).
+
+- Used only by the node that produces a block, only for a transaction it
+  took from its queue, only when it was told the block's deadline, and
+  only for threads 2 and 3. Thread 1 is limited by count.
+- The time allowed for a request, before it runs:
+  - its trial run's time plus one standard deviation of the service's
+    times;
+  - with no trial run but a record: the service's mean time plus two
+    standard deviations (my choice);
+  - with neither: its stated gas at 0.3 ns a gas (`DEFAULT_NS_PER_GAS`,
+    the dearest thing measured);
+  - and never more than its stated gas at the service's own time for a
+    gas (the coordinator's reading of the owner).
+- A thread's backlog is the sum of the time allowed for the requests it
+  was given and has not finished. The thread publishes how far it is
+  (`BlockShared::progress`); the chain thread takes finished requests off
+  the backlog each time it looks. So time that was allowed and not used
+  comes back, without the thread sending a number.
+- A request is admitted when backlog + its allowed time is at most the
+  time to the deadline less the reserve (`IndexThreads::reserve`, 50 ms
+  unless set). Otherwise the transaction is put off to a later block, like
+  the one that does not fit the block's event count. Nothing is recorded.
+  `IndexThreads::postponed` counts them.
+- This is also the owner's "uses estimated wallclock remaining to
+  soft-fail transaction that might blow past the limit regardless of the
+  objective gas left": the judgement is in time, from this node's
+  measured time for a gas, not in gas.
+- A transaction that fails or is put off gives back what was allowed for
+  its requests.
+- The producer's loop tells the block its deadline before each
+  transaction (`producer.rs`, from the block timer).
+
+**What is not done.**
+
+- **On a running node no trial run of index requests happens yet.** The
+  hook is in the speculative run (`run_queue.rs`), but the threads that do
+  speculative runs have no `IndexThreads`. They need one each (it can run
+  inline) sharing the node's `Estimates`. Until then the budget uses the
+  service's record, or the stated gas.
+- A trial run while the same thread's real index thread is working was not
+  tested (two writers of one `events` database, one of which keeps
+  nothing).
+- A transaction that could never fit (its stated gas at the dearest rate
+  is more than a whole block) is put off every time. The producer's queue
+  needs a rule to drop it. Not built.
+- The record is not stored: it starts empty when the node starts.
+
+Tests: `a_trial_run_measures_index_requests_and_keeps_nothing`,
+`a_producer_puts_off_what_an_index_thread_has_no_time_for`.
+
+### Billing: where the hand-over is (step E, NOT BUILT)
+
+**How CPU is billed today.** The node does not push a number. The
+transaction service pulls it:
+
+1. In `Transact`'s `processTransaction`, after the actions and the
+   `onTransaction` callbacks (`packages/system/Transact/src/Transact.cpp`,
+   the block under `resMonitoringEnabled()`), it calls
+   `CpuLimit::getCpuTime()`.
+2. `CpuLimit` calls the host function `clockTimeGet` with the CPU clock
+   (2 or 3). The node answers with `TransactionContext::get_billable_time`
+   (`native_functions.rs`, `clock_time_get`).
+3. `Transact` gives the number to `VirtualServer::useCpuSys(sender, ns)`,
+   then calls `VirtualServer::finishTx`.
+
+**What the node must add for event gas** (one number a transaction, as
+psibase-ea asked):
+
+- The sum of the gas stated in the transaction's `indexEvent` calls so
+  far (threads 2 and 3; thread 1 states none). The chain thread already
+  sees every request; it needs one counter that begins at zero with each
+  transaction.
+- A way for `Transact` to read it at the same place it reads the CPU
+  time. Proposed: a host function `indexGasStated() -> u64`, for a
+  privileged service. Unlike the CPU time it is the same on every node, so
+  it needs no subjective service in between: `Transact` can call it and
+  pass it to `VirtualServer` next to `useCpuSys`.
+- A new host function is a change to which modules are admitted, so it
+  needs its C++ twin before any service imports it.
+- Not built: the counter, the host function, the service side.
 
 ### Host calls: what an index service may call and what it costs
 

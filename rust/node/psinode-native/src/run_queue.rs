@@ -478,7 +478,17 @@ pub fn run_action(
                 // What it changes is never written and is held in memory:
                 // bounded, the same on whichever thread this is.
                 bc.db.set_change_limit(Some(crate::db::SPECULATIVE_CHANGE_LIMIT));
+                // The index requests it makes are run too, here, after
+                // it, where this thread can (`IndexThreads::trial`): what
+                // they take is what a producer allows for them.
+                *bc.trial_index.borrow_mut() = Some(Vec::new());
                 let result = tc.exec_non_trx_action(0, action.clone());
+                if result.is_ok() {
+                    if let Err(e) = bc.run_trial_index() {
+                        log::debug!(target: "psinode", "the trial run of index requests failed: {e}");
+                    }
+                }
+                bc.trial_index.borrow_mut().take();
                 bc.db.set_change_limit(None);
                 let _ = bc.db.abort_subjective();
                 result

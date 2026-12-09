@@ -209,6 +209,9 @@ pub struct BlockContext {
     /// Which services were index services that cannot fail when the
     /// block began, as far as this block has asked.
     cannot_fail_services: RefCell<std::collections::BTreeMap<AccountNumber, bool>>,
+    /// `Some`: this block is a trial run, and the index requests made in
+    /// it are kept here to be run by [`BlockContext::run_trial_index`].
+    pub trial_index: RefCell<Option<Vec<(usize, crate::index_threads::IndexRequest)>>>,
     max_cannot_fail: Cell<[u32; 2]>,
     /// The block's index work, where the node has index threads and the
     /// block is one of the chain's (`keep_ui_events`).
@@ -322,6 +325,7 @@ impl BlockContext {
             cannot_fail_count: Cell::new(0),
             cannot_fail_tx_start: Cell::new(0),
             cannot_fail_services: RefCell::default(),
+            trial_index: RefCell::new(None),
             max_cannot_fail: Cell::new([
                 ConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK,
                 ConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION,
@@ -1515,6 +1519,35 @@ impl BlockContext {
         self.index.borrow().as_ref().map(|index| index.progress(thread))
     }
 
+    /// When the block being produced must be closed: from now on a
+    /// transaction from the queue is put off if an index thread cannot be
+    /// expected to finish its requests in time (`BlockIndex::emit`).
+    pub fn set_index_deadline(&self, deadline: std::time::Instant) {
+        if let Some(index) = self.index.borrow_mut().as_mut() {
+            index.deadline = Some(deadline);
+        }
+    }
+
+    /// The time allowed for what index thread `thread` was given in this
+    /// block and has not finished (`BlockIndex::backlog_ns`).
+    pub fn index_backlog_ns(&self, thread: usize) -> Option<u64> {
+        self.index.borrow_mut().as_mut().map(|index| index.backlog_ns(thread))
+    }
+
+    /// The trial run of the index requests made since
+    /// [`BlockContext::trial_index`] was set, by this thread's
+    /// `IndexThreads` (`IndexThreads::trial`). Nothing where this context
+    /// has none, or none were made.
+    pub fn run_trial_index(&self) -> Result<Vec<crate::index_threads::Sample>> {
+        let requests = self.trial_index.borrow_mut().take().unwrap_or_default();
+        let threads = self.system_context.index_threads.borrow().clone();
+        let (Some(threads), false) = (threads, requests.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let current = self.current.borrow();
+        threads.trial(self.db.get_base_revision(), current.header.blockNum, current.header.time, &requests)
+    }
+
     /// For a test of a node that follows: this block is built as by a
     /// producer that holds itself to other limits than the chain's.
     #[doc(hidden)]
@@ -1602,19 +1635,24 @@ impl BlockContext {
                 "an index service that cannot fail is indexed on the thread of the services that cannot fail only",
             )?;
         }
+        let request = || crate::index_threads::IndexRequest {
+            event_num: count,
+            trx_num: self.transactions_applied.get(),
+            emitter,
+            service,
+            gas,
+            key: key.to_vec(),
+            value: value.map(<[u8]>::to_vec),
+        };
         if let Some(index) = self.index.borrow_mut().as_mut() {
-            index.emit(
-                thread as usize,
-                crate::index_threads::IndexRequest {
-                    event_num: count,
-                    trx_num: self.transactions_applied.get(),
-                    emitter,
-                    service,
-                    gas,
-                    key: key.to_vec(),
-                    value: value.map(<[u8]>::to_vec),
-                },
-            )?;
+            if let Err(e) = index.emit(thread as usize, request(), self.defer_uncompiled_code.get()) {
+                if let Error::Deferred(why) = &e {
+                    *self.deferral.borrow_mut() = Some(why.clone());
+                }
+                return Err(e);
+            }
+        } else if let Some(trial) = self.trial_index.borrow_mut().as_mut() {
+            trial.push((thread as usize, request()));
         }
         self.index_event_count.set(count + 1);
         Ok(count)

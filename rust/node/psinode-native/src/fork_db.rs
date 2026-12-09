@@ -2989,6 +2989,14 @@ impl ForkDb {
         }
     }
 
+    /// When the block being produced must be closed, for the index
+    /// threads' budget (`BlockContext::set_index_deadline`).
+    pub fn set_index_deadline(&self, deadline: std::time::Instant) {
+        if let Some(bc) = &self.block_context {
+            bc.set_index_deadline(deadline);
+        }
+    }
+
     /// C++ `ForkDb::pushTransaction`: applies a transaction from the
     /// producer's queue to the block being produced. What became of it
     /// (applied, failed) reaches whoever waits through the transaction

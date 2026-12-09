@@ -34,11 +34,11 @@ use crate::transaction_context::TransactionContext;
 use psibase as nt;
 use psibase::{AccountNumber, Action, BlockNum, BlockTime, Checksum256, CodeRow, DbId, MethodNumber, SignedTransaction};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::MaybeUninit;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How many index threads a chain has: `events0` to `events3`. The one
@@ -501,6 +501,126 @@ pub struct BlockShared {
     pub engine_fails_at: Option<u32>,
 }
 
+// ── What this node has measured (local; nothing of it is consensus) ─────────
+
+/// What one index event took, as the thread that ran it measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sample {
+    pub thread: usize,
+    pub service: AccountNumber,
+    /// [`event_key`] of the request.
+    pub key: u64,
+    pub gas_stated: u64,
+    pub gas_used: u64,
+    pub ns: u64,
+    pub failed: bool,
+}
+
+/// What names an index request to this node, whatever block or trial run
+/// it is in: who made it, for whom, with what gas, key and value. A
+/// transaction's trial run and its run in a block make the same requests,
+/// so this pairs the two. Local: any hash would do.
+pub fn event_key(request: &IndexRequest) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (request.emitter.value, request.service.value, request.gas, &request.key, &request.value).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What a trial run found for an index request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Trial {
+    pub gas_used: u64,
+    pub ns: u64,
+}
+
+/// The trial runs this node remembers, by [`event_key`]. Shared by the
+/// node's index threads and whatever does trial runs.
+#[derive(Default)]
+pub struct Estimates {
+    trials: Mutex<HashMap<u64, Trial>>,
+}
+impl Estimates {
+    /// The most it remembers; then it forgets all and begins again.
+    pub const MOST: usize = 1 << 17;
+    pub fn get(&self, key: u64) -> Option<Trial> {
+        self.trials.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied()
+    }
+    pub fn put(&self, key: u64, trial: Trial) {
+        let mut trials = self.trials.lock().unwrap_or_else(|e| e.into_inner());
+        if trials.len() >= Self::MOST {
+            trials.clear();
+        }
+        trials.insert(key, trial);
+    }
+}
+
+/// An index service's record on this node (the owner's "reputation"):
+/// how long its events take, how even that is, and how the gas it uses
+/// in a block compares with what the trial run of the same request used.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ServiceStats {
+    pub events: u64,
+    pub failed: u64,
+    pub gas_used: u64,
+    pub ns: u64,
+    /// Sum of the squares of the events' times, in ns.
+    pub ns_squares: f64,
+    /// Events that had a trial run to compare with, and the sum and the
+    /// sum of squares of (gas used in the block / gas used in the trial).
+    pub compared: u64,
+    pub ratio: f64,
+    pub ratio_squares: f64,
+}
+impl ServiceStats {
+    fn add(&mut self, sample: &Sample, trial: Option<Trial>) {
+        self.events += 1;
+        self.failed += u64::from(sample.failed);
+        self.gas_used = self.gas_used.saturating_add(sample.gas_used);
+        self.ns = self.ns.saturating_add(sample.ns);
+        self.ns_squares += (sample.ns as f64).powi(2);
+        if let Some(trial) = trial.filter(|trial| trial.gas_used != 0) {
+            let ratio = sample.gas_used as f64 / trial.gas_used as f64;
+            self.compared += 1;
+            self.ratio += ratio;
+            self.ratio_squares += ratio * ratio;
+        }
+    }
+    /// Time for one gas, where the service's events used any.
+    pub fn ns_per_gas(&self) -> Option<f64> {
+        (self.gas_used != 0).then(|| self.ns as f64 / self.gas_used as f64)
+    }
+    pub fn mean_ns(&self) -> f64 {
+        if self.events == 0 {
+            0.0
+        } else {
+            self.ns as f64 / self.events as f64
+        }
+    }
+    /// The standard deviation of an event's time.
+    pub fn deviation_ns(&self) -> f64 {
+        if self.events == 0 {
+            return 0.0;
+        }
+        (self.ns_squares / self.events as f64 - self.mean_ns().powi(2)).max(0.0).sqrt()
+    }
+    /// The mean and the standard deviation of (gas in the block / gas in
+    /// the trial run).
+    pub fn gas_ratio(&self) -> Option<(f64, f64)> {
+        (self.compared != 0).then(|| {
+            let mean = self.ratio / self.compared as f64;
+            (mean, (self.ratio_squares / self.compared as f64 - mean * mean).max(0.0).sqrt())
+        })
+    }
+}
+
+/// Time for one gas where this node has measured nothing yet: the dearest
+/// thing an index service can do (INDEX-THREADS.md, host calls).
+pub const DEFAULT_NS_PER_GAS: f64 = 0.3;
+/// What a producer keeps free at the end of a block for the join and the
+/// header, unless told otherwise ([`IndexThreads::reserve`]).
+pub const DEFAULT_RESERVE: Duration = Duration::from_millis(50);
+
 /// Where the time of failed events went on the node that ran them: sums
 /// over `failed_events` events. `context` is over every new instance, of a
 /// failed event or not.
@@ -560,6 +680,8 @@ pub struct PartitionResult {
     pub parts: FailedParts,
     /// Gas the thread's events used.
     pub gas_used: u64,
+    /// Each event, as measured.
+    pub samples: Vec<Sample>,
     /// Instances of index services made for the block (one for a service
     /// and one more for each of its events that failed before its last).
     pub instances: u32,
@@ -715,6 +837,7 @@ impl Partition {
             queued_events: 0,
             parts: FailedParts::default(),
             gas_used: 0,
+            samples: Vec::new(),
             transaction: Duration::ZERO,
             instances: 0,
         };
@@ -814,7 +937,19 @@ impl Partition {
                         out.transaction += closing.elapsed();
                         Ok(())
                     })();
-                    out.gas_used += gas - tc.fuel.get().unwrap_or(gas).min(gas);
+                    let used = gas - tc.fuel.get().unwrap_or(gas).min(gas);
+                    out.gas_used += used;
+                    if !result.as_ref().is_err_and(is_node_failure) {
+                        out.samples.push(Sample {
+                            thread,
+                            service: request.service,
+                            key: event_key(request),
+                            gas_stated: request.gas,
+                            gas_used: used,
+                            ns: event_began.elapsed().as_nanos() as u64,
+                            failed: result.is_err(),
+                        });
+                    }
                     match result {
                         Ok(()) => {
                             wrote = true;
@@ -941,6 +1076,7 @@ impl Partition {
             queued_events: 0,
             parts: FailedParts::default(),
             gas_used: 0,
+            samples: Vec::new(),
             transaction: Duration::ZERO,
             instances: 1,
         }
@@ -1021,6 +1157,16 @@ pub struct IndexThreads {
     #[doc(hidden)]
     pub engine_fails_at: Cell<Option<u32>>,
     stats: Cell<IndexStats>,
+    /// Each index service's record on this node.
+    reputation: RefCell<BTreeMap<AccountNumber, ServiceStats>>,
+    /// The trial runs this node remembers.
+    pub estimates: Arc<Estimates>,
+    /// What a producer keeps free at the end of a block.
+    pub reserve: Cell<Duration>,
+    /// Transactions put off because an index thread had no time left.
+    pub postponed: Cell<u64>,
+    /// The partition state of trial runs on this thread.
+    trial: RefCell<Partition>,
 }
 
 impl IndexThreads {
@@ -1032,8 +1178,87 @@ impl IndexThreads {
             root_in_header: Cell::new(false),
             engine_fails_at: Cell::new(None),
             stats: Cell::new(IndexStats::default()),
+            reputation: RefCell::default(),
+            estimates: Arc::default(),
+            reserve: Cell::new(DEFAULT_RESERVE),
+            postponed: Cell::new(0),
+            trial: RefCell::new(Partition::new()),
         }
     }
+    /// Each index service's record on this node.
+    pub fn reputation(&self) -> BTreeMap<AccountNumber, ServiceStats> {
+        self.reputation.borrow().clone()
+    }
+
+    /// The time a producer allows for an index request before it has run:
+    /// what its trial run took, widened by one standard deviation of the
+    /// service's times; without a trial run, the service's mean and two
+    /// deviations; and never more than its stated gas at the service's
+    /// time for a gas (with nothing measured: the stated gas at
+    /// [`DEFAULT_NS_PER_GAS`]). Local.
+    pub fn estimate_ns(&self, request: &IndexRequest) -> u64 {
+        let stats = self.reputation.borrow().get(&request.service).copied().unwrap_or_default();
+        let ceiling = request.gas as f64 * stats.ns_per_gas().unwrap_or(DEFAULT_NS_PER_GAS);
+        let expected = match self.estimates.get(event_key(request)) {
+            Some(trial) => trial.ns as f64 + stats.deviation_ns(),
+            None if stats.events != 0 => stats.mean_ns() + 2.0 * stats.deviation_ns(),
+            None => ceiling,
+        };
+        expected.min(ceiling) as u64
+    }
+
+    /// The trial run of a transaction's index requests (`thread` and
+    /// request, in the order they were made): each is run on this thread
+    /// as its index thread would run it, on the state `base`, and nothing
+    /// it writes is kept. What each used is remembered for the producer's
+    /// budget ([`IndexThreads::estimate_ns`]) and for the services'
+    /// records. Local: another node's trial runs differ and nothing
+    /// depends on them.
+    pub fn trial(
+        &self,
+        base: ConstRevisionPtr,
+        block_num: BlockNum,
+        time: BlockTime,
+        requests: &[(usize, IndexRequest)],
+    ) -> Result<Vec<Sample>> {
+        let shared = BlockShared {
+            block_num,
+            time,
+            producing: true,
+            base,
+            failed: FailedBits::default(),
+            progress: std::array::from_fn(|_| AtomicU32::new(0)),
+            engine_fails_at: None,
+        };
+        let make: &dyn Fn(bool) -> Result<SystemContext> = match &self.spawn {
+            Spawn::Threads(make) => &**make,
+            Spawn::Inline(make) => &**make,
+        };
+        let mut samples = Vec::new();
+        for thread in 1..NUM_INDEX_THREADS {
+            let (mut writer, reader) = event_log();
+            for (_, request) in requests.iter().filter(|(to, _)| *to == thread) {
+                check(writer.push(request.clone()), "the trial run's event log is full")?;
+            }
+            if writer.len() == 0 {
+                continue;
+            }
+            writer.publish();
+            writer.close();
+            let result = self.trial.borrow_mut().run_requests(make, thread, &shared, &reader);
+            if let Some(invalid) = result.invalid {
+                return Err(Error::msg(invalid));
+            }
+            // (`result.revision`, with everything the events wrote, ends
+            // here)
+            samples.extend(result.samples);
+        }
+        for sample in &samples {
+            self.estimates.put(sample.key, Trial { gas_used: sample.gas_used, ns: sample.ns });
+        }
+        Ok(samples)
+    }
+
     /// Whether index work runs on threads of its own.
     pub fn threaded(&self) -> bool {
         matches!(self.spawn, Spawn::Threads(_))
@@ -1104,6 +1329,7 @@ impl<T: Send + Sync> Stream<T> {
 pub struct IndexMark {
     requests: [usize; NUM_INDEX_THREADS],
     history: usize,
+    admissions: [u64; NUM_INDEX_THREADS],
 }
 
 /// What the join gives the block.
@@ -1130,6 +1356,15 @@ pub struct BlockIndex {
     /// Whether history events go to thread 0 (else the block's own
     /// buffer and `SystemContext::event_indexer`, as before).
     pub history_threaded: bool,
+    /// When the block must be closed, on the node that produces it and
+    /// was told. Without it nothing is put off for time.
+    pub deadline: Option<Instant>,
+    /// For each thread, the requests admitted and not yet seen finished
+    /// (event number and the time allowed for it), the sum of those
+    /// times, and how many were ever admitted.
+    admitted: [VecDeque<(u32, u64)>; NUM_INDEX_THREADS],
+    backlog_ns: [u64; NUM_INDEX_THREADS],
+    admissions: [u64; NUM_INDEX_THREADS],
 }
 
 impl BlockIndex {
@@ -1154,7 +1389,24 @@ impl BlockIndex {
             requests: std::array::from_fn(|_| None),
             history: None,
             history_threaded: false,
+            deadline: None,
+            admitted: std::array::from_fn(|_| VecDeque::new()),
+            backlog_ns: [0; NUM_INDEX_THREADS],
+            admissions: [0; NUM_INDEX_THREADS],
         }
+    }
+
+    /// The time allowed for the requests a thread was given and has not
+    /// finished. What the thread has finished is taken off first (the
+    /// thread publishes how far it is), so time that was allowed and not
+    /// used comes back.
+    pub fn backlog_ns(&mut self, thread: usize) -> u64 {
+        let done = self.shared.progress[thread].load(Ordering::Acquire);
+        while self.admitted[thread].front().is_some_and(|(event, _)| *event < done) {
+            let (_, allowed) = self.admitted[thread].pop_front().expect("a front");
+            self.backlog_ns[thread] -= allowed;
+        }
+        self.backlog_ns[thread]
     }
 
     /// One more than the number of the last event `thread` finished.
@@ -1165,6 +1417,7 @@ impl BlockIndex {
         IndexMark {
             requests: std::array::from_fn(|i| self.requests[i].as_ref().map_or(0, |s| s.writer.len())),
             history: self.history.as_ref().map_or(0, |s| s.writer.len()),
+            admissions: self.admissions,
         }
     }
     /// The transaction that began at `mark` is not in the block.
@@ -1177,10 +1430,45 @@ impl BlockIndex {
         if let Some(stream) = &mut self.history {
             stream.writer.truncate(mark.history);
         }
+        // (its requests were never the thread's: they are the last
+        // admitted)
+        for thread in 0..NUM_INDEX_THREADS {
+            while self.admissions[thread] > mark.admissions[thread] {
+                let (_, allowed) = self.admitted[thread].pop_back().expect("admitted since the mark");
+                self.backlog_ns[thread] -= allowed;
+                self.admissions[thread] -= 1;
+            }
+        }
     }
 
     /// One index request of the transaction being executed.
-    pub fn emit(&mut self, thread: usize, request: IndexRequest) -> Result<()> {
+    ///
+    /// `from_queue`: the node produces the block and took the transaction
+    /// from its queue, so it may put it off. It does when the thread
+    /// cannot be expected to finish the request before the block must be
+    /// closed: the time allowed for what the thread still has to do, and
+    /// for this request ([`IndexThreads::estimate_ns`]), is more than the
+    /// time to the deadline less the reserve. This is the producer's own
+    /// judgement, by its own clock and its own measurements; nothing of
+    /// it is in the block. The thread of the services that cannot fail
+    /// is limited by the number of its events instead.
+    pub fn emit(&mut self, thread: usize, request: IndexRequest, from_queue: bool) -> Result<()> {
+        if let (true, Some(deadline)) = (from_queue && thread != CANNOT_FAIL_THREAD, self.deadline) {
+            let allowed = self.threads.estimate_ns(&request);
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .saturating_sub(self.threads.reserve.get())
+                .as_nanos() as u64;
+            if self.backlog_ns(thread).saturating_add(allowed) > left {
+                self.threads.postponed.set(self.threads.postponed.get() + 1);
+                return Err(Error::Deferred(
+                    "an index thread has no time left in the block for the transaction's index requests".into(),
+                ));
+            }
+            self.admitted[thread].push_back((request.event_num, allowed));
+            self.backlog_ns[thread] += allowed;
+            self.admissions[thread] += 1;
+        }
         let stream = self.requests[thread].get_or_insert_with(Stream::new);
         check(stream.writer.push(request), "the block's event log is full")
     }
@@ -1295,9 +1583,17 @@ impl BlockIndex {
         stats.join_ns += waited.as_nanos() as u64;
         stats.join_max_ns = stats.join_max_ns.max(waited.as_nanos() as u64);
         let history = self.history.is_some();
+        // What each index service did in this block, for the log
+        let mut active: BTreeMap<AccountNumber, ServiceStats> = BTreeMap::new();
         for result in results {
             stats.busy_ns += result.busy.as_nanos() as u64;
             stats.parts.add(&result.parts);
+            for sample in &result.samples {
+                let trial = self.threads.estimates.get(sample.key);
+                let mut reputation = self.threads.reputation.borrow_mut();
+                reputation.entry(sample.service).or_default().add(sample, trial);
+                active.entry(sample.service).or_default().add(sample, trial);
+            }
             stats.gas_used = stats.gas_used.saturating_add(result.gas_used);
             stats.max_queued = stats.max_queued.max(result.queued);
             stats.max_queued_events = stats.max_queued_events.max(result.queued_events);
@@ -1319,6 +1615,16 @@ impl BlockIndex {
             joined.revisions[result.thread] = result.revision;
         }
         self.threads.stats.set(stats);
+        for (service, block) in &active {
+            let all = self.threads.reputation.borrow().get(service).copied().unwrap_or_default();
+            let ratio = all.gas_ratio().map_or("no trial run".to_string(), |(mean, deviation)| {
+                format!("gas against the trial run {mean:.2} (deviation {deviation:.2}, {} events)", all.compared)
+            });
+            log::info!(target: "psinode",
+                "Block {}: index service {service}: {} events ({} failed), {} gas, {} us; so far {:.3} ns a gas, {:.1} us an event (deviation {:.1} us), {ratio}",
+                self.shared.block_num, block.events, block.failed, block.gas_used, block.ns / 1000,
+                all.ns_per_gas().unwrap_or(0.0), all.mean_ns() / 1e3, all.deviation_ns() / 1e3);
+        }
         joined.root = combine_roots(&joined.roots);
         if count != 0 && self.shared.producing {
             // Every thread's mark is at the block's last event: the bits
