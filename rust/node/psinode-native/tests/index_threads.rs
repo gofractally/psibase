@@ -143,6 +143,13 @@ enum Load {
     /// thread 3, which keep counters in their memory. A transaction with
     /// an action fails after it has made them.
     Memory,
+    /// The chain of the recorded blocks (`recorded_blocks_vectors`): a
+    /// request to `idxa` on thread 3, to `idxb` on thread 2 (its value is
+    /// what the transaction read in `events3`), to `idxfail` on thread 3
+    /// and to `idxtree`, which cannot fail, on thread 1. A transaction
+    /// with an action also writes the row of the configuration that
+    /// names `idxtree` as the root service (`transact` is privileged).
+    Recorded,
 }
 
 /// A `transact` that, for every transaction, reads the count row of
@@ -178,6 +185,7 @@ fn transact(load: Load) -> Vec<u8> {
         rawData: Vec::new().into(),
     }));
     let mut rest = String::new();
+    let mut more_data = String::new();
     if let Load::Requests(count, thread, service, gas) = load {
         for _ in 1..count {
             rest += &format!("(drop {})\n", request(gas, thread, service, (32, 2), (40, 5)));
@@ -205,6 +213,18 @@ fn transact(load: Load) -> Vec<u8> {
         // (a call to the service that reads `idxown`'s rows from outside)
         rest += &format!(
             "(if (i32.lt_s (call $call (i32.const 2100) (i32.const {reader_len}) (i64.const 0)) (i32.const 0)) (then unreachable))\n"
+        );
+    } else if load == Load::Recorded {
+        rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
+        rest += &format!("(drop {})\n", request(second, 3, "idxfail", (48, 1), (40, 5)));
+        rest += &format!("(drop {})\n", request(0, 1, "idxtree", (49, 1), (40, 5)));
+        let row = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
+        let (key, key_len) = escaped(&psio::to_key(&row.key()));
+        let (value, value_len) = escaped(&psio::to_pssz(&row));
+        more_data += &format!("(data (i32.const 3000) \"{key}\")\n(data (i32.const 3100) \"{value}\")\n");
+        rest += &format!(
+            "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then (call $kvPut (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const 2)) (i32.const 3000) (i32.const {key_len}) (i32.const 3100) (i32.const {value_len}))))\n",
+            native = DbId::Native as u32,
         );
     } else if load == Load::Memory {
         rest += &format!("(drop {})\n", request(second, 2, "idxmem", (48, 1), (40, 5)));
@@ -248,6 +268,7 @@ fn transact(load: Load) -> Vec<u8> {
   (data (i32.const 320) "{failed_key}")
   (data (i32.const 378) "\01")
   (data (i32.const 2100) "{reader}")
+  {more_data}
   (func (export "start") (param i64))
   (func (export "called") (param i64 i64))
   (func (export "processTransaction")
@@ -483,6 +504,79 @@ fn configuring(row: &psibase::IndexConfigRow) -> Vec<u8> {
     ))
 }
 
+/// TEST ONLY: a query service for the live run. Privileged, so the node
+/// lets it open the `events` databases by number, read only (the real
+/// `db` service does not open 17 to 19 yet). An action from the account
+/// `prod` makes it register itself with the service `http` as the server
+/// of its own subdomain (it has no resources to send a transaction of
+/// its own). Whatever else it is asked
+/// (`serveSys`, by the service `http`), it answers with a reply whose body is
+/// 16 bytes, four numbers read from the index as of the head block: the
+/// count of events and the count of blocks ended that the root service
+/// keeps in `events1`, the count of `idxb` in `events2` and the count of
+/// `idxa` in `events3` (`ff ff ff ff` for a row that is not there).
+fn querying() -> Vec<u8> {
+    let body = [0xeeu8; 16];
+    let reply = psio::to_pssz(&Some(psibase::HttpReply {
+        status: 200,
+        contentType: "application/octet-stream".into(),
+        body: body.to_vec(),
+        headers: Vec::new(),
+    }));
+    let body_at = 1000 + reply.windows(16).position(|bytes| bytes == body).expect("the body");
+    let reply: Vec<u8> = reply.iter().map(|byte| if *byte == 0xee { 0xff } else { *byte }).collect();
+    let (reply, reply_len) = escaped(&reply);
+    let (register, register_len) = {
+        use psibase::ServiceWrapper;
+        let mut action = psibase::services::http_server::Wrapper::pack().registerServer(account("idxquery"));
+        action.sender = account("idxquery");
+        escaped(&psio::to_pssz(&action))
+    };
+    let read: String = [
+        (DbId::Events1, key_of("idxtree", b"n")),
+        (DbId::Events1, key_of("idxtree", b"b")),
+        (DbId::Events2, key_of("idxb", b"n")),
+        (DbId::Events3, key_of("idxa", b"n")),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, (db, key))| {
+        let (key, key_len) = escaped(key);
+        format!(
+            "(data (i32.const {at}) \"{key}\")\n(func $read{i} (call $read (i32.const {db}) (i32.const {at}) (i32.const {key_len}) (i32.const {to})))\n",
+            at = 100 + 20 * i,
+            db = *db as u32,
+            to = body_at + 4 * i,
+        )
+    })
+    .collect();
+    assemble(format!(
+        r#"
+(module
+  {IMPORTS}
+  (memory (export "memory") 1)
+  (data (i32.const 1000) "{reply}")
+  (data (i32.const 3000) "{register}")
+  (func $read (param $db i32) (param $key i32) (param $len i32) (param $to i32)
+    (local $h i32)
+    (local.set $h (call $kvOpen (local.get $db) (i32.const 0) (i32.const 0) (i32.const 1)))
+    (if (i32.ne (call $kvGet (local.get $h) (local.get $key) (local.get $len)) (i32.const -1))
+      (then (drop (call $getResult (local.get $to) (i32.const 4) (i32.const 0)))))
+    (call $kvClose (local.get $h)))
+  {read}
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (if (i64.eq (local.get 1) (i64.const {prod}))
+      (then
+        (if (i32.lt_s (call $call (i32.const 3000) (i32.const {register_len}) (i64.const 0)) (i32.const 0)) (then unreachable))
+        (return)))
+    (call $read0) (call $read1) (call $read2) (call $read3)
+    (call $setRetval (i32.const 1000) (i32.const {reply_len}))))
+"#,
+        prod = account("prod").value as i64,
+    ))
+}
+
 /// Writes the services of the live run into the directory
 /// `PSINODE_INDEX_LIVE_WASM` names (`psinode/live/index_requests_live.py`
 /// says what each is for). The index services are ordinary services:
@@ -519,6 +613,8 @@ fn write_live_services() {
         ("idxemitr", emitting(&[(0, 1, "idxtree"); 8])),
         // (test only: names the root service)
         ("idxconf", configuring(&root)),
+        // (test only: answers an HTTP query from the index)
+        ("idxquery", querying()),
     ] {
         std::fs::write(directory.join(format!("{name}.wasm")), wasm).unwrap();
     }
@@ -526,9 +622,16 @@ fn write_live_services() {
     // The data of the two `setcode::setFlags`: the root service cannot
     // fail; the test's writer of the configuration row is privileged.
     use psibase::ServiceWrapper;
-    for (name, flags) in [("idxtree", CodeRow::INDEX_CANNOT_FAIL), ("idxconf", CodeRow::IS_PRIVILEGED)] {
+    for (name, flags) in [
+        ("idxtree", CodeRow::INDEX_CANNOT_FAIL),
+        ("idxconf", CodeRow::IS_PRIVILEGED),
+        ("idxquery", CodeRow::IS_PRIVILEGED),
+    ] {
         let action = psibase::services::setcode::Wrapper::pack().setFlags(account(name), flags);
         std::fs::write(directory.join(format!("{name}.setFlags")), psio::hex::to_hex(&action.rawData)).unwrap();
+    }
+    for (name, key) in [("idxb", "n"), ("idxa", "n")] {
+        std::fs::write(directory.join(format!("{name}.count")), psio::hex::to_hex(key_of(name, key.as_bytes()))).unwrap();
     }
     // The data of `transact::setSnapTime(1)`: the producers sign a state
     // checkpoint every second.
@@ -1816,6 +1919,19 @@ fn a_failure_of_the_node_is_not_the_events() {
     use psinode_native::index_threads::is_node_failure;
     assert!(is_node_failure(&Error::Engine(String::new())));
     assert!(is_node_failure(&Error::StorageFull(String::new())));
+    assert!(is_node_failure(&Error::Storage(String::new())));
+    // Every error of the storage layer itself is the node's; a refusal
+    // of what was asked is the caller's
+    use psinode_native::db::Error as DbError;
+    let io = || std::io::Error::other("input/output error");
+    for storage in [
+        psinode_storage::Error::Io("data file".into(), io()),
+        psinode_storage::Error::Runtime("database is closed".into()),
+        psinode_storage::Error::Cancelled(psinode_storage::accounting::Cancelled("budget".into())),
+    ] {
+        assert!(is_node_failure(&Error::from(DbError::Storage(storage))));
+    }
+    assert!(!is_node_failure(&Error::from(DbError::Message("the table of failed events is written by the node only".into()))));
     assert!(is_node_failure(&Error::Timeout));
     assert!(is_node_failure(&Error::Deferred(String::new())));
     assert!(!is_node_failure(&Error::msg("a trap, an abort, a refusal")));
@@ -1853,6 +1969,36 @@ fn a_failure_of_the_node_is_not_the_events() {
         assert!(error.contains("index thread 2 could not run"), "{error}");
         // and takes it when the cause is gone
         follower.threads().engine_fails_at.set(None);
+        assert_eq!(follower.apply(&block).unwrap(), id);
+        assert_eq!(follower.events(), producer.events());
+
+        // The same when the store fails under a write of an event (an
+        // I/O error inside `kvPut`): the node's failure, not the
+        // event's. A producer does not produce the block; a node that
+        // follows does not take a good block, marks nothing, and takes
+        // it when its store works again.
+        let before = producer.events();
+        producer.threads().storage_fails_at.set(Some(1));
+        let bc = producer.begin();
+        let (trace, result) = bc.push_transaction(transaction(2), true, true);
+        result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+        let error = bc
+            .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("index thread 2 could not run") && error.contains("the store failed"), "{error}");
+        drop(bc);
+        assert_eq!(producer.events(), before);
+        producer.threads().storage_fails_at.set(None);
+        let (block, id) = producer.produce(1);
+        // (the block's own failed event is marked; the one the store
+        // failed under is not)
+        assert_eq!(record_of(&block).unwrap().1, [2]);
+        follower.threads().storage_fails_at.set(Some(1));
+        let error = follower.apply(&block).unwrap_err();
+        assert!(error.contains("index thread 2 could not run") && error.contains("the store failed"), "{error}");
+        follower.threads().storage_fails_at.set(None);
         assert_eq!(follower.apply(&block).unwrap(), id);
         assert_eq!(follower.events(), producer.events());
     }
@@ -2405,6 +2551,152 @@ fn joined_from(name: &str, source: &Node) -> Node {
     drop(session);
     node.next = source.next;
     node
+}
+
+/// What `recorded_blocks_vectors` states of a node after a block: the
+/// lines of the file for it.
+fn recorded_lines(node: &Node, block: &Block, id: &Checksum256) -> Vec<String> {
+    use psinode_native::fork_db::build_state_checksum;
+    let hex = |bytes: &[u8]| -> String {
+        if bytes.is_empty() {
+            "-".to_string()
+        } else {
+            psio::hex::to_hex_lower(bytes)
+        }
+    };
+    let num = block.header.blockNum;
+    let mut lines = vec![
+        format!("block\t{num}\t{}\t{}", hex(id.as_ref()), hex(&psio::to_pssz(block))),
+        format!(
+            "header\t{num}\t{}\t{}\t{}\t{}",
+            block.header.time.ticks(),
+            hex(block.header.previous.as_ref()),
+            hex(block.header.trxMerkleRoot.as_ref()),
+            hex(block.header.eventMerkleRoot.as_ref()),
+        ),
+    ];
+    lines.push(match record_of(block) {
+        Some((count, failed)) => format!(
+            "record\t{num}\t{count}\t{}",
+            if failed.is_empty() { "-".to_string() } else { failed.iter().map(u32::to_string).collect::<Vec<_>>().join(",") }
+        ),
+        None => format!("record\t{num}\tnone\t-"),
+    });
+    for db in [DbId::Events1, DbId::Events2, DbId::Events3] {
+        for (key, value) in node.rows(db) {
+            lines.push(format!("row\t{num}\t{}\t{}\t{}", db as u32, hex(&key), hex(&value)));
+        }
+    }
+    let checksum = build_state_checksum(&node.system_context, &node.revision).unwrap();
+    lines.push(format!("checksum\t{num}\t{}", hex(&psio::to_pssz(&checksum))));
+    lines
+}
+
+/// A chain of five recorded blocks with index requests, for a second
+/// implementation: the bytes of each block, and what a node holds after
+/// it. The file is `tests/data/index-block-vectors.txt`; its head says
+/// what the lines are. The blocks are produced here and must be the
+/// file's; then the file's own bytes are applied to a node that works on
+/// threads and to one that works on the chain thread, and each must hold
+/// what the file says. Written again with `PSINODE_WRITE_INDEX_VECTORS=1`.
+#[test]
+fn recorded_blocks_vectors() {
+    const HEAD: &str = "\
+# A chain of recorded blocks with index requests, for a second implementation (INDEX-THREADS.md, \"Vectors\").
+# The test recorded_blocks_vectors (psinode-native/tests/index_threads.rs) produces the blocks, compares them
+# with this file, and applies the bytes of this file to two more nodes.
+#
+# Lines, fields separated by a tab (\"-\": no bytes), in the order of the blocks:
+#   block     number, the block's id, the block (psibase::Block, packed) in hexadecimal. A node that starts
+#             empty and applies the blocks in order holds what the lines after each say.
+#   header    number, time in microseconds, previous, trxMerkleRoot, eventMerkleRoot (the root the chain's
+#             root service reported; zeros while the chain names none)
+#   record    number, the count of index requests of the block, the numbers of the events that failed
+#             (\"none\": the block has no record: it made no index request)
+#   row       number, database (17, 18, 19), key, value: every row of the three events databases after
+#             the block, in key order. Rows under 11 zero bytes are the table of failed events.
+#   checksum  number, the state checksum of the state after the block (psibase::StateChecksum, packed)
+#
+# The chain. No block is signed and the producer is account 0. Block 2 is the genesis block: its one
+# transaction is the boot action, with the code of every service (the test's transact, which is all a
+# transaction runs, and the index services). For every transaction transact reads the count of idxa in
+# database 19 and makes four index requests: idxa (thread 3, 1,000,000,000 gas), idxb (thread 2, the same
+# gas; its key is the number indexEvent gave for idxa's request, its value the count that was read), idxfail
+# (thread 3; it fails by a trap) and idxtree (thread 1, a service that cannot fail; no gas). A transaction
+# with an action also writes the row of the configuration that names idxtree as the root service.
+#   block 3  three transactions; the first names the root service (it is the root service from block 4)
+#   block 4  two transactions; the header has idxtree's root
+#   block 5  no transaction: the root service still ends the block
+#   block 6  61 minutes after block 5, one transaction: the five rows of failed events of blocks 3 and 4
+#            are erased and the block removes them; it adds its own
+";
+    let time = |seconds: i64| BlockTime::from_ticks(1_700_000_000_000_000 + seconds * 1_000_000);
+    let plan: Vec<(BlockTime, Vec<SignedTransaction>)> = vec![
+        (time(0), vec![failing_transaction(1), transaction(2), transaction(3)]),
+        (time(1), vec![transaction(4), transaction(5)]),
+        (time(2), Vec::new()),
+        (time(2 + 61 * 60), vec![transaction(6)]),
+    ];
+    let mut producer = Node::new("recorded", Mode::Threads);
+    let mut lines = Vec::new();
+    let (genesis_block, id) = producer.produce_genesis(Load::Recorded);
+    lines.extend(recorded_lines(&producer, &genesis_block, &id));
+    for (time, transactions) in plan {
+        let (block, id) = producer.produce_at(time, transactions);
+        lines.extend(recorded_lines(&producer, &block, &id));
+    }
+    let text = format!("{HEAD}{}\n", lines.join("\n"));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/index-block-vectors.txt");
+    if std::env::var_os("PSINODE_WRITE_INDEX_VECTORS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let recorded = std::fs::read_to_string(&path).expect("tests/data/index-block-vectors.txt");
+    assert!(recorded == text, "the blocks produced are not the recorded ones");
+
+    // What the chain is meant to show is in the file
+    let field = |line: &str, n: usize| line.split('\t').nth(n).unwrap().to_string();
+    let of = |kind: &str, num: u32| -> Vec<String> {
+        recorded
+            .lines()
+            .filter(|line| field(line, 0) == kind && line.split('\t').nth(1) == Some(&num.to_string()))
+            .map(str::to_string)
+            .collect()
+    };
+    let failed_prefix = psio::hex::to_hex_lower(&psio::to_key(&psibase::failed_index_event_prefix()));
+    let failed_rows = |num: u32| of("row", num).iter().filter(|line| field(line, 3).starts_with(&failed_prefix)).count();
+    assert_eq!(of("record", 2)[0], "record\t2\tnone\t-");
+    assert_eq!(of("record", 3)[0], "record\t3\t12\t2,6,10");
+    assert_eq!(of("record", 4)[0], "record\t4\t8\t2,6");
+    assert_eq!(of("record", 5)[0], "record\t5\tnone\t-");
+    assert_eq!(of("record", 6)[0], "record\t6\t4\t2");
+    assert_eq!([3, 4, 5, 6].map(failed_rows), [3, 5, 5, 1]);
+    let zeros = psio::hex::to_hex_lower(&[0u8; 32]);
+    let root = |num: u32| field(&of("header", num)[0], 5);
+    assert_eq!(root(3), zeros);
+    // (idxtree's root: its count of events, then of the blocks it ended)
+    assert!(root(4).starts_with("0500000001000000"), "{}", root(4));
+    assert!(root(5).starts_with("0500000002000000"), "{}", root(5));
+    assert!(root(6).starts_with("0600000003000000"), "{}", root(6));
+
+    // The file's bytes, on two nodes that never saw the producer
+    for mode in [Mode::Threads, Mode::Inline] {
+        let mut node = Node::new(&format!("recorded-{mode:?}"), mode);
+        let mut expected = recorded.lines().filter(|line| !line.starts_with('#')).peekable();
+        let mut blocks = 0;
+        while let Some(line) = expected.next() {
+            assert_eq!(field(line, 0), "block");
+            let block: Block = psio::from_pssz(&psio::hex::from_hex(&field(line, 3)).unwrap()).unwrap();
+            let id = node.apply(&block).unwrap_or_else(|e| panic!("block {}: {e}", block.header.blockNum));
+            let mut ours = recorded_lines(&node, &block, &id).into_iter();
+            assert_eq!(ours.next().as_deref(), Some(line));
+            while expected.peek().is_some_and(|line| !line.starts_with("block\t")) {
+                assert_eq!(ours.next().as_deref(), expected.next(), "{mode:?}, block {}", block.header.blockNum);
+            }
+            assert_eq!(ours.next(), None, "{mode:?}, block {}: a line more than the file has", block.header.blockNum);
+            blocks += 1;
+        }
+        assert_eq!(blocks, 5);
+    }
 }
 
 /// Erased rows of the table of failed events are removed by blocks, the

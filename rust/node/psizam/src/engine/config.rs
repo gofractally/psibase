@@ -464,11 +464,15 @@ mod tests {
     /// export called (one i32 parameter), its argument, the gas given,
     /// `ends` or `fails`, and the gas left when it ends. Written again
     /// with `PSIZAM_WRITE_GAS_VECTORS=1`.
+    ///
+    /// The lines named `stack-depth...` are of the stack, not of gas:
+    /// the argument is the depth of a recursion, the gas is ample, and
+    /// `fails` is a stack overflow (a stack of 1,048,576 bytes).
     #[test]
     fn gas_vectors() {
         use crate::engine::runtime::{InstanceLimits, Runtime};
         use crate::engine::Value::I32;
-        let modules: [(&str, &str, &str, i32); 16] = [
+        let modules: [(&str, &str, &str, i32); 17] = [
             (
                 "loop",
                 r#"(module (memory (export "memory") 1)
@@ -640,6 +644,16 @@ mod tests {
                 "run",
                 5,
             ),
+            // A recursion without end: the stack is used up (or, with
+            // little gas, the gas first)
+            (
+                "trap-stack-overflow",
+                r#"(module (memory (export "memory") 1)
+                     (func $deep (export "run") (param i32) (result i32)
+                       (i32.add (call $deep (i32.add (local.get 0) (i32.const 1))) (i32.const 1))))"#,
+                "run",
+                5,
+            ),
         ];
         let options = EngineOptions::pooled(FloatProfile::Performance, false, 4).metered();
         let engine = with_signals_blocked(|| Engine::new(&engine_config(&options))).unwrap();
@@ -695,6 +709,74 @@ mod tests {
             // left again when the memory grows, and wants some.)
             if !name.starts_with("grow") {
                 assert_eq!(run(uses), Some(0), "{name}");
+            }
+        }
+        // The stack. An instance is given a stack of 1,048,576 bytes
+        // (the chain's `max_stack_bytes`); a recursion of the depth
+        // stated either ends or fails with "stack overflow", whatever
+        // gas it has. The deepest call that ends, the one after it, and
+        // some around them, for a function with a small frame and one
+        // with a large one: they pin how many bytes a frame counts.
+        let stack_modules = [
+            (
+                "stack-depth",
+                r#"(module (memory (export "memory") 1)
+                     (func $deep (export "run") (param $n i32) (result i32)
+                       (if (result i32) (i32.eqz (local.get $n))
+                         (then (i32.const 0))
+                         (else (i32.add (call $deep (i32.sub (local.get $n) (i32.const 1))) (i32.const 1))))))"#,
+            ),
+            (
+                "stack-depth-wide-frame",
+                r#"(module (memory (export "memory") 1)
+                     (func $deep (param $n i32) (param $a i64) (param $b i64) (result i64)
+                       (local $c i64) (local $d i64) (local $e i64) (local $f f64) (local $g i32)
+                       (local.set $c (i64.add (local.get $a) (local.get $b)))
+                       (if (result i64) (i32.eqz (local.get $n))
+                         (then (local.get $c))
+                         (else (i64.add (call $deep (i32.sub (local.get $n) (i32.const 1)) (local.get $c) (local.get $b)) (local.get $a)))))
+                     (func (export "run") (param $n i32) (result i32)
+                       (i32.wrap_i64 (call $deep (local.get $n) (i64.const 1) (i64.const 2)))))"#,
+            ),
+        ];
+        for (name, text) in stack_modules {
+            let wasm = wat::parse_str(text).unwrap();
+            let costs = crate::admission::admit_with(&wasm, &crate::admission::VmOptions::default(), 0, crate::admission::Scope::Module)
+                .unwrap()
+                .costs;
+            let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+            let mut run = |depth: i32| -> Result<u64, String> {
+                let mut instance = runtime.instantiate(&module, (), InstanceLimits::of(&crate::admission::VmOptions::default())).unwrap();
+                instance.init_without_start(1 << 20).unwrap();
+                instance.set_fuel(1 << 40);
+                match instance.call_dynamic("run", &[I32(depth)]) {
+                    Ok(_) => Ok(instance.fuel().unwrap()),
+                    Err(e) => Err(e.to_string()),
+                }
+            };
+            let hex: String = wasm.iter().map(|byte| format!("{byte:02x}")).collect();
+            // (the deepest that ends, by bisection)
+            let (mut ends, mut fails) = (1i32, 10_000_000i32);
+            assert!(run(ends).is_ok(), "{name}");
+            while fails - ends > 1 {
+                let middle = ends + (fails - ends) / 2;
+                if run(middle).is_ok() {
+                    ends = middle;
+                } else {
+                    fails = middle;
+                }
+            }
+            for depth in [1, 100, ends - 2, ends - 1, ends, ends + 1, ends + 2, ends + 1000, 10_000_000] {
+                lines.push(match run(depth) {
+                    Ok(left) => {
+                        assert!(depth <= ends, "{name} {depth}");
+                        format!("{name}\t{hex}\trun\t{depth}\t{}\tends\t{left}", 1u64 << 40)
+                    }
+                    Err(error) => {
+                        assert!(depth > ends && error.contains("stack overflow"), "{name} {depth}: {error}");
+                        format!("{name}\t{hex}\trun\t{depth}\t{}\tfails\t", 1u64 << 40)
+                    }
+                });
             }
         }
         let text = lines.join("\n") + "\n";

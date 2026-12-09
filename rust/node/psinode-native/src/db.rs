@@ -2765,6 +2765,9 @@ pub struct KvResult {
 /// database.
 pub struct Database {
     imp: RefCell<DatabaseImpl>,
+    /// For a test: the next put fails as the store would on an I/O error.
+    #[doc(hidden)]
+    pub fail_next_put: std::cell::Cell<bool>,
 }
 
 /// C++ `Database::Session`: an open session. Dropped without
@@ -2887,6 +2890,7 @@ impl Database {
                 deferred: Default::default(),
                 owned: Default::default(),
             }),
+            fail_next_put: std::cell::Cell::new(false),
         }
     }
 
@@ -3087,6 +3091,12 @@ impl Database {
     pub fn kv_put_raw(&self, db: DbId, key: &[u8], value: &[u8]) -> Result<()> {
         if is_node_record(db) {
             return fail(NODE_RECORD_WRITE);
+        }
+        if self.fail_next_put.replace(false) {
+            return Err(Error::Storage(storage::Error::Io(
+                "the store failed (as a test asked)".into(),
+                std::io::Error::other("input/output error"),
+            )));
         }
         let mut imp = self.imp.borrow_mut();
         let session = imp.writing()?;

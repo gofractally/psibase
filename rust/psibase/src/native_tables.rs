@@ -512,9 +512,9 @@ pub struct StateChecksum {
 }
 
 /// The `KvMerkle` root of every row of each `events` database, as
-/// `serviceRoot` is of `service`, in the order of the threads. A row of
-/// the table of failed events that is erased at the time of the block the
-/// checksum is of ([`FailedIndexEventRow::is_erased`]) is not a row.
+/// `serviceRoot` is of `service`, in the order of the threads. Every row
+/// the state holds counts: an erased row of the table of failed events
+/// ([`FailedIndexEventRow::is_erased`]) is state until a block removes it.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 #[psio(definition_will_not_change)]
 pub struct EventsRoots {

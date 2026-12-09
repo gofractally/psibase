@@ -28,6 +28,13 @@ deploy`:
                                     native row (IndexConfigRow) that names idxtree as
                                     the root service (no package has an
                                     action for that yet)
+  idxquery                          TEST ONLY: privileged, registered with
+                                    the http service; it answers any HTTP request
+                                    to its subdomain with four counts read
+                                    from the three `events` databases (no
+                                    packaged service serves a query from the
+                                    index yet, and the real `db` service
+                                    does not open 17 to 19)
 
 No index service is privileged and none names a database: each makes the
 call every service makes for its own tables (`db::open` of `service` under
@@ -62,6 +69,15 @@ What it does and checks:
      depend on idxtree's rows in the snapshot) and the same rows in the
      three `events` databases. The file with one byte of an `events` row
      changed is refused by `psinode-rs-load-snapshot`.
+  9. a query over HTTP: on every node that is left running (the follower,
+     the node loaded from the file, the node that was sent the snapshot),
+     at the last head, GET http://idxquery.<host>/ gives the four counts,
+     and they are the rows a dump of the `events` databases has;
+ 10. tools: `psinode-rs-verify-store` reads every stopped node's store,
+     the `events` databases too; and, if `psinode-replay` is beside the
+     node, it executes the chain's blocks from a snapshot file made with
+     `--blocks` and compares the signed checksum and every row of
+     `service`, `native` and the three `events` databases.
 
 It prints one JSON object and exits 0 if every check held. Only the Python
 standard library; the node and the chain are tps_bench.py's.
@@ -80,7 +96,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tps_bench  # noqa: E402
 
 INDEX_SERVICES = ['idxa', 'idxb', 'idxfail', 'idxtree', 'idxslow']
-EMITTERS = ['idxemit', 'idxemits', 'idxemitr', 'idxconf']
+EMITTERS = ['idxemit', 'idxemits', 'idxemitr', 'idxconf', 'idxquery']
 EVENTS_DBS = [17, 18, 19]
 SCHEMA = ('{"service":"%s","types":{"package":{"name":"","version":"","attributes":[]},"interfaces":[],'
           '"worlds":[],"uses":[],"types":[]},"actions":{},"history":{},"merkle":{}}')
@@ -155,14 +171,18 @@ def main():
         # resources to pay for a transaction: the producer runs it as
         # setcode (`transact::runAs`; every account of the dev chain lets
         # anyone act for it).
-        # Two flags only: idxtree is a service that cannot fail, and the
-        # test's idxconf is privileged. No index service is privileged.
+        # idxtree is a service that cannot fail, and the test's idxconf
+        # and idxquery are privileged. No index service is privileged.
         actions = []
-        for name in ['idxtree', 'idxconf']:
+        for name in ['idxtree', 'idxconf', 'idxquery']:
             actions.append({'sender': 'prod', 'service': 'transact', 'method': 'runAs',
                             'data': {'action': {'sender': 'setcode', 'service': 'setcode', 'method': 'setFlags',
                                                 'rawData': given(name + '.setFlags')}, 'allowedActions': []}})
         producer.push(actions, name='flags')
+        # idxquery answers the requests to its subdomain: asked by prod, it
+        # registers itself with the service `http` (it has no resources
+        # to send a transaction of its own).
+        producer.push([{'sender': 'prod', 'service': 'idxquery', 'method': 'go', 'rawData': '00'}], name='server')
         # TEST ONLY: idxconf writes the native row (IndexConfigRow) that names
         # idxtree as the root service. It holds from the next block.
         producer.push([{'sender': 'prod', 'service': 'idxconf', 'method': 'go', 'rawData': '00'}], name='root')
@@ -233,6 +253,16 @@ def main():
         if report['postponed']:
             ok['what was put off is in a later block'] = len(blocks.get('idxslow', [])) > 1
 
+        def query(node):
+            """The four counts idxquery reads from the index, over HTTP."""
+            data = node.request('GET', '/counts', service='idxquery', timeout=30)
+            return data.hex()
+
+        report['query_on_the_producer'] = query(producer)
+        ok['the producer answers a query from the index'] = (
+            len(report['query_on_the_producer']) == 32
+            and int.from_bytes(bytes.fromhex(report['query_on_the_producer'][:8]), 'little') == args.count)
+
         # ---- 8: snapshots ---------------------------------------------------
         tools = os.path.dirname(bench.psinode_rs)
         tool_env = dict(os.environ, PSINODE_RS_PREFIX=bench.build)
@@ -252,6 +282,10 @@ def main():
         snapshot = os.path.join(bench.work, 'chain.snapshot')
         code, text = tool('psinode-rs-create-snapshot', [donor.dir, snapshot])
         report['create_snapshot'] = {'exit': code, 'said': text[-300:]}
+        # (the same with the block log, for psinode-replay)
+        with_blocks = os.path.join(bench.work, 'blocks.snapshot')
+        code_b, text_b = tool('psinode-rs-create-snapshot', ['--blocks', donor.dir, with_blocks])
+        report['create_snapshot_with_blocks'] = {'exit': code_b, 'said': text_b[-300:]}
         ok['a snapshot file was made'] = code == 0 and os.path.exists(snapshot)
         with open(snapshot, 'rb') as f:
             file_bytes = f.read()
@@ -315,6 +349,14 @@ def main():
         ok['the follower logged no error'] = report['follower_log']['errors'] == 0
         producer.stop()
         time.sleep(4)
+        # ---- 9: a query over HTTP, at the last head -------------------------
+        answers = {}
+        for node in (follower, joined, sent):
+            try:
+                answers[node.name] = query(node)
+            except Exception as e:  # noqa: BLE001
+                answers[node.name] = 'failed: %s' % str(e)[-200:]
+        report['query'] = answers
         follower.stop()
         joined.stop()
         sent.stop()
@@ -361,6 +403,24 @@ def main():
         report['failed_row_times'] = {block: sorted(when) for block, when in times.items()}
         ok['a failed row has the time of its block'] = bool(times) and all(
             len(when) == 1 and next(iter(when)) % 1000000 == 0 for when in times.values())
+        # (9, continued) what the query gave is what the databases hold
+        counts = b''.join(p.get(db, {}).get(bytes.fromhex(given(name)), b'\xff\xff\xff\xff')
+                          for db, name in ((17, 'idxtree.count'), (17, 'idxtree.ends'), (18, 'idxb.count'),
+                                           (19, 'idxa.count')))
+        report['counts_in_the_databases'] = counts.hex()
+        for name, answer in answers.items():
+            ok['the query on the %s gives the rows of the index' % name] = answer == counts.hex() and len(counts) == 16
+        # ---- 10: tools ------------------------------------------------------
+        report['verify_store'] = {}
+        for node in (producer, follower, donor, joined, sent):
+            code, text = tool('psinode-rs-verify-store', [node.dir], 600)
+            report['verify_store'][node.name] = text.strip()[-160:]
+            ok['verify-store reads the store of the %s' % node.name] = code == 0 and 'The store is whole' in text
+        if os.path.exists(os.path.join(tools, 'psinode-replay')):
+            code, text = tool('psinode-replay', ['--quiet', '--database', os.path.join(bench.work, 'replayed')]
+                              + artifacts + [with_blocks], 900)
+            report['replay'] = {'exit': code, 'said': text[-900:]}
+            ok['psinode-replay executes the blocks and finds the same state'] = code_b == 0 and code == 0
         # ---- 7: the root ----------------------------------------------------
         # idxtree's root is its count of events then its count of blocks
         # ended (4 bytes each, then zeros). The status row of the native

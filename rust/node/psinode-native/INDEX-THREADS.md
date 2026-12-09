@@ -855,29 +855,76 @@ again at the start of each block.
 - `erased_rows_are_removed_by_blocks_the_same_on_every_node`: a node that
   begins on the rows a snapshot holds, 136 erased rows among them, has
   the producer's bytes and checksum after every later block.
-- **Live** (`../psinode/live/index_requests_live.py`, step 8; 2026-12-09,
-  load average 15.9 at the start and 20.5 at the end, so no timings; run
-  before the removal of erased rows became a rule of the block, and not
-  run again since: no row was an hour old in it). A
-  producer with a root service and index events; `setSnapTime(1)`; a
-  follower is stopped and `psinode-rs-create-snapshot` makes a file of
-  its directory (block 75, 1 signature; 2, 42 and 122 rows of databases
-  17, 18, 19 in it); `psinode-rs-load-snapshot` loads it into an empty
-  directory and a node starts there; an empty node whose only peer is
-  that node is sent the snapshot over p2p (44 parts, 4,932 rows, which
-  is `service`, `native` and the three). Ten more transactions follow.
-  Both nodes end at the producer's head (block 91, the same id), with the
-  producer's rows in all three databases and the root service's root in
-  the header. They could not have followed otherwise: the header's root
-  after the snapshot depends on the root service's rows in it. The file
-  with one bit of a row of `events1` changed is refused: "Snapshot
-  checksum failed".
-- **Not tested:** a file round trip without a live chain (a file needs a
-  checkpoint producers signed; the live run is the round trip). "A query
-  reads the index rows" is done by the node's `--dump-state` of the three
-  databases on each node, not by an HTTP query: no packaged service
-  serves one yet. A changed part in the transfer between nodes is not
-  tried live; the check is the same comparison as for `service` rows.
+- `a_snapshot_through_the_loader_brings_the_events_databases`
+  (`../psinode/tests/light_records.rs`): **a join through the loader a
+  peer's parts go through, in one process, without a live chain.** A new
+  node is given the headers a snapshot comes with, then parts through
+  `start_snapshot`, `add_to_snapshot` and `apply_snapshot`: `service`,
+  `native`, `events1` (two rows) and `events3` (a row of the table of
+  failed events and a row of 300 bytes); `events2` is empty and has no
+  part. The node ends at the snapshot's block with those rows in its head
+  state, also after it is stopped and started, and the checksum of its
+  head state is the signed one (with `eventsRoots`; the two other roots
+  are those of the same join without the parts). Refused, with the node
+  left where it was and no row kept: a row whose value is not the signed
+  one, a row more, a row less, a database that was signed and did not
+  come, rows in a database the signed checksum has as empty, rows under a
+  checksum signed without them ("State checksum does not match"); half a
+  database ("Incomplete snapshot"); the same part twice ("Snapshot parts
+  overlap"); a part of database 16, 20, `subjective` or the block log
+  ("Wrong database in snapshot"). **What it does not test:** a signature.
+  The chain of that file is scripted, not executed, and its producers
+  have no key, so the loader's check there is that the checksum it
+  computes over the rows is the one it was handed as signed. That a
+  checkpoint is signed by producers' keys and verified is the live run's.
+- **Live** (`../psinode/live/index_requests_live.py`, steps 8 to 10;
+  2026-12-09, run again after the checksum and snapshots came to cover
+  plain state; load average 18 at the start and 26 at the end, so no
+  timings; release build; the services of the 6 December C++ build). All
+  41 checks of the script held.
+  - A producer with a root service and index events; `setSnapTime(1)`.
+    A node that followed is stopped and `psinode-rs-create-snapshot`
+    makes a file of its directory (block 79, 1 signature; 2, 42 and 122
+    rows of databases 17, 18, 19 in it).
+  - The file with one bit of a row of `events1` changed is refused by
+    `psinode-rs-load-snapshot`: "Snapshot checksum failed".
+  - `psinode-rs-load-snapshot` loads the file into an empty directory
+    ("Verified signature") and a node starts there.
+  - An empty node whose only peer is that node is sent the snapshot over
+    p2p (1 header, 44 parts, 4,938 rows: `service`, `native` and the
+    three).
+  - Ten more transactions follow. The producer, the node that followed
+    from the start, the node loaded from the file and the node that was
+    sent the snapshot all end at block 95 with the same id, the same
+    rows in all three databases (2, 52 and 152) and the root service's
+    root in the header. The two joined nodes could not have followed
+    otherwise: the header's root after the snapshot depends on the root
+    service's rows in it.
+  - **A query over HTTP reads the index** (step 9). `idxquery` is a
+    **test-only** privileged service, registered with the service `http`
+    as the server of its subdomain. It opens 17, 18 and 19 by number,
+    read only, and answers with four counts. No packaged service serves
+    a query from the index yet, and the real `db` service does not open
+    17 to 19, so an ordinary service cannot do this today. `GET
+    http://idxquery.<host>/counts` on the node that followed, the node
+    loaded from the file and the node that was sent the snapshot, at the
+    last head: the same 16 bytes on each (50 events and 46 blocks ended
+    for the root service, 50 for `idxb`, 50 for `idxa`), and they are
+    the rows a dump of the three databases holds.
+  - **Tools** (step 10). `psinode-rs-verify-store` reads the store of
+    each of the five stopped nodes ("The store is whole"). `psinode-replay`
+    executes the 78 blocks of a snapshot file made with `--blocks` from an
+    empty store, index requests included: the signed checksum is equal,
+    and so is every row (4,590 of `service`, 182 of `native`, 2, 42 and
+    122 of databases 17, 18, 19).
+  - No row was an hour old in the run: the removal of erased rows is not
+    exercised live. Its test is in one process
+    (`erased_rows_are_removed_by_blocks_the_same_on_every_node`), and
+    block 6 of `index-block-vectors.txt` records one.
+- **Not tested:** a changed part in the transfer between two live nodes
+  (in one process: `a_snapshot_through_the_loader_brings_the_events_databases`,
+  above). A file round trip without a live chain: a file needs a
+  checkpoint that producers signed, so the live run is that test.
 
 ## The service library: the native layer (BUILT)
 
@@ -951,17 +998,18 @@ node differ. Paths are under `rust/node/`.
 
 | File | What it pins | Test (and how it is written again) |
 |---|---|---|
-| `psizam/tests/engine-data/gas-vectors.txt` | The engine's gas: one gas an operator, one a byte of `memory.fill` and `memory.copy`, `memory.grow` granted and refused, `call_indirect`, nested calls, a loop; where the engine looks at the gas left (every amount within 24 of what a call uses); one module for each kind of trap. 295 lines, 16 modules. A line: name, module, export (one i32 parameter), argument, gas given, `ends` or `fails`, gas left | `gas_vectors` in `psizam/src/engine/config.rs` (`cargo test -p psizam --features engine --lib gas_vectors`; `PSIZAM_WRITE_GAS_VECTORS=1`) |
-| `psinode-native/tests/data/index-event-vectors.txt` | Index events as an index thread runs them: a case is the events of one block for one service. For each event: thread, the code under the service's account, key, value, gas stated, `ends` / `fails` / `node`, gas used. 172 lines: the gas of each allowed host function with its bytes; the least gas each case ends with and one less; who pays for `start`; data segments; every way an event fails ([the closed list](#how-an-event-fails-the-closed-list)); thread 1, where nothing is counted. Its head says what is fixed (accounts, block number, block time, empty databases) | `index_event_vectors` in `psinode-native/tests/index_vectors.rs` (`PSINODE_WRITE_INDEX_VECTORS=1`) |
+| `psizam/tests/engine-data/gas-vectors.txt` | The engine's gas: one gas an operator, one a byte of `memory.fill` and `memory.copy`, `memory.grow` granted and refused, `call_indirect`, nested calls, a loop; where the engine looks at the gas left (every amount within 24 of what a call uses); one module for each kind of trap, a recursion without end among them. **The stack:** for a function with a small frame and one with a large frame, the deepest recursion that ends on a stack of 1,048,576 bytes and the first that fails (37,448 and 37,449; 11,396 and 11,397), with ample gas: these lines pin how many bytes of stack a frame counts. 326 lines, 19 modules. A line: name, module, export (one i32 parameter), argument, gas given, `ends` or `fails`, gas left | `gas_vectors` in `psizam/src/engine/config.rs` (`cargo test -p psizam --features engine --lib gas_vectors`; `PSIZAM_WRITE_GAS_VECTORS=1`) |
+| `psinode-native/tests/data/index-event-vectors.txt` | Index events as an index thread runs them: a case is the events of one block for one service. For each event: thread, the code under the service's account, key, value, gas stated, `ends` / `fails` / `node`, gas used. 177 lines: the gas of each allowed host function with its bytes; the least gas each case ends with and one less; who pays for `start`; data segments; every way an event fails ([the closed list](#how-an-event-fails-the-closed-list)); thread 1, where nothing is counted. Its head says what is fixed (accounts, block number, block time, empty databases) | `index_event_vectors` in `psinode-native/tests/index_vectors.rs` (`PSINODE_WRITE_INDEX_VECTORS=1`) |
 | `psinode-native/tests/data/index-bytes-vectors.txt` | Bytes. `record`: the block's record for (count, failed set), with none, one, all but one, all, every other, and 65,535 events; `record-refused`: 15 records a node refuses. `failed-key`, `failed-row` (with a value, an empty value, a tombstone). `index-config-key`, `index-config` (the default row first). `state-checksum` (member absent and present), `state-checksum-refused`, `events-root` (the root of a small fixed set of rows, and of none). `method`, `index-action`, `end-block-action` (the packed actions the node makes). Its head gives each line's fields | `index_bytes_vectors`, the same file and variable |
+| `psinode-native/tests/data/index-block-vectors.txt` | **A chain of five whole blocks with index requests.** For each block: its id and its bytes (`psibase::Block`, packed); the header's time, `previous`, `trxMerkleRoot` and `eventMerkleRoot`; the record (count, failed events); every row of databases 17, 18 and 19 after it; the packed state checksum after it. Block 2 is the genesis block and carries every service's code, so a node that starts empty and applies the five blocks needs nothing else. Block 3: three transactions, twelve requests, three fail; the first transaction names the root service. Block 4: the header has the root service's root. Block 5: no transaction, the root service still ends the block. Block 6: 61 minutes later; the five rows of failed events of blocks 3 and 4 are erased and the block removes them, and adds its own. The services are the test's (hand-written modules; `transact` is the test's own and does only this), not the chain's packages. Its head says the rest | `recorded_blocks_vectors` in `psinode-native/tests/index_threads.rs` (`PSINODE_WRITE_INDEX_VECTORS=1`). It produces the blocks, compares them with the file, then applies the file's own bytes to a node on threads and a node on the chain thread and compares every line |
 | `psinode-native/tests/data/standard-open-vectors.txt` | The rule of the standard open: caller, prefix, mode, allowed or refused. 25 cases. The same lines hold `Db::open` in `packages/` | `standard_open_vectors` in `psinode-native/src/db_mode.rs` (written by hand) |
 
 What no file pins, and where it is instead:
 
 | | |
 |---|---|
-| A whole block with index requests (ids, header root, where the record sits in the block) | The tests of `tests/index_threads.rs` compare nodes with each other, not with recorded bytes. No recorded block exists |
-| The removal of erased rows | The rule and its test ([The table of failed events](#the-table-of-failed-events)); no file |
+| The removal of erased rows past one block | Block 6 of `index-block-vectors.txt` removes five rows. The cap (a table that takes several blocks to empty) is in the rule and its test ([The table of failed events](#the-table-of-failed-events)); no file |
+| A block a node refuses (a record that does not match, an event that fails unmarked) | Tests of `tests/index_threads.rs`; the refused records' bytes are in `index-bytes-vectors.txt` |
 | The limits of thread 1 and the errors of `indexEvent` | [The cannot-fail thread](#the-cannot-fail-thread); tests only |
 | Trial runs, the budget, postponement, what the node shows | Not consensus. No vectors on purpose |
 
@@ -1012,11 +1060,16 @@ what this branch does today:
 | Restart mid-block | Yes | Nothing of the block was stored; the parts of finished blocks are read back from their entries. The read-back is tested; a kill of a live node is not |
 | Catch-up | By construction | The parts are in the state the run carries. Not tested live |
 | A thread that cannot start (no storage session) | The block fails on that node | For index requests: the node's index would differ from every other node's. For the history index: logged once, the block goes on, as before |
-| A node that joins by snapshot | Yes | The snapshot carries `events1` to `events3` and the signed checksum covers them ([Snapshots](#snapshots-and-the-signed-state-checksum-built)). Tested live |
+| A node that joins by snapshot | Yes | The snapshot carries `events1` to `events3` and the signed checksum covers them ([Snapshots](#snapshots-and-the-signed-state-checksum-built)). Tested live, and in one process through the loader a peer's parts go through |
 | A node that joins by state deltas | Not here | State deltas are another branch ([Open with header v2](#open-with-header-v2)) |
 | `psitest` | Yes | A test chain indexes with the node's code ([The tester](#the-tester-psitest-rs-built)) |
-| `--dump-state` | Yes | With `--dump-dbs` it writes the rows of 17, 18 and 19; the live script compares nodes with it |
-| `psinode-rs-verify-store` | **Not looked at** | I did not check what it does with `events1` to `events3` |
+| `--dump-state` | Yes | With `--dump-dbs` it writes the rows of 17, 18 and 19; the live script compares nodes with it. Without `--dump-dbs` it writes `service` and `native` only (0 and 2), as before: say 17,18,19 to have them |
+| `psinode-rs-verify-store` | Yes (fixed 2026-12-09) | It read `service`, `writeOnly`, `native`, the block log, the proofs and `prevAuthServices` of every stored state, and not 17 to 19. Now it reads them too. Run live on five stopped nodes with index rows |
+| `psinode-replay` | Yes (fixed 2026-12-09) | It had no index threads: it would not have run the events, so on a chain with index requests its checksum lacked `eventsRoots` and its rows of 17 to 19 were none. Now it runs them on its thread, as a node with `PSINODE_INDEX_THREADS=inline`; a state dump's databases 17 to 19 are compared (16 is not: node-local); the report of a checksum that differs shows the three roots. Run live: see [Live nodes](#live-nodes) |
+| `psinode-rs-create-snapshot`, `psinode-rs-load-snapshot` | Yes | Since the checksum covers the three ([Snapshots](#snapshots-and-the-signed-state-checksum-built)) |
+| `psinode-rs-truncate-block-log` | Nothing to do | It rewrites the block log and proof rows of stored states only. Read, not run on a store with index rows |
+| The difftest tools (`psinode-difftest`: capture, `SnapshotFile`) | Nothing to do | A capture is frames; a snapshot file is read row by row with the database's number, whatever it is; the footer's checksum is the struct with `eventsRoots` |
+| Table 24 of `native` (`IndexConfigRow`) | Nothing to do | It is a row of `native`: every tool that walks `native` carries it as bytes (snapshot, dump, checksum, replay's row comparison). No tool reads its fields |
 
 ## Limits: gas, budget, postponement (owner, 2026-12-08)
 
@@ -1068,14 +1121,17 @@ Words in quotation marks are the owner's.
   the C++ twin to run. One vector a line, fields separated by a tab: a
   name, the module in hexadecimal, the export to call (one i32
   parameter), its argument, the gas given, `ends` or `fails`, and the gas
-  left when it ends. 295 vectors over 16 modules. Seven that end (a loop,
+  left when it ends. 326 vectors over 19 modules. Seven that end (a loop,
   nested calls, a bulk fill, a bulk copy, `memory.grow` that is granted
   and one that is refused, `call_indirect` in a loop): from no gas to
   more than enough, and every amount within 24 of what the call uses.
-  Nine that trap, one for each kind of trap (`unreachable`, division by
+  Ten that trap, one for each kind of trap (`unreachable`, division by
   zero, integer overflow, a float that is no integer, memory read out of
   bounds, a fill out of bounds, `call_indirect` to null, with the wrong
-  signature, and past the table): they fail with any gas. Example: the
+  signature, and past the table, a recursion without end): they fail
+  with any gas. Two for the stack (`stack-depth`,
+  `stack-depth-wide-frame`): the argument is the depth of a recursion,
+  the gas is ample, and `fails` is a stack overflow. Example: the
   loop uses 2,006 and ends from 2,002 up; the calls use 43 and end from
   40 up; `memory.grow` of 3 pages uses 6 and ends only from 7 up. The
   test `gas_vectors` (engine crate) holds the engine to the file.
@@ -1125,7 +1181,7 @@ depends on it. One of the two has to change. The code follows rule 2.
 | Calls | `call` from an index service is refused before anything else is looked at. So an index service also cannot reach another service's database through a call |
 | A node's own failure | A closed list: [A node's own failure](#a-nodes-own-failure-the-closed-list) |
 | Thread 0 (the history index) | Not metered. It still runs under the node's watchdog. It takes no index requests, and nothing it does is in the record |
-| A node without index threads (a tool) | Cannot run the events, so it cannot check the bits. It checks the record's form and count. Accepted by the coordinator; stated here so nobody takes a tool's replay for a check of the record |
+| A node without index threads (a tool) | Cannot run the events, so it cannot check the bits. It checks the record's form and count. Accepted by the coordinator; stated here so nobody takes a tool's replay for a check of the record. `psinode-replay` is not such a tool any more: since 2026-12-09 it runs the events on its thread and so checks the record, the checksum and the rows |
 
 Tests (`tests/index_threads.rs`): `an_event_out_of_gas_fails_the_same_on_every_node`
 (two endless events of 20,000,000 gas use 40,000,000 and some on the
@@ -1170,7 +1226,7 @@ instance; the state read is the block before's):
 | 10 | A float that cannot be made an integer | engine: `trap-bad-conversion` |
 | 11 | Memory read or written out of bounds, by an operator or a bulk operation | `fails-trap-memory-read-out-of-bounds`, `fails-trap-memory-write-out-of-bounds`, `fails-trap-fill-out-of-bounds` |
 | 12 | `call_indirect` to a null entry, to a function of another signature, or past the table | `fails-trap-indirect-call-null`, `fails-trap-indirect-call-signature`, `fails-trap-table-out-of-bounds` |
-| 13 | The stack is used up | `fails-trap-stack-overflow` |
+| 13 | The stack is used up (more than the chain's `max_stack_bytes`, 1,048,576 by default) | `fails-trap-stack-overflow`; engine: `trap-stack-overflow`, and `stack-depth`, `stack-depth-wide-frame` (the deepest recursion that ends and the first that does not, for a small frame and a large one) |
 | 14 | **Out of gas** (threads 2 and 3 only): the engine finds no gas left at the head of a loop, at the entry of a function or when the memory grows | `fails-out-of-gas`, `start-out-of-gas`, every case named `/short` |
 
 *A host function ends the event:*
@@ -1186,10 +1242,10 @@ instance; the state read is the block before's):
 | 21 | The standard open naming a database other than `service` | "S cannot open db N: an index service has its standard database only" | `fails-open-native-by-number`, `-writeOnly-`, `-events1-`, `-events2-`, `-events3-` |
 | 22 | The standard open with a prefix or a mode the rule refuses ([the rule](#the-standard-database-of-an-index-service-built); `standard-open-vectors.txt`) | the rule's text | `fails-open-another-services-rows`, `fails-open-the-table-of-failed-events`, `fails-open-7-bytes-to-write`, `fails-open-no-such-mode` |
 | 23 | A database call with a handle that does not exist, or a write through a handle opened to read | the database's text | `fails-host-no-such-handle`, `fails-write-through-a-handle-to-read` |
-| 24 | A key longer than the chain's `maxKeySize`, or a value longer than its `maxValueSize` | "key is too big", "value is too big" | `fails-host-key-too-long` (no vector for the value) |
+| 24 | A key longer than the chain's `maxKeySize`, or a value longer than its `maxValueSize` | "key is too big", "value is too big" | `fails-host-key-too-long`, `fails-host-value-too-big` (8 MiB and a byte; `kvPut-value-of-maxValueSize`, 8 MiB exactly, ends) |
 | 25 | A put or a remove under the prefix of the table of failed events | "the table of failed events is written by the node only" | test `a_service_cannot_write_the_table_of_failed_events` (it cannot be reached through the standard open, whose prefix is never account 0) |
 | 26 | A pointer or a length a host function is given that is not inside the service's memory | the engine's text | `fails-host-pointer-out-of-memory`, `fails-host-getResult-out-of-memory` |
-| 27 | More handles than `WasmConfigRow::MAX_HANDLES` open at once | the database's text | no vector |
+| 27 | More handles than `WasmConfigRow::MAX_HANDLES` (64) open at once | the database's text | `fails-host-65-handles` (`kvOpenAt-to-64-handles` ends; so does `kvOpenAt-65-opens-one-closed`: a closed handle is free again) |
 | 28 | `indexSetRoot` on thread 2 or 3, or on thread 1 with a length other than 32 | [The root in the header](#the-root-in-the-header) | `fails-indexSetRoot-on-a-thread-that-counts-gas`, `thread-1-fails-indexSetRoot-31-bytes` |
 
 *What is not in the node's list because it is the service's own doing:*
@@ -1209,10 +1265,13 @@ is dropped; on threads 2 and 3 its bit is set (producer) or checked (any
 other node) and its row is written to the table of failed events; on
 thread 1 an error is logged and nothing is marked or written.
 
-**One thing I could not close.** A storage error that is not "no room"
-(an I/O error, a damaged file) reaches the index thread as an ordinary
-error, and is today taken for the event's failure
-([point 34](#where-the-page-could-not-be-built-as-written-was-silent-or-i-chose)).
+**A storage error is never the event's failure.** A database call that
+ends in an error of the store (an I/O error, a damaged file, no room, a
+write that was cancelled) ends the block on that node: it is in
+[the node's list](#a-nodes-own-failure-the-closed-list), kinds 1 and 2.
+Every way of this list that has "the database's text" is a refusal of
+what the service asked (a handle it does not have, a key too long): the
+store itself did not fail.
 
 ### A node's own failure: the closed list
 
@@ -1221,17 +1280,26 @@ error, and is today taken for the event's failure
 | # | Kind | When |
 |---|---|---|
 | 1 | `Error::StorageFull` | The store refused a write for lack of room |
-| 2 | `Error::Engine` | The engine could not make an instance (the module does not link, the pool has no free slot), or it reported something that is neither a trap, a host function's failure nor a missing export (the engine's `Instantiation` and `Engine` errors) |
-| 3 | `Error::Timeout` | This node's clock. Nothing raises it for an index event: threads 1 to 3 have no watchdog |
-| 4 | `Error::Deferred` | This node's queue. Nothing raises it for an index event |
-| 5 | The thread could not begin the block at all: no context, no storage session, a thread that is gone | "index thread N could not run: ..." |
+| 2 | `Error::Storage` | Any other error of the storage layer under a database call: an I/O error (`Io`), an error of the storage engine such as a damaged file (`Engine`), a state the store should not be in (`Runtime`), a write that was cancelled (`Cancelled`). The owner's rule (coordinator, 2026-12-09): "a node with a bad disk must stop, not mark events failed and diverge". The mapping is in one place, `From<db::Error> for Error` in `src/error.rs`: every `db::Error::Storage` is this kind or kind 1; only `db::Error::Message` (the database's refusal of what the caller asked) is the caller's failure |
+| 3 | `Error::Engine` | The engine could not make an instance (the module does not link, the pool has no free slot), or it reported something that is neither a trap, a host function's failure nor a missing export (the engine's `Instantiation` and `Engine` errors) |
+| 4 | `Error::Timeout` | This node's clock. Nothing raises it for an index event: threads 1 to 3 have no watchdog |
+| 5 | `Error::Deferred` | This node's queue. Nothing raises it for an index event |
+| 6 | The thread could not begin the block at all: no context, no storage session, a thread that is gone | "index thread N could not run: ..." |
 
 Then: the thread stops, no event is marked, no row is written, and the
 block is not valid **on this node**. A producer does not produce it. A
 node that follows does not take it, and can take it later when the cause
-is gone. Tested with an engine failure put under an event, on threads and
-on the chain thread (`a_failure_of_the_node_is_not_the_events`). In the
-vector file such an outcome would be the word `node`; no case has it.
+is gone. Tested (`a_failure_of_the_node_is_not_the_events`) with an
+engine failure put under an event, on threads and on the chain thread,
+and with a failure of the store put under an event's `kvPut` (an I/O
+error, by a test hook in the database, `Database::fail_next_put`): the
+producer does not produce the block ("index thread 2 could not run: ...
+the store failed"), marks nothing, and produces it when the store works
+again; a node that follows refuses the block the same way and takes it
+later. The same test holds each kind of storage error to the node's
+list, and the database's own refusal (`Message`) to the event's. In the
+vector file such an outcome would be the word `node`; no case has it (a
+second implementation cannot be handed a broken disk by a file).
 
 ### Trial runs, records and the budget (steps C and D)
 
@@ -2107,14 +2175,16 @@ the tests, not a leak in the node.
     [the removal rule](#the-table-of-failed-events)); and that the chain
     thread looks at the table's first row to give an idle thread the
     block.
-34. **A storage error that is not "no room" is taken for the event's
-    failure.** `is_node_failure` knows `StorageFull` only. An I/O error
-    or a damaged file under a database call comes back as an ordinary
-    error, so the event is marked failed on that node. The effect is
-    bounded: a producer with a broken store makes a block the others
-    refuse; a follower with one refuses a good block and stops there,
-    which is what a node's own failure does too. It should be in the
-    node's list. Not changed in this round.
+34. **A storage error is the node's failure** (closed 2026-12-09; before,
+    only "no room" was, and an I/O error under a database call marked
+    the event failed on that node). The page did not say. The
+    coordinator's rule: "a node with a bad disk must stop, not mark
+    events failed and diverge". See
+    [A node's own failure](#a-nodes-own-failure-the-closed-list), kind 2.
+    One thing follows that a reader may not expect: on thread 1, too, a
+    storage error is not "an event of a service that cannot fail
+    failed" (logged, block goes on) but the end of the block on that
+    node.
 35. **The least gas an event ends with is not the gas it uses,** by a
     few operators either way. That is the engine's. A second
     implementation must run the same engine revision, or match the

@@ -495,6 +495,8 @@ pub struct BlockShared {
     pub progress: [AtomicU32; NUM_INDEX_THREADS],
     /// For a test: the engine fails under this event.
     pub engine_fails_at: Option<u32>,
+    /// For a test: the store fails under the first write of this event.
+    pub storage_fails_at: Option<u32>,
     /// The chain's root service when the block began
     /// (`IndexConfigRow::eventRootService`): thread 1 calls its `endBlock`
     /// after the block's last event, and its root is the header's.
@@ -748,6 +750,9 @@ fn log_failed(
 /// event's. The list is closed: these kinds, and no other.
 ///
 /// * [`Error::StorageFull`]: the store had no room.
+/// * [`Error::Storage`]: the store failed in any other way (an I/O
+///   error, a damaged file, a closed or read-only store, its budget):
+///   every error of the storage layer itself.
 /// * [`Error::Engine`]: the engine could not make an instance or reported
 ///   something that is not a wasm outcome.
 /// * [`Error::Timeout`] and [`Error::Deferred`]: this node's clock or
@@ -764,7 +769,7 @@ fn log_failed(
 /// function's refusal, a missing export, no such service.
 pub fn is_node_failure(error: &Error) -> bool {
     match error {
-        Error::StorageFull(_) | Error::Engine(_) | Error::Timeout | Error::Deferred(_) => true,
+        Error::StorageFull(_) | Error::Storage(_) | Error::Engine(_) | Error::Timeout | Error::Deferred(_) => true,
         Error::Other(_) => false,
     }
 }
@@ -957,6 +962,9 @@ impl Partition {
                                 blockTime: shared.time,
                             }),
                         };
+                        if shared.storage_fails_at == Some(request.event_num) {
+                            block.db.fail_next_put.set(true);
+                        }
                         if shared.engine_fails_at == Some(request.event_num) {
                             return Err(Error::Engine("the engine failed (as a test asked)".into()));
                         }
@@ -1307,6 +1315,10 @@ pub struct IndexThreads {
     /// every block begun from now on.
     #[doc(hidden)]
     pub engine_fails_at: Cell<Option<u32>>,
+    /// For a test: the store fails under the first write of the event of
+    /// this number, in every block begun from now on.
+    #[doc(hidden)]
+    pub storage_fails_at: Cell<Option<u32>>,
     stats: Cell<IndexStats>,
     /// Each index service's record on this node.
     reputation: RefCell<BTreeMap<AccountNumber, ServiceStats>>,
@@ -1333,6 +1345,7 @@ impl IndexThreads {
             workers: RefCell::new(std::array::from_fn(|_| None)),
             inline: RefCell::new(Partition::new()),
             engine_fails_at: Cell::new(None),
+            storage_fails_at: Cell::new(None),
             stats: Cell::new(IndexStats::default()),
             reputation: RefCell::default(),
             estimates: Arc::default(),
@@ -1427,6 +1440,7 @@ impl IndexThreads {
             failed: FailedBits::default(),
             progress: std::array::from_fn(|_| AtomicU32::new(0)),
             engine_fails_at: None,
+            storage_fails_at: None,
             // (the end of a block is no part of a transaction's trial)
             root_service: None,
         };
@@ -1574,6 +1588,7 @@ impl BlockIndex {
                 failed: FailedBits::default(),
                 progress: std::array::from_fn(|_| AtomicU32::new(0)),
                 engine_fails_at: threads.engine_fails_at.get(),
+                storage_fails_at: threads.storage_fails_at.get(),
                 root_service,
             }),
             requests: std::array::from_fn(|_| None),

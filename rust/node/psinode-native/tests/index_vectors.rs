@@ -694,6 +694,26 @@ fn cases() -> Vec<Case> {
     fails("fails-host-pointer-out-of-memory", "", "", &format!("{OPEN} (call $kvPut (local.get $h) (i32.const 0x7ffffff0) (i32.const 16) (i32.const 32) (i32.const 5))"), AMPLE);
     fails("fails-host-no-such-handle", "", "", "(call $kvPut (i32.const 99) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5))", AMPLE);
     fails("fails-host-key-too-long", "", "", &format!("{OPEN} (call $kvPut (local.get $h) (i32.const 4096) (i32.const 100000) (i32.const 32) (i32.const 5))"), AMPLE);
+    // A value of more bytes than the chain's maxValueSize (8 MiB): the
+    // service first grows its memory to hold it (129 pages more)
+    let big = |bytes: u32| format!("{OPEN} (drop (memory.grow (i32.const 129))) (call $kvPut (local.get $h) (i32.const 16) (i32.const 2) (i32.const 65536) (i32.const {bytes}))");
+    fails("kvPut-value-of-maxValueSize", "", "", &big(8 << 20), 1 << 40);
+    fails("fails-host-value-too-big", "", "", &big((8 << 20) + 1), 1 << 40);
+    // Handles: 64 at one time (MAX_HANDLES); the 65th open fails
+    let handles = |more: u32| format!("{OPEN} (loop $next (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3))) (local.set $n (i32.add (local.get $n) (i32.const 1))) (br_if $next (i32.lt_u (local.get $n) (i32.const {more}))))");
+    fails("kvOpenAt-to-64-handles", "", "", &handles(63), AMPLE);
+    fails("fails-host-65-handles", "", "", &handles(64), AMPLE);
+    // (a handle that was closed is free again)
+    fails(
+        "kvOpenAt-65-opens-one-closed",
+        "",
+        "",
+        &format!(
+            "{} (global.set $count (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3))) (call $kvClose (global.get $count)) (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3)))",
+            handles(62)
+        ),
+        AMPLE,
+    );
     fails("fails-host-getResult-out-of-memory", "", "", "(drop (call $getCurrentAction)) (drop (call $getResult (i32.const 0x7ffffff0) (i32.const 64) (i32.const 0)))", AMPLE);
     let me = account("idxvec");
     let own = psio::to_key(&me);
