@@ -2177,7 +2177,14 @@ impl Driver {
             "transaction for {} (origin {}{}): {}",
             call.app,
             call.origin,
-            if call.confirm { ", the user is asked" } else { "" },
+            if call.confirm {
+                ", the user is asked".to_string()
+            } else if !call.joined.is_empty() {
+                // (gofractally/psibase#2463: each of these apps' own plugins said the user allowed its actions.)
+                format!(", allowed by {}", call.joined.iter().map(|j| format!("{} ({})", j.service, j.how)).collect::<Vec<_>>().join(", "))
+            } else {
+                String::new()
+            },
             packed.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>().join(" + ")
         ));
         // Whose transaction it is: the terminal whose view's request led
@@ -3153,6 +3160,43 @@ pub(crate) mod tests {
         asks_host(&mut driver, &mall, "mall", Some(at_mall), 61, "tx_submit", &(handle,));
         // (Not refused: it waits to be shown to the user, who is asked.)
         assert!(mall.replies(61).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_shared_transaction_is_signed_unasked_when_each_other_apps_plugin_said_the_user_allowed_its_action_and_asked_about_otherwise() {
+        // gofractally/psibase#2463. Mall's view asked mall's plugin, which opens its own transaction with its own
+        // action and asks shop's plugin; shop's plugin adds an action of shop's.
+        let (mut driver, shop, _one, _two, _home) = two_terminals("tx-allowed");
+        let mall = a_mall(&mut driver);
+        let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
+        let at_mall = mall.got().iter().rev().find(|e| e.method == "checkout").unwrap().request;
+        let pay = || vec![host::Action { method: "pay".to_string(), data: vec![] }];
+        let open = |driver: &mut Driver, number: u64| -> u64 {
+            asks_host(driver, &mall, "mall", Some(at_mall), number, "tx_open", &());
+            let handle: u64 = answer_of(&mall, number);
+            asks_host(driver, &mall, "mall", Some(at_mall), number + 1, "tx_add", &(handle, vec![host::Action { method: "receive".to_string(), data: vec![] }]));
+            handle
+        };
+        // WITH shop's plugin's word (the user approved it in shop's own view, or shop holds a permission): the
+        // terminal asks nothing and goes to sign. (This driver has no key: that is where it stops, and what
+        // says it got there.)
+        for (number, how) in [(10u64, host::Allowed::Once), (20, host::Allowed::Standing)] {
+            let handle = open(&mut driver, number);
+            asks_host(&mut driver, &shop, "shop", Some(at_shop), number + 2, "tx_add_allowed", &(handle, pay(), how as u8));
+            assert!(shop.replies(number + 2).iter().all(|reply| reply.0 != ERROR), "shop's word is taken");
+            asks_host(&mut driver, &mall, "mall", Some(at_mall), number + 3, "tx_submit", &(handle,));
+            assert!(driver.question(1).is_none() && driver.question(2).is_none(), "nobody is asked: the owning plugin's word is the consent");
+            assert!(refusal(&mall, number + 3).contains("no key for this account"), "{}", refusal(&mall, number + 3));
+        }
+        // The mall's plugin cannot say it for shop: the word is refused from the opener, and what it adds is the mall's own.
+        let handle = open(&mut driver, 30);
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 32, "tx_add_allowed", &(handle, pay(), 1u8));
+        assert!(refusal(&mall, 32).contains("adds its own actions plainly"), "{}", refusal(&mall, 32));
+        // WITHOUT the word the same transaction is one the user is asked about, as ever.
+        asks_host(&mut driver, &shop, "shop", Some(at_shop), 33, "tx_add", &(handle, pay()));
+        asks_host(&mut driver, &mall, "mall", Some(at_mall), 34, "tx_submit", &(handle,));
+        // (Not refused and not signed: it waits to be shown to the user, who is asked.)
+        assert!(mall.replies(34).is_empty());
     }
 
     #[tokio::test]

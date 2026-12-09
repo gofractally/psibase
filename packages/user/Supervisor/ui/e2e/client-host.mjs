@@ -1893,22 +1893,45 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         return `back at ${tab.url()}`;
                     });
 
-                    // WHAT A BROWSER CANNOT DO YET: the shop's transaction is [the wallet's transfer, the shop's
-                    // own action]: it crosses apps, the broker marks it as needing the user's confirmation, and the browser host refuses
-                    // every such transaction until its consent page (or the one-time vouch) exists. The wallet's plugin has by then USED
-                    // UP the approval (it is erased before its action is added). So today: refused in words, nothing pushed, approval gone.
-                    // The day the host can confirm, this step turns red and is rewritten to "one transaction, applied". If it is ever
-                    // seen APPLIED here before that, a transaction crossing apps was signed without the user being asked: say so at once.
-                    await step("APPROVE: back at the shop the same call uses up the approval, and the browser host REFUSES the shop's transaction (the wallet's transfer and the shop's own action cross apps; no consent page yet): nothing is pushed, and the id is gone", async () => {
+                    // STEP 7 OF THE FLOW (gofractally/psibase#2463): the shop's transaction is [the wallet's transfer, the shop's own
+                    // action]. The wallet's plugin uses up the approval and adds its transfer WITH ITS WORD that the user allowed
+                    // it; the shop's plugin adds its own action and submits; the host asks nobody and signs: ONE transaction of both
+                    // apps' actions, applied. (An action another app's plugin adds WITHOUT that word is still refused in a browser:
+                    // "BUY" above and the evidence steps hold that.)
+                    await step("APPROVE: back at the shop the same call uses up the approval and ONE transaction is signed unasked and applied: the wallet's transfer, allowed by the wallet's own plugin, and the shop's own action; the balance moved once and the id is gone", async () => {
                         await tab.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
                         const { result, sent } = await ask(tab, buy("approve one"));
-                        expect(sent.length === 0 || !applied(sent[0]), `A TRANSACTION CROSSING APPS WAS APPLIED from a page of the shop: ${words(sent)}`);
-                        expect(!result.ok && sent.length === 0, `the call ${result.ok ? `passed: ${result.value}` : `failed with: ${said(result)}`}; pushed ${sent.length}: ${words(sent)}`);
-                        expect(!idOf(result), `the approval was not used: the wallet asked again at once with ${said(result)}`);
+                        // WHAT THE HOST DID is the same either way: it signed and sent ONE transaction, unasked. Whether the CHAIN
+                        // applies it depends on the shop's account running a service (VERIFY_WASM, above: it takes any action).
+                        expect(sent.length === 1, `pushed ${sent.length}; the call ${result.ok ? `answered: ${result.value}` : `failed with: ${said(result)}`}: ${words(sent)}`);
+                        expect(!idOf(result), `the approval was not used: the wallet asked again with ${said(result)}`);
+                        const named = sent[0].actions.map((a) => told(a, A));
+                        if (!accepting) {
+                            expect(!result.ok && /unknown service account/.test(said(result)), `with no service on ${SHOP} the call ${result.ok ? `passed: ${result.value}` : `failed with: ${said(result)}`}`);
+                            expect(named.some((n) => /^tokens\.transfer\(to another account, \d+ units, memo "approve one"\)$/.test(n)) && sent[0].actions.at(-1).service === SHOP_N, `the pushed transaction: ${named.join(", ")}`);
+                            return `SIGNED UNASKED AND SENT, not applied: ${SHOP} runs no service on this chain (set VERIFY_WASM and VERIFY_SCHEMA): ${said(result).slice(0, 120)}`;
+                        }
+                        expect(result.ok && String(result.value).startsWith("paid"), `the call ${result.ok ? `answered: ${result.value}` : `failed with: ${said(result)}`}; pushed ${sent.length}: ${words(sent)}`);
+                        expect(applied(sent[0]), `not applied: ${words(sent)}`);
+                        // (Beside a fuel refill, which leads when the account's fuel is low: exactly these two, in this order.)
+                        const own = sent[0].actions.filter((a) => !/own fuel|^vserver\./.test(told(a, A)));
+                        expect(
+                            own.length === 2 && /^tokens\.transfer\(to another account, \d+ units, memo "approve one"\)$/.test(told(own[0], A)) && own[1].service === SHOP_N && own[1].sender === ME,
+                            `the transaction is not the wallet's transfer and the shop's action: ${named.join(", ")}`,
+                        );
                         const gone = await walletRequest(id);
                         expect(!gone.ok && gone.source === "plugin" && gone.message.startsWith("no-request: "), `a used id answers ${JSON.stringify(gone).slice(0, 200)}`);
-                        expect((await psi()) === before, `the balance moved from ${before} to ${await psi()}`);
-                        return `the host: ${said(result).slice(0, 200)}`;
+                        // THE BALANCE MOVED BY EXACTLY WHAT THIS ONE TRANSACTION TRANSFERS out of the user's own balance: the payment,
+                        // and a fuel refill if one led it. (Nothing else was pushed since `before` was read: the steps between hold that.)
+                        const units = (text) => Math.round(Number(text) * 10000);
+                        const moved = sent[0].actions.filter((a) => SERVICES[a.service] === "tokens" && told(a, A).startsWith("tokens.transfer(")).reduce((sum, a) => sum + Number(transferArgs(a.data).amount), 0);
+                        const paid = Number(transferArgs(own[0].data).amount);
+                        const after = await psi();
+                        expect(paid === 2500, `the payment is of ${paid} units, and 0.2500 PSI was approved`);
+                        expect(units(before) - units(after) === moved, `the balance went from ${before} to ${after} (${units(before) - units(after)} units), and the transaction transfers ${moved}`);
+                        const was = before;
+                        before = after;
+                        return `${result.value}: ${named.join(" + ")}; the balance went from ${was} to ${after}: ${moved} units, of which the payment is ${paid}`;
                     });
 
                     await step("APPROVE: the same payment asked again is a NEW request (an approval is for one), and the page now says when this app was first approved here", async () => {
@@ -1951,9 +1974,9 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         const given = await walletTab.evaluate(() => window.plugin.call("payment_permissions", window.page1));
                         expect(given.edges.length === 0, `the wallet lists ${JSON.stringify(given.edges).slice(0, 300)}`);
                         await tab.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
-                        // (As above: the approval is used up by the shop's call, and the host refuses the transaction that crosses apps.)
+                        // (As above: the approval is used up by the shop's call, and the one transaction of both apps' actions is applied.)
                         const paid = await ask(tab, buy("approve standing", { standing: true }));
-                        expect(!paid.result.ok && !idOf(paid.result) && paid.sent.length === 0, `the approved payment: ${paid.result.ok ? paid.result.value : said(paid.result)}; pushed ${paid.sent.length}`);
+                        expect(paid.sent.length === 1 && !idOf(paid.result) && (accepting ? paid.result.ok && applied(paid.sent[0]) : /unknown service account/.test(said(paid.result))), `the approved payment: ${paid.result.ok ? paid.result.value : said(paid.result)}; pushed ${paid.sent.length}: ${words(paid.sent)}`);
                         await walletAway();
                         const after = await ask(tab, buy("approve standing", { standing: true }));
                         expect(!after.result.ok && idOf(after.result) && after.sent.length === 0, `the like, asked afterwards, was ${after.result.ok ? `answered ${after.result.value}` : `refused with ${said(after.result)}`}; pushed ${after.sent.length}`);
