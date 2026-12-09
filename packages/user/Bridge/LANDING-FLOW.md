@@ -90,6 +90,122 @@ channel for it (the bridge sends to no other).
   token can be paid from (`../Tokens/APP-REQUESTS.md`).
 - Under the home dock, home opens the windows. Not designed here.
 
+## Channels: which one a transfer uses (DESIGN ONLY, nothing built)
+
+Waits for the owner's word. No producers' endorsement anywhere: the
+people at the two ends choose who they trust to sign.
+
+Today (to be removed): the bridge sends, receives and gives back only
+on the one channel this chain's producers endorsed for the other chain
+(`core/src/lib.rs`, `send`, `listen`, `receive`, `refund`). It is there
+because the vault and the wrapped token are keyed by chain id, so a
+second channel of the same chain id could mint or release the same
+thing.
+
+### The pair
+
+Write A and B for the two chains. Two channel ids matter to one
+transfer, whichever way it goes:
+
+- `near`: the SENDING chain's channel for the other chain (who the
+  sending chain believes can sign for the other).
+- `far`: the RECEIVING chain's channel for the sending chain (who the
+  receiving chain believes can sign for the sender's).
+
+For a token of A sent to B: near = A's channel for B, far = B's channel
+for A. For its way home the two swap. Both ids come out of the validate
+step: each window names its chain's channel for the other.
+
+EVERY BODY NAMES BOTH (a Lock, a Return), and beside `near` what the
+sending relay holds of that channel now: its producers (consensus) and
+how many changes it has followed. A void notice names the channel it
+was voided on (relay's notice: a change for relay's builder).
+
+### What the receiving bridge requires
+
+1. The record is proven on the channel the body names as `far`. No
+   other channel of that chain id counts for this body. (Without it:
+   two true channels of one chain each accept the same record, and it
+   is minted or released twice.)
+2. `near` IS REALLY THIS CHAIN: its id is (this chain's id, producers
+   this chain really had), and the producers the body says that channel
+   follows now are this chain's own, now or until not long ago. Relay
+   here answers that of itself. (Without it, the attack the design book
+   found: anyone registers on B a channel naming false producers under
+   A's true id, proves locks that never happened, is minted tokens on
+   B and sends them back; B's real producers sign that Return; A cannot
+   tell where the burned tokens came from unless the Return says so.)
+   The same check on a Lock protects the receiver: a Lock sent over a
+   false channel for B would give its receiver a token the false
+   producers can empty the vault of.
+3. A wrapped token goes home only over its own pair: the page offers no
+   choice.
+
+### What is keyed by the pair
+
+- The vault on a token's home chain: (near, far, token).
+- A wrapped token: (far it arrived on, near the Lock named, home
+  token). The same token reached over two pairs is two wrapped tokens.
+- What is on its way, the void record, the refund: by pair.
+
+INVARIANT, after every step, for each pair and token:
+
+    vault on A for (A's channel for B, B's channel for A, token)
+      = wrapped supply on B of (B's channel for A, A's channel for B, token)
+      + on its way to B on the pair + on its way from B on the pair
+
+A false channel can make only its own pair's token and reach only its
+own pair's vault, which holds only what people sent over that false
+channel themselves.
+
+### Void and refund
+
+A transfer from A not received in time is voided on B, and A gives it
+back. Relay's notice today is (number, body hash) and says nothing of
+where it was voided. With more than one channel heard that is a hole:
+the same record could be received on one channel of A on B and voided
+on another (a false one can show a record with the true body's hash),
+so the receiver is minted and the sender is given back. So:
+
+- the notice names the channel on B it was voided on;
+- A gives back only if that channel is the body's `far`, the notice was
+  proven on the body's `near`, and the body hashes to what was sent;
+- received and voided exclude each other per channel (relay's mark), so
+  on the one channel that counts for a body it is one or the other.
+
+### Nothing else in the body changes
+
+The token is still named by its home chain's id and its number there;
+the sender still travels for the refund. Only the pair (and near's
+present producers) is added.
+
+### The page
+
+It REUSES a channel that exists for that chain whose present producers
+match what the other window answered, and registers a new one only
+when none matches: an honest chain then has one channel on each side
+and one wrapped token. The first-time press shows the chain's proven
+name, the provider's host, and "this is who can sign to send your
+tokens back".
+
+### Asked of relay (its builder's; the bridge edits none of it)
+
+- A service hears more than one channel of a chain id (`listen` allows
+  one today).
+- "Was this (producers, after this many changes) really this chain,
+  and until when": relay answers of its own chain. Does it record each
+  claim it gives out, or recompute from its own history? And how long
+  after a change the old producers still count is a number someone
+  must choose (old keys can sign a false line): the owner's.
+- The void notice names the channel it was voided on.
+- The plugin: this chain's own claim for a page to hand over; register
+  a claim it was given (answering the channel that exists already);
+  attach a proof it was given; whether a channel exists for a chain
+  with given producers.
+- A registration from the present producers alone, with no history
+  (the owner's "only future changes"): `register` today requires the
+  proof from the first block.
+
 ## Order of building
 
 1. The check window, the window messages, the confirmation step, the
