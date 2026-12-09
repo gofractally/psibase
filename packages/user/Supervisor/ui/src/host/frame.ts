@@ -185,6 +185,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             opener: request.app,
             ...(request.evidence ? { evidence: request.evidence } : {}),
             ...(shell !== undefined ? { view: page } : {}),
+            ...(request.channel.terminal ? { terminal: true } : {}),
         };
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
@@ -434,7 +435,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             }
             const page: Page = {
                 key,
-                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), send: post },
+                // (THE TERMINAL PAGE IN THE DOCK: the dock's word, taken only on a channel this frame made as the dock's,
+                // which it did because the ORIGIN that posted is the dock's.)
+                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), send: post },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,
@@ -522,7 +525,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
         if (request.action === "undecided") {
             // THE DOCK'S WORD, on a channel this frame made as the dock's (the origin was the dock's): no other page's.
-            if (page.channel.shell === DOCK_APP) page.host?.undecided(page.channel, request.app, request.request);
+            if (page.channel.shell === DOCK_APP && !page.channel.terminal) page.host?.undecided(page.channel, request.app, request.request);
             return;
         }
         if (request.action === "network-name") {

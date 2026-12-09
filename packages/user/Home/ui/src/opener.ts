@@ -31,10 +31,18 @@ export interface OpenedWindow {
 
 declare global {
     interface Window {
+        /**
+         * Whether the browser said, for THIS frame's own document, which page asked for it (`document.referrer`).
+         * The dock's page asked for it just as it asks for an app's page, so `false` here means the browser tells
+         * no site where a request comes from, and an app's host will refuse the dock (desk.ts `whyNotShown`).
+         */
+        saidWhoAsked?: boolean;
         /** Opens `href` (whose origin is `origin`) in a window of its own. `heard`: what that window sends. Undefined: the browser opened nothing. */
         openFor?: (href: string, origin: string, heard: (data: unknown) => void) => OpenedWindow | undefined;
     }
 }
+
+window.saidWhoAsked = document.referrer !== "";
 
 window.openFor = (href, origin, heard) => {
     const opened = window.open(href, "_blank");
