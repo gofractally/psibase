@@ -33,6 +33,8 @@ export const REQUEST = "CLIENT_PLUGIN_REQUEST";
 export const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
 export const READY = "CLIENT_HOST_READY";
 export const PROTOCOL = 1;
+/** The id the page library gives its frame of the supervisor's host, and looks for (common-lib client-plugin.ts `HOST_FRAME`). */
+export const HOST_FRAME_ID = "iframe-client-host";
 
 const CARRIED: ReadonlySet<string> = new Set(["open", "call", "close", "network-name"]);
 const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-name"]);
@@ -137,6 +139,11 @@ export const carrier = (deps: {
  */
 export const startCarrier = (origin: string, deps: Omit<Parameters<typeof carrier>[0], "post">): Carrier => {
     const element = document.createElement("iframe");
+    // THE ONE FRAME OF THE SUPERVISOR'S HOST ON THIS PAGE. The page library, when the dock's own page uses it (for
+    // the dock's account: who has been signed in here), finds this element by its id and speaks to this same
+    // frame on a channel of its own (common-lib client-plugin.ts, `hostOnlyFrame`): it makes no second one.
+    element.id = HOST_FRAME_ID;
+    element.dataset.dock = "1";
     element.src = `${origin}/host.html`;
     element.hidden = true;
     element.title = "";
@@ -155,6 +162,9 @@ export const startCarrier = (origin: string, deps: Omit<Parameters<typeof carrie
         if (data.type === READY) {
             if (data.protocol !== PROTOCOL || ready) return;
             ready = true;
+            // (For the page library on this page: the frame is up, and which of its own questions it answers.)
+            element.dataset.answers = JSON.stringify(Array.isArray((data as { answers?: unknown }).answers) ? (data as { answers: unknown[] }).answers : []);
+            element.dataset.ready = "1";
             for (const message of waiting.splice(0)) element.contentWindow?.postMessage(message, origin);
             return;
         }

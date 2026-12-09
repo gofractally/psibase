@@ -559,6 +559,29 @@ const connect = (): ClientPlugin => {
     const hostOnlyFrame = (): Promise<Target | undefined> =>
         new Promise((resolve) => {
             const origin = new URL(siblingUrl(undefined, "supervisor")).origin;
+            // THE DOCK'S PAGE HOLDS ONE FRAME OF THE SUPERVISOR'S HOST FOR EVERYTHING (gofractally/psibase#2444): the
+            // one it carries every app's requests to (packages/user/Home/ui/src/carry.ts). When this library is
+            // used on that page (for the dock's own account), it speaks to THAT frame and makes no second one. The
+            // dock made the element, under this id, and marks it when the frame said it is ready.
+            const had = document.getElementById(HOST_FRAME) as HTMLIFrameElement | null;
+            if (had && had.tagName === "IFRAME" && had.dataset.dock === "1" && had.src === origin + CLIENT_HOST_PAGE) {
+                const began = Date.now();
+                const wait = () => {
+                    const frame = had.contentWindow;
+                    if (had.dataset.ready === "1" && frame) {
+                        let answers: string[] = [];
+                        try {
+                            answers = (JSON.parse(had.dataset.answers ?? "[]") as unknown[]).filter((a): a is string => typeof a === "string");
+                        } catch {
+                            // None said.
+                        }
+                        return resolve({ frame, origin, answers });
+                    }
+                    if (Date.now() - began > 15_000) return resolve(undefined);
+                    setTimeout(wait, 50);
+                };
+                return wait();
+            }
             const element = document.createElement("iframe");
             element.id = HOST_FRAME;
             element.src = origin + CLIENT_HOST_PAGE;

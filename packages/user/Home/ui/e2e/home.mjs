@@ -169,12 +169,25 @@ await step(p, `a second app (${SHOP}, the test's asking app) is put on the chain
     check(await f.evaluate(() => window.lib.dock.framed === true), "the page does not know it is in the dock");
     const inner = page.frames().filter((x) => x.parentFrame() === f).map((x) => new URL(x.url() || "about:blank").host);
     check(inner.length === 0, `the asking app's page made frames of its own: ${inner.join(", ")}`);
-    // (The dock's page has other frames of the supervisor's host for its own account's rounds; the one that hosts plugins is /host.html.)
-    const hosts = page.frames().filter((x) => new URL(x.url() || "about:blank").host === `supervisor.${root}` && new URL(x.url()).pathname === "/host.html");
-    check(hosts.length === 1 && hosts[0].parentFrame() === page.mainFrame(), `there are ${hosts.length} frames that host plugins: ${hosts.map((x) => x.parentFrame()?.url()).join(", ")}`);
+    // EXACTLY WHAT IS THERE of the supervisor's host, and whose each frame is. The dock's own page holds ONE frame
+    // of it, `/host.html`: every app's page here reaches its plugin through that one, and so does the dock's own
+    // account module (who has been signed in here), which finds that frame and makes none of its own. Any other
+    // frame of the supervisor's host on this tab belongs to an app's page that still makes one for itself, and is
+    // named: today the wallet's, for the parts of its page that use the older supervisor.
+    const ofSupervisor = page
+        .frames()
+        .filter((x) => new URL(x.url() || "about:blank").host === `supervisor.${root}`)
+        .map((x) => ({ path: new URL(x.url()).pathname, under: x.parentFrame() === page.mainFrame() ? "the dock" : new URL(x.parentFrame()?.url() || "about:blank").host.split(".")[0] }));
+    const docks = ofSupervisor.filter((x) => x.under === "the dock");
+    check(docks.length === 1 && docks[0].path === "/host.html", `the dock's own page holds these frames of the supervisor's host: ${JSON.stringify(docks)}`);
+    const made = await page.evaluate(() => [...document.querySelectorAll("iframe")].filter((x) => new URL(x.src, location.href).host.startsWith("supervisor.")).map((x) => ({ id: x.id, dock: x.dataset.dock, ready: x.dataset.ready })));
+    check(made.length === 1 && made[0].id === "iframe-client-host" && made[0].dock === "1" && made[0].ready === "1", `the dock's document has ${JSON.stringify(made)}`);
+    const others = ofSupervisor.filter((x) => x.under !== "the dock");
+    check(others.every((x) => x.under === "tokens"), `a frame of the supervisor's host under a page that is not the wallet's: ${JSON.stringify(others)}`);
+    check(!ofSupervisor.some((x) => x.under === SHOP), "the asking app's page made a supervisor frame of its own");
     const state2 = await dockState(page);
     check(state2.open.includes("tokens") && state2.open.includes(SHOP) && state2.active === SHOP, `the dock has ${JSON.stringify(state2)}`);
-    return `open: ${state2.open.join(", ")}; the asking app's page has no frame of its own: its plugin is reached through the dock's one supervisor`;
+    return `open: ${state2.open.join(", ")}; frames of the supervisor's host on this tab: the dock's one /host.html${others.length ? `, and ${others.map((x) => `${x.path} under the ${x.under === "tokens" ? "wallet" : x.under}'s page`).join(", ")} (the wallet's own, reported)` : " and no other"}`;
 });
 
 const buy = (memo) => ({ token: 1, amount: "0.2500", to: "prod", memo, method: "anything", data: "", standing: false, back: "" });

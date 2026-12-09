@@ -697,8 +697,6 @@ const start = (account_: string | null) => {
     draw();
     drawDesktop();
     if (!who) return;
-    // The accounts the dock has been open as in this browser: asked for now, to be there when the sheet is opened.
-    void account.accounts;
     carry ??= startCarrier(originOf("supervisor", here), {
         tell: (id, message) => {
             const shown = pages.get(id);
@@ -710,6 +708,9 @@ const start = (account_: string | null) => {
             if (asking && asking.app === app && asking.request === request) endAsking(false);
         },
     });
+    // The accounts the dock has been open as in this browser: asked for now, to be there when the sheet is opened.
+    // (After the one frame is made: the account module speaks to that same frame, and makes none of its own.)
+    void account.accounts;
     const at = parse(location.pathname, location.search, location.hash);
     if (at) show(at.app, at.path, false);
     void readApps()
