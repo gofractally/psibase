@@ -1,4 +1,5 @@
-// AN APP'S PAGE INSIDE THE DOCK (gofractally/psibase#2444, an experiment).
+// AN APP'S PAGE INSIDE THE DOCK (gofractally/psibase#2444). What a builder
+// of an app's page needs is in packages/user/Supervisor/DOCK-APPS.md.
 //
 // The dock is one top-level page of the network's own (`home.<network>`,
 // packages/user/Home) that shows the account, the apps and, one day, every
@@ -55,8 +56,8 @@ export interface DockHello {
     /** Who the dock is signed in as: a name, or null. The page's own session is its host's to say. */
     account: string | null;
     /**
-     * A spike: the dock holds the one supervisor frame for every app, and this page's requests of its client
-     * plugin go to the dock instead of a frame of its own (client-plugin.ts).
+     * The dock holds the one supervisor frame for every app, and this page's requests of its client plugin go
+     * to the dock instead of a frame of its own (client-plugin.ts). True whenever somebody is signed in there.
      */
     supervisor: boolean;
 }
@@ -127,6 +128,38 @@ export const returnToDock = (w: Pick<Window, "location" | "top"> & { self?: unkn
 type RouteHandler = (path: string) => void;
 
 /**
+ * A PAGE OF ANOTHER NETWORK that this page asked for (`dock.window`): the
+ * page never holds its window. In the dock, the dock asks the person,
+ * opens it in a box of its own and passes the messages; on a page of its
+ * own, this library opens it in a box on the page. Either way what is sent
+ * goes to that address's origin only, and what is heard came from that
+ * box's window at that origin, as the browser reports them.
+ */
+export interface DockWindow {
+    /** Sends `data` to that page (structured-cloned, as `postMessage` does). */
+    post(data: unknown): void;
+    /** Hears what that page sends. Returns how to stop hearing. */
+    onMessage(handler: (data: unknown) => void): () => void;
+    /** Closes it. */
+    close(): void;
+    /** Resolves when it is closed, by this page or by the person. */
+    closed: Promise<void>;
+}
+type Opened = { resolve(w: DockWindow): void; reject(e: Error): void; handlers: Set<(data: unknown) => void>; closed: () => void; made?: DockWindow };
+
+/** The address a page may ask for: https, of another network than this one, with no name or password in it. */
+const outsideOrigin = (href: string): string | undefined => {
+    try {
+        const to = new URL(href);
+        const root = window.location.host.slice(window.location.host.indexOf(".") + 1);
+        if (to.protocol !== "https:" || to.username || to.password || to.host === root || to.host.endsWith(`.${root}`)) return undefined;
+        return to.origin;
+    } catch {
+        return undefined;
+    }
+};
+
+/**
  * What this page knows of the dock. ONE for the page, on its window: the library and the account module each carry
  * a copy of this file, and both must see one answer and tell the dock once.
  */
@@ -136,10 +169,13 @@ interface Known {
     hello: DockHello | null;
     routeHandler?: RouteHandler;
     lastHeight: number;
+    /** The pages of another network this page asked the dock for, by this page's own number for each. */
+    windows: Map<number, Opened>;
+    nextWindow: number;
 }
 const known = (): Known => {
     const held = window as Window & { __psibaseDock?: Known };
-    return (held.__psibaseDock ??= { inDock: false, hello: null, lastHeight: 0 });
+    return (held.__psibaseDock ??= { inDock: false, hello: null, lastHeight: 0, windows: new Map(), nextWindow: 1 });
 };
 const HELLO_WAIT_MS = 3000;
 
@@ -250,8 +286,21 @@ const start = (): Promise<DockHello | null> => {
         window.addEventListener("message", (event: MessageEvent) => {
             // The dock's window and the dock's origin, both as the browser reports them. Nothing else is heard.
             if (event.source !== window.parent || event.origin !== origin) return;
-            const said = event.data as { dock?: unknown; type?: unknown; account?: unknown; path?: unknown; supervisor?: unknown } | null;
+            const said = event.data as { dock?: unknown; type?: unknown; account?: unknown; path?: unknown; supervisor?: unknown; id?: unknown; why?: unknown; data?: unknown } | null;
             if (!said || said.dock !== DOCK_PROTOCOL) return;
+            // A page of another network this page asked for: the dock's word on what became of it, and its messages.
+            if (typeof said.type === "string" && said.type.startsWith("window-") && typeof said.id === "number") {
+                const asked = state.windows.get(said.id);
+                if (!asked) return;
+                if (said.type === "window-opened" && !asked.made) asked.resolve((asked.made = viaDock(said.id, asked)));
+                else if (said.type === "window-message") for (const handler of [...asked.handlers]) handler(said.data);
+                else if (said.type === "window-refused" || said.type === "window-closed") {
+                    state.windows.delete(said.id);
+                    asked.reject(new Error(typeof said.why === "string" ? said.why : "not opened"));
+                    asked.closed();
+                }
+                return;
+            }
             if (said.type === "hello") {
                 // (Where the browser listed no ancestors, this answer is what says the parent is the dock.)
                 if (!state.inDock) enter();
@@ -272,6 +321,67 @@ const start = (): Promise<DockHello | null> => {
         const timer = setTimeout(() => end(framed === true ? { account: null, supervisor: false } : null), HELLO_WAIT_MS);
     }));
 };
+
+/** What a page holds of a page of another network that THE DOCK opened for it: nothing but its own number for it. */
+const viaDock = (id: number, asked: Opened): DockWindow => {
+    let done: () => void = () => undefined;
+    const closed = new Promise<void>((resolve) => (done = resolve));
+    const before = asked.closed;
+    asked.closed = () => {
+        before();
+        done();
+    };
+    return {
+        post: (data) => post({ type: "window-post", id, data }),
+        onMessage: (handler) => (asked.handlers.add(handler), () => void asked.handlers.delete(handler)),
+        close: () => post({ type: "window-close", id }),
+        closed,
+    };
+};
+
+/**
+ * ON A PAGE OF ITS OWN: the same box, made by this library on the page.
+ * A frame, not a new window: a window this page opened could send this tab
+ * somewhere else, and a frame cannot (its sandbox has no leave to navigate
+ * the top). It is drawn with its host named over it and a way to close it.
+ */
+const ownBox = (href: string, origin: string): Promise<DockWindow> =>
+    new Promise((resolve) => {
+        const handlers = new Set<(data: unknown) => void>();
+        const box = document.createElement("div");
+        box.setAttribute("style", "position:fixed;z-index:2147483000;right:16px;bottom:16px;width:min(420px,calc(100vw - 32px));height:min(560px,calc(100vh - 32px));display:flex;flex-direction:column;background:#fff;color:#15181c;border:1px solid #d5dae1;border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.35);overflow:hidden;font:14px system-ui,sans-serif");
+        const head = document.createElement("div");
+        head.setAttribute("style", "display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #d5dae1");
+        const name = document.createElement("b");
+        name.textContent = new URL(href).host;
+        name.setAttribute("style", "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap");
+        const shut = document.createElement("button");
+        shut.type = "button";
+        shut.textContent = "Close";
+        const frame = document.createElement("iframe");
+        frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+        frame.setAttribute("referrerpolicy", "origin");
+        frame.setAttribute("style", "flex:1;border:0;width:100%");
+        frame.title = name.textContent;
+        let done: () => void = () => undefined;
+        const closed = new Promise<void>((r) => (done = r));
+        const hear = (event: MessageEvent) => {
+            if (event.source !== frame.contentWindow || event.origin !== origin) return;
+            for (const handler of [...handlers]) handler(event.data);
+        };
+        const close = () => {
+            window.removeEventListener("message", hear);
+            box.remove();
+            done();
+        };
+        shut.addEventListener("click", close);
+        window.addEventListener("message", hear);
+        head.append(name, shut);
+        box.append(head, frame);
+        frame.addEventListener("load", () => resolve({ post: (data) => frame.contentWindow?.postMessage(data, origin), onMessage: (handler) => (handlers.add(handler), () => void handlers.delete(handler)), close, closed }), { once: true });
+        frame.src = href;
+        document.body.append(box);
+    });
 
 export const dock = {
     /** The dock's account name. */
@@ -296,6 +406,23 @@ export const dock = {
     /** Asks the dock to open another app. */
     open(app: string, path = "/") {
         post({ type: "open-app", app, path });
+    },
+    /**
+     * A PAGE OF ANOTHER NETWORK, to exchange messages with (see `DockWindow`). `href`: an `https` address that
+     * is not this network's. In the dock it resolves once the person pressed Open in the dock's own bar and the
+     * page loaded, and rejects if they did not, or if another such page is open. One at a time.
+     */
+    async window(href: string): Promise<DockWindow> {
+        const origin = outsideOrigin(href);
+        if (!origin) throw new Error("not an address of another network");
+        const hello = await start();
+        if (!hello || !known().inDock) return ownBox(href, origin);
+        const state = known();
+        const id = state.nextWindow++;
+        return new Promise<DockWindow>((resolve, reject) => {
+            state.windows.set(id, { resolve, reject, handlers: new Set(), closed: () => undefined });
+            post({ type: "window", id, href });
+        });
     },
     /** Asks the dock for a round of the account's, which it makes at the top (`account.ts`). */
     round(want: DockRound) {

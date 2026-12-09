@@ -40,6 +40,7 @@ import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, d
 import { readVerifiers } from "./verifiers";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
 import { FLOOR_STATED_MS } from "./floor-record";
+import { DOCK_APP } from "./origin";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
 import type { VouchStore } from "./vouches";
@@ -59,6 +60,15 @@ export type Payload =
     | { kind: "event"; session: number; name: string; json: string }
     /** The app's plugin asks for its view on `route`, for the request `request`. */
     | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string }
+    /**
+     * TO THE DOCK ONLY, on the channel of the app whose page asked (gofractally/psibase#2444): the plugin of
+     * `app` needs the person's decision on its own request `request`, and the call that asked is held for it.
+     * The dock shows `app`'s own approval page over the asking app's, and draws no question itself. `app` is
+     * the broker's stamp; `request` is that plugin's id for its own record, in the form of an id.
+     */
+    | { kind: "dock-present"; session: number; app: string; request: string }
+    /** TO THE DOCK ONLY: that request is decided (the plugin said so); the page shown for it is taken away. */
+    | { kind: "dock-dismiss"; session: number; app: string; request: string }
     /** The frame's own answers (frame.ts): who the app is entered as and the accounts connected to it, read now. */
     | { kind: "session"; id: number; user: string | null; accounts: string[] }
     | { kind: "session"; id: number; unavailable: true }
@@ -323,6 +333,8 @@ export class ClientHost {
     private channels = new Set<Channel>();
     /** A page's open calls, by the broker's request number. */
     private open = new Map<number, Open>();
+    /** THE DOCK: `<app>\n<request>` of a request whose approval page the dock was told to show → the channel of the page that asked. */
+    private shown = new Map<string, Channel>();
     private subs = new Map<number, Sub>();
     private nextSub = 0;
     private socket: EventSocket | undefined;
@@ -400,6 +412,12 @@ export class ClientHost {
         this.served.delete(channel);
         this.floors.delete(channel);
         for (const [request, open] of this.open) if (open.channel === channel) this.open.delete(request);
+        // What the dock was showing for this page's requests is nobody's to decide any more.
+        for (const [key, asked] of this.shown)
+            if (asked === channel) {
+                const [app, request] = key.split("\n");
+                this.undecided(channel, app, request);
+            }
         // What the page held of the user's files went with it, and what it was being asked is not answered.
         for (const [handle, grant] of this.grants) if (grant.channel === channel) this.grants.delete(handle);
         for (const [n, asked] of this.asking)
@@ -407,6 +425,18 @@ export class ClientHost {
                 this.asking.delete(n);
                 asked.reject(new Error(failure("host", "the page that holds the file is gone")));
             }
+    }
+
+    /**
+     * THE DOCK SAYS the page it showed for `app`'s `request` was closed with nothing decided. Taken only from
+     * the channel that request was shown on: the call that waited is answered with the plugin's own refusal.
+     */
+    undecided(channel: Channel, app: string, request: string) {
+        const key = `${app}\n${request}`;
+        if (this.shown.get(key) !== channel) return;
+        this.shown.delete(key);
+        const outcome = this.broker?.presentationUndecided(app, request, this.deps.now());
+        if (outcome) this.process(outcome);
     }
 
     /** A page calls its own app's plugin. Answered by a `reply` with `id`. */
@@ -417,7 +447,9 @@ export class ClientHost {
             (there) => {
                 if (this.ended) return fail("session-ended", "the session ended");
                 if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
-                const outcome = this.broker!.call(channel.app, method, args, this.deps.now());
+                // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
+                // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
+                const outcome = channel.shell === DOCK_APP ? this.broker!.callShown(channel.app, method, args, this.deps.now()) : this.broker!.call(channel.app, method, args, this.deps.now());
                 if (outcome.error !== null) {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
@@ -880,6 +912,19 @@ export class ClientHost {
                 // plugin's. `call.app` is the app whose plugin asks for its view; `call.origin`
                 // is the app whose PAGE made the call at the root of this chain of requests.
                 const pages = [...this.channels].filter((c) => c.app === call.app);
+                // THE DOCK: the page that asked (the request at the root of this chain) is an app's page in
+                // the dock, and the broker handed this out to be SHOWN (not a notification: only a request
+                // made on a dock's channel is). The dock is told, on that page's own channel, whose approval
+                // page to put on top; the caller stays held until that app's plugin says the decision is made
+                // (`dismiss`), or the dock says the person closed it (`undecided`).
+                const asked = call.origin !== call.app && !call.notification ? this.open.get(call.root)?.channel : undefined;
+                if (asked && asked.shell === DOCK_APP && this.channels.has(asked)) {
+                    const request = String(args.request);
+                    if (!/^[A-Za-z0-9_-]{1,64}$/.test(request)) return this.fail(id, failure("host", "the request to show has no id a page can be asked for"));
+                    this.shown.set(`${call.app}\n${request}`, asked);
+                    asked.send({ kind: "dock-present", session: this.deps.session, app: call.app, request });
+                    return this.reply(id, "ok", null);
+                }
                 if (call.origin !== call.app) {
                     // ANOTHER APP'S PAGE STARTED THIS, and the user is looking at that page:
                     // NOT PRESENTED, always, whether or not a page of the asked app is open.
@@ -919,8 +964,16 @@ export class ClientHost {
                     ? this.reply(id, "ok", null)
                     : this.fail(id, failure("host", `no page of ${args.app} is open to decide this`));
             }
-            case "dismiss":
+            case "dismiss": {
+                // (The dock: the page it put on top for this request comes down.)
+                const key = `${call.app}\n${String(args.request)}`;
+                const asked = this.shown.get(key);
+                if (asked) {
+                    this.shown.delete(key);
+                    asked.send({ kind: "dock-dismiss", session: this.deps.session, app: call.app, request: String(args.request) });
+                }
                 return call.notification || this.reply(id, "ok", null);
+            }
             // FILES: THE USER'S OWN FILES (psibase_client_plugin::host `pick_files`, `save_file` and the four
             // calls that read and write by a handle; clpsi's side is rust/clpsi/src/files.rs). A plugin has no
             // file system and names no path: it asks, THE CLIENT shows a chooser of its own, and the plugin is

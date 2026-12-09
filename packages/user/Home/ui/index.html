@@ -1,6 +1,6 @@
 <!doctype html>
 <!--
-    The dock (gofractally/psibase#2444, an experiment), served at
+    The dock (gofractally/psibase#2444), served at
     home.<root>: the account, the apps and the open apps around a stage on
     which each app's page runs in a frame. `/` is the desktop;
     `/@<app>/<the app's part of the address>` is an app.
@@ -15,12 +15,18 @@
         <title>Home</title>
     </head>
     <body>
-        <nav id="dock" aria-label="Dock"></nav>
+        <nav id="dock" aria-label="Apps"></nav>
         <div id="shade"></div>
+        <header id="top">
+            <span id="brand"></span>
+            <button class="info" type="button" aria-label="About this page" data-tip="Your apps open here, side by side. You are signed in once, for all of them."></button>
+            <span class="grow"></span>
+            <button id="me" type="button" data-do="account"></button>
+        </header>
         <main id="stage">
             <section id="welcome" hidden>
-                <h1>Your desktop on this network</h1>
-                <p>Sign in to see your apps. One account is signed in for every app here.</p>
+                <h1>Welcome</h1>
+                <p>Sign in to open your apps. You sign in once, for all of them.</p>
                 <button class="press" data-do="sign-in">Sign in</button>
             </section>
             <section id="desktop" hidden>
@@ -28,8 +34,35 @@
                 <div id="tiles"></div>
             </section>
             <div id="note" hidden></div>
+            <!-- Another app's own page, put on top of the app that asked (main.ts, "asking"). The dock draws the frame around it and nothing inside it. -->
+            <section id="ask" hidden aria-live="polite">
+                <header>
+                    <span id="ask-mark"></span>
+                    <div class="grow">
+                        <b id="ask-app"></b>
+                        <small id="ask-why"></small>
+                    </div>
+                    <button class="info" type="button" aria-label="Who is asking" data-tip="This question comes from the app named here, not from the app behind it. Only you can answer it."></button>
+                    <button class="press quiet" type="button" data-do="ask-close">Not now</button>
+                </header>
+                <div id="ask-body"></div>
+            </section>
+            <!-- A page of another network that an app asked for (main.ts, "another network"). -->
+            <section id="outside" hidden>
+                <header>
+                    <div class="grow">
+                        <b id="outside-host"></b>
+                        <small id="outside-why"></small>
+                    </div>
+                    <button class="info" type="button" aria-label="About this window" data-tip="This page belongs to another network. It cannot see your apps here; it can only exchange messages with the app that opened it."></button>
+                    <button class="press quiet" type="button" data-do="outside-close">Close</button>
+                </header>
+                <div id="outside-body"></div>
+            </section>
         </main>
-        <nav id="foot" aria-label="Dock"></nav>
+        <!-- The dock's own question before a page of another network is opened. -->
+        <div id="bar" hidden></div>
+        <nav id="foot" aria-label="Apps"></nav>
         <div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>
         <noscript>The desktop needs scripts to run.</noscript>
         <script type="module" src="/src/main.ts"></script>

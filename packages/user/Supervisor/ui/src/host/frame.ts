@@ -59,7 +59,7 @@ import { failure } from "./failure";
 import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { freshFloor, recordFloor } from "./floor-record";
-import { serviceFromOrigin } from "./origin";
+import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { viewOf } from "./shell";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
@@ -505,6 +505,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 return post(request.action === "views" ? { kind: "views", id: request.id, apps: [] } : { kind: "view-module", id: request.id, ok: false, message: "only the network's terminal page runs an app's terminal view" });
             if (request.action === "views") page.host.views(page.channel, request.id, request.apps);
             else page.host.viewModule(page.channel, request.id);
+            return;
+        }
+        if (request.action === "undecided") {
+            // THE DOCK'S WORD, on a channel this frame made as the dock's (the origin was the dock's): no other page's.
+            if (page.channel.shell === DOCK_APP) page.host?.undecided(page.channel, request.app, request.request);
             return;
         }
         if (request.action === "network-name") {

@@ -102,6 +102,12 @@ export type ClientPluginRequest = {
     | { action: "view-module"; id: number }
     | { action: "views"; id: number; apps: string[] }
     | { action: "call"; id: number; method: string; args: string; as?: string }
+    /**
+     * THE DOCK ONLY (gofractally/psibase#2444): the page it put on top for `app`'s request `request`, at the
+     * supervisor's asking (`dock-present`), was closed with nothing decided. Taken only on the channel that
+     * request was shown on; from any other page it does nothing.
+     */
+    | { action: "undecided"; app: string; request: string }
     | { action: "close" }
     | { action: "session"; id: number }
     | { action: "network-name"; id: number }
@@ -173,6 +179,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             data.action === "sign-out") &&
             typeof data.id === "number") ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
+        (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
         (data.action === "call" &&
             typeof data.id === "number" &&
             typeof data.method === "string" &&

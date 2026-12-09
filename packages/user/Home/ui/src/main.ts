@@ -1,4 +1,4 @@
-// THE DOCK (gofractally/psibase#2444, an experiment): one top-level page of
+// THE DOCK (gofractally/psibase#2444): one top-level page of
 // the network's own, at `home.<network>`, that carries the account, the
 // list of apps and the open apps, and runs each app's page in a frame
 // beside itself, at `/@<app>/<the app's part of the address>`.
@@ -8,34 +8,48 @@
 // whose). No key and no token: signing in, switching and signing out are
 // the network's own rounds (the account module), made at the top.
 //
+// THE DOCK DOES ALL THE MESSAGE PASSING FOR THE APPS IT SHOWS. It holds the
+// one frame of the supervisor's host, and each app's page speaks to its own
+// plugin through the dock (carry.ts). NOBODY NAVIGATES HERE: when another
+// app's plugin needs the person's decision, the supervisor says whose, and
+// the dock puts THAT APP'S OWN approval page on top of the app that asked
+// and takes it away when it is decided ("asking", below). The dock draws
+// the frame around that page and the app's name over it; it never draws
+// the question.
+//
 // WHAT A FRAME MAY SAY, and all of it: its height, its route and title,
 // "open app X", "open this address in a tab of its own", "the person
-// wants to sign in / switch / manage / sign out", and who its own host
-// says is signed in. A frame is known by THE
+// wants to sign in / switch / manage / sign out", who its own host
+// says is signed in, and "a page of another network, please" ("another
+// network", below). A frame is known by THE
 // WINDOW THIS PAGE CREATED and by the ORIGIN the browser reports for the
 // message, never by what the message says; a route is the app's own path
 // or nothing; a title is shown cut short. Everything else is ignored.
 import { account, withDockReturn } from "@psibase/common-lib/account";
 
-import { type Desk, MAX_ROUTE, type Side, SIDES, STORE_KEY, address, closed, deskOf, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
+import { type Asked, type Carrier, type PageId, startCarrier } from "./carry";
+import { type Desk, MAX_ROUTE, STORE_KEY, address, deskOf, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
 import "./dock.css";
-import { type One, oneSupervisor, startOne } from "./one";
+import { type Outside, outsideAddress } from "./outside";
 
 /** The wallet first, then what the landing page lists (packages/user/Www/client-plugin/api: CANDIDATES), then Resources. */
 const CANDIDATES: readonly { app: string; name: string; about: string }[] = [
     { app: "tokens", name: "Wallet", about: "Your tokens: send, receive, and what is waiting for you." },
+    { app: "bridge", name: "Bridge", about: "Send tokens to an account on another network." },
+    { app: "symbol", name: "Symbols", about: "Buy a short name for a token you made." },
     { app: "ipfs", name: "Files", about: "Keep files and folders on the network, and share them by a link." },
     { app: "favor", name: "Favor", about: "Pay people through credit you and they give each other." },
     { app: "exchange", name: "Exchange", about: "Trade tokens with other accounts, at prices you set." },
     { app: "contacts", name: "Contacts", about: "Accounts you gave a name of your own, kept on this device." },
     { app: "profiles", name: "Profile", about: "Your name and picture, as other accounts see them." },
-    { app: "cli", name: "Terminal", about: "Every app's terminal screen in a page, as clpsi shows it." },
+    { app: "cli", name: "Terminal", about: "Every app as a text screen, for people who like a keyboard." },
     { app: "vserver", name: "Resources", about: "Your fuel, and what the network charges for it." },
 ];
 type App = (typeof CANDIDATES)[number];
 
 const here = { protocol: location.protocol, host: location.host };
-const ROOT = location.host.slice(location.host.indexOf(".") + 1);
+/** The network's host, without the port: what the header shows. */
+const NETWORK = location.hostname.slice(location.hostname.indexOf(".") + 1);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // ---------------------------------------------------------------------
@@ -59,6 +73,21 @@ let apps: App[] = [];
 let active: string | undefined;
 /** app → its frame, for the account signed in. */
 const frames = new Map<string, HTMLIFrameElement>();
+/**
+ * EVERY frame of an app's page the dock made, by a number of the dock's own: an app's page on the stage, and an
+ * app's approval page on top of another (`asked`: what it was put up for). A message is taken from a window that
+ * is one of these, at that app's origin, and from no other.
+ */
+type Shown = { app: string; frame: HTMLIFrameElement; asked?: Asked };
+const pages = new Map<PageId, Shown>();
+let nextPage = 1;
+const pageOfFrame = (frame: HTMLIFrameElement) => [...pages].find(([, shown]) => shown.frame === frame)?.[0];
+const forget = (frame: HTMLIFrameElement | undefined) => {
+    const id = frame && pageOfFrame(frame);
+    if (id === undefined) return;
+    carry?.gone(id);
+    pages.delete(id);
+};
 /** app → what the app last said of itself. */
 const titles = new Map<string, string>();
 /** app → how tall the app's page last said it is (see "height", below). */
@@ -119,6 +148,7 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.dataset.app = app;
     frame.title = appOf(app)?.name ?? app;
     frame.src = `${originOf(app, here)}${path}`;
+    pages.set(nextPage++, { app, frame });
     frame.addEventListener("load", () => {
         greeted.delete(app);
         setTimeout(() => {
@@ -132,20 +162,21 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     return frame;
 };
 
-const appOfWindow = (source: MessageEventSource | null) => {
-    for (const [app, frame] of frames) if (frame.contentWindow === source) return app;
+const pageOfWindow = (source: MessageEventSource | null): (Shown & { id: PageId }) | undefined => {
+    for (const [id, shown] of pages) if (shown.frame.contentWindow === source) return { id, ...shown };
     return undefined;
 };
 
 const tell = (app: string, message: object) => frames.get(app)?.contentWindow?.postMessage({ dock: 1, ...message }, originOf(app, here));
 
-/** The spike (one.ts): one supervisor frame for every app, held here. Off unless switched on. */
-const ONE = oneSupervisor();
-let one: One | undefined;
+/** The one supervisor for every app here, and what it carries (carry.ts). Made when somebody is signed in. */
+let carry: Carrier | undefined;
 
 const unloadAll = () => {
-    for (const [app, frame] of frames) {
-        one?.gone(app);
+    endAsking(false);
+    closeOutside();
+    for (const frame of frames.values()) {
+        forget(frame);
         frame.remove();
     }
     frames.clear();
@@ -182,18 +213,6 @@ const showDesktop = (push: boolean) => {
     draw();
 };
 
-const close = (app: string) => {
-    closed(desk, app);
-    one?.gone(app);
-    frames.get(app)?.remove();
-    frames.delete(app);
-    titles.delete(app);
-    others.delete(app);
-    save();
-    if (active === app) showDesktop(true);
-    else draw();
-};
-
 // ---------------------------------------------------------------------
 // Drawing. Everything here is the dock's own words, or an app's cut short and set as text.
 
@@ -215,28 +234,30 @@ const mark = (name: string, label: string, cls = "mark") => {
 const dockItem = (app: string) => {
     const known = appOf(app);
     const name = known?.name ?? app;
-    const item = el("button", { class: `item${app === active ? " on" : ""}`, "data-open": app, title: name }, mark(app, name), el("span", { class: "label" }, name));
-    item.append(el("span", { class: "x", "data-close": app, role: "button", "aria-label": `Close ${name}`, title: `Close ${name}` }, "×"));
-    return item;
+    const open = frames.has(app);
+    return el("button", { class: `item${app === active ? " on" : ""}${open ? " open" : ""}`, "data-open": app, title: known?.about ?? name }, mark(app, name), el("span", { class: "label" }, name));
 };
 
 const draw = () => {
     const width = widthClass(window.innerWidth);
-    document.body.dataset.side = width === "narrow" ? "bottom" : desk.side;
+    document.body.dataset.side = width === "narrow" ? "bottom" : "left";
     document.body.dataset.width = width;
     document.body.dataset.signed = who ? "in" : "out";
     document.body.dataset.view = active ? "app" : "desktop";
 
-    const me = el("button", { class: "me", "data-do": "account", title: who ? `Signed in as ${who}` : "Sign in" }, mark(who ?? "?", who ?? "?", "avatar"), el("span", { class: "label" }, who ?? "Sign in"));
-    const desktop = el("button", { class: `item desktop${active ? "" : " on"}`, "data-do": "desktop", title: "Desktop" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("span", { class: "label" }, "Desktop"));
-    const settings = el("button", { class: "item tool", "data-do": "settings", title: "Settings" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "⚙"), el("span", { class: "label" }, "Settings"));
-    const open = desk.open.map(dockItem);
-    $("dock").replaceChildren(me, el("div", { class: "sep" }), desktop, ...open, el("div", { class: "grow" }), settings);
+    // The header: where this is, and who is signed in (one account for every app here).
+    $("brand").textContent = NETWORK;
+    $("me").replaceChildren(mark(who ?? "?", who ?? "?", "avatar"), el("span", { class: "label" }, who ?? "Sign in"));
+    $("me").title = who ? `Signed in as ${who}` : "Sign in";
+
+    // The dock: Home, then every app this network has. An app that is not installed is not listed.
+    const home = el("button", { class: `item desktop${active ? "" : " on"}`, "data-do": "desktop", title: "All your apps" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("span", { class: "label" }, "Home"));
+    const listed = [...new Set([...apps.map((a) => a.app), ...desk.open])];
+    $("dock").replaceChildren(home, el("div", { class: "sep" }), ...listed.map(dockItem));
 
     // Narrow: a bar along the bottom with the first apps, and the rest in the drawer (the dock itself).
     const more = el("button", { class: "item", "data-do": "drawer", title: "More" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "☰"), el("span", { class: "label" }, "More"));
-    const foot = [desktop.cloneNode(true), ...desk.open.slice(0, 3).map((app) => dockItem(app)), more];
-    $("foot").replaceChildren(...foot);
+    $("foot").replaceChildren(home.cloneNode(true), ...listed.slice(0, 3).map((app) => dockItem(app)), more);
 
     for (const [app, frame] of frames) frame.classList.toggle("on", app === active);
     $("desktop").hidden = !!active || !who;
@@ -245,6 +266,10 @@ const draw = () => {
     const known = active ? appOf(active) : undefined;
     const title = active ? titles.get(active) : undefined;
     document.title = active ? `${known?.name ?? active}${title ? `: ${title}` : ""}` : "Home";
+    // What is on top of an app belongs to that app's place on the stage: shown only while it is in front.
+    $("ask").hidden = !asking || asking.askerApp !== active;
+    $("outside").hidden = !outside || outside.app !== active;
+    $("bar").hidden = !wanted || wanted.app !== active;
 
     // An app whose own host is entered as somebody else (or nobody): said by the dock, over the app.
     const note = $("note");
@@ -253,21 +278,21 @@ const draw = () => {
     if (other !== undefined && active) {
         const name = known?.name ?? active;
         note.replaceChildren(
-            el("p", {}, other ? `${name} is open as ${other} in this browser, not as ${who}.` : `${name} is not open as ${who} in this browser yet.`),
-            el("p", { class: "hint" }, `The network asks once before an app is shown your account. You come back here.`),
+            el("p", {}, other ? `${name} is signed in as ${other} here, not as ${who}.` : `${name} has not been opened as ${who} on this device yet.`),
+            el("p", { class: "hint" }, `You confirm once for each app. You come straight back here.`),
             el("button", { class: "press", "data-do": "connect" }, `Open ${name} as ${who}`),
         );
     }
 };
 
 const drawDesktop = () => {
-    $("hello").textContent = who ? `${who}'s desktop` : "";
+    $("hello").textContent = who ? "Your apps" : "";
     $("tiles").replaceChildren(
         ...apps.map((app) =>
             el(
                 "a",
                 { class: "tile", href: address(app.app, desk.routes[app.app] ?? "/"), "data-open": app.app },
-                el("div", { class: "tile-head" }, mark(app.app, app.name), el("div", {}, el("h3", {}, app.name), el("p", { class: "sub" }, `${app.app}.${ROOT.replace(/:\d+$/, "")}`))),
+                el("div", { class: "tile-head" }, mark(app.app, app.name), el("div", {}, el("h3", {}, app.name))),
                 el("p", { class: "about" }, app.about),
                 el("span", { class: "tile-state" }, desk.open.includes(app.app) ? "Open" : ""),
             ),
@@ -290,22 +315,13 @@ const accountSheet = () => {
     const list = account.accounts.filter((name) => name !== who);
     sheet(
         el("h2", {}, "Account"),
-        el("div", { class: "pick cur" }, mark(who, who, "avatar"), el("span", {}, el("b", {}, who), el("small", {}, "Signed in for every app here"))),
+        el("div", { class: "pick cur" }, mark(who, who, "avatar"), el("span", {}, el("b", {}, who), el("small", {}, "Signed in, for every app here"))),
         ...list.map((name) => el("button", { class: "pick", "data-switch": name }, mark(name, name, "avatar"), el("span", {}, el("b", {}, name), el("small", {}, "Switch to this account")))),
         el("button", { class: "pick", "data-do": "switch" }, el("span", { class: "avatar plain" }, "+"), el("span", {}, el("b", {}, "Another account"), el("small", {}, "Sign in or make one with a passkey"))),
         el("div", { class: "row" }, el("button", { class: "press quiet", "data-do": "manage" }, "Keys and security"), el("button", { class: "press quiet", "data-do": "sign-out" }, "Sign out")),
-        el("p", { class: "hint" }, "One account is signed in for every app. Each account has its own open apps and remembers where it was in each."),
+        el("p", { class: "hint" }, "You are signed in once, for every app. Each account keeps its own open apps."),
     );
     accountSheetOpen = true;
-};
-
-const settingsSheet = () => {
-    sheet(
-        el("h2", {}, "Settings"),
-        el("p", { class: "lead" }, "Where the dock is"),
-        el("div", { class: "sides" }, ...SIDES.map((side) => el("button", { class: `press${desk.side === side ? " cur" : ""}`, "data-side": side }, side[0].toUpperCase() + side.slice(1)))),
-        el("p", { class: "hint" }, "On a narrow screen the dock is a bar along the bottom, with the rest in a drawer. Kept on this device, for this account."),
-    );
 };
 
 // ---------------------------------------------------------------------
@@ -315,13 +331,8 @@ document.addEventListener("click", (event) => {
     const target = event.target as Element;
     if (target.id === "veil") return sheet();
     if (target.id === "shade") return void document.body.classList.remove("drawer");
-    const t = target.closest<HTMLElement>("[data-close],[data-open],[data-do],[data-switch],[data-side]");
+    const t = target.closest<HTMLElement>("[data-open],[data-do],[data-switch]");
     if (!t) return;
-    if (t.dataset.close) {
-        event.preventDefault();
-        event.stopPropagation();
-        return close(t.dataset.close);
-    }
     if (t.dataset.open) {
         // A tile is a link (it can be opened in another tab); a plain press stays here.
         if ((event as MouseEvent).metaKey || (event as MouseEvent).ctrlKey || (event as MouseEvent).shiftKey) return;
@@ -330,20 +341,24 @@ document.addEventListener("click", (event) => {
         return show(t.dataset.open, undefined, true);
     }
     if (t.dataset.switch) return void account.switchTo(t.dataset.switch, { path: "/" });
-    if (t.dataset.side) {
-        desk.side = t.dataset.side as Side;
-        save();
-        draw();
-        return settingsSheet();
-    }
     switch (t.dataset.do) {
         case "desktop":
             drawDesktop();
             return showDesktop(true);
         case "account":
             return accountSheet();
-        case "settings":
-            return settingsSheet();
+        case "ask-close":
+            return endAsking(true);
+        case "ask-connect":
+            // The approval page's app has no session on this device yet: entered at the top, as any app is.
+            if (asking && who) location.assign(`${originOf("supervisor", here)}/sign-in.html?${new URLSearchParams({ step: "account", switch: who, app: asking.app, path: withDockReturn("/") })}`);
+            return;
+        case "outside-open":
+            return openOutside();
+        case "outside-no":
+            return refuseOutside();
+        case "outside-close":
+            return closeOutside();
         case "drawer":
             return void document.body.classList.toggle("drawer");
         case "sign-in":
@@ -366,13 +381,26 @@ document.addEventListener("click", (event) => {
 
 // What a frame may say. Anything else is ignored.
 window.addEventListener("message", (event: MessageEvent) => {
-    const app = appOfWindow(event.source);
+    // A PAGE OF ANOTHER NETWORK the dock opened ("another network", below): known by its window and its origin too.
+    if (outside && event.source === outside.frame.contentWindow) return void fromOutside(event);
+    const page = pageOfWindow(event.source);
     // Known by the window this page made, and by the origin the browser reports: the app's own.
-    if (!app || event.origin !== originOf(app, here)) return;
-    // (The spike: what the app's page asks of the supervisor, carried on a channel opened as that app's view.)
-    if (one?.from(app, event.data)) return;
+    if (!page || event.origin !== originOf(page.app, here)) return;
+    const app = page.app;
+    // What the app's page asks of the supervisor, carried on a channel opened as that app's view (carry.ts).
+    if (carry?.from(page.id, app, event.data)) return;
     const m = event.data as { dock?: unknown; type?: unknown; height?: unknown; path?: unknown; title?: unknown; how?: unknown; app?: unknown; want?: unknown; account?: unknown; href?: unknown } | null;
     if (!m || m.dock !== 1 || typeof m.type !== "string") return;
+    // AN APPROVAL PAGE, on top of another app: it is told who is signed in and that the dock carries its calls,
+    // and nothing else it says is acted on (it has no place in the address, opens nothing, starts no round).
+    if (page.asked) {
+        if (m.type === "hello") {
+            if (asking?.frame === page.frame) asking.greeted = true;
+            page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", account: who, supervisor: true }, originOf(app, here));
+            drawAsking();
+        }
+        return;
+    }
     switch (m.type) {
         case "hello":
             greeted.add(app);
@@ -381,7 +409,7 @@ window.addEventListener("message", (event: MessageEvent) => {
                 others.delete(app);
                 if (app === active) draw();
             }
-            return void tell(app, { type: "hello", account: who, supervisor: !!one });
+            return void tell(app, { type: "hello", account: who, supervisor: !!carry });
         case "height":
             // KEPT, AND NOT USED TO SIZE THE FRAME. The mock made each frame as tall as its page, so that the
             // tab has one scroll bar. Tried with the real apps, that breaks what they place against the window:
@@ -425,6 +453,15 @@ window.addEventListener("message", (event: MessageEvent) => {
             if (m.want === "manage") return void account.manage({ path: `${location.pathname}${location.search}${location.hash}` });
             if (m.want === "sign-out") return accountSheet();
             return;
+        case "window":
+            // A page of another network, asked for by the app in front: see "another network".
+            if (app === active) wantOutside(app, m as { id?: unknown; href?: unknown });
+            return;
+        case "window-post":
+            return postOutside(app, m as { id?: unknown; data?: unknown });
+        case "window-close":
+            if (outside?.app === app && outside.id === (m as { id?: unknown }).id) closeOutside();
+            return;
         case "session":
             // Who the app's own host says is signed in there, when it is not this account.
             if (m.account === who) others.delete(app);
@@ -457,6 +494,170 @@ window.addEventListener("resize", () => {
 });
 
 // ---------------------------------------------------------------------
+// ASKING. Another app's plugin needs the person's decision before it does
+// what the app in front asked of it (the wallet, asked by the bridge to
+// move tokens). The supervisor says so on the channel of the page that
+// asked (`dock-present`: whose plugin, and that plugin's id for its own
+// record). The dock then puts THAT APP'S OWN approval page on top:
+//   https://<that app>.<network>/approve.html?request=<id>&user=<account>
+// THE ADDRESS IS THE DOCK'S: the app from the supervisor's word, a fixed
+// path, the id in the form of an id, the dock's own account. Nothing a page
+// said is in it. The dock draws the bar over the page (whose page it is,
+// and who asked) and NOTHING inside it: the question is the owning app's.
+// The call that asked is held by the supervisor meanwhile. When the owning
+// app's plugin says the decision is made (`dock-dismiss`), the page comes
+// down and the call is answered. If the person closes the page instead,
+// the supervisor is told (`undecided`) and the call is answered with the
+// owning app's own refusal. One at a time: a second is refused the same way.
+
+type Asking = Asked & { frame: HTMLIFrameElement; greeted: boolean; timer: number };
+let asking: Asking | undefined;
+
+const drawAsking = () => {
+    if (!asking) return;
+    const name = appOf(asking.app)?.name ?? asking.app;
+    const asker = appOf(asking.askerApp)?.name ?? asking.askerApp;
+    $("ask-mark").replaceChildren(mark(asking.app, name));
+    $("ask-app").textContent = name;
+    $("ask-why").textContent = `${asker} asked for this. ${name} needs your answer.`;
+    const waiting = $("ask-body").querySelector(".waiting");
+    if (asking.greeted) waiting?.remove();
+};
+
+const ask = (asked: Asked) => {
+    if (!who) return;
+    // One at a time, and only for the app whose page asked while it is on the stage.
+    if (asking || !frames.has(asked.askerApp)) return void carry?.undecided(asked);
+    const frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+    frame.title = `${appOf(asked.app)?.name ?? asked.app}: your answer`;
+    frame.src = `${originOf(asked.app, here)}/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
+    const id = nextPage++;
+    pages.set(id, { app: asked.app, frame, asked });
+    const mine: Asking = { ...asked, frame, greeted: false, timer: 0 };
+    asking = mine;
+    // A host that has no session for this account answers the page load by sending it to sign in, which no frame
+    // shows: the page then never says hello, and the dock says what to do instead of showing an empty box.
+    mine.timer = window.setTimeout(() => {
+        if (asking !== mine || mine.greeted) return;
+        const name = appOf(mine.app)?.name ?? mine.app;
+        $("ask-body").prepend(
+            el(
+                "div",
+                { class: "waiting" },
+                el("p", {}, `${name} has not been opened as ${who} on this device yet.`),
+                el("p", { class: "hint" }, `Open it once, then try again. You come straight back here.`),
+                el("button", { class: "press", "data-do": "ask-connect" }, `Open ${name} as ${who}`),
+            ),
+        );
+    }, HELLO_WAIT_MS + 1500);
+    $("ask-body").replaceChildren(frame);
+    // The app that asked comes to the front: what is on top of it is for the person to see now.
+    if (active !== asked.askerApp) show(asked.askerApp, undefined, true);
+    drawAsking();
+    draw();
+};
+
+/** The approval page comes down. `undecided`: the person closed it, and the supervisor is told nothing was decided. */
+const endAsking = (undecided: boolean) => {
+    const was = asking;
+    if (!was) return;
+    asking = undefined;
+    clearTimeout(was.timer);
+    if (undecided) carry?.undecided(was);
+    forget(was.frame);
+    was.frame.remove();
+    $("ask-body").replaceChildren();
+    draw();
+};
+
+// ---------------------------------------------------------------------
+// ANOTHER NETWORK. An app here sometimes has to talk to a page of another
+// network (the bridge asking the other chain's bridge whether a transfer
+// would be received). A framed app can open no window and must not hold
+// one. So it asks the dock, and:
+//   1. THE DOCK ASKS THE PERSON, in its own bar: which app wants to open
+//      which host. Nothing is loaded until the person presses Open.
+//   2. THE DOCK OPENS IT AS A FRAME OF ITS OWN, in a panel over the app,
+//      named by its host. Not a new window: a window the dock opened could
+//      send THIS tab somewhere else (it holds the opener), and a frame
+//      cannot (its sandbox has no leave to navigate the top).
+//   3. MESSAGES PASS THROUGH THE DOCK, origins checked both ways: what the
+//      app sends is posted to that frame AT THAT ORIGIN ONLY; what arrives
+//      is taken only from that frame's window with that origin, as the
+//      browser reports them, and handed to the app that asked, and to no
+//      other. The dock reads none of it.
+// Only an `https` address that is not this network's own; one per app, one
+// at a time. That page shares nothing with the apps here but those
+// messages: it is another site in a frame, with storage of its own.
+
+/** What an app asked for and the person has not answered yet. */
+let wanted: { app: string; id: number; href: string; origin: string } | undefined;
+let outside: (Outside & { frame: HTMLIFrameElement }) | undefined;
+
+const wantOutside = (app: string, m: { id?: unknown; href?: unknown }) => {
+    if (typeof m.id !== "number") return;
+    const to = outsideAddress(m.href, here);
+    if (!to || wanted || outside) return void tell(app, { type: "window-refused", id: m.id, why: to ? "another window is open" : "not an address of another network" });
+    wanted = { app, id: m.id, href: to.href, origin: to.origin };
+    const name = appOf(app)?.name ?? app;
+    $("bar").replaceChildren(
+        el("span", { class: "grow" }, el("b", {}, name), ` wants to open a page from `, el("b", {}, to.host), `.`),
+        el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. It opens here in its own box and can only exchange messages with the app that asked." }),
+        el("button", { class: "press", "data-do": "outside-open" }, "Open"),
+        el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
+    );
+    draw();
+};
+
+const refuseOutside = () => {
+    if (!wanted) return;
+    tell(wanted.app, { type: "window-refused", id: wanted.id, why: "not opened" });
+    wanted = undefined;
+    draw();
+};
+
+const openOutside = () => {
+    const want = wanted;
+    if (!want) return;
+    wanted = undefined;
+    const frame = document.createElement("iframe");
+    // Its own origin and storage, scripts and forms; no leave to navigate this tab, open windows or download.
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+    frame.setAttribute("referrerpolicy", "origin");
+    frame.title = new URL(want.href).host;
+    frame.src = want.href;
+    outside = { app: want.app, id: want.id, origin: want.origin, frame };
+    $("outside-host").textContent = new URL(want.href).host;
+    $("outside-why").textContent = `Opened for ${appOf(want.app)?.name ?? want.app}`;
+    $("outside-body").replaceChildren(frame);
+    frame.addEventListener("load", () => tell(want.app, { type: "window-opened", id: want.id }), { once: true });
+    draw();
+};
+
+const closeOutside = () => {
+    if (wanted) refuseOutside();
+    const was = outside;
+    if (!was) return;
+    outside = undefined;
+    was.frame.remove();
+    tell(was.app, { type: "window-closed", id: was.id });
+    draw();
+};
+
+/** The app's message for that page: posted to it at its own origin, and to nothing else. */
+const postOutside = (app: string, m: { id?: unknown; data?: unknown }) => {
+    if (!outside || outside.app !== app || outside.id !== m.id) return;
+    outside.frame.contentWindow?.postMessage(m.data, outside.origin);
+};
+
+/** A message from that page: taken only at its origin, handed to the app that asked. */
+const fromOutside = (event: MessageEvent) => {
+    if (!outside || event.origin !== outside.origin) return;
+    tell(outside.app, { type: "window-message", id: outside.id, data: event.data });
+};
+
+// ---------------------------------------------------------------------
 // Start, and every change of the account.
 
 let begun = false;
@@ -473,7 +674,17 @@ const start = (account_: string | null) => {
     if (!who) return;
     // The accounts the dock has been open as in this browser: asked for now, to be there when the sheet is opened.
     void account.accounts;
-    if (ONE) one ??= startOne(originOf("supervisor", here), (app, message) => frames.get(app)?.contentWindow?.postMessage(message, originOf(app, here)), () => who);
+    carry ??= startCarrier(originOf("supervisor", here), {
+        tell: (id, message) => {
+            const shown = pages.get(id);
+            shown?.frame.contentWindow?.postMessage(message, originOf(shown.app, here));
+        },
+        who: () => who,
+        present: (asked) => ask(asked),
+        dismiss: (app, request) => {
+            if (asking && asking.app === app && asking.request === request) endAsking(false);
+        },
+    });
     const at = parse(location.pathname, location.search, location.hash);
     if (at) show(at.app, at.path, false);
     void readApps()
@@ -512,7 +723,13 @@ const start = (account_: string | null) => {
         return Object.fromEntries(others);
     },
     get oneSupervisor() {
-        return !!one;
+        return !!carry;
+    },
+    get asking() {
+        return asking ? { app: asking.app, request: asking.request, asker: asking.askerApp } : null;
+    },
+    get outside() {
+        return outside ? { app: outside.app, origin: outside.origin } : wanted ? { app: wanted.app, origin: wanted.origin, waiting: true } : null;
     },
 };
 

@@ -31,8 +31,9 @@ button { font: inherit; cursor: pointer; color: inherit; }
 .mark.plain, .avatar.plain { background: #39424e; font-weight: 400; }
 .item, .me { position: relative; display: flex; align-items: center; gap: 4px; border-radius: 12px; padding: 6px; font-size: 11px; }
 .item.on { background: var(--bg2); color: #fff !important; }
-.item .x { position: absolute; right: 0; top: 0; width: 18px; height: 18px; border-radius: 50%; background: #4a5563; color: #fff; font-size: 12px; line-height: 18px; text-align: center; display: none; }
-.item:hover .x, .item:focus-within .x { display: block; }
+.item:hover { color: #fff !important; }
+/* An app that is loaded: a small dot beside its icon. */
+.item.open::after { content: ""; position: absolute; left: 2px; top: 50%; width: 4px; height: 4px; margin-top: -2px; border-radius: 50%; background: #7fb2ff; }
 .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .sep { background: #2b333d; flex: none; }
 .grow { flex: 1; }
@@ -43,8 +44,9 @@ body[data-side="left"] #dock { left: 0; }
 body[data-side="right"] #dock { right: 0; }
 body[data-side="left"] .item, body[data-side="right"] .item, body[data-side="left"] .me, body[data-side="right"] .me { flex-direction: column; width: 64px; }
 body[data-side="left"] .sep, body[data-side="right"] .sep { width: 36px; height: 1px; margin: 4px 0; }
-/* medium: icons only */
-body[data-width="medium"] #dock .label { display: none; }
+/* medium: an icon with its name under it */
+body[data-width="medium"] { --thick: 84px; }
+body[data-width="medium"] #dock .item { width: 76px; }
 /* wide: icons with names */
 body[data-width="wide"][data-side="left"], body[data-width="wide"][data-side="right"] { --thick: 208px; }
 body[data-width="wide"][data-side="left"] #dock, body[data-width="wide"][data-side="right"] #dock { align-items: stretch; padding: 12px; }
@@ -128,3 +130,37 @@ h1 { font-size: 26px; margin: 0 0 18px; }
 .lead { margin: 0; font-weight: 600; }
 .hint { font-size: 12.5px; margin: 12px 0 0; }
 body[data-signed="out"] #dock { display: none; }
+
+/* ---- the header: where this is, and who is signed in ---- */
+:root { --top: 48px; }
+#top { position: fixed; z-index: 20; top: 0; right: 0; left: 0; height: var(--top); display: flex; align-items: center; gap: 8px; padding: 0 14px; background: var(--card); border-bottom: 1px solid var(--line); }
+body[data-side="left"] #top { left: var(--thick); }
+body[data-signed="out"] #top { left: 0; }
+#brand { font-weight: 600; font-size: 15px; }
+#me { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: none; border-radius: 999px; padding: 3px 12px 3px 3px; }
+#me .avatar { width: 30px; height: 30px; font-size: 14px; }
+#me:hover { border-color: var(--go); }
+#stage { top: var(--top) !important; }
+
+/* ---- a small (i): a plain sentence on hover or focus ---- */
+.info { position: relative; flex: none; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: none; color: var(--soft); font-size: 12px; line-height: 18px; text-align: center; }
+.info::before { content: "i"; font-style: italic; font-weight: 600; font-family: Georgia, "Times New Roman", serif; }
+.info::after { content: attr(data-tip); display: none; position: absolute; z-index: 60; top: 26px; left: 50%; transform: translateX(-50%); width: 260px; padding: 10px 12px; border-radius: 10px;
+    background: #1c232c; color: #e9edf2; font-size: 12.5px; line-height: 1.4; font-style: normal; text-align: left; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); }
+.info:hover::after, .info:focus::after { display: block; }
+#ask .info::after, #outside .info::after, #bar .info::after { left: auto; right: 0; transform: none; }
+
+/* ---- another app's own page, on top of the app that asked ---- */
+#ask, #outside { position: absolute; z-index: 8; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 28px 16px; background: rgba(10, 14, 20, .55); }
+#ask > header, #outside > header { width: min(560px, 100%); display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; }
+#ask > header small, #outside > header small { display: block; color: var(--soft); }
+#ask .mark { width: 34px; height: 34px; font-size: 16px; }
+#ask-body, #outside-body { position: relative; width: min(560px, 100%); flex: 1; min-height: 0; max-height: 620px; background: var(--card); border: 1px solid var(--line); border-radius: 0 0 16px 16px; overflow: hidden; box-shadow: 0 20px 60px rgba(0, 0, 0, .4); }
+#ask-body iframe, #outside-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--card); }
+.waiting { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 20px; background: var(--card); }
+.waiting p { margin: 0; font-weight: 600; }
+.waiting p.hint { font-weight: 400; }
+
+/* ---- the dock's own question before a page of another network is opened ---- */
+#bar { position: fixed; z-index: 25; top: calc(var(--top) + 10px); left: 50%; transform: translateX(-50%); width: min(620px, 92vw); display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 10px 40px rgba(0, 0, 0, .25); }
