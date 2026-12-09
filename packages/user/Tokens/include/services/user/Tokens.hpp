@@ -101,7 +101,7 @@ namespace UserService
       std::string            group;
       std::string            name;
    };
-   PSIO_REFLECT(TokensName, issuer, group, name)
+   PSIO_REFLECT(TokensName, issuer, attr(group, utf8), attr(name, utf8))
 
    /// The key of an offer, as `sweep` takes it.
    struct TokensOfferKey
@@ -366,7 +366,7 @@ namespace UserService
       method(init),
       method(create, precision, max_issued),
       method(createWith, precision, max_issued, settings, may_proxy),
-      method(createNamed, precision, max_issued, settings, may_proxy, group, name),
+      method(createNamed, precision, max_issued, settings, may_proxy, attr(group, utf8), attr(name, utf8)),
       method(mint, token_id, amount, memo),
       method(burn, token_id, amount, memo),
       method(transfer, token_id, from, to, amount, memo, data, flags, terms),
@@ -389,9 +389,9 @@ namespace UserService
       method(setIcon, token_id, hash, kind),
       method(removeIcon, token_id),
       method(setSymbol, token_id, symbol),
-      method(setName, token_id, group, name),
+      method(setName, token_id, attr(group, utf8), attr(name, utf8)),
       method(getName, token_id),
-      method(getNamed, issuer, group, name),
+      method(getNamed, issuer, attr(group, utf8), attr(name, utf8)),
       method(getToken, token_id),
       method(getBalance, token_id, account),
       method(getEscrow, token_id, address),
