@@ -71,6 +71,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:user/Explorer/ui"\
     },\
     {\
+      "name": "@psibase/home-ui",\
+      "reference": "workspace:user/Home/ui"\
+    },\
+    {\
       "name": "@psibase/host-login-prompt-ui",\
       "reference": "workspace:user/Host/LoginPrompt/ui"\
     },\
@@ -124,6 +128,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/escrow-ui", ["workspace:user/Escrow/ui"]],\
     ["@psibase/evaluations-ui", ["workspace:user/Evaluations/ui"]],\
     ["@psibase/explorer-ui", ["workspace:user/Explorer/ui"]],\
+    ["@psibase/home-ui", ["workspace:user/Home/ui"]],\
     ["@psibase/host-login-prompt-ui", ["workspace:user/Host/LoginPrompt/ui"]],\
     ["@psibase/identity-ui", ["workspace:user/Identity/ui"]],\
     ["@psibase/ipfs-ui", ["workspace:user/Ipfs/ui"]],\
@@ -3198,6 +3203,20 @@ const RAW_RUNTIME_STATE =
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/home-ui", [\
+      ["workspace:user/Home/ui", {\
+        "packageLocation": "./user/Home/ui/",\
+        "packageDependencies": [\
+          ["@psibase/home-ui", "workspace:user/Home/ui"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:aa1347aedddc77a0522f7ec3425f394508a635d93b8aa178a717fd7a3271ec1e0ce5e0fea911f79c68efe0fa0d31ffad8a54a516e619c8e62e0ae6ffec600aad#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\

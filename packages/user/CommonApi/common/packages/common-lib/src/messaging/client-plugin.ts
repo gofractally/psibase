@@ -102,6 +102,14 @@ export type ClientPluginRequest = {
     | { action: "view-module"; id: number }
     | { action: "views"; id: number; apps: string[] }
     | { action: "call"; id: number; method: string; args: string; as?: string }
+    /**
+     * THE DOCK ONLY (gofractally/psibase#2444): the page it put on top for `app`'s request `request`, at the
+     * supervisor's asking (`dock-present`), was closed with nothing decided. Taken only on the channel that
+     * request was shown on; from any other page it does nothing.
+     */
+    | { action: "undecided"; app: string; request: string }
+    /** The person pressed: the page asks to go where its refusal pointed (`needsUser.hop`, as the frame gave it). */
+    | { action: "proceed"; hop: string }
     | { action: "close" }
     | { action: "session"; id: number }
     | { action: "network-name"; id: number }
@@ -121,7 +129,11 @@ export type ClientPluginPayload =
           source: "plugin" | "host";
           code?: ClientPluginErrorCode;
           message: string;
+          /** The call ended in another app's `needs-user`: that app (the supervisor's word) and a token to `proceed` with. */
+          needsUser?: { app: string; hop: string };
       }
+    /** WHERE THIS PAGE GOES NEXT, at the supervisor's word (a top-level page only): an address of this network. */
+    | { kind: "go"; to: string }
     | { kind: "event"; session: number; name: string; json: string }
     | {
           kind: "present";
@@ -173,6 +185,8 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             data.action === "sign-out") &&
             typeof data.id === "number") ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
+        (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
+        (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||
         (data.action === "call" &&
             typeof data.id === "number" &&
             typeof data.method === "string" &&

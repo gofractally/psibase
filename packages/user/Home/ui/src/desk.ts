@@ -1,0 +1,109 @@
+// The dock's own records and addresses (gofractally/psibase#2444): nothing
+// here touches the page, so that it is tested without a browser.
+//
+// THE ADDRESS: `<dock>.<network>/@<app>/<the app's part of the address>`.
+// The app's part is its path, query and fragment as the app has them on its
+// own host; `/` alone is the desktop.
+//
+// WHAT IS KEPT, in this origin's local storage, PER ACCOUNT: which apps are
+// open, in the order they were opened, where each was (its last route), and
+// where the dock is. An account never sees another's.
+
+/** An account's name, and so a label of a host name: nothing else is made into an address. */
+const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+export const isApp = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name) && !name.endsWith("-");
+
+/** The most a route may be: what a frame reports is its own words. */
+export const MAX_ROUTE = 2000;
+/** The most of a title that is shown. */
+export const MAX_TITLE = 60;
+
+/**
+ * A route as an app may report it and as an address may carry it: its own
+ * path, query and fragment. Not another host's (`//host`), nothing with a
+ * scheme, no control characters.
+ */
+export const isRoute = (path: unknown): path is string =>
+    // eslint-disable-next-line no-control-regex
+    typeof path === "string" && path.length <= MAX_ROUTE && path.startsWith("/") && !path.startsWith("//") && !path.includes("\\") && !/[\u0000-\u001f]/.test(path);
+
+export type Place = { app: string; path: string };
+
+/** `/@app/rest?query#fragment` → the app and its part; undefined for the desktop and for anything else. */
+export const parse = (pathname: string, search = "", hash = ""): Place | undefined => {
+    const m = /^\/@([^/]+)(\/.*)?$/.exec(pathname);
+    if (!m || !isApp(m[1])) return undefined;
+    const path = `${m[2] ?? "/"}${search}${hash}`;
+    return isRoute(path) ? { app: m[1], path } : undefined;
+};
+
+/** The dock's address for an app's route. */
+export const address = (app: string, path = "/") => `/@${app}${isRoute(path) ? path : "/"}`;
+
+/** `https://<app>.<network host>`: the network's host is this page's own host less its first label, port and all. */
+export const originOf = (app: string, where: { protocol: string; host: string }) =>
+    `${where.protocol}//${app}.${where.host.slice(where.host.indexOf(".") + 1)}`;
+
+export type Side = "left" | "right" | "top" | "bottom";
+export const SIDES: readonly Side[] = ["left", "right", "top", "bottom"];
+
+export interface Desk {
+    /** The apps that are open, in the order they were opened. */
+    open: string[];
+    /** Where each was: its last route. */
+    routes: Record<string, string>;
+    /** Where the dock is. */
+    side: Side;
+}
+
+export const STORE_KEY = "home.desk.v1";
+type Stored = { v: 1; desks: Record<string, Desk> };
+
+const fresh = (): Desk => ({ open: [], routes: {}, side: "left" });
+
+/** What is kept, as read: anything that is not what this file writes is left out. */
+export const read = (text: string | null): Stored => {
+    const stored: Stored = { v: 1, desks: {} };
+    try {
+        const raw = JSON.parse(text ?? "null") as { v?: unknown; desks?: unknown } | null;
+        if (!raw || raw.v !== 1 || typeof raw.desks !== "object" || raw.desks === null) return stored;
+        for (const [account, kept] of Object.entries(raw.desks as Record<string, Partial<Desk> | null>)) {
+            if (!isApp(account) || !kept) continue;
+            const desk = fresh();
+            if (Array.isArray(kept.open)) desk.open = [...new Set(kept.open.filter(isApp))];
+            if (kept.routes && typeof kept.routes === "object")
+                for (const [app, path] of Object.entries(kept.routes)) if (isApp(app) && isRoute(path)) desk.routes[app] = path;
+            if (SIDES.includes(kept.side as Side)) desk.side = kept.side as Side;
+            stored.desks[account] = desk;
+        }
+    } catch {
+        // Nothing kept.
+    }
+    return stored;
+};
+
+/** The desk of `account`, made if there was none. */
+export const deskOf = (stored: Stored, account: string): Desk => (stored.desks[account] ??= fresh());
+
+export const opened = (desk: Desk, app: string, path?: string) => {
+    if (!desk.open.includes(app)) desk.open.push(app);
+    if (path !== undefined && isRoute(path)) desk.routes[app] = path;
+};
+
+export const closed = (desk: Desk, app: string) => {
+    desk.open = desk.open.filter((a) => a !== app);
+    delete desk.routes[app];
+};
+
+/** What an app says of itself, as the dock shows it: its words, cut short, one line. */
+export const said = (title: unknown): string =>
+    typeof title === "string"
+        ? title
+              // eslint-disable-next-line no-control-regex
+              .replace(/[\u0000-\u001f\u007f]+/g, " ")
+              .trim()
+              .slice(0, MAX_TITLE)
+        : "";
+
+/** The width classes of the dock: narrow (a bottom bar and a drawer), medium (icons), wide (icons with names). */
+export const widthClass = (width: number): "narrow" | "medium" | "wide" => (width <= 700 ? "narrow" : width >= 1400 ? "wide" : "medium");

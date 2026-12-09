@@ -35,6 +35,7 @@ import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
+import { QUIET_KEY, isQuietRound } from "./quiet";
 import type { GuestSigner } from "./signup";
 import {
     NETWORK_KEY,
@@ -652,24 +653,8 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
     await postSession(session, visitorOnly);
 };
 
-/**
- * "quiet": an app that serves visitors sent a signed-in browser here by itself (`quiet=1`), to be
- * entered with no question. The round goes by the app's entering page, which does not carry the
- * word, so it is noted for this tab and this app for a minute.
- */
-const QUIET_KEY = "psibase.sign-in.quiet.v1";
-const isQuiet = (): boolean => {
-    try {
-        if (query.get("quiet") === "1") {
-            window.sessionStorage.setItem(QUIET_KEY, JSON.stringify({ app: destination.app, at: Date.now() }));
-            return true;
-        }
-        const kept = JSON.parse(window.sessionStorage.getItem(QUIET_KEY) ?? "null") as { app?: string; at?: number } | null;
-        return !!kept && kept.app === destination.app && Date.now() - (kept.at ?? 0) < 60_000;
-    } catch {
-        return query.get("quiet") === "1";
-    }
-};
+/** "quiet": see ./quiet.ts. A person's press (`asked=1`) is never quiet. */
+const isQuiet = (): boolean => isQuietRound(query, window.sessionStorage, destination.app, Date.now());
 
 /** What is kept, for this tab, while the visitor is on the vault's own page on the way into the app (last-step.ts `HandOver`). */
 const HAND_OVER_KEY = "psibase.sign-in.hand-over.v1";

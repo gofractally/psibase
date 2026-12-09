@@ -16,6 +16,9 @@ site-store = "files"
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's policy (`_csp`: the default with the dock, `home`, allowed to frame the pages;
+    # gofractally/psibase#2444, an experiment).
+    { src = "../site-settings", dst = "/" },
 ]
 postinstall = [
     { sender = "exchange", service = "exchange", method = "init", data = {} },

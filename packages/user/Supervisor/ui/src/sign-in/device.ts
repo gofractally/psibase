@@ -5,6 +5,7 @@
 // keys were derived with. The active private keys are in the vault's key
 // store; owner keys are nowhere.
 import { takeUpArrivals } from "../arrived-list";
+import { DOCK_APP } from "../host/origin";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
@@ -257,6 +258,11 @@ export const choiceFor = (app: string): string | undefined => {
 const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
     "tokens",
     "www", // live/home-page.ts HOME_PAGE_APP
+    // The dock (gofractally/psibase#2444, an experiment): the network's own page too, and the one that shows who
+    // is signed in for every app it runs. Why the rule is there: an app must not learn of an account the visitor
+    // uses elsewhere without the visitor's word. The dock is not an app author's code, so it learns nothing the
+    // network's own pages do not already hold.
+    DOCK_APP,
 ]);
 
 /**
