@@ -616,7 +616,7 @@ impl ViewHandler for View {
                         return Ok(());
                     };
                     say(Ok("Sending: one transaction…".to_string()));
-                    let sent = plugin().send(fields[TOKEN].clone(), fields[AMOUNT].clone(), fields[CHAIN].clone(), fields[ACCOUNT].clone(), days).await;
+                    let sent = plugin().send(fields[TOKEN].clone(), fields[AMOUNT].clone(), fields[CHAIN].clone(), fields[ACCOUNT].clone(), days, Default::default()).await;
                     match sent {
                         Ok(receipt) => {
                             // It is on its way: shown there, selected.

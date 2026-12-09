@@ -143,6 +143,8 @@ interface! {
         /// The user's own balances, under the wallet's read grant for
         /// the calling app; and the request for that grant.
         fn balances_of_user(page: Page) -> Connection<tokens_client_api::UserBalance>;
+        /// Where a token of the user's can be paid from, under the same grant.
+        fn sources_of_user(token: u32) -> Vec<tokens_client_api::Source>;
         fn request_read() -> String;
     }
 }
@@ -662,7 +664,7 @@ impl ApiHandler for Bridge {
         Ok(card)
     }
 
-    async fn send(&self, token: String, amount: String, to_chain: String, receiver: String, days: u16) -> Result<SendReceipt> {
+    async fn send(&self, token: String, amount: String, to_chain: String, receiver: String, days: u16, from: api::PaidFrom) -> Result<SendReceipt> {
         let user = mine()?;
         let here_id = here()?;
         // What can be told without asking anybody.
@@ -715,8 +717,19 @@ impl ApiHandler for Bridge {
             // the same size, which the user is free to refuse or change.
             let asked = decimal(units, info.precision);
             let into = tokens_client_api::Address { trustee: logic::BRIDGE.to_string(), beneficiary: user.to_string(), kind: api::KIND_DEPOSIT, ..Default::default() };
+            // WHERE IT IS PAID FROM: the user's own balance (all empty), or
+            // the place of theirs the view named. What the bridge already
+            // holds for them to send is there already: nothing is moved,
+            // and the wallet is not asked.
+            let paid_from = match from.trustee.trim() {
+                "" => tokens_client_api::Address::default(),
+                trustee => tokens_client_api::Address { trustee: trustee.to_lowercase(), beneficiary: user.to_string(), kind: from.kind, tag: from.tag.trim().to_lowercase(), name: String::new() },
+            };
+            if paid_from == into {
+                continue;
+            }
             let proposal = tokens_client_api::Limits { each: asked.clone(), total: asked.clone(), days: PROPOSED_DAYS };
-            let answer = the_wallet().request_payment(tx.handle(), info.id, asked, tokens_client_api::Address::default(), into, logic::memo::TO_SEND.to_string(), Some(proposal), BACK_TO_SEND.to_string()).await;
+            let answer = the_wallet().request_payment(tx.handle(), info.id, asked, paid_from, into, logic::memo::TO_SEND.to_string(), Some(proposal), BACK_TO_SEND.to_string()).await;
             match answer {
                 Ok(true) => {}
                 Ok(false) => {
@@ -904,8 +917,26 @@ impl ApiHandler for Bridge {
         let held = the_wallet().balances_of_user(Page::first(pcp::page::MAX_PAGE)).await?;
         let mut tokens = Vec::new();
         for line in held.nodes().take(MAX_ASKED) {
-            // (A balance of nothing is not something to send.)
-            if line.balance.chars().all(|c| c == '0' || c == '.') {
+            // Where the wallet says it can be paid from: the balance, the
+            // user's sub-accounts of it, what others hold for them.
+            let sources: Vec<api::Source> = the_wallet()
+                .sources_of_user(line.token_id)
+                .await?
+                .into_iter()
+                .map(|source| {
+                    let ours = source.from.trustee == logic::BRIDGE && source.from.kind == api::KIND_DEPOSIT && source.from.tag.is_empty();
+                    api::Source {
+                        what: if ours { "bridge".to_string() } else { source.what },
+                        from: api::PaidFrom { trustee: source.from.trustee, kind: source.from.kind, tag: source.from.tag },
+                        name: source.name,
+                        amount: source.amount,
+                        whole_only: source.whole_only,
+                    }
+                })
+                .collect();
+            // (Nothing anywhere is not something to send.)
+            let nothing = |text: &str| text.chars().all(|c| c == '0' || c == '.');
+            if nothing(&line.balance) && sources.iter().all(|source| nothing(&source.amount)) {
                 continue;
             }
             let Some(info) = the_wallet().token(line.token_id).await? else { continue };
@@ -922,6 +953,7 @@ impl ApiHandler for Bridge {
                 can_send: why.is_empty(),
                 why,
                 home_chain: home.map(|home| logic::hex(&home.chain)).unwrap_or_default(),
+                sources,
             });
         }
         Ok(tokens)

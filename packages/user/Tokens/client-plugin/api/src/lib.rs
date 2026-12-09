@@ -700,6 +700,34 @@ pub struct UserBalance {
     pub balance: String,
 }
 
+/// What a [`Source`] is.
+pub mod source {
+    /// The user's own balance.
+    pub const BALANCE: &str = "balance";
+    /// A sub-account of the user's own (`name`: its name).
+    pub const SUB_ACCOUNT: &str = "sub-account";
+    /// What another account holds for the user, which the user may
+    /// withdraw from (`from.trustee`: that account).
+    pub const HOLDING: &str = "holding";
+}
+
+/// ONE PLACE A TOKEN OF THE USER'S CAN BE PAID FROM, as another app is
+/// told it: `from` is what the app names in `request_payment`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Source {
+    /// [`source`]'s words.
+    pub what: String,
+    /// All empty for the user's own balance.
+    pub from: Address,
+    /// A sub-account's name (or its tag's digits where it is no name).
+    pub name: String,
+    /// What is there, with the token's precision; and in its smallest unit.
+    pub amount: String,
+    pub units: u64,
+    /// It is taken out whole or not at all.
+    pub whole_only: bool,
+}
+
 /// One balance of the user's, as another app is told it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct OneBalance {
@@ -1898,6 +1926,14 @@ interface! {
         /// grant. `units` is the amount in the smallest unit,
         /// `text` the same with the token's precision.
         fn balance_of_user(token: u32) -> OneBalance;
+        /// WHERE `token` CAN BE PAID FROM, under the read grant: the
+        /// user's own balance first (also when it is 0), then their
+        /// sub-accounts of it, then what others hold for them of it that
+        /// THEY may take out (not frozen, not empty). From the wallet's
+        /// tables, so as far as the user's first hundred lines go
+        /// (`summary().more_balances`). What an app then asks for with
+        /// `request_payment` is still the user's to decide.
+        fn sources_of_user(token: u32) -> Vec<Source>;
         /// A payment to the calling app's own account under the standing
         /// permission the user gave it. Nobody is asked: the permission is
         /// the check. `expected_user` is who the app believes is signed in.

@@ -809,6 +809,18 @@ await step("1e", "A lets the bridge see their balances: the wallet's own sentenc
     return `the wallet's button: “${allow}”; listed: ${listed.join("; ")}; ${shot}; ${await snap(a, "tokens-listed")}`;
 });
 
+/** A has a sub-account "rent" of the token: a second place the wallet lists to pay from. */
+let subAccount = false;
+if (TOKEN === String(PSI_A))
+    await step("1g", "A puts 5 of it into a sub-account “rent”, in the wallet: a second place to pay from", a, async (page) => {
+        await page.goto(`https://tokens.${rootA}/`);
+        await page.locator("main").first().waitFor({ timeout: 60000 });
+        const made = await askPlugin(a, "create_sub_account", { token: PSI_A, name: "rent", amount: "5", keep_when_empty: true });
+        if (!made.startsWith("answered")) throw new Error(`the wallet did not make the sub-account: ${made}`);
+        subAccount = true;
+        return made.slice(0, 120);
+    });
+
 let linkNoAccount = "";
 await step("2n", `WITHOUT AN ACCOUNT ON CHAIN B, A sends 1 of token ${TOKEN} to ${NAME.B}@${rootB}: the second step says an account there is needed to post the receipt and that the tokens can still be sent; chain B's window offers “Sign in” and “Answer without an account” and answers on that press; sent, the transfer is listed as sent, and chain B's window says an account is needed to post the receipt`, a, async (page) => {
     await page.goto(`${a.app}/`);
@@ -819,10 +831,22 @@ await step("2n", `WITHOUT AN ACCOUNT ON CHAIN B, A sends 1 of token ${TOKEN} to 
     if (await choice.count()) await choice.check();
     else await send.locator('[data-testid="send-token"]').fill(TOKEN);
     await send.locator('[data-testid="send-amount"]').fill("1");
+    // WHERE IT IS PAID FROM: the wallet lists the sub-account beside the balance; this one is paid from the sub-account.
+    let paidFrom = "the balance (the wallet lists no other place)";
+    if (subAccount) {
+        const places = send.locator('[data-testid="from-choice"]');
+        await until(a, "the page does not offer where to pay from", async () => (await places.count()) >= 2, 60000);
+        const listed = (await places.allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
+        if (!/^Your balance · [\d.,]+$/.test(listed[0]) || listed[1] !== "Your sub-account rent · 5.0000") throw new Error(`the places to pay from are listed as: ${listed.join(" | ")}`);
+        if (!(await places.nth(0).locator("input").isChecked())) throw new Error("the balance is not what is chosen before the person chooses");
+        await places.nth(1).locator("input").check();
+        paidFrom = `listed: ${listed.join(" | ")}; chosen: the sub-account`;
+    } else if (await send.locator('[data-testid="send-from"]').count()) throw new Error("the page asks where to pay from with only the balance to pay from");
     const checked = await checkAndSend(a, "B", NAME.B, { without: true });
     console.log(`     ${checked.told}; the sending page then showed: “${checked.named}”; ${checked.shots}`);
     if (!checked.ok) throw new Error(`chain B's window said no: ${checked.answer}`);
     const asked = await decideInWallet(a, send, /^bridge asks to move [\d.,]+ \S+: that is yours to decide, in tokens$/);
+    console.log(`     paid from: ${paidFrom}; the wallet asked: “${asked.question.slice(0, 300)}”`);
     await asked.approve.click();
     await until(a, "the wallet did not return the person to the bridge's page", async () => onBridge(a), 60000);
     await drawnFor(a);
@@ -830,6 +854,14 @@ await step("2n", `WITHOUT AN ACCOUNT ON CHAIN B, A sends 1 of token ${TOKEN} to 
     await until(a, "back from the wallet the send was not asked again", async () => ((note = await said(part(page, "send"), 2000).catch(() => null)), !!note && note.text !== "Back from your wallet: sending now."), 240000);
     if (note.bad) throw new Error(`the send was refused: ${note.text}`);
     linkNoAccount = await linkAfterSend(a);
+    if (subAccount) {
+        // IT CAME OUT OF THE SUB-ACCOUNT: the wallet now lists 4 there.
+        const places = part(page, "send").locator('[data-testid="from-choice"]');
+        let listed = [];
+        await until(a, "the sub-account does not show 1 less", async () => ((listed = (await places.allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim())), listed[1] === "Your sub-account rent · 4.0000"), 60000).catch((e) => {
+            throw new Error(`${e.message}; the places are listed as: ${listed.join(" | ")}`);
+        });
+    }
     // LISTED AS SENT; from its row, chain B's window is handed it, and says what it needs.
     const row = sentRow(page, linkNoAccount);
     await row.waitFor({ timeout: T });

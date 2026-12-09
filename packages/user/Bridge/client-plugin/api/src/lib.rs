@@ -191,6 +191,34 @@ pub struct UsedProvider {
     pub chain: String,
 }
 
+/// WHERE A SEND IS PAID FROM: one of the places the wallet says the token
+/// can be paid from (`Sendable::sources`). All empty: the user's own
+/// balance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct PaidFrom {
+    /// Who holds it for the user; the user themself for a sub-account.
+    pub trustee: String,
+    pub kind: u8,
+    /// Empty, or 32 hex digits.
+    pub tag: String,
+}
+
+/// One place a token can be paid from, as the wallet told the bridge
+/// (the wallet's `sources_of_user`, under its read grant).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Source {
+    /// `balance`, `sub-account`, `holding` (the wallet's words), or
+    /// `bridge`: what the bridge already holds for the user to send.
+    pub what: String,
+    pub from: PaidFrom,
+    /// A sub-account's name.
+    pub name: String,
+    /// What is there, as a person writes it.
+    pub amount: String,
+    /// It is taken out whole or not at all.
+    pub whole_only: bool,
+}
+
 /// A TOKEN THE USER HOLDS, FOR THE SEND FORM: its balance as the wallet
 /// says it, and whether it can be sent to another chain, with why not.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -206,6 +234,8 @@ pub struct Sendable {
     /// A wrapped token goes only to its home chain: that chain's id.
     /// Empty for a token of this chain.
     pub home_chain: String,
+    /// Where it can be paid from: the user's own balance first.
+    pub sources: Vec<Source>,
 }
 
 /// ANOTHER CHAIN, AS IT IS SHOWN: never by its id alone. Two things are
@@ -314,7 +344,12 @@ interface! {
         /// (in a browser `https://tokens.<network>/approve.html?request=<id>&user=<account>`;
         /// the wallet returns them to `/?back=send`), and calls `send`
         /// again, the same. Declined in the wallet: the kind `declined`.
-        fn send(token: String, amount: String, to_chain: String, receiver: String, days: u16) -> SendReceipt;
+        ///
+        /// `from`: where it is paid from, one of the token's
+        /// `Sendable::sources` (all empty: the user's own balance). What
+        /// the bridge already holds for the user is sent as it is, and
+        /// the wallet is not asked.
+        fn send(token: String, amount: String, to_chain: String, receiver: String, days: u16, from: PaidFrom) -> SendReceipt;
         /// `take_back` with the bridge's own action alone: the voided
         /// transfer goes back into what the bridge holds for the user
         /// ("Received, not yet in your balance"), to be taken from there.

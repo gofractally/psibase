@@ -862,12 +862,13 @@ fn wallet_of_alice() -> Store {
 
 const NOT_GRANTED: &str = "not-granted: ";
 
-/// The four reads, as `app`'s plugin makes them, where none is granted:
+/// The reads, as `app`'s plugin makes them, where none is granted:
 /// each fails the same way, and nothing is asked of the node or the user.
 fn reads_are_not_granted(store: &mut Store, app: &str) {
     for (method, body) in [
         ("balances_of_user", psio::to_pssz(&(Page::first(10),))),
         ("balance_of_user", psio::to_pssz(&(1u32,))),
+        ("sources_of_user", psio::to_pssz(&(1u32,))),
         ("acceptances", psio::to_pssz(&(Page::first(10),))),
         ("acceptance", psio::to_pssz(&(1u32,))),
     ] {
@@ -876,6 +877,54 @@ fn reads_are_not_granted(store: &mut Store, app: &str) {
         assert!(said.starts_with(NOT_GRANTED) && said.contains(app), "{method} for {app}: {said}");
         assert!(!out.iter().any(|e| e.method == "query" || e.method == "present"), "{method}: nothing is read and nobody is asked");
     }
+}
+
+/// WHERE A TOKEN CAN BE PAID FROM, as an app the user lets read is told:
+/// her own balance first, then her sub-accounts of that token, then what
+/// others hold for her that SHE may take out. Not what only the holder
+/// may take out, not what is frozen or empty, not another token's.
+#[test]
+fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
+    let token = r#""token":{"id":1,"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}"#;
+    let other = r#""token":{"id":2,"precision":2,"flags":0,"issuer":"bob","issued":"10000","retired":"0","maxIssued":"1000000","iconHash":null,"symbol":"tea"}"#;
+    let rent = api::tag_of_name("rent").unwrap();
+    let row = |id: u32, trustee: &str, kind: u8, tag: &str, amount: &str, terms: u8, token: &str| {
+        format!(r#"{{"node":{{"tokenId":{id},"trustee":"{trustee}","beneficiary":"alice","kind":{kind},"tag":"{tag}","amount":"{amount}","terms":{terms},"orders":0,{token}}}}}"#)
+    };
+    let rows = [
+        row(1, "alice", 0, "", "1000000", 3, token),
+        // Held by the bridge for her, hers to take out; listed after her sub-account.
+        row(1, "bridge", 16, "", "25000", 2, token),
+        row(1, "alice", api::sub_account::KEPT, &rent, "400000", api::sub_account::KEPT_TERMS, token),
+        // Only the holder may take it out; empty; of another token: none is listed.
+        row(1, "shop", 20, "", "70000", 1, token),
+        row(1, "bazaar", 16, "", "0", 0x02 | 0x20, token),
+        row(2, "bridge", 16, "", "500", 2, other),
+    ];
+    let at = SNAPSHOT.find(r#""mine":{"edges":["#).unwrap() + r#""mine":{"edges":["#.len();
+    let end = at + SNAPSHOT[at..].find(r#"],
+    "pageInfo""#).expect("the end of the list");
+    let mut snapshot = SNAPSHOT.to_string();
+    snapshot.replace_range(at..end, &rows.join(","));
+    let subscription = start();
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(snapshot.into_bytes()), events: vec![] }));
+    sent();
+    let mut store = Store::new();
+    // Without the grant: refused as every read is (`reads_are_not_granted` lists it).
+    assert!(asks(&mut store, "shop", "sources_of_user", psio::to_pssz(&(1u32,))).0.unwrap_err().starts_with(NOT_GRANTED));
+    let id = asks_to_read(&mut store, "shop").unwrap_err();
+    asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true))).0.unwrap();
+    let sources: Vec<api::Source> = psio::from_pssz(&asks(&mut store, "shop", "sources_of_user", psio::to_pssz(&(1u32,))).0.unwrap()).unwrap();
+    let told: Vec<_> = sources.iter().map(|s| (s.what.as_str(), s.from.trustee.as_str(), s.from.beneficiary.as_str(), s.from.kind, s.name.as_str(), s.amount.as_str(), s.units)).collect();
+    assert_eq!(
+        told,
+        [
+            ("balance", "", "", 0, "", "100.0000", 1_000_000),
+            ("sub-account", "alice", "alice", api::sub_account::KEPT, "rent", "40.0000", 400_000),
+            ("holding", "bridge", "alice", 16, "", "2.5000", 25_000),
+        ]
+    );
+    assert_eq!(sources[1].from.tag, rent);
 }
 
 /// `app` asks for the grant: the answer once decided, or the id of the

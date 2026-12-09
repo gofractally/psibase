@@ -10,7 +10,7 @@ import { ChainName } from "@/components/chain-name";
 import { type Bridge, useBridge } from "@/hooks/use-bridge";
 import { type Need, type NeedsPerson, approvalPage, askHost, backToSend, keepDraft, needOf, takeDraft } from "@/lib/ask";
 import { type Other, type Windows, browserWindows, otherWindow } from "@/lib/other";
-import { type BridgePlugin, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
+import { type BridgePlugin, OWN_BALANCE, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
 import {
     CANNOT_ASK_YET,
@@ -18,6 +18,7 @@ import {
     CANNOT_SEE_BALANCES,
     DECIDE_IN_WALLET,
     DEFAULT_DAYS,
+    FROM,
     HOST_WAS_ASKED,
     HOW_IT_COMES_BACK,
     INTRO,
@@ -82,6 +83,7 @@ import {
     otherChainNow,
     postedSaid,
     saysNo,
+    sourceWords,
     waitingAnswer,
     whatOpens,
 } from "@/lib/words";
@@ -102,6 +104,7 @@ type Said = {
     need?: Need;
 };
 
+const samePlace = (a: PaidFrom, b: PaidFrom) => a.trustee === b.trustee && a.kind === b.kind && a.tag === b.tag;
 /** A proof is asked for again this often, and for this long, while this chain cannot give it yet. */
 const RETRY_SECONDS = 2;
 const MAX_WAIT_SECONDS = 60;
@@ -304,7 +307,7 @@ export const App = ({
 
     // ---- the send form ----
 
-    const [form, setForm] = useState({ token: "", amount: "", to: "", days: String(DEFAULT_DAYS) });
+    const [form, setForm] = useState({ token: "", amount: "", to: "", days: String(DEFAULT_DAYS), from: OWN_BALANCE });
     const [receipt, setReceipt] = useState<{ link: string; chain: string } | null>(null);
     const amountField = useRef<HTMLInputElement>(null);
     // THE TOKEN IS A CHOICE where the plugin lists the person's tokens; a
@@ -340,7 +343,7 @@ export const App = ({
      * chain this device has not sent to before, which the person reads
      * (`named`).
      */
-    type Going = { receiver: string; provider: string; token: string; amount: string; days: string; body: string; stage: "confirm" | "asking" | "named"; chain: string; home: string };
+    type Going = { receiver: string; provider: string; token: string; amount: string; days: string; from: PaidFrom; body: string; stage: "confirm" | "asking" | "named"; chain: string; home: string };
     const [going, setGoing] = useState<Going | null>(null);
 
     /** Hands a sent transfer to the other chain's window, which then offers "Post receipt?". */
@@ -388,7 +391,7 @@ export const App = ({
     };
 
     /** One send: the plugin's `send`, with what the form holds (or what was kept of it). */
-    const sendNow = async (draft: { token: string; amount: string; chain: string; provider: string; receiver: string; days: string }, again: boolean) => {
+    const sendNow = async (draft: { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom }, again: boolean) => {
         let sentLink = "";
         const days = draft.days.trim() === "" ? String(DEFAULT_DAYS) : draft.days.trim();
         // (What is not a number is not sent as one: the plugin's own sentence for it.)
@@ -397,7 +400,7 @@ export const App = ({
             return;
         }
         await press("send", draft.chain, async () => {
-            const sentNow = await plugin.call("send", { token: draft.token, amount: draft.amount, to_chain: draft.chain, receiver: draft.receiver, days: Number(days) });
+            const sentNow = await plugin.call("send", { token: draft.token, amount: draft.amount, to_chain: draft.chain, receiver: draft.receiver, days: Number(days), from: draft.from });
             if (sentNow.link) setReceipt({ link: sentNow.link, chain: draft.chain.toLowerCase() });
             bridge.name(draft.chain.toLowerCase());
             sentLink = sentNow.link;
@@ -424,7 +427,7 @@ export const App = ({
         window.history.replaceState(null, "", "/");
         const draft = takeDraft(user);
         if (!draft) return;
-        setForm({ token: draft.token, amount: draft.amount, to: `${draft.receiver}@${draft.provider}`, days: draft.days || String(DEFAULT_DAYS) });
+        setForm({ token: draft.token, amount: draft.amount, to: `${draft.receiver}@${draft.provider}`, days: draft.days || String(DEFAULT_DAYS), from: draft.from });
         if (draft.again) {
             say("send", { text: PRESS_SEND_AGAIN, bad: false });
             return;
@@ -450,7 +453,7 @@ export const App = ({
             const body = await plugin.call("preview", { token: form.token, amount: form.amount, receiver: to.receiver });
             const kept = used.find((row) => row.provider === to.provider)?.chain ?? "";
             if (kept) bridge.name(kept);
-            setGoing({ ...to, token: form.token, amount: form.amount, days, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" });
+            setGoing({ ...to, token: form.token, amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" });
         } catch (error) {
             say("send", { text: why(error), bad: true });
         } finally {
@@ -508,7 +511,7 @@ export const App = ({
         } catch (error) {
             return say("send", { text: why(error), bad: true });
         }
-        await sendNow({ token: ready.token, amount: ready.amount, chain: ready.chain, provider: ready.provider, receiver: ready.receiver, days: ready.days }, false);
+        await sendNow({ token: ready.token, amount: ready.amount, chain: ready.chain, provider: ready.provider, receiver: ready.receiver, days: ready.days, from: ready.from }, false);
     };
 
     const copy = (key: string, link: string) => {
@@ -701,12 +704,24 @@ export const App = ({
                                                     name="send-token"
                                                     disabled={!token.can_send}
                                                     checked={chosen?.token === token.token}
-                                                    onChange={() => setForm({ ...form, token: String(token.token) })}
+                                                    onChange={() => setForm({ ...form, token: String(token.token), from: OWN_BALANCE })}
                                                 />
                                                 <span className="whitespace-pre-wrap">{youHave(token.token_name, token.balance)}</span>
                                             </label>
                                             {!token.can_send && <p className="text-muted-foreground pl-6 text-sm" data-testid="token-why">{token.why}</p>}
                                         </div>
+                                    ))}
+                                </fieldset>
+                            )}
+                            {/* WHERE IT IS PAID FROM: offered where the wallet says there is more than the balance. */}
+                            {chosen && chosen.sources.length > 1 && (
+                                <fieldset className="space-y-2" data-testid="send-from">
+                                    <legend className="text-sm font-medium">{FROM}</legend>
+                                    {chosen.sources.map((source) => (
+                                        <label key={`${source.from.trustee}/${source.from.kind}/${source.from.tag}`} className="flex flex-wrap items-baseline gap-2 text-sm" data-testid="from-choice" data-what={source.what}>
+                                            <input type="radio" name="send-from" checked={samePlace(form.from, source.from)} onChange={() => setForm({ ...form, from: source.from })} />
+                                            <span>{sourceWords(source)}</span>
+                                        </label>
                                     ))}
                                 </fieldset>
                             )}
@@ -920,7 +935,7 @@ export const App = ({
                                                 data-testid="send-back"
                                                 onClick={() => {
                                                     // A wrapped token goes only home: the form says where.
-                                                    setForm({ ...form, token: String(wrapped.token), to: providerOfChain(wrapped.home_chain) ? `@${providerOfChain(wrapped.home_chain)}` : form.to, amount: "" });
+                                                    setForm({ ...form, token: String(wrapped.token), from: OWN_BALANCE, to: providerOfChain(wrapped.home_chain) ? `@${providerOfChain(wrapped.home_chain)}` : form.to, amount: "" });
                                                     setReceipt(null);
                                                     say("send", null);
                                                     amountField.current?.focus();

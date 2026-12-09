@@ -12,9 +12,11 @@ import {
     type Events,
     type Holdings,
     type Methods,
+    OWN_BALANCE,
     type Progress,
     STATE,
     type Sendable,
+    type Source,
     type UsedProvider,
     type Waiting,
 } from "@/lib/plugin";
@@ -103,7 +105,7 @@ export class FakePlugin implements BridgePlugin {
      * The person's tokens, as the wallet lets the bridge see them. Null:
      * the plugin cannot list them (and it is not for want of the grant).
      */
-    tokens: Sendable[] | null = null;
+    tokens: (Omit<Sendable, "sources"> & { sources?: Source[] })[] | null = null;
     /** The wallet lets the bridge read the person's balances; and what the person answers when asked. */
     granted = true;
     answer: "granted" | "refused" = "granted";
@@ -251,7 +253,8 @@ export class FakePlugin implements BridgePlugin {
                 this.own();
                 if (!this.granted) throw new Error("not-granted: the bridge may not read your balances");
                 if (!this.tokens) throw new Error("the wallet could not be asked");
-                return done(this.tokens);
+                // (Where a test says nothing of it, a token is paid from the balance and nowhere else.)
+                return done(this.tokens.map((token) => ({ ...token, sources: token.sources ?? [{ what: "balance", from: OWN_BALANCE, name: "", amount: token.balance, whole_only: false }] })));
             case "ask_balances":
                 this.own();
                 this.granted = this.answer === "granted";

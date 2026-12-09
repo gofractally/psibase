@@ -330,3 +330,19 @@ export const postedSaid = (ok: boolean, provider: string) =>
 export const NO_PROVIDER_KEPT = "This device does not know where that chain is reached. Enter it under “Other chains”.";
 export const notItsHome = (provider: string) => `This token came from another chain and can only be sent back there. ${provider} is not that chain. Nothing was sent.`;
 export const NOT_READABLE = "This page could not write what it has to tell the other chain's window. Nothing was sent.";
+
+// ---- where a send is paid from ----
+
+export const FROM = "From";
+/** One place a token can be paid from, as the wallet told the bridge: "Your sub-account rent · 40.00". */
+export const sourceWords = (source: { what: string; from: { trustee: string }; name: string; amount: string; whole_only: boolean }): string => {
+    const place =
+        source.what === "balance"
+            ? "Your balance"
+            : source.what === "sub-account"
+              ? `Your sub-account ${source.name}`
+              : source.what === "bridge"
+                ? "Held for you by the bridge already, to send"
+                : `Held for you by ${source.from.trustee}`;
+    return `${place} · ${source.amount}${source.whole_only ? " (taken out whole or not at all)" : ""}`;
+};

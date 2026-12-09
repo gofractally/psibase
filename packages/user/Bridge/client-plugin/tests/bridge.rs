@@ -17,7 +17,7 @@
 //! whose SHA-256 is the record's.
 
 use bridge_client_plugin::__dispatcher as plugin;
-use bridge_client_plugin::api::{state, ChainSeen, Deposit, Sendable, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, MAX_LINKS};
+use bridge_client_plugin::api::{state, ChainSeen, Deposit, PaidFrom, Sendable, Source, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, MAX_LINKS};
 use bridge_client_plugin::logic::{self, Act};
 use bridge_core::payload::{self, BridgePayload, Lock, Return, TokenRef};
 use bridge_core::reason;
@@ -213,6 +213,9 @@ struct Host {
     prove_finds: Option<&'static str>,
     /// What the plugin asked relay to prove, and into which transaction.
     proofs_asked: Vec<(u64, String, u64)>,
+    /// Where the wallet says a token can be paid from, besides the balance; and where the send in hand names.
+    sources: Vec<(u32, tokens_client_api::Source)>,
+    paid_from: tokens_client_api::Address,
     /// The proofs the plugin handed relay to attach (`prove_from`), and into which transaction.
     proofs_given: Vec<(u64, Vec<u8>)>,
     /// What the plugin asked relay to export (`export_proof`).
@@ -283,6 +286,8 @@ impl Host {
             prove_fails: None,
             prove_finds: None,
             proofs_asked: Vec::new(),
+            sources: Vec::new(),
+            paid_from: Default::default(),
             proofs_given: Vec::new(),
             exports_asked: Vec::new(),
             proven: BTreeMap::new(),
@@ -509,7 +514,7 @@ impl Host {
                 let info = self.tokens.iter().find(|t| t.id == a.token).expect("a token the wallet knows").clone();
                 let units = tokens_core::decimal::parse(&a.amount, info.precision).expect("the amount is a decimal of the token's");
                 assert_eq!(a.amount, tokens_core::decimal::format(units, info.precision), "the amount is written with the token's places");
-                assert_eq!(a.from, tokens_client_api::Address::default(), "from: all empty, the user's own balance");
+                assert_eq!(a.from, self.paid_from, "from: all empty for the user's own balance, else the place of theirs the view named");
                 assert_eq!(a.to, tokens_client_api::Address { trustee: "bridge".to_string(), beneficiary: self.user.clone(), kind: 16, tag: String::new(), name: String::new() }, "to: what the bridge holds for the user");
                 assert_eq!(a.memo, logic::memo::TO_SEND);
                 assert_eq!(a.standing, Some(tokens_client_api::Limits { each: a.amount.clone(), total: a.amount.clone(), days: 30 }), "the proposal: this amount, each and in 30 days");
@@ -535,6 +540,16 @@ impl Host {
                 (OK, Vec::new())
             }
             // The user's own balances, for an app the user let read them.
+            "sources_of_user" => {
+                if !self.read_granted {
+                    return fail("not-granted: bridge may not read your balances: it has not asked, or you said no");
+                }
+                let a: w::sources_of_user = psio::from_pssz(&envelope.body).unwrap();
+                let own = self.balances.iter().find(|(token, _)| *token == a.token).map(|(_, balance)| balance.clone()).unwrap_or_else(|| "0".to_string());
+                let mut sources = vec![tokens_client_api::Source { what: "balance".to_string(), amount: own, ..Default::default() }];
+                sources.extend(self.sources.iter().filter(|(token, _)| *token == a.token).map(|(_, source)| source.clone()));
+                (OK, psio::to_pssz(&sources))
+            }
             "balances_of_user" => {
                 self.balances_asked += 1;
                 if !self.read_granted {
@@ -938,7 +953,15 @@ impl Host {
     }
 
     fn send(&mut self, token: &str, amount: &str, to: &str, receiver: &str, days: u16) -> Result<SendReceipt, String> {
-        let body = psio::to_pssz(&(token.to_string(), amount.to_string(), to.to_string(), receiver.to_string(), days));
+        self.send_from(token, amount, to, receiver, days, PaidFrom::default())
+    }
+
+    fn send_from(&mut self, token: &str, amount: &str, to: &str, receiver: &str, days: u16, from: PaidFrom) -> Result<SendReceipt, String> {
+        self.paid_from = match from.trustee.as_str() {
+            "" => tokens_client_api::Address::default(),
+            trustee => tokens_client_api::Address { trustee: trustee.to_string(), beneficiary: self.user.clone(), kind: from.kind, tag: from.tag.clone(), name: String::new() },
+        };
+        let body = psio::to_pssz(&(token.to_string(), amount.to_string(), to.to_string(), receiver.to_string(), days, from));
         self.view("send", body).map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
@@ -1249,7 +1272,7 @@ fn text_that_is_not_a_body_is_not_read_as_one() {
 #[test]
 fn commands_are_the_apps_own_views_and_need_somebody_signed_in() {
     let mut host = Host::start();
-    let send = psio::to_pssz(&("cfe".to_string(), "1".to_string(), there(), "bob".to_string(), 7u16));
+    let send = psio::to_pssz(&("cfe".to_string(), "1".to_string(), there(), "bob".to_string(), 7u16, PaidFrom::default()));
     let named = psio::to_pssz(&(there(), 0u64));
     let with_body = psio::to_pssz(&(there(), 0u64, String::new()));
     // Another app's plugin, and another app's view.
@@ -1984,7 +2007,7 @@ fn the_tokens_a_person_can_send_are_the_wallets_balances_each_with_whether_the_b
     host.wrapped.push((there(), 3, 12));
     host.balances = vec![(7, "120.00".to_string()), (9, "5.00".to_string()), (10, "1.50".to_string()), (12, "3.00".to_string()), (8, "0.00".to_string())];
     let listed = host.sendable().unwrap();
-    let one = |token: u32, name: &str, balance: &str, why: &str, home: &str| Sendable { token, token_name: name.to_string(), balance: balance.to_string(), can_send: why.is_empty(), why: why.to_string(), home_chain: home.to_string() };
+    let one = |token: u32, name: &str, balance: &str, why: &str, home: &str| Sendable { token, token_name: name.to_string(), balance: balance.to_string(), can_send: why.is_empty(), why: why.to_string(), home_chain: home.to_string(), sources: vec![Source { what: "balance".to_string(), amount: balance.to_string(), ..Default::default() }] };
     assert_eq!(
         listed,
         [
@@ -2348,6 +2371,52 @@ fn where_the_host_refuses_the_wallets_part_of_a_receive_it_is_received_and_stays
     host.refusals = vec![Some(cannot_ask.to_string())];
     assert_eq!(host.take(12), Err(cannot_ask.to_string()));
     assert_eq!(host.applied.len(), 1);
+}
+
+// ---- where a send is paid from ----
+
+#[test]
+fn a_token_is_listed_with_where_the_wallet_says_it_can_be_paid_from() {
+    let mut host = Host::start();
+    let rent = "72656e74000000000000000000000000".to_string();
+    let wallets = |what: &str, trustee: &str, kind: u8, tag: &str, name: &str, amount: &str| tokens_client_api::Source {
+        what: what.to_string(),
+        from: tokens_client_api::Address { trustee: trustee.to_string(), beneficiary: "alice".to_string(), kind, tag: tag.to_string(), name: name.to_string() },
+        name: name.to_string(),
+        amount: amount.to_string(),
+        units: 0,
+        whole_only: false,
+    };
+    // Token 8: nothing in the balance, something in a sub-account: it is still something to send.
+    host.balances = vec![(7, "120.00".to_string()), (8, "0.00".to_string()), (10, "0.00".to_string())];
+    host.sources = vec![
+        (7, wallets("sub-account", "alice", 16, &rent, "rent", "40.00")),
+        (7, wallets("holding", "shop", 20, "", "", "2.50")),
+        // What the bridge itself already holds for her to send: said as that.
+        (7, wallets("holding", "bridge", 16, "", "", "3.00")),
+        (8, wallets("sub-account", "alice", 17, &rent, "rent", "9.00")),
+    ];
+    let listed = host.sendable().unwrap();
+    assert_eq!(listed.iter().map(|token| token.token).collect::<Vec<_>>(), [7, 8], "a token with nothing anywhere is left out");
+    let said: Vec<_> = listed[0].sources.iter().map(|s| (s.what.as_str(), s.from.trustee.as_str(), s.from.kind, s.name.as_str(), s.amount.as_str())).collect();
+    assert_eq!(said, [("balance", "", 0, "", "120.00"), ("sub-account", "alice", 16, "rent", "40.00"), ("holding", "shop", 20, "", "2.50"), ("bridge", "bridge", 16, "", "3.00")]);
+    assert_eq!(listed[0].sources[1].from.tag, rent);
+    assert_eq!(listed[1].sources.iter().map(|s| s.amount.as_str()).collect::<Vec<_>>(), ["0.00", "9.00"]);
+    host.nothing_signed();
+}
+
+#[test]
+fn a_send_is_paid_from_the_place_named_and_what_the_bridge_already_holds_is_sent_without_the_wallet() {
+    let mut host = Host::start();
+    let rent = "72656e74000000000000000000000000".to_string();
+    // FROM A SUB-ACCOUNT: the wallet is asked to move it from there (the played wallet checks `from`).
+    host.send_from("cfe", "10", &there(), "bob", 7, PaidFrom { trustee: "alice".to_string(), kind: 16, tag: rent }).unwrap();
+    assert_eq!(host.payments_asked.len(), 1);
+    // FROM WHAT THE BRIDGE ALREADY HOLDS for her to send: nothing is moved and the wallet is not asked.
+    host.send_from("cfe", "2", &there(), "bob", 7, PaidFrom { trustee: "bridge".to_string(), kind: 16, tag: String::new() }).unwrap();
+    assert_eq!(host.payments_asked.len(), 1, "the wallet is not asked for what is already there");
+    let last = host.applied.last().unwrap();
+    assert!(last.iter().all(|act| act.service == "bridge"), "only the bridge's own actions: {:?}", last.iter().map(|act| format!("{}.{}", act.service, act.method)).collect::<Vec<_>>());
 }
 
 // ---- the proof handed over by the sending chain's page ----

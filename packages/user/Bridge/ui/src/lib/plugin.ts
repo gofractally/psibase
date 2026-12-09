@@ -70,6 +70,12 @@ export type Progress = {
 };
 
 /** A token the person holds, for the send form. */
+/** Where a send is paid from: all empty, the person's own balance. */
+export type PaidFrom = { trustee: string; kind: number; tag: string };
+export const OWN_BALANCE: PaidFrom = { trustee: "", kind: 0, tag: "" };
+/** One place a token can be paid from. `what`: "balance", "sub-account", "holding", or "bridge" (what the bridge already holds to send). */
+export type Source = { what: string; from: PaidFrom; name: string; amount: string; whole_only: boolean };
+
 export type Sendable = {
     token: number;
     /** As it is shown; a wrapped token says so. */
@@ -81,6 +87,8 @@ export type Sendable = {
     why: string;
     /** A wrapped token goes only to its home chain: that chain's id. Empty for a token of this chain. */
     home_chain: string;
+    /** Where it can be paid from, as the wallet says: the person's own balance first. */
+    sources: Source[];
 };
 
 /** A transfer from another chain to this one. */
@@ -134,7 +142,7 @@ export type ChainSeen = {
 
 export type Methods = {
     send: {
-        args: { token: string; amount: string; to_chain: string; receiver: string; days: number };
+        args: { token: string; amount: string; to_chain: string; receiver: string; days: number; from: PaidFrom };
         result: SendReceipt;
     };
     /** Proves what another chain calls itself: the relay app's own transaction. */

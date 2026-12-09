@@ -2806,6 +2806,42 @@ impl ApiHandler for Tokens {
         Ok(api::OneBalance { units: logic::parse_amount(&text, info.precision)?, text })
     }
 
+    async fn sources_of_user(&self, token: u32) -> Result<Vec<api::Source>> {
+        readers_app().await?;
+        let info = known_token(token).await?;
+        state::ready().await?;
+        let user = host::user();
+        let own = match Table::<Balance>::new().get(&token).await? {
+            Some(balance) => balance.amount,
+            None => match logic::user_balance_from_json(&host::query(logic::balance_query(&user, token)?).await?)? {
+                Some(line) => line.balance,
+                None => "0".to_string(),
+            },
+        };
+        let mut sources = vec![api::Source { what: api::source::BALANCE.to_string(), units: logic::parse_amount(&own, info.precision)?, amount: own, ..Default::default() }];
+        // What is held for the user of this token, as the wallet's tables
+        // have it: the user's own sub-accounts first, then others'.
+        let mut held: Vec<HeldRow> = Table::<HeldRow>::new().range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?.nodes().filter(|row| row.token_id == token && row.withdrawable && !row.frozen).cloned().collect();
+        held.sort_by_key(|row| !is_sub(row, &user));
+        for row in held {
+            let units = logic::parse_amount(&row.amount, info.precision)?;
+            if units == 0 {
+                continue;
+            }
+            let sub = is_sub(&row, &user);
+            let name = if sub { sub_name(&row.tag).await?.0 } else { String::new() };
+            sources.push(api::Source {
+                what: if sub { api::source::SUB_ACCOUNT } else { api::source::HOLDING }.to_string(),
+                from: api::Address { trustee: row.custodian, beneficiary: user.clone(), kind: row.kind, tag: row.tag, name: name.clone() },
+                name,
+                amount: row.amount,
+                units,
+                whole_only: row.whole_only,
+            });
+        }
+        Ok(sources)
+    }
+
     async fn balances_of_user(&self, page: Page) -> Result<Connection<api::UserBalance>> {
         page.size()?;
         readers_app().await?;
