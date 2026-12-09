@@ -18,7 +18,9 @@ test('the page goes to another app only on the person\'s press, in ONE place, an
   const {readFile}=await import('node:fs/promises');
   const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');
   assert.equal((app.match(/location\.assign\(/g)||[]).length,1,'the hop, in proceed()');
-  assert.deepEqual(app.match(/location\.href\s*=|location\.replace\(|window\.open\(|signInUrls|\.session\(\)/g),null);
+  assert.deepEqual(app.match(/location\.href\s*=|location\.replace\(|signInUrls|\.session\(\)/g),null);
+  // (One window opened beside the page, on a press: the wallet's page for the read grant, an address the wallet's own request named.)
+  assert.equal((app.match(/window\.open\(/g)||[]).length,1);
   // The account is the library's: its rounds, not addresses built here.
   for(const round of ['who.signIn()','who.signOut()','who.switchTo(chosen)'])assert.ok(app.includes(round),round);
   // No token is called by a bare number.

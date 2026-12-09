@@ -295,15 +295,19 @@ const listedMarkets = () => state.catalog.map(m => state.m && key(state.m.id) ==
 function renderAccess() { const el = $('#access-line'); el.innerHTML = accessHtml(state.access); el.hidden = !state.access?.text; }
 async function readAccess() { const got = await exchange.attempt('access', {}); state.access = got.ok ? got.value : null; renderAccess(); }
 // The user pressed the button: the wallet asks them; then the list and
-// the ticket are the plugin's to answer again. On a host of its own the
-// wallet asks on its own page: its sentence and one button are shown here,
-// and on the way back the page asks again by itself.
+// the ticket are the plugin's to answer again. In the dock the wallet asks
+// in its own frame and this call is answered afterwards. On a host of its
+// own the wallet asks on its approval page, opened BESIDE this page (the
+// person is in the middle of trading, and reading balances is an extra,
+// not a step of what they were doing); the button asks again when they
+// are back. (A payment is different: see `moveFundsNow`.)
 async function grantAccess() {
   const got = await exchange.attempt('grant', {});
   if (!got.ok) {
     const need = needsUser(got.error);
     if (!need) { toast(failureText(got.error), 'error'); return; }
-    showNeed($('#access-line'), need, { grant: true });
+    window.open(need.hop, '_blank', 'noopener');
+    toast('Decide in your wallet (opened in another tab), then press the button again.');
     return;
   }
   state.access = got.value; renderAccess();
@@ -842,7 +846,7 @@ async function readEverything() {
   // same. The outcome is the plugin's answer now; the address proves nothing.
   if (backFromWallet && kept?.resume && kept.account === state.user) {
     backFromWallet = false;
-    if (kept.resume.funds) moveFundsNow(kept.resume.funds); else if (kept.resume.grant) grantAccess();
+    if (kept.resume.funds) moveFundsNow(kept.resume.funds);
   }
   Object.assign(state.history, { rows: [], more: null, read: false, scope: null });
   if (accountRoute(location.pathname, location.search)) setView('account', { address: false });
