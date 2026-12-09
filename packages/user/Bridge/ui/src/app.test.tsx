@@ -76,7 +76,8 @@ const answer = async (ok = true, chain = THERE, origin = SITE) => {
 /** Send pressed; the other chain's window checked, and it says yes; for a provider not used before, "Send to it". */
 const sendThrough = async (chain = THERE) => {
     await submit(section("send"));
-    await press(one("check-button"));
+    // (A network sent to before is asked by the Send press itself; one not sent to before, on Continue.)
+    if (one("check-button")) await press(one("check-button"));
     await answer(true, chain);
     if (one("send-to-it")) await press(one("send-to-it"));
 };
@@ -167,13 +168,13 @@ describe("the page", () => {
     it("shows the sections in the order a person needs them", async () => {
         await show(full());
         expect(Array.from(document.querySelectorAll("h2"), (h) => words(h))).toEqual([
-            "Received, not yet in your balance",
-            "Waiting for you",
-            "Send to another chain",
-            "On its way",
-            "Other chains",
-            "Your tokens from other chains",
-            "Locked here for other chains",
+            "Send to another network",
+            "Arrived for you",
+            "Sent",
+            "Open a transfer by its link",
+            "Other networks",
+            "Tokens from other networks",
+            "Held here for other networks",
         ]);
         expect(words(one("whoami"))).toBe("bob");
     });
@@ -184,15 +185,15 @@ describe("the page", () => {
         const rows = all("waiting-row");
         expect(rows.map((row) => [row.dataset.seq, row.dataset.state])).toEqual([["42", "ready"], ["40", "expired"]]);
         expect(words(rows[0])).toContain("10.00 wrapped CFE for bob");
-        expect(words(rows[0])).toContain("number 42, from name not proven yet · chain-b.example");
-        expect(words(one("waiting-note", rows[0]))).toBe("Ready.");
-        expect(words(one("waiting-note", rows[1]))).toBe("Expired, not received. Void it; its sender then takes it back.");
+        expect(words(rows[0])).toContain("number 42, from name not confirmed yet · chain-b.example");
+        expect(words(one("waiting-note", rows[0]))).toBe("Ready to receive.");
+        expect(words(one("waiting-note", rows[1]))).toBe("Too late: it was not received in time. Cancel it here, and its sender can take it back.");
         const sent = all("sent-row");
         expect(words(sent[0])).toContain("10.00 CFE to bob");
-        expect(words(sent[0])).toContain("number 0, to name not proven yet · chain-b.example");
+        expect(words(sent[0])).toContain("number 0, to name not confirmed yet · chain-b.example");
         expect(all("chain-row").map((row) => row.dataset.chain)).toEqual([THERE]);
-        expect(words(one("wrapped-row"))).toContain("wrapped CFE token 7 at home. Home: name not proven yet · chain-b.example");
-        expect(words(one("locked-row"))).toContain("1240.00 CFE For name not proven yet · chain-b.example");
+        expect(words(one("wrapped-row"))).toContain("wrapped CFE token 7 at home. Home: name not confirmed yet · chain-b.example");
+        expect(words(one("locked-row"))).toContain("1240.00 CFE For name not confirmed yet · chain-b.example");
     });
 
     it("reads everything again when the plugin says something changed", async () => {
@@ -208,7 +209,7 @@ describe("the page", () => {
     it("signed out, shows what anybody may see and says to sign in", async () => {
         const plugin = full("");
         await show(plugin);
-        expect(words(one("signed-out"))).toBe("Sign in Sign in to send, and to receive what waits for you.");
+        expect(words(one("signed-out"))).toBe("Sign in Sign in to send, and to see what arrived for you.");
         expect(one("header-sign-in")).toBeTruthy();
         // The account's own sections are not there; what is here for anybody is.
         expect(section("received")).toBeNull();
@@ -216,7 +217,7 @@ describe("the page", () => {
         expect(section("sent")).toBeNull();
         expect(words(one("wrapped-row"))).toContain("wrapped CFE");
         expect(one("send-back")).toBeNull();
-        expect(words(section("waiting"))).toContain("No transfer you were given is waiting. Open one by its link.");
+        expect(words(section("waiting"))).toContain("No transfer is waiting to be opened. Paste a transfer's link to open one.");
         // Nothing of an account's own was asked for.
         expect(plugin.made("sent")).toHaveLength(0);
         expect(plugin.made("deposits")).toHaveLength(0);
@@ -270,15 +271,15 @@ describe("waiting for you", () => {
         await press(one("void", row));
         expect(plugin.acts()).toEqual([{ method: "void", args: { from_chain: THERE, seq: 40 } }]);
         const after = all("waiting-row")[1];
-        expect(notes(after)).toEqual([["Voided. The chain it came from is sent word of it, and the sender takes the transfer back there once that word is received.", false]]);
-        expect(words(one("waiting-note", after))).toBe("Voided: it was not received in time. Its sender takes it back.");
+        expect(notes(after)).toEqual([["Cancelled. The network it came from is told, and its sender can then take it back there.", false]]);
+        expect(words(one("waiting-note", after))).toBe("Cancelled: it was not received in time. Its sender takes it back.");
     });
     it("forgets one", async () => {
         const plugin = full();
         await show(plugin);
         await press(one("forget", all("waiting-row")[0]));
         expect(plugin.acts()).toEqual([{ method: "forget_link", args: { from_chain: THERE, seq: 42 } }]);
-        expect(notes(section("waiting"))).toEqual([["Transfer number 42 is no longer shown here. It can still be received by its link.", false]]);
+        expect(notes(section("waiting"))).toEqual([["That transfer is no longer listed here. It can still be received with its link.", false]]);
         expect(all("waiting-row")).toHaveLength(1);
     });
     it("shows a refused receive in red under its row, in its own words, and the row stays", async () => {
@@ -312,8 +313,8 @@ describe("waiting for you", () => {
         const rows = all("waiting-row");
         expect(words(one("waiting-note", rows[0]))).toBe("The bridge would refuse it: its receiver is not an account here.");
         expect(words(rows[1])).toContain("This link is incomplete: it does not say what the transfer is, so it cannot be received from here.");
-        expect(words(rows[2])).toContain("Not a transfer: that chain's word that a transfer sent from here was not received in time.");
-        expect(words(one("waiting-note", rows[3]))).toBe("Not received here yet. Enter where that chain is reached under “Other chains”, to see more and to receive it.");
+        expect(words(rows[2])).toContain("Not a transfer: that network's word that a transfer sent from here did not arrive in time.");
+        expect(words(one("waiting-note", rows[3]))).toBe("Not received here yet.");
         expect(words(one("waiting-note", rows[4]))).toBe("Not known: no-provider: none is entered");
         // What can no longer be received offers no Receive; every row can be forgotten.
         expect(rows.map((row) => !!one("receive", row))).toEqual([true, true, true, true, true, false, false]);
@@ -395,10 +396,10 @@ describe("send to another chain", () => {
     it("sends with one call once the other chain's window said yes, then shows the plugin's words and the link to copy", async () => {
         const plugin = new FakePlugin("alice");
         await show(plugin);
-        expect(words(one("take-back-after"))).toBe("If it is not received in 7 days you can take it back.");
+        expect(words(one("take-back-after"))).toBe("If it does not arrive in 7 days you can take it back.");
         await fill();
         await type(one("send-days"), "3");
-        expect(words(one("take-back-after"))).toBe("If it is not received in 3 days you can take it back.");
+        expect(words(one("take-back-after"))).toBe("If it does not arrive in 3 days you can take it back.");
         await sendThrough();
         expect(plugin.acts()).toEqual([
             { method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } },
@@ -408,9 +409,11 @@ describe("send to another chain", () => {
         const said = notes(section("send"));
         expect(said).toHaveLength(2);
         expect(said[0][1]).toBe(false);
-        expect(said[0][0]).toContain("10 CFE is locked here. bob receives 10 wrapped CFE");
+        // Said plainly; the plugin's own account of it is under "Details", with the link.
+        expect(said[0][0]).toBe("Sent 10 CFE to bob@chain-b.example.");
+        expect(words(one("send-receipt"))).toContain("10 CFE is locked here. bob receives 10 wrapped CFE");
         // The window that checked is still open: it is handed the transfer, its proof to follow.
-        expect(said[1]).toEqual(["This chain is getting ready to show the other that it was sent: about 2 seconds after a send.", false]);
+        expect(said[1]).toEqual(["It arrives in a few seconds.", false]);
         // THE LINK, whole, and "Copy link".
         const receipt = one("send-receipt");
         expect(words(one("link", receipt))).toBe(linkOf(HERE, 0));
@@ -455,7 +458,7 @@ describe("send to another chain", () => {
         for (const to of ["bob", "bob@", "@chain-b.example", "bob@https://chain-b.example/x"]) {
             await fill(to);
             await submit(section("send"));
-            expect(notes(section("send"))).toEqual([["Write who receives it as account@provider, as in bob@example.org.", true]]);
+            expect(notes(section("send"))).toEqual([["Write who receives it as name@network, as in bob@closed.localhost.", true]]);
             expect(one("where")).toBeNull();
         }
         expect(plugin.acts()).toEqual([]);
@@ -472,6 +475,23 @@ describe("send to another chain", () => {
         await type(one("send-to"), `carol@${PROVIDER}`);
         await sendThrough();
         expect(plugin.made("send")).toEqual([{ token: "12", amount: "1", to_chain: THERE, receiver: "carol", days: 7, from: OWN }]);
+    });
+});
+
+describe("a link from another app", () => {
+    it("fills the form with who receives it, the token and the amount, sends nothing, and leaves the page's own address", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin, `/?to=bob%40${PROVIDER}&token=cfe&amount=2.5`);
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(["send-token", "send-amount", "send-to"].map((id) => (one(id) as HTMLInputElement).value)).toEqual(["cfe", "2.5", `bob@${PROVIDER}`]);
+        expect(plugin.acts()).toEqual([]);
+        expect(notes(section("send"))).toEqual([]);
+        expect(one("where")).toBeNull();
+    });
+    it("is not read where the wallet returned the person, and fills nothing where it carries nothing", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin, "/?other=1");
+        expect((one("send-to") as HTMLInputElement).value).toBe("");
     });
 });
 
@@ -493,14 +513,14 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(where.dataset.stage).toBe("confirm");
         expect(words(one("where-provider", where))).toBe("chain-b.example");
         expect(one("where-provider", where)!.className).toContain("text-2xl");
-        expect(words(one("where-first", where))).toBe("You have not sent to chain-b.example from this device before. Read the name again: anyone can run a site with a name close to one you know.");
+        expect(words(one("where-first", where))).toBe("You have not sent to chain-b.example before. Check the name: anyone can run a network with a name close to one you know.");
         expect(one("where-chain", where)).toBeNull();
         // THE SECOND STEP: an account there is needed to post the receipt; without one the tokens can still be sent, and what then.
-        expect(words(one("need-account", where))).toBe("You must have an account on chain-b.example to post the receipt there.");
-        expect(words(where)).toContain("A window of chain-b.example opens, where you sign in, and it checks that bob can receive this there. Nothing is sent until it answers.");
-        expect(words(one("check-button"))).toBe("Validate address");
+        expect(words(one("need-account", where))).toBe("To finish the transfer there you need an account on chain-b.example.");
+        expect(words(where)).toContain("A window of chain-b.example opens and checks that bob can receive this. Nothing is sent until it answers.");
+        expect(words(one("check-button"))).toBe("Continue");
         expect(words(one("no-account", where))).toBe(
-            "Don't have an account on chain-b.example? You can still send the tokens: its window answers without one. The transfer then stays listed below as sent, and is not received until someone with an account there posts the receipt.",
+            "No account on chain-b.example? You can still send: its window answers without one. It then arrives when someone with an account there opens it.",
         );
     });
     it("THE PRESS opens the provider's bridge's check window and asks it what would be sent, at that site and no other", async () => {
@@ -513,7 +533,7 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(win.posted).toHaveLength(1);
         expect(win.posted[0][0]).toMatchObject(ASK);
         expect(win.posted[0][1]).toBe(SITE);
-        expect(notes(section("send"))).toEqual([["Waiting for chain-b.example's answer in its window.", false]]);
+        expect(notes(section("send"))).toEqual([["Waiting for chain-b.example.", false]]);
         expect(one("where")!.dataset.stage).toBe("asking");
         expect(one("check-button")).toBeNull();
         expect((section("send")!.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
@@ -535,9 +555,9 @@ describe("where a transfer goes: the other chain's window", () => {
         const where = one("where")!;
         expect(where.dataset.stage).toBe("named");
         expect(words(one("where-provider", where))).toBe("chain-b.example");
-        expect(words(one("where-chain", where))).toContain("chain-b.example says yes, and that it is this chain. Read it before you send:");
+        expect(words(one("where-chain", where))).toContain("chain-b.example can take it. This is the network you are sending to:");
         expect(words(one("chain-attested", where))).toBe("calls itself ChainB, as of 2026-12-11");
-        // (Beside it, the provider it is being sent through: not "no provider entered".)
+        // (Beside it, the provider it is being sent through: not "address not known".)
         expect(words(one("chain-provider", where))).toBe("chain-b.example");
         expect(words(where)).not.toContain(THERE.slice(0, 8));
         expect(notes(section("send"))).toEqual([]);
@@ -560,9 +580,12 @@ describe("where a transfer goes: the other chain's window", () => {
         await submit(section("send"));
         const where = one("where")!;
         expect(one("where-first", where)).toBeNull();
-        expect(words(one("chain-attested", where))).toBe("name not proven yet");
+        expect(words(one("chain-attested", where))).toBe("name not confirmed yet");
         expect(words(one("chain-provider", where))).toBe("chain-b.example");
-        await press(one("check-button"));
+        // THE SEND PRESS ITSELF opened its window and asked: no Continue for a network sent to before.
+        expect(one("check-button")).toBeNull();
+        expect(win.opened).toEqual([`${SITE}/check.html`]);
+        expect(where.dataset.stage).toBe("asking");
         await answer();
         expect(one("send-to-it")).toBeNull();
         expect(plugin.made("send")).toEqual([{ token: "cfe", amount: "10", to_chain: THERE, receiver: "bob", days: 7, from: OWN }]);
@@ -573,11 +596,29 @@ describe("where a transfer goes: the other chain's window", () => {
         await show(plugin);
         await fill();
         await submit(section("send"));
-        await press(one("check-button"));
         await answer(true, THIRD);
-        expect(notes(section("send"))).toEqual([["chain-b.example now names another chain than the one this device has used it for. Nothing was sent.", true]]);
+        expect(notes(section("send"))).toEqual([["chain-b.example is not the network this device sent to under that name before. Nothing was sent.", true]]);
         expect(one("where")).toBeNull();
         expect(plugin.acts()).toEqual([{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }]);
+    });
+    it("a NEW window, where this tab had opened one of that network before: the person is told the earlier one may still be open", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        await fill();
+        // The first window of this network from this tab says it is new: nothing to say.
+        await submit(section("send"));
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "fresh", id: "0123456789abcdef01234567" });
+        expect(notes(section("send")).map((note) => note[0])).toEqual(["Waiting for chain-b.example."]);
+        // The page is loaded again in the same tab (it was elsewhere meanwhile); the browser opens a new window, which says so.
+        await again();
+        win = played();
+        await show(new FakePlugin("alice"));
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "fresh", id: "0123456789abcdef01234567" });
+        expect(notes(section("send"))).toContainEqual(["An earlier window of chain-b.example may still be open: you can close it.", false]);
     });
     it("NO: said, with where the reason is, and nothing is sent", async () => {
         const plugin = new FakePlugin("alice");
@@ -586,7 +627,7 @@ describe("where a transfer goes: the other chain's window", () => {
         await submit(section("send"));
         await press(one("check-button"));
         await answer(false);
-        expect(notes(section("send"))).toEqual([["chain-b.example says no. Its window says why. Nothing was sent.", true]]);
+        expect(notes(section("send"))).toEqual([["chain-b.example cannot take this. Its window says why. Nothing was sent.", true]]);
         expect(one("where")).toBeNull();
         expect(plugin.acts()).toEqual([{ method: "preview", args: { token: "cfe", amount: "10", receiver: "bob" } }]);
         expect((one("send-amount") as HTMLInputElement).value).toBe("10");
@@ -599,7 +640,7 @@ describe("where a transfer goes: the other chain's window", () => {
         await submit(section("send"));
         await press(one("check-button"));
         expect(win.posted).toEqual([]);
-        expect(notes(section("send"))).toEqual([["This page could not write what it has to tell the other chain's window. Nothing was sent.", true]]);
+        expect(notes(section("send"))).toEqual([["This page could not write what it has to tell the other network's window. Nothing was sent.", true]]);
         expect(one("where")!.dataset.stage).toBe("confirm");
     });
     it("says so where the browser opens no window", async () => {
@@ -609,7 +650,7 @@ describe("where a transfer goes: the other chain's window", () => {
         await submit(section("send"));
         win.blocked = true;
         await press(one("check-button"));
-        expect(notes(section("send"))).toEqual([["Your browser did not open the window. Allow this page to open windows, then press again.", true]]);
+        expect(notes(section("send"))).toEqual([["Your browser blocked the window. Allow pop-ups for this page, then press again.", true]]);
         expect(one("check-button")).toBeTruthy();
         expect(win.posted).toEqual([]);
     });
@@ -621,7 +662,7 @@ describe("where a transfer goes: the other chain's window", () => {
         const post = win.last("post")!;
         expect(post[1]).toBe(SITE);
         expect(post[0]).toMatchObject({ bridge: 1, type: "post", fromChain: HERE, seq: "0", body: SAID, proof: null });
-        expect(notes(section("send"))[1]).toEqual(["This chain is getting ready to show the other that it was sent: about 2 seconds after a send.", false]);
+        expect(notes(section("send"))[1]).toEqual(["It arrives in a few seconds.", false]);
         expect(plugin.made("export")).toEqual([]);
         await win.say({ bridge: 1, type: "heard", id: post[0].id });
         // THE WINDOW SAYS WHERE ITS CHAIN IS: the proof is exported from there, and posted with the same id.
@@ -630,13 +671,19 @@ describe("where a transfer goes: the other chain's window", () => {
         const again = win.last("post")!;
         expect(again[1]).toBe(SITE);
         expect(again[0]).toEqual({ ...post[0], proof: PROOF });
-        expect(notes(section("send"))[1]).toEqual(["Go to the window of chain-b.example and press “Post receipt?”.", false]);
+        expect(notes(section("send"))[1]).toEqual(["Waiting for chain-b.example.", false]);
         // (Asked again while it is being handed over: exported once.)
         await win.say({ bridge: 1, type: "want", id: post[0].id, changes: 3 });
         expect(plugin.made("export")).toHaveLength(1);
         await win.say({ bridge: 1, type: "heard", id: post[0].id });
         await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: true });
-        expect(notes(section("send"))[1]).toEqual(["chain-b.example's page says it was received there.", false]);
+        expect(notes(section("send"))[1]).toEqual(["Arrived on chain-b.example.", false]);
+        // ITS WORD IS KEPT on this device: the row says so, says whose word it is under Details, and has no button left.
+        expect(plugin.made("arrived")).toEqual([{ to_chain: THERE, seq: 0 }]);
+        const row = all("sent-row")[0];
+        expect(words(one("sent-note", row))).toBe("Arrived on chain-b.example.");
+        expect(words(one("as-reported", row))).toBe("As chain-b.example's page reported.");
+        expect(one("post-receipt", row)).toBeNull();
         // THIS CHAIN'S OWN PROOF is the relay app's to read here: no address of this chain is entered for it.
         expect(plugin.made("set_provider")).toEqual([]);
         expect(plugin.made("provider").filter((asked) => asked.chain === HERE)).toEqual([]);
@@ -651,14 +698,14 @@ describe("where a transfer goes: the other chain's window", () => {
         await win.say({ bridge: 1, type: "want", id: post[0].id, changes: 0 });
         expect(plugin.made("export")).toHaveLength(3);
         expect(win.last("post")![0].proof).toBe(PROOF);
-        expect(notes(section("send"))[1]).toEqual(["Go to the window of chain-b.example and press “Post receipt?”.", false]);
+        expect(notes(section("send"))[1]).toEqual(["Waiting for chain-b.example.", false]);
         // It never can: said, with what to press; nothing more is posted.
         plugin.notReady = 1000;
         await press(one("post-receipt", all("sent-row")[0]));
         const later = win.last("post")!;
         expect(later[0].proof).toBeNull();
         await win.say({ bridge: 1, type: "want", id: later[0].id, changes: 0 });
-        expect(notes(all("sent-row")[0])).toEqual([["After 60 seconds this chain still cannot show the other that it was sent. Press “Post receipt” on the transfer below to try again.", true]]);
+        expect(notes(all("sent-row")[0])).toEqual([["It was sent, but has not arrived after a minute. Press “Finish on chain-b.example” on the transfer below.", true]]);
         expect(win.last("post")![0].proof).toBeNull();
         // Another refusal of the plugin is said as it is.
         plugin.notReady = 0;
@@ -679,16 +726,20 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(plugin.made("send")).toHaveLength(1);
         expect(win.opened).toHaveLength(1);
         expect(win.last("post")).toBeUndefined();
-        expect(notes(section("send"))).toHaveLength(1);
+        // Said: what was sent, and what to press since the window is gone.
+        expect(notes(section("send"))).toEqual([
+            ["Sent 10 CFE to bob@chain-b.example.", false],
+            ["To finish, press “Finish on chain-b.example” on the transfer below: the window of chain-b.example is closed.", false],
+        ]);
         const row = all("sent-row")[0];
-        expect(words(one("post-receipt", row))).toBe("Post receipt");
+        expect(words(one("post-receipt", row))).toBe("Finish on chain-b.example");
         await press(one("post-receipt", row));
         expect(win.opened).toEqual([`${SITE}/check.html`, `${SITE}/check.html`]);
         expect(win.last("post")![0]).toMatchObject({ fromChain: HERE, seq: "0", body: SAID, proof: null });
-        expect(notes(row)).toEqual([["This chain is getting ready to show the other that it was sent: about 2 seconds after a send.", false]]);
+        expect(notes(row)).toEqual([["It arrives in a few seconds.", false]]);
         const post = win.last("post")!;
         await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: false });
-        expect(notes(all("sent-row")[0])).toEqual([["chain-b.example's page says it was not received. Its window says why.", true]]);
+        expect(notes(all("sent-row")[0])).toEqual([["It has not arrived on chain-b.example yet. Its window says why.", true]]);
     });
     it("“Post receipt” is offered for what was sent and can still be received, and says so where the chain's provider is not known", async () => {
         const plugin = full("alice");
@@ -697,7 +748,7 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(all("sent-row").map((row) => !!one("post-receipt", row))).toEqual([true, false, false, true]);
         await press(one("post-receipt", all("sent-row")[3]));
         expect(win.opened).toEqual([]);
-        expect(notes(all("sent-row")[3])).toEqual([["This device does not know where that chain is reached. Enter it under “Other chains”.", true]]);
+        expect(notes(all("sent-row")[3])).toEqual([["This device does not know where that network is. Send to it once by its address.", true]]);
     });
 });
 
@@ -746,7 +797,7 @@ describe("the token to send", () => {
         await submit(section("send"));
         await press(one("check-button"));
         await answer(true, THERE);
-        expect(notes(section("send"))).toEqual([["This token came from another chain and can only be sent back there. chain-b.example is not that chain. Nothing was sent.", true]]);
+        expect(notes(section("send"))).toEqual([["This token came from another network and can only go back there. chain-b.example is not that network. Nothing was sent.", true]]);
         expect(plugin.made("send")).toEqual([]);
         await sendThrough(THIRD);
         expect(plugin.made("send")).toEqual([{ token: "12", amount: "1", to_chain: THIRD, receiver: "carol", days: 7, from: OWN }]);
@@ -898,29 +949,29 @@ describe("on its way", () => {
         await show(states());
         const rows = all("sent-row");
         expect(rows.map((row) => words(one("sent-note", row)))).toEqual([
-            "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.",
-            "It was not received in time and was voided there.",
-            "It was not received in time and was voided there. To take it back this device needs the transfer's link, which it does not have: the device it was sent from has it.",
-            "It was not received in time, and you took it back.",
-            "This chain does not show this transfer as sent yet.",
-            "Whether it was sent could not be read: no such app: relay",
-            "Sent. It arrives when somebody receives it there with the link below. This chain is not told when it has: ask the receiver.",
+            "On its way. It arrives when it is opened on the other network.",
+            "It did not arrive in time and was cancelled there. You can take it back.",
+            "It did not arrive in time and was cancelled there. To take it back you need the device it was sent from.",
+            "It did not arrive in time, and you took it back.",
+            "Not shown as sent yet.",
+            "Could not be read: no such app: relay",
+            "On its way. It arrives when it is opened on the other network.",
         ]);
-        expect(all("step", rows[0]).map((step) => words(step))).toEqual(["(1) Locked here done", "(2) Received on that chain this chain is not told"]);
-        expect(all("step", rows[1]).map((step) => words(step))).toEqual(["(1) Locked here done", "(2) Received on that chain not received in time"]);
-        expect(all("step", rows[6]).map((step) => words(step))[0]).toBe("(1) Wrapped token on its way home from here done");
+        expect(all("step", rows[0]).map((step) => words(step))).toEqual(["(1) Held here done", "(2) Arrived on the other network not known here"]);
+        expect(all("step", rows[1]).map((step) => words(step))).toEqual(["(1) Held here done", "(2) Arrived on the other network not in time"]);
+        expect(all("step", rows[6]).map((step) => words(step))[0]).toBe("(1) On its way home from here done");
         // The link and "Copy link" only while it can still be received with it.
         expect(rows.map((row) => !!one("link", row))).toEqual([true, false, false, false, false, false, true]);
         expect(rows.map((row) => !!one("copy-link", row))).toEqual([true, false, false, false, false, false, true]);
         expect(words(one("link", rows[0]))).toBe(linkOf(HERE, 0));
-        expect(words(rows[0])).toContain("Anyone can receive it on that chain with this link, until it expires. Without the link it can be neither received nor taken back: keep it.");
+        expect(words(rows[0])).toContain("Anyone can receive it on the other network with this link, until then. Keep the link: without it the transfer can be neither received nor taken back.");
         // "Take back" only where it was voided there AND this device has the link.
         expect(rows.map((row) => !!one("take-back", row))).toEqual([false, true, false, false, false, false, false]);
     });
     it("says plainly how a transfer that was not received comes back", async () => {
         await show(states());
         expect(words(section("sent"))).toContain(
-            "A transfer that is not received in time is first voided on the other chain: anybody can do that, from that chain's bridge page or with the carrier program. This chain is then told, and only then can you take it back here.",
+            "A transfer that does not arrive in time is cancelled on the other network, and you can then take it back here.",
         );
     });
     it("takes one back with one call", async () => {
@@ -930,7 +981,7 @@ describe("on its way", () => {
         expect(plugin.acts()).toEqual([{ method: "take_back", args: { to_chain: THERE, seq: 1 } }]);
         const row = all("sent-row")[1];
         expect(notes(row)).toEqual([["Taken back: 10.00 CFE is in your balance again.", false]]);
-        expect(words(one("sent-note", row))).toBe("It was not received in time, and you took it back.");
+        expect(words(one("sent-note", row))).toBe("It did not arrive in time, and you took it back.");
         expect(one("take-back")).toBeNull();
     });
     it("shows a refused take-back in red, in its own words", async () => {
@@ -953,7 +1004,7 @@ describe("on its way", () => {
         expect(notes(row)).toEqual([["Copied.", false]]);
         // What is shown is the same text; and beside it, where to open it.
         expect(words(one("link", row))).toBe(linkOf(HERE, 0));
-        expect(words(one("open-it-there", row))).toBe("Open this on the other chain's bridge page.");
+        expect(words(one("open-it-there", row))).toBe("Open this on the other network's bridge page.");
         // Nowhere on the page is a host put before a link's path.
         expect(document.body.innerHTML).not.toMatch(/[a-z0-9]\/receive\?from=/);
         expect(document.body.innerHTML).not.toContain("https://bridge.");
@@ -970,7 +1021,7 @@ describe("on its way", () => {
         const rows = all("sent-row");
         expect(rows.map((row) => (one("until-when", row) ? words(one("until-when", row)) : null))).toEqual([
             "It can be received until 2026-12-11 14:40 UTC.",
-            "It could be received until 2026-12-11. If it was not, it is first voided on the other chain; this chain is then told, and you take it back here.",
+            "It could be received until 2026-12-11. If it was not, it is cancelled on the other network first; then you can take it back here.",
             null,
             null,
         ]);
@@ -979,7 +1030,7 @@ describe("on its way", () => {
     });
     it("says so where nothing was sent", async () => {
         await show(new FakePlugin("alice"));
-        expect(words(section("sent"))).toContain("Nothing you sent from this device is on its way.");
+        expect(words(section("sent"))).toContain("Nothing you sent is on its way.");
     });
 });
 
@@ -992,20 +1043,20 @@ describe("other chains", () => {
         await type(one("provider-field", row), "chain-b.example:8443");
         await submit(row);
         expect(plugin.acts()).toEqual([{ method: "set_provider", args: { chain: THERE, root: "chain-b.example:8443" } }]);
-        expect(notes(one("chain-row"))).toEqual([["Kept: that chain is reached through chain-b.example:8443.", false]]);
+        expect(notes(one("chain-row"))).toEqual([["Kept: that network is at chain-b.example:8443.", false]]);
         // And every place that shows the chain shows the new host.
         expect(all("chain-provider").every((el) => words(el) === "chain-b.example:8443")).toBe(true);
         // Emptied: none is kept.
         await type(one("provider-field", one("chain-row")), "");
         await submit(one("chain-row"));
         expect(plugin.made("set_provider")[1]).toEqual({ chain: THERE, root: "" });
-        expect(notes(one("chain-row"))).toEqual([["No provider is kept for that chain now.", false]]);
-        expect(all("chain-provider").every((el) => words(el) === "no provider entered")).toBe(true);
+        expect(notes(one("chain-row"))).toEqual([["No address is kept for that network now.", false]]);
+        expect(all("chain-provider").every((el) => words(el) === "address not known")).toBe(true);
     });
     it("says why a provider is needed, and that none is listed before a chain is known", async () => {
         await show(new FakePlugin("bob"));
-        expect(words(section("chains"))).toContain("two of its hosts (relay. and merkle. before that address) must be on your list of outside hosts for the bridge.");
-        expect(words(section("chains"))).toContain("None yet: a chain is listed here once you send to it or open a link from it.");
+        expect(words(section("chains"))).toContain("Where each other network is found. It is filled in when you send to one by its address.");
+        expect(words(section("chains"))).toContain("None yet: a network is listed here once you send to it.");
     });
     it("shows a refused provider in red, in its own words", async () => {
         const plugin = full();
@@ -1071,7 +1122,7 @@ describe("a chain, wherever it is shown", () => {
         await show(plugin);
         for (const place of places()) {
             expect(place).toBeTruthy();
-            expect(words(one("chain-attested", place))).toBe("name not proven yet");
+            expect(words(one("chain-attested", place))).toBe("name not confirmed yet");
             expect(words(one("chain-provider", place))).toBe("chain-b.example");
         }
         // With a name proven, and the day it was.
@@ -1087,7 +1138,7 @@ describe("a chain, wherever it is shown", () => {
         delete plugin.providers[THERE];
         plugin.changed();
         await settle();
-        for (const place of places()) expect(words(one("chain-provider", place))).toBe("no provider entered");
+        for (const place of places()) expect(words(one("chain-provider", place))).toBe("address not known");
     });
     it("never shows its id until details are opened", async () => {
         await show(full());
@@ -1111,9 +1162,9 @@ describe("a chain, wherever it is shown", () => {
             expect(words(one("chain-attested", place))).toBe("calls itself ChainB, as of 2026-12-11");
             expect(words(one("chain-provider", place))).toBe("chain-b.example");
             expect(words(one("chain-short-id", place))).toBe("id bbbbbbbb…");
-            expect(words(one("chain-same-name", place))).toBe("Another chain here uses the same name.");
+            expect(words(one("chain-same-name", place))).toBe("Another network here uses the same name.");
             // The provider and the short id first, the name after them.
-            expect(words(place)).toBe("chain-b.example · id bbbbbbbb… · calls itself ChainB, as of 2026-12-11 details Another chain here uses the same name.");
+            expect(words(place)).toBe("chain-b.example · id bbbbbbbb… · calls itself ChainB, as of 2026-12-11 details Another network here uses the same name.");
         }
     });
     it("shows small beside it what the relay app could not say", async () => {
@@ -1265,7 +1316,7 @@ describe("a narrow screen", () => {
         await press(one("receive"));
         const buttons = Array.from(document.querySelectorAll("main button"));
         // Take, Receive, Forget x2, Void, Open, Send, Copy link, Take back, Keep, Send back, and "details" for each chain shown.
-        for (const label of ["Take into balance", "Receive", "Void", "Forget", "Open", "Next", "Copy link", "Take back", "Keep", "Send back", "details"])
+        for (const label of ["Take into balance", "Receive", "Cancel transfer", "Forget", "Open", "Send", "Copy link", "Take back", "Keep", "Send back", "details"])
             expect(buttons.some((button) => words(button) === label), label).toBe(true);
         for (const button of buttons) {
             // (A button's own label is one line: that is the kit's.)
@@ -1323,7 +1374,7 @@ describe("a send the wallet has to ask the person about", () => {
     it("is ONE button on the form, and one call of the plugin for the send itself", async () => {
         const plugin = new FakePlugin("alice");
         await show(plugin);
-        expect(Array.from(section("send")!.querySelectorAll('button[type="submit"]'), (button) => words(button))).toEqual(["Next"]);
+        expect(Array.from(section("send")!.querySelectorAll('button[type="submit"]'), (button) => words(button))).toEqual(["Send"]);
         await fillSend();
         await sendThrough();
         expect(plugin.acts()).toEqual([...FIRST, SEND]);
@@ -1341,7 +1392,7 @@ describe("a send the wallet has to ask the person about", () => {
         // Nothing left by itself, the form is as typed, and it is kept for this account.
         expect(left).toEqual([]);
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
-        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, again: false });
+        expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, label: "CFE", again: false });
         expect(one("send-receipt")).toBeNull();
     });
 
@@ -1373,10 +1424,12 @@ describe("a send the wallet has to ask the person about", () => {
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
         // ASKED AGAIN, THE SAME, with no press; and it went through.
         expect(plugin.acts()).toEqual([SEND]);
-        const said = notes(section("send"));
-        expect(said).toHaveLength(1);
-        expect(said[0][1]).toBe(false);
-        expect(said[0][0]).toContain("10 CFE is locked here.");
+        // Sent; and since this page did not open the other network's window itself (it came back from the
+        // wallet), it waits for that window to say it is there: none does here, so what to press is said.
+        expect(notes(section("send"))).toEqual([
+            ["Sent 10 CFE to bob@chain-b.example.", false],
+            ["To finish, press “Finish on chain-b.example” on the transfer below: the window of chain-b.example is closed.", false],
+        ]);
         expect(words(one("link", one("send-receipt")))).toBe(linkOf(HERE, 0));
         expect(window.sessionStorage.getItem(DRAFT)).toBeNull();
         // A reload sends nothing again.
@@ -1417,7 +1470,7 @@ describe("a send the wallet has to ask the person about", () => {
         await show(second, "/?back=send");
         expect(second.made("send")).toHaveLength(0);
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
-        expect(notes(section("send"))).toEqual([["Your wallet still asks. After you have decided there, press Next.", false]]);
+        expect(notes(section("send"))).toEqual([["Your wallet still asks. After you have decided there, press Send.", false]]);
         // (Pressed, it is checked with the other chain again before it is sent.)
         await sendThrough();
         expect(second.acts()).toEqual([...FIRST, SEND]);
@@ -1541,13 +1594,13 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
 });
 
 describe("a chain's name", () => {
-    it("is proven on the press of “Prove its name”, offered only where none is proven", async () => {
+    it("is proven on the press of “Confirm its name”, offered only where none is proven", async () => {
         const plugin = full("bob");
         await show(plugin);
-        expect(words(one("prove-name", one("chain-row")))).toBe("Prove its name");
+        expect(words(one("prove-name", one("chain-row")))).toBe("Confirm its name");
         await press(one("prove-name"));
         expect(plugin.acts()).toEqual([{ method: "prove_name", args: { chain: THERE } }]);
-        expect(notes(one("chain-row"))).toEqual([["Its name is proven here now.", false]]);
+        expect(notes(one("chain-row"))).toEqual([["Its name is confirmed here now.", false]]);
         expect(words(one("chain-attested", one("chain-row")))).toBe("calls itself network, as of 2026-12-11");
         expect(one("prove-name")).toBeNull();
     });

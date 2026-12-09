@@ -58,6 +58,7 @@ set(UI_PROJECTS
     user/Profiles/ui:Profiles_js
     user/Www/ui:Www_js
     user/Cli/ui:Cli_js
+    user/Home/ui:Home_js
     user/Vault/ui:Vault_js
     user/BtcWallet/ui:BtcWallet_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js

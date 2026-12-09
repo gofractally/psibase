@@ -30,9 +30,11 @@ export const AccountMenu = ({ onProfile, children }: Props) => {
     return (
         <DropdownMenu>
             <DropdownMenuTrigger asChild>
+                {/* In the dock (common-lib dock.ts) the account and its rounds are the dock's: not shown twice. */}
                 <button
                     type="button"
                     aria-label="Account menu"
+                    data-dock-hide=""
                     className="focus-visible:ring-ring/50 data-[state=open]:ring-ring/40 shrink-0 rounded-full outline-none transition-shadow focus-visible:ring-2 data-[state=open]:ring-2"
                 >
                     {user ? (

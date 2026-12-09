@@ -57,6 +57,15 @@
 // service's actions stay with its own app's page). A `shell` that is any
 // other name is refused.
 //
+// THE DOCK (`shell` = `home`; ./shell.ts, gofractally/psibase#2444). For a
+// page of the dock, `p` is the app whose page the dock runs in a frame and
+// names by the window it made for it; the session is the dock's own, which
+// is the ONE session for every app there. Unlike the terminal page, all
+// four branches hold as for the app's own page (the app's page is what
+// runs there): OWN, STANDING, JOINED and evidence, with every "entered as
+// `u`" read of the dock's session. An account-control service's action is
+// still not sent from it.
+//
 // EVIDENCE (a claim a verify service of the chain checks against a proof
 // before any action runs; the plugin's `submit_with`) is carried by an OWN
 // transaction and by a JOINED one, and by no other: with `under`, or with
@@ -133,6 +142,7 @@
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
 import { failure } from "./failure";
+import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
 import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, signedOf, transferOf } from "./transaction";
 
@@ -427,12 +437,19 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (confirm) return no("declined: this needs your confirmation, which this client cannot ask for yet");
         if ((await stores.enteredAs(session)) !== user) return no(`not-signed-in: ${session} is not entered as ${user} in this browser`);
         // The terminal page: the named app's OWN actions only, and never an account-control service's.
+        // THE DOCK (`home`) is where an app's page RUNS: what an app's own page may have signed, its page in
+        // the dock may (a standing permission, a transaction several apps' plugins built, evidence), under the
+        // dock's one session for every app. The terminal page stays narrower. Neither sends an account-control
+        // service's action.
+        const dock = shell === DOCK_APP;
         if (shell !== undefined) {
-            if (under !== undefined) return no("a standing permission is not used from the terminal page");
-            if (joined.length > 0) return no("a transaction that several apps' plugins built is sent from the app's own page, not from the terminal page");
-            if (evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
-            if (denied(page)) return no(`an action of ${page} is sent from its own page only, not from the terminal page`);
+            if (!dock && under !== undefined) return no("a standing permission is not used from the terminal page");
+            if (!dock && joined.length > 0) return no("a transaction that several apps' plugins built is sent from the app's own page, not from the terminal page");
+            if (!dock && evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
+            if (denied(page)) return no(`an action of ${page} is sent from its own page only, not from ${dock ? "the dock" : "the terminal page"}`);
         }
+        /** Whose session says that `app` is the user's here: the app's own; in the dock, the dock's one session. */
+        const sessionOf = (app: string) => (dock ? session : app);
 
         // EVIDENCE, for the two branches that carry it: the bounds again, then whose word each verify service is.
         // Answers the checked pieces, or the words of the refusal.
@@ -476,7 +493,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
                 if (denied(j.service)) return no(`an action of ${j.service} is sent from its own page only, never from another app's`);
             }
             for (const j of joined) {
-                if ((await stores.enteredAs(j.service)) !== user) return no(`not-signed-in: ${j.service}, whose plugin allowed its action, is not entered as ${user} in this browser`);
+                if ((await stores.enteredAs(sessionOf(j.service))) !== user) return no(`not-signed-in: ${j.service}, whose plugin allowed its action, is not entered as ${user} in this browser`);
                 if (j.how === "standing" && !(await stores.vouched(claims.chain, user, j.service, page)))
                     return no(`${j.service} holds no standing permission the host saw ${user} give ${page}`);
             }
@@ -498,7 +515,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (under === page) return no("a standing permission is another app's");
         if (rest.some((a) => a.service !== number(under))) return no(`an action of another service is not signed under a standing permission of ${under}`);
         if (denied(under)) return no(`an action of ${under} is never signed under a standing permission`);
-        if ((await stores.enteredAs(under)) !== user) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
+        if ((await stores.enteredAs(sessionOf(under))) !== user) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
         if (!(await stores.vouched(claims.chain, user, under, page)))
             return no(`${under} holds no standing permission the host saw ${user} give ${page}`);
         return { ok: true, checked: { branch: "standing", actions, evidence: [] } };

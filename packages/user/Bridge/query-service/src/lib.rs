@@ -37,6 +37,19 @@ pub struct Home {
     pub home_token: u32,
     /// The wrapped token here.
     pub token: u32,
+    /// What its home chain calls it and who issues it there, as the last
+    /// transfer of it said (the home bridge reads both itself). Empty:
+    /// not said.
+    pub home_name: String,
+    pub home_issuer: String,
+}
+
+/// What this chain's bridge puts into a transfer of one of this chain's
+/// tokens: the token's name here and its issuer.
+#[derive(Debug, Clone, PartialEq, Eq, async_graphql::SimpleObject)]
+pub struct Named {
+    pub name: String,
+    pub issuer: String,
 }
 
 /// A transfer an account sent from this chain: the `sent` event of it.
@@ -239,6 +252,17 @@ mod service {
         WrappedTable::with_service(bridge::SERVICE)
     }
 
+    fn home_row(row: &bridge::tables::WrappedRow) -> Home {
+        let heard = bridge::tables::HeardTable::with_service(bridge::SERVICE).get_index_pk().get(&row.token);
+        Home {
+            home_chain: hex(&row.homeChain),
+            home_token: row.homeToken,
+            token: row.token,
+            home_name: heard.as_ref().map(|heard| heard.homeName.clone()).unwrap_or_default(),
+            home_issuer: heard.filter(|heard| heard.homeIssuer.value != 0).map(|heard| heard.homeIssuer.to_string()).unwrap_or_default(),
+        }
+    }
+
     #[Object]
     impl Query {
         /// The local token that stands for a token of another chain, if
@@ -250,12 +274,19 @@ mod service {
         /// The home chain and token of a wrapped token; nothing for a
         /// token of this chain.
         async fn home(&self, local_token: u32) -> Option<Home> {
-            table().get_index_pk().get(&local_token).map(|row| Home { home_chain: hex(&row.homeChain), home_token: row.homeToken, token: row.token })
+            table().get_index_pk().get(&local_token).map(|row| home_row(&row))
+        }
+
+        /// What a transfer of a token OF THIS CHAIN would say of it: its
+        /// name here (empty: none) and its issuer. Null: no such token.
+        async fn named(&self, token: u32) -> Option<Named> {
+            let record = psibase::services::tokens::Wrapper::call().getToken(token)?;
+            Some(Named { name: bridge::chain::home_name(token).unwrap_or_default(), issuer: record.issuer.to_string() })
         }
 
         /// Every wrapped token here.
         async fn wrapped_tokens(&self) -> Vec<Home> {
-            table().get_index_pk().iter().map(|row| Home { home_chain: hex(&row.homeChain), home_token: row.homeToken, token: row.token }).collect()
+            table().get_index_pk().iter().map(|row| home_row(&row)).collect()
         }
 
         /// What is locked of a token of this chain for another chain

@@ -143,9 +143,30 @@ pub struct Wrapped {
     pub local: Tid,
 }
 
+/// What a wrapped token's home chain said of it, as the last `Lock` of
+/// it carried: its name there and its issuer there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Heard {
+    pub name: [u8; 6],
+    pub issuer: Account,
+}
+
+/// THE GROUP of a network's tokens here, from its confirmed name: THE
+/// FIRST WORD of it as the token ledger takes one (from its first
+/// letter, the run of `a`-`z` and `0`-`9`, at most 12). A network's name
+/// is an account's name there (eight characters or more), so a network
+/// that wants its tokens called `open` calls itself `open-network`.
+/// Empty: the name gives none.
+pub fn group_from(network: &str) -> String {
+    let name = network.to_lowercase();
+    name.chars().skip_while(|c| !c.is_ascii_lowercase()).take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect()
+}
+
 /// What the bridge reads of a token's record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenInfo {
+    /// The token's issuer.
+    pub issuer: Account,
     pub precision: u8,
     pub flags: u8,
     pub max_issued: Amount,
@@ -293,6 +314,8 @@ pub enum Error {
     Cancellable,
     WrappedGoesHome,
     NoEndorsedChannel,
+    /// `name` of a token the bridge did not make.
+    NotWrapped,
     VaultTaken,
     PayloadTooLong,
     TooFewDays,
@@ -316,6 +339,7 @@ impl Error {
                 "only a token its issuer can no longer cancel (uncancellable) can be sent to another chain".into()
             }
             Error::WrappedGoesHome => "a wrapped token can be sent only to its home chain".into(),
+            Error::NotWrapped => "that is not a token of another network".into(),
             Error::NoEndorsedChannel => {
                 "this chain's producers have endorsed no channel to that chain, and bridge uses no other".into()
             }
@@ -363,6 +387,14 @@ pub trait Chain {
     fn wrapped(&self, home_chain: &ChainId, home_token: Tid) -> Option<Tid>;
     fn home(&self, local: Tid) -> Option<Wrapped>;
     fn put_wrapped(&mut self, wrapped: &Wrapped);
+    /// What a wrapped token's home chain last said of it; and keeping it.
+    fn heard(&self, local: Tid) -> Option<Heard>;
+    fn put_heard(&mut self, local: Tid, heard: &Heard);
+    /// THE GROUP this bridge gave a chain's tokens (once, for good), the
+    /// chain a group was given to, and giving one.
+    fn group_of(&self, chain: &ChainId) -> Option<String>;
+    fn chain_of_group(&self, group: &str) -> Option<ChainId>;
+    fn put_group(&mut self, chain: &ChainId, group: &str);
     /// The chain a vault's tag was first used for.
     fn vault_chain(&self, tag: u128) -> Option<ChainId>;
     fn set_vault_chain(&mut self, tag: u128, chain: &ChainId);
@@ -389,6 +421,9 @@ pub trait Chain {
     /// Has relay send a record naming `body_hash` to the bridge of
     /// `to_chain`, to be received within `days`; the message's number.
     fn relay_send(&mut self, to_chain: &ChainId, body_hash: &[u8; 32], days: u16) -> Result<u64>;
+    /// What the chain of a channel calls itself, as proven on it; empty:
+    /// nothing proven yet.
+    fn network_name(&mut self, channel: &ChannelId) -> String;
 
     /// Whether an account exists: the test the token ledger applies
     /// before it holds anything for one.
@@ -400,6 +435,16 @@ pub trait Chain {
     fn set_offer(&mut self, token: Tid, kind: u8, terms: u8) -> Result<()>;
     fn create(&mut self, precision: u8, max_issued: Amount, flags: u8) -> Result<Tid>;
     fn mint(&mut self, token: Tid, amount: Amount, memo: &str) -> Result<()>;
+    /// WHAT A TOKEN OF THIS CHAIN IS CALLED HERE, for a `Lock` of it: its
+    /// registered symbol in capitals where that is a name
+    /// ([`payload::is_name`]), else its issuer's name for it; none.
+    fn home_name(&mut self, token: Tid) -> Option<String>;
+    /// The token ledger's issuer names: whether a token has one, whether
+    /// the bridge has a token of that group and name, and naming one
+    /// (once, for good).
+    fn is_named(&mut self, token: Tid) -> bool;
+    fn name_taken(&mut self, group: &str, name: &str) -> bool;
+    fn set_name(&mut self, token: Tid, group: &str, name: &str) -> Result<()>;
     /// What is at an address the bridge is a party of.
     fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look>;
     /// `terms`: what the transfer expects of the destination, and what a
@@ -474,7 +519,10 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
                 None => c.set_vault_chain(tag, to_chain),
             }
             c.transfer(token, &from, &vault(bridge, to_chain), amount, memo::LOCKED, TERMS_VAULT)?;
-            let lock = Lock { token: TokenRef { home: here, token }, precision: info.precision, maxIssued: info.max_issued, amount, receiver, sender: Some(sender) };
+            // ITS NAME AND ITS ISSUER HERE, read by the bridge itself: the
+            // receiving chain names its wrapped form from them.
+            let name = c.home_name(token).map_or(payload::NO_NAME, |name| payload::name_bytes(&name));
+            let lock = Lock { token: TokenRef { home: here, token }, precision: info.precision, maxIssued: info.max_issued, amount, receiver, name, issuer: info.issuer, sender: Some(sender) };
             (BridgePayload::Lock(lock), true)
         }
     };
@@ -691,6 +739,57 @@ pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -
     Ok(Outcome::Refunded)
 }
 
+/// NAMES A WRAPPED TOKEN in the token ledger, once: group = the source
+/// network's confirmed name ([`group_from`]; a digit added where another
+/// network here already has that group), name = what its home chain
+/// calls it. Nothing is done, and nothing fails, where it cannot be
+/// named YET (the network's name is not proven, or the home chain gave
+/// no name) or AT ALL (the bridge already has a token of that group and
+/// name: a second home token of one name from one network stays
+/// unnamed). True: it has a name after this.
+fn name_wrapped<C: Chain>(c: &mut C, channel: &ChannelId, local: Tid, home_chain: &ChainId) -> Result<bool> {
+    if c.is_named(local) {
+        return Ok(true);
+    }
+    let Some(name) = c.heard(local).and_then(|heard| payload::name_text(&heard.name)) else { return Ok(false) };
+    let group = match c.group_of(home_chain) {
+        Some(group) => group,
+        None => {
+            let base = group_from(&c.network_name(channel));
+            if base.is_empty() {
+                return Ok(false);
+            }
+            let mut group = base.clone();
+            for n in 2..=9u8 {
+                if c.chain_of_group(&group).is_none() {
+                    break;
+                }
+                group = format!("{}{n}", &base[..base.len().min(11)]);
+            }
+            if c.chain_of_group(&group).is_some() {
+                return Ok(false);
+            }
+            c.put_group(home_chain, &group);
+            group
+        }
+    };
+    if c.name_taken(&group, &name) {
+        return Ok(false);
+    }
+    c.set_name(local, &group, &name)?;
+    Ok(true)
+}
+
+/// NAMES A WRAPPED TOKEN that could not be named when it arrived (the
+/// source network's name was not proven yet). ANYONE may call: it only
+/// copies what is proven and what the home chain said. False: it still
+/// has no name.
+pub fn name<C: Chain>(c: &mut C, local: Tid) -> Result<bool> {
+    let wrapped = c.home(local).ok_or(Error::NotWrapped)?;
+    let channel = c.endorsed(&wrapped.home_chain).ok_or(Error::NoEndorsedChannel)?;
+    name_wrapped(c, &channel, local, &wrapped.home_chain)
+}
+
 /// DECLARES TO RELAY THE CHANNEL THE BRIDGE ACCEPTS a chain's messages
 /// on: the one this chain's producers endorsed. Anyone may call; `send`
 /// and `receive` do it themselves.
@@ -747,6 +846,13 @@ pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, b
                     local
                 }
             };
+            // WHAT ITS HOME CHAIN SAYS OF IT, kept as last heard; and its
+            // name here, given once, as soon as it can be.
+            let heard = Heard { name: lock.name, issuer: lock.issuer };
+            if c.heard(local) != Some(heard) {
+                c.put_heard(local, &heard);
+            }
+            name_wrapped(c, channel, local, &lock.token.home)?;
             give_out(c, local, &deposit(bridge, lock.receiver), from_pool, to_mint, memo::ARRIVED)?;
             c.emit(Event::Arrived { from_chain: *from_chain, token: local, amount: lock.amount, receiver: lock.receiver, minted: true });
             Ok(Outcome::Applied)

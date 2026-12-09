@@ -214,6 +214,8 @@ crate::interface! {
         /// view that was in front, and the call that needed the decision is
         /// delivered to this plugin once more.
         fn dismiss(request: String);
+        /// See [`dismiss_to`]. A host without it answers "no such method".
+        fn dismiss_to(request: String, asker: String, back: String);
         /// A plugin that keeps standing permissions tells the host: "the
         /// user, in my own app's view, gave `app` a standing permission
         /// with me" (see [`vouch`]).
@@ -479,6 +481,22 @@ pub fn subscribe(query: impl Into<String>) -> Stream<Update> {
 /// and there is no way to name another app.
 pub fn present(route: impl Into<String>, request: impl Into<String>) -> Call<()> {
     proxy().present(route.into(), request.into())
+}
+
+/// The decision of `request` is made, AND WHERE THE PERSON GOES BACK TO,
+/// from this plugin's own record of the request: `asker`, the app that
+/// asked as the broker stamped it when the request was made, and `back`, a
+/// path on that app's site. Call it after [`dismiss`], from the method the
+/// plugin's own approval view called.
+///
+/// On a page of its own a host tells that page to go there (it builds the
+/// address from the app's name and the path, and takes neither an origin
+/// nor a whole address); in the dock and in a terminal nobody navigates and
+/// this does nothing. A host takes it only on a chain of requests this
+/// plugin's OWN app's view started, and only for a path (one leading `/`,
+/// no `//`, no backslash, no control character).
+pub fn dismiss_to(request: impl Into<String>, asker: impl Into<String>, back: impl Into<String>) -> Call<()> {
+    proxy().dismiss_to(request.into(), asker.into(), back.into())
 }
 
 /// The decision of `request` is made. See [`present`].
