@@ -193,11 +193,13 @@ const Link = ({ link, onCopy }: { link: string; onCopy: () => void }) => (
     </div>
 );
 
+/** UNDER THE DOCK a frame opens no window: the dock asks the person, opens it, and passes the messages. (One for the page: not made anew on each drawing.) */
+const underTheDock = dockWindows((address) => dock.window(address));
+
 export const App = ({
     plugin,
     framed = window.top !== window,
-    // UNDER THE DOCK a frame opens no window: the dock asks the person, opens it, and passes the messages.
-    windows = framed ? dockWindows((address) => dock.window(address)) : browserWindows,
+    windows = framed ? underTheDock : browserWindows,
     pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms)),
 }: {
     /** Waiting between two tries (a test does not wait). */
