@@ -354,8 +354,6 @@ export const App = ({
         let here: string;
         try {
             here = await plugin.call("this_chain", {});
-            // THIS CHAIN'S OWN PROOFS are asked of this chain's own address, which is this page's: nobody is asked to enter it.
-            if (!(await plugin.call("provider", { chain: here }))) await plugin.call("set_provider", { chain: here, root: window.location.host.replace(/^bridge\./, "") });
         } catch (error) {
             return say(key, { text: why(error), bad: true });
         }

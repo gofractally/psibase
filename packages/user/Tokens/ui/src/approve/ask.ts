@@ -382,6 +382,14 @@ export function acceptMeaning(ask: Asking): Words {
     ];
 }
 
+/** The line over the asking app's name: what kind of thing is asked. */
+export const headingWords = (ask: Requested): string =>
+    isAcceptAsk(ask)
+        ? "This app asks you to hold a token"
+        : isReadAsk(ask)
+          ? "This app asks to read your balances"
+          : "This app asks to move your tokens";
+
 /** The button that approves: who and what, so that it cannot be pressed unread. */
 export const approveLabel = (ask: Asking): string =>
     isAcceptAsk(ask)

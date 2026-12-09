@@ -594,6 +594,33 @@ const checkAndSend = async (p, to, receiver, { without = false } = {}) => {
     return { ok: true, answer, told, named: kept, shots: `${shotWhere}; ${shotWindow}` };
 };
 
+/**
+ * TAKE INTO THE BALANCE, as a person goes through it: one press; where the
+ * wallet has to ask (to hold a token not held yet: once per token; to
+ * bring it home out of what the bridge holds: each time), the page shows
+ * the wallet's sentence and "Decide in your wallet", the person approves
+ * on the wallet's page and is returned, and the page takes again by
+ * itself. What the page said at the end, and what the wallet asked.
+ */
+const takeIntoBalance = async (p) => {
+    const page = p.page;
+    const received = () => part(page, "received");
+    await part(page, "take").first().click();
+    const questions = [];
+    for (let round = 0; round < 3; round++) {
+        let note;
+        await until(p, "the press was not answered", async () => ((note = await said(received(), 2000).catch(() => null)), !!note), 180000);
+        if (!(await received().locator('[data-testid="needs-you"]').count())) return { note, questions };
+        const asked = await decideInWallet(p, received(), /^bridge asks to (have you hold|move) .+: that is yours to decide, in tokens$/);
+        questions.push(`“${asked.question.slice(0, 330)}” [${asked.allow}]`);
+        await asked.approve.click();
+        await until(p, "the wallet did not return the person to the bridge's page", async () => onBridge(p), 60000);
+        await drawnFor(p);
+        if (new URL(page.url()).search !== "") await page.waitForFunction(() => window.location.search === "", null, { timeout: 30000 });
+    }
+    throw new Error(`the wallet asked more than twice: ${questions.join(" ; ")}`);
+};
+
 /** The row of "On its way" that carries a link. */
 const sentRow = (page, link) => page.locator('main [data-testid="sent-row"]', { has: page.locator('[data-testid="link"]', { hasText: link }) }).first();
 
@@ -995,24 +1022,11 @@ if (sentFromPage)
         // UNTIL THE PROOF IS IN HAND the window's button cannot be pressed, and both pages say what is waited for.
         const waits = new Set();
         let handed;
-        let ownHosts = "";
         await until(a, "A's page did not hand the proof over", async () => {
             handed = await said(row, 2000).catch(() => null);
             if (handed && handed.text !== `Go to the window of ${rootB} and press “Post receipt?”.`) waits.add(`A: ${handed.text}`);
             const there = await flat(result).catch(() => "");
             if (there) waits.add(`window: ${there}`);
-            if (handed?.bad && /not on your list of outside hosts/.test(handed.text) && !ownHosts) {
-                // THE WART (reported): to export its proof the relay app asks chain A's OWN two hosts through the
-                // person's list of outside hosts. A page cannot ask, and nobody should have to list their own
-                // chain: the two entries are written here as a developer writes them, and the press repeated.
-                ownHosts = handed.text;
-                const frame = page.frames().find((f) => f.url().startsWith(`https://supervisor.${rootA}/host.html`));
-                if (!frame) throw new Error("the page has no host frame to write the developer's entries in");
-                for (const host of [`relay.${rootA}`, `merkle.${rootA}`]) await frame.evaluate(([user, host]) => globalThis.outsideHosts.set(user, "bridge", "relay", host, true), [NAME.A, host]);
-                await page.bringToFront();
-                await button.click();
-                return false;
-            }
             if (handed?.bad) throw new Error("refused");
             return !!handed && handed.text === `Go to the window of ${rootB} and press “Post receipt?”.`;
         }, WAIT).catch((e) => {
@@ -1033,7 +1047,16 @@ if (sentFromPage)
         // NOTHING WAS ENTERED ON CHAIN B for chain A: its bridge was given the proof.
         const provider = (await askPlugin({ ...a, page: tab }, "provider", { chain: idA })).replace(/^answered /, "");
         if (provider !== '""') throw new Error(`a provider of chain A is entered on chain B for this person: ${provider}`);
-        return `${ownHosts ? `STATED LIMIT ON CHAIN A, got round as a developer does (its own two hosts written to the outside-host list): A's page first said “${ownHosts.slice(0, 160)}…”; ` : ""}window: “${shown}”, “${from}”; meanwhile: ${[...waits].map((w) => `“${w}”`).join(", ") || "nothing"}; the proof was in the window's hand ${ready} ms after the press on A's page; then “${last}”; A's page: “${told.text}”; no provider of chain A entered on chain B; ${shot}; ${await snap(a, "posted")}`;
+        // AND NOBODY LISTED AN OUTSIDE HOST, on either chain: this person's list is empty on both (read in each page's host frame).
+        const lists = [];
+        for (const [label, at, root, who] of [["A", page, rootA, NAME.A], ["B", tab, rootB, NAME.A]]) {
+            const frame = at.frames().find((f) => f.url().startsWith(`https://supervisor.${root}/host.html`));
+            if (!frame) throw new Error(`the page on chain ${label} has no host frame to read the outside-host list in`);
+            const rows = await frame.evaluate((user) => globalThis.outsideHosts.list(user), who);
+            if (rows.length) throw new Error(`${who}'s list of outside hosts on chain ${label} is not empty: ${rows.map((r) => `${r.app} ${r.via} ${r.host}`).join(", ")}`);
+            lists.push(`chain ${label}: empty`);
+        }
+        return `window: “${shown}”, “${from}”; meanwhile: ${[...waits].map((w) => `“${w}”`).join(", ") || "nothing"}; the proof was in the window's hand ${ready} ms after the press on A's page; then “${last}”; A's page: “${told.text}”; no provider of chain A entered on chain B; outside-host lists: ${lists.join(", ")}; ${shot}; ${await snap(a, "posted")}`;
     });
 
 if (postedThere)
@@ -1101,31 +1124,27 @@ await step("4", "carried to chain B by the carrier program, it shows on B's page
     const shot = await snap(b, "arrived");
     wrappedName = rows[0].replace(/^[\d.,]+ /, "");
     console.log(`     ${await sections(b, "arrived")}`);
-    // ONE PRESS: the plugin's `take` (the wallet's two actions in the bridge's transaction).
+    // ONE PRESS, and the wallet asks: to hold the token (once), then to bring it home.
     if ((await flat(part(page, "take").first())) !== "Take into balance") throw new Error(`the button reads: ${await flat(part(page, "take").first())}`);
-    await part(page, "take").first().click();
-    let note;
-    await until(b, "the press was not answered", async () => ((note = await said(part(page, "received"), 2000).catch(() => null)), !!note), 180000);
-    if (note.bad) {
-        // THE STATED LIMIT: nothing asks the wallet for this yet, and the browser host signs no transaction of two apps.
-        if (note.text !== "This browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.") throw new Error(`taking it into the balance was refused: ${note.text}`);
-        if (!(await part(page, "deposit").count())) throw new Error("refused, and it is no longer listed as received");
-        return `arrived: ${rows.join(", ")}; STATED LIMIT on taking it: “${note.text}”; it stays listed; carrier: ${carried.slice(0, 300)}; ${shot}; ${await snap(b, "take-limit")}`;
-    }
+    const { note, questions } = await takeIntoBalance(b);
+    if (note.bad) throw new Error(`taking it into the balance was refused: ${note.text}`);
+    if (!/ is in your balance\.$/.test(note.text)) throw new Error(`after the take the page says: ${note.text}`);
+    if (questions.length !== 2) throw new Error(`the wallet asked ${questions.length} time(s), not twice (to hold the token, then to bring it home): ${questions.join(" ; ")}`);
     taken = true;
-    const wallet = note.text;
     await part(page, "deposit").first().waitFor({ state: "detached", timeout: 60000 });
     // What arrived is a token of another chain: listed as one, with its home shown without an id.
     const wrapped = part(page, "wrapped-row").first();
     await wrapped.waitFor({ timeout: T });
-    return `arrived: ${rows.join(", ")}; ${wallet}; carrier: ${carried.slice(0, 300)}; ${shot}`;
+    return `arrived: ${rows.join(", ")}; the wallet asked: ${questions.join(" ; ")}; then: ${note.text}; ${postedThere ? "received from chain B's window before" : `carrier: ${carried.slice(0, 200)}`}; ${shot}; ${await snap(b, "taken")}`;
 });
 
 // THE WAY BACK needs what arrived to be in B's balance and a send from B's
 // page: both are transactions two apps add to. Run when the host signs them.
 if (sentFromPage && taken) {
 await step("5", `B sends ${BACK} of it back from the page (“Send back” fills the form in): the link is shown`, b, async (page) => {
-    await part(page, "send-back").first().click();
+    // (Of the token that arrived, which may not be the first token of another chain listed here.)
+    const arrived = (await ask(rootB, "bridge", `wrapped(homeChain: "${idA}", homeToken: ${PSI_A})`)).wrapped;
+    await page.locator(`main [data-testid="wrapped-row"][data-token="${arrived}"] [data-testid="send-back"]`).click();
     const send = part(page, "send");
     // The token is filled in: named in the field, or chosen in the list where B's wallet lets the bridge see the balances.
     const named = send.locator('[data-testid="send-token"]');
@@ -1156,16 +1175,16 @@ await step("6", "carried to chain A, it shows on A's page under “Received, not
     const carried = await carry("B", "A", linkBA);
     const rows = await arrives(a);
     const shot = await snap(a, "came-home");
-    await part(page, "take").first().click();
-    let note;
-    await until(a, "the press was not answered", async () => ((note = await said(part(page, "received"), 2000).catch(() => null)), !!note), 180000);
+    const { note, questions } = await takeIntoBalance(a);
     if (note.bad) throw new Error(`taking it into the balance was refused: ${note.text}`);
+    // (A holds this token already: the wallet asks only to bring it home.)
+    if (questions.length !== 1) throw new Error(`the wallet asked ${questions.length} time(s), not once: ${questions.join(" ; ")}`);
     await part(page, "deposit").first().waitFor({ state: "detached", timeout: 60000 });
     // What is still locked on A for chain B is shown: the rest of what was sent.
     await part(page, "locked-row").first().waitFor({ timeout: T });
     return `arrived: ${rows.join(", ")}; ${note.text}; locked here: ${await flat(part(page, "locked-row").first())}; carrier: ${carried.slice(0, 300)}; ${shot}`;
 });
-} else console.log("NOT RUN 5, 6 (B sends part of it back; A takes it): what arrived has to be in B's balance first, and the page's Take is not signed in a browser yet (step 4 says so)");
+} else console.log("NOT RUN 5, 6 (B sends part of it back; A takes it): the send from A's page or B's take did not go through (steps 2 and 4 say why)");
 
 await step("6b", "a chain is shown by what it calls itself and its provider, never by its id; “Prove its name” where no name is proven, which a browser cannot carry out yet (the stated limit: the relay app reaches the other chain's host)", b, async (page) => {
     await page.goto(`${b.app}/`);

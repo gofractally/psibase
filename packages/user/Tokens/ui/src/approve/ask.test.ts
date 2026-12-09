@@ -4,6 +4,7 @@ import {
     type Asking,
     type Words,
     approveLabel,
+    headingWords,
     askWords,
     asker,
     backAddress,
@@ -296,6 +297,10 @@ describe("what is asked, in words", () => {
         expect(said(meaningWords, { ...ask, facts: { issuer: "carol", unrecallable: true, unfreezable: true } }, "alice")).toContain("Its issuer can neither take it back from you nor freeze what you hold.");
         expect(said(meaningWords, { ...ask, facts: undefined }, "alice")).toContain("The wallet could not read who issued it: a name alone proves nothing.");
         expect(approveLabel(ask)).toBe("Hold #12, asked by @bridge");
+        // The line over the app's name says what kind of thing is asked: nothing is moved here.
+        expect(headingWords(ask)).toBe("This app asks you to hold a token");
+        expect(headingWords(deposit())).toBe("This app asks to move your tokens");
+        expect(headingWords(deposit({ what: "balances" }))).toBe("This app asks to read your balances");
         // A kind the page does not know is still never shown.
         expect(screenFor({ ...ask, what: "something" }, "alice", 0)).toEqual({ kind: "unsupported", app: "bridge" });
     });

@@ -637,8 +637,9 @@ describe("where a transfer goes: the other chain's window", () => {
         await win.say({ bridge: 1, type: "heard", id: post[0].id });
         await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: true });
         expect(notes(section("send"))[1]).toEqual(["chain-b.example's page says it was received there.", false]);
-        // This chain's own address was kept already: nothing is entered for it.
+        // THIS CHAIN'S OWN PROOF is the relay app's to read here: no address of this chain is entered for it.
         expect(plugin.made("set_provider")).toEqual([]);
+        expect(plugin.made("provider").filter((asked) => asked.chain === HERE)).toEqual([]);
     });
     it("a proof this chain cannot give yet is asked for again until it can; after a minute it says so and what to press", async () => {
         const plugin = new FakePlugin("alice");
@@ -665,14 +666,6 @@ describe("where a transfer goes: the other chain's window", () => {
         await press(one("post-receipt", all("sent-row")[0]));
         await win.say({ bridge: 1, type: "want", id: win.last("post")![0].id, changes: 0 });
         expect(notes(all("sent-row")[0])).toEqual([["that message has not been sent", true]]);
-    });
-    it("keeps this chain's own address for its proofs where none is kept: it is this page's, and nobody is asked to enter it", async () => {
-        const plugin = new FakePlugin("alice");
-        delete plugin.providers[HERE];
-        await show(plugin);
-        await fill();
-        await sendThrough();
-        expect(plugin.made("set_provider")).toEqual([{ chain: HERE, root: "chain-a.example" }]);
     });
     it("SENT AND THE WINDOW CLOSED: nothing is opened without a press; “Post receipt” on the row opens it again and hands it over", async () => {
         const plugin = new FakePlugin("alice");

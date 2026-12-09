@@ -22,6 +22,7 @@ import {
     balanceText,
     historyWords,
     isNoRequest,
+    headingWords,
     isAcceptAsk,
     isReadAsk,
     labelOf,
@@ -208,6 +209,7 @@ const drawDecide = (ask: Asking) => {
     only("decide");
     if (shownAt === null) shownAt = clock();
     const me = state.user;
+    $("heading").textContent = headingWords(ask);
     put($("asker"), [acct(asker(ask))]);
     const via = sender(ask);
     show(

@@ -90,8 +90,7 @@ export class FakePlugin implements BridgePlugin {
     waitingRows: Waiting[] = [];
     sentRows: Progress[] = [];
     held: Holdings = { wrapped: [], locked: [] };
-    /** Where each chain is reached. This chain's own address is kept already, unless a test takes it away. */
-    providers: Record<string, string> = { [HERE]: "chain-a.example" };
+    providers: Record<string, string> = {};
     /** The providers this device has sent to, each with its chain. */
     used: UsedProvider[] = [];
     /** This chain's id, as the plugin answers it. */
@@ -125,7 +124,6 @@ export class FakePlugin implements BridgePlugin {
     /** The calls that are not the reads of a load. */
     acts() {
         const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain"];
-        // (This chain's own address, kept so that its proofs can be asked for: not what a test of a press is about.)
         return this.calls.filter((call) => !reads.includes(call.method));
     }
 
