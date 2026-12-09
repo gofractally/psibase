@@ -6,6 +6,7 @@ mod helpers;
 use helpers::*;
 
 mod query_token;
+use query_token::TokenState;
 
 use exports::host::auth::api::Guest as Api;
 
@@ -38,6 +39,19 @@ fn get_query_token(user: &str, app: &str) -> Option<String> {
     query_tokens_table(user)
         .get(app)
         .map(|t| String::unpacked(&t).unwrap())
+}
+
+fn load_active_token(user: &str, app: &str) -> Option<(String, TokenState)> {
+    let token = get_query_token(user, app)?;
+    match query_token::token_state(&token, Utc::now().timestamp()) {
+        Ok(state) if state.is_live() => Some((token, state)),
+        // Evict expired or corrupt persistent cache entries so callers treat
+        // the session as absent and re-mint on the next login.
+        Ok(_) | Err(_) => {
+            query_tokens_table(user).delete(app);
+            None
+        }
+    }
 }
 
 fn remaining_lifetime_now(token: &str) -> i64 {
@@ -111,13 +125,14 @@ impl Api for HostAuth {
             &["host", "supervisor"],
             "get-active-query-token@host:auth/api",
         );
-        let token = get_query_token(&user, &app)?;
+        load_active_token(&user, &app).map(|(token, _)| token)
+    }
 
-        if !query_token::remaining_lifetime(&token, Utc::now().timestamp()).is_ok_and(|r| r > 0) {
-            query_tokens_table(&user).delete(&app);
-            return None;
-        }
-        Some(token)
+    fn get_fresh_query_token(app: String, user: String) -> Option<String> {
+        check_caller(&["host"], "get-fresh-query-token@host:auth/api");
+        load_active_token(&user, &app)
+            .filter(|(_, state)| state.is_fresh())
+            .map(|(token, _)| token)
     }
 }
 

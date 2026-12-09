@@ -6,17 +6,26 @@ use std::fmt;
 // browser's, so a token about to expire can fail its first query.
 const EXPIRY_MARGIN_SECS: i64 = 30;
 
-/// `Some(secs)` treats each query token as expiring `secs` after it was issued,
-/// to exercise session expiry without waiting for the real expiry.
-/// (For testing/debugging)
-const DEBUG_TOKEN_LIFETIME_SECS: Option<i64> = None;
+// Must match the 30-day query-token lifetime minted by `RTransact`
+// (`std::chrono::days(30)` in `packages/system/Transact/src/RTransact.cpp`).
+const CHAIN_TOKEN_LIFETIME_SECS: i64 = 30 * 24 * 60 * 60;
 
-fn expiry_margin() -> i64 {
-    if let Some(lifetime) = DEBUG_TOKEN_LIFETIME_SECS {
-        const RTRANSACT_TOKEN_LIFETIME: i64 = 30 * 24 * 60 * 60; // 30 days
-        RTRANSACT_TOKEN_LIFETIME - lifetime
-    } else {
-        EXPIRY_MARGIN_SECS
+const REFRESH_AGE_SECS: i64 = 24 * 60 * 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenState {
+    Fresh,
+    Stale,
+    Expired,
+}
+
+impl TokenState {
+    pub(crate) fn is_live(self) -> bool {
+        !matches!(self, Self::Expired)
+    }
+
+    pub(crate) fn is_fresh(self) -> bool {
+        matches!(self, Self::Fresh)
     }
 }
 
@@ -68,12 +77,30 @@ fn token_expiry(token: &str) -> Result<i64, String> {
     Ok(claims.exp.0)
 }
 
+fn remaining_lifetime_from_exp(exp: i64, now: i64) -> i64 {
+    exp.saturating_sub(EXPIRY_MARGIN_SECS).saturating_sub(now)
+}
+
 /// Seconds `token` stays usable as of `now` (Unix seconds); zero or negative
 /// once it is to be treated as expired. Errs when the token has no readable `exp`.
 pub fn remaining_lifetime(token: &str, now: i64) -> Result<i64, String> {
-    Ok(token_expiry(token)?
-        .saturating_sub(expiry_margin())
-        .saturating_sub(now))
+    token_expiry(token).map(|exp| remaining_lifetime_from_exp(exp, now))
+}
+
+/// Classifies `token` as of `now` (Unix seconds): `Fresh` when live and issued
+/// less than 24 hours ago, `Stale` when live but at least 24 hours old, or
+/// `Expired` once past the expiry margin. Errs when the token has no readable `exp`.
+pub(crate) fn token_state(token: &str, now: i64) -> Result<TokenState, String> {
+    let exp = token_expiry(token)?;
+    if remaining_lifetime_from_exp(exp, now) <= 0 {
+        return Ok(TokenState::Expired);
+    }
+    let issued_at = exp.saturating_sub(CHAIN_TOKEN_LIFETIME_SECS);
+    if now.saturating_sub(issued_at) < REFRESH_AGE_SECS {
+        Ok(TokenState::Fresh)
+    } else {
+        Ok(TokenState::Stale)
+    }
 }
 
 /// Cookie `Max-Age` for a token with `remaining` seconds of lifetime, clamped

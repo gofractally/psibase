@@ -42,8 +42,8 @@ interface auth-svc {
 
     /// Connects `account` to the active app and logs it in.
     ///
-    /// When no unexpired query token is cached for `account` on the active app,
-    /// mints one with `claim`; `none` is for auth services that do not sign
+    /// Reuses a cached query token issued less than 24 hours ago; otherwise
+    /// mints one with `claim`. `none` is for auth services that do not sign
     /// logins.
     login: func(account: string, claim: option<claim>) -> result<_, error>;
 }

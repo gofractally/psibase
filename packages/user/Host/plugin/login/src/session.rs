@@ -18,7 +18,7 @@ pub(crate) fn resume(user: &str, app: &str) -> Result<(), Error> {
 }
 
 pub(crate) fn login(user: &str, app: &str, claim: Option<&Claim>) -> Result<(), Error> {
-    let token = HostAuth::get_active_query_token(app, user)
+    let token = HostAuth::get_fresh_query_token(app, user)
         .map_or_else(|| query_token::mint(app, user, claim), Ok)?;
     start_session(user, app, &token);
     HostAccounts::connect(user, app);

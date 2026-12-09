@@ -22,6 +22,12 @@ interface api {
     ///
     /// Host + supervisor.
     get-active-query-token: func(app: string, user: string) -> option<string>;
+
+    /// Return the active query token when it was issued less than 24 hours ago,
+    /// else `none`. A live but older token stays cached until overwritten.
+    ///
+    /// Host-only.
+    get-fresh-query-token: func(app: string, user: string) -> option<string>;
 }
 
 world imports {
