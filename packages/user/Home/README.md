@@ -176,24 +176,28 @@ asks for a frame; it does not say which.
 **With the Referer stripped** (a browser setting such as Firefox's
 `network.http.sendRefererHeader = 0`, some privacy extensions, some company
 proxies) the node cannot tell the dock from any other app's page and answers
-403. WHAT THE PERSON SEES TODAY (read from the code; not run in such a
-browser): the app's place on the stage shows a line of
+403. WHAT THE PERSON SAW before the dock's own message (read from the code):
+the app's place on the stage shows a line of
 text from the node (`{"error":"a page may not ask another app's host; …"}`);
 after a moment the dock adds "<App> has not been opened as <you> on this
 device yet", and pressing its button goes through the sign-in page and comes
 back to the same thing. No app can be opened in the dock, and nothing says
 why.
 
-**Is that acceptable?** No, not as it reads: the refusal is right, but the
-words are wrong and the button leads nowhere. Two things would fix it, the
-first the dock's and small, the second a decision:
+**Is that acceptable?** Not as it read before the dock's own message (1): the
+refusal is right, but the words were wrong and the button led nowhere. The
+second is a decision:
 
-1. The dock tells this case apart and says it in words, with no button: "Your
-   browser is set not to say which page is asking. The apps here cannot be
-   shown until that is allowed for this site", and a link that opens the app
-   in a tab of its own, which still works. (The dock can know: the frame's
-   document loaded and never said hello, while the app's host answers the
-   dock's own question of it. Not built.)
+1. BUILT: the dock tells this case apart and says it in words, with no button:
+   "Your browser is set not to tell sites where a request comes from, so
+   <App> cannot open here", and a link, "Open <App> in its own tab", which
+   still works. It knows by either of two signs (`desk.ts whyNotShown`): the
+   browser did not say who asked for the dock's own small frame
+   (`document.referrer` there is empty: a browser setting), or the person
+   already went through the "open as" round for this app in this tab and
+   its page still does not show (an extension or a proxy that takes the
+   header off on the way: the first time the ordinary note and its one round
+   are still shown).
 2. Or the node lets any page of this network ask for a frame's document, and
    leaves who may frame a page to that page's own `frame-ancestors`, as for
    any site. The asking page cannot read the answer and a GET changes
