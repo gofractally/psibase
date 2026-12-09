@@ -6,6 +6,20 @@ use std::fmt;
 // browser's, so a token about to expire can fail its first query.
 const EXPIRY_MARGIN_SECS: i64 = 30;
 
+/// `Some(secs)` treats each query token as expiring `secs` after it was issued,
+/// to exercise session expiry without waiting for the real expiry.
+/// (For testing/debugging)
+const DEBUG_TOKEN_LIFETIME_SECS: Option<i64> = None;
+
+fn expiry_margin() -> i64 {
+    if let Some(lifetime) = DEBUG_TOKEN_LIFETIME_SECS {
+        const RTRANSACT_TOKEN_LIFETIME: i64 = 30 * 24 * 60 * 60; // 30 days
+        RTRANSACT_TOKEN_LIFETIME - lifetime
+    } else {
+        EXPIRY_MARGIN_SECS
+    }
+}
+
 /// Unix seconds as a decimal string, psio's JSON form for a 64-bit integer.
 struct UnixSeconds(i64);
 
@@ -58,7 +72,7 @@ fn token_expiry(token: &str) -> Result<i64, String> {
 /// once it is to be treated as expired. Errs when the token has no readable `exp`.
 pub fn remaining_lifetime(token: &str, now: i64) -> Result<i64, String> {
     Ok(token_expiry(token)?
-        .saturating_sub(EXPIRY_MARGIN_SECS)
+        .saturating_sub(expiry_margin())
         .saturating_sub(now))
 }
 
