@@ -20,7 +20,8 @@ fn wallets(id: u32) -> TokenInfo {
         9 => "oak",
         _ => "",
     };
-    TokenInfo { id, symbol: symbol.to_string(), ..TokenInfo::default() }
+    // (The issuer's name of the token, as the wallet's record carries it.)
+    TokenInfo { id, symbol: symbol.to_string(), issuer_name: format!("issuer{id}.T{id}"), ..TokenInfo::default() }
 }
 
 /// HOW A TOKEN IS CALLED in what this plugin says: the wallet's own label
@@ -338,6 +339,8 @@ fn what_a_view_shows_of_a_name_and_of_a_token() {
     assert_eq!((gold.price.as_str(), gold.price_units.as_str()), ("12.5", "1250"));
     // The token it is paid in is called as the WALLET calls it: its plugin's label, asked of the wallet.
     assert_eq!(gold.paid_in.label, called(1));
+    // And what stands beside it on request is the wallet's too.
+    assert_eq!(gold.paid_in.note, wallets(1).label_note());
     host.taken = true;
     assert_eq!(shown(&mut host, "gold").state, offer::TAKEN);
     // Not a name: said without asking the node (which would panic here on a query it does not know).

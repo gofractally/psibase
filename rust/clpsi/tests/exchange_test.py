@@ -119,11 +119,11 @@ def tn(token):
     """HOW A TOKEN IS CALLED: the wallet's plugin's own label of it, asked of
     the wallet (never a name written in this test), so that what the
     exchange shows is held to whatever the wallet's rule is on this chain.
-    A wallet whose record has no `label` yet says a token's symbol in
-    capitals, or `#<number>`."""
+    A wallet whose record has no issuer's name yet says `#<number>`."""
     if token not in _NAMES:
         info = wt.USERS[0].call('tokens', 'token', {'id': token})
-        _NAMES[token] = info.get('label') or (info['symbol'].upper() if info['symbol'] else '#%d' % token)
+        # (The wallet's `TokenInfo::label`: the registered symbol, else the issuer's name of the token.)
+        _NAMES[token] = info['symbol'].upper() if info['symbol'] else (info.get('issuer_name') or '#%d' % token)
     return _NAMES[token]
 
 

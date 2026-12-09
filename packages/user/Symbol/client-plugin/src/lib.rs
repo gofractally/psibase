@@ -363,24 +363,27 @@ struct Facts {
     precision: u8,
     issuer: String,
     symbol: String,
-    /// The wallet's plugin's label of the token.
+    /// The wallet's plugin's label of the token, and what the wallet
+    /// says stands beside it on request (its (i)).
     called: String,
+    note: String,
 }
 
 impl Facts {
     fn label(&self, id: u32) -> TokenLabel {
-        words::label(id, self.called.clone(), String::new())
+        words::label(id, self.called.clone(), self.note.clone())
     }
 }
 
 /// How the wallet calls a token: its plugin's own label (the one rule for
-/// every view). Where the wallet cannot be asked, as this service names
-/// the token: its symbol, or its number.
-async fn called(id: u32, symbol: &str) -> String {
+/// every view) and the note that stands beside it on request. Where the
+/// wallet cannot be asked, as this service names the token: its symbol, or
+/// its number, and no note.
+async fn called(id: u32, symbol: &str) -> (String, String) {
     match others::wallet::Proxy(Remote::new(WALLET)).token(id).await {
-        Ok(Some(info)) => info.label(),
-        _ if symbol.is_empty() => format!("#{id}"),
-        _ => symbol.to_ascii_uppercase(),
+        Ok(Some(info)) => (info.label(), info.label_note().to_string()),
+        _ if symbol.is_empty() => (format!("#{id}"), String::new()),
+        _ => (symbol.to_ascii_uppercase(), String::new()),
     }
 }
 
@@ -398,8 +401,8 @@ async fn facts_of(token: u32) -> Result<Option<Facts>> {
     let Some(raw) = ask::<Data>(format!("query {{ token(id: {token}) {{ precision issuer symbol }} }}")).await?.token else {
         return Ok(None);
     };
-    let called = called(token, &raw.symbol).await;
-    Ok(Some(Facts { precision: raw.precision, issuer: raw.issuer, symbol: raw.symbol, called }))
+    let (called, note) = called(token, &raw.symbol).await;
+    Ok(Some(Facts { precision: raw.precision, issuer: raw.issuer, symbol: raw.symbol, called, note }))
 }
 
 /// Where a buyer's payment goes: what this service holds for them.
