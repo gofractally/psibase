@@ -129,9 +129,9 @@ test('the page keeps nothing of its own for the user: what was sent is the plugi
   for (const file of ['app.js', 'draw.js', 'charts.js', 'links.js']) {
     const source = await readFile(new URL(`../src/${file}`, import.meta.url), 'utf8');
     assert.ok(!/localStorage|indexedDB|document\.cookie/i.test(source), file);
-    // sessionStorage: the two items of ONE visit to the sign-in page or the wallet, in app.js only
+    // sessionStorage: the one item of ONE visit to the sign-in page or the wallet, in app.js only
     const session = [...source.matchAll(/sessionStorage\.\w+\('([^']+)'/g)].map(m => m[1]);
-    assert.deepEqual([...new Set(session)].sort(), file === 'app.js' ? ['relay-draft', 'relay-sent-to-sign-in'] : [], file);
+    assert.deepEqual([...new Set(session)].sort(), file === 'app.js' ? ['relay-draft'] : [], file);
   }
   const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
   assert.ok(app.includes("exchange.attempt('recent'"));

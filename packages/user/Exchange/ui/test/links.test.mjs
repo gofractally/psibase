@@ -1,20 +1,28 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {moveFunds,walletPage,KIND_FUNDS} from '../src/links.js';
+import {walletPage,KIND_FUNDS,needFrom,failureText,cameBackFromWallet} from '../src/links.js';
 import {initialMarket,marketUrl} from '../src/links.js';
 const at={protocol:'https:',host:'exchange.psibase.localhost:8753',hostname:'exchange.psibase.localhost'};
-test('a deposit and a withdrawal are links to the wallet\'s own pages, in the shape the wallet fixed',()=>{
-  const d=moveFunds('deposit',3,'12.5','https://exchange.psibase.localhost:8753/?market=1',at);
-  assert.equal(d.url,'https://tokens.psibase.localhost:8753/deposit?custodian=exchange&kind=16&token=3&amount=12.5&return=https%3A%2F%2Fexchange.psibase.localhost%3A8753%2F%3Fmarket%3D1');
-  assert.equal(d.how,'link');assert.equal(d.needsOffer,true);assert.equal(KIND_FUNDS,16);
-  const w=moveFunds('withdraw',2,'','',at);
-  assert.equal(w.url,'https://tokens.psibase.localhost:8753/withdraw?custodian=exchange&kind=16&token=2');
-  assert.equal(w.needsOffer,false);
-});
-test('never a plain send, and nothing but deposit or withdraw',()=>{
-  assert.throws(()=>moveFunds('send',2,'1','',at));
-  for(const kind of ['deposit','withdraw'])assert.ok(!moveFunds(kind,2,'1','',at).url.includes('/send'));
+test('a deposit and a withdrawal are the plugin\'s to make: the page builds no wallet address that carries an amount',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const links=await import('../src/links.js');
+  assert.equal(links.moveFunds,undefined);assert.equal(links.approvalPage,undefined);assert.equal(KIND_FUNDS,16);
+  const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');
+  // No link to the wallet's deposit, withdraw or send pages, and no amount in any address.
+  assert.deepEqual(app.match(/\/deposit\?|\/withdraw\?|\/send\b|amount=/g),null);
+  // A funds ticket is sent as any ticket: the plugin's `place`.
+  assert.ok(app.includes("exchange.attempt('place', { draft: d })"));
   assert.equal(walletPage('/history',at),'https://tokens.psibase.localhost:8753/history');
+});
+test('the page goes to another app only on the person\'s press, in ONE place, and signs nobody in by itself',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const app=await readFile(new URL('../src/app.js',import.meta.url),'utf8');
+  assert.equal((app.match(/location\.assign\(/g)||[]).length,1,'the hop, in proceed()');
+  assert.deepEqual(app.match(/location\.href\s*=|location\.replace\(|window\.open\(|signInUrls|\.session\(\)/g),null);
+  // The account is the library's: its rounds, not addresses built here.
+  for(const round of ['who.signIn()','who.signOut()','who.switchTo(chosen)'])assert.ok(app.includes(round),round);
+  // No token is called by a bare number.
+  assert.deepEqual(app.match(/Token #|symbol: `#/g),null);
 });
 test('a deep link names a market by its number; a kept draft\'s market comes first',()=>{
   assert.equal(initialMarket('?market=101',null),'101');
@@ -92,14 +100,15 @@ test('/account is the account view, of one token where the address says; the wal
   assert.equal(walletAccount(3,'sub',at),'https://tokens.psibase.localhost:8753/token/3/exchange/16/sub');
 });
 
-import {approvalPage} from '../src/links.js';
-test('a request the wallet has on record is decided on the wallet\'s approval page: its address, from the failure',()=>{
-  const said='needs-user: tokens tokens-17: exchange asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens';
-  assert.equal(approvalPage(said,'alice',at),'https://tokens.psibase.localhost:8753/approve.html?request=tokens-17&user=alice');
-  // Not a request of the wallet's, not such a failure, nobody signed in: no address.
-  assert.equal(approvalPage('needs-user: profiles r7: decide in Profiles','alice',at),null);
-  assert.equal(approvalPage('not-granted: you have not let exchange read your balances','alice',at),null);
-  assert.equal(approvalPage('needs-user: tokens a/../b?x=1: decide','alice',at),null);
-  assert.equal(approvalPage(said,'',at),null);
-  assert.equal(approvalPage(undefined,'alice',at),null);
+test('where the wallet must ask: its sentence as it said it and its approval page, from the failure; nothing else is such a request',()=>{
+  const said='needs-user: tokens 0123456789abcdef0123456789abcdef: Move 0.5 BTC from your balance to your account at @exchange?';
+  assert.deepEqual(needFrom(said,'alice',at),{app:'tokens',sentence:'Move 0.5 BTC from your balance to your account at @exchange?',hop:'https://tokens.psibase.localhost:8753/approve.html?request=0123456789abcdef0123456789abcdef&user=alice'});
+  assert.equal(needFrom('not-granted: you have not let exchange read your balances','alice',at),null);
+  assert.equal(needFrom('needs-user: tokens a/../b?x=1: decide','alice',at),null);
+  assert.equal(needFrom(said,'',at),null);
+  assert.equal(needFrom(undefined,'alice',at),null);
+  assert.equal(failureText(new Error('declined: You declined it in your wallet. Nothing was moved.')),'You declined it in your wallet. Nothing was moved.');
+  assert.equal(failureText(new Error('This amount is too small to withdraw.')),'This amount is too small to withdraw.');
+  assert.equal(cameBackFromWallet('?funds=back&market=3'),true);
+  assert.equal(cameBackFromWallet('?status=deposited'),false);
 });

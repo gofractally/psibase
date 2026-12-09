@@ -43,3 +43,5 @@ a.network-badge{text-decoration:none;color:inherit}
 .market-mark.yours{color:var(--green,#2e9e6b)}.market-mark.rejected{color:var(--red,#c44)}
 .access-line{color:var(--muted);font-size:.8rem}
 .form-notice,.form-link{font-size:.8rem;color:var(--muted)}
+
+.need-user{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}.need-user p{margin:0 0 10px;color:var(--text)}

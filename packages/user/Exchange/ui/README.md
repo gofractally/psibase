@@ -93,47 +93,31 @@ default is text in a field; the plugin reads it like anything typed.
 
 ## Deposits and withdrawals
 
-They are the WALLET's transfers. In a browser a transaction that crosses
-apps cannot be approved yet, and the wallet's plugin is not loaded for
-another app's page, so the page LINKS to the wallet's own page with the
-token and amount, and says so:
+They are the WALLET's transfers, and the wallet decides them. The funds
+ticket is sent like any ticket: `place(draft)` of the page's own plugin.
+The plugin opens ONE transaction, asks the wallet's plugin for the transfer
+(`request_payment`: into `{exchange, user, 16}` for a deposit, out of it
+into the user's own balance for a withdrawal), adds the exchange's own
+`offer` first where the exchange does not hold the token yet, and submits.
+The page builds no wallet address and puts no amount in any address.
 
-    https://tokens.<root>/deposit?custodian=exchange&kind=16&token=<id>&amount=<decimal>&return=<this page, at the open market>
-    https://tokens.<root>/withdraw?...
+- **In the dock** there is nothing to handle: where the person must decide,
+  the dock shows the wallet's page on top and the call is answered
+  afterwards.
+- **On a host of its own** the call fails with the wallet's `needs-user`.
+  The page shows the wallet's sentence as the wallet said it and ONE button
+  ("Continue in your wallet"), keeps what was entered (`relay-draft`, with
+  what to ask again), and on the way back (`/?funds=back`, the path the
+  plugin named) asks again by itself, the same. Nothing in the address is
+  believed: the outcome is the plugin's answer.
+- A decline is "You declined it in your wallet. Nothing was moved." and is
+  not asked again.
 
-Before sending a user to deposit a token the exchange does not hold yet,
-the page has the exchange take it (`offered` / `offer` of the plugin: the
-exchange accepts the token and offers trading balances in it; the wallet's
-page refuses otherwise). A cancelled token is refused there in words and the
-user is not sent to the wallet.
-
-The page says of the open market, for each token, what its issuer has a say
-over, with a link to the token's terms on its issuer's site (the plugin's
-words and address: the page gives the plugin its own origin once, `at`). A
-ticket of a token whose terms the signed-in user has not accepted is the
-plugin's reason and that link, and nothing to fill in. Under the open
-market's name one line asks to let the exchange read the user's balances
-(`access` / `grant` of the plugin); with it the list leads with the user's
-markets. What that gives is used by the plugin on the device: the page
-never sees a balance it sends anywhere, and keeps none. The wallet's page (`/deposit`, `/withdraw`:
-Tokens `ui/src/pages/custody.tsx`) reads those five parts and nothing else,
-says from the chain who will hold the funds and on what terms, and moves
-nothing until the user presses its own button; what was sent to the user and
-still waits to be accepted is not in their balance, and the wallet's page
-says so and links to the token's screen to accept it. Afterwards the wallet
-offers the way back (`return` with `status=deposited`, `withdrawn` or
-`cancelled`). Back from the wallet, its `status` is not shown as a result
-and is taken out of the address: the trading balances are read again. The
-choice is one function, `moveFunds(kind, token, amount, back)`: when the
-browser can ask the user about a transaction of two apps it becomes
-`place({kind: "deposit", ...})`.
-
-What the page lost with this, meanwhile: "deposit and place" in one step, and
-the percent-of-wallet buttons of the Deposit ticket (Withdraw keeps its
-percent buttons: of the trading balance, resolved by the plugin). The wallet
-BALANCE is the wallet's to tell: the page asks the plugin's
-`wallet_balance(token)` in one function and shows a link "in your wallet"
-where it cannot answer (in a browser today it cannot).
+All of the page's dealings with its host are one section at the top of
+`src/app.js` ("THE HOST"): the client plugin, the account (common-lib's
+`account`: its sign-in, switch and sign-out rounds; the page builds no
+sign-in address), `needsUser` and `proceed` (the library's where it has
+them; until then read from the failure by `links.js` `needFrom`).
 
 What the exchange pays (proceeds, refunds, claims) is in the trading balance:
 held for the user by the exchange, to trade with or withdraw. Nothing lands
@@ -188,9 +172,6 @@ for a chain whose Supervisor or node is older.)
   from the events themselves and do not trail. With block 0 everywhere the
   plugin also does not keep the user's five lists from events: each
   `positions_changed` is a read.
-- **A plugin no page has opened is not loaded** when another plugin
-  addresses it: `wallet_balance` and the one-transaction deposit cannot work
-  from this page in a browser. Hence the wallet link.
 - **WebKit**: `session()` is always `unavailable` there; the page then shows
   who the host runs as and one account in the account list (it never asks
   the legacy supervisor).
