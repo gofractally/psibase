@@ -44,7 +44,6 @@ import {
     SIGN_IN,
     TRYING_AGAIN,
     VOIDED,
-    YOU_COME_BACK,
     allowCommand,
     forgotten,
     hostCannotConfirm,
@@ -85,6 +84,7 @@ import {
     sourceWords,
     waitingAnswer,
     whatOpens,
+    youComeBack,
 } from "@/lib/words";
 
 import { AccountMenu } from "@shared/components/account-menu";
@@ -110,7 +110,7 @@ const MAX_WAIT_SECONDS = 60;
 const DAYS_REFUSED = "a transfer is given 1 to 22 days to be received";
 
 /** A sentence after a press: green, or the refusal in red; and what to do where a host is not allowed. */
-const Note = ({ said, provider, decide }: { said?: Said; provider?: string; decide?: (need: Need) => void }) => {
+const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider?: string; decide?: (need: Need) => void; /** The person typed what is asked about (a send's form). */ typed?: boolean }) => {
     if (!said || !said.text) return null;
     return (
         <div className="space-y-2 text-sm" data-testid="note" data-bad={said.bad ? "true" : "false"}>
@@ -121,7 +121,7 @@ const Note = ({ said, provider, decide }: { said?: Said; provider?: string; deci
             {/* ANOTHER APP NEEDS THE PERSON (lib/ask.ts): its own sentence above, and the one way there. */}
             {said.need && decide && (
                 <div className="bg-muted/50 space-y-2 rounded-md border p-3" data-testid="needs-you" data-app={said.need.app} data-request={said.need.id}>
-                    <p>{YOU_COME_BACK}</p>
+                    <p>{youComeBack(typed)}</p>
                     <Button type="button" size="sm" data-testid="decide-in-wallet" onClick={() => decide(said.need as Need)}>
                         {DECIDE_IN_WALLET}
                     </Button>
@@ -796,7 +796,7 @@ export const App = ({
                                 )}
                             </div>
                         )}
-                        <Note said={said.send} provider={going?.provider} decide={decide("send")} />
+                        <Note said={said.send} provider={going?.provider} decide={decide("send")} typed />
                         <Note said={said["send-post"]} />
                         {receipt && (
                             <div className="space-y-2" data-testid="send-receipt">

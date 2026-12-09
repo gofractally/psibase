@@ -188,8 +188,8 @@ export const NAME_PROVEN = "Its name is proven here now.";
 
 /** The one button under the wallet's sentence. */
 export const DECIDE_IN_WALLET = "Decide in your wallet";
-/** Said with it: what pressing does, and that nothing typed is lost. */
-export const YOU_COME_BACK = "You are taken to your wallet to decide, and brought back here. What you entered is kept.";
+/** Said with it: what pressing does; and, where the person had typed something (`kept`), that it is not lost. */
+export const youComeBack = (kept: boolean) => `You are taken to your wallet to decide, and brought back here.${kept ? " What you entered is kept." : ""}`;
 /** Framed, where the host that should show the wallet does not answer yet. */
 export const HOST_WAS_ASKED = "This page asked the home page to show your wallet. If nothing opens, open the bridge in a tab of its own.";
 /** Back from the wallet, while the send is tried again. */

@@ -412,13 +412,14 @@ const said = async (within, timeout = 120000) => {
  * caller's to check: a send's request returns by itself, a read grant's
  * does not.
  */
-const decideInWallet = async (p, within, sentence) => {
+const decideInWallet = async (p, within, sentence, typed = true) => {
     const page = p.page;
     const note = await said(within);
     if (note.bad || !sentence.test(note.text)) throw new Error(`where the wallet has to ask, the page says: ${note.text}`);
     const box = within.locator('[data-testid="needs-you"]');
     const next = await flat(box.locator("p").first());
-    if (next !== "You are taken to your wallet to decide, and brought back here. What you entered is kept.") throw new Error(`what happens next is said as: ${next}`);
+    // (A send's form was typed and is kept; a take or a read grant has nothing typed.)
+    if (next !== `You are taken to your wallet to decide, and brought back here.${typed ? " What you entered is kept." : ""}`) throw new Error(`what happens next is said as: ${next}`);
     const button = within.locator('[data-testid="decide-in-wallet"]');
     if ((await button.count()) !== 1 || (await flat(button)) !== "Decide in your wallet") throw new Error(`the way to the wallet is ${await button.count()} button(s): ${(await button.allInnerTexts()).join(" | ")}`);
     const request = await box.getAttribute("data-request");
@@ -611,7 +612,7 @@ const takeIntoBalance = async (p) => {
         let note;
         await until(p, "the press was not answered", async () => ((note = await said(received(), 2000).catch(() => null)), !!note), 180000);
         if (!(await received().locator('[data-testid="needs-you"]').count())) return { note, questions };
-        const asked = await decideInWallet(p, received(), /^bridge asks to (have you hold|move) .+: that is yours to decide, in tokens$/);
+        const asked = await decideInWallet(p, received(), /^bridge asks to (have you hold|move) .+: that is yours to decide, in tokens$/, false);
         questions.push(`“${asked.question.slice(0, 330)}” [${asked.allow}]`);
         await asked.approve.click();
         await until(p, "the wallet did not return the person to the bridge's page", async () => onBridge(p), 60000);
@@ -809,7 +810,7 @@ await step("1e", "A lets the bridge see their balances: the wallet's own sentenc
     if (!(await send.locator('[data-testid="send-token"]').count())) throw new Error("until the balances are seen there is no field to name the token in");
     await send.locator('[data-testid="ask-balances"]').click();
     // THE SAME BUTTON AND THE SAME WAY as for a send: the wallet's own sentence, "Decide in your wallet", this tab.
-    const asked = await decideInWallet(a, send, /^bridge asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens$/);
+    const asked = await decideInWallet(a, send, /^bridge asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens$/, false);
     if (!asked.question.includes("@bridge") || !asked.question.includes("your balances")) throw new Error(`the wallet's question reads: ${asked.question.slice(0, 300)}`);
     if (asked.allow !== "Let @bridge read these") throw new Error(`the wallet's button reads: ${asked.allow}`);
     await asked.approve.click();
@@ -1118,7 +1119,7 @@ if (!postedThere) await step("3b", "B's page with a transfer waiting: each secti
     return sections(b, "waiting");
 });
 
-await step("4", "carried to chain B by the carrier program, it shows on B's page under “Received, not yet in your balance”; one press takes it into the balance", b, async (page) => {
+await step("4", "received on chain B (from chain B's window, else carried by the carrier program), it shows on B's page under “Received, not yet in your balance”; one press, and the wallet's two questions (to hold the token, then to bring it home), take it into the balance", b, async (page) => {
     const carried = await carry("A", "B", linkAB);
     const rows = await arrives(b);
     const shot = await snap(b, "arrived");

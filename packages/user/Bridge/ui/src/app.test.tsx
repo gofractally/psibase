@@ -1481,6 +1481,8 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         // Not a refusal: the wallet's sentence, without the kind and the id.
         expect(notes(section("received"))).toEqual([[WALLETS, false]]);
         expect(one("needs-you", section("received"))!.dataset).toMatchObject({ app: "tokens", request: "Acc3pt_0123456789" });
+        // (Nothing was typed for a take: nothing is said to be kept.)
+        expect(words(one("needs-you", section("received")))).toBe("You are taken to your wallet to decide, and brought back here. Decide in your wallet");
         expect(left).toEqual([]);
         await press(one("decide-in-wallet", section("received")));
         expect(left).toEqual(["https://tokens.chain-a.example/approve.html?request=Acc3pt_0123456789&user=alice"]);
