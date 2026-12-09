@@ -27,6 +27,7 @@ import {
     postView,
     posted,
     tooManyByItself,
+    whoDelivers,
 } from "./words";
 
 type Methods = {
@@ -97,12 +98,21 @@ const siteName = () => {
     if (!asker) return (held.site ?? "").replace(/^https:\/\//, "");
     return asker.through === "home" ? `bridge.${asker.network} (through home.${asker.network})` : `bridge.${asker.network}`;
 };
+/** This network and the one that asks, as a person knows them: by their addresses. */
+const thisNetwork = () => providerOfSite(window.location.origin) ?? window.location.host;
+const otherNetwork = () => (held.site ? askerOfSite(held.site)?.network : null) ?? "the other network";
 /** Under the dock: the app the other network's home page said the messages are from. Only its bridge is heard. */
 let dockApp = "";
 
 const draw = () => {
     $("who").textContent = state.status === "starting" ? "Connecting" : state.user ? `@${state.user}` : "Not signed in";
     const nothing = !held.ask && !held.post;
+    // WHO DELIVERS HERE, before anything is answered or received: the account signed in on this network.
+    const who = whoDelivers({ user: nothing ? "" : (state.user ?? ""), here: thisNetwork(), sender: seen?.sender ?? "", there: otherNetwork() });
+    show("as", !!who.you);
+    $("as-you").textContent = who.you;
+    show("as-differs", !!who.differs);
+    $("as-differs").textContent = who.differs;
     show("idle", nothing);
     $("idle-text").textContent = opener() ? NOTHING_ASKED : NO_OPENER;
     show("ask", !!held.ask && !held.post);
@@ -111,7 +121,7 @@ const draw = () => {
         $("ask-site").textContent = siteName();
         $("ask-what").textContent = seen ? askWhat(seen) : failed || "…";
         $("ask-from").textContent = seen ? fromWords(seen.from) : "";
-        const view = askView({ starting: state.status === "starting", signedIn: !!state.user, known, answered: held.answered, seen, site: siteName() });
+        const view = askView({ starting: state.status === "starting", signedIn: !!state.user, known, answered: held.answered, seen, site: siteName(), user: state.user ?? "" });
         show("ask-signin", view.signIn);
         show("ask-without", view.without);
         show("ask-yes", view.yes);
@@ -244,8 +254,10 @@ const postReceipt = async () => {
         const done = await receiveIt(post);
         const already = done.text.startsWith(ALREADY);
         $("post-said").className = "good";
-        $("post-said").textContent = already ? ALREADY : seen ? posted(seen) : done.text;
-        tell({ bridge: 1, type: "posted", id: post.id, ok: true });
+        // (Received already: this press delivered nothing, and names nobody.)
+        const by = already ? "" : (state.user ?? "");
+        $("post-said").textContent = already ? ALREADY : seen ? posted(seen, by) : done.text;
+        tell({ bridge: 1, type: "posted", id: post.id, ok: true, by });
     } catch (error) {
         $("post-said").className = "bad";
         $("post-said").textContent = plainWords(error);
@@ -254,7 +266,7 @@ const postReceipt = async () => {
             $("post-do").textContent = hostsToAllow(provider);
             show("post-do", true);
         }
-        tell({ bridge: 1, type: "posted", id: post.id, ok: false });
+        tell({ bridge: 1, type: "posted", id: post.id, ok: false, by: "" });
     }
     busy = false;
     draw();

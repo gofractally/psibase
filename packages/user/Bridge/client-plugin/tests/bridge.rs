@@ -1533,7 +1533,7 @@ fn a_device_keeps_at_most_a_hundred_links() {
     // One kept already is still found, and takes a body.
     assert!(host.add_link(&there(), 5, &text(&lock(0xbb, 3, 1000, "bob", "carol"))).unwrap().has_body);
     // Forget one: the next is kept.
-    host.view("forget_link", psio::to_pssz(&(there(), 0u64))).unwrap();
+    host.view("forget_link", psio::to_pssz(&(there(), 0u64, String::new()))).unwrap();
     assert!(host.add_link(&there(), 100, "").unwrap().kept);
     host.nothing_signed();
 }
@@ -2397,7 +2397,7 @@ fn take_back_gives_a_voided_transfer_back_into_what_the_bridge_holds_with_the_br
     assert_eq!(call(&mut host, &there(), 5), Err("no transfer number 5 to that chain was sent from this device".to_string()));
     assert_eq!(call(&mut host, "bbbb", 0), Err(NOT_AN_ID.to_string()));
     assert_eq!(host.applied.len(), 2);
-    assert_eq!(host.call_on("shop", "shop/view", "take_back", psio::to_pssz(&(there(), 0u64))), Err("this is for the Bridge app's own view".to_string()));
+    assert_eq!(host.call_on("shop", "shop/view", "take_back", psio::to_pssz(&(there(), 0u64, String::new()))), Err("this is for the Bridge app's own view".to_string()));
 }
 
 #[test]
@@ -2406,14 +2406,23 @@ fn what_the_other_networks_page_reported_is_kept_on_the_device_and_shown_as_its_
     host.sends("cfe", 7, "10", 1000, &there(), "bob", 7);
     assert!(!host.sent()[0].arrived, "never told: on its way");
     let applied = host.applied.len();
-    host.view("arrived", psio::to_pssz(&(there(), 0u64))).unwrap();
+    host.view("arrived", psio::to_pssz(&(there(), 0u64, String::new()))).unwrap();
     assert!(host.sent()[0].arrived);
+    assert_eq!(host.sent()[0].arrived_by, "");
+    // WHO DELIVERED IT THERE, as that page said: an account of the other
+    // network. What does not read as an account's name is not kept.
+    host.view("arrived", psio::to_pssz(&(there(), 0u64, "Not A Name".to_string()))).unwrap();
+    assert_eq!(host.sent()[0].arrived_by, "");
+    host.view("arrived", psio::to_pssz(&(there(), 0u64, "other111".to_string()))).unwrap();
+    assert_eq!(host.sent()[0].arrived_by, "other111");
+    host.view("arrived", psio::to_pssz(&(there(), 0u64, String::new()))).unwrap();
+    assert_eq!(host.sent()[0].arrived_by, "other111", "a later report that names nobody takes nothing away");
     assert_eq!(host.status(&there(), 0).unwrap().state, state::SENT, "what this network itself knows is unchanged");
     assert_eq!(host.applied.len(), applied, "nothing is signed: it is the device's note");
     // Said again: nothing more. A transfer this device did not send: refused.
-    host.view("arrived", psio::to_pssz(&(there(), 0u64))).unwrap();
-    assert_eq!(host.view("arrived", psio::to_pssz(&(there(), 5u64))), Err("no transfer number 5 to that network was sent from this device".to_string()));
-    assert_eq!(host.call_on("shop", "shop/view", "arrived", psio::to_pssz(&(there(), 0u64))), Err("this is for the Bridge app's own view".to_string()));
+    host.view("arrived", psio::to_pssz(&(there(), 0u64, String::new()))).unwrap();
+    assert_eq!(host.view("arrived", psio::to_pssz(&(there(), 5u64, String::new()))), Err("no transfer number 5 to that network was sent from this device".to_string()));
+    assert_eq!(host.call_on("shop", "shop/view", "arrived", psio::to_pssz(&(there(), 0u64, String::new()))), Err("this is for the Bridge app's own view".to_string()));
 }
 
 // ---- a client with no second window: a network by its address ----

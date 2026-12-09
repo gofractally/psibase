@@ -377,9 +377,9 @@ export const App = ({
         if (!readMessage(handed)) return say(key, { text: NOT_READABLE, bad: true });
         say(key, { text: SHOWING, bad: false });
         const posted = (answer: Posted) => {
-            say(key, { text: postedSaid(answer.ok, provider), bad: !answer.ok });
+            say(key, { text: postedSaid(answer.ok, provider, answer.by), bad: !answer.ok });
             // ITS WORD IS KEPT on this device: the transfer's row says "Arrived" from now on.
-            const noted = answer.ok ? plugin.call("arrived", { to_chain: chain, seq: parts.seq }).catch(() => null) : Promise.resolve(null);
+            const noted = answer.ok ? plugin.call("arrived", { to_chain: chain, seq: parts.seq, by: answer.by }).catch(() => null) : Promise.resolve(null);
             void noted.then(() => bridge.read());
         };
         let exporting = false;
@@ -830,7 +830,7 @@ export const App = ({
                                                             </li>
                                                         ))}
                                                     </ol>
-                                                    {row.arrived && row.state === STATE.sent && <p data-testid="as-reported">{asReported(providerOfChain(row.to_chain))}</p>}
+                                                    {row.arrived && row.state === STATE.sent && <p data-testid="as-reported">{asReported(providerOfChain(row.to_chain), row.arrived_by)}</p>}
                                                     {untilWhen(row) && <p data-testid="until-when">{untilWhen(row)}</p>}
                                                     {row.state === STATE.sent && (
                                                         <>

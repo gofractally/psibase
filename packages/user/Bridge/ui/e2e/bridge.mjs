@@ -1048,14 +1048,17 @@ if (sentFromPage)
             for (const text of notes) seen.add(`A: ${text.replace(/\s+/g, " ").trim()}`);
             const there = await flat(result).catch(() => "");
             if (there) seen.add(`window: ${there}`);
-            told = notes.map((t) => t.replace(/\s+/g, " ").trim()).find((t) => t === `Arrived on ${rootB}.`);
+            told = notes.map((t) => t.replace(/\s+/g, " ").trim()).find((t) => t === `Delivered on ${rootB} by ${NAME.A}.`);
             return !!told;
         }, WAIT).catch((e) => {
             throw new Error(`${e.message}; seen: ${[...seen].join(" | ")}`);
         });
         const took = Date.now() - started;
         const last = await flat(result);
-        if ((await result.getAttribute("class")) !== "good" || last !== `Arrived. ${NAME.B} can take it into their balance here.`) throw new Error(`the window says: ${last}`);
+        if ((await result.getAttribute("class")) !== "good" || last !== `Delivered by ${NAME.A}. ${NAME.B} can take it into their balance here.`) throw new Error(`the window says: ${last}`);
+        // WHO DELIVERS is said in the window: the account signed in on chain B (the same person's account there).
+        const as = await flat(tab.locator('[data-testid="check-as"]'));
+        if (as !== `You are ${NAME.A} on ${rootB}. This account will deliver the transfer here.`) throw new Error(`the window says who delivers as: ${as}`);
         const shown = await flat(tab.locator('[data-testid="post-what"]'));
         if (!new RegExp(`^[\\d.,]+ .+ for ${NAME.B}$`).test(shown)) throw new Error(`the window shows: ${shown}`);
         // NO PRESS was made on either page since the wallet's approval: the row's button was never used.
@@ -1063,7 +1066,7 @@ if (sentFromPage)
         // THE ROW SAYS SO from now on (the other page's word, kept on this device), and offers no button.
         const row = sentRow(page, linkAB);
         let rowSays = "";
-        await until(a, "the transfer's row does not say that it arrived", async () => ((rowSays = await flat(row.locator('[data-testid="sent-note"]'))), rowSays === `Arrived on ${rootB}.`), 30000).catch((e) => {
+        await until(a, "the transfer's row does not say that it arrived", async () => ((rowSays = await flat(row.locator('[data-testid="sent-note"]'))), rowSays === `Delivered on ${rootB} by ${NAME.A}.`), 30000).catch((e) => {
             throw new Error(`${e.message}; it says: ${rowSays}`);
         });
         if (await row.locator('[data-testid="post-receipt"]').count()) throw new Error("the row of a transfer that arrived still offers a button");

@@ -676,10 +676,10 @@ describe("where a transfer goes: the other chain's window", () => {
         await win.say({ bridge: 1, type: "want", id: post[0].id, changes: 3 });
         expect(plugin.made("export")).toHaveLength(1);
         await win.say({ bridge: 1, type: "heard", id: post[0].id });
-        await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: true });
+        await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: true, by: "" });
         expect(notes(section("send"))[1]).toEqual(["Arrived on chain-b.example.", false]);
         // ITS WORD IS KEPT on this device: the row says so, says whose word it is under Details, and has no button left.
-        expect(plugin.made("arrived")).toEqual([{ to_chain: THERE, seq: 0 }]);
+        expect(plugin.made("arrived")).toEqual([{ to_chain: THERE, seq: 0, by: "" }]);
         const row = all("sent-row")[0];
         expect(words(one("sent-note", row))).toBe("Arrived on chain-b.example.");
         expect(words(one("as-reported", row))).toBe("As chain-b.example's page reported.");
@@ -687,6 +687,23 @@ describe("where a transfer goes: the other chain's window", () => {
         // THIS CHAIN'S OWN PROOF is the relay app's to read here: no address of this chain is entered for it.
         expect(plugin.made("set_provider")).toEqual([]);
         expect(plugin.made("provider").filter((asked) => asked.chain === HERE)).toEqual([]);
+    });
+    it("DELIVERED BY ANOTHER ACCOUNT THERE: sent as dantheman here, delivered by other111 (who is signed in on the other network): the line and the row's Details name that account", async () => {
+        const plugin = new FakePlugin("dantheman");
+        await show(plugin);
+        await fill();
+        await sendThrough();
+        const post = win.last("post")!;
+        await win.say({ bridge: 1, type: "want", id: post[0].id, changes: 3 });
+        await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: true, by: "other111" });
+        expect(notes(section("send"))[1]).toEqual(["Delivered on chain-b.example by other111.", false]);
+        expect(plugin.made("arrived")).toEqual([{ to_chain: THERE, seq: 0, by: "other111" }]);
+        const row = all("sent-row")[0];
+        expect(words(one("sent-note", row))).toBe("Delivered on chain-b.example by other111.");
+        expect(words(one("as-reported", row))).toBe("Delivered on chain-b.example by other111, as chain-b.example's page reported.");
+        // (A name that is not an account's is not read at all: the line stays as it was.)
+        await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: true, by: "<b>other</b>" });
+        expect(notes(section("send"))[1]).toEqual(["Delivered on chain-b.example by other111.", false]);
     });
     it("a proof this chain cannot give yet is asked for again until it can; after a minute it says so and what to press", async () => {
         const plugin = new FakePlugin("alice");
@@ -738,7 +755,7 @@ describe("where a transfer goes: the other chain's window", () => {
         expect(win.last("post")![0]).toMatchObject({ fromChain: HERE, seq: "0", body: SAID, proof: null });
         expect(notes(row)).toEqual([["It arrives in a few seconds.", false]]);
         const post = win.last("post")!;
-        await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: false });
+        await win.say({ bridge: 1, type: "posted", id: post[0].id, ok: false, by: "" });
         expect(notes(all("sent-row")[0])).toEqual([["It has not arrived on chain-b.example yet. Its window says why.", true]]);
     });
     it("“Post receipt” is offered for what was sent and can still be received, and says so where the chain's provider is not known", async () => {

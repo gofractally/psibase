@@ -69,6 +69,8 @@ export type Progress = {
     expired: boolean;
     /** The other network's page said it arrived there: its word, kept on this device. */
     arrived: boolean;
+    /** The account of the other network that page said delivered it there; empty: not said. */
+    arrived_by: string;
 };
 
 /** A token the person holds, for the send form. */
@@ -185,7 +187,7 @@ export type Methods = {
     /** This chain's id, hex. */
     this_chain: { args: Record<string, never>; result: string };
     /** Notes on this device that the other network's page reported the transfer arrived. */
-    arrived: { args: { to_chain: string; seq: number }; result: null };
+    arrived: { args: { to_chain: string; seq: number; by: string }; result: null };
     /** What the bridge says of a token, named by its number or its symbol. Anyone may ask. */
     about: { args: { token: string }; result: About };
     /** The sending chain: the transfer with its whole proof, from where the other chain is (`changes`). */

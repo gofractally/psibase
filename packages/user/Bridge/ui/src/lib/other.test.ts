@@ -68,8 +68,8 @@ describe("the other chain's window", () => {
         expect(wanted).toEqual([4]);
         expect(done).toEqual([]);
         // How a press there went is heard each time: too early first, then received.
-        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: false });
-        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: true });
+        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: false, by: "" });
+        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: true, by: "" });
         expect(done.map((posted) => posted.ok)).toEqual([false, true]);
         p.peer.closed = true;
         p.tick();
@@ -78,8 +78,8 @@ describe("the other chain's window", () => {
         // Opened again by another press: a new window at the same address.
         p.peer.closed = false;
         expect(p.other.isOpen("chainb.example")).toBe(true);
-        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: true });
-        expect(done[2]).toEqual({ bridge: 1, type: "posted", id, ok: true });
+        p.say(p.peer, "https://bridge.chainb.example", { bridge: 1, type: "posted", id, ok: true, by: "" });
+        expect(done[2]).toEqual({ bridge: 1, type: "posted", id, ok: true, by: "" });
     });
 
     it("takes back a window it did not open itself, from that window's own “here” at the expected origin, and from nothing else", () => {

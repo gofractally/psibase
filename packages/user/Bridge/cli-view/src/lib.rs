@@ -355,6 +355,9 @@ fn redraw() {
                         };
                         lines.push(Line::from(format!("  (2) {:<44}{:>22}", "Arrived on the other network".to_string(), there)));
                         match row.state.as_str() {
+                            state::SENT if row.arrived && !row.arrived_by.is_empty() => {
+                                note(&mut lines, &format!("Delivered on the other network by {}, as its page reported.", row.arrived_by), Style::new())
+                            }
                             state::SENT if row.arrived => note(&mut lines, "Arrived on the other network, as its page reported.", Style::new()),
                             state::SENT => note(&mut lines, "On its way. It arrives when it is opened on the other network.", Style::new()),
                             state::CAN_TAKE_BACK if row.has_body => note(&mut lines, "It did not arrive in time and was cancelled there. t takes it back.", warn),

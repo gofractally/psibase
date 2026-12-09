@@ -370,6 +370,7 @@ fn progress(seq: u64, state: &str) -> api::Progress {
         expires: 0,
         expired: false,
         arrived: false,
+        arrived_by: String::new(),
     }
 }
 

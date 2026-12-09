@@ -131,12 +131,20 @@ export const steps = (row: Progress): [string, string][] => {
     ];
 };
 
+/**
+ * That it arrived there, and WHO DELIVERED IT: an account of the other
+ * network (whoever was signed in on its page), which need not be the
+ * sender's. Named wherever that page said who.
+ */
+export const arrivedWords = (provider: string, by = ""): string =>
+    by ? `Delivered on ${provider || OTHER_NETWORK} by ${by}.` : `Arrived on ${provider || OTHER_NETWORK}.`;
+
 /** What this chain knows of a transfer sent from here. */
 export const sentState = (row: Progress, provider = ""): string => {
     switch (row.state) {
         case STATE.sent:
             // (The other network's page said so, and this device kept its word: this network itself is not told.)
-            if (row.arrived) return `Arrived on ${provider || OTHER_NETWORK}.`;
+            if (row.arrived) return arrivedWords(provider, row.arrived_by);
             return "On its way. It arrives when it is opened on the other network.";
         case STATE.canTakeBack:
             return row.has_body
@@ -317,7 +325,7 @@ export const SHOWING = "It arrives in a few seconds.";
 export const handedOver = (provider: string) => `Waiting for ${provider}.`;
 export const cannotShowYet = (provider: string) => `It was sent, but has not arrived after a minute. Press “${finishOn(provider)}” on the transfer below.`;
 export const finishOn = (provider: string) => `Finish on ${provider}`;
-export const postedSaid = (ok: boolean, provider: string) => (ok ? `Arrived on ${provider}.` : `It has not arrived on ${provider} yet. Its window says why.`);
+export const postedSaid = (ok: boolean, provider: string, by = "") => (ok ? arrivedWords(provider, by) : `It has not arrived on ${provider} yet. Its window says why.`);
 export const NO_PROVIDER_KEPT = "This device does not know where that network is. Send to it once by its address.";
 export const notItsHome = (provider: string) => `This token came from another network and can only go back there. ${provider} is not that network. Nothing was sent.`;
 export const NOT_READABLE = "This page could not write what it has to tell the other network's window. Nothing was sent.";
@@ -388,5 +396,6 @@ export const TITLES = {
 export const CANCEL_TRANSFER = "Cancel transfer";
 export const VALID_DAYS = "Valid for (days)";
 /** Under a transfer's Details, where "Arrived" is the other network's page's word. */
-export const asReported = (provider: string) => `As ${provider || OTHER_NETWORK}'s page reported.`;
+export const asReported = (provider: string, by = "") =>
+    by ? `Delivered on ${provider || OTHER_NETWORK} by ${by}, as ${provider || OTHER_NETWORK}'s page reported.` : `As ${provider || OTHER_NETWORK}'s page reported.`;
 export const earlierWindow = (provider: string) => `An earlier window of ${provider} may still be open: you can close it.`;

@@ -259,3 +259,10 @@ pub fn chain_id(text: &str) -> Option<[u8; 32]> {
     }
     Some(out)
 }
+
+/// Whether a text reads as an account's name: a letter, then letters,
+/// digits and hyphens, 18 at most.
+pub fn is_account_name(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (1..=18).contains(&bytes.len()) && bytes[0].is_ascii_lowercase() && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
