@@ -30,6 +30,7 @@ import { account, withDockReturn } from "@psibase/common-lib/account";
 import { type Asked, type Carrier, type PageId, startCarrier } from "./carry";
 import { type Desk, MAX_ROUTE, STORE_KEY, address, deskOf, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
 import "./dock.css";
+import type { OpenedWindow } from "./opener";
 import { type Outside, outsideAddress } from "./outside";
 
 /** The wallet first, then what the landing page lists (packages/user/Www/client-plugin/api: CANDIDATES), then Resources. */
@@ -268,8 +269,8 @@ const draw = () => {
     document.title = active ? `${known?.name ?? active}${title ? `: ${title}` : ""}` : "Home";
     // What is on top of an app belongs to that app's place on the stage: shown only while it is in front.
     $("ask").hidden = !asking || asking.askerApp !== active;
-    $("outside").hidden = !outside || outside.app !== active;
-    $("bar").hidden = !wanted || wanted.app !== active;
+    drawBar();
+    $("bar").hidden = !(wanted ?? outside) || (wanted ?? outside)!.app !== active;
 
     // An app whose own host is entered as somebody else (or nobody): said by the dock, over the app.
     const note = $("note");
@@ -381,8 +382,6 @@ document.addEventListener("click", (event) => {
 
 // What a frame may say. Anything else is ignored.
 window.addEventListener("message", (event: MessageEvent) => {
-    // A PAGE OF ANOTHER NETWORK the dock opened ("another network", below): known by its window and its origin too.
-    if (outside && event.source === outside.frame.contentWindow) return void fromOutside(event);
     const page = pageOfWindow(event.source);
     // Known by the window this page made, and by the origin the browser reports: the app's own.
     if (!page || event.origin !== originOf(page.app, here)) return;
@@ -574,44 +573,56 @@ const endAsking = (undecided: boolean) => {
 // ---------------------------------------------------------------------
 // ANOTHER NETWORK. An app here sometimes has to talk to a page of another
 // network (the bridge asking the other chain's bridge whether a transfer
-// would be received). A framed app can open no window and must not hold
-// one. So it asks the dock, and:
+// would be received). That page must run AS THE PERSON SIGNED IN THERE,
+// which only a window of its own gives it: a frame of another site gets no
+// session. A framed app can open no window and must not hold one. So it
+// asks the dock, and:
 //   1. THE DOCK ASKS THE PERSON, in its own bar: which app wants to open
-//      which host. Nothing is loaded until the person presses Open.
-//   2. THE DOCK OPENS IT AS A FRAME OF ITS OWN, in a panel over the app,
-//      named by its host. Not a new window: a window the dock opened could
-//      send THIS tab somewhere else (it holds the opener), and a frame
-//      cannot (its sandbox has no leave to navigate the top).
-//   3. THE DOCK TELLS THAT PAGE WHICH APP ASKED, first, in a message of
-//      its own (`{ dock: 1, type: "from", app }`): every message that page
-//      gets comes from the dock's origin, so the dock's word is how it
-//      knows which app of this network it is talking to.
+//      which host. Nothing is opened until the person presses Open.
+//   2. THE WINDOW IS OPENED ON THAT PRESS, by a small frame of the dock's
+//      own (opener.ts says why, and what was measured: in Chromium the
+//      window then cannot send this tab anywhere; in Firefox it still can,
+//      a risk the design accepts and says).
+//   3. THE DOCK TELLS THAT WINDOW WHICH APP ASKED, in a message of its own
+//      (`{ dock: 1, type: "from", app }`), in answer to the first thing the
+//      window says: every message the window gets comes from the dock's
+//      origin, so the dock's word is how it knows which app of this
+//      network it is talking to.
 //   4. MESSAGES PASS THROUGH THE DOCK, unchanged, origins checked both
-//      ways, and ONLY BETWEEN THAT PAGE AND THE APP THAT ASKED FOR IT: what the
-//      app sends is posted to that frame AT THAT ORIGIN ONLY; what arrives
-//      is taken only from that frame's window with that origin, as the
-//      browser reports them, and handed to the app that asked, and to no
-//      other. The dock reads none of it.
-// Only an `https` address that is not this network's own; one per app, one
-// at a time. That page shares nothing with the apps here but those
-// messages: it is another site in a frame, with storage of its own.
+//      ways, and ONLY BETWEEN THAT WINDOW AND THE APP THAT ASKED FOR IT:
+//      what the app sends is posted to that window AT THAT ORIGIN ONLY;
+//      what arrives is taken only from that window with that origin, as the
+//      browser reports them, and handed to that app and to no other. The
+//      dock reads none of it.
+// Only an `https` address that is not this network's own; one at a time.
 
 /** What an app asked for and the person has not answered yet. */
 let wanted: { app: string; id: number; href: string; origin: string } | undefined;
-let outside: (Outside & { frame: HTMLIFrameElement }) | undefined;
+let outside: (Outside & { opened: OpenedWindow; host: string; named: boolean; watch: number }) | undefined;
+
+const drawBar = () => {
+    const bar = $("bar");
+    if (wanted) {
+        const name = appOf(wanted.app)?.name ?? wanted.app;
+        bar.replaceChildren(
+            el("span", { class: "grow" }, el("b", {}, name), ` wants to open `, el("b", {}, new URL(wanted.href).host), ` in a new window.`),
+            el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. You may be asked to sign in there. It can only exchange messages with the app that asked." }),
+            el("button", { class: "press", "data-do": "outside-open" }, "Open"),
+            el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
+        );
+    } else if (outside) {
+        bar.replaceChildren(
+            el("span", { class: "grow" }, el("b", {}, outside.host), ` is open in another window, for `, el("b", {}, appOf(outside.app)?.name ?? outside.app), `.`),
+            el("button", { class: "press quiet", "data-do": "outside-close" }, "Close it"),
+        );
+    } else bar.replaceChildren();
+};
 
 const wantOutside = (app: string, m: { id?: unknown; href?: unknown }) => {
     if (typeof m.id !== "number") return;
     const to = outsideAddress(m.href, here);
     if (!to || wanted || outside) return void tell(app, { type: "window-refused", id: m.id, why: to ? "another window is open" : "not an address of another network" });
     wanted = { app, id: m.id, href: to.href, origin: to.origin };
-    const name = appOf(app)?.name ?? app;
-    $("bar").replaceChildren(
-        el("span", { class: "grow" }, el("b", {}, name), ` wants to open a page from `, el("b", {}, to.host), `.`),
-        el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. It opens here in its own box and can only exchange messages with the app that asked." }),
-        el("button", { class: "press", "data-do": "outside-open" }, "Open"),
-        el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
-    );
     draw();
 };
 
@@ -622,31 +633,24 @@ const refuseOutside = () => {
     draw();
 };
 
+/** On the person's press, and inside it: the browser opens a window only then. */
 const openOutside = () => {
     const want = wanted;
     if (!want) return;
     wanted = undefined;
-    const frame = document.createElement("iframe");
-    // Its own origin and storage, scripts and forms; no leave to navigate this tab, open windows or download.
-    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
-    frame.setAttribute("referrerpolicy", "origin");
-    frame.title = new URL(want.href).host;
-    frame.src = want.href;
-    outside = { app: want.app, id: want.id, origin: want.origin, frame };
-    $("outside-host").textContent = new URL(want.href).host;
-    $("outside-why").textContent = `Opened for ${appOf(want.app)?.name ?? want.app}`;
-    $("outside-body").replaceChildren(frame);
-    frame.addEventListener(
-        "load",
-        () => {
-            // THE FIRST THING THAT PAGE IS TOLD, AND THE DOCK'S OWN WORD: which app of this network asked for it.
-            // Every message it gets comes from the dock's origin (the dock is its parent), so this is how it knows
-            // which app it is talking to; the app's own messages follow, unchanged.
-            frame.contentWindow?.postMessage({ dock: 1, type: "from", app: want.app }, want.origin);
-            tell(want.app, { type: "window-opened", id: want.id });
-        },
-        { once: true },
-    );
+    const open = ($<HTMLIFrameElement>("opener").contentWindow as Window | null)?.openFor;
+    const opened = open?.(want.href, want.origin, (data) => fromOutside(want.id, data));
+    if (!opened) {
+        tell(want.app, { type: "window-refused", id: want.id, why: "the browser did not open a window" });
+        return draw();
+    }
+    const mine = { app: want.app, id: want.id, origin: want.origin, opened, host: new URL(want.href).host, named: false, watch: 0 };
+    // The person closed it: the app is told.
+    mine.watch = window.setInterval(() => {
+        if (outside === mine && opened.closed) closeOutside();
+    }, 500);
+    outside = mine;
+    tell(want.app, { type: "window-opened", id: want.id });
     draw();
 };
 
@@ -655,21 +659,27 @@ const closeOutside = () => {
     const was = outside;
     if (!was) return;
     outside = undefined;
-    was.frame.remove();
+    clearInterval(was.watch);
+    was.opened.close();
     tell(was.app, { type: "window-closed", id: was.id });
     draw();
 };
 
-/** The app's message for that page: posted to it at its own origin, and to nothing else. */
+/** The app's message for that window: posted to it at its own origin, unchanged, and only by the app it was opened for. */
 const postOutside = (app: string, m: { id?: unknown; data?: unknown }) => {
     if (!outside || outside.app !== app || outside.id !== m.id) return;
-    outside.frame.contentWindow?.postMessage(m.data, outside.origin);
+    outside.opened.post(m.data);
 };
 
-/** A message from that page: taken only at its origin, handed to the app that asked. */
-const fromOutside = (event: MessageEvent) => {
-    if (!outside || event.origin !== outside.origin) return;
-    tell(outside.app, { type: "window-message", id: outside.id, data: event.data });
+/** A message from that window (opener.ts took it only from that window at its origin): handed to the app that asked. */
+const fromOutside = (id: number, data: unknown) => {
+    if (!outside || outside.id !== id) return;
+    // The first thing it says is answered with the dock's own word on which app asked, before anything of the app's.
+    if (!outside.named) {
+        outside.named = true;
+        outside.opened.post({ dock: 1, type: "from", app: outside.app });
+    }
+    tell(outside.app, { type: "window-message", id, data });
 };
 
 // ---------------------------------------------------------------------

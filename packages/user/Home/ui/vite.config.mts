@@ -20,5 +20,7 @@ export default defineConfig((config) => ({
     build: {
         minify: true,
         sourcemap: false,
+        // Two documents: the dock, and its small frame that opens a window of another network (src/opener.ts).
+        rollupOptions: { input: { index: path.resolve(appDirectory, "index.html"), opener: path.resolve(appDirectory, "opener.html") } },
     },
 }));

@@ -47,21 +47,11 @@
                 </header>
                 <div id="ask-body"></div>
             </section>
-            <!-- A page of another network that an app asked for (main.ts, "another network"). -->
-            <section id="outside" hidden>
-                <header>
-                    <div class="grow">
-                        <b id="outside-host"></b>
-                        <small id="outside-why"></small>
-                    </div>
-                    <button class="info" type="button" aria-label="About this window" data-tip="This page belongs to another network. It cannot see your apps here; it can only exchange messages with the app that opened it."></button>
-                    <button class="press quiet" type="button" data-do="outside-close">Close</button>
-                </header>
-                <div id="outside-body"></div>
-            </section>
         </main>
-        <!-- The dock's own question before a page of another network is opened. -->
+        <!-- The dock's own question before a window of another network is opened, and its note while one is open. -->
         <div id="bar" hidden></div>
+        <!-- The frame of the dock's own that opens that window (src/opener.ts). -->
+        <iframe id="opener" src="/opener.html" title="" hidden></iframe>
         <nav id="foot" aria-label="Apps"></nav>
         <div class="veil" id="veil"><div class="sheet" id="sheet"></div></div>
         <noscript>The desktop needs scripts to run.</noscript>

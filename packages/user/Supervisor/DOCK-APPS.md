@@ -101,47 +101,69 @@ request the dock could show.
   decision still works on its own host and is harmless in the dock (the
   frame is taken away).
 
-## 7. A page of another network — there
+## 7. A window of another network — there
 
-For a page that must talk to a page of ANOTHER network (the bridge's check of
-the other chain). A framed page cannot open a window, and must not hold one.
+For a page that must talk to a page of ANOTHER network, which has to run as
+the person signed in THERE (the bridge's check of the other chain). Only a
+window of its own gives that page a session; a frame of another site gets
+none. A framed page cannot open a window, and must not hold one.
 
 ```ts
-const w = await dock.window("https://bridge.other.example/embed");   // resolves when the person pressed Open and it loaded
-w.post({ … });                       // delivered to that page, at that origin only, unchanged
-w.onMessage((data) => { … });        // only what that page sent, from that origin
+// inside the person's press:
+const w = await dock.window("https://bridge.other.example/check");
+w.onMessage((data) => { … });        // only what that window sent, from that origin
+w.post({ … });                       // delivered to that window, at that origin only, unchanged
 w.close();
-await w.closed;
+await w.closed;                       // also when the person closes the window
 ```
 
-**It is a frame, not a new window.** In the dock, the dock asks the person in
-its own bar ("<App> wants to open a page from <host>" and Open), and on that
-press shows the page in a box of its own over the app, named by its host. On
-its own host the library draws the same box on the page. A new window was
-decided against: a window that this tab opened can send this tab somewhere
-else, and a frame cannot.
+- **In the dock**, the dock asks the person in its own bar ("<App> wants to
+  open <host> in a new window" and Open) and opens the window on that press.
+  The promise resolves then, and rejects if the person says "Not now", if the
+  browser opens nothing, or if another such window is open.
+- **On its own host** the library opens the window at once, so the call must
+  be made inside the click handler.
+- Only `https` addresses that are not this network's own; one at a time.
 
-What the OTHER network's page must do, since this decides how it is written:
+**What the other network's window sees, and must do:**
 
-- **Allow the frame.** Its `frame-ancestors` must name `home.<this network>`
-  (the dock) and, for an app on its own host, that app's host.
-- **Speak to `window.parent`, not `window.opener`.** There is no opener.
-- **Check `event.origin`.** Under the dock every message it gets comes from
-  `home.<this network>`, whichever app asked; on an app's own host, from that
-  app's host. So it accepts exactly those origins of a network.
-- **Read the first message to know which app asks.** Before anything of the
-  app's is passed, it is sent `{ dock: 1, type: "from", app: "<app>" }`. Under
-  the dock that is the dock's own word (the dock knows the app by the frame it
-  made for it), and it is the only way to tell apps apart there. On an app's
-  own host the library sends the same message, and the origin says the same.
-- Answer with `event.source.postMessage(data, event.origin)`.
+- It was opened by a window, so it speaks to `window.opener`.
+- **It speaks first**: when it is ready it posts something to its opener
+  (`window.opener.postMessage(…, "*")` is fine: it does not know the origin
+  yet). Nothing sent before that is sure to arrive.
+- **The first thing it is told names the asking app**:
+  `{ dock: 1, type: "from", app: "<app>" }`, in answer to its first message.
+  Under the dock that is the dock's own word (the dock knows the app by the
+  frame it made for it), and it is the only way to tell apps apart there.
+- **It checks `event.origin` on every message, and accepts exactly two origins
+  of a network**: `home.<network>` (the dock: every message arrives from there,
+  whichever app asked) and the asking app's own host (the app on a page of
+  its own).
+- It answers with `event.source.postMessage(data, event.origin)`.
 
 The dock passes the app's messages through unchanged and reads none of them.
-It never lets one app post into, or hear from, a page another app asked for.
-Only `https` addresses that are not this network's own; one such page at a
-time. That page shares nothing with the apps here but those messages: it is
-another site in a frame, with storage of its own, so it is not signed in to
-anything there unless it signs in inside the box.
+It never lets one app post into, or hear from, a window another app asked for.
+
+**The opener risk, measured and accepted.** A window can reach the page that
+opened it and, in some browsers, send it to another address. Under the dock
+the window is opened by a small frame of the dock's own, so its opener is
+that frame and not the dock's page. Measured with a window of another site
+(`~/agents/app/two-chain-frames/measure-opener.mjs`):
+
+| Browser | Can it send the dock's tab away? | Can it navigate the small frame? |
+|---|---|---|
+| Chromium 159 | no (SecurityError for `opener.top` and `opener.parent`) | no |
+| Firefox 159 (Playwright's build) | **yes**, through `opener.top` and `opener.parent` | no |
+| Safari | not measured | not measured |
+
+Opened by the page itself (an app on its own host), the window can send that
+page away in both browsers. So the frame removes the risk in Chromium and not
+in Firefox. Where it remains it is accepted, for these reasons: a page that
+replaced the dock is at another address, which the browser shows; a passkey is
+bound to its own host and signs nothing there; and whatever the other
+network's window answers is advice: what happened is read from the chain. The
+dock keeps its state on the device, so when the person comes back to it, it
+is as they left it.
 
 ## 8. What the dock tells and takes
 

@@ -148,15 +148,15 @@ body[data-signed="out"] #top { left: 0; }
 .info::after { content: attr(data-tip); display: none; position: absolute; z-index: 60; top: 26px; left: 50%; transform: translateX(-50%); width: 260px; padding: 10px 12px; border-radius: 10px;
     background: #1c232c; color: #e9edf2; font-size: 12.5px; line-height: 1.4; font-style: normal; text-align: left; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); }
 .info:hover::after, .info:focus::after { display: block; }
-#ask .info::after, #outside .info::after, #bar .info::after { left: auto; right: 0; transform: none; }
+#ask .info::after, #bar .info::after { left: auto; right: 0; transform: none; }
 
 /* ---- another app's own page, on top of the app that asked ---- */
-#ask, #outside { position: absolute; z-index: 8; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 28px 16px; background: rgba(10, 14, 20, .55); }
-#ask > header, #outside > header { width: min(560px, 100%); display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; }
-#ask > header small, #outside > header small { display: block; color: var(--soft); }
+#ask { position: absolute; z-index: 8; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 28px 16px; background: rgba(10, 14, 20, .55); }
+#ask > header { width: min(560px, 100%); display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; }
+#ask > header small { display: block; color: var(--soft); }
 #ask .mark { width: 34px; height: 34px; font-size: 16px; }
-#ask-body, #outside-body { position: relative; width: min(560px, 100%); flex: 1; min-height: 0; max-height: 620px; background: var(--card); border: 1px solid var(--line); border-radius: 0 0 16px 16px; overflow: hidden; box-shadow: 0 20px 60px rgba(0, 0, 0, .4); }
-#ask-body iframe, #outside-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--card); }
+#ask-body { position: relative; width: min(560px, 100%); flex: 1; min-height: 0; max-height: 620px; background: var(--card); border: 1px solid var(--line); border-radius: 0 0 16px 16px; overflow: hidden; box-shadow: 0 20px 60px rgba(0, 0, 0, .4); }
+#ask-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--card); }
 .waiting { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 20px; background: var(--card); }
 .waiting p { margin: 0; font-weight: 600; }
 .waiting p.hint { font-weight: 400; }

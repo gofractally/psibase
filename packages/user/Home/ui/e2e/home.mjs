@@ -52,16 +52,18 @@ await context.addInitScript(
     },
     [HARNESS, SHOP],
 );
-// A page of ANOTHER NETWORK: answered here, so that nothing outside this machine is asked. It answers each message it
-// is sent with what it was sent, who sent it, and what it can see of the pages above it.
+// A page of ANOTHER NETWORK: answered here, so that nothing outside this machine is asked. It says hello to whoever
+// opened it, answers each message with what it was sent and who sent it, and TRIES TO SEND THE DOCK'S TAB AWAY.
 await context.route(`${OTHER}/**`, (route) =>
     route.fulfill({
         status: 200,
         contentType: "text/html",
-        body: `<!doctype html><title>another network</title><p id="said">The other network's page.</p><script>
-            addEventListener("message", (e) => { let top = "unreadable"; try { top = String(window.top.location.href); } catch (x) { top = x.name; }
-                e.source.postMessage({ echo: e.data, from: e.origin, top, storage: (() => { try { return localStorage.length; } catch (x) { return x.name; } })() }, e.origin); });
-            parent.postMessage({ hello: "from the other network" }, "*");
+        body: `<!doctype html><title>another network</title><p>The other network's page.</p><script>
+            const seen = { hasOpener: !!window.opener };
+            try { seen.openerIsItsTop = window.opener === window.opener.top; } catch (x) { seen.openerIsItsTop = x.name; }
+            try { window.opener.top.location.href = location.origin + "/taken-over"; seen.sentTheTabAway = "no error"; } catch (x) { seen.sentTheTabAway = x.name; }
+            addEventListener("message", (e) => e.source.postMessage({ echo: e.data, from: e.origin, sourceIsOpener: e.source === window.opener }, e.origin));
+            window.opener.postMessage({ hello: "from the other network", seen }, "*");
         </script>`,
     }),
 );
@@ -255,8 +257,9 @@ await step(p, "declined on the wallet's page: it comes down and the shop hears \
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });
 });
 
-await step(p, "a page of ANOTHER NETWORK: the app asks, the dock asks the person in its own bar naming the host, nothing loads before Open; then messages pass both ways and that page sees nothing of the dock", async () => {
+await step(p, "a WINDOW of another network: the app asks, the dock asks the person in its own bar naming the host, nothing opens before Open; the window is told which app asks, messages pass both ways, and it cannot send the dock's tab away", async () => {
     const f = frameOf(page, SHOP);
+    const before = tops().length;
     await f.evaluate((to) => {
         window.other = undefined;
         window.lib.dock.window(to).then(
@@ -269,32 +272,38 @@ await step(p, "a page of ANOTHER NETWORK: the app asks, the dock asks the person
     }, `${OTHER}/embed`);
     await page.waitForSelector("#bar:not([hidden])", { timeout: T });
     const said = (await page.locator("#bar").innerText()).replace(/\s+/g, " ");
-    check(said.includes("bridge.other-network.example") && /wants to open a page from/.test(said), `the dock's bar says: ${said}`);
-    check(!page.frames().some((x) => x.url().startsWith(OTHER)), "the other network's page was loaded before the person pressed Open");
-    await page.click('#bar [data-do="outside-open"]');
-    await f.waitForFunction(() => !!window.other, null, { timeout: T });
+    check(said.includes("bridge.other-network.example") && /wants to open/.test(said), `the dock's bar says: ${said}`);
+    check(context.pages().length === 1, "a window was opened before the person pressed Open");
+    const [opened] = await Promise.all([context.waitForEvent("page", { timeout: T }), page.click('#bar [data-do="outside-open"]')]);
+    await f.waitForFunction(() => !!window.other && window.heard.some((m) => m?.hello), null, { timeout: T });
+    const hello = (await f.evaluate(() => window.heard)).find((m) => m.hello);
+    // What that window could see and do of the page that opened it.
+    check(hello.seen.hasOpener && hello.seen.openerIsItsTop === false, `its opener: ${JSON.stringify(hello.seen)}`);
+    check(hello.seen.sentTheTabAway === "SecurityError" && new URL(page.url()).host === `home.${root}` && tops().length === before, `it tried to send the dock's tab away: ${hello.seen.sentTheTabAway}; the tab is at ${page.url()}`);
     await f.evaluate(() => window.other.post({ ask: "would you take 5 PSI?" }));
-    await f.waitForFunction(() => window.heard.some((m) => m?.echo), null, { timeout: T });
+    await f.waitForFunction(() => window.heard.some((m) => m?.echo?.ask), null, { timeout: T });
     const heard = await f.evaluate(() => window.heard);
-    const answer = heard.find((m) => m.echo);
-    check(answer.echo.ask === "would you take 5 PSI?" && answer.from === HOME, `the other page heard it from ${answer.from}: ${JSON.stringify(answer)}`);
-    check(answer.top === "SecurityError", `the other page read the dock's address: ${answer.top}`);
-    // The first thing that page was told is the dock's own word on which app asked (it echoed that too).
-    const first = heard.find((m) => m.echo?.type === "from");
-    check(first && first.echo.dock === 1 && first.echo.app === SHOP && first.from === HOME, `what the other page was told first: ${JSON.stringify(heard[0]).slice(0, 200)}`);
-    const box = page.frames().find((x) => x.url().startsWith(OTHER));
-    const sandbox = await page.locator("#outside-body iframe").getAttribute("sandbox");
-    check(box && !/allow-top-navigation|allow-popups/.test(sandbox), `the box's sandbox: ${sandbox}`);
-    check((await page.locator("#outside-host").innerText()) === "bridge.other-network.example", "the box is not named by its host");
+    const answer = heard.find((m) => m.echo?.ask);
+    check(answer.echo.ask === "would you take 5 PSI?" && answer.from === HOME, `the window heard the app's message from ${answer.from}: ${JSON.stringify(answer)}`);
+    // The first thing it was told, in answer to its hello, is the dock's own word on which app asks.
+    const first = heard.find((m) => m.echo);
+    check(first.echo.dock === 1 && first.echo.type === "from" && first.echo.app === SHOP && first.from === HOME, `what the window was told first: ${JSON.stringify(first)}`);
+    // Another app's page cannot post into it: the wallet's frame asks, and nothing reaches the window.
+    await frameOf(page, "tokens")?.evaluate(() => window.parent.postMessage({ dock: 1, type: "window-post", id: 1, data: { intruder: true } }, "*")).catch(() => undefined);
+    await page.waitForTimeout(500);
+    check(!(await f.evaluate(() => window.heard)).some((m) => m.echo?.intruder), "another app's page posted into the window");
     await shot("5-other-network");
-    // Closed by the person: the app is told.
-    await page.click('#outside [data-do="outside-close"]');
+    const note = (await page.locator("#bar").innerText()).replace(/\s+/g, " ");
+    check(/is open in another window/.test(note), `while it is open the dock says: ${note}`);
+    // Closed from the dock: the window closes and the app is told.
+    await page.click('#bar [data-do="outside-close"]');
     await f.evaluate(() => window.other.closed);
-    check(!page.frames().some((x) => x.url().startsWith(OTHER)), "the other network's page is still loaded");
+    await opened.waitForEvent("close", { timeout: 5000 }).catch(() => undefined);
+    check(opened.isClosed(), "the window is still open");
     // An address of THIS network is not opened this way.
     const refused = await f.evaluate((to) => window.lib.dock.window(to).then(() => "opened", (e) => String(e.message)), `${originOf("tokens")}/`);
     check(refused === "not an address of another network", `asked for an app of this network: ${refused}`);
-    return `the bar: "${said}"; the other page heard the message from ${answer.from} and could not read the page above it`;
+    return `the bar: "${said}"; the window's opener is not the dock's page, and its try at sending the tab away gave ${hello.seen.sentTheTabAway}`;
 });
 
 await done();
