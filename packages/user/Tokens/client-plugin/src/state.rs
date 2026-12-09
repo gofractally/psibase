@@ -534,6 +534,7 @@ pub fn balance_line(balance: &Balance, token: api::TokenInfo) -> api::BalanceLin
         held_for_others: balance.held_for_others.clone(),
         state: balance.state.clone(),
         frozen: balance.frozen,
+        accepted: balance.accepted,
     }
 }
 

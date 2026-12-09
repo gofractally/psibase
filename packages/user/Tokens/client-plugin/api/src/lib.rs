@@ -162,6 +162,9 @@ pub struct BalanceLine {
     /// The token's issuer has frozen the user's balance: nothing arrives
     /// and nothing leaves until it is unfrozen.
     pub frozen: bool,
+    /// The user has accepted the token: this is a balance, and not only
+    /// a line for something that waits or is held for them.
+    pub accepted: bool,
 }
 
 /// A transfer that waits to be accepted.

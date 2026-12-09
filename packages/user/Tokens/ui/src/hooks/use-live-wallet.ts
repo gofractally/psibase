@@ -41,6 +41,7 @@ const zBalances = page(
         held_for_others: z.string(),
         state: zTokenState,
         frozen: z.boolean(),
+        accepted: z.boolean(),
     }),
 );
 
@@ -200,9 +201,7 @@ export function useLiveWallet(user: string | null | undefined): LiveWallet {
                     heldForOthers: node.held_for_others,
                     state: node.state,
                     frozen: node.frozen,
-                    // (A balance the plugin lists is a row of the user's
-                    // own: the token is accepted.)
-                    accepted: true,
+                    accepted: node.accepted,
                 })),
                 pending: waiting.edges.map(({ node }) => ({
                     tokenId: node.token_id,
