@@ -97,9 +97,12 @@ Each with the alternative that was not taken.
     screens would be taken for `cli` itself; carried with the dock's word for
     each named app, they would get the dock's wider rule. So for now its
     plugin calls are its own frame's, as the terminal page's, under `cli`'s
-    own session, and a screen that needs another app's approval is answered
-    with that app's refusal, as in a tab: the dock's approval page is not
-    shown for it. Alternative, not built: the dock carries the terminal's
+    own session. WHAT A PERSON MEETS: a screen in the Terminal that needs
+    another app's approval (a payment the wallet has to allow) is told so in
+    that app's words and is not shown the approval there; they open the
+    Wallet from the dock, decide it under its waiting requests, and repeat
+    the action in the Terminal. The dock's approval page is not put up for
+    it. Alternative, not built: the dock carries the terminal's
     channels with a second mark ("the terminal page, in the dock") that keeps
     the narrower rule, and carries its three own requests (a view's file,
     which apps have views, a file chooser's answer).
