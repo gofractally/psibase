@@ -899,7 +899,7 @@ def c4_issuer(alice, bob):
     # can say what happens to deposits of it: an act of its own.
     check(b.fails('set_token_state', {'token': token, 'state': 'accept'}) is not None,
           'set_token_state: refused for a token bob has not accepted')
-    check(b.call('acceptance', {'token': token})['accepted'] is False, 'acceptance: bob has not accepted the token')
+    check(b.call('acceptance_state', {'token': token})['accepted'] is False, 'acceptance: bob has not accepted the token')
     b.call('accept_token', {'token': token})
     b.call('set_token_state', {'token': token, 'state': 'accept'})
     a.call('send', {'token': token, 'to': 'bob', 'amount': '10', 'memo': '', 'require_ack': False})
@@ -923,7 +923,7 @@ def c4_issuer(alice, bob):
     a.wait('escrow_changed')
     check(not [e for e in a.call('held_for_me', PAGE)['edges'] if e['node']['custodian'] == 'symbol'], 'withdraw: it is back in her balance')
     b.drain()
-    a.call('deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': 'bob', 'kind': 2, 'amount': '1', 'memo': 'fuel'})
+    a.call('deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': 'bob', 'kind': 31, 'amount': '1', 'memo': 'fuel'})
     check('deposit 1 PSI with vserver for bob' in a.call('requests', {'page': {'first': 1}})['edges'][0]['node']['what'], 'deposit_for: fuel for bob')
 
     # The issuer is the account that created the token, for good: bob
@@ -944,7 +944,7 @@ def c4_issuer(alice, bob):
     def stands(session, wanted, what, seconds=20):
         end = time.time() + seconds
         while True:
-            got = session.call('acceptance', {'token': theirs['id']})
+            got = session.call('acceptance_state', {'token': theirs['id']})
             if (got['accepted'], got['standing'], got['refused']) == wanted:
                 return check(True, what)
             if time.time() > end:
@@ -2175,7 +2175,7 @@ def c11_fuel(alice, bob):
     # bob buys dry a little fuel (anybody may, for anybody) and sends
     # tokens, which wait for dry to accept: that takes one transaction,
     # which the little fuel pays for.
-    bob.call('tokens', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 2, 'amount': '0.3', 'memo': 'a little fuel'})
+    bob.call('tokens', 'deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': dry.name, 'kind': 31, 'amount': '0.3', 'memo': 'a little fuel'})
     bob.call('tokens', 'send', {'token': 1, 'to': dry.name, 'amount': '40', 'memo': 'to buy fuel with', 'require_ack': False})
     d = dry.session('tokens')
     # (bob's transfer is applied; dry's wallet shows it when its block's
