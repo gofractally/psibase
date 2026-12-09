@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { DOCK_APP, DOCK_RETURN, framedByDock, returnToDock, withDockReturn } = await import("../src/dock.ts");
+const { DOCK_APP, DOCK_RETURN, framedByDock, ownsTab, returnToDock, withDockReturn } = await import("../src/dock.ts");
 
 const DOCK = `https://${DOCK_APP}.net.example:8443`;
 const page = (ancestors, framed = true) => {
@@ -65,4 +65,11 @@ test("without the mark nothing happens, and nothing in a frame", () => {
     const framed = at(`?${DOCK_RETURN}=1`, false);
     assert.equal(returnToDock(framed.w), false);
     assert.deepEqual(framed.went, []);
+});
+
+test("only a page of its own may take the tab somewhere without a press: a framed page never, in the dock or under any other parent", () => {
+    const own = {};
+    own.top = own;
+    assert.equal(ownsTab(own), true);
+    assert.equal(ownsTab({ top: {} }), false);
 });

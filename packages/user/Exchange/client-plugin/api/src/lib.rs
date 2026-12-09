@@ -64,6 +64,10 @@ pub struct Token {
     /// The issuer's contract answers for its transfers, or may come to:
     /// what the exchange pays of it is paid in a transaction of its own.
     pub proxied: bool,
+    /// What the wallet says stands beside `symbol` on request (the (i)):
+    /// the issuer's name of the token where it is shown by a registered
+    /// symbol; empty otherwise. The wallet's word, like `symbol`.
+    pub note: String,
 }
 
 /// One book.

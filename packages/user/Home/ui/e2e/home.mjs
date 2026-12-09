@@ -92,22 +92,45 @@ const P = (args, input) => execFileSync(cli, [...args, "-a", `http://${process.e
 const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === who;
 
 /** Opens `app` from the dock and brings its page up: the dock's own question, once, if the app was never opened as this account. */
-const open = async (app, up) => {
-    await page.click(`#dock [data-open="${app}"]`);
+const openFor = async (q, who, app, up, beforePress) => {
+    const tab = q.page;
+    await tab.click(`#dock [data-open="${app}"]`);
     const end = Date.now() + T;
     let asked = "nothing was asked";
     for (;;) {
-        const f = frameOf(page, app);
-        if (f && new URL(page.url()).host === `home.${root}` && (await f.evaluate(up).catch(() => false))) return asked;
-        if (Date.now() > end) throw new Error(`${app} did not come up in its frame`);
-        const connect = page.locator('#note:not([hidden]) [data-do="connect"]');
-        if (new URL(page.url()).host === `home.${root}` && (await connect.isVisible().catch(() => false))) {
-            asked = `the dock said "${(await page.locator("#note").innerText()).replace(/\s+/g, " ").slice(0, 80)}"`;
+        // THE DOCK'S NOTE FIRST: an app that is not open as this account is not "up", whatever its page shows behind
+        // the note. (Asked the other way round, a page that starts before it is entered ended this wait with the
+        // note still over it: the terminal's did, on a quick machine.)
+        const connect = tab.locator('#note:not([hidden]) [data-do="connect"]');
+        if (new URL(tab.url()).host === `home.${root}` && (await connect.isVisible().catch(() => false))) {
+            asked = `the dock said "${(await tab.locator("#note").innerText()).replace(/\s+/g, " ").slice(0, 80)}"`;
+            if (beforePress) await beforePress();
             await connect.click();
-            await carryOn(p, A, async () => new URL(page.url()).host === `home.${root}`, 60000);
+            await carryOn(q, who, async () => new URL(tab.url()).host === `home.${root}`, 60000);
+        } else {
+            const f = frameOf(tab, app);
+            if (f && new URL(tab.url()).host === `home.${root}` && (await f.evaluate(up).catch(() => false)) && !(await tab.locator("#note:not([hidden])").isVisible().catch(() => false))) return asked;
         }
-        await page.waitForTimeout(150);
+        if (Date.now() > end) throw new Error(`${app} did not come up in its frame`);
+        await tab.waitForTimeout(150);
     }
+};
+const open = (app, up, beforePress) => openFor(p, A, app, up, beforePress);
+
+/**
+ * THE TERMINAL BEFORE IT IS ENTERED, under the dock's note: it has started nothing. (It once started as nobody,
+ * heard from the dock's supervisor that the account is somebody, loaded itself again and then said "this session
+ * is over" under the note.) Looked at for longer than that took.
+ */
+const terminalWaits = (q, who) => async () => {
+    await q.page.waitForTimeout(4000);
+    const f = frameOf(q.page, "cli");
+    const state = await f?.evaluate(() => ({ ready: window.__cli?.ready === true, text: window.__cli?.text() ?? "" })).catch(() => undefined);
+    check(state, "the terminal's frame is not there under the dock's note");
+    check(!state.ready, `the terminal started before it was entered as ${who}:\n${state.text}`);
+    check(!/session is over/.test(state.text) && state.text.includes(`The terminal is not open as ${who} yet.`), `under the dock's note the terminal shows:\n${state.text}`);
+    const said = q.log.filter((l) => /do not agree on who is signed in/.test(l));
+    check(said.length === 0, `the terminal's page said: ${said.join(" | ")}`);
 };
 
 await step(p, `${A} signs up, and the dock opens as ${A}: a header with the account, the installed apps in the dock by name, no frame yet`, async () => {
@@ -309,6 +332,11 @@ await step(p, "asked again and closed with \"Not now\": the page comes down, the
     const from = pushes.length;
     await startBuying("dock two");
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
+    // (The place for it is shown before its frame has an address: waited for, not assumed.)
+    for (const end = Date.now() + T; !approval(); ) {
+        if (Date.now() > end) throw new Error("the wallet's approval page did not come up");
+        await page.waitForTimeout(100);
+    }
     await approval().getByTestId("approve-yes").waitFor({ timeout: T });
     await page.click('#ask [data-do="ask-close"]');
     const result = await bought();
@@ -387,7 +415,8 @@ await step(p, "a WINDOW of another network: the app asks, the dock asks the pers
 });
 
 await step(p, "the Terminal, from the dock: every app's text screen in a page, through the dock's one supervisor like any app; the wallet's screen opens in it and shows the account's PSI", async () => {
-    const asked = await open("cli", () => window.__cli?.ready === true);
+    const asked = await open("cli", () => window.__cli?.ready === true, terminalWaits(p, A));
+    check(asked !== "nothing was asked", "the dock did not ask before the terminal was opened as this account");
     const f = frameOf(page, "cli");
     const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
     const until = async (ok, why) => {
@@ -516,5 +545,63 @@ await step(p, "a browser that does not say where a request comes from: the app's
     await shot("7-no-referer");
     return `the node: 403 with no Referer, ${said.status()} with the dock's; the dock: "${words}"; the frame holds the node's refusal: ${String(refused).slice(0, 90)}`;
 });
+
+// THE OTHER ORDER, by somebody else in a browser of their own: the walk above opens the Wallet first and the Terminal
+// after it; here the Terminal is the first app the account opens, and the Wallet the second.
+const B = `dl${rand()}`;
+await step(p, `somebody else (${B}) opens the Terminal FIRST and the Wallet second: under the dock's note the terminal starts nothing, after the one press it is ${B}'s, and the wallet opens beside it`, async () => {
+    const q = await person();
+    const tab = q.page;
+    const home = async () => new URL(tab.url()).host === `home.${root}` && (await tab.evaluate(() => window.__home?.account)) === B;
+    await signUpAtWww(q, B);
+    await tab.goto(`${HOME}/`);
+    if (!(await carryOn(q, B, home, 20000).then(() => true, () => false))) {
+        await tab.waitForSelector('#welcome:not([hidden]) [data-do="sign-in"]', { timeout: T });
+        await tab.click('#welcome:not([hidden]) [data-do="sign-in"]');
+        await carryOn(q, B, home, 90000);
+    }
+    await tab.waitForSelector('#dock [data-open="cli"]', { timeout: T });
+    const asked = await openFor(q, B, "cli", () => window.__cli?.ready === true, terminalWaits(q, B));
+    check(asked !== "nothing was asked", "the dock did not ask before the terminal was opened as this account");
+    const loads = () => q.navigations.filter((n) => !n.top && new URL(n.url || "about:blank").host === `cli.${root}`).length;
+    const screen = () => frameOf(tab, "cli")?.evaluate(() => window.__cli?.text() ?? "").catch(() => "") ?? "";
+    const end = Date.now() + T;
+    let landing = "";
+    // (Its first screen lists the apps by their accounts for somebody who has used none yet: the wallet is "tokens" there.)
+    while (!(landing.split("\n")[0].includes(B) && /Your apps/.test(landing) && /\d\s+(Wallet|tokens)/.test(landing))) {
+        if (Date.now() > end) {
+            await tab.screenshot({ path: `${shots}/fail-terminal-first.png` }).catch(() => {});
+            throw new Error(`the terminal does not show its landing screen as ${B}: "${landing.replace(/\s+/g, " ").slice(0, 200)}"; its frame was loaded ${loads()} times; the dock: ${JSON.stringify(await dockState(tab).catch(() => null))}; ${q.log.slice(-8).join(" | ")}`);
+        }
+        await tab.waitForTimeout(150);
+        landing = await screen();
+    }
+    // The Wallet second. (Where frames' storage is kept apart its own page does not come up yet, as in the step above: said, not failed.)
+    let wallet = "the wallet's page is up beside it";
+    try {
+        await openFor(q, B, "tokens", () => !!document.querySelector('[data-testid="token-row"]'));
+    } catch (e) {
+        if (!PARTITIONED) throw e;
+        wallet = "the wallet's own page NOT UP in this mode (as above)";
+    }
+    const state = await dockState(tab);
+    check(state.active === "tokens" && state.open.includes("cli") && state.open.includes("tokens"), `the dock: ${JSON.stringify(state)}`);
+    // Back to the Terminal: still this account's. (The press for the wallet took the tab through the sign-in page
+    // and back, so the terminal's page is loaded anew when it is shown again; what it must not do is start as
+    // anybody else, or say that the session is over.)
+    await tab.click('#dock [data-open="cli"]');
+    let after = "";
+    for (const until = Date.now() + T; !(after.split("\n")[0].includes(B) && /Your apps/.test(after)); ) {
+        if (Date.now() > until) throw new Error(`back at the terminal it shows: "${after.replace(/\s+/g, " ").slice(0, 200)}"; the dock: ${JSON.stringify(await dockState(tab).catch(() => null))}`);
+        await tab.waitForTimeout(150);
+        after = await screen();
+    }
+    check(!/session is over/.test(after) && !(await tab.locator("#note:not([hidden])").isVisible()), `back at the terminal: ${after.replace(/\s+/g, " ").slice(0, 200)}`);
+    const said = q.log.filter((l) => /do not agree on who is signed in/.test(l));
+    check(said.length === 0, `the terminal's page said: ${said.join(" | ")}`);
+    await tab.screenshot({ path: `${shots}/8-terminal-first.png` }).catch(() => {});
+    await q.context.close();
+    return `${asked}; the terminal's first line: ${landing.split("\n")[0].trim().replace(/\s+/g, " ").slice(0, 60)}; ${wallet}`;
+}, false);
 
 await done();
