@@ -220,10 +220,6 @@ fn verify_config_row(key: &[u8], value: &[u8]) -> Result<()> {
         u64::from(row.maxUiEvents) + u64::from(row.maxHistoryEvents) <= (1u64 << 20),
         "maxUiEvents and maxHistoryEvents too big",
     )?;
-    check(
-        row.cannot_fail_events_per_block() <= crate::index_threads::MAX_BLOCK_INDEX_EVENTS,
-        "maxCannotFailEventsPerBlock is more than the index requests a block may hold",
-    )?;
     // The limits on calls (gofractally/psibase#2409): no deeper than a trace
     // can be encoded, and no lower than the transaction that sets them
     // again needs, whoever writes the row.
@@ -231,6 +227,21 @@ fn verify_config_row(key: &[u8], value: &[u8]) -> Result<()> {
         Some(error) => Err(Error::msg(error)),
         None => Ok(()),
     }
+}
+
+/// A write of the row of the index threads' settings
+/// (`psibase::IndexConfigRow`).
+fn verify_index_config_row(key: &[u8], value: &[u8]) -> Result<()> {
+    check(strict::<psibase::IndexConfigRow>(value), "IndexConfigRow has invalid format")?;
+    let row: psibase::IndexConfigRow = psio::from_pssz_trusted(value);
+    check(
+        key == psio::to_key(&row.key()).as_slice(),
+        "IndexConfigRow has incorrect key",
+    )?;
+    check(
+        row.maxCannotFailEventsPerBlock <= crate::index_threads::MAX_BLOCK_INDEX_EVENTS,
+        "maxCannotFailEventsPerBlock is more than the index requests a block may hold",
+    )
 }
 
 /// `psibase::VMOptions` as the admission crate's type: the same 28 members
@@ -313,6 +324,8 @@ fn verify_write_constrained(
         Ok(())
     } else if table == nt::SCHEDULED_SNAPSHOT_TABLE {
         verify_scheduled_snapshot_row(key, value)
+    } else if table == nt::INDEX_CONFIG_TABLE {
+        verify_index_config_row(key, value)
     } else {
         Err(Error::msg("Unrecognized key in nativeConstrained"))
     }
@@ -1535,17 +1548,17 @@ impl Host for NativeFunctions {
         check(value.len as usize <= MAX_UI_EVENT_SIZE, "index request value too large")?;
         // The work of a service that cannot fail is bounded by the number
         // of its events and by their size: the same on every node.
-        if thread == ConfigRow::CANNOT_FAIL_INDEX_THREAD && value.len > ConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE {
+        if thread == psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD && value.len > psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE {
             return Err(Error::msg(format!(
                 "index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE ({}): the value of an index request to the services that cannot fail",
-                ConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE
+                psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE
             ))
             .into());
         }
         // The thread of the services that cannot fail takes no gas: its
         // events are limited by their number.
         check(
-            thread != ConfigRow::CANNOT_FAIL_INDEX_THREAD || gas == 0,
+            thread != psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD || gas == 0,
             "an index request to the thread of the services that cannot fail states no gas",
         )?;
         let (memory, host) = cx.memory_and_host();
@@ -1729,6 +1742,39 @@ impl NativeFunctions {
 #[cfg(test)]
 mod config_row_tests {
     use super::*;
+
+    /// The row of the index threads' settings: 16 bytes in one fixed
+    /// form (two u32 and an account, little-endian), under table 24 of
+    /// `native`. The node checks it whoever writes it.
+    #[test]
+    fn the_index_settings_are_a_row_of_their_own() {
+        use psibase::IndexConfigRow;
+        let row = IndexConfigRow::default();
+        let key = psio::to_key(&row.key());
+        assert_eq!(key, [0, 24, 0]);
+        let bytes = psio::to_pssz(&row);
+        assert_eq!(bytes, [7, 0, 0, 0, 0xe8, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(row.root_service(), None);
+        let verify = |key: &[u8], bytes: &[u8]| verify_index_config_row(key, bytes).map_err(|e| e.what());
+        assert_eq!(verify(&key, &bytes), Ok(()));
+        let named = IndexConfigRow { eventRootService: AccountNumber::new(5), ..row.clone() };
+        assert_eq!(named.root_service(), Some(AccountNumber::new(5)));
+        assert_eq!(verify(&key, &psio::to_pssz(&named)), Ok(()));
+        // Any other length is not the row
+        assert_eq!(verify(&key, &bytes[..12]).unwrap_err(), "IndexConfigRow has invalid format");
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert_eq!(verify(&key, &longer).unwrap_err(), "IndexConfigRow has invalid format");
+        assert_eq!(verify(&[0, 24, 0, 0], &bytes).unwrap_err(), "IndexConfigRow has incorrect key");
+        // A block holds at most 65,535 index requests
+        let most = IndexConfigRow { maxCannotFailEventsPerBlock: 65_535, ..row.clone() };
+        assert_eq!(verify(&key, &psio::to_pssz(&most)), Ok(()));
+        let over = IndexConfigRow { maxCannotFailEventsPerBlock: 65_536, ..row.clone() };
+        assert_eq!(
+            verify(&key, &psio::to_pssz(&over)).unwrap_err(),
+            "maxCannotFailEventsPerBlock is more than the index requests a block may hold"
+        );
+    }
 
     fn verify_bytes(row: &ConfigRow, bytes: &[u8]) -> std::result::Result<(), String> {
         verify_config_row(&psio::to_key(&row.key()), bytes).map_err(|e| e.what())

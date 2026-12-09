@@ -42,6 +42,8 @@ pub const USAGE_TABLE: NativeTable = 20;
 pub const USAGE_CONFIG_TABLE: NativeTable = 21;
 pub const SOCKET_IDENTITY_TABLE: NativeTable = 22;
 pub const RUN_ORIGIN_TABLE: NativeTable = 23;
+/// [`IndexConfigRow`]: objective, in the `native` database.
+pub const INDEX_CONFIG_TABLE: NativeTable = 24;
 
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
@@ -102,27 +104,6 @@ pub struct ConfigRow {
     /// The least a row's key and value are billed as. Read it through
     /// [`ConfigRow::storage_min_object`].
     pub storageMinObject: Option<u32>,
-    /// The most index requests a block may make to the index thread of
-    /// the services that cannot fail (thread
-    /// [`ConfigRow::CANNOT_FAIL_INDEX_THREAD`]). A producer puts off the
-    /// transaction that would pass it; a block that passes it is not
-    /// valid. Read it through [`ConfigRow::cannot_fail_events_per_block`].
-    pub maxCannotFailEventsPerBlock: Option<u32>,
-    /// The most a transaction may make. The transaction that makes one
-    /// more fails. Read it through
-    /// [`ConfigRow::cannot_fail_events_per_transaction`].
-    pub maxCannotFailEventsPerTransaction: Option<u32>,
-    /// The index service whose root is the header's `eventMerkleRoot`
-    /// (the owner, 2026-12-09: "native can read the root of the tree and
-    /// store it in the block header"). With it named, at the end of every
-    /// block the node calls its action `endBlock(blockNum, blockTime)` on
-    /// the index thread of the services that cannot fail, and the header
-    /// takes the last root the service reported in the block
-    /// (`indexSetRoot`), or 32 zero bytes. Naming a service here trusts
-    /// it as the flag [`CodeRow::INDEX_CANNOT_FAIL`] does: nothing limits
-    /// what `endBlock` does. Absent: the header's root is what the status
-    /// row holds, as before. A change holds from the next block.
-    pub eventRootService: Option<AccountNumber>,
 }
 
 /// What the writes of one execution added to and removed from the billed
@@ -180,29 +161,6 @@ impl ConfigRow {
         } else {
             None
         }
-    }
-
-    /// The index thread of the index services that cannot fail
-    /// ([`CodeRow::INDEX_CANNOT_FAIL`]): only they are indexed there, and
-    /// they nowhere else.
-    pub const CANNOT_FAIL_INDEX_THREAD: u32 = 1;
-    /// The owner's, 2026-12-09: "1000 is fine."
-    pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK: u32 = 1000;
-    /// The most bytes of value an index request to the thread of the
-    /// services that cannot fail may have (the owner, 2026-12-09: "value
-    /// size of 1024"). A request with more fails its transaction.
-    pub const MAX_CANNOT_FAIL_EVENT_VALUE: u32 = 1024;
-    /// The owner's, 2026-12-08.
-    pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION: u32 = 7;
-
-    pub fn cannot_fail_events_per_block(&self) -> u32 {
-        self.maxCannotFailEventsPerBlock
-            .unwrap_or(Self::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK)
-    }
-
-    pub fn cannot_fail_events_per_transaction(&self) -> u32 {
-        self.maxCannotFailEventsPerTransaction
-            .unwrap_or(Self::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION)
     }
 
     pub fn call_depth_limit(&self) -> u32 {
@@ -1171,6 +1129,81 @@ impl WasmConfigRow {
     pub const MAX_HANDLES: u32 = 64;
 }
 
+/// What a chain sets for its index threads
+/// (`rust/node/psinode-native/INDEX-THREADS.md`). One row of the `native`
+/// database, table [`INDEX_CONFIG_TABLE`] (24), key [`index_config_key`].
+///
+/// A row of its own, and not members at the end of [`ConfigRow`]: a
+/// service that reads `ConfigRow` with an older form of it, changes a
+/// member and writes it back would drop them.
+///
+/// Absent: [`IndexConfigRow::default`] (7, 1,000, no root service). The
+/// node checks the row when it is written, whoever writes it, and reads
+/// it at the start of each block: a change holds from the next block.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[psio(definition_will_not_change)]
+pub struct IndexConfigRow {
+    /// The most index requests a transaction may make to the index thread
+    /// of the services that cannot fail (thread
+    /// [`IndexConfigRow::CANNOT_FAIL_INDEX_THREAD`]). The transaction
+    /// that makes one more fails.
+    pub maxCannotFailEventsPerTransaction: u32,
+    /// The most a block may make. A producer puts off the transaction
+    /// that would pass it; a block that passes it is not valid.
+    pub maxCannotFailEventsPerBlock: u32,
+    /// The index service whose root is the header's `eventMerkleRoot`
+    /// (the owner, 2026-12-09: "native can read the root of the tree and
+    /// store it in the block header"); account 0 for none. With it named,
+    /// at the end of every block the node calls its action
+    /// `endBlock(blockNum, blockTime)` on the index thread of the services
+    /// that cannot fail, and the header takes the last root the service
+    /// reported in the block (`indexSetRoot`), or 32 zero bytes. Naming a
+    /// service here trusts it as the flag [`CodeRow::INDEX_CANNOT_FAIL`]
+    /// does: nothing limits what `endBlock` does. None: the header's root
+    /// is what the status row holds, as before.
+    pub eventRootService: AccountNumber,
+}
+
+impl IndexConfigRow {
+    pub const DB: DbId = DbId::Native;
+    /// The index thread of the index services that cannot fail
+    /// ([`CodeRow::INDEX_CANNOT_FAIL`]): only they are indexed there, and
+    /// they nowhere else.
+    pub const CANNOT_FAIL_INDEX_THREAD: u32 = 1;
+    /// The owner's, 2026-12-08.
+    pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION: u32 = 7;
+    /// The owner's, 2026-12-09: "1000 is fine."
+    pub const DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK: u32 = 1000;
+    /// The most bytes of value an index request to the thread of the
+    /// services that cannot fail may have (the owner, 2026-12-09: "value
+    /// size of 1024"). A request with more fails its transaction. A
+    /// constant, not in the row.
+    pub const MAX_CANNOT_FAIL_EVENT_VALUE: u32 = 1024;
+
+    pub fn key(&self) -> (NativeTable, NativeIndex) {
+        index_config_key()
+    }
+
+    /// The root service, if the chain names one.
+    pub fn root_service(&self) -> Option<AccountNumber> {
+        (self.eventRootService.value != 0).then_some(self.eventRootService)
+    }
+}
+
+impl Default for IndexConfigRow {
+    fn default() -> Self {
+        IndexConfigRow {
+            maxCannotFailEventsPerTransaction: Self::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION,
+            maxCannotFailEventsPerBlock: Self::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK,
+            eventRootService: AccountNumber::new(0),
+        }
+    }
+}
+
+pub fn index_config_key() -> (NativeTable, NativeIndex) {
+    (INDEX_CONFIG_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+
 impl Default for ConfigRow {
     fn default() -> Self {
         ConfigRow {
@@ -1183,9 +1216,6 @@ impl Default for ConfigRow {
             maxServicesPerTransaction: None,
             storageRowOverhead: None,
             storageMinObject: None,
-            maxCannotFailEventsPerBlock: None,
-            maxCannotFailEventsPerTransaction: None,
-            eventRootService: None,
         }
     }
 }

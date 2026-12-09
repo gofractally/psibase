@@ -57,7 +57,7 @@ pub const MAX_INDEX_KEY: usize = 64;
 pub const DROP_ERASED: u64 = 64;
 /// The index thread of the index services that cannot fail (PB-E12,
 /// `CodeRow::INDEX_CANNOT_FAIL`). Its engine counts no gas.
-pub const CANNOT_FAIL_THREAD: usize = psibase::ConfigRow::CANNOT_FAIL_INDEX_THREAD as usize;
+pub const CANNOT_FAIL_THREAD: usize = psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD as usize;
 
 // ── The event log ───────────────────────────────────────────────────────────
 
@@ -500,7 +500,7 @@ pub struct BlockShared {
     /// For a test: the engine fails under this event.
     pub engine_fails_at: Option<u32>,
     /// The chain's root service when the block began
-    /// (`ConfigRow::eventRootService`): thread 1 calls its `endBlock`
+    /// (`IndexConfigRow::eventRootService`): thread 1 calls its `endBlock`
     /// after the block's last event, and its root is the header's.
     pub root_service: Option<AccountNumber>,
 }

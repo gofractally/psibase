@@ -235,7 +235,7 @@ pub struct BlockContext {
     /// In the context an index thread runs its services in: the chain's
     /// root service, the only one whose `indexSetRoot` counts. In a
     /// block's own context: the same, as the state said when the block
-    /// began (`ConfigRow::eventRootService`).
+    /// began (`IndexConfigRow::eventRootService`).
     pub index_root_service: Cell<Option<AccountNumber>>,
     pub index_cannot_fail: Cell<bool>,
     this: Weak<BlockContext>,
@@ -363,8 +363,8 @@ impl BlockContext {
             cannot_fail_services: RefCell::default(),
             trial_index: RefCell::new(None),
             max_cannot_fail: Cell::new([
-                ConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK,
-                ConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION,
+                psibase::IndexConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_BLOCK,
+                psibase::IndexConfigRow::DEFAULT_CANNOT_FAIL_EVENTS_PER_TRANSACTION,
             ]),
             index: RefCell::new(None),
             history_threaded: Cell::new(false),
@@ -490,15 +490,20 @@ impl BlockContext {
             self.cannot_fail_count.set(0);
             self.cannot_fail_tx_start.set(0);
             self.cannot_fail_services.borrow_mut().clear();
+            // The index threads' settings are a row of their own
+            // (`IndexConfigRow`); absent, the defaults.
+            let index_config = self
+                .db
+                .kv_get_or_default::<psibase::IndexConfigRow, _>(psibase::IndexConfigRow::DB, &nt::index_config_key())?;
             self.max_cannot_fail.set([
-                config.cannot_fail_events_per_block(),
-                config.cannot_fail_events_per_transaction(),
+                index_config.maxCannotFailEventsPerBlock,
+                index_config.maxCannotFailEventsPerTransaction,
             ]);
             self.index_record_count.set(None);
             self.history_threaded.set(false);
             // (read before the block's first transaction: what the block
             // before left)
-            self.index_root_service.set(config.eventRootService);
+            self.index_root_service.set(index_config.root_service());
             // The block's index work begins with the block: the threads
             // are given events as transactions are applied, and read
             // their `events` databases as the block before left them.
@@ -514,7 +519,7 @@ impl BlockContext {
                         current.header.time,
                         self.db.get_base_revision(),
                         self.is_producing.get(),
-                        config.eventRootService,
+                        index_config.root_service(),
                     ));
                 }
             }
@@ -1002,7 +1007,7 @@ impl BlockContext {
         status.current.trxMerkleRoot = trx_merkle_root;
         current.header.eventMerkleRoot = status.current.eventMerkleRoot;
         // On a chain that names a root service
-        // (`ConfigRow::eventRootService`) the header's event root is the
+        // (`IndexConfigRow::eventRootService`) the header's event root is the
         // last root that service reported in this block, read after the
         // join (PB-E5, PB-E6); zero when it reported none. On a chain
         // without one the root is the status row's, as before.
@@ -1645,7 +1650,7 @@ impl BlockContext {
                 trusted
             }
         };
-        if thread == ConfigRow::CANNOT_FAIL_INDEX_THREAD {
+        if thread == psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD {
             check(
                 trusted,
                 "only an index service that cannot fail is indexed on the thread of the services that cannot fail",
