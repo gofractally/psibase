@@ -1,6 +1,7 @@
 import type { Group, GroupRow, Groups, RowAction } from "@/lib/groups";
 import type { ReactNode } from "react";
 
+import { Info } from "@/components/info";
 import { piecesOf } from "@/lib/groups";
 
 import { cn } from "@shared/lib/utils";
@@ -252,6 +253,18 @@ const Row = ({ row, handlers }: { row: GroupRow; handlers: RowHandlers }) => (
     </div>
 );
 
+/**
+ * What the (i) beside a group's heading says: the plain account of it,
+ * and the two words the rest of the network uses for it (the only place
+ * the page says them).
+ */
+const GROUP_INFO: Record<string, string> = {
+    "held-for-you":
+        "These are yours, but another account keeps them for you: an app holding your deposit, or a payment waiting for you to accept. The account that keeps funds is called their trustee; you, whose funds they are, the beneficiary.",
+    "held-by-you":
+        "These belong to someone else, and you keep them: a payment you sent that waits to be accepted, or funds you hold for another account. You are their trustee; the account they belong to is the beneficiary.",
+};
+
 /** A group's heading: what it is, the user's part in it, what it adds up to. */
 const Heading = ({
     group,
@@ -273,6 +286,16 @@ const Heading = ({
                 >
                     {group.role}
                 </span>
+            )}
+            {GROUP_INFO[group.id] && (
+                <Info
+                    about={`About ${group.heading.toLowerCase()}`}
+                    className="ml-1 normal-case"
+                >
+                    <span className="normal-case tracking-normal">
+                        {GROUP_INFO[group.id]}
+                    </span>
+                </Info>
             )}
         </h3>
         <span className="ml-auto text-right tabular-nums">

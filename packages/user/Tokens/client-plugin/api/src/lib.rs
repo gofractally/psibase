@@ -1324,9 +1324,9 @@ pub struct Group {
     pub id: String,
     /// "YOURS", "HELD FOR YOU", "HELD BY YOU FOR OTHERS".
     pub heading: String,
-    /// "(you are the beneficiary)"; empty for the user's own.
+    /// "(yours, kept by someone else)"; empty for the user's own.
     pub role: String,
-    /// The headings of a row's three columns: "Trustee" or "Beneficiary"
+    /// The headings of a row's three columns: "Kept by" or "Belongs to"
     /// (empty for the user's own), "Name", "Amount".
     pub party_heading: String,
     pub name_heading: String,

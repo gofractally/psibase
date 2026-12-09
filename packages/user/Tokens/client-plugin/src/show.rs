@@ -141,7 +141,7 @@ pub fn elsewhere(text: &str) -> Option<(String, String)> {
 /// What the wallet says of a receiver on another network, until its
 /// send hands over to the bridge's own form there.
 pub fn on_another_network(name: &str, network: &str) -> String {
-    format!("{name} is on another network, {network}: the Bridge app sends it there.")
+    format!("{name} is on another network, {network}. Send it with the Bridge app.")
 }
 
 /// A decimal with its whole part in groups of three: "1,234,567.8900".
@@ -2015,8 +2015,8 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         refused: f.refused,
         balance,
         yours,
-        held_for_you: group(api::group::HELD_FOR_YOU, HELD_FOR_YOU, "(you are the beneficiary)", "Trustee", NOTHING_FOR_YOU, f.more_mine, for_you),
-        held_by_you: group(api::group::HELD_BY_YOU, HELD_BY_YOU, "(you are the trustee)", "Beneficiary", NOTHING_BY_YOU, f.more_held, by_you),
+        held_for_you: group(api::group::HELD_FOR_YOU, HELD_FOR_YOU, "(yours, kept by someone else)", "Kept by", NOTHING_FOR_YOU, f.more_mine, for_you),
+        held_by_you: group(api::group::HELD_BY_YOU, HELD_BY_YOU, "(theirs, kept by you)", "Belongs to", NOTHING_BY_YOU, f.more_held, by_you),
         to_claim,
         notes,
         more: if f.more_mine || f.more_held { MORE_THAN_READ.to_string() } else { String::new() },

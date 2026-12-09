@@ -522,5 +522,5 @@ fn a_receiver_on_another_network_is_known_for_what_it_is() {
     for not in ["bob", "", "@closed", "bob@", "bob@@closed", "bob@closed/x", "bob@-x", "bob@a b", "bob@closed:", "bob@closed:port"] {
         assert_eq!(show::elsewhere(not), None, "{not}");
     }
-    assert_eq!(show::on_another_network("bob", "closed.localhost"), "bob is on another network, closed.localhost: the Bridge app sends it there.");
+    assert_eq!(show::on_another_network("bob", "closed.localhost"), "bob is on another network, closed.localhost. Send it with the Bridge app.");
 }

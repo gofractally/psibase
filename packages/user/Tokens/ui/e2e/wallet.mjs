@@ -1123,7 +1123,7 @@ await step("3f.1", "the wallet has four places and none of them is for holding t
     const headings = (await groupsOf.locator('[data-testid="group-heading"]').allInnerTexts()).map((t) => t.trim().toUpperCase());
     if (headings.join(" | ") !== "YOURS | HELD FOR YOU | HELD BY YOU FOR OTHERS") throw new Error(`the token's groups are ${headings.join(" | ")}`);
     const roles = (await groupsOf.locator('[data-testid="group-role"]').allInnerTexts()).map((t) => t.trim());
-    if (roles.join(" | ") !== "(you are the beneficiary) | (you are the trustee)") throw new Error(`the groups say the user's part as ${roles.join(" | ")}`);
+    if (roles.join(" | ") !== "(yours, kept by someone else) | (theirs, kept by you)") throw new Error(`the groups say the user's part as ${roles.join(" | ")}`);
     await main(page).locator('[data-testid="none-held-for-me"]').getByText("Nothing is held for you", { exact: true }).waitFor({ timeout: T });
     await main(page).locator('[data-testid="none-held-for-others"]').getByText("You hold nothing for others", { exact: true }).waitFor({ timeout: T });
     if (await main(page).locator('[data-testid="address-row"], [data-testid="group-columns"]').count()) throw new Error("a group that holds nothing is drawn as a table");

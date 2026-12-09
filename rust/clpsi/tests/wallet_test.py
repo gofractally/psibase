@@ -618,8 +618,8 @@ def m4_terminal(alice, bob):
     # (Beside a symbol, the issuer's name of the token: who issues PSI,
     # and under what name, is the chain's own business.)
     psi_name = alice.call('tokens', 'token', {'id': 1})['issuer_name']
-    check('PSI · ' + psi_name in parts[1] and 'YOURS' in parts[1] and 'HELD FOR YOU  (you are the beneficiary)' in parts[1]
-          and 'HELD BY YOU FOR OTHERS  (you are the trustee)' in parts[1], 'a token\'s screen: its balances in three groups')
+    check('PSI · ' + psi_name in parts[1] and 'YOURS' in parts[1] and 'HELD FOR YOU  (yours, kept by someone else)' in parts[1]
+          and 'HELD BY YOU FOR OTHERS  (theirs, kept by you)' in parts[1], 'a token\'s screen: its balances in three groups')
     fuel = [l for l in parts[1].splitlines() if '@vserver' in l and 'Fuel' in l]
     check(len(fuel) == 1 and 'only @vserver moves it' in fuel[0], 'fuel is a row under HELD FOR YOU: its trustee, its name, who moves it')
     check('Token PSI' in parts[2] and 'decimals      4' in parts[2], 'a token\'s facts, under i')
