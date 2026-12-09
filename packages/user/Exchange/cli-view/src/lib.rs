@@ -614,12 +614,18 @@ fn say(result: Result<String>) {
             d.failed = false;
         }
         Err(error) => {
-            d.message = error.text().to_string();
+            // The wallet has to ask the person first (a deposit, a
+            // withdrawal, reading balances): said plainly; the request's
+            // id is the wallet's business and is not shown.
+            d.message = if error.kind() == pcp::kind::NEEDS_USER { APPROVE_FIRST.to_string() } else { error.text().to_string() };
             d.failed = true;
         }
     });
     redraw();
 }
+
+/// Said when the wallet has to ask the person before something is sent.
+pub const APPROVE_FIRST: &str = "Approve it in your wallet, then send it here again.";
 
 /// Whether the exchange reads the user's balances, and the line that asks.
 async fn read_access() {

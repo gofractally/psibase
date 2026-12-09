@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="psibase-plugins" content="host-only" />
+  <!-- The app's own icon (the dock shows it beside the app's name). -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232456d6'/%3E%3Cpath d='M17 22h30v7H36v19h-8V29H17z' fill='%23fff'/%3E%3Ccircle cx='47' cy='44' r='5' fill='%23ffd166'/%3E%3C/svg%3E">
+  <title>Symbols</title>
+  <link rel="stylesheet" href="./style.css">
+  <link rel="modulepreload" href="/common/common-lib.js">
+  <link rel="modulepreload" href="./src/app.js">
+  <link rel="modulepreload" href="./src/view.js">
+  <link rel="modulepreload" href="./src/host.js">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Symbols</h1>
+      <p class="lead">A symbol is a short name for a token, like PSI.
+        <button class="info" type="button" aria-label="About symbols" data-tip="A symbol is unique on this network: once you have it, nobody else can use it. Without one, a token is shown by its creator's name for it.">i</button></p>
+    </div>
+    <!-- The account is the dock's to draw where the page is in the dock. -->
+    <div class="who" data-dock-hide>
+      <span id="who"></span>
+      <button id="sign-in" class="quiet" type="button" hidden>Sign in</button>
+      <button id="sign-out" class="quiet" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+  <main>
+    <section class="card" aria-labelledby="find-title">
+      <h2 id="find-title">Get a symbol</h2>
+      <form id="find" autocomplete="off">
+        <label for="name">Name</label>
+        <div class="row">
+          <input id="name" name="name" inputmode="text" maxlength="7" placeholder="GOLD" spellcheck="false" aria-describedby="offer">
+          <button id="check" type="submit">Check</button>
+        </div>
+      </form>
+      <div id="offer" class="offer" aria-live="polite"></div>
+      <div id="purchase" hidden></div>
+      <div id="result" class="result" role="status" aria-live="polite"></div>
+    </section>
+    <section class="card" aria-labelledby="yours-title">
+      <h2 id="yours-title">Your symbols
+        <button class="info" type="button" aria-label="About your symbols" data-tip="Symbols you have that are not on a token yet. Put one on a token you created whenever you like.">i</button></h2>
+      <div id="yours"></div>
+    </section>
+  </main>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

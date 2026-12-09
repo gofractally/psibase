@@ -1,0 +1,44 @@
+:root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --ink: #141a23; --soft: #5b6676; --line: #dfe3ea; --accent: #2456d6; --accent-ink: #fff; --bad: #b3261e; --good: #17794a; }
+@media (prefers-color-scheme: dark) { :root { --bg: #0e131b; --card: #171e29; --ink: #e9edf3; --soft: #9aa6b8; --line: #2a3443; --accent: #6d95ff; --accent-ink: #0b1018; --bad: #ff8a80; --good: #62d39a; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; max-width: 720px; margin: 0 auto; padding: 28px 20px 8px; }
+h1 { margin: 0; font-size: 28px; letter-spacing: -0.01em; }
+h2 { margin: 0 0 14px; font-size: 18px; }
+.lead { margin: 4px 0 0; color: var(--soft); }
+main { max-width: 720px; margin: 0 auto; padding: 8px 20px 48px; display: grid; gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+label { display: block; font-size: 13px; font-weight: 600; color: var(--soft); margin-bottom: 6px; }
+.row { display: flex; gap: 10px; }
+input, select { flex: 1; min-width: 0; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+#name { text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; }
+input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 10px 16px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.quiet { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+button.info { width: 20px; height: 20px; padding: 0; border-radius: 50%; font: italic 600 12px/20px Georgia, serif; background: transparent; color: var(--soft); border: 1px solid var(--soft); vertical-align: 2px; position: relative; }
+button.info:hover::after, button.info:focus::after { content: attr(data-tip); position: absolute; z-index: 2; left: 50%; top: 26px; transform: translateX(-50%); width: min(280px, 70vw); padding: 10px 12px; border-radius: 10px; background: var(--ink); color: var(--bg); font: 400 13px/1.45 system-ui, sans-serif; text-align: left; white-space: normal; }
+.offer { min-height: 24px; margin-top: 14px; }
+.offer.for-sale { color: var(--good); font-weight: 600; }
+.offer.taken, .offer.not-sold { color: var(--soft); }
+.choose { margin-top: 16px; display: grid; gap: 10px; }
+.choice { display: flex; gap: 10px; align-items: baseline; }
+.choice input[type=radio] { flex: none; }
+.token-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.token-line input { max-width: 150px; }
+.token-name { font-weight: 600; }
+.problem { color: var(--bad); }
+.buy { margin-top: 16px; width: 100%; padding: 12px 16px; }
+.need { margin-top: 16px; padding: 14px; border: 1px solid var(--accent); border-radius: 12px; }
+.need p { margin: 0 0 10px; }
+.result { margin-top: 12px; min-height: 0; }
+.result.ok { color: var(--good); font-weight: 600; }
+.result.bad { color: var(--bad); }
+.soft { color: var(--soft); }
+.yours { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.yours li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.sym { font-weight: 700; letter-spacing: 0.06em; }
+.who { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.account-name { font-weight: 600; white-space: nowrap; }
+.put { display: flex; gap: 8px; align-items: center; }
+.put input { width: 110px; }
