@@ -500,7 +500,7 @@ word. Marked here, none dropped.
 | A second post of ANOTHER leaf under a sequence fails; an entry "in conflict" at a merge | | Only this |
 | The one-producer mark | It says an honest thing: this line once rested on one signature. Decided | |
 | A channel's worst lateness, kept and shown (revision 4) | | Only this |
-| `updateAuth` starts from the set held now | It is what a line is | |
+| `updateAuth` begins at a set on the channel's list | Many clients updating at once; a set that recurs | |
 
 ## What this revision replaces of revision 4
 
