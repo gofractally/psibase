@@ -9,7 +9,8 @@ import { type Answer, type Ask, type Message, type Post, type Posted, type Want,
 export type Peer = { postMessage(message: unknown, origin: string): void; readonly closed: boolean; focus?(): void };
 /** How windows are opened and heard: the browser's, or a test's. */
 export type Windows = {
-    open(address: string): Peer | null;
+    /** `gone`: called if the window, asked for, is then not opened after all (under the dock, where the person is asked first). */
+    open(address: string, gone?: () => void): Peer | null;
     onMessage(heard: (from: unknown, origin: string, data: unknown) => void): () => void;
 };
 
@@ -23,13 +24,67 @@ export const browserWindows: Windows = {
     },
 };
 
+/**
+ * A window as THE DOCK LIBRARY gives one (`dock.window`, DOCK-APPS.md
+ * section 7): the page never holds the window, only this.
+ */
+export type DockWindow = { post(data: unknown): void; onMessage(handler: (data: unknown) => void): () => void; close(): void; closed: Promise<void> };
+
+/**
+ * UNDER THE DOCK a framed page can open no window: the dock asks the
+ * person in its own bar, opens it, and passes the messages. This is that
+ * window as the page's `Windows`: asked for on the press, posted to once
+ * it is there (what was said before is not kept: the page repeats until
+ * it is heard), and what is heard is reported as from the address's own
+ * origin, which is what the library guarantees. A window the person
+ * declined, or that was closed, reads as closed, and `gone` is called.
+ */
+export const dockWindows = (ask: (address: string) => Promise<DockWindow>): Windows => {
+    const hearers = new Set<(from: unknown, origin: string, data: unknown) => void>();
+    return {
+        open: (address, gone) => {
+            const origin = new URL(address).origin;
+            let made: DockWindow | null = null;
+            const state = { closed: false };
+            const peer: Peer = {
+                get closed() {
+                    return state.closed;
+                },
+                // (Only ever to the origin it was asked for at: the library posts there and nowhere else.)
+                postMessage: (message, to) => {
+                    if (to === origin && !state.closed) made?.post(message);
+                },
+            };
+            ask(address).then(
+                (opened) => {
+                    made = opened;
+                    const unhear = opened.onMessage((data) => hearers.forEach((heard) => heard(peer, origin, data)));
+                    void opened.closed.then(() => {
+                        state.closed = true;
+                        unhear();
+                    });
+                },
+                () => {
+                    state.closed = true;
+                    gone?.();
+                },
+            );
+            return peer;
+        },
+        onMessage: (heard) => {
+            hearers.add(heard);
+            return () => void hearers.delete(heard);
+        },
+    };
+};
+
 export type Other = {
     /**
      * Opens (or brings forward) the provider's check window. False: the
      * browser opened none. `fresh`: called if the window then says it is
      * a NEW one (the browser brought no earlier window forward).
      */
-    open(provider: string, fresh?: () => void): boolean;
+    open(provider: string, fresh?: () => void, gone?: () => void): boolean;
     /**
      * A window of that provider that THIS DOCUMENT did not open (the page
      * came back from the wallet; the window is still there): when it says
@@ -111,7 +166,7 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
         repeating = every(once, REPEAT_MS);
     };
     return {
-        open(to, fresh) {
+        open(to, fresh, gone) {
             if (peer && !peer.closed && provider === to) {
                 peer.focus?.();
                 return true;
@@ -121,7 +176,7 @@ export const otherWindow = (windows: Windows, every: (run: () => void, ms: numbe
             expected = null;
             onFresh = fresh ?? null;
             provider = to;
-            peer = windows.open(checkAddress(to));
+            peer = windows.open(checkAddress(to), gone);
             return !!peer;
         },
         expect(to, found) {

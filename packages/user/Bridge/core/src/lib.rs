@@ -100,13 +100,39 @@ pub const HOME_TOKEN_MUST: u8 = tokens_core::token_flag::UNRECALLABLE | tokens_c
 pub const WRAPPED_FLAGS: u8 =
     tokens_core::token_flag::UNRECALLABLE | tokens_core::token_flag::UNFREEZABLE | tokens_core::token_flag::UNCANCELLABLE;
 
-/// The memos of the bridge's own transfers, for people.
+/// The memos of the bridge's own transfers, for people: the wallet shows
+/// them as written. A NETWORK IS NAMED BY ITS CONFIRMED NAME, "another
+/// network" where none is confirmed; never by an id.
 pub mod memo {
-    pub const LOCKED: &str = "locked: on its way to another chain";
-    pub const TAKEN_BACK: &str = "wrapped token on its way home";
-    pub const ARRIVED: &str = "arrived from another chain";
-    pub const RELEASED: &str = "released: back from another chain";
-    pub const REFUNDED: &str = "not received in time: taken back";
+    /// The most a memo may be, in bytes.
+    pub const MOST: usize = 80;
+    /// The bridge's own movements between its own holdings: what it
+    /// issues to pay out goes into the pool first.
+    pub const ISSUED: &str = "issued by the bridge to pay out";
+
+    /// `before` + the network + `after`, within [`MOST`]: THE NAME IS CUT,
+    /// never the words around it.
+    fn worded(before: &str, network: &str, after: &str) -> String {
+        let network = if network.is_empty() { "another network" } else { network };
+        let mut room = MOST.saturating_sub(before.len() + after.len()).min(network.len());
+        while !network.is_char_boundary(room) {
+            room -= 1;
+        }
+        format!("{before}{}{after}", &network[..room])
+    }
+
+    /// What arrived from a network, into the receiver's holding.
+    pub fn from(network: &str) -> String {
+        worded("from ", network, "")
+    }
+    /// What was sent to a network, out of the sender's holding.
+    pub fn to(network: &str) -> String {
+        worded("to ", network, "")
+    }
+    /// What was not received there in time, back in the sender's holding.
+    pub fn returned(network: &str) -> String {
+        worded("returned: not received on ", network, " in time")
+    }
 }
 
 pub fn deposit(bridge: Account, account: Account) -> Addr {
@@ -499,6 +525,7 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
     c.listen(to_chain, &channel)?;
     let bridge = c.bridge();
     let from = deposit(bridge, sender);
+    let to_there = memo::to(&c.network_name(&channel));
     // THE SENDER TRAVELS WITH THE MESSAGE: who is given the amount back
     // if it is not received in time and voided.
     let (payload, locked) = match c.home(token) {
@@ -506,7 +533,7 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
         // not burned: `KIND_POOL`), released there.
         Some(wrapped) => {
             require(wrapped.home_chain == *to_chain, Error::WrappedGoesHome)?;
-            c.transfer(token, &from, &pool(bridge), amount, memo::TAKEN_BACK, TERMS_POOL)?;
+            c.transfer(token, &from, &pool(bridge), amount, &to_there, TERMS_POOL)?;
             let token = TokenRef { home: wrapped.home_chain, token: wrapped.home_token };
             (BridgePayload::Return(Return { token, amount, receiver, sender: Some(sender) }), false)
         }
@@ -518,7 +545,7 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
                 Some(used) => require(used == *to_chain, Error::VaultTaken)?,
                 None => c.set_vault_chain(tag, to_chain),
             }
-            c.transfer(token, &from, &vault(bridge, to_chain), amount, memo::LOCKED, TERMS_VAULT)?;
+            c.transfer(token, &from, &vault(bridge, to_chain), amount, &to_there, TERMS_VAULT)?;
             // ITS NAME AND ITS ISSUER HERE, read by the bridge itself: the
             // receiving chain names its wrapped form from them.
             let name = c.home_name(token).map_or(payload::NO_NAME, |name| payload::name_bytes(&name));
@@ -642,18 +669,17 @@ pub fn judge<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Resul
     }
 }
 
-/// Gives a wrapped token out into a deposit: what the pool has first,
-/// and the rest minted.
+/// Gives a wrapped token out into a deposit, AS ONE MOVEMENT of the whole
+/// amount out of the pool: what the pool lacks is issued into the pool
+/// first (the bridge's own movement between its own holdings), so the
+/// person's history has one entry, of what they were sent.
 fn give_out<C: Chain>(c: &mut C, local: Tid, to: &Addr, from_pool: Amount, to_mint: Amount, memo: &str) -> Result<()> {
     let bridge = c.bridge();
-    if from_pool > 0 {
-        c.transfer(local, &pool(bridge), to, from_pool, memo, 0)?;
-    }
     if to_mint > 0 {
-        c.mint(local, to_mint, memo)?;
-        c.transfer(local, &Addr::own(bridge), to, to_mint, memo, 0)?;
+        c.mint(local, to_mint, memo::ISSUED)?;
+        c.transfer(local, &Addr::own(bridge), &pool(bridge), to_mint, memo::ISSUED, TERMS_POOL)?;
     }
-    Ok(())
+    c.transfer(local, &pool(bridge), to, from_pool + to_mint, memo, 0)
 }
 
 /// A NOTICE from the relay of `from_chain`, accepted on `channel`: this
@@ -707,6 +733,7 @@ pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -
     let sender = sender.filter(|sender| *sender != 0).ok_or(Error::Refused(reason::NO_SENDER))?;
     require(c.account_exists(sender), Error::Refused(reason::SENDER_GONE))?;
     let to = deposit(bridge, sender);
+    let returned = memo::returned(&c.network_name(channel));
     let token = match message {
         // LOCKED HERE and never given out there: a token of this chain,
         // out of the vault for that chain.
@@ -718,7 +745,7 @@ pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -
             let locked = c.look(token, &from)?;
             require(locked.amount >= amount, Error::Refused(reason::VAULT_SHORT))?;
             require(!locked.frozen && !c.look(token, &to)?.frozen, Error::Refused(reason::FROZEN))?;
-            c.transfer(token, &from, &to, amount, memo::REFUNDED, 0)?;
+            c.transfer(token, &from, &to, amount, &returned, 0)?;
             token
         }
         // TAKEN BACK HERE and never released there: a wrapped token whose
@@ -730,7 +757,7 @@ pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -
             let from_pool = c.look(local, &pool(bridge))?.amount.min(amount);
             let to_mint = amount - from_pool;
             require(to_mint <= info.max_issued.saturating_sub(info.issued), Error::Refused(reason::PAST_MAXIMUM))?;
-            give_out(c, local, &to, from_pool, to_mint, memo::REFUNDED)?;
+            give_out(c, local, &to, from_pool, to_mint, &returned)?;
             local
         }
     };
@@ -824,6 +851,7 @@ pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, b
     // choosing beside a true record.
     require(c.hash(body) == message.body_hash, Error::Refused(reason::NOT_THE_BODY))?;
     let bridge = c.bridge();
+    let from_there = memo::from(&c.network_name(channel));
     // Only the sending chain's relay can send as `relay`: a notice.
     if message.from_service == c.relay() {
         return notice(c, channel, from_chain, body);
@@ -853,12 +881,12 @@ pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, b
                 c.put_heard(local, &heard);
             }
             name_wrapped(c, channel, local, &lock.token.home)?;
-            give_out(c, local, &deposit(bridge, lock.receiver), from_pool, to_mint, memo::ARRIVED)?;
+            give_out(c, local, &deposit(bridge, lock.receiver), from_pool, to_mint, &from_there)?;
             c.emit(Event::Arrived { from_chain: *from_chain, token: local, amount: lock.amount, receiver: lock.receiver, minted: true });
             Ok(Outcome::Applied)
         }
         Verdict::Release { token, amount, receiver } => {
-            c.transfer(token, &vault(bridge, from_chain), &deposit(bridge, receiver), amount, memo::RELEASED, 0)?;
+            c.transfer(token, &vault(bridge, from_chain), &deposit(bridge, receiver), amount, &from_there, 0)?;
             c.emit(Event::Arrived { from_chain: *from_chain, token, amount, receiver, minted: false });
             Ok(Outcome::Applied)
         }

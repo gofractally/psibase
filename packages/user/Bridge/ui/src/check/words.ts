@@ -18,6 +18,21 @@ export const NOTHING_ASKED = "This window is opened by the bridge of another net
 export const NO_OPENER = "This window was not opened by another network's bridge. There is nothing to do here: close it.";
 export const SIGN_IN_FIRST = "Sign in here to answer: the answer is given as you, on this network.";
 export const FIRST_TIME = "You have not answered this site before. It learns from the answer whether that account can receive this here.";
+/** What delivering costs the account signed in here, in a few words: said on the first-time screen. */
+export const costWords = (user: string) => `It uses a little of ${user}'s resources here.`;
+/**
+ * WHO DELIVERS HERE: the account signed in on THIS network, which is not
+ * the sender's account on the other one. Said before anything is
+ * answered or received.
+ */
+export const youAre = (user: string, here: string) => `You are ${user} on ${here}. This account will deliver the transfer here.`;
+/** Where the account here has another name than the sender has there: normal, and said. */
+export const differs = (sender: string, there: string, user: string) =>
+    `It was sent by ${sender} on ${there}. Here you are ${user}: each network has its own accounts, so that is normal.`;
+export const whoDelivers = (now: { user: string; here: string; sender: string; there: string }): { you: string; differs: string } => ({
+    you: now.user ? youAre(now.user, now.here) : "",
+    differs: now.user && now.sender && now.sender !== now.user ? differs(now.sender, now.there, now.user) : "",
+});
 
 /** "Can alice send 10.00 CFE to bob here?" */
 export const askWhat = (asked: Asked): string =>
@@ -48,13 +63,13 @@ export const POST_SIGN_IN = "Sign in to receive it here: it is received as you, 
  * is remembered for nobody). Answered: the answer, and no button.
  */
 export type AskView = { signIn: boolean; without: boolean; yes: boolean; first: string; note: string; kind: "good" | "bad" | "note" };
-export const askView = (now: { starting: boolean; signedIn: boolean; known: boolean; answered: boolean | null; seen: Asked | null; site: string }): AskView => {
+export const askView = (now: { starting: boolean; signedIn: boolean; known: boolean; answered: boolean | null; seen: Asked | null; site: string; user?: string }): AskView => {
     const nothing: AskView = { signIn: false, without: false, yes: false, first: "", note: "", kind: "note" };
     if (now.starting || !now.seen) return nothing;
     if (now.answered !== null) return { ...nothing, note: answerWords(now.seen, now.site, now.signedIn), kind: now.seen.ok ? "good" : "bad" };
     if (!now.signedIn) return { ...nothing, signIn: true, without: true, first: NO_ACCOUNT, note: SIGN_IN_FIRST };
     if (now.known) return nothing;
-    return { ...nothing, yes: true, first: FIRST_TIME };
+    return { ...nothing, yes: true, first: now.user ? `${FIRST_TIME} ${costWords(now.user)}` : FIRST_TIME };
 };
 
 /** "10.00 CFE for bob" */
@@ -95,7 +110,7 @@ export const postView = (now: { starting: boolean; signedIn: boolean; proof: boo
     if (!now.proof) return { go: false, signIn: false, note: waitingProof(now.site) };
     return { go: true, signIn: false, note: "" };
 };
-export const posted = (asked: Asked): string => `Arrived. ${asked.receiver} can take it into their balance here.`;
+export const posted = (asked: Asked, by = ""): string => `${by ? `Delivered by ${by}` : "Arrived"}. ${asked.receiver} can take it into their balance here.`;
 export const ALREADY = "It was received here already.";
 
 /**

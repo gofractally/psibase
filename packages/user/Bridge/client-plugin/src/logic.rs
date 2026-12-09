@@ -17,8 +17,8 @@ pub const TOKENS: &str = "tokens";
 
 /// The memos of the user's own transfers into and out of the deposit.
 pub mod memo {
-    pub const TO_SEND: &str = "to send to another chain";
-    pub const RECEIVED: &str = "received from another chain";
+    pub const TO_SEND: &str = "to send to another network";
+    pub const RECEIVED: &str = "received from another network";
 }
 
 /// An action of a transaction: the sender is the signed-in account.
@@ -258,4 +258,11 @@ pub fn chain_id(text: &str) -> Option<[u8; 32]> {
         *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+/// Whether a text reads as an account's name: a letter, then letters,
+/// digits and hyphens, 18 at most.
+pub fn is_account_name(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (1..=18).contains(&bytes.len()) && bytes[0].is_ascii_lowercase() && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }

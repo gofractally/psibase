@@ -124,6 +124,10 @@ pub struct Progress {
     /// on chain). A view says "Arrived", and that it is as that page
     /// reported.
     pub arrived: bool,
+    /// THE ACCOUNT THAT DELIVERED IT THERE, as that page reported: an
+    /// account of the OTHER network (whoever was signed in on its page),
+    /// which need not be the sender's. Empty: not said.
+    pub arrived_by: String,
 }
 
 /// A transfer from another chain to this one: the chain and the number
@@ -516,7 +520,10 @@ interface! {
         /// Notes, on this device, that the other network's page reported
         /// that transfer `seq` to `to_chain` arrived there
         /// (`Progress::arrived`). Only for a transfer sent from this device.
-        fn arrived(to_chain: String, seq: u64);
+        /// `by`: the account of that network its page said delivered
+        /// it; empty where it did not say. Kept only if it reads as an
+        /// account's name.
+        fn arrived(to_chain: String, seq: u64, by: String);
         /// A NETWORK BY ITS ADDRESS, for a client with no second window
         /// (the terminal): which chain it is, as this chain shows it
         /// ([`ChainSeen`]: the name it has proven here; its address). One
