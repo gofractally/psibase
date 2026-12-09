@@ -1591,19 +1591,28 @@ if (process.env.DOCK !== "0") {
         if (moved.length || hostOfUrl(page.url()) !== `home.${rootB}`) throw new Error(`the tab left the dock: ${moved.join(", ") || page.url()}`);
         return `arrived: ${row}; the dock showed ${asked.length} approval page(s): ${asked.map((q) => `“${q.bar}” / “${q.question.slice(0, 120)}”`).join(" ; ") || "none"}; then: ${note.text}; ${await snap(b, "dock-taken")}`;
     });
-    await step("D5", `IN THE DOCK OF CHAIN A, as ${NAME.B} (who has an account there and never let the bridge see their balances): “Let the bridge see your balances” brings the wallet's own page up on top; DECLINED there, it comes down and the bridge's page says so with the button still there; asked again and approved, the button is gone; the tab never left the dock`, b, async (page) => {
-        const p = over(b, "A");
+    /** A person in the dock of a network, with the Bridge open and its "Let the bridge see your balances" there. */
+    const toTheGrant = async (p) => {
         const went = watchTab(p);
         await enterDock(p);
         const from = went.length;
         await openInDock(p, "bridge", bridgeUp);
         const f = dockFrame(p, "bridge");
-        const send = f.locator('main [data-testid="send"]');
         const let_ = f.locator('main [data-testid="ask-balances"]');
         await let_.waitFor({ timeout: 60000 }).catch(() => {
-            throw new Error("the bridge can see this account's balances already: there is nothing to grant in this step");
+            throw new Error("the bridge can see this account's balances already: there is nothing to ask in this step");
         });
-        // DECLINED on the wallet's own page, inside the dock.
+        const stayed = () => {
+            const moved = went.slice(from);
+            if (moved.length || hostOfUrl(p.page.url()) !== `home.${p.root}`) throw new Error(`the tab left the dock: ${moved.join(", ") || p.page.url()}`);
+        };
+        return { f, let_, send: f.locator('main [data-testid="send"]'), stayed };
+    };
+    const NOT_LET_SAID = "You did not let the bridge see your balances: name the token by its symbol or its number.";
+
+    await step("D5", `DECLINED IN THE DOCK: on chain A's dock as ${NAME.B} (who has an account there and never let the bridge see their balances), “Let the bridge see your balances” brings the wallet's own page up on top; Decline there: it comes down and the bridge's page says so in a plain sentence; asked again, the wallet does not put a refused app before the person again and the page says the same; the tab never left the dock`, b, async (page) => {
+        const p = over(b, "A");
+        const { f, let_, send, stayed } = await toTheGrant(p);
         await let_.click();
         await until(p, "the wallet's page did not come up on top inside the dock", async () => (await page.locator("#ask:not([hidden])").count()) > 0 && (await dockApproval(p)?.getByTestId("approve-no").isVisible().catch(() => false)), 120000);
         const approval = dockApproval(p);
@@ -1616,16 +1625,29 @@ if (process.env.DOCK !== "0") {
         let declined = null;
         await until(p, "after Decline the bridge's page says nothing", async () => ((declined = await said(send, 1000).catch(() => null)), !!declined), 60000);
         // (A plain sentence, and what the person can do instead: not a failure in red.)
-        if (declined.text !== "You did not let the bridge see your balances: name the token by its symbol or its number.") throw new Error(`after Decline the bridge's page says: ${declined.text}`);
+        if (declined.text !== NOT_LET_SAID) throw new Error(`after Decline the bridge's page says: ${declined.text}`);
         if (await f.locator('main [data-testid="needs-you"]').count()) throw new Error("in the dock the bridge's page offers a button to the wallet's page");
-        if (!(await let_.count())) throw new Error("declined, the button to ask again is gone");
-        // ASKED AGAIN, and approved: the bridge sees the balances, and says nothing about a refusal.
+        // ASKED AGAIN: the wallet's answer stands (it does not put a refused app before the person again): no page comes up.
+        await let_.click();
+        await page.waitForTimeout(4000);
+        if (await page.locator("#ask:not([hidden])").count()) throw new Error("asked again after a refusal, the wallet's page came up again");
+        const again = await said(send, 5000);
+        if (again.text !== NOT_LET_SAID) throw new Error(`asked again after a refusal the bridge's page says: ${again.text}`);
+        stayed();
+        return `the dock over the wallet's page: “${bar}”; the wallet asked “${question.slice(0, 140)}”; declined: “${declined.text}”; asked again: no page, the same sentence; ${await snap(b, "dock-declined")}`;
+    });
+
+    await step("D6", `GRANTED IN THE DOCK: on chain B's dock as ${NAME.A} (who has an account there and never let the bridge see their balances), “Let the bridge see your balances” brings the wallet's own page up on top; Approve there: it comes down, the button is gone and nothing is said of a refusal; the tab never left the dock`, a, async (page) => {
+        const p = over(a, "B");
+        const { f, let_, send, stayed } = await toTheGrant(p);
         await let_.click();
         const asked = await approvingInDock(p, "approved, the bridge's page still asks to see the balances", async () => (await let_.count()) === 0 && !(await page.locator("#ask:not([hidden])").count()));
         if (asked.length !== 1 || asked[0].app !== "tokens") throw new Error(`the dock showed ${asked.length} approval page(s): ${JSON.stringify(asked)}`);
-        const moved = went.slice(from);
-        if (moved.length || hostOfUrl(page.url()) !== `home.${p.root}`) throw new Error(`the tab left the dock: ${moved.join(", ") || page.url()}`);
-        return `the dock over the wallet's page: “${bar}”; the wallet asked “${question.slice(0, 140)}”; declined: the bridge's page says “${declined.text}”; asked again and approved: the button is gone; ${await snap(b, "dock-granted")}`;
+        if (await f.locator('main [data-testid="needs-you"]').count()) throw new Error("in the dock the bridge's page offers a button to the wallet's page");
+        const after = await said(send, 1500).catch(() => null);
+        if (after && after.text === NOT_LET_SAID) throw new Error("approved, the bridge's page says the balances were not let");
+        stayed();
+        return `the dock over the wallet's page: “${asked[0].bar}”; the wallet asked “${asked[0].question.slice(0, 140)}”; approved: the button is gone; ${await snap(a, "dock-granted")}`;
     });
 
 }
