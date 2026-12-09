@@ -93,3 +93,59 @@ already decided is in gofractally/psibase#2404 and is not repeated here.
 22. **The withdraw delay.** Open in its design: a delay only on your own addresses (not on
     an escrow someone else holds for you); no fee exemption (savings in a pocket, your
     balance for spending and fees); only the receiver claims after release. [38]
+
+## A token's name (built 9 December; say if any is wrong)
+
+The owner's rule: an issuer assigns a name to its token number; a token is shown as
+Issuer.Name unless a symbol is registered for it on this chain, and even then an (i)
+beside the symbol shows Issuer.Name; names are at most 6 characters and unique per issuer.
+What was chosen where the rule left room, one line each, with what was not chosen:
+
+1. **The name's letters:** 1 to 6 of `A-Z` and `0-9`, a letter first ("PSI", "A1").
+   Not chosen: lower case or mixed case (two names that differ only in case would look
+   alike), a dot or a hyphen (the dot is what separates the parts of what is shown).
+2. **A name is given once and never changed or removed.** Not chosen: the issuer may
+   rename (a name people have learned would come to mean another token).
+3. **A group, of the issuer's own choosing, stands between issuer and name**
+   (`bridge.open.PSI`): empty, or 1 to 12 of `a-z` and `0-9`, a letter first; the pair
+   (group, name) is unique for the issuer. This is how ONE issuer account holds PSI of
+   two networks. Not chosen: an issuer account per network (`bridge.open` as an
+   account); a longer name ("OPNPSI" within 6 letters).
+4. **The service does not require a name when a token is created;** `createNamed` gives
+   one at creation and `setName` later. A token with neither name nor symbol is shown as
+   `issuer.#number`. Not chosen: `create` refuses without a name (the bridge creates a
+   wrapped token before it knows the other network's proven name; and `create` is called
+   by other packages).
+5. **The wallet's own create form and terminal form REQUIRE a name** (`create_named`); a
+   name typed in lower case is put in capitals. The wallet gives no group: a group is for
+   issuers that are services. Not chosen: an optional name in the form.
+6. **The network's own token is `genesis.PSI`** (the boot's `create_token` names it
+   "PSI"), shown as PSI with `genesis.PSI` behind the (i).
+7. **The name is a row of its own** (`NameTable`: token, issuer, group, name; second key
+   issuer+group+name), not members of the token's record, so the record every transfer
+   reads is no larger. The name of a cancelled token goes when its record is swept, and
+   is then the issuer's to give again.
+8. **A token is typed as it is shown:** `alice.GOLD`, `bridge.open.PSI`, `alice.#7`
+   (also in lower case), beside its symbol and its number. `a.b.NAME` is read first as
+   a's token NAME of group b, then as the token NAME of the account `a.b`.
+9. **On a token's own screen the issuer's name is written out beside the symbol**
+   ("PSI · genesis.PSI"); in lists it is behind the (i). The terminal, which has no (i),
+   writes it out on the token's screen and in its facts.
+10. **A token's number** is no longer in sentences or headings: it is one of the token's
+    facts ("Number #3"), and stays what a person may type.
+11. **The three groups of a token's screen in plain words:** "HELD FOR YOU (yours, kept
+    by someone else)", column "Kept by"; "HELD BY YOU FOR OTHERS (theirs, kept by you)",
+    column "Belongs to". The words trustee and beneficiary are behind the (i) beside each
+    heading, on the page only. This changes the layout approved on 5 December, which said
+    "(you are the beneficiary)" / "(you are the trustee)" and "Trustee" / "Beneficiary".
+12. **A receiver written `name@network`:** `name@<this network>` is just `name`. For
+    another network the wallet's send page does not refuse: it shows who and where, and
+    its button is a plain link to the bridge's form with who, which token and how much
+    (`bridge.<network>/?to=&token=&amount=`); the memo and "wait for them to accept" are
+    not offered there (the bridge's form has its own). The terminal form says "<name> is
+    on another network, <network>. Send it with the Bridge app." Not chosen: the wallet's
+    plugin calling the bridge's (the wallet must not depend on the bridge).
+13. **`wallet_test.py`, the issuer's say over its holders** (gofractally/psibase#2464):
+    the checks stay, and the token they use is now created with that right
+    (`create_named` with `may_proxy` 2), since the right is given at creation or never.
+    Not chosen: removing the checks.
