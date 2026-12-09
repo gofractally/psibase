@@ -24,7 +24,7 @@ use psibase::{
 };
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
-use psinode_native::index_threads::{combine_roots, unpack_record, IndexThreads, Spawn, NUM_INDEX_THREADS};
+use psinode_native::index_threads::{unpack_record, IndexThreads, Spawn, NUM_INDEX_THREADS};
 use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
@@ -90,6 +90,11 @@ enum Load {
     Billed,
     /// A request to `idxroot` on thread 1 with a value of this many bytes.
     RootValue(u32),
+    /// A request to `idxtree` on thread 1, the chain's root service once
+    /// the chain names it. The service's `endBlock` fails when it has
+    /// counted this many events (0: never), and first makes this many
+    /// turns of a loop.
+    Tree(u32, u32),
     /// This many requests, to this thread and service, with this gas.
     Requests(u32, u32, &'static str, u64),
     /// A request to `idxa`, then one to `idxb` whose value is what four
@@ -127,6 +132,7 @@ fn transact(load: Load) -> Vec<u8> {
         Load::Calls => request(second, 3, "idxcall", (32, 2), (40, 5)),
         Load::Fails(len) => request(second, 3, "idxfail", (48, 1), (2048, len)),
         Load::RootValue(len) => request(0, 1, "idxroot", (32, 2), (2048, len)),
+        Load::Tree(..) => request(0, 1, "idxtree", (32, 2), (40, 5)),
         Load::Requests(_, thread, service, gas) => request(gas, thread, service, (32, 2), (40, 5)),
         Load::Bench(_) => request(1 << 50, 3, "idxbench", (32, 2), (40, 5)),
         Load::SlowIfAction => request(0, 1, "idxroot", (32, 2), (40, 5)),
@@ -159,7 +165,7 @@ fn transact(load: Load) -> Vec<u8> {
         // node that produces stops it, after 1 ms)
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
+    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Tree(..) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         if load != Load::Three {
@@ -249,6 +255,68 @@ fn store(db: DbId, root: bool) -> Vec<u8> {
     {report}))
 "#,
         db = db as u32,
+    ))
+    .unwrap()
+}
+
+/// A root service: it counts its events in row `n` and the blocks it
+/// ended in row `b`, and reports both as its root (the count in the first
+/// four bytes, the blocks in the next four) at every event and at every
+/// end of a block. `trap_at`: its `endBlock` fails, after it has written
+/// and reported, when the count of events is that (0: never). `turns`:
+/// its `endBlock` first makes that many turns of a loop of integer work.
+fn tree(trap_at: u32, turns: u32) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"
+(module
+  {IMPORTS}
+  (memory (export "memory") 2)
+  (global $opened (mut i32) (i32.const -1))
+  (data (i32.const 16) "nb")
+  (func $load (param $key i32) (param $to i32)
+    (i32.store (local.get $to) (i32.const 0))
+    (if (i32.ne (call $kvGet (global.get $opened) (local.get $key) (i32.const 1)) (i32.const -1))
+      (then (drop (call $getResult (local.get $to) (i32.const 4) (i32.const 0))))))
+  (func (export "start") (param i64))
+  (func (export "called") (param i64 i64)
+    (local $i i32) (local $x i32)
+    ;; (the action: sender, service, method, data)
+    (drop (call $getResult (i32.const 1024) (call $getCurrentAction) (i32.const 0)))
+    (if (i32.eq (global.get $opened) (i32.const -1))
+      (then (global.set $opened (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3)))))
+    (call $load (i32.const 16) (i32.const 64))
+    (call $load (i32.const 17) (i32.const 68))
+    (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {end_block}))
+      (then
+        (i32.store (i32.const 68) (i32.add (i32.load (i32.const 68)) (i32.const 1)))
+        (call $kvPut (global.get $opened) (i32.const 17) (i32.const 1) (i32.const 68) (i32.const 4))
+        (block $done
+          (loop $turn
+            (br_if $done (i32.ge_u (local.get $i) (i32.const {turns})))
+            (local.set $x (i32.add (i32.rotl (i32.xor (local.get $x) (local.get $i)) (i32.const 7)) (i32.const 40503)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $turn)))
+        (call $indexSetRoot (i32.const 64) (i32.const 32))
+        (if (i32.and (i32.ne (i32.const {trap_at}) (i32.const 0)) (i32.eq (i32.load (i32.const 64)) (i32.const {trap_at})))
+          (then unreachable)))
+      (else
+        (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (i32.const 1)))
+        (call $kvPut (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
+        (call $indexSetRoot (i32.const 64) (i32.const 32))))))
+"#,
+        db = DbId::Events1 as u32,
+        end_block = psibase::MethodNumber::from("endBlock").value as i64,
+        // (where a packed action has its method)
+        method_at = 1024 + {
+            let marker = psibase::MethodNumber::new(0x0123_4567_89ab_cdef);
+            let packed = psio::to_pssz(&Action {
+                sender: AccountNumber::default(),
+                service: AccountNumber::default(),
+                method: marker,
+                rawData: Vec::new().into(),
+            });
+            packed.windows(8).position(|bytes| bytes == marker.value.to_le_bytes()).expect("the method")
+        },
     ))
     .unwrap()
 }
@@ -610,6 +678,14 @@ fn genesis(load: Load) -> SignedTransaction {
                 ),
             ),
             service("idxroot", privileged | CodeRow::INDEX_CANNOT_FAIL, store(DbId::Events1, true)),
+            service(
+                "idxtree",
+                privileged | CodeRow::INDEX_CANNOT_FAIL,
+                match load {
+                    Load::Tree(trap_at, turns) => tree(trap_at, turns),
+                    _ => tree(0, 0),
+                },
+            ),
             // (as `idxroot`, and not one that cannot fail)
             service("idxlate", privileged, store(DbId::Events1, false)),
             service("idxslow", privileged, slow(DbId::Events2)),
@@ -695,7 +771,8 @@ struct Node {
     next: u32,
     /// What the last block's join gave: the combined root and each
     /// thread's.
-    last_roots: Option<(Checksum256, [Option<Checksum256>; NUM_INDEX_THREADS])>,
+    /// The root the last block's join gave for the header.
+    last_root: Option<Checksum256>,
 }
 
 /// At most four tests have nodes at one time. An open store keeps about
@@ -785,7 +862,7 @@ impl Node {
         }
         let writer = shared.create_writer();
         let revision = shared.get_head();
-        Node { _scratch: scratch, system_context, shared, writer, revision, next: 0, last_roots: None }
+        Node { _scratch: scratch, system_context, shared, writer, revision, next: 0, last_root: None }
     }
 
     fn threads(&self) -> Rc<IndexThreads> {
@@ -805,7 +882,7 @@ impl Node {
             .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
             .unwrap();
         self.revision = revision;
-        self.last_roots = bc.index_result.borrow().as_ref().map(|(root, roots, _)| (*root, *roots));
+        self.last_root = bc.index_result.borrow().as_ref().and_then(|(root, _)| *root);
         (bc.current.borrow().clone(), id)
     }
 
@@ -839,6 +916,20 @@ impl Node {
         self.finish(&bc)
     }
 
+    /// Produces a block of `count` transactions at whose start the
+    /// chain's configuration was set to `row` (as the node, not by a
+    /// transaction).
+    fn produce_setting(&mut self, row: &psibase::ConfigRow, count: u32) -> (Block, Checksum256) {
+        let bc = self.begin();
+        bc.db.kv_put(psibase::ConfigRow::DB, &row.key(), row).unwrap();
+        for _ in 0..count {
+            self.next += 1;
+            let (trace, result) = bc.push_transaction(transaction(self.next), true, true);
+            result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+        }
+        self.finish(&bc)
+    }
+
     /// Applies a block another node produced.
     fn apply(&mut self, block: &Block) -> Result<Checksum256, String> {
         self.apply_setting(block, None)
@@ -866,7 +957,7 @@ impl Node {
             .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
             .map_err(|e| e.to_string())?;
         self.revision = revision;
-        self.last_roots = bc.index_result.borrow().as_ref().map(|(root, roots, _)| (*root, *roots));
+        self.last_root = bc.index_result.borrow().as_ref().and_then(|(root, _)| *root);
         Ok(id)
     }
 
@@ -995,16 +1086,11 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
             let seen = if before == 0 { u32::MAX } else { before };
             assert_eq!(given.2.as_deref(), Some(&seen.to_le_bytes()[..]), "event {i}");
         }
-        // `idxroot` reported its count as thread 3's root, on every node
-        let mut root = [0u8; 32];
-        root[..4].copy_from_slice(&done.to_le_bytes());
-        let mut roots = [None; NUM_INDEX_THREADS];
-        roots[1] = Some(root);
+        // This chain names no root service: what `idxroot` reports is
+        // not kept, and the header's root is not the index threads'
         for node in [&threads, &inline, &follower, &follower_inline] {
             assert_eq!(node.revision.block_id(), Some(&id));
-            let (combined, each) = node.last_roots.unwrap();
-            assert_eq!(each, roots);
-            assert_eq!(combined, combine_roots(&roots));
+            assert_eq!(node.last_root, None);
         }
     }
     let stats = threads.threads().stats();
@@ -1013,38 +1099,159 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
     assert_eq!(follower.threads().stats().failed, 4 * u64::from(PER_BLOCK));
 }
 
+/// The chain's root service (`ConfigRow::eventRootService`): at the end of
+/// every block, with or without an event for it, the node calls its
+/// `endBlock` on thread 1, and the header's event root is the last root
+/// the service reported in the block. The same on a node that produces
+/// with threads or on the chain thread, on nodes that follow, and on a
+/// node that applies the whole chain afterwards. Naming
+/// the service holds from the block after the one that names it.
 #[test]
-fn the_combined_root_is_in_the_header_only_when_a_node_is_told_so() {
-    let mut on = Node::new("root-on", Mode::Threads);
-    let mut inline = Node::new("root-inline", Mode::Inline);
-    let mut follower = Node::new("root-follower", Mode::Threads);
-    let mut off = Node::new("root-off", Mode::Threads);
-    for node in [&on, &inline, &follower] {
-        node.threads().root_in_header.set(true);
-    }
-    let (genesis_block, _) = on.produce_genesis(Load::Standard);
-    inline.produce_genesis(Load::Standard);
+fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
+    let mut threads = Node::new("tree", Mode::Threads);
+    let mut inline = Node::new("tree-inline", Mode::Inline);
+    let mut follower = Node::new("tree-follower", Mode::Threads);
+    let mut follower_inline = Node::new("tree-follower-inline", Mode::Inline);
+    let load = Load::Tree(0, 0);
+    let (genesis_block, _) = threads.produce_genesis(load);
+    inline.produce_genesis(load);
     follower.apply(&genesis_block).unwrap();
-    off.produce_genesis(Load::Standard);
-    for round in 1..=3u32 {
-        let (block, id) = on.produce(5);
-        let (root, roots) = on.last_roots.unwrap();
-        // Thread 1's service reported its count; no other thread a root
-        let mut expected = [0u8; 32];
-        expected[..4].copy_from_slice(&(round * 5).to_le_bytes());
-        assert_eq!(roots, [None, Some(expected), None, None]);
-        assert_eq!(root, combine_roots(&roots));
-        assert_eq!(block.header.eventMerkleRoot, root);
-        // The same on the chain thread, and on a node that follows (it
-        // computes the header itself: another root is another block)
-        assert_eq!(inline.produce(5).1, id);
+    follower_inline.apply(&genesis_block).unwrap();
+    let mut chain = vec![(genesis_block, None)];
+    let row = psibase::ConfigRow { eventRootService: Some(account("idxtree")), ..Default::default() };
+    let root_of = |count: u32, ends: u32| {
+        let mut root = [0u8; 32];
+        root[..4].copy_from_slice(&count.to_le_bytes());
+        root[4..8].copy_from_slice(&ends.to_le_bytes());
+        root
+    };
+    let ends = |node: &Node| node.rows(DbId::Events1).get(&b"b"[..]).map(|b| u32::from_le_bytes(b[..].try_into().unwrap()));
+
+    // The block that names the service is not ended by it, and its root
+    // is not the service's (which reports one at each of its 2 events)
+    let (block, id) = threads.produce_setting(&row, 2);
+    assert_eq!(block.header.eventMerkleRoot, [0u8; 32]);
+    assert_eq!((threads.last_root, ends(&threads)), (None, None));
+    assert_eq!(inline.produce_setting(&row, 2).1, id);
+    assert_eq!(follower.apply_setting(&block, Some(row.clone())).unwrap(), id);
+    assert_eq!(follower_inline.apply_setting(&block, Some(row.clone())).unwrap(), id);
+    chain.push((block, Some(row.clone())));
+
+    // From the next block on: 3 events, none, 1 event
+    for (transactions, count, ended) in [(3, 5, 1), (0, 5, 2), (1, 6, 3)] {
+        let (block, id) = threads.produce(transactions);
+        assert_eq!(block.header.eventMerkleRoot, root_of(count, ended), "{transactions} transactions");
+        assert_eq!(threads.last_root, Some(root_of(count, ended)));
+        assert_eq!(ends(&threads), Some(ended));
+        // (the end of a block is not an event: nothing failed, so no
+        // block has a record; the count of requests below has none of it)
+        assert_eq!(record_of(&block), None);
+        assert_eq!(inline.produce(transactions).1, id);
         assert_eq!(follower.apply(&block).unwrap(), id);
-        // A node that was not told computes the block without the root:
-        // another block (and so it cannot follow this chain)
-        if round == 1 {
-            assert_ne!(off.apply(&block).unwrap(), id);
-        }
+        assert_eq!(follower_inline.apply(&block).unwrap(), id);
+        chain.push((block, None));
     }
+    assert_eq!(threads.threads().stats().end_blocks, 3);
+    assert_eq!(threads.threads().stats().requests, 6);
+    // A node that takes the whole chain afterwards
+    let mut replay = Node::new("tree-replay", Mode::Threads);
+    for (block, setting) in &chain {
+        replay.apply_setting(block, setting.clone()).unwrap();
+    }
+    for node in [&inline, &follower, &follower_inline, &replay] {
+        assert_eq!(node.revision.block_id(), threads.revision.block_id());
+        assert_eq!(node.events(), threads.events());
+    }
+}
+
+/// What the end-of-block call costs a chain on which nothing happens:
+/// blocks of no transaction, with no root service, with one whose
+/// `endBlock` only reads, writes and reports, and with one that first
+/// does integer work of about the size of ten SHA-256 compressions
+/// (20,000 turns of a loop; no index service has a hash function to call).
+/// `cargo test -r -p psinode-native --test index_threads
+/// measure_the_end_of_a_block -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn measure_the_end_of_a_block() {
+    const BLOCKS: u32 = 500;
+    let row = psibase::ConfigRow { eventRootService: Some(account("idxtree")), ..Default::default() };
+    for (name, mode, turns, named) in [
+        ("threads, no root service          ", Mode::Threads, 0, false),
+        ("threads, endBlock                 ", Mode::Threads, 0, true),
+        ("threads, endBlock and 20,000 turns", Mode::Threads, 20_000, true),
+        ("inline,  no root service          ", Mode::Inline, 0, false),
+        ("inline,  endBlock                 ", Mode::Inline, 0, true),
+        ("inline,  endBlock and 20,000 turns", Mode::Inline, 20_000, true),
+    ] {
+        let mut node = Node::new("end-cost", mode);
+        node.produce_genesis(Load::Tree(0, turns));
+        if named {
+            node.produce_setting(&row, 0);
+        }
+        for _ in 0..20 {
+            node.produce(0);
+        }
+        let before = node.threads().stats();
+        let began = std::time::Instant::now();
+        for _ in 0..BLOCKS {
+            node.produce(0);
+        }
+        let elapsed = began.elapsed();
+        let stats = node.threads().stats();
+        let blocks = f64::from(BLOCKS);
+        println!(
+            "{name}: {:7.1} us a block; join {:6.1} us; endBlock {:6.1} us ({} calls)",
+            elapsed.as_secs_f64() * 1e6 / blocks,
+            (stats.join_ns - before.join_ns) as f64 / 1e3 / blocks,
+            (stats.end_block_ns - before.end_block_ns) as f64 / 1e3 / blocks,
+            stats.end_blocks - before.end_blocks,
+        );
+    }
+}
+
+/// `endBlock` fails (here a trap when the service has counted 4 events):
+/// what it wrote is undone, and the header's root is the last one the
+/// service reported in the block before it, or zero if it reported none.
+/// On every node alike.
+#[test]
+fn an_end_of_block_that_fails_leaves_the_root_as_it_was() {
+    let mut node = Node::new("tree-trap", Mode::Threads);
+    let mut inline = Node::new("tree-trap-inline", Mode::Inline);
+    let mut follower = Node::new("tree-trap-follower", Mode::Threads);
+    let load = Load::Tree(4, 0);
+    let (genesis_block, _) = node.produce_genesis(load);
+    inline.produce_genesis(load);
+    follower.apply(&genesis_block).unwrap();
+    let row = psibase::ConfigRow { eventRootService: Some(account("idxtree")), ..Default::default() };
+    let (block, id) = node.produce_setting(&row, 0);
+    assert_eq!(inline.produce_setting(&row, 0).1, id);
+    assert_eq!(follower.apply_setting(&block, Some(row.clone())).unwrap(), id);
+    let root_of = |count: u32, ends: u32| {
+        let mut root = [0u8; 32];
+        root[..4].copy_from_slice(&count.to_le_bytes());
+        root[4..8].copy_from_slice(&ends.to_le_bytes());
+        root
+    };
+    for (transactions, root, ended) in [
+        // 3 events: ended
+        (3, root_of(3, 1), 1),
+        // the 4th event reports (4, 1); the end of the block fails
+        (1, root_of(4, 1), 1),
+        // no event, and the end fails again: no root in this block
+        (0, [0u8; 32], 1),
+        // the 5th event: ended
+        (1, root_of(5, 2), 2),
+    ] {
+        let (block, id) = node.produce(transactions);
+        assert_eq!(block.header.eventMerkleRoot, root, "{transactions} transactions");
+        let ends = node.rows(DbId::Events1).get(&b"b"[..]).map(|b| u32::from_le_bytes(b[..].try_into().unwrap()));
+        assert_eq!(ends, Some(ended));
+        assert_eq!(inline.produce(transactions).1, id);
+        assert_eq!(follower.apply(&block).unwrap(), id);
+    }
+    assert_eq!(follower.events(), node.events());
+    assert_eq!(inline.events(), node.events());
 }
 
 #[test]

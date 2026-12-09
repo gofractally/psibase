@@ -112,6 +112,17 @@ pub struct ConfigRow {
     /// more fails. Read it through
     /// [`ConfigRow::cannot_fail_events_per_transaction`].
     pub maxCannotFailEventsPerTransaction: Option<u32>,
+    /// The index service whose root is the header's `eventMerkleRoot`
+    /// (the owner, 2026-12-09: "native can read the root of the tree and
+    /// store it in the block header"). With it named, at the end of every
+    /// block the node calls its action `endBlock(blockNum, blockTime)` on
+    /// the index thread of the services that cannot fail, and the header
+    /// takes the last root the service reported in the block
+    /// (`indexSetRoot`), or 32 zero bytes. Naming a service here trusts
+    /// it as the flag [`CodeRow::INDEX_CANNOT_FAIL`] does: nothing limits
+    /// what `endBlock` does. Absent: the header's root is what the status
+    /// row holds, as before. A change holds from the next block.
+    pub eventRootService: Option<AccountNumber>,
 }
 
 /// What the writes of one execution added to and removed from the billed
@@ -1106,6 +1117,7 @@ impl Default for ConfigRow {
             storageMinObject: None,
             maxCannotFailEventsPerBlock: None,
             maxCannotFailEventsPerTransaction: None,
+            eventRootService: None,
         }
     }
 }

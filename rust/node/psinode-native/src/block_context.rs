@@ -226,20 +226,19 @@ pub struct BlockContext {
     /// events (the record is the last subjective entry of the block's
     /// first transaction).
     index_record_count: Cell<Option<u32>>,
-    /// What the join gave: the combined root of the index threads, each
-    /// thread's own, and how long this thread waited. `None` for a block
+    /// What the join gave: the root for the header (on a chain with a
+    /// root service) and how long this thread waited. `None` for a block
     /// without index threads, or before `write_revision`.
-    pub index_result: RefCell<
-        Option<(
-            Checksum256,
-            [Option<Checksum256>; crate::index_threads::NUM_INDEX_THREADS],
-            std::time::Duration,
-        )>,
-    >,
+    pub index_result: RefCell<Option<(Option<Checksum256>, std::time::Duration)>>,
     /// In the context an index thread runs its services in: the root the
     /// thread's cannot-fail service reported for the block
     /// (`indexSetRoot`), and whether the service running now cannot fail.
     pub index_root: Cell<Option<Checksum256>>,
+    /// In the context an index thread runs its services in: the chain's
+    /// root service, the only one whose `indexSetRoot` counts. In a
+    /// block's own context: the same, as the state said when the block
+    /// began (`ConfigRow::eventRootService`).
+    pub index_root_service: Cell<Option<AccountNumber>>,
     pub index_cannot_fail: Cell<bool>,
     this: Weak<BlockContext>,
 }
@@ -339,6 +338,7 @@ impl BlockContext {
             index_record_count: Cell::new(None),
             index_result: RefCell::new(None),
             index_root: Cell::new(None),
+            index_root_service: Cell::new(None),
             index_cannot_fail: Cell::new(false),
             this: this.clone(),
         })
@@ -464,6 +464,9 @@ impl BlockContext {
             ]);
             self.index_record_count.set(None);
             self.history_threaded.set(false);
+            // (read before the block's first transaction: what the block
+            // before left)
+            self.index_root_service.set(config.eventRootService);
             // The block's index work begins with the block: the threads
             // are given events as transactions are applied, and read
             // their `events` databases as the block before left them.
@@ -479,6 +482,7 @@ impl BlockContext {
                         current.header.time,
                         self.db.get_base_revision(),
                         self.is_producing.get(),
+                        config.eventRootService,
                     ));
                 }
             }
@@ -970,20 +974,14 @@ impl BlockContext {
         current.header.trxMerkleRoot = trx_merkle_root;
         status.current.trxMerkleRoot = trx_merkle_root;
         current.header.eventMerkleRoot = status.current.eventMerkleRoot;
-        // OFF unless a node is told otherwise (a change of consensus): the
-        // header's event root is the index threads' combined root, read
-        // after the join (PB-E5, PB-E6).
-        if let Some(joined) = &joined {
-            let in_header = self
-                .system_context
-                .index_threads
-                .borrow()
-                .as_ref()
-                .is_some_and(|threads| threads.root_in_header.get());
-            if in_header {
-                current.header.eventMerkleRoot = joined.root;
-                status.current.eventMerkleRoot = joined.root;
-            }
+        // On a chain that names a root service
+        // (`ConfigRow::eventRootService`) the header's event root is the
+        // last root that service reported in this block, read after the
+        // join (PB-E5, PB-E6); zero when it reported none. On a chain
+        // without one the root is the status row's, as before.
+        if let Some(root) = joined.as_ref().and_then(|joined| joined.root) {
+            current.header.eventMerkleRoot = root;
+            status.current.eventMerkleRoot = root;
         }
 
         // Also calculates blockId
@@ -1034,7 +1032,7 @@ impl BlockContext {
                     self.db.adopt_root(DbId::WriteOnly, revision)?;
                 }
             }
-            *self.index_result.borrow_mut() = Some((joined.root, joined.roots, joined.waited));
+            *self.index_result.borrow_mut() = Some((joined.root, joined.waited));
         }
 
         // Without index threads: the block waits for its history index

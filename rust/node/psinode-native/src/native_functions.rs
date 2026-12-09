@@ -1535,8 +1535,13 @@ impl Host for NativeFunctions {
         )?;
         check(root.len == 32, "a root is 32 bytes")?;
         let mut value = [0u8; 32];
-        value.copy_from_slice(cx.memory().slice(root)?);
-        tc.block_context.index_root.set(Some(value));
+        let (memory, host) = cx.memory_and_host();
+        value.copy_from_slice(memory.slice(root)?);
+        // One tree, one root: the chain's root service's. What another
+        // service reports is not kept.
+        if tc.block_context.index_root_service.get() == Some(host.code.codeNum) {
+            tc.block_context.index_root.set(Some(value));
+        }
         Ok(())
     }
 

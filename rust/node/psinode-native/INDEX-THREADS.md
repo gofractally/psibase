@@ -27,7 +27,7 @@ node that follows).
 | A block that makes no index request | Has the same bytes, the same header and the same id as before. Nothing an existing service does is changed |
 | Order of closing a block | Changed in the node, with no effect on bytes: the index threads are joined first, then the header is computed |
 | New, in the Rust node only | The three host functions (`indexEvent`, `indexSetRoot`, `indexGasStated`), the three databases, the record of failed events inside a block, one code row flag. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
-| Off unless a node is told | The index threads' root in the header (`IndexThreads::root_in_header`). Nothing sets it |
+| On a chain whose `ConfigRow` names a root service (`eventRootService`) | The header's `eventMerkleRoot` is that service's root, and the service's `endBlock` runs in every block. A chain that names none is as before: the root is what `transact` wrote to the status row |
 
 ## The databases
 
@@ -451,27 +451,30 @@ then the history index on the chain thread.
   thread's `progress` reaches the sub-block's last event, then pack the
   bits of that range. `progress` exists for that and is not yet waited on.
 
-## The root of an index thread
+## The root in the header
 
-The node mechanism of PB-E5 and PB-E6, with a test service. `events` and
-`transact` are not touched: the header's `eventMerkleRoot` is still what
-`transact` wrote to the status row.
+The owner, 2026-12-09: "the merkle index should be maintaining the tree
+with every insert, native can read the root of the tree and store it in
+the block header. I suppose it is probably more efficient to calculate the
+tree once at the end of the block".
 
-- A service whose code row has the flag `INDEX_CANNOT_FAIL` (bit 4) runs
-  its events with no limit and is never marked (PB-E12).
-- Such a service may call `indexSetRoot(root)` with 32 bytes. The thread's
-  root for the block is the last value set in the block. If the event that
-  set it fails, the value before it stands.
-- After the join the chain thread combines them: zero if no thread set
-  one; else `sha256` of the four roots in thread order, with zero for a
-  thread that set none (PB-E-O5).
-- The combined root does not depend on timing: each thread's root depends
-  only on its own events in order.
-- With `IndexThreads::root_in_header` set, the combined root is written to
-  the header's `eventMerkleRoot` in place of the status row's value. A node
-  that follows computes the header itself, so a different root is a
-  different block id and the block is refused. Tested. **Off by default,
-  and nothing in the node turns it on.**
+- One tree, one root. A chain names one root service in
+  `ConfigRow::eventRootService`. There is no root for each thread and no
+  combined root any more.
+- The root service reports its root with `indexSetRoot(root)`, 32 bytes.
+  It may do so at every event (the tree kept with every insert) or once in
+  `endBlock` (the tree computed at the end). The service chooses.
+- The header's `eventMerkleRoot` is the last value the root service
+  reported in the block. If it reported none, the root is 32 zero bytes.
+  Nothing is carried from one block to the next.
+- What any other service reports is not kept. The call does not fail.
+- A chain that names no root service is unchanged: the header's root is
+  what `transact` wrote to the status row. So the services on head work
+  until the merkle service is rewritten.
+- A node that follows computes the header itself. Another root is another
+  block id, and the block is refused.
+
+Details and tests: [The end-of-block call](#the-end-of-block-call-built).
 
 ## Running the same work on the chain thread
 
@@ -1011,75 +1014,92 @@ from the next block; a producer puts off the transaction that does not fit
 and takes it in the next block; a node that follows refuses a block over
 the limit).
 
-### The end-of-block step (proposal, NOT BUILT)
+### The end-of-block call (BUILT)
 
 Needed by merkle: a service is not told which event is its last of a block.
 
-- Called once a block for a registered index service, on its thread, at
-  the join: after the thread's last event and before the header.
-- Arguments: `(blockNum, blockTime)`.
-- It may read and write its own database only. It cannot call a service.
-- It runs on **every** block, also one with no event for the service.
-- For a cannot-fail service it runs with no gas limit, like its events.
-  So "what if it fails" has the same answer as for its events (a trap:
-  writes undone, error logged, the same on every node).
-- For another service (if allowed at all): a gas limit fixed when it
-  registers, in a consensus row. If it fails, its writes are undone and it
-  gets a row in the table of failed events with a reserved event number
-  (proposed: `0xFFFF_FFFF`); the block's record has no bit for it, since
-  every node computes it. Billed to nobody.
-- Cost on an idle chain: one call a block for each registered service.
-  Not measured as a whole, since it is not built. From the parts measured
-  here: a new instance 1.6 to 2.7 us, its context 0.15 us, a call that
-  returns 0.09 us, a database transaction 0.2 to 0.5 us. About 2 to 4 us
-  a block for each service, on its thread.
+1. **Naming the root service.** `ConfigRow::eventRootService`, an optional
+   account at the end of the row. Absent: no root service. It is written
+   like the rest of the row (by a privileged service, to the native
+   database). The node reads it when a block begins, so naming a service
+   in block B holds from block B+1, like the cannot-fail flag.
+2. **The call.** Action `endBlock(blockNum, blockTime)`, sender 0, on the
+   root service, on thread 1, at the join: after the thread's last event
+   of the block and before the header.
+3. **Every block.** Also a block with no event for the service, and a
+   block with no transaction.
+4. **Not an event.** It has no event number. It counts against neither
+   limit of the cannot-fail thread. It is in no record of failed events.
+   No gas is counted. A trial run does not make it.
+5. **What it may do.** What an event of a cannot-fail service may do: read
+   and write its own database, and call `indexSetRoot`. It cannot call a
+   service.
+6. **The same instance.** If the service had an event in the block,
+   `endBlock` runs in the same instance, with the same memory.
+7. **If it fails** (a trap, an abort): its writes are undone, its instance
+   is dropped, an error is logged, and the root is the last one the
+   service reported in this block before the call, or zero if it reported
+   none. The same on every node, since a trap does not depend on the node.
+   The block is valid.
+8. **A failure of the node** (no storage, the engine): as for an event.
+   The block is not valid on this node.
+9. **Naming is trust.** Nothing limits what `endBlock` does or how long it
+   runs. Naming a service as the root service trusts it as the
+   cannot-fail flag does. The node does not check that the named account
+   has the flag or any code: if it has no code, the call fails in every
+   block and the root is zero.
+10. **Without index threads** (`PSINODE_INDEX_THREADS=off`) nothing calls
+    it and the header's root is the status row's. Such a node cannot
+    follow a chain that names a root service.
 
-### The event root: what is built today, and the proposal
+Tests: `the_root_service_ends_every_block_and_its_root_is_the_headers`
+(a producer with threads, a producer on the chain thread, a node that
+follows each way, and a node that applies the whole chain afterwards all
+reach the same block ids; a block of no transaction is ended; the block
+that names the service is not), and
+`an_end_of_block_that_fails_leaves_the_root_as_it_was`.
 
-**Built (since the first prototype): a host call.** `indexSetRoot(root)`,
-32 bytes, callable only by a cannot-fail service on its index thread.
+**What it costs a chain on which nothing happens.** See
+[The end of a block](#the-end-of-a-block-2026-12-09).
 
-- The node keeps the last value a thread's services set in the block. If
-  the event that set it fails, the value goes back to what it was before
-  the event.
-- At the join the node takes each thread's value and combines them in
-  thread order (`combine_roots`). No thread set one: the combined root is
-  zero.
-- The value is per block. Nothing is carried from one block to the next:
-  a block in which no event calls it has no root from that thread.
-- It is **not** in the header unless `IndexThreads::root_in_header` is
-  set. Nothing sets it. It stays off until the owner says yes.
+**Not done.**
 
-**Which to keep: the host call or a fixed key.**
-
-| | Host call (built) | Fixed key (proposed) |
-|---|---|---|
-| A block with no event for the service | No root, unless the service runs every block | The key still holds the last root |
-| What the node needs | Nothing after the join: it has the value | One read of the thread's database after the join |
-| The service's key space | Untouched | One reserved key |
-| A wrong size | Refused at the call | Has to be checked at the read; a bad row is a rule of its own |
-
-Recommendation: keep the host call **if** the end-of-block step is built,
-because then the root service runs in every block and sets the root
-there, and the node never has to remember a root between blocks. If the
-end-of-block step is not built, the fixed key is the one that works, for
-the first row of the table. With thread 1 now the only thread that can
-set a root, "exactly one root" needs only "one service on thread 1 may
-call it", which a consensus row can name in either design.
-
-The proposal as first written:
-
-
-- A fixed key in the thread's database, with a value of 32 bytes.
-- The node reads it after the join. No key: the root is zero.
-- Exactly one registered root service, named by a consensus row.
-- It replaces `indexSetRoot` and the path through `transact` and
-  `events.merkleLeaf`.
-- Part of the contract of an index service.
+- The live script has no root check. A live chain needs a privileged
+  service that writes `eventRootService` into the configuration row, and
+  no package has one.
+- `indexSetRoot` is still a host call. The fixed-key form was not built:
+  with `endBlock` in every block the service can always report.
 
 ## Measurements
 
 One machine (Apple arm64), release build.
+
+### The end of a block (2026-12-09)
+
+`measure_the_end_of_a_block`: 500 blocks of no transaction, one run. Load
+average 5.3 / 5.8 / 6.4 at the start and 8.5 / 6.4 / 6.6 at the end (the
+end is above 8: not a clean number).
+
+| | A block | The join | `endBlock` itself |
+|---|---|---|---|
+| Threads, no root service | 19.1 us | 0.0 us | - |
+| Threads, an `endBlock` that reads two rows, writes one and reports | 46.7 us | 23.1 us | 6.8 us |
+| Threads, the same and 20,000 turns of integer work | 58.0 us | 35.3 us | 21.1 us |
+| Chain thread, no root service | 16.3 us | 0.0 us | - |
+| Chain thread, the plain `endBlock` | 29.6 us | 8.9 us | 5.5 us |
+| Chain thread, with 20,000 turns | 44.1 us | 23.6 us | 20.1 us |
+
+- An idle chain pays about 28 us a block for the call on threads and about
+  13 us on the chain thread. Of that the call itself is 6 to 7 us (a new
+  instance every block, a database transaction, three database calls).
+- On threads the rest, about 16 us, is giving thread 1 the block and
+  waiting for its answer: the thread is asleep when a block of no event
+  reaches the join.
+- The 20,000 turns stand for ten SHA-256 compressions. They are not
+  SHA-256: no index service has a hash function to call, so a real merkle
+  service computes its hashes in its own code. They add about 14 us.
+- Against a block of one second this is 0.003 to 0.006 per cent.
+
 
 ### With host charges, the cannot-fail thread and the budget (2026-12-08, 18:08)
 
@@ -1474,8 +1494,9 @@ the tests, not a leak in the node.
 14. **The 65,536th event** (PB-E-O8, open): as recommended, the producer
     leaves the transaction for a later block; on a node that follows such a
     block is invalid.
-15. **The thread's root:** "the last value set in the block; zero combined
-    root when no thread set one" is mine. The count of leaves is not in it
+15. **The root:** "the last value the root service set in the block; zero
+    when it set none" and "what another service reports is not kept, and
+    the call does not fail" are mine. The count of leaves is not in it
     (PB-E-O30 is a matter for the service).
 16. **Each index thread compiles its own copy of a service** (it has a
     module cache of its own, sharing the node's directory of compiled
@@ -1497,7 +1518,8 @@ the tests, not a leak in the node.
     coordinator's lists of its members do not name. It is what the hour is
     counted from.
 
-21. **An index service on a live chain must be privileged today** (seen
+21. **An index service on a live chain must be privileged today** (see
+    point 26 for the owner's rule that replaces this) (seen
     in the live run). It opens its `events` database with `kvOpen`, which
     only a privileged service may call. The pages do not say how an
     ordinary index service gets its handle. Until they do, deploying one
@@ -1513,6 +1535,55 @@ the tests, not a leak in the node.
     runs**, and so its own compiled copy of each index service. With many
     such threads and many index services that is memory and compile time
     the pages do not count.
+
+26. **AWAITING THE BUILD: the standard database of an index service.**
+    The owner, 2026-12-09: "each indexer does not get to know what thread
+    it is on, it just sees the 'standard database' mapped like other
+    services, only native knows that it mapped a different dedicated db".
+    And for reads from outside: "from outside an event service, they are
+    mapped to fixed indexes that can be opened by thread number... which
+    means we need a correlation between emit thread and database number".
+    Not built yet. What I found, which decides how it can be built:
+    - **How an ordinary service reaches its own rows today.** Not through
+      the node. Its library calls the service `db`, action
+      `open(db, prefix, mode)` (`packages/system/Db/src/Db.cpp`). `db` is
+      a privileged wasm service: it checks the prefix, calls the node's
+      `kvOpen`, and hands the handle back (`exportHandles`); the caller
+      takes it with `importHandles`. Then `kvPut`, `kvGet`, `kvOpenAt` and
+      the rest on that handle. The node's `kvOpen` itself refuses every
+      service that is not privileged.
+    - **The rule `db` applies** for the `service` and `writeOnly`
+      databases. To write: the prefix must begin with the caller's account
+      (8 bytes). To read: the prefix must begin with the first 7 of those
+      bytes, so the accounts that share them read each other's rows. For
+      every database but `service`, `writeOnly`, `native` and the block
+      log: refused ("cannot open db").
+    - **So inside an index thread** "the same access as an ordinary
+      service" is a call to another service, which an index service may
+      not make. Two ways: (a) the node answers a call to `db::open` on an
+      index thread itself, with `db`'s rule, and opens the thread's
+      database in place of `service`; (b) the real `db` service runs on
+      the index thread and the node maps its `kvOpen` of `service`. I
+      would build (a): no second module on the thread, a fixed gas cost,
+      and nothing a chain can change by replacing `db`. Its price: `db`'s
+      prefix rule is then written twice, in `db` and in both nodes.
+    - **From outside**, an unprivileged service cannot open databases 17
+      to 19 today: `db` refuses them. Only a privileged service can
+      (`kvOpen` in the node). To give a query service the reach it has on
+      `service` rows, `Db::open` needs the three numbers added to its
+      first branch, read only. That is a change in `packages/`, which is
+      not mine to make. The node needs none for it.
+    - **The formula.** `db = 16 + thread` for threads 1 to 3 (17, 18, 19),
+      which is what `DbId::events` already does. Thread 0 is the history
+      index and its database is `writeOnly` (number 1), not 16; 16 is
+      unused. The numbers are no longer provisional if the owner agrees.
+    - **The table of failed events** has to move. Its keys begin with
+      three zero bytes, then the block number: under service-scoped keys
+      that can be the first bytes of a real account. Proposed: under the
+      8 zero bytes of account 0, which no service has.
+    - **Every test index service and the live run's** open database 17 to
+      19 themselves, as privileged services. All of them have to change to
+      the standard calls when this is built.
 
 ### Settled for now: two events that count gas differently (PB-E13)
 
