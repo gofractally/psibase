@@ -31,6 +31,22 @@ It prints each chain's directory and PID. The PIDs are also in
 `$WORK/a/psinode.pid` and `$WORK/b/psinode.pid`; each node's log is
 `$WORK/<a|b>/node.log`.
 
+## What each channel is called
+
+```sh
+packages/user/Relay/live/names.sh $BUILD $WORK <clpsi>
+```
+
+Run INSTEAD of `run.sh`, on a pair not yet registered (it runs `run.sh`
+itself). It names each network (`alphanet`, `betanetwk`), waits until each
+name can be proven, has the carrier register and name each chain in one
+transaction, shows `chains` on both, shows `publishName` refused, renames
+chain A, and has the relay app's plugin prove the new name on chain B
+from the terminal client (`described`, `set_name`). It ran on a fresh
+pair on 2026-12-08: the channels read `alphanet` and `betanetwk` at serial
+2 (serial 1 is the `network` Www's postinstall sets at boot), and after
+the rename and `set_name` chain B's channel read `gammanet1` at serial 3.
+
 ## A message each way
 
 ```sh

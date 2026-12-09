@@ -73,3 +73,5 @@ by gas, so "anyone, any time" would let anyone spend a block's budget.
 3. The Branding service is a STATED REQUIREMENT, a system service under the account `branding`. It is in DevDefault, ProdDefault and PrivDefault today; it was added to no boot set here. A chain without it proves no name.
 4. A `setName` with the same or a lower serial is a no-op, not a failure.
 5. The Branding package depends on the Merkle package. Merkle is in every boot set today (Tokens depends on it), so this adds it nowhere.
+6. `setNetworkName` fails if its emit fails. Once merkle events run on their own thread and cannot fail, the only way that emit fails is the cap on merkle events a transaction or a block.
+7. A chain booted with Www is named `network` by Www's postinstall, so its first name event (serial 1) says `network`; the name its owner then sets is serial 2. (`network` is 7 characters: Www has the accounts service allow it first.)
