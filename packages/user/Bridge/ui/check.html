@@ -37,6 +37,7 @@
             button:disabled { opacity: 0.5; cursor: default; }
             .account-name { font-weight: 600; white-space: nowrap; }
             section { margin-bottom: 18px; }
+            button.info { padding: 0 6px; border-radius: 999px; font-size: 0.75rem; line-height: 1.4; }
         </style>
     </head>
     <body>
@@ -61,7 +62,8 @@
             <section id="ask" hidden>
                 <p><span class="site" id="ask-site" data-testid="check-site"></span> asks:</p>
                 <p class="big" id="ask-what" data-testid="check-what"></p>
-                <p class="note" id="ask-from" data-testid="check-from"></p>
+                <p class="note"><span id="ask-from" data-testid="check-from"></span> <button class="info" id="ask-from-info" data-testid="check-from-info" type="button" aria-label="About this network's name" hidden>i</button></p>
+                <p class="note" id="ask-from-note" data-testid="check-from-note" role="status" hidden></p>
                 <p class="note" id="ask-first" data-testid="check-first" hidden></p>
                 <p id="ask-answer" data-testid="check-answer" role="status" aria-live="polite" hidden></p>
                 <div class="actions">

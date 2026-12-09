@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type Asked, answerWords, askView, costWords, whoDelivers, askWhat, byItself, postView, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
+import { type Asked, answerWords, askView, readHeld, costWords, whoDelivers, askWhat, byItself, postView, fromNote, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
 
 const from = { chain: "aa".repeat(32), name: "alphanet", name_time: 1796688000, same_name: false, provider: "chaina.example", problem: "" };
 const asked: Asked = { ok: true, why: "", token_name: "CFE", amount: "10.00", receiver: "bob", sender: "alice", from, here: "bb".repeat(32) };
@@ -8,9 +8,14 @@ const asked: Asked = { ok: true, why: "", token_name: "CFE", amount: "10.00", re
 describe("the check window's words", () => {
     it("says what is asked, and from where, never by a chain's id alone", () => {
         expect(askWhat(asked)).toBe("Can alice send 10.00 CFE to bob here?");
-        expect(fromWords(from)).toBe("From: calls itself alphanet, as of 2026-12-08 · chaina.example");
-        expect(fromWords({ ...from, name: "", name_time: 0, provider: "" })).toBe("From: name not confirmed yet · address not known");
-        expect(fromWords({ ...from, same_name: true })).toBe("From: chaina.example · id aaaaaaaa… · calls itself alphanet, as of 2026-12-08 (another network here uses the same name)");
+        // ONE PLAIN LINE: the name it has confirmed here. When, and what a name is worth, behind the (i).
+        expect(fromWords(from)).toBe("From alphanet");
+        expect(fromNote(from)).toBe("This network calls itself alphanet, as of 2026-12-08. That is what it calls itself: a name does not say who runs it.");
+        expect(fromWords({ ...from, name: "", name_time: 0, provider: "" })).toBe("From a network whose name is not confirmed here yet");
+        expect(fromWords({ ...from, name: "", name_time: 0 })).toBe("From chaina.example, whose name is not confirmed here yet");
+        expect(fromNote({ ...from, name: "", name_time: 0 })).toBe("");
+        // Two networks of one name here: told apart by the address, never by an id.
+        expect(fromWords({ ...from, same_name: true })).toBe("From alphanet (chaina.example; another network here uses the same name)");
         expect(fromWords(from)).not.toContain("aaaaaaaa");
     });
 
@@ -23,7 +28,7 @@ describe("the check window's words", () => {
 
     it("says what is posted and what the receiver will see", () => {
         expect(postWhat(asked)).toBe("10.00 CFE for bob");
-        expect(postFrom(asked, "7")).toBe("Sent as number 7. From: calls itself alphanet, as of 2026-12-08 · chaina.example");
+        expect(postFrom(asked, "7")).toBe("From alphanet · sent as number 7");
         expect(posted(asked)).toBe("Arrived. bob can take it into their balance here.");
     });
 
@@ -111,5 +116,19 @@ describe("the check window's words", () => {
         // The day's count for the site.
         expect(byItself({ ...now, today: 19 })).toBe("yes");
         expect(byItself({ ...now, today: 20 })).toBe("limit");
+    });
+
+    it("KEEPS, ACROSS A SIGN-IN IN THE WINDOW, which app the dock said asks: a document loaded later is not told again", () => {
+        const chain = "ab".repeat(32);
+        const ask = { bridge: 1, type: "ask", id: "0123456789abcdef01234567", fromChain: chain, body: "AD4" };
+        // As the first document kept it (the dock's word heard, the question in hand), read by the one after the sign-in.
+        const kept = JSON.stringify({ site: "https://home.open.localhost:8841", ask, post: null, answered: null, app: "bridge" });
+        expect(readHeld(kept)).toEqual({ site: "https://home.open.localhost:8841", ask, post: null, answered: null, app: "bridge" });
+        // Nothing kept, what this window never wrote, another site's origin, an app's name that is none: as if nothing were kept.
+        const nothing = { site: null, ask: null, post: null, answered: null, app: "" };
+        expect(readHeld(null)).toEqual(nothing);
+        expect(readHeld("not json")).toEqual(nothing);
+        expect(readHeld(JSON.stringify({ site: "https://evil.example", ask, app: "bridge" }))).toEqual(nothing);
+        expect(readHeld(JSON.stringify({ site: "https://home.open.localhost:8841", ask: { ...ask, type: "answer" }, app: "Bridge!" }))).toEqual({ ...nothing, site: "https://home.open.localhost:8841" });
     });
 });

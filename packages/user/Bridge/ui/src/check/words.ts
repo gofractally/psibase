@@ -1,6 +1,7 @@
 // The check window's words and rules (pure, tested); ./main.ts draws.
 import type { ChainSeen } from "@/lib/plugin";
-import { chainNameWords, providerWords, shortId } from "@/lib/words";
+import { type Ask, type Post, askerOfSite, readMessage } from "@/lib/talk";
+import { chainNameWords, providerWords } from "@/lib/words";
 
 /** What this chain's bridge says of a transfer another chain's page asks about (the plugin's `Asked`). */
 export type Asked = {
@@ -38,11 +39,19 @@ export const whoDelivers = (now: { user: string; here: string; sender: string; t
 export const askWhat = (asked: Asked): string =>
     `Can ${asked.sender || "the sender"} send ${asked.amount} ${asked.token_name} to ${asked.receiver || "nobody"} here?`;
 
-/** Where it would come from: the name that chain has proven here, and how this chain reaches it. Never its id alone. */
+/**
+ * WHERE IT WOULD COME FROM, in one plain line: the name that network has
+ * confirmed here. Never its id as the label. Where another network here
+ * uses the same name, the address this one is reached at tells them apart.
+ */
 export const fromWords = (from: ChainSeen): string => {
-    const name = chainNameWords(from.name, from.name_time);
-    const provider = providerWords(from.provider);
-    return from.same_name ? `From: ${provider} · id ${shortId(from.chain)} · ${name} (another network here uses the same name)` : `From: ${name} · ${provider}`;
+    if (!from.name) return from.provider ? `From ${from.provider}, whose name is not confirmed here yet` : "From a network whose name is not confirmed here yet";
+    return from.same_name ? `From ${from.name} (${providerWords(from.provider)}; another network here uses the same name)` : `From ${from.name}`;
+};
+/** Behind the (i) beside it: when that name was confirmed, and what a name is worth. Empty: nothing to add. */
+export const fromNote = (from: ChainSeen): string => {
+    const said = chainNameWords(from.name, from.name_time);
+    return from.name ? `This network ${said}. That is what it calls itself: a name does not say who runs it.` : "";
 };
 
 /** What the window says after answering. The reason stays in this window. */
@@ -74,7 +83,7 @@ export const askView = (now: { starting: boolean; signedIn: boolean; known: bool
 
 /** "10.00 CFE for bob" */
 export const postWhat = (asked: Asked): string => `${asked.amount} ${asked.token_name} for ${asked.receiver}`;
-export const postFrom = (asked: Asked, seq: string): string => `Sent as number ${seq}. ${fromWords(asked.from)}`;
+export const postFrom = (asked: Asked, seq: string): string => `${fromWords(asked.from)} · sent as number ${seq}`;
 export const POSTING = "Receiving…";
 export const RECEIVE_HERE = "Receive it here";
 
@@ -126,3 +135,34 @@ export const plainWords = (error: unknown): string => {
     return text.replace(/^(not-allowed|no-provider|not-ready|no-channel|declined|refused|needs-user|plugin|chain): /, "");
 };
 export const isNotAllowed = (error: unknown): boolean => ((error as Error)?.message ?? String(error)).startsWith("not-allowed:");
+
+/**
+ * WHAT THE WINDOW HOLDS OF THE EXCHANGE, kept for this tab only so that
+ * signing in (which leaves this document and comes back) loses nothing:
+ * the site that asked, as the browser named it; what it asked; and,
+ * under the dock, WHICH APP the other network's home page said its
+ * messages are from. The dock says that once, in answer to the first
+ * thing this window ever said: a document loaded later in the same
+ * window is not told again, and without it kept would hear nothing more.
+ */
+export type Held = { site: string | null; ask: Ask | null; post: Post | null; answered: boolean | null; app: string };
+/** What was kept, read back: only what is of the shapes this window writes; anything else is as if nothing were kept. */
+export const readHeld = (kept: string | null): Held => {
+    const nothing: Held = { site: null, ask: null, post: null, answered: null, app: "" };
+    try {
+        const held = JSON.parse(kept ?? "null") as Partial<Held> | null;
+        if (!held || typeof held !== "object") return nothing;
+        if (held.site !== null && !(typeof held.site === "string" && askerOfSite(held.site))) return nothing;
+        const ask = held.ask ? readMessage(held.ask) : null;
+        const post = held.post ? readMessage(held.post) : null;
+        return {
+            site: held.site ?? null,
+            ask: ask?.type === "ask" ? ask : null,
+            post: post?.type === "post" ? post : null,
+            answered: typeof held.answered === "boolean" ? held.answered : null,
+            app: typeof held.app === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(held.app) ? held.app : "",
+        };
+    } catch {
+        return nothing;
+    }
+};

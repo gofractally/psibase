@@ -36,6 +36,10 @@ import {
     NOT_A_LINK,
     NAME_PROVEN,
     NOT_LET,
+    ASK_AGAIN,
+    OPEN_WALLET_SETTINGS,
+    SAID_NO,
+    WALLET_SETTINGS_PATH,
     NOT_SIGNED,
     NO_OTHER_CHAINS,
     NO_WRAPPED,
@@ -200,6 +204,7 @@ export const App = ({
     plugin,
     framed = window.top !== window,
     windows = framed ? underTheDock : browserWindows,
+    openApp = (app: string, path: string) => dock.open(app, path),
     pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms)),
 }: {
     /** Waiting between two tries (a test does not wait). */
@@ -209,6 +214,8 @@ export const App = ({
     plugin: BridgePlugin;
     /** The page is not the top window: it runs as a frame of the home page (the dock). */
     framed?: boolean;
+    /** Framed: asks the dock to show another app at a path of its own (the library's `dock.open`). */
+    openApp?: (app: string, path: string) => void;
 }) => {
     const bridge: Bridge = useBridge(plugin);
     const { user, deposits, waiting, shown, sent, holdings, chains, providers, seen, tokens } = bridge;
@@ -225,6 +232,10 @@ export const App = ({
         });
     }, []);
 
+    /** The wallet answered no to the bridge reading the balances: it will not ask the person again by itself. */
+    const [saidNo, setSaidNo] = useState(false);
+    /** The wallet's own Settings, on its own host (in the dock the dock is asked instead). */
+    const walletSettings = `${window.location.protocol}//tokens.${window.location.host.split(".").slice(1).join(".")}${WALLET_SETTINGS_PATH}`;
     /** The presses that ended with another app needing the person (read by who pressed, after the press). */
     const asked = useRef<Record<string, boolean>>({});
 
@@ -311,7 +322,9 @@ export const App = ({
     const amountField = useRef<HTMLInputElement>(null);
     // THE TOKEN IS A CHOICE where the plugin lists the person's tokens; a
     // wrapped one goes only home.
-    const chosen = tokens?.find((token) => String(token.token) === form.token.trim() && token.can_send);
+    // (By its number, as a press on the list writes it; or by its name, as another app's link or a person names it.)
+    const typedToken = form.token.trim();
+    const chosen = tokens?.find((token) => (String(token.token) === typedToken || (typedToken !== "" && token.token_name.toLowerCase() === typedToken.toLowerCase())) && token.can_send);
 
     // ---- where it goes: the other chain's window ----
 
@@ -592,7 +605,11 @@ export const App = ({
                 {user ? (
                     <span className="flex items-center gap-3" data-dock-hide>
                         <span className="text-muted-foreground text-sm" data-testid="whoami">{user}</span>
-                        <AccountMenu />
+                        {/* NOT MOUNTED IN THE DOCK, not merely hidden: the shared account menu watches whether this app's
+                            own host agrees on who is signed in and, where it does not, SENDS THE PAGE to the network's
+                            sign-in page by itself. A framed page never navigates itself: in the dock the account is the
+                            dock's, and the dock asks ("Open Bridge as …"). */}
+                        {!framed && <AccountMenu />}
                     </span>
                 ) : user === "" ? (
                     <Button size="sm" variant="outline" onClick={() => signIn()} data-testid="header-sign-in" data-dock-hide>
@@ -627,11 +644,34 @@ export const App = ({
                                         data-testid="ask-balances"
                                         onClick={() =>
                                             // (Where the wallet has to ask the person, the press ends with its need: the same button as for a send.)
-                                            void press("balances", null, async () => ((await plugin.call("ask_balances", {})) === "granted" ? "" : NOT_LET))
+                                            void press("balances", null, async () => {
+                                                const answer = await plugin.call("ask_balances", {});
+                                                setSaidNo(answer !== "granted");
+                                                return answer === "granted" ? "" : NOT_LET;
+                                            })
                                         }
                                     >
-                                        {LET_IT_SEE}
+                                        {saidNo ? ASK_AGAIN : LET_IT_SEE}
                                     </Button>
+                                    {/* AFTER A NO the wallet does not ask again until it is told to forget it: where that is done, and the way there. */}
+                                    {saidNo && (
+                                        <p className="basis-full" data-testid="said-no">
+                                            {SAID_NO}{" "}
+                                            <a
+                                                className="underline underline-offset-2"
+                                                data-testid="wallet-settings"
+                                                href={walletSettings}
+                                                onClick={(event) => {
+                                                    // (In the dock nothing navigates: the dock is asked for the wallet's screen.)
+                                                    if (!framed) return;
+                                                    event.preventDefault();
+                                                    openApp("tokens", WALLET_SETTINGS_PATH);
+                                                }}
+                                            >
+                                                {OPEN_WALLET_SETTINGS}
+                                            </a>
+                                        </p>
+                                    )}
                                 </div>
                             )}
                             <Note said={said.balances} decide={decide} />
