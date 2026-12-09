@@ -44,6 +44,8 @@ import {
     noteWalletTokens,
     spendable,
     stateOf,
+    tokenInitial,
+    tokenIssuerName,
     tokenName,
     waitingToClaim,
     withFuelCredit,
@@ -544,6 +546,12 @@ describe("the wallet a plugin answers with", () => {
         id,
         precision: 4,
         symbol,
+        // (As the plugin answers: the issuer's name of the token, and
+        // what it is called, its symbol or else that name.)
+        name: "",
+        group: "",
+        issuerName: `carol.#${id}`,
+        label: symbol ? symbol.toUpperCase() : `carol.#${id}`,
         issuer: "carol",
         unrecallable: false,
         unfreezable: false,
@@ -759,10 +767,29 @@ describe("the wallet a plugin answers with", () => {
         ).toBe("https://carol.net.test/token/a%2Fb%3Fc/terms");
     });
 
-    it("names a token by its symbol where it has one, by its number where not", () => {
+    it("names a token as the plugin does: by its symbol where it has one, else by its issuer's name of it", () => {
         noteTokens(parse([]).tokens);
         expect(tokenName(1)).toBe("CFE");
-        expect(tokenName(2)).toBe("Token #2");
+        expect(tokenName(2)).toBe("carol.#2");
+        // Behind the (i): the issuer's name, where a symbol is shown.
+        expect(tokenIssuerName(1)).toBe("carol.#1");
+        expect(tokenIssuerName(2)).toBe("");
+        expect([tokenInitial(1), tokenInitial(2)]).toEqual(["C", ""]);
+        noteTokens([
+            {
+                ...parse([]).tokens[1],
+                id: 5,
+                name: "PSI",
+                group: "open",
+                issuerName: "bridge.open.PSI",
+                label: "bridge.open.PSI",
+            },
+        ]);
+        expect([tokenName(5), tokenIssuerName(5), tokenInitial(5)]).toEqual([
+            "bridge.open.PSI",
+            "",
+            "P",
+        ]);
         // Never told about it.
         expect(tokenName(77)).toBe("Token #77");
     });
@@ -776,7 +803,9 @@ describe("the wallet a plugin answers with", () => {
         ]);
         // A token read on its own is named, and has to be read again to
         // know that it is still called that.
-        noteTokens([{ ...parse([]).tokens[0], id: 9, symbol: "tea" }]);
+        noteTokens([
+            { ...parse([]).tokens[0], id: 9, symbol: "tea", label: "TEA" },
+        ]);
         expect(tokenName(9)).toBe("TEA");
         expect(followsToken(9)).toBe(false);
         // The next wallet no longer mentions token 2.
@@ -785,7 +814,16 @@ describe("the wallet a plugin answers with", () => {
     });
 
     it("knows what a person may type for a token", () => {
-        for (const ok of ["3", "#3", "cfe", "CFE", "abcdefg"]) {
+        for (const ok of [
+            "3",
+            "#3",
+            "cfe",
+            "CFE",
+            "abcdefg",
+            "alice.GOLD",
+            "bridge.open.PSI",
+            "alice.#7",
+        ]) {
             expect(TOKEN_NAME_PATTERN.test(ok)).toBe(true);
         }
         for (const bad of ["", "0", "ab", "abcdefgh", "cf3", "#cfe", "3 "]) {
@@ -801,6 +839,10 @@ describe("a new account's welcome payment: it waits until the token is accepted"
         id: 1,
         precision: 4,
         symbol: "psi",
+        name: "PSI",
+        group: "",
+        issuerName: "genesis.PSI",
+        label: "PSI",
         issuer: "genesis",
         unrecallable: true,
         unfreezable: true,

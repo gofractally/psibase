@@ -47,6 +47,7 @@ import {
 import { ACCOUNT_PATTERN, ISSUER_NAME_PATTERN, tokenName } from "@/lib/wallet";
 
 import { PageContainer } from "@shared/components/page-container";
+import { cn } from "@shared/lib/utils";
 import {
     callPluginFunction,
     tokens,
@@ -344,9 +345,7 @@ const CreateToken = ({ user }: { user: string }) => {
                     </div>
                     <Button
                         type="submit"
-                        disabled={
-                            !ready || create.isPending || createProxied.isPending
-                        }
+                        disabled={!ready || create.isPending}
                     >
                         Create token
                     </Button>

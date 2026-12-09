@@ -10,7 +10,6 @@
 // - A page that must go back to where a request came from (`leaveTo`)
 //   does so here, so that the day the host does it (the dock takes the
 //   frame away; `host::dismiss_to`) is a change to this file alone.
-import { siblingUrl } from "@psibase/common-lib";
 
 /** The account of the app this page is of: the first label of its host. */
 export const thisApp = (host: string = window.location.hostname) =>
@@ -34,7 +33,10 @@ export const appLink = (
     app: string,
     path = "/",
     from: string = window.location.href,
-) => siblingUrl(from, app, path);
+) => {
+    const here = new URL(from);
+    return `${here.protocol}//${app}.${rootHost(here.host)}/${path.replace(/^\/+/, "")}`;
+};
 
 /**
  * Leaves this page for an address a RECORD of the wallet's plugin gave
