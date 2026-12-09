@@ -50,6 +50,20 @@ mod service {
         open: bool,
     }
 
+    /// What is public of a token of the `tokens` service, as that
+    /// service's declared `getToken` answers it: what a symbol's buyer is
+    /// shown of the token it goes on, and of the token it is paid in.
+    #[derive(SimpleObject)]
+    struct TokenFacts {
+        id: u32,
+        precision: u8,
+        /// The account that created the token: the one that may give it
+        /// a symbol.
+        issuer: AccountNumber,
+        /// The symbol on it, lower case; empty for none.
+        symbol: String,
+    }
+
     /// A symbol and the NFT that carries it.
     #[derive(SimpleObject)]
     struct HeldSymbol {
@@ -173,6 +187,21 @@ mod service {
                 token,
                 open,
             }
+        }
+
+        /// A token of the `tokens` service by its number; null if there
+        /// is none. Public. One call of that service for the one token
+        /// named. Its `symbol` follows this service's `assigned` and
+        /// `unassigned` events (this service's own record is read, not
+        /// the token service's copy).
+        async fn token(&self, id: u32) -> Option<TokenFacts> {
+            let row = tokens::Wrapper::call().getToken(id)?;
+            Some(TokenFacts {
+                id: row.id,
+                precision: row.precision,
+                issuer: row.issuer,
+                symbol: Assigned::of_token(id).map_or(String::new(), |held| held.symbolId.to_string()),
+            })
         }
 
         /// The symbol on a token of the `tokens` service, with the NFT

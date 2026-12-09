@@ -15,5 +15,7 @@ psio.workspace = true
 psibase.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 symbol-client-api = { path = "api", version = "0.29.0" }
+# The shapes of the wallet's addresses, for `request_payment`.
+tokens-client-api = { path = "../../Tokens/client-plugin/api", version = "0.29.0" }
 serde.workspace = true
 serde_json.workspace = true

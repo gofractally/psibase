@@ -143,3 +143,77 @@ fn page_down_shows_the_rest_and_page_up_goes_back() {
     let screen = flat(&sent().0.expect("a frame"));
     assert!(screen.contains("could not be listed: the node did not answer") && !screen.contains("CCC"), "{screen}");
 }
+
+/// Types `text` into the focused field.
+fn type_in(text: &str) {
+    for ch in text.chars() {
+        key(&ch.to_string());
+    }
+}
+
+fn gold() -> api::Offer {
+    api::Offer {
+        symbol: "GOLD".to_string(),
+        state: api::offer::FOR_SALE.to_string(),
+        says: "GOLD is available for 12.5 PSI.".to_string(),
+        price: "12.5".to_string(),
+        price_units: "1250".to_string(),
+        paid_in: api::TokenLabel { id: 1, label: "PSI".to_string(), note: "symbol.#1".to_string() },
+    }
+}
+
+/// A name typed and priced: the plugin's sentence is on the screen.
+fn priced() {
+    let asked = open();
+    answered(&asked, &page(vec![], false, false));
+    type_in("gold");
+    let (_, asked) = key("Enter");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "offer");
+    assert_eq!(psio::from_pssz::<args::offer>(&asked[0].body).unwrap().name, "gold");
+    client::reply(view, asked[0].request, OK, psio::to_pssz(&gold()));
+    let screen = flat(&sent().0.expect("a frame"));
+    assert!(screen.contains("GOLD is available for 12.5 PSI."), "{screen}");
+    // No token is ever called by a bare number, and no unit is "smallest".
+    assert!(!screen.contains('#') && !screen.contains("smallest unit"), "{screen}");
+}
+
+#[test]
+fn a_purchase_asks_the_plugin_once_and_shows_its_sentence() {
+    priced();
+    type_in("7");
+    let (_, asked) = key("Enter");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "buy");
+    let sent_args = psio::from_pssz::<args::buy>(&asked[0].body).unwrap();
+    // The most to pay is the price the person saw; no address to return to.
+    assert_eq!((sent_args.token, sent_args.name.as_str(), sent_args.max_price.as_str(), sent_args.back.as_str()), (7, "gold", "1250", ""));
+    client::reply(view, asked[0].request, OK, psio::to_pssz(&api::Done { text: "GOLD is yours. alice.#7 is now called GOLD.".to_string(), block: 12 }));
+    let (frame, asked) = sent();
+    assert!(flat(&frame.unwrap()).contains("GOLD is yours. alice.#7 is now called GOLD."));
+    // Her symbols are read again.
+    assert_eq!(asked.iter().map(|e| e.method.as_str()).collect::<Vec<_>>(), ["free_symbols"]);
+}
+
+#[test]
+fn no_token_named_keeps_the_symbol_for_later() {
+    priced();
+    let (_, asked) = key("Enter");
+    assert_eq!(psio::from_pssz::<args::buy>(&asked[0].body).unwrap().token, 0);
+}
+
+#[test]
+fn when_the_wallet_must_ask_first_the_screen_says_what_to_do() {
+    priced();
+    type_in("7");
+    let (_, asked) = key("Enter");
+    client::reply(view, asked[0].request, ERROR, psio::to_pssz(&"needs-user: tokens 0123456789abcdef0123456789abcdef: approve this payment in your wallet".to_string()));
+    let screen = flat(&sent().0.expect("a frame"));
+    assert!(screen.contains(symbol_cli_view::APPROVE_FIRST), "{screen}");
+    // The request's id is the wallet's business: it is not shown.
+    assert!(!screen.contains("0123456789abcdef"), "{screen}");
+    // Enter again asks again, the same.
+    let (_, again) = key("Enter");
+    assert_eq!(again.iter().filter(|e| e.method == "buy").count(), 1);
+    assert_eq!(again.iter().find(|e| e.method == "buy").unwrap().body, asked[0].body);
+}
