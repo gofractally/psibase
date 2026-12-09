@@ -406,6 +406,18 @@ const said = async (within, timeout = 120000) => {
 };
 
 /**
+ * THE WALLET'S OWN SENTENCE where it has to ask the person, as the
+ * bridge's page shows it. BOTH WORDINGS are taken: the wallet's
+ * "<app> asks to …: that is yours to decide, in tokens", and its newer
+ * "Wallet needs your OK: @<app> wants to …."
+ */
+const WALLET_ASKS = {
+    holdOrMove: /^(bridge asks to (have you hold|move) .+: that is yours to decide, in tokens|Wallet needs your OK: @bridge wants to (have you hold|move) .+\.)$/,
+    read: /^(bridge asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens|Wallet needs your OK: @bridge wants to read, on this device: your balances; .+)$/,
+    move: /^(bridge asks to move [\d.,]+ .+: that is yours to decide, in tokens|Wallet needs your OK: @bridge wants to move [\d.,]+ .+\.)$/,
+};
+
+/**
  * THE WALLET NEEDS THE PERSON (the project's "Asking another app for
  * something", steps 3 to 6), as a person goes through it: under `within`
  * the page shows the wallet's own sentence and ONE button, "Decide in your
@@ -640,7 +652,7 @@ const takeIntoBalance = async (p) => {
         let note;
         await until(p, "the press was not answered", async () => ((note = await said(received(), 2000).catch(() => null)), !!note), 180000);
         if (!(await received().locator('[data-testid="needs-you"]').count())) return { note, questions };
-        const asked = await decideInWallet(p, received(), /^bridge asks to (have you hold|move) .+: that is yours to decide, in tokens$/, false);
+        const asked = await decideInWallet(p, received(), WALLET_ASKS.holdOrMove, false);
         questions.push(`“${asked.question.slice(0, 330)}” [${asked.allow}]`);
         await asked.approve.click();
         await until(p, "the wallet did not return the person to the bridge's page", async () => onBridge(p), 60000);
@@ -848,7 +860,7 @@ await step("1e", "A lets the bridge see their balances: the wallet's own sentenc
     if (!(await send.locator('[data-testid="send-token"]').count())) throw new Error("until the balances are seen there is no field to name the token in");
     await send.locator('[data-testid="ask-balances"]').click();
     // THE SAME BUTTON AND THE SAME WAY as for a send: the wallet's own sentence, "Decide in your wallet", this tab.
-    const asked = await decideInWallet(a, send, /^bridge asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens$/, false);
+    const asked = await decideInWallet(a, send, WALLET_ASKS.read, false);
     if (!asked.question.includes("@bridge") || !asked.question.includes("your balances")) throw new Error(`the wallet's question reads: ${asked.question.slice(0, 300)}`);
     if (asked.allow !== "Let @bridge read these") throw new Error(`the wallet's button reads: ${asked.allow}`);
     await asked.approve.click();
@@ -911,7 +923,7 @@ await step("2n", `WITHOUT AN ACCOUNT ON CHAIN B, A sends 1 of token ${TOKEN} to 
     const checked = await checkAndSend(a, "B", NAME.B, { without: true });
     console.log(`     ${checked.told}; the sending page then showed: “${checked.named}”; ${checked.shots}`);
     if (!checked.ok) throw new Error(`chain B's window said no: ${checked.answer}`);
-    const asked = await decideInWallet(a, send, /^bridge asks to move [\d.,]+ \S+: that is yours to decide, in tokens$/);
+    const asked = await decideInWallet(a, send, WALLET_ASKS.move);
     console.log(`     paid from: ${paidFrom}; the wallet asked: “${asked.question.slice(0, 300)}”`);
     await asked.approve.click();
     await until(a, "the wallet did not return the person to the bridge's page", async () => onBridge(a), 60000);
@@ -969,7 +981,7 @@ await step("2", `A sends ${AMOUNT} of token ${TOKEN} to ${NAME.B}@${rootB} from 
     const checked = await checkAndSend(a, "B", NAME.B);
     console.log(`     ${checked.told}; the sending page then showed: “${checked.named}”; ${checked.shots}`);
     if (!checked.ok) throw new Error(`chain B's window said no: ${checked.answer}`);
-    const asked = await decideInWallet(a, send, /^bridge asks to move [\d.,]+ \S+: that is yours to decide, in tokens$/);
+    const asked = await decideInWallet(a, send, WALLET_ASKS.move);
     // THE WALLET'S QUESTION, from its own record: who asks, how much, from where to where.
     if (!/Move [\d.,]+ \S+ from your balance to your account at @bridge\./.test(asked.question)) throw new Error(`the wallet's question reads: ${asked.question.slice(0, 300)}`);
     if (!/^Approve [\d.,]+ \S+ for @bridge$/.test(asked.allow)) throw new Error(`the wallet's button reads: ${asked.allow}`);
@@ -1231,7 +1243,7 @@ await step("5", `B sends ${BACK} of it back from the page (“Send back” fills
     console.log(`     ${checked.told}; the sending page then showed: “${checked.named}”; ${checked.shots}`);
     if (!checked.ok) throw new Error(`chain A's window said no: ${checked.answer}`);
     // B has given the bridge no permission either: the wallet asks, B approves, and the page asks again.
-    const asked = await decideInWallet(b, send, /^bridge asks to move [\d.,]+ .+: that is yours to decide, in tokens$/);
+    const asked = await decideInWallet(b, send, WALLET_ASKS.move);
     await asked.approve.click();
     await until(b, "the wallet did not return the person to the bridge's page", async () => onBridge(b), 60000);
     await drawnFor(b);

@@ -136,11 +136,11 @@ const red = (within: Element | null = document.body) => Array.from(within?.query
 /** Somebody with something in every section. */
 const full = (user = "bob") => {
     const plugin = new FakePlugin(user);
-    plugin.deposits = [deposit(12, "2.00", "wrapped CFE")];
-    plugin.waitingRows = [waiting(42, STATE.ready), waiting(40, STATE.expired, { amount: "4.00", token_name: "wrapped TEA" })];
+    plugin.deposits = [deposit(12, "2.00", "CFE")];
+    plugin.waitingRows = [waiting(42, STATE.ready), waiting(40, STATE.expired, { amount: "4.00", token_name: "TEA" })];
     plugin.sentRows = [progress(0, STATE.sent), progress(1, STATE.canTakeBack)];
     plugin.held = {
-        wrapped: [{ token: 12, token_name: "wrapped CFE", home_chain: THERE, home_token: 7 }],
+        wrapped: [{ token: 12, token_name: "CFE", home_chain: THERE, home_token: 7 }],
         locked: [{ token: 7, token_name: "CFE", chain: THERE, amount: "1240.00", units: 124000 }],
     };
     plugin.providers[THERE] = "chain-b.example";
@@ -180,10 +180,10 @@ describe("the page", () => {
 
     it("draws each section from what the plugin answers", async () => {
         await show(full());
-        expect(words(one("deposit"))).toBe("2.00 wrapped CFE Take into balance");
+        expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
         const rows = all("waiting-row");
         expect(rows.map((row) => [row.dataset.seq, row.dataset.state])).toEqual([["42", "ready"], ["40", "expired"]]);
-        expect(words(rows[0])).toContain("10.00 wrapped CFE for bob");
+        expect(words(rows[0])).toContain("10.00 CFE for bob");
         expect(words(rows[0])).toContain("number 42, from name not confirmed yet · chain-b.example");
         expect(words(one("waiting-note", rows[0]))).toBe("Ready to receive.");
         expect(words(one("waiting-note", rows[1]))).toBe("Too late: it was not received in time. Cancel it here, and its sender can take it back.");
@@ -191,7 +191,7 @@ describe("the page", () => {
         expect(words(sent[0])).toContain("10.00 CFE to bob");
         expect(words(sent[0])).toContain("number 0, to name not confirmed yet · chain-b.example");
         expect(all("chain-row").map((row) => row.dataset.chain)).toEqual([THERE]);
-        expect(words(one("wrapped-row"))).toContain("wrapped CFE token 7 at home. Home: name not confirmed yet · chain-b.example");
+        expect(words(one("wrapped-row"))).toContain("CFE token 7 at home. Home: name not confirmed yet · chain-b.example");
         expect(words(one("locked-row"))).toContain("1240.00 CFE For name not confirmed yet · chain-b.example");
     });
 
@@ -199,10 +199,10 @@ describe("the page", () => {
         const plugin = full();
         await show(plugin);
         expect(all("deposit")).toHaveLength(1);
-        plugin.deposits.push(deposit(8, "7.00", "wrapped TEA"));
+        plugin.deposits.push(deposit(8, "7.00", "TEA"));
         plugin.changed();
         await settle();
-        expect(all("deposit").map((row) => words(row.querySelector("p")))).toEqual(["2.00 wrapped CFE", "7.00 wrapped TEA"]);
+        expect(all("deposit").map((row) => words(row.querySelector("p")))).toEqual(["2.00 CFE", "7.00 TEA"]);
     });
 
     it("signed out, shows what anybody may see and says to sign in", async () => {
@@ -214,7 +214,7 @@ describe("the page", () => {
         expect(section("received")).toBeNull();
         expect(section("send")).toBeNull();
         expect(section("sent")).toBeNull();
-        expect(words(one("wrapped-row"))).toContain("wrapped CFE");
+        expect(words(one("wrapped-row"))).toContain("CFE");
         expect(one("send-back")).toBeNull();
         expect(words(section("waiting"))).toContain("No transfer is waiting to be opened. Paste a transfer's link to open one.");
         // Nothing of an account's own was asked for.
@@ -236,7 +236,7 @@ describe("received, not yet in your balance", () => {
         await show(plugin);
         await press(one("take"));
         expect(plugin.acts()).toEqual([{ method: "take", args: { token: 12 } }]);
-        expect(notes(section("received"))).toEqual([["2.00 wrapped CFE is in your balance.", false]]);
+        expect(notes(section("received"))).toEqual([["2.00 CFE is in your balance.", false]]);
         expect(words(section("received"))).toContain("Nothing.");
     });
     it("shows a refusal in red, in its own words", async () => {
@@ -260,7 +260,7 @@ describe("waiting for you", () => {
         expect(plugin.acts()).toEqual([{ method: "receive", args: { from_chain: THERE, seq: 42, body: "" } }]);
         expect(all("waiting-row").map((r) => r.dataset.seq)).toEqual(["40"]);
         // Its row is gone: what became of it is said under the list.
-        expect(notes(section("waiting"))).toEqual([["Received: 10.00 wrapped CFE is in your balance.", false]]);
+        expect(notes(section("waiting"))).toEqual([["Received: 10.00 CFE is in your balance.", false]]);
     });
     it("voids an expired one, and says what happens next", async () => {
         const plugin = full();
@@ -358,7 +358,7 @@ describe("a link", () => {
         await submit(section("waiting"));
         expect(plugin.acts()).toEqual([{ method: "transfer", args: { from_chain: THERE, seq: 9, body: SAID } }]);
         expect(all("waiting-row").map((row) => row.dataset.seq)).toEqual(["9"]);
-        expect(words(all("waiting-row")[0])).toContain("10.00 wrapped CFE for bob");
+        expect(words(all("waiting-row")[0])).toContain("10.00 CFE for bob");
         expect(notes(section("waiting"))).toEqual([["Sign in to keep it in this list, and to receive it.", false]]);
         await press(one("forget"));
         expect(plugin.acts()).toHaveLength(1);
@@ -410,7 +410,7 @@ describe("send to another chain", () => {
         expect(said[0][1]).toBe(false);
         // Said plainly; the plugin's own account of it is under "Details", with the link.
         expect(said[0][0]).toBe("Sent 10 CFE to bob@chain-b.example.");
-        expect(words(one("send-receipt"))).toContain("10 CFE is locked here. bob receives 10 wrapped CFE");
+        expect(words(one("send-receipt"))).toContain("10 CFE is locked here. bob receives 10 CFE");
         // The window that checked is still open: it is handed the transfer, its proof to follow.
         expect(said[1]).toEqual(["It arrives in a few seconds.", false]);
         // THE LINK, whole, and "Copy link".
@@ -772,7 +772,7 @@ describe("the token to send", () => {
     const TOKENS = [
         { token: 7, token_name: "CFE", balance: "120.00", can_send: true, why: "", home_chain: "" },
         { token: 9, token_name: "#9", balance: "5.00", can_send: false, why: "only a token its issuer can no longer take back (unrecallable) can be sent to another chain", home_chain: "" },
-        { token: 12, token_name: "wrapped TEA", balance: "3.00", can_send: true, why: "", home_chain: THIRD },
+        { token: 12, token_name: "TEA", balance: "3.00", can_send: true, why: "", home_chain: THIRD },
     ];
     const withTokens = () => {
         const plugin = full("alice");
@@ -783,7 +783,7 @@ describe("the token to send", () => {
         const plugin = withTokens();
         await show(plugin);
         const choices = all("token-choice", section("send"));
-        expect(choices.map((choice) => words(choice.querySelector("label")))).toEqual(["CFE you have 120.00", "#9 you have 5.00", "wrapped TEA you have 3.00"]);
+        expect(choices.map((choice) => words(choice.querySelector("label")))).toEqual(["CFE you have 120.00", "#9 you have 5.00", "TEA you have 3.00"]);
         // No text field for the token where there is a list.
         expect(one("send-token")).toBeNull();
         expect(one("balances-not-seen")).toBeNull();
@@ -820,7 +820,7 @@ describe("the token to send", () => {
     });
     it("is chosen by “Send back”, with its home chain", async () => {
         const plugin = withTokens();
-        plugin.held.wrapped = [{ token: 12, token_name: "wrapped TEA", home_chain: THIRD, home_token: 1 }];
+        plugin.held.wrapped = [{ token: 12, token_name: "TEA", home_chain: THIRD, home_token: 1 }];
         await show(plugin);
         await press(one("send-back"));
         const choices = all("token-choice", section("send"));
@@ -956,7 +956,7 @@ describe("on its way", () => {
             progress(3, STATE.takenBack),
             progress(4, STATE.notSent),
             progress(5, STATE.unknown, { problem: "no such app: relay" }),
-            progress(6, STATE.sent, { locked: false, token_name: "wrapped CFE" }),
+            progress(6, STATE.sent, { locked: false, token_name: "CFE" }),
         ];
         plugin.providers[THERE] = "chain-b.example";
         return plugin;
@@ -1191,7 +1191,7 @@ describe("a chain, wherever it is shown", () => {
     });
     it("is asked of the plugin's list, and one by one only for a chain the list does not have", async () => {
         const plugin = full();
-        plugin.held.wrapped.push({ token: 8, token_name: "wrapped TEA", home_chain: THIRD, home_token: 1 });
+        plugin.held.wrapped.push({ token: 8, token_name: "TEA", home_chain: THIRD, home_token: 1 });
         await show(plugin);
         expect(plugin.made("chains").length).toBeGreaterThan(0);
         // THERE is in the list (sent to, and a link from); THIRD is only a token's home.
@@ -1230,14 +1230,14 @@ describe("the words on the page", () => {
             progress(6, STATE.sent, { locked: false, to_chain: THIRD }),
         ];
         plugin.held = {
-            wrapped: [{ token: 12, token_name: "wrapped CFE", home_chain: THERE, home_token: 7 }],
+            wrapped: [{ token: 12, token_name: "CFE", home_chain: THERE, home_token: 7 }],
             locked: [{ token: 7, token_name: "CFE", chain: THERE, amount: "1240.00", units: 124000 }],
         };
         plugin.sentRows.push(progress(7, STATE.sent, { expires: 1_797_000_000 }), progress(8, STATE.sent, { expires: 1_797_000_000, expired: true }));
         plugin.tokens = [
             { token: 7, token_name: "CFE", balance: "120.00", can_send: true, why: "", home_chain: "" },
             { token: 9, token_name: "#9", balance: "5.00", can_send: false, why: "only a token its issuer can no longer cancel (uncancellable) can be sent to another chain", home_chain: "" },
-            { token: 12, token_name: "wrapped CFE", balance: "3.00", can_send: true, why: "", home_chain: THERE },
+            { token: 12, token_name: "CFE", balance: "3.00", can_send: true, why: "", home_chain: THERE },
         ];
         plugin.providers[THERE] = "chain-b.example";
         plugin.names[THIRD] = { name: "ChainC", name_time: 1_797_000_000, same_name: true };
@@ -1523,7 +1523,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
     it("take, take back and receive are one call each, and nothing leaves for the wallet's pages", async () => {
         const plugin = full("alice");
         await show(plugin);
-        expect(words(one("deposit"))).toBe("2.00 wrapped CFE Take into balance");
+        expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
         await press(one("take"));
         await press(one("take-back"));
         await press(one("receive"));
@@ -1545,14 +1545,14 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         await press(one("decide-in-wallet", section("received")));
         expect(left).toEqual(["https://tokens.chain-a.example/approve.html?request=Acc3pt_0123456789&user=alice"]);
         // What is held stays listed.
-        expect(words(one("deposit"))).toBe("2.00 wrapped CFE Take into balance");
+        expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
     });
     it("BACK FROM THE WALLET the take is asked again ONCE by itself, the address is the page's own, and a reload takes nothing", async () => {
         const plugin = full("alice");
         await show(plugin, "/?back=take-12&status=approved");
         expect(`${window.location.pathname}${window.location.search}`).toBe("/");
         expect(plugin.acts()).toEqual([{ method: "take", args: { token: 12 } }]);
-        expect(notes(section("received"))).toEqual([["2.00 wrapped CFE is in your balance.", false]]);
+        expect(notes(section("received"))).toEqual([["2.00 CFE is in your balance.", false]]);
         await again();
         const reloaded = full("alice");
         await show(reloaded, "/");
@@ -1578,7 +1578,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         await press(one("take"));
         expect(notes(section("received"))).toEqual([["You declined it in your wallet. It stays held for you by the bridge.", true]]);
         expect(one("decide-in-wallet", section("received"))).toBeNull();
-        expect(words(one("deposit"))).toBe("2.00 wrapped CFE Take into balance");
+        expect(words(one("deposit"))).toBe("2.00 CFE Take into balance");
     });
     it("has no link to the wallet's deposit or withdraw pages, no step buttons and none of their words", async () => {
         const plugin = full("alice");

@@ -146,18 +146,16 @@ impl Chain for OnChain {
     fn home_name(&mut self, token: Tid) -> Option<String> {
         home_name(token)
     }
-    // THE TOKEN LEDGER'S ISSUER NAMES (`setName`, `getName`, `getNamed`)
-    // are not on this tree yet (the ledger's builder's branch). Until
-    // they are, every wrapped token counts as named, so that the bridge
-    // names none: what its home chain says of it is kept all the same
-    // (`HeardTable`), and it is named when these three call the ledger.
-    fn is_named(&mut self, _token: Tid) -> bool {
-        true
+    // THE TOKEN LEDGER'S ISSUER NAMES: a wrapped token is called
+    // `bridge.<group>.<name>` there, given once and for good.
+    fn is_named(&mut self, token: Tid) -> bool {
+        Tokens::call().getName(token).is_some()
     }
-    fn name_taken(&mut self, _group: &str, _name: &str) -> bool {
-        true
+    fn name_taken(&mut self, group: &str, name: &str) -> bool {
+        Tokens::call().getNamed(psibase::get_service(), group.to_string(), name.to_string()).is_some()
     }
-    fn set_name(&mut self, _token: Tid, _group: &str, _name: &str) -> Result<()> {
+    fn set_name(&mut self, token: Tid, group: &str, name: &str) -> Result<()> {
+        Tokens::call().setName(token, group.to_string(), name.to_string());
         Ok(())
     }
     fn accept(&mut self, token: Tid) -> Result<()> {
@@ -188,10 +186,10 @@ impl Chain for OnChain {
 
 /// WHAT A TOKEN OF THIS CHAIN IS CALLED HERE, for a `Lock` of it: its
 /// registered symbol in capitals where that is a name the token ledger
-/// takes (1 to 6 of `A`-`Z`, `0`-`9`, first a letter). (Else its issuer's
-/// own name for it, once the ledger has those.) None: it has no such name.
+/// takes (1 to 6 of `A`-`Z`, `0`-`9`, first a letter); else its issuer's
+/// own name for it in the ledger (`getName`). None: it has neither.
 pub fn home_name(token: Tid) -> Option<String> {
     let record = Tokens::call().getToken(token)?;
-    let symbol = (record.symbol.value != 0).then(|| record.symbol.to_string().to_uppercase())?;
-    bridge_core::payload::is_name(&symbol).then_some(symbol)
+    let symbol = (record.symbol.value != 0).then(|| record.symbol.to_string().to_uppercase()).filter(|symbol| bridge_core::payload::is_name(symbol));
+    symbol.or_else(|| Tokens::call().getName(token).map(|named| named.name).filter(|name| bridge_core::payload::is_name(name)))
 }

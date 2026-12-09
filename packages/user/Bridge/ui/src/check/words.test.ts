@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 import { type Asked, answerWords, askView, costWords, whoDelivers, askWhat, byItself, postView, fromWords, hostsToAllow, isNotAllowed, plainWords, postFrom, postWhat, posted } from "./words";
 
 const from = { chain: "aa".repeat(32), name: "alphanet", name_time: 1796688000, same_name: false, provider: "chaina.example", problem: "" };
-const asked: Asked = { ok: true, why: "", token_name: "wrapped CFE", amount: "10.00", receiver: "bob", sender: "alice", from, here: "bb".repeat(32) };
+const asked: Asked = { ok: true, why: "", token_name: "CFE", amount: "10.00", receiver: "bob", sender: "alice", from, here: "bb".repeat(32) };
 
 describe("the check window's words", () => {
     it("says what is asked, and from where, never by a chain's id alone", () => {
-        expect(askWhat(asked)).toBe("Can alice send 10.00 wrapped CFE to bob here?");
+        expect(askWhat(asked)).toBe("Can alice send 10.00 CFE to bob here?");
         expect(fromWords(from)).toBe("From: calls itself alphanet, as of 2026-12-08 · chaina.example");
         expect(fromWords({ ...from, name: "", name_time: 0, provider: "" })).toBe("From: name not confirmed yet · address not known");
         expect(fromWords({ ...from, same_name: true })).toBe("From: chaina.example · id aaaaaaaa… · calls itself alphanet, as of 2026-12-08 (another network here uses the same name)");
@@ -22,7 +22,7 @@ describe("the check window's words", () => {
     });
 
     it("says what is posted and what the receiver will see", () => {
-        expect(postWhat(asked)).toBe("10.00 wrapped CFE for bob");
+        expect(postWhat(asked)).toBe("10.00 CFE for bob");
         expect(postFrom(asked, "7")).toBe("Sent as number 7. From: calls itself alphanet, as of 2026-12-08 · chaina.example");
         expect(posted(asked)).toBe("Arrived. bob can take it into their balance here.");
     });

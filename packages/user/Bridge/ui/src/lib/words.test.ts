@@ -109,7 +109,7 @@ describe("the sentences of a waiting transfer", () => {
         expect(said(STATE.unknown, "no provider of that chain is entered")).toBe("Not known: no provider of that chain is entered");
     });
     it("say what the link says, or why it says nothing", () => {
-        expect(waitingWhat(waiting(1, STATE.ready))).toBe("10.00 wrapped CFE for bob");
+        expect(waitingWhat(waiting(1, STATE.ready))).toBe("10.00 CFE for bob");
         expect(waitingAbout(waiting(1, STATE.ready))).toBeNull();
         const bare = waiting(1, STATE.ready, { has_body: false, receiver: "", amount: "", token_name: "" });
         expect(waitingWhat(bare)).toBeNull();

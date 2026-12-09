@@ -251,21 +251,19 @@ fn decimal(units: u64, precision: u8) -> String {
     tokens_core::decimal::format(units, precision)
 }
 
-/// A token as it is shown; a wrapped one says so.
-fn name_of(info: &TokenInfo, wrapped: bool) -> String {
-    match wrapped {
-        true => format!("wrapped {}", info.label()),
-        false => info.label(),
-    }
+/// A token as it is shown: THE WALLET'S OWN LABEL for it, as is (its
+/// symbol here, else its issuer's name of it: "bridge.open.PSI").
+fn name_of(info: &TokenInfo) -> String {
+    info.label.clone()
 }
 
 /// A token of this chain by its number: its name and an amount of it as a
 /// person writes it. A token the wallet does not know is shown by its
 /// number, the amount in its smallest unit.
-async fn shown(token: u32, wrapped: bool, units: u64) -> Result<(String, String)> {
+async fn shown(token: u32, units: u64) -> Result<(String, String)> {
     Ok(match the_wallet().token(token).await? {
-        Some(info) => (name_of(&info, wrapped), decimal(units, info.precision)),
-        None => (format!("{}#{token}", if wrapped { "wrapped " } else { "" }), units.to_string()),
+        Some(info) => (name_of(&info), decimal(units, info.precision)),
+        None => (format!("#{token}"), units.to_string()),
     })
 }
 
@@ -277,7 +275,7 @@ fn receipt_of(applied: &host::Applied) -> (String, u32) {
 /// (then it can be taken back, or was), else what the carrier says.
 async fn progress(row: &Sent) -> Result<Progress> {
     let chain = here_hex()?;
-    let (token_name, amount) = shown(row.token, !row.locked, row.units).await?;
+    let (token_name, amount) = shown(row.token, row.units).await?;
     let mut progress = Progress {
         to_chain: row.to_chain.clone(),
         seq: row.seq,
@@ -491,8 +489,8 @@ async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<
         None => query::wrapped(&said.home_chain, said.home_token).await?,
     };
     let (name, amount) = match token {
-        Some(token) => shown(token, said.wrapped, units).await?,
-        None => ("wrapped token".to_string(), first_arrival(&body, units)),
+        Some(token) => shown(token, units).await?,
+        None => ("token".to_string(), first_arrival(&body, units)),
     };
     if said.receiver != user.to_string() {
         return Ok(Received { text: format!("Received: {amount} {name} is waiting for {}, who takes it into their balance.", said.receiver), taken: false });
@@ -538,9 +536,9 @@ async fn waiting_of(from_chain: &str, seq: u64, body: Vec<u8>) -> Result<Waiting
         let judged = query::judged(&from_chain, logic::BRIDGE, &body).await?;
         let units = judged.said.units.unwrap_or(0);
         (waiting.token_name, waiting.amount) = match judged.said.token {
-            Some(token) => shown(token, judged.said.wrapped, units).await?,
+            Some(token) => shown(token, units).await?,
             // No wrapped token yet: the amount with the decimal places the transfer names.
-            None => ("wrapped token".to_string(), first_arrival(&body, units)),
+            None => ("token".to_string(), first_arrival(&body, units)),
         };
         waiting.token = judged.said.token.unwrap_or(0);
         waiting.units = units;
@@ -653,7 +651,7 @@ async fn take_back_now(to_chain: String, seq: u64) -> Result<Receipt> {
         tx.add(action.method, action.data).await?;
         let applied = tx.submit().await.map_err(plain)?;
         let (id, block) = receipt_of(&applied);
-        let (name, amount) = shown(row.token, !row.locked, row.units).await?;
+        let (name, amount) = shown(row.token, row.units).await?;
         emit().transfers_changed();
         Ok(Receipt {
             id,
@@ -774,10 +772,10 @@ impl ApiHandler for Bridge {
         let applied = tx.submit().await.map_err(plain)?;
         let (id, block) = receipt_of(&applied);
         let amount = decimal(units, info.precision);
-        let name = name_of(&info, wrapped);
+        let name = name_of(&info);
         let mut text = match wrapped {
-            false => format!("{amount} {name} is locked here. {receiver_name} receives {amount} wrapped {} on the other chain, which can be sent back at any time.", info.label()),
-            true => format!("{amount} {name} is on its way home. {receiver_name} receives {amount} of the original on its home chain."),
+            false => format!("{amount} {name} is held here. {receiver_name} receives the same amount on the other network, which can be sent back at any time."),
+            true => format!("{amount} {name} is on its way home. {receiver_name} receives {amount} of the original on its home network."),
         };
         // The transfer's number and its body are in the service's `sent`
         // event: the newest of the user's that is this transfer and not
@@ -971,7 +969,7 @@ impl ApiHandler for Bridge {
             };
             tokens.push(Sendable {
                 token: line.token_id,
-                token_name: name_of(&info, home.is_some()),
+                token_name: name_of(&info),
                 balance: line.balance.clone(),
                 can_send: why.is_empty(),
                 why,
@@ -1046,8 +1044,8 @@ impl ApiHandler for Bridge {
         let judged = query::judged(&from_chain, logic::BRIDGE, &body).await?;
         let units = judged.said.units.unwrap_or(0);
         let (token_name, amount) = match judged.said.token {
-            Some(token) => shown(token, judged.said.wrapped, units).await?,
-            None => ("wrapped token".to_string(), first_arrival(&body, units)),
+            Some(token) => shown(token, units).await?,
+            None => ("token".to_string(), first_arrival(&body, units)),
         };
         let sender = match bridge_core::payload::unpack(&body) {
             Some(bridge_core::BridgePayload::Lock(lock)) => lock.sender,
@@ -1198,7 +1196,7 @@ impl ApiHandler for Bridge {
         let Some(info) = the_wallet().find_token(named).await? else {
             return Ok(About::default());
         };
-        let mut about = About { exists: true, token: info.id, token_name: info.label(), unrecallable: info.unrecallable, unfreezable: info.unfreezable, ..About::default() };
+        let mut about = About { exists: true, token: info.id, token_name: name_of(&info), unrecallable: info.unrecallable, unfreezable: info.unfreezable, ..About::default() };
         if let Some(home) = query::home(info.id).await? {
             about.bridged = true;
             about.home = chain_seen(&logic::hex(&home.chain)).await?;
@@ -1238,8 +1236,8 @@ impl ApiHandler for Bridge {
         // Everything the bridge holds for this account, as the chain says
         // it: whoever sent it, from whatever device.
         let mut deposits = Vec::new();
-        for (token, wrapped, units) in query::all_deposits(&user.to_string()).await? {
-            let (token_name, amount) = shown(token, wrapped, units).await?;
+        for (token, _wrapped, units) in query::all_deposits(&user.to_string()).await? {
+            let (token_name, amount) = shown(token, units).await?;
             deposits.push(Deposit { token, token_name, amount, units });
         }
         Ok(deposits)
@@ -1250,14 +1248,14 @@ impl ApiHandler for Bridge {
         let units = query::deposits(&user.to_string(), &[token]).await?.first().copied().unwrap_or(0);
         let wrapped = query::home(token).await?.is_some();
         if units == 0 {
-            let (name, _) = shown(token, wrapped, 0).await?;
+            let (name, _) = shown(token, 0).await?;
             return Err(Error::new(format!("nothing of {name} waits in your deposit")));
         }
         let Some(applied) = into_balance(token, units, user).await? else {
             return Err(Error::of(kind::DECLINED, "You declined it in your wallet. It stays held for you by the bridge."));
         };
         let (id, block) = receipt_of(&applied);
-        let (name, amount) = shown(token, wrapped, units).await?;
+        let (name, amount) = shown(token, units).await?;
         emit().transfers_changed();
         Ok(Receipt { id, block, text: format!("{amount} {name} is in your balance.") })
     }
@@ -1266,7 +1264,7 @@ impl ApiHandler for Bridge {
         own()?;
         let mut holdings = Holdings::default();
         for wrapped in query::wrapped_tokens().await? {
-            let (token_name, _) = shown(wrapped.token, true, 0).await?;
+            let (token_name, _) = shown(wrapped.token, 0).await?;
             holdings.wrapped.push(WrappedToken { token: wrapped.token, token_name, home_chain: logic::hex(&wrapped.chain), home_token: wrapped.home_token });
         }
         if host::user().is_empty() {
@@ -1283,7 +1281,7 @@ impl ApiHandler for Bridge {
         asked.truncate(MAX_ASKED);
         let held = query::vaults(&asked).await?;
         for ((token, chain), units) in asked.into_iter().zip(held) {
-            let (token_name, amount) = shown(token, false, units).await?;
+            let (token_name, amount) = shown(token, units).await?;
             holdings.locked.push(Locked { token, token_name, chain, amount, units });
         }
         Ok(holdings)
@@ -1293,7 +1291,7 @@ impl ApiHandler for Bridge {
         own()?;
         let chain = logic::hex(&chain_of(&chain)?);
         let units = query::vaults(&[(token, chain.clone())]).await?.first().copied().unwrap_or(0);
-        let (token_name, amount) = shown(token, false, units).await?;
+        let (token_name, amount) = shown(token, units).await?;
         Ok(Locked { token, token_name, chain, amount, units })
     }
 }

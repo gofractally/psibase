@@ -64,7 +64,7 @@ export const waiting = (seq: number, state: string, more: Partial<Waiting> = {})
     kept: true,
     has_body: true,
     token: 12,
-    token_name: "wrapped CFE",
+    token_name: "CFE",
     amount: "10.00",
     units: 1000,
     receiver: "bob",
@@ -72,7 +72,7 @@ export const waiting = (seq: number, state: string, more: Partial<Waiting> = {})
     ...more,
 });
 
-export const deposit = (token = 12, amount = "2.00", token_name = "wrapped CFE"): Deposit => ({
+export const deposit = (token = 12, amount = "2.00", token_name = "CFE"): Deposit => ({
     token,
     token_name,
     amount,
@@ -256,7 +256,7 @@ export class FakePlugin implements BridgePlugin {
                     block: 12,
                     seq,
                     link: linkOf(HERE, seq),
-                    text: `${a.amount} CFE is locked here. ${a.receiver} receives ${a.amount} wrapped CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number ${seq}, and can be received there for ${a.days} days. Keep the link: it is what the transfer is received with.`,
+                    text: `${a.amount} CFE is locked here. ${a.receiver} receives ${a.amount} CFE on chain bbbbbbbb…, which can be sent back at any time. It is on its way, as number ${seq}, and can be received there for ${a.days} days. Keep the link: it is what the transfer is received with.`,
                 });
             }
             case "take_back":
