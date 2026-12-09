@@ -1,4 +1,4 @@
-# Relay as channels, updateAuth and post: design note (revision 7)
+# Relay as channels, updateAuth and post: design note (revision 8)
 
 gofractally/psibase#2448. A NOTE ONLY: nothing here is built. Branch
 `claude/relay-channel-design`, from head `5c351c479a`, written against
@@ -222,7 +222,9 @@ service can mix them:
 The service states only: the receiving service, the two "on behalf of"
 accounts, and the body's hash. The body travels beside the message.
 
-**`send` is refused while this chain cannot prove its own blocks.** A
+**`send` by a service is refused while this chain cannot prove its own
+blocks** (and so is `notify`; the marking of a void never is, see
+`void`). A
 message sent while the SENDING chain is crash-tolerant has no commits: it
 could never be posted and never voided (a void needs the original's
 proof), and what was locked for it would be locked for good, with honest
@@ -263,6 +265,7 @@ service checks the body against the envelope's hash.
 | | |
 |---|---|
 | When | After expiry, inside the void window, on the message's `toChannel` |
+| `void` ALWAYS SUCCEEDS at marking | It marks the entry voided, kept for good. The notice is a message, and `send` is refused while this chain is crash-tolerant or leaving it; if the void failed with it, a message that expired while THIS chain was crash-tolerant for a whole void window would be neither taken nor voided, and lost. So on a chain that cannot prove its blocks `void` marks and emits NO notice, and `notify` emits it once the chain can prove its blocks again. The refusal applies to `send` by a service and to `notify`, never to the marking |
 | A message never posted | `void` takes its envelope and proof as `post` does, with every check of `post` EXCEPT the staleness bound: the view must be in this chain's own table at any age. (A view this chain never had is another chain's message; voiding it would send home a true notice for a message the right chain may have accepted) |
 | The notice | An envelope from `relay` back along the same lane: its `toChannel` is the original's `fromStart`, and its `fromStart` is the original's `toChannel` AS ADDRESSED (after a merge: the alias, not the channel it now belongs to), or home matches nothing and never refunds. Posted at home with the FULL check. If home has changed producers meanwhile: `updateAuth` this chain's channel of home, then `notify`, which emits the notice again with the current view and the same two members |
 | At home | The sending service matches a notice by (the lane it sent on, sequence, body hash) |
@@ -302,7 +305,7 @@ owner to confirm:
 | | |
 |---|---|
 | Y's id | Stays for good, as an ALIAS of X. It is never a channel of its own again and can never be created again |
-| The line | One line. Where Y is ahead of X (it was advanced further along the same line), X takes over Y's held set and Y's list: otherwise X would send with an older view than this chain already holds, and returns would bounce until somebody repeated the updates |
+| The line | One line. Where Y is ahead of X (it was advanced further along the same line), X takes over Y's held set and Y's list: otherwise X would send with an older view than this chain already holds, and returns would bounce until somebody repeated the updates. With them it takes Y's "when the held term began": keeping its own older time would let a true earlier change out of a set that recurs count as an advance again |
 | The posted and voided entries | THE MERGE MOVES NOTHING: it writes one alias row. Entries stay where they are, under the channel a message was addressed to; a lookup for X reads X's entries and those of its aliases. (A merge that had to move entries could be too large for a transaction, and would then stop X for good.) They cannot meet: sequences are one counter for each sending relay, so a message addressed to X and one addressed to Y have different numbers; and a leaf names one `toChannel`. Two DIFFERENT leaves under one number, one under each, cannot come from one honest line; if ever found, each stays as it is |
 | Messages in flight that name Y | Accepted on X: `post`, `take` and `void` take `toChannel` = X or any alias of X |
 | Sending on Y's lanes | STILL POSSIBLE: `send` given the alias stamps `fromStart` = Y's starting set (the lane as it was) with X's view. This is what lets value that came in on Y's lanes go home |
@@ -497,6 +500,7 @@ word. Marked here, none dropped.
 | Rule | Guards an honest-producer case | Exists only against a false chain or leaked keys |
 |---|---|---|
 | `send` refused on a crash-tolerant chain | A message that could never be posted or voided | |
+| `void` marks even when no notice can be sent | A message expiring while the receiving chain is crash-tolerant | |
 | The view, checked against this chain's own table | A third chain that holds a channel of the same sender: it is the one thing that says which chain a message is for | |
 | `toChannel`; the lane; `fromStart` | Several channels of one chain, on either side: one message counts once, value returns to the pool it left | |
 | The notice has the full check; the void of an original still requires the view in this chain's table | A third chain voiding a message that was for another | |
@@ -589,7 +593,7 @@ functions, as the merkle service runs `merkle_core::handler`.
 |---|---|
 | What | relay's rules as functions over plain state, several chains with lines of producer sets, and the BRIDGE'S OWN CORE over it (not a stand-in: one fault was in how the bridge keys) |
 | The proof layer | Modelled, not assumed: for each block, which set's keys prove it and at what time by the sender's clock |
-| Adversaries | Several channels on either side, merged in both directions and on both chains at once; a rescue channel created under channels in use; many clients sending the same update; creation one step ahead and two steps ahead; lazy and missing `updateAuth`; merges in every order; posts reordered, replayed and tried on every chain and channel; voids anywhere; notices replayed; clocks apart by the margin; changes pending; BFT, crash-tolerant, BFT. And, if those rules are kept: false channels and retired keys, with the leaked-key condition in ABSOLUTE terms (keys that leak later than life + void window + margin after their set was replaced change nothing on a channel that has been advanced) |
+| Adversaries | Several channels on either side, merged in both directions and on both chains at once; a rescue channel created under channels in use; many clients sending the same update; creation one step ahead and two steps ahead; lazy and missing `updateAuth`; merges in every order; posts reordered, replayed and tried on every chain and channel; voids anywhere; notices replayed; clocks apart by the margin; changes pending; BFT, crash-tolerant, BFT, on the receiving side for longer than a void window with a message expiring inside it. And, if those rules are kept: false channels and retired keys, with the leaked-key condition in ABSOLUTE terms (keys that leak later than life + void window + margin after their set was replaced change nothing on a channel that has been advanced) |
 | Safety | For each asset and lane: locked at the origin = wrapped on the lane + in flight; no message taken twice, on two channels or two chains; none both taken and refunded |
 | Liveness | At the end of any run, an honest carrier with every proof and enough time brings every unit in flight to wrapped or refunded. (Most faults found were stuck funds, which safety alone does not see) |
 | How | Exhaustive search of a small world (three chains, two sets each and one chain with three terms of which the first and third are the same set and of different lengths, with a message in each of the three, two messages, sequences and bodies from a set of two), since most faults are six to eight exact steps; and seeded random walks. Each fault of the reviews as a fixed scenario that fails on the rule as it was |
@@ -625,6 +629,7 @@ functions, as the merkle service runs `merkle_core::handler`.
 - A channel posts only under sets it has been given: created late and
   never filled in, it cannot post an old message.
 - A crash-tolerant chain sends nothing and nothing of it can be posted.
+  A void there is marked and its notice waits for `notify`.
 
 ## What this note did not establish
 
@@ -645,4 +650,5 @@ functions, as the merkle service runs `merkle_core::handler`.
 | 4 | `723e661e3a`, `52e55bcc45` | Only a current set may be registered (a recent block); its third review: `send` takes the lane and relay stamps the rest; worst lateness; creation matched on the set held now; a fuller model |
 | 5 | `817a8d33c0` | False chains out of scope; a change that links to an existing channel nullifies the newer one, as a merge; the client's rule; the rules marked by what they guard; no chain id anywhere, on the stated requirement that producers do not share keys between chains; the fourth review (`send` on a crash-tolerant chain, the older-set channel and its starting block, a fresh proof on a first sign-in); rewritten as one read |
 | 6 | `79dc9b969e` | The fifth review, worked in: a set that recurs (a chain of changes between sets on the list fills in what a channel missed); `updateAuth` from any set on the list; a merge that moves nothing and is transitive, with the older taking the younger's sets where the younger is ahead; the notice's `fromStart` as addressed; the younger cannot be simply dead while a channel may be created at an older set |
-| 7 | this | The sixth review: for a set that recurs, the latest end time kept, a change that ended before the held term began is a fill-in and never an advance, and a chain must end on the list or pass the set held; "nothing before its starting block" dropped as a rule; the count of rules a recurring set costs, against the native alternative |
+| 7 | `d0519228c0` | The sixth review: for a set that recurs, the latest end time kept, a change that ended before the held term began is a fill-in and never an advance, and a chain must end on the list or pass the set held; "nothing before its starting block" dropped as a rule; the count of rules a recurring set costs, against the native alternative |
+| 8 | this | The seventh review: `void` always marks, and on a chain that cannot prove its blocks the notice waits for `notify`; at a merge the older channel takes the younger's held-term time with its sets |
