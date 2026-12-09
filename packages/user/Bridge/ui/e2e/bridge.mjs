@@ -460,7 +460,15 @@ const over = (p, label) => ({ ...p, root: ROOT[label], app: APP[label] });
  */
 const checkWindow = async (p, to, press) => {
     if (p.check && !p.check.isClosed()) {
-        await press();
+        // (The window is a named one: the press brings the same one forward. Should the browser open another
+        // instead, that one is the window from then on, and it is said.)
+        const [other] = await Promise.all([p.context.waitForEvent("page", { timeout: 4000 }).catch(() => null), press()]);
+        if (other && other !== p.check) {
+            console.log("     (the press opened ANOTHER window instead of bringing the first forward)");
+            await p.check.close().catch(() => {});
+            await equip(p, other);
+            p.check = other;
+        }
     } else {
         const [tab] = await Promise.all([p.context.waitForEvent("page", { timeout: 30000 }), press()]).catch(() => {
             throw new Error("the press opened no window");
@@ -1113,7 +1121,7 @@ if (postedThere)
     });
 
 if (postedThere)
-    await step("2x", "from the wallet's token page, “The issuer's terms for this token” opens the BRIDGE's page about it: a bridge token, what it stands for, the chain by its name and provider and never its id, and “not known here” for what this chain does not hold", b, async (page) => {
+    await step("2x", "from the wallet's token page, “The issuer's terms for this token” opens the BRIDGE's page about it: a bridge token, what it stands for BY THE NAME AND ISSUER ITS HOME NETWORK'S BRIDGE SENT WITH IT, the chain by its name and provider and never its id (before the names travelled: “not known here” for what this chain does not hold", b, async (page) => {
         const token = (await ask(rootB, "bridge", `wrapped(homeChain: "${idA}", homeToken: ${PSI_A})`)).wrapped;
         if (new URL(page.url()).pathname !== `/token/${token}`) await page.goto(`https://tokens.${rootB}/token/${token}`);
         const link = page.locator('[data-testid="token-terms-link"]').first();
@@ -1127,13 +1135,15 @@ if (postedThere)
         const title = await read("about-title");
         if (!/^\S+ is a bridge token$/.test(title)) throw new Error(`the page's title reads: ${title}`);
         const stands = await read("about-stands-for");
-        if (!stands.startsWith(`It stands for token #${PSI_A} of this network:`)) throw new Error(`what it stands for reads: ${stands}`);
+        // (The network's own token is called PSI where it comes from: the transfer carried that name and its issuer there.)
+        const namedThere = TOKEN === String(PSI_A);
+        if (!stands.startsWith(namedThere ? `It stands for PSI (token #${PSI_A}) of this network:` : "It stands for ")) throw new Error(`what it stands for reads: ${stands}`);
         const text = await flat(about.locator("main"));
         if (text.includes(idA.slice(0, 8))) throw new Error(`the page shows the chain by its id: ${text.slice(0, 300)}`);
         const [symbol, issuer] = [await read("about-symbol-there"), await read("about-issuer-there")];
-        if (symbol !== "Its symbol there: not known here." || issuer !== "Its issuer there: not known here.") throw new Error(`of what is not known here it says: ${symbol} ${issuer}`);
+        if (namedThere ? symbol !== "Its symbol there: PSI." || !/^Its issuer there: @[a-z0-9-]+\.$/.test(issuer) : !symbol.startsWith("Its symbol there: ")) throw new Error(`of its name and issuer there it says: ${symbol} ${issuer}`);
         const back = await read("about-back");
-        if (!/^You can send \S+ back through the bridge and get the original token on that network, if you have an account there or name somebody who has\.$/.test(back)) throw new Error(`of sending it back it says: ${back}`);
+        if (!/^You can send \S+ back through the bridge and get (PSI|the original token) on that network, if you have an account there or name somebody who has\.$/.test(back)) throw new Error(`of sending it back it says: ${back}`);
         const file = `${shots}/${String(++shotNo).padStart(2, "0")}-B-about-token.png`;
         await about.screenshot({ path: file, fullPage: true });
         await about.close();
