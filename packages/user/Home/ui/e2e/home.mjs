@@ -406,6 +406,58 @@ await step(p, "the Terminal, from the dock: every app's text screen in a page, t
     return `${asked}; the wallet's screen: "${line}"; the terminal's page has no supervisor frame of its own`;
 });
 
+await step(p, "ON AN APP'S OWN HOST (not in the dock): the same request is refused with a hop, the page shows the wallet's sentence and ONE button, the press takes the tab to the wallet's approval page, and after Approve the person is back and the same call is paid", async () => {
+    if (PARTITIONED)
+        return "NOT RUN in this mode: on pages of their own the request the wallet's plugin recorded under the asking app's page is not in the store the wallet's own page sees (gofractally/psibase#2376); the dock is the path there";
+    const tab = await context.newPage();
+    const q = { page: tab, log: [], navigations: [] };
+    tab.on("console", (m) => q.log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
+    try {
+        // The asking app is opened as the account at its own address, as any app is (the network's own round).
+        await tab.goto(`${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ step: "account", app: SHOP, path: HARNESS })}`);
+        const atShop = async () => new URL(tab.url()).host === `${SHOP}.${root}` && new URL(tab.url()).pathname === HARNESS && (await tab.evaluate(() => window.ready === true).catch(() => false));
+        await carryOn(q, A, atShop, 90000);
+        const state = await tab.evaluate(() => new Promise((resolve) => { let stop = () => undefined; stop = window.plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } }); }));
+        check(state.status === "live" && state.user === A, `the asking app's plugin, at its own address, is ${JSON.stringify(state)}`);
+        const back = `${HARNESS}?from=approve`;
+        const from = pushes.length;
+        // What a page does with the library (DOCK-APPS.md, section 5): the call, `needsUser`, the sentence and one button.
+        const need = await tab.evaluate(async (args) => {
+            try {
+                return { paid: await window.plugin.call("shop_buy", args) };
+            } catch (e) {
+                const need = window.lib.needsUser(e);
+                if (!need) return { raw: String(e?.message ?? e), needs: e?.needs ?? null };
+                window.need = need;
+                const button = document.createElement("button");
+                button.id = "decide";
+                button.textContent = "Decide in your wallet";
+                button.onclick = () => window.plugin.proceed(window.need);
+                document.body.append(document.createTextNode(need.sentence), button);
+                return { app: need.app, sentence: need.sentence, hop: need.hop };
+            }
+        }, { ...buy("own host"), back });
+        check(need.app === "tokens" && /^[0-9a-f]{32}$/.test(need.hop ?? "") && need.sentence, `the refusal gave no hop: ${JSON.stringify(need)}`);
+        check(!/needs-user|[0-9a-f]{32}/.test(need.sentence) && need.sentence.includes("0.2500"), `the sentence a person is shown: ${need.sentence}`);
+        check(new URL(tab.url()).host === `${SHOP}.${root}` && pushes.length === from, "the page left, or something was pushed, before the person pressed");
+        // The press: the supervisor says where to go, and the library goes there.
+        await Promise.all([tab.waitForURL((u) => u.host === `tokens.${root}` && u.pathname === "/approve.html", { timeout: T }), tab.click("#decide")]);
+        const at = new URL(tab.url());
+        check(/^[0-9a-f]{32}$/.test(at.searchParams.get("request") ?? "") && at.searchParams.get("user") === A && [...at.searchParams.keys()].length === 2, `the wallet's approval page was opened at ${tab.url()}`);
+        check(at.searchParams.get("request") !== need.hop, "the hop the page held is the request's id");
+        await tab.getByTestId("approve-yes").waitFor({ timeout: T });
+        await tab.waitForTimeout(1500);
+        await Promise.all([tab.waitForURL((u) => u.host === `${SHOP}.${root}` && u.pathname === HARNESS && u.search === "?from=approve", { timeout: T }), tab.getByTestId("approve-yes").click()]);
+        await tab.waitForFunction(() => window.ready === true, null, { timeout: T });
+        // Back at the asking app: the same call, asked again, is paid: one transaction.
+        const again = await tab.evaluate((args) => window.plugin.call("shop_buy", args).then((value) => ({ ok: true, value }), (e) => ({ ok: false, error: String(e?.message ?? e) })), { ...buy("own host"), back });
+        check(again.ok && String(again.value).startsWith("paid") && pushes.length === from + 1, `asked again: ${JSON.stringify(again)}; pushed ${pushes.length - from}`);
+        return `the page was shown "${need.sentence.slice(0, 80)}" and one button; the press led to ${at.host}${at.pathname}; back at the asking app the same call answered ${JSON.stringify(again.value)}`;
+    } finally {
+        await tab.close().catch(() => undefined);
+    }
+});
+
 await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with a link that opens the app in its own tab (no button that leads back to the same thing)", async () => {
     // The Referer is taken off the request for the Files app's frame, as a browser setting, an extension or a proxy
     // would: the node then cannot tell that the dock asks, and refuses.
