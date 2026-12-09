@@ -1901,12 +1901,22 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     await step("APPROVE: back at the shop the same call uses up the approval and ONE transaction is signed unasked and applied: the wallet's transfer, allowed by the wallet's own plugin, and the shop's own action; the balance moved once and the id is gone", async () => {
                         await tab.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
                         const { result, sent } = await ask(tab, buy("approve one"));
-                        expect(result.ok && /^paid [0-9a-f]+$/i.test(String(result.value)), `the call ${result.ok ? `answered: ${result.value}` : `failed with: ${said(result)}`}; pushed ${sent.length}: ${words(sent)}`);
-                        expect(sent.length === 1 && applied(sent[0]), `pushed ${sent.length}, applied ${sent.map(applied)}: ${words(sent)}`);
+                        // WHAT THE HOST DID is the same either way: it signed and sent ONE transaction, unasked. Whether the CHAIN
+                        // applies it depends on the shop's account running a service (VERIFY_WASM, above: it takes any action).
+                        expect(sent.length === 1, `pushed ${sent.length}; the call ${result.ok ? `answered: ${result.value}` : `failed with: ${said(result)}`}: ${words(sent)}`);
+                        expect(!idOf(result), `the approval was not used: the wallet asked again with ${said(result)}`);
                         const named = sent[0].actions.map((a) => told(a, A));
-                        const own = named.filter((n) => !/own fuel|vserver\./.test(n));
+                        if (!accepting) {
+                            expect(!result.ok && /unknown service account/.test(said(result)), `with no service on ${SHOP} the call ${result.ok ? `passed: ${result.value}` : `failed with: ${said(result)}`}`);
+                            expect(named.some((n) => /^tokens\.transfer\(to another account, \d+ units, memo "approve one"\)$/.test(n)) && sent[0].actions.at(-1).service === SHOP_N, `the pushed transaction: ${named.join(", ")}`);
+                            return `SIGNED UNASKED AND SENT, not applied: ${SHOP} runs no service on this chain (set VERIFY_WASM and VERIFY_SCHEMA): ${said(result).slice(0, 120)}`;
+                        }
+                        expect(result.ok && String(result.value).startsWith("paid"), `the call ${result.ok ? `answered: ${result.value}` : `failed with: ${said(result)}`}; pushed ${sent.length}: ${words(sent)}`);
+                        expect(applied(sent[0]), `not applied: ${words(sent)}`);
+                        // (Beside a fuel refill, which leads when the account's fuel is low: exactly these two, in this order.)
+                        const own = sent[0].actions.filter((a) => !/own fuel|^vserver\./.test(told(a, A)));
                         expect(
-                            own.length === 2 && /^tokens\.transfer\(to another account, \d+ units, memo "approve one"\)$/.test(own[0]) && own[1] === `${SHOP}.anything`,
+                            own.length === 2 && /^tokens\.transfer\(to another account, \d+ units, memo "approve one"\)$/.test(told(own[0], A)) && own[1].service === SHOP_N && own[1].sender === ME,
                             `the transaction is not the wallet's transfer and the shop's action: ${named.join(", ")}`,
                         );
                         const gone = await walletRequest(id);
@@ -1959,7 +1969,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         await tab.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
                         // (As above: the approval is used up by the shop's call, and the one transaction of both apps' actions is applied.)
                         const paid = await ask(tab, buy("approve standing", { standing: true }));
-                        expect(paid.result.ok && paid.sent.length === 1 && applied(paid.sent[0]), `the approved payment: ${paid.result.ok ? paid.result.value : said(paid.result)}; pushed ${paid.sent.length}: ${words(paid.sent)}`);
+                        expect(paid.sent.length === 1 && !idOf(paid.result) && (accepting ? paid.result.ok && applied(paid.sent[0]) : /unknown service account/.test(said(paid.result))), `the approved payment: ${paid.result.ok ? paid.result.value : said(paid.result)}; pushed ${paid.sent.length}: ${words(paid.sent)}`);
                         await walletAway();
                         const after = await ask(tab, buy("approve standing", { standing: true }));
                         expect(!after.result.ok && idOf(after.result) && after.sent.length === 0, `the like, asked afterwards, was ${after.result.ok ? `answered ${after.result.value}` : `refused with ${said(after.result)}`}; pushed ${after.sent.length}`);
