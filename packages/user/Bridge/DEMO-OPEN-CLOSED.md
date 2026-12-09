@@ -33,8 +33,9 @@ page.
 
 1. **Make an account on each network.** Open
    https://home.open.localhost:8841/ and press **Sign in**; make an
-   account (say `alice`). Do the same at
-   https://home.closed.localhost:8843/, with the same name or another.
+   account. A username is 8 to 10 characters (say `alicedemo`). Do the
+   same at https://home.closed.localhost:8843/, with the same name or
+   another (say `bobbydemo`).
    Each network has its own accounts: the one on closed receives there,
    or delivers your own transfer there.
 2. **Get something to send.** In the list on open, press **Wallet**. The
@@ -46,7 +47,7 @@ page.
    bridge see your balances**: the wallet's own page comes up on top, and
    **Approve** there lets the bridge list what you can send.
 4. **Send.** Choose PSI, type an amount, and in **To** type
-   `bob@closed.localhost:8843`. Press **Send**.
+   `bobbydemo@closed.localhost:8843`. Press **Send**.
    - The first time you send to a network, the page shows its name and
      asks you to **Continue**.
    - A bar at the top of the home page says **Bridge wants to open
@@ -54,10 +55,11 @@ page.
      (A page inside the home page cannot open a window itself: the home
      page asks you, so that nothing opens unasked.)
    - The window of closed.localhost says who asks, what is asked, and
-     who you are there: "You are other111 on closed.localhost:8843. This
-     account will deliver the transfer here." Sign in there if you are
-     not (or press **Answer without an account**), and press **Answer
-     it** the first time. Leave the window open.
+     who you are there: "You are bobbydemo on closed.localhost:8843.
+     This account will deliver the transfer here." The first time it
+     says **Not signed in**: press **Sign in** there, then **Continue
+     as** your account on closed (or press **Answer without an
+     account**). Leave the window open.
    - Back on the home page of open the wallet's page comes up on top:
      **Approve** the payment.
    - The bridge says **Sent**, and a few seconds later **Delivered on
@@ -71,7 +73,7 @@ page.
    wallet's page up on top (twice the first time for a token you have
    not held before: to hold it, then to move it).
 6. **Send some back.** Under **More**, **Tokens from other networks**,
-   press **Send back**, type the amount and `alice@open.localhost:8841`,
+   press **Send back**, type the amount and `alicedemo@open.localhost:8841`,
    and send as before. The original tokens are released on open.
 
 The second send to the same network is three presses: **Send**, **Open**
@@ -106,12 +108,14 @@ the wallet's own page up on top, as the bridge does.
   symbols**, with **Put on a token**.
 - **A token to put it on.** In the **Wallet**, **Create a token**. Until
   it has a symbol it is shown by your name for it or by its number.
-- **Exchange.** On the right, **Place an order** has four tabs: **Spot**,
-  **Margin**, **Deposit**, **Withdraw**. **Deposit** moves tokens from
-  your wallet to your trading balance at the exchange (the wallet's page
-  comes up on top to approve it); **Spot** then places an order against
-  the market shown; **Withdraw** brings a balance back. **Your account**
-  at the top lists your trading balances and what you did.
+- **Exchange.** A new network has no market yet ("No market yet"). Press
+  **Let the exchange read your balances to show your markets** first
+  (the wallet's page comes up on top). On the right the ticket has four
+  tabs: **Spot**, **Margin**, **Deposit**, **Withdraw**. **Deposit**:
+  choose the token, type an amount, press **Deposit**; it moves tokens
+  from your wallet to your trading balance at the exchange (approved on
+  the wallet's page). A trade needs a market: **+ Create market**, with
+  two tokens. **Your account** at the top lists your trading balances.
 
 ### What to know
 
@@ -140,7 +144,7 @@ the **Terminal** app, in the home page's list. Open it, then `bridge`.
 What the bridge's screen does there today:
 
 - **Send to a network you have sent to before** (from the page, say):
-  type the token, the amount and `bob@closed.localhost:8843`, press
+  type the token, the amount and `bobbydemo@closed.localhost:8843`, press
   Enter. It sends, and says `It is on its way. Finish it on the
   bridge's page:` with the page's address. A text screen cannot open the
   other network's window, so the transfer is finished on the page: open
@@ -148,7 +152,7 @@ What the bridge's screen does there today:
   transfer's row. One press.
 - **Send to a network for the first time:** it sends nothing and shows
   the bridge's page's address with the form already filled
-  (`…/?to=bob%40closed.localhost%3A8843&token=PSI&amount=10`). Open it:
+  (`…/?to=bobbydemo%40closed.localhost%3A8843&token=PSI&amount=10`). Open it:
   the form is filled, and **Send** goes on as in the first way. The
   address is shown as text: copy it.
 - A send that needs the wallet's approval is told so on the text screen
@@ -164,16 +168,16 @@ signed in on others beside it. A network is named as it stands after the
 `@`: `closed.localhost:8843`.
 
 ```
-clpsi key import <file> --name alice-closed
-clpsi login alice --network closed.localhost:8843 --key alice-closed
-clpsi send 10 PSI to bob@closed.localhost:8843
+clpsi key import <file> --name bobby-closed
+clpsi login bobbydemo --network closed.localhost:8843 --key bobby-closed
+clpsi send 10 PSI to bobbydemo@closed.localhost:8843
 ```
 
 The first line it prints is always where from, where to and what, before
 anything is signed:
 
 ```
-From alice on open.localhost:8841 to bob on closed.localhost:8843: 10 PSI
+From alicedemo on open.localhost:8841 to bobbydemo on closed.localhost:8843: 10 PSI
 ```
 
 It asks once, sends on open, then receives the transfer on closed as
@@ -182,8 +186,8 @@ closed.localhost:8843.` No other program is involved. If nobody is
 signed in on the other network it is sent all the same, says so, and
 prints the link somebody with an account there opens.
 
-The other way: `clpsi send 10 PSI to bob@open.localhost:8841 --from
-alice@closed.localhost:8843`. `clpsi whoami` lists every network you are
+The other way: `clpsi send 10 PSI to alicedemo@open.localhost:8841
+--from bobbydemo@closed.localhost:8843`. `clpsi whoami` lists every network you are
 signed in on.
 
 The bridge's full-screen view (`clpsi bridge`: one **To** field,
@@ -197,7 +201,7 @@ generate`, and create it with that key.)
 Fallback, for a build whose `clpsi` has no `send`: two home directories
 and a script, `CLPSI_HOME_HERE=~/.clpsi-open
 CLPSI_HOME_THERE=~/.clpsi-closed packages/user/Bridge/live/send.sh 10
-PSI bob@closed.localhost:8843`.
+PSI bobbydemo@closed.localhost:8843`.
 
 ## What is not done yet
 

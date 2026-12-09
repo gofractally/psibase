@@ -323,12 +323,13 @@ fn first_arrival(body: &[u8], units: u64) -> String {
 }
 
 /// What a token that has no form here yet is called: what its home
-/// network calls it, as the transfer itself says ("PSI"); "a token" where
-/// the transfer names none.
+/// network calls it, as the transfer itself says ("PSI"); "unnamed token"
+/// where the transfer names none (it reads after an amount).
 fn first_name(body: &[u8]) -> String {
+    const UNNAMED: &str = "unnamed token";
     match bridge_core::payload::unpack(body) {
-        Some(bridge_core::BridgePayload::Lock(lock)) => bridge_core::payload::name_text(&lock.name).unwrap_or_else(|| "a token".to_string()),
-        _ => "a token".to_string(),
+        Some(bridge_core::BridgePayload::Lock(lock)) => bridge_core::payload::name_text(&lock.name).unwrap_or_else(|| UNNAMED.to_string()),
+        _ => UNNAMED.to_string(),
     }
 }
 
