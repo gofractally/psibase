@@ -162,6 +162,33 @@ pub struct Received {
     pub taken: bool,
 }
 
+/// WHAT ANOTHER CHAIN'S BRIDGE PAGE ASKS ([`Api::asked`]): a transfer as
+/// it would be sent from there, read here, and what this chain's bridge
+/// would do with it now. For the check window, which shows it to the
+/// person and answers the asking site yes or no.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Asked {
+    /// This chain's bridge would receive it.
+    pub ok: bool,
+    /// Why not, in this chain's words; empty with `ok`.
+    pub why: String,
+    /// What it says: the token as it is (or would be) called here, the
+    /// amount as a person writes it, the receiver and the sender.
+    pub token_name: String,
+    pub amount: String,
+    pub receiver: String,
+    pub sender: String,
+    /// The chain it would come from, as it is shown.
+    pub from: ChainSeen,
+}
+
+/// A provider this device has sent to, and the chain it was for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct UsedProvider {
+    pub provider: String,
+    pub chain: String,
+}
+
 /// A TOKEN THE USER HOLDS, FOR THE SEND FORM: its balance as the wallet
 /// says it, and whether it can be sent to another chain, with why not.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -374,6 +401,28 @@ interface! {
         /// no name can be proven yet; from a page it meets the same
         /// outside-host rule as a receive.
         fn prove_name(chain: String);
+        // ---- a page of this chain and a window of the other ----
+        /// THE TRANSFER AS IT WOULD BE SENT, read-only: the body `send`
+        /// would give relay the hash of, as a link carries one. Nothing
+        /// is signed. What the sending page hands the other chain's
+        /// check window, so that chain judges exactly what would arrive.
+        /// Refused as `send` would refuse what it can know without the
+        /// other chain.
+        fn preview(token: String, amount: String, receiver: String) -> String;
+        /// ON THE RECEIVING CHAIN, for the check window: what this
+        /// chain's bridge would do now with that body from `from_chain`
+        /// (whatever this chain checks), and what the body says.
+        fn asked(from_chain: String, body: String) -> Asked;
+        /// The providers this device has sent to, each with its chain;
+        /// and keeping one, once the person has seen the chain it names
+        /// and gone on. Keeping it also tells the relay app that this
+        /// provider is where that chain is reached.
+        fn used_providers() -> Vec<UsedProvider>;
+        fn use_provider(provider: String, chain: String);
+        /// The sites (origins of other chains' bridge pages) this device
+        /// has answered in the check window before; and noting one.
+        fn known_site(site: String) -> bool;
+        fn know_site(site: String);
         /// One other chain, as it is shown ([`ChainSeen`]).
         fn chain(chain: String) -> ChainSeen;
         /// The other chains this device knows: those the user sent to

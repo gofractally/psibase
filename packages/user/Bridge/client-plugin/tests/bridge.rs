@@ -57,7 +57,7 @@ fn account(name: &str) -> AccountNumber {
 
 /// A token of this chain as the wallet knows it.
 fn token(id: u32, symbol: &str, unrecallable: bool, uncancellable: bool) -> TokenInfo {
-    TokenInfo { id, precision: 2, symbol: symbol.to_string(), unrecallable, uncancellable, ..TokenInfo::default() }
+    TokenInfo { id, precision: 2, symbol: symbol.to_string(), unrecallable, uncancellable, max_issued: "10000000.00".to_string(), ..TokenInfo::default() }
 }
 
 /// The channel this chain's producers endorsed for a chain: its id (hex).
@@ -2340,4 +2340,107 @@ fn holdings_are_the_wrapped_tokens_here_and_what_is_locked_for_the_chains_sent_t
     // One vault, asked by name.
     let locked: Locked = psio::from_pssz(&host.view("locked", psio::to_pssz(&(7u32, third()))).unwrap()).unwrap();
     assert_eq!((locked.amount.as_str(), locked.units), ("0.00", 0));
+}
+
+// ---- a page of this chain and a window of the other ----
+
+impl Host {
+    fn preview(&mut self, token: &str, amount: &str, receiver: &str) -> Result<String, String> {
+        self.view("preview", psio::to_pssz(&(token.to_string(), amount.to_string(), receiver.to_string()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn asked(&mut self, from: &str, body: &str) -> Result<bridge_client_plugin::api::Asked, String> {
+        self.view("asked", psio::to_pssz(&(from.to_string(), body.to_string()))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn used_providers(&mut self) -> Vec<bridge_client_plugin::api::UsedProvider> {
+        psio::from_pssz(&self.view("used_providers", psio::to_pssz(&())).unwrap()).unwrap()
+    }
+    fn use_provider(&mut self, provider: &str, chain: &str) -> Result<(), String> {
+        self.view("use_provider", psio::to_pssz(&(provider.to_string(), chain.to_string()))).map(drop)
+    }
+    fn known_site(&mut self, site: &str) -> Result<bool, String> {
+        self.view("known_site", psio::to_pssz(&(site.to_string(),))).map(|bytes| psio::from_pssz(&bytes).unwrap())
+    }
+    fn know_site(&mut self, site: &str) -> Result<(), String> {
+        self.view("know_site", psio::to_pssz(&(site.to_string(),))).map(drop)
+    }
+}
+
+#[test]
+fn a_preview_is_the_body_send_would_give_and_signs_nothing() {
+    let mut host = Host::start();
+    // A token of this chain leaves as a Lock naming this chain as its
+    // home, with the token's own precision and maximum, and the sender.
+    let body = host.preview("cfe", "10", "bob").unwrap();
+    assert_eq!(logic::body_of(&body).unwrap(), lock(0xaa, 7, 1000, "bob", "alice"));
+    // A wrapped token goes home as a Return naming its home.
+    host.wrapped.push((there(), 3, 12));
+    let body = host.preview("12", "2.50", "bob").unwrap();
+    assert_eq!(logic::body_of(&body).unwrap(), ret(0xbb, 3, 250, "bob", "alice"));
+    // What `send` would refuse without asking the other chain.
+    assert_eq!(host.preview("", "1", "bob"), Err("name the token to send".into()));
+    assert_eq!(host.preview("cfe", "0", "bob"), Err("amount must be more than zero".into()));
+    assert_eq!(host.preview("cfe", "1", "Not A Name"), Err("name the account that is to receive".into()));
+    assert_eq!(host.preview("9", "1", "bob"), Err(bridge_core::Error::Recallable.message()));
+    assert_eq!(host.preview("10", "1", "bob"), Err(bridge_core::Error::Cancellable.message()));
+    assert_eq!(host.preview("nosuch", "1", "bob"), Err("there is no token nosuch".into()));
+    // Nothing was signed, and the wallet was asked for no payment.
+    host.nothing_signed();
+    assert!(host.payments_asked.is_empty());
+}
+
+#[test]
+fn what_another_chains_page_asks_is_judged_here_and_said_as_it_reads() {
+    let mut host = Host::start_as("bob");
+    // A Lock of chain B's token 3 for bob, from carol there: it would be received.
+    let body = lock(0xbb, 3, 1000, "bob", "carol");
+    let asked = host.asked(&there(), &text(&body)).unwrap();
+    assert_eq!((asked.ok, asked.why.as_str(), asked.amount.as_str(), asked.receiver.as_str(), asked.sender.as_str()), (true, "", "10.00", "bob", "carol"));
+    assert_eq!(asked.token_name, "wrapped token", "it has no wrapped token here yet");
+    assert_eq!(asked.from.chain, there());
+    // What this chain would refuse: its own words, and not ok.
+    host.would_refuse.insert(logic::hex(&body), reason::NO_ACCOUNT);
+    let asked = host.asked(&there(), &text(&body)).unwrap();
+    assert_eq!((asked.ok, asked.why.as_str()), (false, "its receiver is not an account here"));
+    host.would_refuse.clear();
+    // From a chain with no endorsed channel: no, in the bridge's sentence.
+    let asked = host.asked(&chain(0xdd), &text(&body)).unwrap();
+    assert!(!asked.ok && asked.why.starts_with("This chain does not accept transfers from that chain"), "{}", asked.why);
+    // Nothing asked; this chain itself; not a body.
+    assert_eq!(host.asked(&there(), ""), Err("nothing was asked".into()));
+    assert_eq!(host.asked(&here(), &text(&body)), Err("that is this chain: a transfer arrives from another chain".into()));
+    assert!(host.asked(&there(), "!!").is_err());
+    host.nothing_signed();
+}
+
+#[test]
+fn a_provider_used_is_kept_for_its_chain_and_never_for_another() {
+    let mut host = Host::start();
+    assert!(host.used_providers().is_empty());
+    host.use_provider(" ChainB.Example:8443 ", &there()).unwrap();
+    let used = host.used_providers();
+    assert_eq!(used.iter().map(|u| (u.provider.as_str(), u.chain.as_str())).collect::<Vec<_>>(), [("chainb.example:8443", there().as_str())]);
+    // The relay app was told where that chain is reached.
+    assert_eq!(host.provider_asked.last(), Some(&("set_provider".to_string(), there(), "chainb.example:8443".to_string())));
+    // Again for the same chain: nothing more. For ANOTHER chain: refused.
+    let told = host.provider_asked.len();
+    host.use_provider("chainb.example:8443", &there()).unwrap();
+    assert_eq!(host.provider_asked.len(), told);
+    assert_eq!(host.use_provider("chainb.example:8443", &third()), Err("chainb.example:8443 was used for another chain before: it is not used for this one".into()));
+    // What is not a host's name is refused.
+    for bad in ["", "https://chainb.example", "chainb.example/path", "a b", ".x"] {
+        assert_eq!(host.use_provider(bad, &there()), Err("a provider is a host's name, as in example.org or example.org:8443".into()), "{bad}");
+    }
+    assert_eq!(host.used_providers().len(), 1);
+}
+
+#[test]
+fn a_site_answered_before_is_known_and_others_are_not() {
+    let mut host = Host::start_as("bob");
+    assert_eq!(host.known_site("https://bridge.chaina.example"), Ok(false));
+    host.know_site("https://bridge.chaina.example").unwrap();
+    assert_eq!(host.known_site("https://BRIDGE.chaina.example"), Ok(true));
+    assert_eq!(host.known_site("https://bridge.chaina.example:8443"), Ok(false));
+    for bad in ["http://bridge.chaina.example", "bridge.chaina.example", "https://bridge.chaina.example/x"] {
+        assert_eq!(host.know_site(bad), Err("a site is https:// and a host's name".into()), "{bad}");
+    }
 }

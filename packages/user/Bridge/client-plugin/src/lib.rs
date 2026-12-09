@@ -33,7 +33,7 @@ pub use bridge_client_api as api;
 pub mod logic;
 mod query;
 
-use api::{events, state, ApiHandler, ChainSeen, Deposit, Sendable, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, WrappedToken};
+use api::{events, state, ApiHandler, Asked, ChainSeen, Deposit, Sendable, UsedProvider, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, WrappedToken};
 use relay_client_api as carrier;
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, envelope, host, interface, kind, table, Connection, Edge, Error, Notify, Page, Remote, Result, Table};
@@ -69,6 +69,43 @@ pub struct Given {
     pub body: Vec<u8>,
 }
 table!(Given, persistent, (String, u64), |row| (row.from_chain.clone(), row.seq));
+
+/// A provider this device has sent to: the host the person saw and went
+/// on with, and the chain it was for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Used {
+    pub provider: String,
+    pub chain: String,
+    pub since: u64,
+}
+table!(Used, persistent, String, |row| row.provider.clone());
+
+/// A site this device has answered in the check window.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Site {
+    pub site: String,
+    pub since: u64,
+}
+table!(Site, persistent, String, |row| row.site.clone());
+
+/// A provider's host as it is kept: lower case, no scheme, no path.
+fn provider_of(text: &str) -> Result<String> {
+    let host = text.trim().to_lowercase();
+    let fine = !host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')) && !host.starts_with('.') && !host.ends_with('.');
+    match fine {
+        true => Ok(host),
+        false => Err(Error::new("a provider is a host's name, as in example.org or example.org:8443")),
+    }
+}
+
+/// A site as the browser names it: `https://host[:port]`, nothing after.
+fn site_of(text: &str) -> Result<String> {
+    let site = text.trim().to_lowercase();
+    match site.strip_prefix("https://").map(provider_of) {
+        Some(Ok(_)) => Ok(site),
+        _ => Err(Error::new("a site is https:// and a host's name")),
+    }
+}
 
 /// How many of the user's newest `sent` events are read to find the
 /// number of the transfer just sent.
@@ -849,6 +886,120 @@ impl ApiHandler for Bridge {
         the_wallet().request_read().await
     }
 
+    async fn preview(&self, token: String, amount: String, receiver: String) -> Result<String> {
+        let user = mine()?;
+        if token.trim().is_empty() {
+            return Err(Error::new("name the token to send"));
+        }
+        let receiver_name = receiver.trim().to_lowercase();
+        let Ok(to) = AccountNumber::from_exact(&receiver_name) else {
+            return Err(Error::new(bridge_core::Error::NoReceiver.message()));
+        };
+        let Some(info) = the_wallet().find_token(token.trim().to_string()).await? else {
+            return Err(Error::new(format!("there is no token {}", token.trim())));
+        };
+        let units = the_wallet().to_units(info.id, amount.trim().to_string()).await?;
+        if units == 0 {
+            return Err(Error::new(bridge_core::Error::ZeroAmount.message()));
+        }
+        // As the service builds it (`bridge_core::send`): a wrapped token
+        // goes home as a Return; a token of this chain leaves as a Lock.
+        let payload = match query::home(info.id).await? {
+            Some(home) => bridge_core::BridgePayload::Return(bridge_core::Return { token: bridge_core::TokenRef { home: home.chain, token: home.home_token }, amount: units, receiver: to.value, sender: Some(user.value) }),
+            None => {
+                if !info.unrecallable {
+                    return Err(Error::new(bridge_core::Error::Recallable.message()));
+                }
+                if !info.uncancellable {
+                    return Err(Error::new(bridge_core::Error::Cancellable.message()));
+                }
+                let most = tokens_core::decimal::parse(&info.max_issued, info.precision).ok_or_else(|| Error::new("the token's maximum could not be read"))?;
+                bridge_core::BridgePayload::Lock(bridge_core::Lock { token: bridge_core::TokenRef { home: here()?, token: info.id }, precision: info.precision, maxIssued: most, amount: units, receiver: to.value, sender: Some(user.value) })
+            }
+        };
+        let body = bridge_core::payload::pack(&payload).ok_or_else(|| Error::new(bridge_core::Error::PayloadTooLong.message()))?;
+        Ok(logic::body_text(&body))
+    }
+
+    async fn asked(&self, from_chain: String, body: String) -> Result<Asked> {
+        own()?;
+        let from = chain_of(&from_chain)?;
+        if from == here()? {
+            return Err(Error::new("that is this chain: a transfer arrives from another chain"));
+        }
+        let from_chain = logic::hex(&from);
+        let body = body_given(&body)?;
+        if body.is_empty() {
+            return Err(Error::new("nothing was asked"));
+        }
+        let judged = query::judged(&from_chain, logic::BRIDGE, &body).await?;
+        let units = judged.said.units.unwrap_or(0);
+        let (token_name, amount) = match judged.said.token {
+            Some(token) => shown(token, judged.said.wrapped, units).await?,
+            None => ("wrapped token".to_string(), first_arrival(&body, units)),
+        };
+        let sender = match bridge_core::payload::unpack(&body) {
+            Some(bridge_core::BridgePayload::Lock(lock)) => lock.sender,
+            Some(bridge_core::BridgePayload::Return(ret)) => ret.sender,
+            None => None,
+        };
+        let why = match judged.would.as_str() {
+            WOULD_RECEIVE => String::new(),
+            WOULD_NOT_HEAR => NO_CHANNEL.to_string(),
+            WOULD_RECORD => "that is not a transfer".to_string(),
+            _ => judged.why.clone(),
+        };
+        Ok(Asked {
+            ok: why.is_empty(),
+            why,
+            token_name,
+            amount,
+            receiver: judged.said.receiver.clone(),
+            sender: sender.map(|s| AccountNumber::new(s).to_string()).unwrap_or_default(),
+            from: chain_seen(&from_chain).await?,
+        })
+    }
+
+    async fn used_providers(&self) -> Result<Vec<UsedProvider>> {
+        own()?;
+        if host::user().is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(Table::<Used>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.nodes().map(|row| UsedProvider { provider: row.provider.clone(), chain: row.chain.clone() }).collect())
+    }
+
+    async fn use_provider(&self, provider: String, chain: String) -> Result<()> {
+        mine()?;
+        let provider = provider_of(&provider)?;
+        let chain = logic::hex(&chain_of(&chain)?);
+        if let Some(kept) = Table::<Used>::new().get(&provider).await? {
+            // A provider is one chain's, for good on this device.
+            return match kept.chain == chain {
+                true => Ok(()),
+                false => Err(Error::new(format!("{provider} was used for another chain before: it is not used for this one"))),
+            };
+        }
+        // Where that chain is reached, for the relay app too.
+        the_carrier().set_provider(chain.clone(), provider.clone()).await?;
+        Table::<Used>::new().put(&Used { provider, chain, since: pcp::now_ms() / 1000 }).await?;
+        emit().transfers_changed();
+        Ok(())
+    }
+
+    async fn known_site(&self, site: String) -> Result<bool> {
+        own()?;
+        if host::user().is_empty() {
+            return Ok(false);
+        }
+        Ok(Table::<Site>::new().get(&site_of(&site)?).await?.is_some())
+    }
+
+    async fn know_site(&self, site: String) -> Result<()> {
+        mine()?;
+        Table::<Site>::new().put(&Site { site: site_of(&site)?, since: pcp::now_ms() / 1000 }).await?;
+        Ok(())
+    }
+
     async fn prove_name(&self, chain: String) -> Result<()> {
         mine()?;
         let chain = logic::hex(&chain_of(&chain)?);
@@ -957,7 +1108,7 @@ impl ApiHandler for Bridge {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Sent, Given],
+    tables: [Sent, Given, Used, Site],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Bridge, &m.method, &m.body).await
     },
